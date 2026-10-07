@@ -58,6 +58,8 @@ const whole=plan.partitionSurface(model,[{key:'whole',
   bounds:{minimumU:0,maximumU:1,minimumV:0,maximumV:1}}])[0]
 assert.strictEqual(whole.positions.length,0,'Interior triangles must reuse existing vertices')
 assert.strictEqual(whole.indices.length,6)
+assert.deepStrictEqual(plan.partitionSurface(Object.assign({},model,{blocks:null}),cells),parts,
+  'UV spatial filtering changed the exact clipped topology')
 const triangular = plan.prepareSurface(positions, uv, indices, 0, 3)
 assert.strictEqual(plan.intersectsCell(triangular.hull, 0.75, 0.75, 1, 1), false,
   'Empty cells outside a triangular patch must not consume texture budget')
@@ -85,7 +87,42 @@ const exact=measure(correlated,oblique)
 assert(exact.visible && Math.abs(exact.pixelsPerUv-51.2)<1e-8,
   'Empty AABB space must not inflate visible-surface precision or texture demand')
 plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
-  {projectionView:oblique},{width:1024,height:1024},invertMatrix4(oblique))).then(asyncResult=>{
+  {projectionView:oblique},{width:1024,height:1024},invertMatrix4(oblique))).then(async asyncResult=>{
   assert.deepStrictEqual(asyncResult,exact,'Bounded measurement changed the original SSE goal')
+  let yields = 0
+  const repeatedPositions = new Float32Array(3000 * 9), repeatedUv = new Float32Array(3000 * 6)
+  for (let i = 0; i < 3000; ++i) {
+    repeatedPositions.set([0,0,0,1,0,0,0,1,0],i*9)
+    repeatedUv.set([0,0,1,0,0,1],i*6)
+  }
+  const big = { positions: repeatedPositions, uv: repeatedUv,
+    faces: Array.from({length:9000},(_,i)=>i) }
+  const bigCells=[{key:'left',bounds:{minimumU:0,maximumU:0.5,minimumV:0,maximumV:1}}]
+  const first=await plan.partitionSurfaceAsync(big,bigCells,async()=>{++yields})
+  assert(yields>0,'Partition preparation must admit checkpoints between triangle batches')
+  const before=plan.partitionCacheStats()
+  const again=await plan.partitionSurfaceAsync(big,bigCells)
+  assert.deepStrictEqual(again,first,'Cached UV topology changed the geometry')
+  assert(plan.partitionCacheStats().hits>before.hits,'Repeated partitions did not reuse their topology')
+  const heightChanged = Object.assign({}, big, { positions: big.positions.map(v => v + 2),
+    uv: big.uv.slice(), faces: big.faces.slice() })
+  const beforeHeight = plan.partitionCacheStats()
+  const raised = await plan.partitionSurfaceAsync(heightChanged,bigCells)
+  assert(plan.partitionCacheStats().hits>beforeHeight.hits,'New heights rebuilt unchanged UV topology')
+  assert.deepStrictEqual(raised[0].uv,first[0].uv)
+  assert.deepStrictEqual(raised[0].indices,first[0].indices)
+  raised[0].positions.forEach((v,i)=>assert(Math.abs(v-first[0].positions[i]-2)<1e-6))
+  assert(plan.partitionCacheStats().bytes<=2*1024*1024,'Derived partition cache exceeded its bound')
+  for (let i=1;i<=4;++i) {
+    const offset=i/16
+    const shifted=Object.assign({},big,{uv:big.uv.map(v=>v+offset)})
+    await plan.partitionSurfaceAsync(shifted,[{key:'shifted',bounds:{minimumU:offset,
+      maximumU:offset+0.5,minimumV:offset,maximumV:offset+1}}])
+    const stats=plan.partitionCacheStats()
+    assert(stats.bytes>=0 && stats.bytes<=2*1024*1024,'Template eviction broke bounded accounting')
+  }
+  const asynchronous=await plan.fitImageryPartitionBudgetAsync(initial,{
+    maximumPartitionBytes:priced.quality.partitionBytes-1,targetPixelError:1.25},()=>model)
+  assert.deepStrictEqual(asynchronous,fitted,'Resumable admission changed the accepted cut')
   console.log('Surface projection and partition contracts passed.')
 }).catch(error=>{console.error(error);process.exitCode=1})

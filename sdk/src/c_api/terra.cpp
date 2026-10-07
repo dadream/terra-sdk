@@ -84,7 +84,17 @@ struct patch_key_less {
   }
 };
 
-using height_map = std::map<terra_patch_key_v1, terra::codec::height_diamond, patch_key_less>;
+struct terra_height : terra::codec::height_diamond {
+  double minimum_height = 0.0;
+  double maximum_height = 0.0;
+  bool range_valid = false;
+  terra_height& operator=(terra::codec::height_diamond&& value) {
+    terra::codec::height_diamond::operator=(std::move(value));
+    range_valid = false;
+    return *this;
+  }
+};
+using height_map = std::map<terra_patch_key_v1, terra_height, patch_key_less>;
 
 struct terra_context {
   terra_manifest_v1 manifest{};
@@ -104,6 +114,7 @@ struct terra_context {
   std::vector<terra_loaded_record> loaded_records;
   std::vector<terra_request_v1> failed_records;
   std::vector<terra_request_v1> requests;
+  std::vector<terra_request_v1> recent_requests;
   std::vector<terra_request_v1> record_references;
   std::vector<terra_patch_decision_v1> patches;
   std::vector<terra_draw_range_v1> draw_ranges;
@@ -123,6 +134,7 @@ struct terra_context {
   terra::frame::lod_resource_state terrain_resources;
   std::uint64_t record_revision = 1U;
   height_map heights;
+  std::uint64_t height_revision = 1U;
   std::map<terra_patch_key_v1, std::uint8_t, patch_key_less> height_refinements;
   std::map<terra_patch_key_v1, std::uint64_t, patch_key_less> height_last_used;
   std::size_t height_cache_bytes = 0U;
@@ -241,7 +253,12 @@ const terra_request_v1* find_request(const terra_context& context,
       [kind, &key](const terra_request_v1& request) {
         return request.kind == kind && same_key(request.key, key);
       });
-  return found == context.requests.end() ? nullptr : &*found;
+  if (found != context.requests.end()) return &*found;
+  const auto recent = std::find_if(context.recent_requests.begin(), context.recent_requests.end(),
+      [kind, &key](const terra_request_v1& request) {
+        return request.kind == kind && same_key(request.key, key);
+      });
+  return recent == context.recent_requests.end() ? nullptr : &*recent;
 }
 
 const terra_request_v1* find_request(const terra_context& context,
@@ -251,9 +268,24 @@ const terra_request_v1* find_request(const terra_context& context,
       [&key](const terra_request_v1& request) {
         return same_key(request.key, key);
       });
-  return found == context.requests.end() ? nullptr : &*found;
+  if (found != context.requests.end()) return &*found;
+  const auto recent = std::find_if(context.recent_requests.begin(), context.recent_requests.end(),
+      [&key](const terra_request_v1& request) { return same_key(request.key, key); });
+  return recent == context.recent_requests.end() ? nullptr : &*recent;
 }
 
+void remember_request(terra_context& context, const terra_request_v1& request) {
+  // An asynchronous result remains authorized after the next cut changes its
+  // request frontier. Keep bounded metadata; decoded data retains its own cap.
+  auto& recent = context.recent_requests;
+  const auto found = std::find_if(recent.begin(), recent.end(),
+      [&request](const terra_request_v1& value) {
+        return value.kind == request.kind && same_key(value.key, request.key);
+      });
+  if (found != recent.end()) recent.erase(found);
+  else if (recent.size() == 1024U) recent.erase(recent.begin());
+  recent.push_back(request);
+}
 
 
 terra::core::dataset_metadata to_metadata(const terra_manifest_v1& manifest) {
@@ -422,6 +454,7 @@ void prune_height_cache(terra_context& context,
     bytes -= size(oldest->second);
     context.height_last_used.erase(oldest->first);
     context.height_refinements.erase(oldest->first);
+    ++context.height_revision;
     context.heights.erase(oldest);
   }
   context.height_cache_bytes = bytes;
@@ -543,6 +576,26 @@ void reserve_frame_output(std::vector<value_t>& values,
   values.reserve(reserve_count);
 }
 
+void update_height_range(terra_context& context, const terra_patch_key_v1& key) {
+  auto& height = context.heights.at(key);
+  double minimum = std::numeric_limits<double>::infinity();
+  double maximum = -minimum;
+  for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
+    if (!height.has_fragment(fragment)) continue;
+    for (const auto value : height.fragments[fragment].values) {
+      const double metres = value * context.manifest.height_scale_factor;
+      minimum = std::min(minimum, metres);
+      maximum = std::max(maximum, metres);
+    }
+  }
+  if (minimum <= maximum) {
+    height.minimum_height = minimum;
+    height.maximum_height = maximum;
+    height.range_valid = true;
+    ++context.height_revision;
+  }
+}
+
 terra_status build_render_buffers(
     terra_context& context, const terra::frame::lod_cut& cut,
     std::uint32_t& expected_draw_count,
@@ -641,6 +694,7 @@ terra_status build_render_buffers(
                     terra::codec::hierarchy_status_message(status));
       }
       heights[key] = std::move(root);
+      update_height_range(context, key);
       ++context.height_build_count;
       continue;
     }
@@ -716,6 +770,7 @@ terra_status build_render_buffers(
         child_height.fragments[child_fragment] =
             std::move(refinement.children[2U * parent_fragment + child_index]);
         context.height_last_used[child_key] = context.sequence + 1U;
+        update_height_range(context, child_key);
       }
     }
   }
@@ -1103,6 +1158,7 @@ void reset_runtime_state(terra_context& context) {
   context.loaded_records.clear();
   context.failed_records.clear();
   context.requests.clear();
+  context.recent_requests.clear();
   context.record_references.clear();
   context.patches.clear();
   context.draw_ranges.clear();
@@ -1122,6 +1178,7 @@ void reset_runtime_state(terra_context& context) {
   context.update_state = terra_update_state_v2{};
   context.terrain_resources = terra::frame::lod_resource_state();
   context.heights.clear();
+  ++context.height_revision;
   context.height_refinements.clear();
   context.height_last_used.clear();
   context.height_cache_bytes = 0U;
@@ -1694,6 +1751,19 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
         }
         resources.revision = context->record_revision;
       }
+      if (resources.height_revision != context->height_revision) {
+        resources.height_ranges.clear();
+        for (const auto& entry : context->heights) {
+          if (!entry.second.range_valid) continue;
+          terra::frame::lod_height_range range;
+          range.key.level = entry.first.level;
+          range.key.id = {{entry.first.i, entry.first.j, entry.first.k}};
+          range.minimum = entry.second.minimum_height;
+          range.maximum = entry.second.maximum_height;
+          resources.height_ranges.push_back(range);
+        }
+        resources.height_revision = context->height_revision;
+      }
       cut = budget == nullptr
           ? context->globe_lod.update(lod_threshold, snapshot, resources)
           : context->globe_lod.update_step(lod_threshold, snapshot, resources,
@@ -1772,6 +1842,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
       if (loaded_records.count(active) == 0U &&
           failed_records.count(active) == 0U) {
         context->requests.push_back(request);
+        remember_request(*context, request);
       }
     }
     std::uint32_t expected_draw_count = 0U;
@@ -1926,7 +1997,8 @@ static void publish_imagery(terra_context* context, const terra::frame::imagery_
   quality.cached_node_count = cut.cached_node_count;
   quality.limit_flags = (cut.limited_by_texture_budget ? 1U : 0U) |
       (cut.limited_by_draw_budget ? 2U : 0U) | (cut.limited_by_level ? 4U : 0U) |
-      (!std::isfinite(cut.maximum_pixel_error) ? 8U : 0U);
+      (!std::isfinite(cut.maximum_pixel_error) ? 8U : 0U) |
+      (cut.limited_by_partition_budget ? 16U : 0U) | (!cut.decisions_complete ? 32U : 0U);
 }
 
 static terra_status plan_imagery_internal(terra_context* context,
@@ -2028,11 +2100,29 @@ terra_status terra_step_imagery(terra_context* context, uint32_t maximum_changes
   TERRA_C_API_TRY {
     const auto cut = context->imagery.update_step(maximum_changes, maximum_priorities, maximum_milliseconds);
     if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery has not begun");
-    if (cut.decisions_complete) publish_imagery(context, cut);
+    publish_imagery(context, cut);
     *complete = cut.decisions_complete ? 1U : 0U;
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected imagery continuation error")
+}
+
+terra_status terra_accept_imagery(terra_context* context,
+    const terra_imagery_draw_v2* draws, std::size_t count, uint32_t admission_revision) {
+  if (!context || (count && !draws) || count > 65536U) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid accepted imagery cut");
+  TERRA_C_API_TRY {
+    std::vector<terra::core::wmts_tile_key> tiles;
+    for (std::size_t i = 0U; i < count; ++i) {
+      if (!valid_input(&draws[i])) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid accepted imagery draw");
+      const auto& t = draws[i].texture;
+      terra::core::wmts_tile_key tile(t.level, t.matrix, t.row, t.column);
+      if (!tile.is_valid() || t.level > 28U) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid accepted imagery tile");
+      tiles.push_back(tile);
+    }
+    if (!context->imagery.accept_cut(tiles, admission_revision)) return fail(context, TERRA_STATUS_INVALID_STATE, "accepted imagery is not in the current measured tree");
+    return succeed(context);
+  }
+  TERRA_C_API_CATCH(context, "unexpected imagery admission error")
 }
 
 terra_status terra_get_imagery_draws(const terra_context* context,

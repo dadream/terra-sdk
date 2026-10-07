@@ -47,6 +47,7 @@ struct imagery_cut {
   bool limited_by_texture_budget = false;
   bool limited_by_draw_budget = false;
   bool limited_by_level = false;
+  bool limited_by_partition_budget = false;
   double requested_pixel_error = 1.25;
   double feasible_pixel_error = 1.25;
   double maximum_pixel_error = 0.0;
@@ -69,6 +70,8 @@ class imagery_controller {
   imagery_cut update_step(std::size_t maximum_changes,
                           std::size_t maximum_priorities,
                           double maximum_milliseconds);
+  bool accept_cut(const std::vector<core::wmts_tile_key>& tiles,
+                  std::uint64_t admission_revision);
   imagery_cut plan(const std::vector<imagery_surface>& surfaces,
                    const imagery_budget& budget);
 

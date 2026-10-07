@@ -323,15 +323,25 @@ function measureSurface(surface,origin,context) {
   do { result=work.next() } while(!result.done)
   return result.value
 }
-async function measureSurfaceAsync(surface,origin,context) {
-  const work=surfaceMeasurements(surface,origin,context)
-  for (;;) {
-    const started=Date.now()
-    let result,steps=0
-    do { result=work.next();++steps } while(!result.done && steps<8 && Date.now()-started<4)
-    if(result.done) return result.value
-    await new Promise(resolve=>setTimeout(resolve,0))
-  }
+function drain(work) {
+  let result
+  do { result = work.next() } while (!result.done)
+  return result.value
+}
+async function runAsync(work, yieldWork) {
+  try {
+    for (;;) {
+      const started = Date.now()
+      let result, steps = 0
+      do { result = work.next(); ++steps } while (!result.done && steps < 8 && Date.now() - started < 4)
+      if (result.done) return result.value
+      if (yieldWork) await yieldWork()
+      else await new Promise(resolve => setTimeout(resolve, 0))
+    }
+  } finally { work.return() }
+}
+async function measureSurfaceAsync(surface, origin, context, yieldWork) {
+  return runAsync(surfaceMeasurements(surface, origin, context), yieldWork)
 }
 function clipPolygon(polygon,axis,boundary,greater) {
   const result=[]
@@ -345,81 +355,169 @@ function clipPolygon(polygon,axis,boundary,greater) {
   }
   return result
 }
-function partitionSurface(surface, cells) {
-  const output = cells.map(cell => ({ cell, positions: [], uv: [], indices: [] }))
-  const faces = surface.faces, uv = surface.uv, positions = surface.positions
-  for (let f = 0; f < faces.length; f += 3) {
-    const a = faces[f], b = faces[f + 1], c = faces[f + 2]
-    const u0 = uv[a * 2], v0 = uv[a * 2 + 1], u1 = uv[b * 2], v1 = uv[b * 2 + 1]
-    const u2 = uv[c * 2], v2 = uv[c * 2 + 1]
-    const minU = Math.min(u0, u1, u2), maxU = Math.max(u0, u1, u2)
-    const minV = Math.min(v0, v1, v2), maxV = Math.max(v0, v1, v2)
-    let original = null
-    for (const item of output) {
-      const bounds = item.cell.bounds
-      if (maxU <= bounds.minimumU || minU >= bounds.maximumU ||
-          maxV <= bounds.minimumV || minV >= bounds.maximumV) continue
-      if (minU >= bounds.minimumU && maxU <= bounds.maximumU &&
-          minV >= bounds.minimumV && maxV <= bounds.maximumV) {
-        item.indices.push(a, b, c)
-        continue
-      }
-      if (!original) original = [a, b, c].map(i => [uv[i * 2], uv[i * 2 + 1],
-        positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]])
-      let polygon = clipPolygon(original, 0, bounds.minimumU, true)
-      polygon = clipPolygon(polygon, 0, bounds.maximumU, false)
-      polygon = clipPolygon(polygon, 1, bounds.minimumV, true)
-      polygon = clipPolygon(polygon, 1, bounds.maximumV, false)
-      for (let i = 2; i < polygon.length; ++i) {
-        const p = polygon[0], q = polygon[i - 1], r = polygon[i]
-        if (Math.abs((q[0] - p[0]) * (r[1] - p[1]) -
-            (q[1] - p[1]) * (r[0] - p[0])) < 1e-16) continue
-        item.uv.push(p[0], p[1], q[0], q[1], r[0], r[1])
-        item.positions.push(p[2], p[3], p[4], q[2], q[3], q[4], r[2], r[3], r[4])
+const partitionCaches = new WeakMap(), partitionTemplates = new Map(), partitionLru = new Map()
+let partitionCacheBytes = 0, partitionCacheHits = 0
+const PARTITION_CACHE_LIMIT = 2 * 1024 * 1024
+const indexedPartitionFaces = new WeakMap()
+function* partitionFaces(surface, bounds) {
+  if (!indexedPartitionFaces.has(surface)) indexedPartitionFaces.set(surface,
+    !!surface.blocks && surface.blocks.every(b => b.faces) &&
+    surface.blocks.reduce((count, b) => count + b.faces.length, 0) * 3 === surface.faces.length)
+  if (!indexedPartitionFaces.get(surface)) {
+    for (let f = 0; f < surface.faces.length; f += 3) yield f
+    return
+  }
+  const faces = []
+  for (const block of surface.blocks) {
+    const uv = block.uv
+    if (uv.maximumU > bounds.minimumU && uv.minimumU < bounds.maximumU &&
+        uv.maximumV > bounds.minimumV && uv.minimumV < bounds.maximumV) faces.push(...block.faces)
+  }
+  faces.sort((a, b) => a - b)
+  yield* faces
+}
+function partitionEntry(surface, cell) {
+  let cache = partitionCaches.get(surface)
+  if (!cache || !cache.active) {
+    let hash = 2166136261
+    for (const value of surface.uv) hash = Math.imul(hash ^ (value * 16777216), 16777619)
+    for (const value of surface.faces) hash = Math.imul(hash ^ value, 16777619)
+    const key = [surface.uv.length, surface.faces.length, hash].join('/')
+    let templates = partitionTemplates.get(key)
+    if (!templates) { templates = []; partitionTemplates.set(key, templates) }
+    const equal = (a, b) => a.length === b.length && a.every((v, i) => v === b[i])
+    cache = templates.find(c => equal(c.template.uv, surface.uv) && equal(c.template.faces, surface.faces))
+    if (!cache) {
+      cache = new Map(); cache.active = true
+      cache.template = { cache, key, uv: surface.uv, faces: surface.faces,
+        bytes: 128 + key.length * 2 + surface.uv.byteLength + (surface.faces.byteLength || surface.faces.length * 8) }
+      templates.push(cache); partitionCacheBytes += cache.template.bytes
+    }
+    partitionCaches.set(surface, cache)
+  }
+  partitionLru.delete(cache.template); partitionLru.set(cache.template, true)
+  const b = cell.bounds, key = [b.minimumU, b.maximumU, b.minimumV, b.maximumV].join('/')
+  let entry = cache.get(key)
+  if (!entry) {
+    entry = { owner: cache, key, bytes: 96 + key.length * 2 }
+    cache.set(key, entry); partitionCacheBytes += entry.bytes
+  }
+  partitionLru.delete(entry); partitionLru.set(entry, true)
+  return entry
+}
+function trimPartitions() {
+  while (partitionCacheBytes > PARTITION_CACHE_LIMIT && partitionLru.size) {
+    const entry = partitionLru.keys().next().value
+    partitionLru.delete(entry); partitionCacheBytes -= entry.bytes
+    if (entry.cache) {
+      const cache = entry.cache, templates = partitionTemplates.get(entry.key)
+      cache.active = false
+      templates.splice(templates.indexOf(cache), 1)
+      if (!templates.length) partitionTemplates.delete(entry.key)
+      cache.forEach(value => { partitionLru.delete(value); partitionCacheBytes -= value.bytes })
+      cache.clear()
+    } else entry.owner.delete(entry.key)
+  }
+}
+function* partitionTopology(surface, cell, entry) {
+  if (entry.topology) { ++partitionCacheHits; return entry.topology }
+  const faces = surface.faces, uv = surface.uv, bounds = cell.bounds
+  const indices = [], texture = [], anchors = [], weights = []
+  let processed = 0
+  for (const f of partitionFaces(surface, bounds)) {
+    const ids = [faces[f], faces[f + 1], faces[f + 2]]
+    const polygon = ids.map((i, j) => [uv[i * 2], uv[i * 2 + 1], +(j === 0), +(j === 1), +(j === 2)])
+    const minU = Math.min(...polygon.map(p => p[0])), maxU = Math.max(...polygon.map(p => p[0]))
+    const minV = Math.min(...polygon.map(p => p[1])), maxV = Math.max(...polygon.map(p => p[1]))
+    if (maxU > bounds.minimumU && minU < bounds.maximumU && maxV > bounds.minimumV && minV < bounds.maximumV) {
+      if (minU >= bounds.minimumU && maxU <= bounds.maximumU && minV >= bounds.minimumV && maxV <= bounds.maximumV) indices.push(...ids)
+      else {
+        let clipped = clipPolygon(polygon, 0, bounds.minimumU, true)
+        clipped = clipPolygon(clipped, 0, bounds.maximumU, false)
+        clipped = clipPolygon(clipped, 1, bounds.minimumV, true)
+        clipped = clipPolygon(clipped, 1, bounds.maximumV, false)
+        for (let i = 2; i < clipped.length; ++i) {
+          const p = clipped[0], q = clipped[i - 1], r = clipped[i]
+          if (Math.abs((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0])) < 1e-16) continue
+          for (const point of [p, q, r]) {
+            texture.push(point[0], point[1]); anchors.push(...ids); weights.push(point[2], point[3], point[4])
+          }
+        }
       }
     }
+    if (++processed % 64 === 0) yield
   }
-  return output.filter(item => item.positions.length || item.indices.length).map(item => ({
-    cell: item.cell, positions: new Float32Array(item.positions),
-    uv: new Float32Array(item.uv), indices: new Uint16Array(item.indices)
-  }))
+  const topology = { indices: new Uint16Array(indices), uv: new Float32Array(texture),
+    anchors: new Uint16Array(anchors), weights: new Float64Array(weights) }
+  entry.topology = topology
+  const bytes = topology.indices.byteLength + topology.uv.byteLength + topology.anchors.byteLength + topology.weights.byteLength
+  if (partitionLru.has(entry)) { entry.bytes += bytes; partitionCacheBytes += bytes }
+  entry.cost = topology.indices.byteLength + topology.uv.length * 10
+  trimPartitions()
+  return topology
 }
+function* partitionSteps(surface, cells) {
+  const output = []
+  for (const cell of cells) {
+    const entry = partitionEntry(surface, cell), topology = yield* partitionTopology(surface, cell, entry)
+    const positions = new Float32Array(topology.uv.length / 2 * 3)
+    for (let v = 0; v < topology.uv.length / 2; ++v) {
+      for (let axis = 0; axis < 3; ++axis) {
+        let value = 0
+        for (let j = 0; j < 3; ++j) value += topology.weights[v * 3 + j] * surface.positions[topology.anchors[v * 3 + j] * 3 + axis]
+        positions[v * 3 + axis] = value
+      }
+      if (v % 192 === 191) yield
+    }
+    if (positions.length || topology.indices.length) output.push({ cell, positions,
+      uv: topology.uv.slice(), indices: topology.indices.slice() })
+  }
+  return output
+}
+function partitionSurface(surface, cells) { return drain(partitionSteps(surface, cells)) }
+async function partitionSurfaceAsync(surface, cells, yieldWork) { return runAsync(partitionSteps(surface, cells), yieldWork) }
 function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) {
   return Object.assign({}, summary, { positions, uv,
     faces: triangles(indices, firstIndex, indexCount, positions.length / 3) })
 }
 // Count the same clipped topology without allocating position/UV buffers.
 // This cost belongs to the whole imagery cut, before requests or GPU staging.
-function partitionByteEstimate(surface, cells) {
+function* partitionCost(surface, cells) {
   let bytes = 0
-  const uv = surface.uv, faces = surface.faces
-  for (let f = 0; f < faces.length; f += 3) {
-    const polygon = [faces[f], faces[f + 1], faces[f + 2]].map(i => [uv[i * 2], uv[i * 2 + 1]])
-    const minU = Math.min(...polygon.map(p => p[0])), maxU = Math.max(...polygon.map(p => p[0]))
-    const minV = Math.min(...polygon.map(p => p[1])), maxV = Math.max(...polygon.map(p => p[1]))
-    for (const cell of cells) {
-      const b = cell.bounds
-      if (maxU <= b.minimumU || minU >= b.maximumU || maxV <= b.minimumV || minV >= b.maximumV) continue
-      if (minU >= b.minimumU && maxU <= b.maximumU && minV >= b.minimumV && maxV <= b.maximumV) {
-        bytes += 6
-        continue
+  for (const cell of cells) {
+    const entry = partitionEntry(surface, cell)
+    if (entry.cost !== undefined) { bytes += entry.cost; ++partitionCacheHits; continue }
+    let cost = 0
+    const uv = surface.uv, faces = surface.faces, b = cell.bounds
+    let processed = 0
+    for (const f of partitionFaces(surface, b)) {
+      const polygon = [faces[f], faces[f+1], faces[f+2]].map(i => [uv[i*2], uv[i*2+1]])
+      const minU=Math.min(...polygon.map(p=>p[0])),maxU=Math.max(...polygon.map(p=>p[0]))
+      const minV=Math.min(...polygon.map(p=>p[1])),maxV=Math.max(...polygon.map(p=>p[1]))
+      if (maxU>b.minimumU && minU<b.maximumU && maxV>b.minimumV && minV<b.maximumV) {
+        if (minU>=b.minimumU && maxU<=b.maximumU && minV>=b.minimumV && maxV<=b.maximumV) cost += 6
+        else {
+          let clipped=clipPolygon(polygon,0,b.minimumU,true)
+          clipped=clipPolygon(clipped,0,b.maximumU,false)
+          clipped=clipPolygon(clipped,1,b.minimumV,true)
+          clipped=clipPolygon(clipped,1,b.maximumV,false)
+          for(let i=2;i<clipped.length;++i) {
+            const p=clipped[0],q=clipped[i-1],r=clipped[i]
+            if(Math.abs((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]))>=1e-16) cost+=60
+          }
+        }
       }
-      let clipped = clipPolygon(polygon, 0, b.minimumU, true)
-      clipped = clipPolygon(clipped, 0, b.maximumU, false)
-      clipped = clipPolygon(clipped, 1, b.minimumV, true)
-      clipped = clipPolygon(clipped, 1, b.maximumV, false)
-      for (let i = 2; i < clipped.length; ++i) {
-        const p = clipped[0], q = clipped[i - 1], r = clipped[i]
-        if (Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])) >= 1e-16) bytes += 60
-      }
+      if (++processed % 64 === 0) yield
     }
+    entry.cost=cost; bytes+=cost; trimPartitions()
   }
   return bytes
 }
-function fitImageryPartitionBudget(initial, options, modelFor) {
+function partitionByteEstimate(surface, cells) { return drain(partitionCost(surface, cells)) }
+function* fitPartitionSteps(initial, options, modelFor) {
   if (!(options.maximumPartitionBytes > 0)) return initial
   const requested = options.targetPixelError || 1.25
-  const cost = plan => {
+  const cost = function* (plan) {
     const groups = new Map()
     plan.draws.forEach(draw => {
       const source = draw.sourceTexture || draw.texture
@@ -433,11 +531,11 @@ function fitImageryPartitionBudget(initial, options, modelFor) {
         minimumV: -t.offsetY / t.scale, maximumV: (1 - t.offsetY) / t.scale } })
     })
     let bytes = 0
-    groups.forEach(group => { bytes += partitionByteEstimate(group.model, Array.from(group.cells.values())) })
+    for (const group of groups.values()) bytes += yield* partitionCost(group.model, Array.from(group.cells.values()))
     return bytes
   }
   const result = Object.assign({}, initial, { draws: initial.draws.slice(), quality: Object.assign({}, initial.quality) })
-  let bytes = cost(result), limited = false
+  let bytes = yield* cost(result), limited = false
   // Capacity admission is local to a sibling group. Never replace the original
   // SSE demand with a whole-view target or clear the native refinement history.
   while (bytes > options.maximumPartitionBytes) {
@@ -475,7 +573,7 @@ function fitImageryPartitionBudget(initial, options, modelFor) {
       const old=result.draws
       const items=new Set(group.items)
       result.draws=old.filter(draw=>!items.has(draw)).concat(Array.from(merged.values()))
-      const next=cost(result)
+      const next=yield* cost(result)
       if(next<=bytes) { bytes=next;admitted=true;limited=true;break }
       result.draws=old
     }
@@ -486,7 +584,7 @@ function fitImageryPartitionBudget(initial, options, modelFor) {
   const error=result.draws.reduce((maximum,draw)=>Math.max(maximum,draw.imageryPixelError),0)
   Object.assign(result.quality,{
     targetPixelError:requested,feasiblePixelError:Math.max(requested,error),measuredMaxPixelError:error,
-    limitedByPartitionBudget:limited,limitedByBudget:result.quality.limitedByBudget||limited,
+    limitedByPartitionBudget:limited || initial.quality.limitedByPartitionBudget,limitedByBudget:result.quality.limitedByBudget||limited,
     partitionBytes:bytes,selectedTextureCount:keys.size,desiredTextureCount:keys.size,
     renderedDrawCount:result.draws.length,desiredDrawCount:result.draws.length,
     selectedLevelMinimum:levels.length?Math.min(...levels):null,
@@ -494,4 +592,9 @@ function fitImageryPartitionBudget(initial, options, modelFor) {
 
   return result
 }
-module.exports = { prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, projectionContext, partitionSurface, partitionByteEstimate, fitImageryPartitionBudget, intersectsCell }
+function fitImageryPartitionBudget(initial, options, modelFor) { return drain(fitPartitionSteps(initial, options, modelFor)) }
+async function fitImageryPartitionBudgetAsync(initial, options, modelFor, yieldWork) {
+  return runAsync(fitPartitionSteps(initial, options, modelFor), yieldWork)
+}
+function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
+module.exports = { prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, projectionContext, partitionSurface, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, intersectsCell }

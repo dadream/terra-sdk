@@ -150,38 +150,40 @@ core::vector3d uvh_from_grid(const core::grid_point& point) {
 }
 
 vector3 xyz_from_grid(const core::coordinate_transform& transform,
-                      const core::grid_point& point) {
-  return transform.xyz_from_uvh(uvh_from_grid(point));
+                      const core::grid_point& point, double height = 0.0) {
+  auto uvh = uvh_from_grid(point);
+  uvh[2] = height;
+  return transform.xyz_from_uvh(uvh);
 }
 
 oriented_box make_box(const core::grid_diamond& diamond,
-                      const core::coordinate_transform& transform) {
+                      const core::coordinate_transform& transform,
+                      double minimum_height = 0.0, double maximum_height = 0.0) {
   const vector3 normal = transform.up_from_uvh(uvh_from_grid(diamond.id()));
   const vector3 center_point = xyz_from_grid(transform, diamond.id());
   const vector3 p0 = xyz_from_grid(transform, diamond.corner(0U));
   const vector3 p1 = xyz_from_grid(
       transform, valid_fragment(diamond, 0U) ? diamond.corner(1U)
                                              : diamond.corner(3U));
-  const vector3 p2 = xyz_from_grid(transform, diamond.corner(2U));
-  const vector3 p3 = xyz_from_grid(
-      transform, valid_fragment(diamond, 1U) ? diamond.corner(3U)
-                                             : diamond.corner(1U));
 
   const vector3 direction = normalized(subtract(p1, p0));
   const vector3 x = normalized(subtract(direction, scale(normal, dot(normal, direction))));
   const vector3 z = normal;
   const vector3 y = scale(cross(x, z), -1.0);
   const std::array<vector3, 3> axes{{x, y, z}};
-  const vector3 points[] = {center_point, p0, p1, p2, p3};
-
-  vector3 minimum{{dot(points[0], axes[0]), dot(points[0], axes[1]),
-                   dot(points[0], axes[2])}};
+  const core::grid_point grid_points[] = {diamond.id(), diamond.corner(0U),
+      valid_fragment(diamond, 0U) ? diamond.corner(1U) : diamond.corner(3U), diamond.corner(2U),
+      valid_fragment(diamond, 1U) ? diamond.corner(3U) : diamond.corner(1U)};
+  vector3 minimum{{dot(center_point, axes[0]), dot(center_point, axes[1]), dot(center_point, axes[2])}};
   vector3 maximum = minimum;
-  for (const vector3& point : points) {
-    for (std::size_t axis = 0U; axis < 3U; ++axis) {
-      const double local = dot(point, axes[axis]);
-      minimum[axis] = std::min(minimum[axis], local);
-      maximum[axis] = std::max(maximum[axis], local);
+  for (const auto& grid_point : grid_points) {
+    for (const double height : {minimum_height, maximum_height}) {
+      const auto point = xyz_from_grid(transform, grid_point, height);
+      for (std::size_t axis = 0U; axis < 3U; ++axis) {
+        const double local = dot(point, axes[axis]);
+        minimum[axis] = std::min(minimum[axis], local);
+        maximum[axis] = std::max(maximum[axis], local);
+      }
     }
   }
 
@@ -246,6 +248,8 @@ struct node {
   bool blocked = false;
   std::array<bool, 2> has_fragment{{false, false}};
   oriented_box bounds;
+  double minimum_height = 0.0;
+  double maximum_height = 0.0;
 };
 
 using level_map = std::map<core::grid_point, node, morton_less>;
@@ -318,7 +322,8 @@ bool detail_is_unavailable(const selection_context& context,
 }
 
 bool refine(selection_context& context, std::size_t level,
-            const core::grid_point& id) {
+            const core::grid_point& id,
+            std::vector<std::pair<std::size_t, core::grid_point>>* affected = nullptr) {
   if (level >= context.maximum_level || level >= context.levels.size() ||
       context.node_count + 4U > context.maximum_node_count) {
     return false;
@@ -339,7 +344,7 @@ bool refine(selection_context& context, std::size_t level,
           valid_fragment(current->second.diamond, fragment)) {
         const core::grid_point parent =
             current->second.diamond.parent_id(fragment);
-        refine(context, level - 1U, parent);
+        refine(context, level - 1U, parent, affected);
       }
     }
   }
@@ -357,6 +362,7 @@ bool refine(selection_context& context, std::size_t level,
   const core::grid_diamond parent_diamond = current->second.diamond;
   const std::array<bool, 2> parent_fragments = current->second.has_fragment;
   current->second.leaf = false;
+  if (affected) affected->emplace_back(level, id);
   if (context.levels.size() == level + 1U) {
     context.levels.push_back(level_map());
   }
@@ -376,9 +382,12 @@ bool refine(selection_context& context, std::size_t level,
       if (inserted.second) {
         ++context.node_count;
         inserted.first->second.diamond = child;
-        inserted.first->second.bounds = make_box(child, context.transform);
+        inserted.first->second.minimum_height = current->second.minimum_height;
+        inserted.first->second.maximum_height = current->second.maximum_height;
+        inserted.first->second.bounds = make_box(child, context.transform, current->second.minimum_height, current->second.maximum_height);
       }
       inserted.first->second.has_fragment[child_fragment] = true;
+      if (affected) affected->emplace_back(level + 1U, child_id);
     }
   }
   return true;
@@ -534,6 +543,7 @@ struct cylindrical_lod_controller::implementation {
     std::set<resource_key> available_roots;
     std::set<resource_key> available_details;
     std::set<resource_key> unavailable_details;
+    std::vector<lod_height_range> height_ranges;
 
     resource_index() = default;
 
@@ -547,6 +557,20 @@ struct cylindrical_lod_controller::implementation {
       for (const lod_detail_key& key : resources.unavailable_details) {
         unavailable_details.emplace(key.level, key.id);
       }
+      for (const auto& range : resources.height_ranges) {
+        if (std::isfinite(range.minimum) && std::isfinite(range.maximum) && range.minimum <= range.maximum) height_ranges.push_back(range);
+      }
+      std::sort(height_ranges.begin(), height_ranges.end(), [](const lod_height_range& a, const lod_height_range& b) {
+        return a.key.level != b.key.level ? a.key.level < b.key.level : a.key.id < b.key.id;
+      });
+    }
+
+    const lod_height_range* height_range(const resource_key& key) const {
+      const auto found = std::lower_bound(height_ranges.begin(), height_ranges.end(), key,
+          [](const lod_height_range& range, const resource_key& value) {
+            return range.key.level != value.first ? range.key.level < value.first : range.key.id < value.second;
+          });
+      return found != height_ranges.end() && found->key.level == key.first && found->key.id == key.second ? &*found : nullptr;
     }
 
     bool detail_available(std::size_t level,
@@ -573,6 +597,16 @@ struct cylindrical_lod_controller::implementation {
   float planned_request = -1.0F;
   float planned_threshold = 0.0F;
   camera_snapshot planned_camera;
+  std::unique_ptr<selection_context> prediction;
+  std::set<candidate, refine_less> prediction_queue;
+  std::vector<resource_key> prediction_dirty;
+  std::map<resource_key, lod_patch> prediction_patches;
+  std::vector<lod_detail_key> prediction_unavailable;
+  double prediction_lower = 0.0, prediction_upper = 0.0, prediction_trial = 0.0;
+  std::size_t prediction_doublings = 0U, prediction_binary = 0U;
+  bool prediction_bracketed = false;
+  bool prediction_failed = false;
+  std::uint64_t planned_height_revision = 0U;
   std::size_t node_count = 0U;
   std::vector<level_map> levels;
   std::map<resource_key, lod_patch> evaluated_patches;
@@ -584,6 +618,7 @@ struct cylindrical_lod_controller::implementation {
   resource_index indexed_resources;
   bool resources_initialized = false;
   std::uint64_t resource_revision = 0U;
+  std::uint64_t height_revision = 0U;
   camera_snapshot evaluated_camera;
   float evaluated_threshold = 0.0F;
   bool view_initialized = false;
@@ -601,6 +636,11 @@ struct cylindrical_lod_controller::implementation {
 
   void reset() {
     planned_request = -1.0F;
+    prediction_failed = false;
+    prediction.reset();
+    prediction_queue.clear();
+    prediction_dirty.clear();
+    prediction_patches.clear();
     planned_capacity = 0U;
     radius = 0.0;
     patch_dimension = 0U;
@@ -617,6 +657,7 @@ struct cylindrical_lod_controller::implementation {
     indexed_resources = resource_index();
     resources_initialized = false;
     resource_revision = 0U;
+    height_revision = 0U;
     view_initialized = false;
     scanning_priorities = false;
     scan_level = 0U;
@@ -757,7 +798,7 @@ struct cylindrical_lod_controller::implementation {
 
   void synchronize_resources(const lod_resource_state& resources) {
     if (resources_initialized && resources.revision != 0U &&
-        resources.revision == resource_revision) {
+        resources.revision == resource_revision && resources.height_revision == height_revision) {
       return;
     }
     resource_index next(resources);
@@ -773,9 +814,47 @@ struct cylindrical_lod_controller::implementation {
     collect_changed(indexed_resources.available_details, next.available_details);
     collect_changed(indexed_resources.unavailable_details,
                     next.unavailable_details);
+    std::set<resource_key> height_changed;
+    for (const auto& range : next.height_ranges) {
+      const resource_key key(range.key.level, range.key.id);
+      const auto* previous = indexed_resources.height_range(key);
+      if (!previous || previous->minimum != range.minimum || previous->maximum != range.maximum) height_changed.insert(key);
+    }
     indexed_resources = std::move(next);
     resources_initialized = true;
     resource_revision = resources.revision;
+    height_revision = resources.height_revision;
+    const auto transform = core::coordinate_transform::cylindrical(radius);
+    // Apply measured ranges locally, then conservatively expand ancestors.
+    // Newly created, undecoded children inherit their parents' envelope.
+    while (!height_changed.empty()) {
+      const auto key = *height_changed.rbegin();
+      height_changed.erase(key);
+      if (key.first >= levels.size()) continue;
+      const auto found = levels[key.first].find(key.second);
+      if (found == levels[key.first].end()) continue;
+      node& value = found->second;
+      const auto* measured = indexed_resources.height_range(key);
+      if (measured != nullptr) {
+        value.minimum_height = value.leaf ? measured->minimum : std::min(value.minimum_height, measured->minimum);
+        value.maximum_height = value.leaf ? measured->maximum : std::max(value.maximum_height, measured->maximum);
+      }
+      value.bounds = make_box(value.diamond, transform, value.minimum_height, value.maximum_height);
+      dirty_nodes.insert(key);
+      if (key.first == 0U) continue;
+      for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
+        if (!valid_fragment(value.diamond, fragment)) continue;
+        const resource_key parent_key(key.first - 1U, value.diamond.parent_id(fragment));
+        const auto parent = levels[parent_key.first].find(parent_key.second);
+        if (parent == levels[parent_key.first].end()) continue;
+        node& ancestor = parent->second;
+        if (value.minimum_height < ancestor.minimum_height || value.maximum_height > ancestor.maximum_height) {
+          ancestor.minimum_height = std::min(ancestor.minimum_height, value.minimum_height);
+          ancestor.maximum_height = std::max(ancestor.maximum_height, value.maximum_height);
+          height_changed.insert(parent_key);
+        }
+      }
+    }
     // Data arrival changes readiness, not projected error. Do not rescan the
     // model or invalidate mesh resources just because a record arrived.
     for (const resource_key& key : changed) {
@@ -939,7 +1018,15 @@ struct cylindrical_lod_controller::implementation {
         if (inserted.second) {
           ++node_count;
           inserted.first->second.diamond = child;
-          inserted.first->second.bounds = make_box(child, transform);
+          inserted.first->second.minimum_height = current->second.minimum_height;
+          inserted.first->second.maximum_height = current->second.maximum_height;
+          const auto* measured = indexed_resources.height_range(resource_key(level + 1U, child.id()));
+          if (measured != nullptr) {
+            inserted.first->second.minimum_height = measured->minimum;
+            inserted.first->second.maximum_height = measured->maximum;
+          }
+          inserted.first->second.bounds = make_box(child, transform,
+              inserted.first->second.minimum_height, inserted.first->second.maximum_height);
         }
         inserted.first->second.has_fragment[child_fragment] = true;
         dirty_node_and_parents(level + 1U, child.id());
@@ -1188,8 +1275,101 @@ struct cylindrical_lod_controller::implementation {
     result.budget_exhausted = true;
     result.change_count = changes;
     result.priority_update_count = priority_updates;
-    result.pending_priority_update_count = scan_remaining + dirty_nodes.size();
+    result.pending_priority_update_count = prediction ? prediction_dirty.size() : scan_remaining + dirty_nodes.size();
     return result;
+  }
+
+  void start_prediction() {
+    prediction.reset(new selection_context(radius, patch_dimension, planned_camera,
+        maximum_level, admission_node_count, prediction_unavailable));
+    prediction_queue.clear();
+    prediction_dirty.clear();
+    for (const auto& root : core::cylindrical_roots()) {
+      node value;
+      value.diamond = root;
+      value.has_fragment = {{true, true}};
+      const auto actual = levels[0U].find(root.id());
+      if (actual != levels[0U].end()) {
+        value.minimum_height = actual->second.minimum_height;
+        value.maximum_height = actual->second.maximum_height;
+      }
+      value.bounds = make_box(root, prediction->transform, value.minimum_height, value.maximum_height);
+      prediction->levels[0U].emplace(root.id(), value);
+      ++prediction->node_count;
+      prediction_dirty.emplace_back(0U, root.id());
+    }
+  }
+
+  bool advance_prediction(const lod_update_budget& budget, const step_clock& clock,
+                          std::size_t& work) {
+    while (prediction) {
+      if (work >= budget.maximum_priority_update_count || clock.expired()) return false;
+      if (!prediction_dirty.empty()) {
+        const auto key = prediction_dirty.back();
+        prediction_dirty.pop_back();
+        ++work;
+        node& value = prediction->levels[key.first].at(key.second);
+        if (!value.leaf) continue;
+        const auto* measured = indexed_resources.height_range(key);
+        if (measured != nullptr) {
+          value.minimum_height = measured->minimum;
+          value.maximum_height = measured->maximum;
+          value.bounds = make_box(value.diamond, prediction->transform, value.minimum_height, value.maximum_height);
+        }
+        lod_patch patch = fixed_patch(key.first, value);
+        const auto cached = prediction_patches.find(key);
+        if (cached == prediction_patches.end()) {
+          patch = priority(key.first, value, *prediction);
+          prediction_patches.emplace(key, patch);
+        } else patch.priority = cached->second.priority;
+        if (patch.priority > static_cast<float>(prediction_trial) * 0.75F)
+          prediction_queue.insert(make_candidate(patch, static_cast<float>(prediction_trial) * 0.75F));
+        continue;
+      }
+      ++work;
+      while (!prediction_queue.empty()) {
+        const auto& top = *prediction_queue.begin();
+        const auto& state = prediction->levels[top.level].at(top.id);
+        if (state.leaf && !state.blocked) break;
+        prediction_queue.erase(prediction_queue.begin());
+      }
+      const bool fits = prediction_queue.empty();
+      if (!fits && prediction->node_count + 4U <= admission_node_count) {
+        const auto next = *prediction_queue.begin();
+        prediction_queue.erase(prediction_queue.begin());
+        if (!::terra::frame::refine(*prediction, next.level, next.id, &prediction_dirty)) {
+          if (prediction->node_count + 4U <= admission_node_count) {
+            prediction->levels[next.level].at(next.id).blocked = true;
+            continue;
+          }
+        } else continue;
+      }
+      if (!prediction_bracketed) {
+        if (!fits) {
+          prediction_lower = prediction_trial;
+          prediction_upper = prediction_trial * 2.0;
+          if (++prediction_doublings > 32U) { prediction_failed = true; prediction.reset(); return false; }
+        } else {
+          if (prediction_upper == planned_request) {
+            planned_threshold = planned_request;
+            prediction.reset();
+            return true;
+          }
+          prediction_bracketed = true;
+        }
+      } else {
+        if (fits) prediction_upper = prediction_trial; else prediction_lower = prediction_trial;
+        if (++prediction_binary == 6U) {
+          planned_threshold = static_cast<float>(prediction_upper);
+          prediction.reset();
+          return true;
+        }
+      }
+      prediction_trial = prediction_bracketed ?
+          (prediction_lower + prediction_upper) * 0.5 : prediction_upper;
+      start_prediction();
+    }
+    return true;
   }
 
   lod_cut update_step(float threshold, const camera_snapshot& camera,
@@ -1205,45 +1385,42 @@ struct cylindrical_lod_controller::implementation {
         : std::min(maximum_node_count, budget.maximum_node_count);
     if (admission_node_count < 8U) return lod_cut();
     const float requested_threshold = threshold;
+    const bool resources_changed = !resources_initialized || resources.revision == 0U ||
+        resources.revision != resource_revision || resources.height_revision != height_revision;
+    synchronize_resources(resources);
+    std::size_t priority_updates = 0U;
     if (budget.maximum_node_count != 0U) {
       if (planned_request != threshold || planned_capacity != admission_node_count ||
+          planned_height_revision != height_revision ||
           planned_camera.position != camera.position || planned_camera.clip_planes != camera.clip_planes) {
-        // Reserve the controller's 0.75 coarsening hysteresis in the capacity
-        // prediction. Old topology can then release space before refinement.
-        float lower = threshold;
-        float upper = threshold;
-        auto fits = [&](float candidate) {
-          return select_procedural_cylindrical_lod(radius, patch_dimension,
-              candidate * 0.75F, camera, maximum_level, admission_node_count).complete;
-        };
-        bool feasible = fits(upper);
-        for (std::size_t attempt = 0U; !feasible && attempt < 32U; ++attempt) {
-          lower = upper;
-          upper *= 2.0F;
-          feasible = fits(upper);
-        }
-        if (!feasible) return lod_cut();
-        if (upper != threshold) {
-          for (std::size_t attempt = 0U; attempt < 6U; ++attempt) {
-            const float middle = (lower + upper) * 0.5F;
-            if (fits(middle)) upper = middle; else lower = middle;
-          }
-        }
+        prediction.reset();
+        planned_camera = camera;
         planned_request = threshold;
         planned_capacity = admission_node_count;
-        planned_camera = camera;
-        planned_threshold = upper;
+        planned_height_revision = height_revision;
+        prediction_patches.clear();
+        prediction_lower = prediction_upper = prediction_trial = threshold;
+        prediction_doublings = prediction_binary = 0U;
+        prediction_bracketed = false;
+        prediction_failed = false;
+        start_prediction();
+      }
+      if (prediction_failed) return lod_cut();
+      if (!advance_prediction(budget, clock, priority_updates)) {
+        if (prediction_failed) return lod_cut();
+        auto retained = retained_cut(0U, priority_updates);
+        retained.requested_threshold = requested_threshold;
+        retained.feasible_threshold = std::max(requested_threshold, planned_threshold);
+        return retained;
       }
       threshold = planned_threshold;
     }
     if (!same_view(threshold, camera)) {
       start_priority_scan(threshold, camera);
     }
-    synchronize_resources(resources);
     selection_context view(radius, patch_dimension, evaluated_camera,
                            maximum_level, maximum_node_count,
                            resources.unavailable_details);
-    std::size_t priority_updates = 0U;
     std::size_t changes = 0U;
     const auto with_capacity = [&](lod_cut cut) {
       cut.requested_threshold = requested_threshold;
@@ -1252,6 +1429,13 @@ struct cylindrical_lod_controller::implementation {
       cut.node_count = node_count;
       return cut;
     };
+    if (!resources_changed && published_cut.converged && !scanning_priorities && dirty_nodes.empty()) {
+      auto cached = with_capacity(published_cut);
+      cached.change_count = 0U;
+      cached.priority_update_count = priority_updates;
+      cached.budget_exhausted = false;
+      return cached;
+    }
     if (!flush_priorities(view, budget, clock, priority_updates)) {
       return with_capacity(retained_cut(changes, priority_updates));
     }

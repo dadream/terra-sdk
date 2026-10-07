@@ -113,6 +113,17 @@ async function main() {
       Object.assign({}, imagery, { maximumTextures: 128 }))
     assert.strictEqual(independent.sequence, packet.frame.sequence)
     assert(independent.imageryPlan.quality.selectedTextureCount <= 128)
+    let progressive = independent, continuations = 0
+    while (progressive.imageryPlan.quality.planningComplete === false) {
+      progressive = await client.planImagery(packet.frame.sequence, Object.assign({}, imagery, { maximumTextures: 128 }))
+      assert(++continuations < 256, 'Independent imagery did not converge')
+    }
+    assert(progressive.imageryPlan.quality.meetsTarget || progressive.imageryPlan.quality.limitedByBudget,
+      'Imagery stopped before satisfying or explaining its original demand')
+    const superseded = await client.send({ type: 'imagery', sequence: packet.frame.sequence,
+      imagery, camera: Object.assign({}, client.camera, client.target), viewport: client.viewport,
+      viewRevision: client.viewRevision - 1 })
+    assert.strictEqual(superseded.superseded, true, 'Obsolete camera work was not superseded')
     assert.strictEqual(frames.copiedBytes, copied, 'Imagery continuation copied unchanged terrain')
     assert.strictEqual(independent.additions, undefined, 'Imagery continuation produced a terrain candidate')
     await assert.rejects(client.planImagery(packet.frame.sequence-1, imagery), /Stale Worker imagery/)

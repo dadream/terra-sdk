@@ -294,7 +294,8 @@ class TerraAbi {
     try {
       let result = steps.next()
       while (!result.done) {
-        await new Promise(resolve => setTimeout(resolve, 0))
+        if (options && options.yieldWork) await options.yieldWork()
+        else await new Promise(resolve => setTimeout(resolve, 0))
         result = steps.next()
       }
       return result.value
@@ -304,6 +305,7 @@ class TerraAbi {
   *imagerySteps(draws, measureDraw, options) {
     common.invariant(this.imageryLayout, 'Core imagery planning is unavailable')
     const value = options || {}, descriptor = value.descriptor || {}
+    if (value.continuation) return this.continueImagery(draws, value)
     const signature = JSON.stringify(descriptor)
     if (this.imagerySignature !== signature || value.resetHistory) {
       this.resetImagery()
@@ -329,7 +331,6 @@ class TerraAbi {
     try {
       const optionPointer = alloc(32), surfacePointer = alloc(surfaces.length * 48)
       const regionPointer = alloc(regions.length * 40), hullPointer = alloc(hull.length * 16)
-      const qualityPointer = alloc(48)
       let view = this.module.refreshMemory().dataView
       view.setUint32(optionPointer, 32, true); view.setUint32(optionPointer + 4, 2, true)
       view.setUint32(optionPointer + 8, descriptor.tile_size || 256, true)
@@ -360,14 +361,31 @@ class TerraAbi {
       requireStatus(this.module.call(method, this.context, optionPointer,
         surfacePointer, surfaces.length, regionPointer, regions.length, hullPointer, hull.length),
       method)
+      this.imagerySourceDrawCount = surfaces.length
       if (value.incremental) {
         const done = alloc(4)
+        let rounds = 0
         do {
           requireStatus(this.module.call('terra_step_imagery', this.context, 16, 64, 4, done), 'terra_step_imagery')
-          if (this.module.refreshMemory().dataView.getUint32(done, true)) break
+          if (this.module.refreshMemory().dataView.getUint32(done, true) || ++rounds >= (value.maximumRounds || Infinity)) break
           yield
         } while (true)
       }
+      return this.readImageryPlan(draws, value)
+    } finally { pointers.forEach(pointer => this.free(pointer)) }
+  }
+
+  continueImagery(draws, options) {
+    const pointer = this.alloc(4)
+    try {
+      requireStatus(this.module.call('terra_step_imagery', this.context, 16, 64, 4, pointer), 'terra_step_imagery')
+      return this.readImageryPlan(draws, options)
+    } finally { this.free(pointer) }
+  }
+
+  readImageryPlan(draws, value) {
+    const qualityPointer = this.alloc(48)
+    try {
       const buffer = this.copyVector('terra_get_imagery_draws', 32)
       const output = new DataView(buffer), result = []
       const selectedLevels = []
@@ -383,7 +401,7 @@ class TerraAbi {
           imageryClipCell: tile.level > source.texture.level, imageryCoverageDraw: false,
           imageryPixelError: error, imageryPriority: error, imageryDesiredLevel: tile.level }))
       }
-      view = this.module.refreshMemory().dataView
+      let view = this.module.refreshMemory().dataView
       view.setUint32(qualityPointer, 48, true)
       requireStatus(this.module.call('terra_get_imagery_quality', this.context, qualityPointer), 'terra_get_imagery_quality')
       view = this.module.refreshMemory().dataView
@@ -392,22 +410,40 @@ class TerraAbi {
       const maximum = view.getFloat64(qualityPointer + 24, true)
       const textureCount = view.getUint32(qualityPointer + 32, true)
       const flags = view.getUint32(qualityPointer + 44, true)
-      result.forEach(draw => { draw.imageryCapacityCoarsened = !!(flags & 3) && draw.imageryPixelError > requested })
+      result.forEach(draw => { draw.imageryCapacityCoarsened = !!(flags & 19) && draw.imageryPixelError > requested })
       return { draws: result, coverageDraws: [], levels: new Set(), quality: {
         targetPixelError: requested, feasiblePixelError: feasible, measuredMaxPixelError: maximum,
-        sourceDrawCount: surfaces.length, renderedDrawCount: result.length, desiredDrawCount: result.length,
+        sourceDrawCount: this.imagerySourceDrawCount, renderedDrawCount: result.length, desiredDrawCount: result.length,
         selectedTextureCount: textureCount, desiredTextureCount: textureCount,
         maximumTextureCount: value.maximumTextures || 214, desiredTextureCountIsUpperBound: false,
         selectedLevelMinimum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.min(a, b)) : null,
         selectedLevelMaximum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.max(a, b)) : null,
         clippedDrawCount: result.filter(draw => draw.imageryClipCell).length,
         coarsenedDrawCount: result.filter(draw => draw.texture.level < draw.sourceTexture.level).length,
-        coverageDrawCount: 0, coverageGuaranteed: true, limitedByBudget: !!(flags & 3),
+        coverageDrawCount: 0, coverageGuaranteed: true, limitedByBudget: !!(flags & 19),
+        planningComplete: !(flags & 32), limitedByPartitionBudget: !!(flags & 16),
         limitedByTextureBudget: !!(flags & 1), limitedByLevel: !!(flags & 4), limitedByProjection: !!(flags & 8),
         meetsTarget: maximum <= requested * 1.001, spatialCut: true, planner: 'terra-core',
         cachedNodeCount: view.getUint32(qualityPointer + 40, true)
       } }
-    } finally { pointers.forEach(pointer => this.free(pointer)) }
+    } finally { this.free(qualityPointer) }
+  }
+
+  acceptImagery(plan, epoch) {
+    if (typeof this.exports.terra_accept_imagery !== 'function') return
+    const tiles = plan ? Array.from(new Map(plan.draws.map(draw => [common.textureKeyString(draw.texture), draw.texture])).values()) : []
+    const pointer = tiles.length ? this.alloc(tiles.length * 32) : 0
+    try {
+      const view = this.module.refreshMemory().dataView
+      tiles.forEach((tile, i) => {
+        const offset = pointer + i * 32
+        view.setUint32(offset, 32, true); view.setUint32(offset + 4, 0, true)
+        view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.matrix, true)
+        view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
+        view.setFloat64(offset + 24, 0, true)
+      })
+      requireStatus(this.module.call('terra_accept_imagery', this.context, pointer, tiles.length, epoch), 'terra_accept_imagery')
+    } finally { if (pointer) this.free(pointer) }
   }
 
   resetImagery() {
@@ -1108,6 +1144,7 @@ class TerraGlobeRuntime {
     this.cameraRefreshTimer = null
     this.interactionRefreshTimer = null
     this.terrainRefreshTimer = null
+    this.imageryContinuationTimer = null
     this.terrainRefreshStartedAt = 0
     this.interactionActive = false
     this.cameraPreviewDirty = false
@@ -1929,6 +1966,14 @@ class TerraGlobeRuntime {
     }
   }
 
+  scheduleImageryContinuation() {
+    if (this.destroyed || this.paused || this.imageryContinuationTimer !== null) return
+    this.imageryContinuationTimer = setTimeout(() => {
+      this.imageryContinuationTimer = null
+      this.refreshImagery()
+    }, 16)
+  }
+
   async refreshImagery() {
     if (this.destroyed || this.paused) return
     if (!this.abi || !this.abi.isWorker || !this.renderer.setImageryPlan) {
@@ -1937,11 +1982,11 @@ class TerraGlobeRuntime {
       return
     }
     if (this.imageryRefreshing) { this.imageryRefreshPending = true; return }
-    if (this.refreshing || this.meshFrames.candidate || this.cameraPreviewDirty) {
+    if (this.refreshing || this.cameraPreviewDirty) {
       this.imageryRefreshPending = true
       return
     }
-    const surface = this.meshFrames.presented
+    const surface = this.meshFrames.candidate || this.meshFrames.presented
     if (!surface) return
     const revision = this.cameraRevision, source = this.imageryRevision || 0
     const options = this.renderer.imageryPlanningOptions(), signature = JSON.stringify(options)
@@ -1949,10 +1994,12 @@ class TerraGlobeRuntime {
     this.imageryRefreshPending = false
     try {
       const result = await this.abi.planImagery(surface.frame.sequence, options)
+      if (result.superseded) { this.imageryRefreshPending = true; return }
       if (this.destroyed || this.paused || revision !== this.cameraRevision || source !== (this.imageryRevision || 0) ||
-          surface !== this.meshFrames.presented || this.meshFrames.candidate ||
+          (surface !== this.meshFrames.presented && surface !== this.meshFrames.candidate) ||
           signature !== JSON.stringify(this.renderer.imageryPlanningOptions())) return
       this.renderer.setImageryPlan(result.sequence, result.imageryPlan, result.measurements)
+      if (result.imageryPlan && result.imageryPlan.quality.planningComplete === false) this.scheduleImageryContinuation()
       this.scheduleRender()
     } catch (error) {
       if (!this.destroyed) this.diagnostic('imagery_refresh_failed', { message: error.message })
@@ -2013,6 +2060,7 @@ class TerraGlobeRuntime {
           updateBudget, this.meshFrames,
           this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
         if (this.destroyed) return
+        if (packet.superseded) { this.refreshPending = true; return }
         if (this.paused || revision !== this.cameraRevision) {
           await this.abi.discardFrame(packet.frame.sequence)
           this.refreshPending = true
@@ -2041,6 +2089,7 @@ class TerraGlobeRuntime {
         this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
           meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements)
         if (draws.length === 0) this.presentMeshFrame(frame.sequence)
+        if (meshFrame.imageryPlan && meshFrame.imageryPlan.quality.planningComplete === false) this.imageryRefreshPending = true
       } else {
         this.renderer.setFrame(frame, draws, positions, textureUv, indices)
       }
@@ -2462,6 +2511,8 @@ class TerraGlobeRuntime {
     if (this.renderer.setPaused) this.renderer.setPaused(true)
     this.cancelInteractionRefresh()
     this.cancelAnimation()
+    clearTimeout(this.imageryContinuationTimer)
+    this.imageryContinuationTimer = null
   }
 
   resume() {
@@ -2481,6 +2532,8 @@ class TerraGlobeRuntime {
   }
 
   destroy() {
+    clearTimeout(this.imageryContinuationTimer)
+    this.imageryContinuationTimer = null
     this.cancelAnimation()
     this.cancelCameraRefresh()
     this.cancelInteractionRefresh()

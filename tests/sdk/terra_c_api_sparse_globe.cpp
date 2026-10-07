@@ -151,6 +151,35 @@ int main(int argc, char** argv) {
 
     terra_destroy(context);
 
+    // A response can arrive while a newer cut is being prepared in the Worker,
+    // before that cut's request frontier has reached the main thread.
+    context = terra_create();
+    require_ok(terra_load_manifest(context, &dataset), "load late-response manifest");
+    require_ok(terra_set_viewport(context, &viewport), "set late-response viewport");
+    require_ok(terra_update(context, 0.0025F), "issue late-response requests");
+    const auto issued = requests(context);
+    const auto other = std::find_if(issued.begin(), issued.end(), [&detail_key](const terra_request_v1& request) {
+      return request.kind == TERRA_REQUEST_DETAIL && !same_key(request.key, detail_key.level,
+          detail_key.i, detail_key.j, detail_key.k);
+    });
+    require(other != issued.end(), "missing second late detail request");
+    require_ok(terra_update(context, 1.0F), "replace request frontier");
+    require(find_root_zero(requests(context), TERRA_REQUEST_DETAIL) == nullptr,
+            "late detail fixture remained in the current frontier");
+    require_ok(terra_submit_record(context, TERRA_REQUEST_DETAIL, &detail_key,
+        detail_bytes.data(), detail_bytes.size()), "accept previously issued detail response");
+    require_ok(terra_fail_record(context, other->kind, &other->key), "accept previously issued failure");
+    auto unrequested = detail_key;
+    unrequested.level = 20U;
+    require(terra_submit_record(context, TERRA_REQUEST_DETAIL, &unrequested,
+        detail_bytes.data(), detail_bytes.size()) == TERRA_STATUS_NOT_FOUND,
+        "unsolicited detail was admitted by request history");
+    require_ok(terra_load_manifest(context, &dataset), "reset late-response dataset");
+    require(terra_submit_record(context, TERRA_REQUEST_DETAIL, &detail_key,
+        detail_bytes.data(), detail_bytes.size()) == TERRA_STATUS_NOT_FOUND,
+        "request history survived the dataset reset");
+    terra_destroy(context);
+
     // Invisible resident leaves must not inflate the draw payload. Root
     // coverage remains exported independently for camera previews.
     context = terra_create();

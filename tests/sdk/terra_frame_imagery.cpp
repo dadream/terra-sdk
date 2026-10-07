@@ -117,6 +117,31 @@ int main() {
   const auto recovered = controller.plan({quiet, urgent}, budget);
   require(recovered.maximum_pixel_error <= 1.0 && !recovered.limited_by_texture_budget,
           "capacity recovery did not resume the unmet original precision demand");
+  controller.clear();
+  const auto retained = controller.plan({whole}, budget);
+  require(controller.begin({whole}, budget), "retained cut could not refresh its measurements");
+  std::size_t repeated_changes = 0U;
+  do {
+    stepped = controller.update_step(3U, 7U, 0.0);
+    repeated_changes += stepped.change_count;
+  } while (!stepped.decisions_complete);
+  require(tiles(stepped) == tiles(retained) && repeated_changes == 0U,
+          "unchanged measurements reconstructed the actual texture topology");
+  std::vector<terra::core::wmts_tile_key> accepted;
+  accepted.emplace_back(3, 4, 0, 0);
+  for (const auto& draw : retained.draws) {
+    if (draw.tile.row < 2 && draw.tile.column < 2) continue;
+    accepted.push_back(draw.tile);
+  }
+  require(controller.accept_cut(accepted, 1U), "partition admission could not update the actual cut");
+  const auto denied = controller.plan({whole}, budget);
+  require(denied.limited_by_partition_budget && denied.pending_refinement_count > 0U &&
+              denied.selected_texture_count == retained.selected_texture_count - 3U,
+          "partition-denied demand was forgotten or immediately repeated");
+  require(controller.accept_cut({}, 2U), "resource epoch could not wake denied demand");
+  const auto resumed = controller.plan({whole}, budget);
+  require(tiles(resumed) == tiles(retained) && !resumed.limited_by_partition_budget,
+          "freed capacity did not resume the original texture precision");
   budget.requested_pixel_error = -1.0;
   require(!controller.plan({whole}, budget).complete, "invalid imagery budget was accepted");
   return 0;

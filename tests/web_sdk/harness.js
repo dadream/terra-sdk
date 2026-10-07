@@ -401,6 +401,20 @@
   }
 
   function finish(report) {
+    if (!report.passed && runtime && runtime.renderer) {
+      const r = runtime.renderer
+      report.pendingWork = { refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
+        imageryRefreshing: runtime.imageryRefreshing, imageryRefreshPending: runtime.imageryRefreshPending,
+        candidate: runtime.meshFrames.candidate && runtime.meshFrames.candidate.frame.sequence,
+        displayed: r.displaySurface && r.displaySurface.current.frame.sequence,
+        workerMessages: runtime.abi.pending && runtime.abi.pending.size,
+        partitionActive: r.partitionActive && { key: r.partitionActive.geometry.key, cells: r.partitionActive.cells },
+        partitionQueue: r.partitionQueue.map(job => ({ key: job.geometry.key, cells: job.cells })),
+        partitionUploads: r.partitionUploads.map(job => ({ key: job.geometry.key, cells: job.cells.length })),
+        geometry: r.geometry.values().map(g => ({ key: g.key,
+          pending: Array.from(g.partitionPending || []), blocked: Array.from(g.partitionBlocked || []),
+          partitions: g.partitions && g.partitions.size })) }
+    }
     window.__terraWebEvidence = report
     resultElement.textContent = JSON.stringify(report)
     summaryElement.textContent = JSON.stringify(report, null, 2)

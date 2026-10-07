@@ -76,6 +76,7 @@ struct imagery_controller::implementation {
     std::uint64_t children_revision = 0U;
     std::vector<node*> children;
     node* parent = nullptr;
+    bool split = false;
   };
   std::map<std::string, node> nodes;
   std::set<std::string> previous_splits;
@@ -92,12 +93,23 @@ struct imagery_controller::implementation {
   std::set<std::string> splits;
   std::size_t draws = 0U;
   bool valid = false;
+  bool measuring_cut = false;
+  std::vector<node*> roots;
+  std::vector<node*> measuring;
+  std::map<std::string, node*> measured_leaves;
+  std::set<std::string> measured_splits;
+  std::size_t measured_draws = 0U;
+  std::uint64_t admission_revision = 0U;
+  std::map<std::string, double> partition_blocked;
+  std::string prune_position;
 
   void enqueue(node& value, bool restore = true) {
     const auto key = tile_key(value.tile);
     const bool retained = previous_splits.count(key) != 0U;
     if (value.error <= budget.requested_pixel_error * (retained ? 0.8 : 1.0)) return;
     if (value.tile.level >= static_cast<int>(budget.maximum_level)) return;
+    const auto blocked = partition_blocked.find(key);
+    if (blocked != partition_blocked.end() && value.error <= blocked->second * 1.1) return;
     if (retained && restore) restoring.emplace(-value.error, key);
     else if (std::isfinite(value.error)) refining.emplace(-value.error, key);
   }
@@ -182,9 +194,11 @@ struct imagery_controller::implementation {
     result.feasible_pixel_error = budget.requested_pixel_error;
     ++revision;
     valid = false;
-    refining.clear(); restoring.clear(); coarsening.clear(); leaves.clear(); splits.clear(); draws = 0U;
+    refining.clear(); restoring.clear(); coarsening.clear();
+    measuring_cut = true;
+    roots.clear(); measuring.clear(); measured_leaves.clear(); measured_splits.clear(); measured_draws = 0U;
     this->surfaces = input; this->budget = limits;
-    std::map<std::string, std::pair<core::wmts_tile_key, std::vector<reference>>> roots;
+    std::map<std::string, std::pair<core::wmts_tile_key, std::vector<reference>>> root_inputs;
     for (std::size_t i = 0U; i < surfaces.size(); ++i) {
       const auto& surface = surfaces[i];
       if (!surface.source.is_valid() || surface.source.level > 28) return false;
@@ -201,20 +215,76 @@ struct imagery_controller::implementation {
         ref.regions.push_back(r);
       }
       if (ref.regions.empty()) continue;
-      auto& entry = roots[tile_key(root)];
+      auto& entry = root_inputs[tile_key(root)];
       entry.first = root;
       entry.second.push_back(std::move(ref));
     }
-    for (auto& root : roots) {
+    std::size_t root_draws = 0U;
+    for (auto& root : root_inputs) {
       node& value = measure(root.second.first, std::move(root.second.second), surfaces, budget);
       value.parent = nullptr;
-      leaves.emplace(root.first, &value);
-      draws += value.refs.size();
-      enqueue(value);
+      this->roots.push_back(&value);
+      measuring.push_back(&value);
+      root_draws += value.refs.size();
     }
-    if (leaves.size() > budget.maximum_texture_count || draws > budget.maximum_draw_count) return false;
+    if (this->roots.size() > budget.maximum_texture_count || root_draws > budget.maximum_draw_count) return false;
     quality = result;
     valid = true;
+    return true;
+  }
+
+  void collapse(node& value) {
+    const auto key = tile_key(value.tile);
+    for (auto* child : value.children) {
+      const auto child_key = tile_key(child->tile);
+      leaves.erase(child_key);
+      refining.erase({-child->error, child_key});
+      restoring.erase({-child->error, child_key});
+      draws -= child->refs.size();
+    }
+    leaves[key] = &value;
+    draws += value.refs.size();
+    value.split = false;
+    splits.erase(key);
+    enqueue(value, false);
+    refresh_coarsening(value.parent);
+  }
+
+  bool accept_cut(const std::vector<core::wmts_tile_key>& tiles, std::uint64_t epoch) {
+    if (epoch != admission_revision) {
+      admission_revision = epoch;
+      partition_blocked.clear();
+      if (!measuring_cut) for (const auto& leaf : leaves) enqueue(*leaf.second);
+    }
+    if (tiles.empty()) return true;
+    if (!valid || measuring_cut) return false;
+    for (const auto& tile : tiles) {
+      const auto found = nodes.find(tile_key(tile));
+      if (found == nodes.end() || found->second.revision != revision) return false;
+    }
+    for (const auto& tile : tiles) {
+      node& value = nodes.at(tile_key(tile));
+      if (!value.split) continue;
+      std::vector<node*> pending{&value};
+      while (!pending.empty()) {
+        node& child = *pending.back(); pending.pop_back();
+        const auto child_key = tile_key(child.tile);
+        const auto leaf = leaves.find(child_key);
+        if (leaf != leaves.end()) { draws -= child.refs.size(); leaves.erase(leaf); }
+        if (child.split && child.children_revision == revision) pending.insert(pending.end(), child.children.begin(), child.children.end());
+        child.split = false;
+        splits.erase(child_key);
+        refining.erase({-child.error, child_key});
+        restoring.erase({-child.error, child_key});
+        coarsening.erase({child.error, child_key});
+      }
+      const auto key = tile_key(tile);
+      leaves[key] = &value;
+      draws += value.refs.size();
+      partition_blocked[key] = value.error;
+      refresh_coarsening(value.parent);
+    }
+    previous_splits = splits;
     return true;
   }
 
@@ -224,7 +294,45 @@ struct imagery_controller::implementation {
     if (!valid) return imagery_cut();
     const double started = milliseconds();
     std::size_t changes = 0U, priorities = 0U;
-    while ((!restoring.empty() || !refining.empty()) && changes < maximum_changes &&
+    const auto time_left = [&]() { return maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds; };
+    while (!measuring.empty() && priorities < maximum_priorities && time_left()) {
+      node& value = *measuring.back();
+      measuring.pop_back();
+      ++priorities;
+      const auto key = tile_key(value.tile);
+      if (value.split && value.tile.level < static_cast<int>(budget.maximum_level)) {
+        const auto descendants = children(value, surfaces, budget);
+        if (!descendants.empty()) {
+          measured_splits.insert(key);
+          measuring.insert(measuring.end(), descendants.begin(), descendants.end());
+          continue;
+        }
+      }
+      value.split = false;
+      measured_leaves[key] = &value;
+      measured_draws += value.refs.size();
+    }
+    if (measuring_cut && measuring.empty()) {
+      measuring_cut = false;
+      leaves.swap(measured_leaves);
+      measured_leaves.clear();
+      splits.swap(measured_splits);
+      measured_splits.clear();
+      draws = measured_draws;
+      for (const auto& leaf : leaves) {
+        enqueue(*leaf.second);
+        refresh_coarsening(leaf.second->parent);
+      }
+    }
+    while (!measuring_cut && !coarsening.empty() && changes < maximum_changes && time_left()) {
+      node& value = nodes.at(coarsening.begin()->second);
+      if (leaves.size() <= budget.maximum_texture_count && draws <= budget.maximum_draw_count &&
+          value.error >= budget.requested_pixel_error * 0.8) break;
+      coarsening.erase(coarsening.begin());
+      collapse(value);
+      ++changes;
+    }
+    while (!measuring_cut && (!restoring.empty() || !refining.empty()) && changes < maximum_changes &&
            priorities < maximum_priorities &&
            (maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds)) {
       auto& queue = restoring.empty() ? refining : restoring;
@@ -245,25 +353,14 @@ struct imagery_controller::implementation {
             coarsening.begin()->first < value.error * 0.8) {
           node& coarse = nodes.at(coarsening.begin()->second);
           coarsening.erase(coarsening.begin());
-          for (auto* child : coarse.children) {
-            const auto child_key = tile_key(child->tile);
-            leaves.erase(child_key);
-            refining.erase({-child->error, child_key});
-            restoring.erase({-child->error, child_key});
-            draws -= child->refs.size();
-          }
-          const auto coarse_key = tile_key(coarse.tile);
-          leaves.emplace(coarse_key, &coarse);
-          draws += coarse.refs.size();
-          splits.erase(coarse_key);
-          enqueue(coarse, false);
-          refresh_coarsening(coarse.parent);
+          collapse(coarse);
           refining.emplace(-value.error, key);
           ++changes;
         }
         continue;
       }
       leaves.erase(key);
+      value.split = true;
       for (node* child : children_of_node) {
         leaves[tile_key(child->tile)] = child;
         enqueue(*child);
@@ -274,22 +371,27 @@ struct imagery_controller::implementation {
       refresh_coarsening(value.parent);
       ++changes;
     }
-    result.decisions_complete = restoring.empty() && refining.empty();
+    const bool rebuilding = measuring_cut || leaves.size() > budget.maximum_texture_count || draws > budget.maximum_draw_count;
+    result.decisions_complete = !rebuilding && restoring.empty() && refining.empty();
     result.change_count = changes;
     result.priority_update_count = priorities;
     result.pending_refinement_count = restoring.size() + refining.size();
-    for (const auto& leaf : leaves) {
-      const node& value = *leaf.second;
+    std::vector<node*> visible;
+    if (rebuilding) visible.assign(roots.begin(), roots.end());
+    else for (const auto& leaf : leaves) visible.push_back(leaf.second);
+    for (auto* current : visible) {
+      const node& value = *current;
       result.maximum_pixel_error = std::max(result.maximum_pixel_error, value.error);
       if (value.error > budget.requested_pixel_error && std::isfinite(value.error)) {
         if (value.tile.level >= static_cast<int>(budget.maximum_level)) result.limited_by_level = true;
         else if (result.decisions_complete) {
-          const auto descendants = children(*leaf.second, surfaces, budget);
+          const auto descendants = children(*current, surfaces, budget);
           std::size_t count = draws - value.refs.size();
           for (const auto* child : descendants) count += child->refs.size();
           result.limited_by_texture_budget = result.limited_by_texture_budget ||
               leaves.size() - 1U + descendants.size() > budget.maximum_texture_count;
           result.limited_by_draw_budget = result.limited_by_draw_budget || count > budget.maximum_draw_count;
+          result.limited_by_partition_budget = result.limited_by_partition_budget || partition_blocked.count(tile_key(value.tile)) != 0U;
           ++result.pending_refinement_count;
         }
       }
@@ -301,20 +403,19 @@ struct imagery_controller::implementation {
         result.draws.push_back(draw);
       }
     }
-    result.selected_texture_count = leaves.size();
+    result.selected_texture_count = visible.size();
     // Feasible error describes the admitted cut. It never replaces the demand.
     result.feasible_pixel_error = std::max(result.requested_pixel_error, result.maximum_pixel_error);
     result.complete = true;
     if (result.decisions_complete) previous_splits = splits;
-    while (result.decisions_complete && nodes.size() > 4096U) {
-      auto oldest = nodes.end();
-      for (auto it = nodes.begin(); it != nodes.end(); ++it) {
-        if (it->second.revision == revision) continue;
-        if (oldest == nodes.end() || it->second.revision < oldest->second.revision) oldest = it;
-      }
-      if (oldest == nodes.end()) break;
-      nodes.erase(oldest);
+    while (result.decisions_complete && nodes.size() > 4096U && priorities < maximum_priorities && time_left()) {
+      auto it = nodes.upper_bound(prune_position);
+      if (it == nodes.end()) { prune_position.clear(); break; }
+      prune_position = it->first;
+      ++priorities;
+      if (it->second.revision != revision) nodes.erase(it);
     }
+    result.priority_update_count = priorities;
     result.cached_node_count = nodes.size();
     return result;
   }
@@ -332,6 +433,11 @@ imagery_cut imagery_controller::update_step(std::size_t maximum_changes,
     std::size_t maximum_priorities, double maximum_milliseconds) {
   return implementation_->step(maximum_changes, maximum_priorities, maximum_milliseconds);
 }
+bool imagery_controller::accept_cut(const std::vector<core::wmts_tile_key>& tiles,
+                                    std::uint64_t admission_revision) {
+  return implementation_->accept_cut(tiles, admission_revision);
+}
+
 imagery_cut imagery_controller::plan(const std::vector<imagery_surface>& surfaces,
                                       const imagery_budget& budget) {
   if (!begin(surfaces, budget)) return imagery_cut();

@@ -263,7 +263,8 @@ typedef struct terra_imagery_quality_v2 {
   uint32_t selected_texture_count;
   uint32_t draw_count;
   uint32_t cached_node_count;
-  uint32_t limit_flags; /* 1: textures, 2: draws, 4: source level, 8: projection */
+  uint32_t limit_flags; /* 1: textures, 2: draws, 4: source level, 8: projection,
+                           16: partition admission, 32: planning in progress */
 } terra_imagery_quality_v2;
 
 typedef struct terra_atmosphere_parameters_v1 {
@@ -379,8 +380,8 @@ terra_status terra_plan_imagery(terra_context* context,
     const terra_imagery_region_v2* regions, size_t region_count,
     const terra_imagery_hull_point_v2* hull_points, size_t hull_point_count);
 /* Copy input once, then continue priority work under a bounded budget.
- * Draws/quality publish only when step returns complete=1; until then the
- * previous completed cut remains available. Complete means admission finished,
+ * Each step publishes a complete-coverage cut; quality bit 32 indicates that
+ * planning continues. Complete means admission finished,
  * not that its SSE target fits the capacity or all textures reached the GPU.
  * Existing v2 structure layouts and synchronous planning remain unchanged. */
 terra_status terra_begin_imagery(terra_context* context,
@@ -394,6 +395,10 @@ terra_status terra_get_imagery_draws(const terra_context* context,
     terra_imagery_draw_v2* draws, size_t capacity, size_t* count);
 terra_status terra_get_imagery_quality(const terra_context* context,
     terra_imagery_quality_v2* quality);
+/* Empty draws update the resource epoch and resume previously denied demand.
+   Nonempty draws feed a partition-admitted cut back into the persistent tree. */
+terra_status terra_accept_imagery(terra_context* context,
+    const terra_imagery_draw_v2* draws, size_t count, uint32_t admission_revision);
 terra_status terra_reset_imagery(terra_context* context);
 
 terra_status terra_get_camera_snapshot(const terra_context* context,

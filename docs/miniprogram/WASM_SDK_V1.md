@@ -81,7 +81,11 @@ heading and pitch around that point. The default target is `(0, 0)`, preserving
 the original ABI v1 camera behavior for hosts that do not call the new function.
 
 `terra_submit_record` accepts exact terrain-service record bytes with an
-explicit root/detail kind and validates the current frame key before decoding.
+explicit root/detail kind and validates a current or recently issued request
+before decoding. A bounded history of 1,024 distinct requests admits late
+responses after the current frame frontier changes; dataset reset clears the
+history. Unrequested keys remain rejected, and decoded records retain their
+existing byte budget.
 `terra_fail_record` marks an unavailable detail as a dataset leaf. Subsequent
 updates retain its parent patch for visual coverage and stop requesting that
 detail. The host still owns bounded transport retries; an explicit user retry

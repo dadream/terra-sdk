@@ -12,6 +12,7 @@ class TerrainWorkerClient {
     this.incrementalLayout = true
     this.isWorker = true
     this.lastMemoryBytes = 0
+    this.viewRevision = 0
     worker.onmessage = event => this.receive(event.data)
     worker.onerror = event => {
       this.fail(new Error(event.message || 'Terrain Worker failed'))
@@ -81,10 +82,16 @@ class TerrainWorkerClient {
     this.manifest = manifest
     return this.call('loadManifest', manifest)
   }
-  setViewport(width, height, fovRadians) { this.viewport = { width, height, fovRadians } }
-  setCamera(camera) { this.camera = Object.assign({}, camera) }
-  setGlobeTarget(longitudeDegrees, latitudeDegrees) { this.target = { longitudeDegrees, latitudeDegrees } }
-  setPlanarTarget(x, y) { this.target = { x, y } }
+  notifyView() {
+    const signature = JSON.stringify([this.viewport, this.camera, this.target])
+    if (signature === this.viewSignature || this.destroyed) return
+    this.viewSignature = signature
+    this.worker.postMessage({ type: 'view', revision: ++this.viewRevision })
+  }
+  setViewport(width, height, fovRadians) { this.viewport = { width, height, fovRadians }; this.notifyView() }
+  setCamera(camera) { this.camera = Object.assign({}, camera); this.notifyView() }
+  setGlobeTarget(longitudeDegrees, latitudeDegrees) { this.target = { longitudeDegrees, latitudeDegrees }; this.notifyView() }
+  setPlanarTarget(x, y) { this.target = { x, y }; this.notifyView() }
   setPlanarLevel(level) { this.command('setPlanarLevel', level) }
   submitRecord(kind, key, bytes) { return this.call('submitRecord', kind, key, bytes) }
   failRecord(kind, key) { this.command('failRecord', kind, key) }
@@ -99,14 +106,15 @@ class TerrainWorkerClient {
   partitionSurface(resourceId, cells) { return this.send({ type: 'partition', resourceId, cells }) }
 
   planImagery(sequence, imagery) {
-    return this.send({ type: 'imagery', sequence, imagery,
+    return this.send({ type: 'imagery', sequence, imagery, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport })
   }
 
   async step(threshold, budget, frames, imagery) {
-    const result = await this.send({ type: 'step', threshold, budget,
+    const result = await this.send({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
+    if (result.superseded) return result
     const indices = result.indices || frames.indices
     result.additions.forEach(resource => {
       const draw = result.draws.find(draw => draw.resourceId === resource.resourceId)

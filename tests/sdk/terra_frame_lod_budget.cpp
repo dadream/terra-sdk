@@ -1,3 +1,4 @@
+#include <terra/core/coordinate_transform.hpp>
 #include <terra/frame/camera.hpp>
 #include <terra/frame/lod.hpp>
 
@@ -83,6 +84,38 @@ terra::frame::lod_cut settle(terra::frame::cylindrical_lod_controller& model,
 
 int main() {
   const double radius = 6378000.0;
+  // A mountain can remain visible above a plane which excludes the ellipsoid.
+  // Height arrival alone must change visibility without a camera or record change.
+  terra::frame::cylindrical_lod_controller mountains;
+  mountains.configure(radius, 64U, 30U, 65536U);
+  terra::frame::camera_snapshot grazing;
+  const auto root_id = terra::core::cylindrical_roots()[0U].id();
+  const auto up = terra::core::coordinate_transform::cylindrical(radius).up_from_uvh({{-135.0, 45.0, 0.0}});
+  for (std::size_t i = 0U; i < 3U; ++i) grazing.position[i] = up[i] * (radius + 20000.0);
+  for (auto& plane : grazing.clip_planes) plane = {{0.0, 0.0, 0.0, 1.0}};
+  grazing.clip_planes[0U] = {{up[0], up[1], up[2], -(radius + 5000.0)}};
+  const auto root_visible = [&root_id](const terra::frame::lod_cut& cut) {
+    return std::any_of(cut.patches.begin(), cut.patches.end(), [&root_id](const terra::frame::lod_patch& patch) {
+      return patch.id == root_id && patch.visible;
+    });
+  };
+  terra::frame::lod_resource_state elevation;
+  elevation.revision = 1U;
+  const auto flat = mountains.update(0.005F, grazing, elevation);
+  require(!root_visible(flat), "grazing fixture did not exclude the zero-height root");
+  for (const auto& patch : flat.patches) {
+    if (patch.id != root_id) continue;
+    terra::frame::lod_height_range range;
+    range.key = {patch.level, patch.id};
+    range.minimum = 0.0;
+    range.maximum = 9000.0;
+    elevation.height_ranges.push_back(range);
+  }
+  ++elevation.height_revision;
+  const auto elevated = mountains.update(0.005F, grazing, elevation);
+  require(root_visible(elevated), "real terrain height was ignored by frustum selection");
+  const auto stable_elevated = mountains.update(0.005F, grazing, elevation);
+  require(stable_elevated.priority_update_count == 0U, "unchanged elevation rebuilt priorities");
   const float fov = static_cast<float>(45.0 * 3.14159265358979323846 / 180.0);
   terra::frame::globe_camera camera(static_cast<float>(radius), 1740, 958, fov);
   require(camera.set_target_degrees(118.81039, 31.62401),

@@ -58,6 +58,12 @@ struct lod_cut {
   std::vector<lod_record_request> record_requests;
 };
 
+struct lod_height_range {
+  lod_detail_key key;
+  double minimum = 0.0;
+  double maximum = 0.0;
+};
+
 struct lod_resource_state {
   // A nonzero revision lets a resource owner avoid rebuilding the index on
   // unchanged steps. Zero retains compatibility with callers using vectors.
@@ -65,6 +71,8 @@ struct lod_resource_state {
   std::vector<lod_detail_key> available_roots;
   std::vector<lod_detail_key> available_details;
   std::vector<lod_detail_key> unavailable_details;
+  std::uint64_t height_revision = 0U;
+  std::vector<lod_height_range> height_ranges;
 };
 
 struct lod_update_budget {

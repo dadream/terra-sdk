@@ -2353,12 +2353,7 @@ class TerraWebGlRenderer {
       })
     if (!this.current.imageryPlan && !this.terrainBoundImagery && this.options.managedResources) {
       result = surfacePlan.fitImageryPartitionBudget(result, this.imageryPlanningOptions(),
-        draw => this.measureDraw(draw).model,
-        options => (this.options.planImagery && this.options.planImagery(targetDraws,
-          draw => this.measureDraw(draw), options)) || planImageryFrontier(this.current.frame,
-          targetDraws, null, null, { width: this.canvas.width, height: this.canvas.height,
-            devicePixelRatio: this.options.devicePixelRatio || 1 }, descriptor,
-          Object.assign({}, options, { previousLevels: new Map(), measureDraw: draw => this.measureDraw(draw) })))
+        draw => this.measureDraw(draw).model)
     }
     this.imageryLevels = result.levels
     this.plannedCameraVersion = this.cameraVersion
@@ -2545,6 +2540,7 @@ class TerraWebGlRenderer {
       maximumTextures: this.textures.targetCapacity(),
       maximumPartitionBytes: Math.floor((this.options.partitionCacheBytes ||
         this.options.geometryCacheBytes || 16 * 1024 * 1024) / 3),
+      admissionRevision: this.partitionAdmissionRevision || 0,
       terrainBound: this.terrainBoundImagery,
       devicePixelRatio: this.options.devicePixelRatio || 1 }
   }
@@ -3178,13 +3174,13 @@ class TerraWebGlRenderer {
       this.currentGeometryReady()
     const resourceStable = textureStats.targetMissing === 0 &&
       textureStats.stagedTiles === 0 && textureStats.frontierTiles === 0 &&
-      geometryTargetComplete
+      geometryTargetComplete && this.qualityStats.planningComplete !== false
     const requestIdle = textureStats.active === 0 && textureStats.queued === 0
     const cameraCurrent = this.presentedCameraVersion === this.cameraVersion &&
       this.plannedCameraVersion === this.cameraVersion
     const targetMet = cameraCurrent && hasResolvedError && Number.isFinite(resolvedError) &&
       resolvedError <= this.qualityStats.targetPixelError * 1.001
-    const ready = !this.interactionActive &&
+    const ready = !this.interactionActive && this.qualityStats.planningComplete !== false &&
       covered &&
       geometryTargetComplete &&
       this.currentTargetGeometryReady() &&
