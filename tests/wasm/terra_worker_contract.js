@@ -141,16 +141,19 @@ async function main() {
       textures: [Object.assign({}, manifest.texture, { id: 'offline', kind: 'global-geodetic',
         url_template: 'https://tiles.example/{z}/{x}/{y}.jpg' })] }
     let renderer
+    let rootRequestCount = 0
     runtime = await TerraGlobeRuntime.create({ abi: client, manifest: rawManifest,
       serviceOrigin: 'http://localhost:18080',
       viewport: { width: 320, height: 180, devicePixelRatio: 1 },
       canvas: { requestAnimationFrame: callback => setTimeout(callback, 0) },
+      maximumTerrainRequests: 3, terrainRefreshBatchMs: 0,
+      terrainRefreshMaximumDelayMs: 0,
       cameraSettleDelayMs: 0, terrainUpdateBudget: budget,
-      request: options => ({ promise: Promise.resolve({
+      request: options => ({ promise: new Promise(resolve => setTimeout(() => resolve({
         statusCode: options.url.includes('/root/') ? 200 : 404,
         data: new Uint8Array(root).buffer,
         header: { 'Content-Length': String(root.byteLength), 'X-Terra-Checksum': `fnv1a64:${common.fnv1a64(root)}` }
-      }), abort() {} }),
+      }), options.url.includes('/root/') && ++rootRequestCount >= 7 ? 350 : 0)), abort() {} }),
       rendererFactory: (canvas, options) => {
         renderer = { frames: [], previews: [], capabilities: () => ({}),
           resize() {}, setBudget() {}, setFrame() { throw new Error('Worker fell back to full frame copies') },
@@ -159,7 +162,7 @@ async function main() {
             this.frames.push({ frame, draws, resources })
           },
           setCameraFrame(snapshot) { this.previews.push(snapshot) },
-          render() { if (this.current) options.onPresented(this.current.sequence) },
+          render() { if (this.current && this.current.coverageComplete) options.onPresented(this.current.sequence) },
           stats: () => ({}), destroy() {}
         }
         return renderer
@@ -174,6 +177,8 @@ async function main() {
       runtime.lastFrame && runtime.lastFrame.decisionsComplete && runtime.presentedSurface &&
       !runtime.refreshing && !runtime.meshFrames.candidate)
     assert(runtime.presentedSurface.resources.size > 0)
+    assert(renderer.frames.some(entry => entry.frame.drawCount > 0 && !entry.frame.coverageComplete),
+      'The delayed root fixture must exercise a populated incomplete coverage candidate')
     assert.strictEqual(runtime.meshFrames.presented.updateState.legacyBufferBytes, 0)
     runtime.setInteractionActive(true)
     const beforeStale = renderer.frames.length

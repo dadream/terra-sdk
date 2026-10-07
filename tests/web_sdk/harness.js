@@ -282,6 +282,9 @@
         (!exactImageryReady && !progressiveImageryReady)) {
         return null
       }
+      if (options && options.requireStableTerrain && (!frame.decisionsComplete ||
+          state.terrain.active || state.terrain.queued || runtime.terrainRefreshTimer !== null ||
+          runtime.refreshPending || runtime.cameraRefreshTimer !== null)) return null
       if (previousSequence !== undefined && frame.sequence <= previousSequence) {
         return null
       }
@@ -565,9 +568,10 @@
     check('pause_request_idle', pausedAttempts === Array.from(requestAttempts.values()).reduce((a, b) => a + b, 0),
       'Pause stops test-owned terrain traffic')
     viewer.resume()
+    terrainFrozen = false
 
     viewer.camera.reset()
-    await waitForRenderedFrame(top.state.frame.sequence, 1)
+    await waitForRenderedFrame(top.state.frame.sequence, 1, { requireStableTerrain: true })
     check('reset_sequence', runtime.state().frame.sequence > top.state.frame.sequence,
       'SDK frame sequence advanced')
     const reset = await capture('reset_world')
@@ -614,7 +618,7 @@
       const state = runtime.state()
       return !state.contextLost && state.renderer.draws.submitted >= 4
     }, 8000)
-    await waitForRenderedFrame(undefined, 4)
+    await waitForRenderedFrame(undefined, 4, { requireStableTerrain: true })
     const restored = await capture('context_restored')
     check('context_restore_draw', restored.state.renderer.draws.submitted >= 4,
       `${restored.state.renderer.draws.submitted} draws`)

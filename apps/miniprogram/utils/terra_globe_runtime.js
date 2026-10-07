@@ -1911,17 +1911,28 @@ class TerraGlobeRuntime {
       this.refreshPending = true
       return
     }
-    if (this.meshFrames.candidate) {
+    if (this.refreshing) {
       this.refreshPending = true
       return
     }
-    if (this.refreshing) {
+    const candidate = this.meshFrames.candidate
+    if (candidate && (candidate.frame.coverageComplete !== false ||
+        this.presentingSequence === candidate.frame.sequence)) {
       this.refreshPending = true
       return
     }
     const startedAt = monotonicNow()
     this.refreshing = true
     try {
+      // An incomplete coverage cut cannot receive a display receipt. New
+      // records or a camera change must be able to replace it while the last
+      // presented cut remains owned and visible.
+      if (candidate) {
+        if (this.abi.isWorker) await this.abi.discardFrame(candidate.frame.sequence)
+        this.meshFrames.discard(candidate.frame.sequence)
+        if (this.destroyed) return
+        if (this.paused) { this.refreshPending = true; return }
+      }
       this.synchronizeCameraRevision()
       if (this.manifest.transform === 'cylindrical') {
         this.abi.setGlobeTarget(this.camera.longitudeDegrees,
