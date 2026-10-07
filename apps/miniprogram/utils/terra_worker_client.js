@@ -98,6 +98,11 @@ class TerrainWorkerClient {
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
   partitionSurface(resourceId, cells) { return this.send({ type: 'partition', resourceId, cells }) }
 
+  planImagery(sequence, imagery) {
+    return this.send({ type: 'imagery', sequence, imagery,
+      camera: Object.assign({}, this.camera, this.target), viewport: this.viewport })
+  }
+
   async step(threshold, budget, frames, imagery) {
     const result = await this.send({ type: 'step', threshold, budget,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,

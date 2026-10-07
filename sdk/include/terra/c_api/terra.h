@@ -378,6 +378,18 @@ terra_status terra_plan_imagery(terra_context* context,
     const terra_imagery_surface_v2* surfaces, size_t surface_count,
     const terra_imagery_region_v2* regions, size_t region_count,
     const terra_imagery_hull_point_v2* hull_points, size_t hull_point_count);
+/* Copy input once, then continue priority work under a bounded budget.
+ * Draws/quality publish only when step returns complete=1; until then the
+ * previous completed cut remains available. Complete means admission finished,
+ * not that its SSE target fits the capacity or all textures reached the GPU.
+ * Existing v2 structure layouts and synchronous planning remain unchanged. */
+terra_status terra_begin_imagery(terra_context* context,
+    const terra_imagery_options_v2* options,
+    const terra_imagery_surface_v2* surfaces, size_t surface_count,
+    const terra_imagery_region_v2* regions, size_t region_count,
+    const terra_imagery_hull_point_v2* hull_points, size_t hull_point_count);
+terra_status terra_step_imagery(terra_context* context, uint32_t maximum_changes,
+    uint32_t maximum_priorities, double maximum_milliseconds, uint32_t* complete);
 terra_status terra_get_imagery_draws(const terra_context* context,
     terra_imagery_draw_v2* draws, size_t capacity, size_t* count);
 terra_status terra_get_imagery_quality(const terra_context* context,

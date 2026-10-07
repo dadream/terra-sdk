@@ -282,6 +282,26 @@ class TerraAbi {
   }
 
   planImagery(draws, measureDraw, options) {
+    const steps = this.imagerySteps(draws, measureDraw, options)
+    let result = steps.next()
+    while (!result.done) result = steps.next()
+    return result.value
+  }
+
+  async planImageryAsync(draws, measureDraw, options) {
+    if (typeof this.exports.terra_begin_imagery !== 'function') return this.planImagery(draws, measureDraw, options)
+    const steps = this.imagerySteps(draws, measureDraw, Object.assign({}, options, { incremental: true }))
+    try {
+      let result = steps.next()
+      while (!result.done) {
+        await new Promise(resolve => setTimeout(resolve, 0))
+        result = steps.next()
+      }
+      return result.value
+    } finally { steps.return() }
+  }
+
+  *imagerySteps(draws, measureDraw, options) {
     common.invariant(this.imageryLayout, 'Core imagery planning is unavailable')
     const value = options || {}, descriptor = value.descriptor || {}
     const signature = JSON.stringify(descriptor)
@@ -336,9 +356,18 @@ class TerraAbi {
         view.setFloat64(hullPointer + i * 16, point[0], true)
         view.setFloat64(hullPointer + i * 16 + 8, point[1], true)
       })
-      requireStatus(this.module.call('terra_plan_imagery', this.context, optionPointer,
+      const method = value.incremental ? 'terra_begin_imagery' : 'terra_plan_imagery'
+      requireStatus(this.module.call(method, this.context, optionPointer,
         surfacePointer, surfaces.length, regionPointer, regions.length, hullPointer, hull.length),
-      'terra_plan_imagery')
+      method)
+      if (value.incremental) {
+        const done = alloc(4)
+        do {
+          requireStatus(this.module.call('terra_step_imagery', this.context, 16, 64, 4, done), 'terra_step_imagery')
+          if (this.module.refreshMemory().dataView.getUint32(done, true)) break
+          yield
+        } while (true)
+      }
       const buffer = this.copyVector('terra_get_imagery_draws', 32)
       const output = new DataView(buffer), result = []
       const selectedLevels = []
@@ -363,6 +392,7 @@ class TerraAbi {
       const maximum = view.getFloat64(qualityPointer + 24, true)
       const textureCount = view.getUint32(qualityPointer + 32, true)
       const flags = view.getUint32(qualityPointer + 44, true)
+      result.forEach(draw => { draw.imageryCapacityCoarsened = !!(flags & 3) && draw.imageryPixelError > requested })
       return { draws: result, coverageDraws: [], levels: new Set(), quality: {
         targetPixelError: requested, feasiblePixelError: feasible, measuredMaxPixelError: maximum,
         sourceDrawCount: surfaces.length, renderedDrawCount: result.length, desiredDrawCount: result.length,
@@ -1118,10 +1148,7 @@ class TerraGlobeRuntime {
       planImagery: (draws, measure, options) => this.abi && this.abi.imageryLayout && !this.abi.isWorker
         ? this.abi.planImagery(draws, measure, options) : null,
       requestRender: () => this.scheduleRender(),
-      onImageryCapacityChange: () => {
-        this.cameraSignature = ''
-        this.scheduleRefresh()
-      },
+      onImageryCapacityChange: () => this.refreshImagery(),
       geometryCacheBytes: this.budget.geometryCacheBytes,
       partitionCacheBytes: this.budget.partitionCacheBytes,
       managedResources: true,
@@ -1902,6 +1929,39 @@ class TerraGlobeRuntime {
     }
   }
 
+  async refreshImagery() {
+    if (this.destroyed || this.paused) return
+    if (!this.abi || !this.abi.isWorker || !this.renderer.setImageryPlan) {
+      this.cameraSignature = ''
+      this.scheduleRefresh()
+      return
+    }
+    if (this.imageryRefreshing) { this.imageryRefreshPending = true; return }
+    if (this.refreshing || this.meshFrames.candidate || this.cameraPreviewDirty) {
+      this.imageryRefreshPending = true
+      return
+    }
+    const surface = this.meshFrames.presented
+    if (!surface) return
+    const revision = this.cameraRevision, source = this.imageryRevision || 0
+    const options = this.renderer.imageryPlanningOptions(), signature = JSON.stringify(options)
+    this.imageryRefreshing = true
+    this.imageryRefreshPending = false
+    try {
+      const result = await this.abi.planImagery(surface.frame.sequence, options)
+      if (this.destroyed || this.paused || revision !== this.cameraRevision || source !== (this.imageryRevision || 0) ||
+          surface !== this.meshFrames.presented || this.meshFrames.candidate ||
+          signature !== JSON.stringify(this.renderer.imageryPlanningOptions())) return
+      this.renderer.setImageryPlan(result.sequence, result.imageryPlan, result.measurements)
+      this.scheduleRender()
+    } catch (error) {
+      if (!this.destroyed) this.diagnostic('imagery_refresh_failed', { message: error.message })
+    } finally {
+      this.imageryRefreshing = false
+      if (this.imageryRefreshPending && !this.destroyed && !this.paused) this.refreshImagery()
+    }
+  }
+
   async refresh() {
     if (this.destroyed) {
       return
@@ -2010,6 +2070,7 @@ class TerraGlobeRuntime {
       this.publishState()
     } finally {
       this.refreshing = false
+      if (this.imageryRefreshPending) this.refreshImagery()
       if (this.refreshPending) {
         this.refreshPending = false
         this.scheduleRefresh()
@@ -2037,6 +2098,7 @@ class TerraGlobeRuntime {
       if (!this.destroyed) this.diagnostic('frame_receipt_failed', { message: error.message })
     } finally {
       this.presentingSequence = null
+      if (this.imageryRefreshPending) this.refreshImagery()
     }
   }
 

@@ -1900,11 +1900,40 @@ terra_status terra_reset_imagery(terra_context* context) {
   TERRA_C_API_CATCH(context, "unexpected imagery reset error")
 }
 
-terra_status terra_plan_imagery(terra_context* context,
+static void publish_imagery(terra_context* context, const terra::frame::imagery_cut& cut) {
+  context->imagery_draws.clear();
+  context->imagery_draws.reserve(cut.draws.size());
+  for (const auto& draw : cut.draws) {
+    terra_imagery_draw_v2 value{};
+    value.struct_size = sizeof(value);
+    value.draw_index = draw.draw_index;
+    value.texture.level = draw.tile.level;
+    value.texture.matrix = draw.tile.matrix;
+    value.texture.row = draw.tile.row;
+    value.texture.column = draw.tile.column;
+    value.pixel_error = draw.pixel_error;
+    context->imagery_draws.push_back(value);
+  }
+  auto& quality = context->imagery_quality;
+  quality = terra_imagery_quality_v2{};
+  quality.struct_size = sizeof(quality);
+  quality.api_version = TERRA_UPDATE_API_VERSION;
+  quality.requested_pixel_error = cut.requested_pixel_error;
+  quality.feasible_pixel_error = cut.feasible_pixel_error;
+  quality.maximum_pixel_error = cut.maximum_pixel_error;
+  quality.selected_texture_count = cut.selected_texture_count;
+  quality.draw_count = cut.draws.size();
+  quality.cached_node_count = cut.cached_node_count;
+  quality.limit_flags = (cut.limited_by_texture_budget ? 1U : 0U) |
+      (cut.limited_by_draw_budget ? 2U : 0U) | (cut.limited_by_level ? 4U : 0U) |
+      (!std::isfinite(cut.maximum_pixel_error) ? 8U : 0U);
+}
+
+static terra_status plan_imagery_internal(terra_context* context,
     const terra_imagery_options_v2* options,
     const terra_imagery_surface_v2* surfaces, std::size_t surface_count,
     const terra_imagery_region_v2* regions, std::size_t region_count,
-    const terra_imagery_hull_point_v2* hull_points, std::size_t hull_point_count) {
+    const terra_imagery_hull_point_v2* hull_points, std::size_t hull_point_count, bool begin_only) {
   if (context == nullptr || !valid_input(options) || options->api_version != TERRA_UPDATE_API_VERSION ||
       surface_count > 65536U || region_count > 1048576U || hull_point_count > 393216U ||
       (surface_count != 0U && surfaces == nullptr) || (region_count != 0U && regions == nullptr) ||
@@ -1958,37 +1987,52 @@ terra_status terra_plan_imagery(terra_context* context,
       }
       input.push_back(std::move(value));
     }
+    if (begin_only) {
+      if (!context->imagery.begin(input, budget)) {
+        return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery cut cannot satisfy its base budget");
+      }
+      return succeed(context);
+    }
     const auto cut = context->imagery.plan(input, budget);
     if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery cut cannot satisfy its base budget");
-    context->imagery_draws.clear();
-    context->imagery_draws.reserve(cut.draws.size());
-    for (const auto& draw : cut.draws) {
-      terra_imagery_draw_v2 value{};
-      value.struct_size = sizeof(value);
-      value.draw_index = draw.draw_index;
-      value.texture.level = draw.tile.level;
-      value.texture.matrix = draw.tile.matrix;
-      value.texture.row = draw.tile.row;
-      value.texture.column = draw.tile.column;
-      value.pixel_error = draw.pixel_error;
-      context->imagery_draws.push_back(value);
-    }
-    auto& quality = context->imagery_quality;
-    quality = terra_imagery_quality_v2{};
-    quality.struct_size = sizeof(quality);
-    quality.api_version = TERRA_UPDATE_API_VERSION;
-    quality.requested_pixel_error = cut.requested_pixel_error;
-    quality.feasible_pixel_error = cut.feasible_pixel_error;
-    quality.maximum_pixel_error = cut.maximum_pixel_error;
-    quality.selected_texture_count = cut.selected_texture_count;
-    quality.draw_count = cut.draws.size();
-    quality.cached_node_count = cut.cached_node_count;
-    quality.limit_flags = (cut.limited_by_texture_budget ? 1U : 0U) |
-        (cut.limited_by_draw_budget ? 2U : 0U) | (cut.limited_by_level ? 4U : 0U) |
-        (!std::isfinite(cut.maximum_pixel_error) ? 8U : 0U);
+    publish_imagery(context, cut);
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected imagery planning error")
+}
+
+terra_status terra_plan_imagery(terra_context* context,
+    const terra_imagery_options_v2* options,
+    const terra_imagery_surface_v2* surfaces, std::size_t surface_count,
+    const terra_imagery_region_v2* regions, std::size_t region_count,
+    const terra_imagery_hull_point_v2* hull_points, std::size_t hull_point_count) {
+  return plan_imagery_internal(context, options, surfaces, surface_count,
+      regions, region_count, hull_points, hull_point_count, false);
+}
+
+terra_status terra_begin_imagery(terra_context* context,
+    const terra_imagery_options_v2* options,
+    const terra_imagery_surface_v2* surfaces, std::size_t surface_count,
+    const terra_imagery_region_v2* regions, std::size_t region_count,
+    const terra_imagery_hull_point_v2* hull_points, std::size_t hull_point_count) {
+  return plan_imagery_internal(context, options, surfaces, surface_count,
+      regions, region_count, hull_points, hull_point_count, true);
+}
+
+terra_status terra_step_imagery(terra_context* context, uint32_t maximum_changes,
+    uint32_t maximum_priorities, double maximum_milliseconds, uint32_t* complete) {
+  if (!context || !complete || maximum_changes == 0U || maximum_priorities == 0U ||
+      !std::isfinite(maximum_milliseconds) || maximum_milliseconds < 0.0) {
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery continuation budget");
+  }
+  TERRA_C_API_TRY {
+    const auto cut = context->imagery.update_step(maximum_changes, maximum_priorities, maximum_milliseconds);
+    if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery has not begun");
+    if (cut.decisions_complete) publish_imagery(context, cut);
+    *complete = cut.decisions_complete ? 1U : 0U;
+    return succeed(context);
+  }
+  TERRA_C_API_CATCH(context, "unexpected imagery continuation error")
 }
 
 terra_status terra_get_imagery_draws(const terra_context* context,

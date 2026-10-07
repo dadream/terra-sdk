@@ -51,49 +51,10 @@ class TerrainWorkerHost {
             positions: resource.positions.slice(), textureUv: resource.textureUv.slice(),
             model: { blocks: resource.model.blocks, bounds: resource.model.bounds, hull: resource.model.hull } })
         })
-        let imageryPlan = null
-        let measurements = []
-        const planningSignature = JSON.stringify([result.updateState.meshRevision,
-          message.camera, message.viewport, message.imagery])
-        if (message.imagery && !message.imagery.terrainBound &&
-            planningSignature === this.planningSignature) {
-          imageryPlan = this.lastImageryPlan
-          measurements = this.lastMeasurements
-        } else if (message.imagery && !message.imagery.terrainBound) {
-          const descriptor = message.imagery.descriptor
-          const context = surfacePlan.projectionContext(result.frame,
-            Object.assign({}, message.viewport, { devicePixelRatio: message.imagery.devicePixelRatio }),
-            require('./terra_webgl_renderer').invertMatrix4(result.frame.projectionView))
-          const measured = new Map()
-          const sourceDraws = result.draws.filter(draw => !(draw.flags & 1)).map(draw =>
-            Object.assign({}, draw, { texture: Object.assign({}, draw.texture,
-              { matrix: draw.texture.level + descriptor.matrix_level_offset }) }))
-          const measure = draw => {
-            if (!measured.has(draw.resourceId)) {
-              const model = result.resources.get(draw.resourceId).model
-              measured.set(draw.resourceId, Object.assign(
-                surfacePlan.measureSurface(model, draw.origin, context), { bounds: model.bounds, model }))
-            }
-            return measured.get(draw.resourceId)
-          }
-          imageryPlan = this.abi.imageryLayout
-            ? this.abi.planImagery(sourceDraws, measure, message.imagery)
-            : planImageryFrontier(result.frame, sourceDraws, null, null, message.viewport, descriptor,
-              Object.assign({}, message.imagery, { previousLevels: this.imageryLevels, measureDraw: measure }))
-          imageryPlan = surfacePlan.fitImageryPartitionBudget(imageryPlan, message.imagery,
-            draw => result.resources.get(draw.resourceId).model,
-            options => this.abi.imageryLayout ? this.abi.planImagery(sourceDraws, measure, options)
-              : planImageryFrontier(result.frame, sourceDraws, null, null, message.viewport, descriptor,
-                Object.assign(options, { previousLevels: new Map(), measureDraw: measure })))
-          this.imageryLevels = imageryPlan.levels
-          measurements = Array.from(measured, ([resourceId, m]) => ({ resourceId,
-            pixelsPerUv: m.pixelsPerUv, visible: m.visible, centerDistance: m.centerDistance,
-            regions: m.regions, bounds: m.bounds }))
-        }
-        this.planningSignature = planningSignature
-        this.lastImageryPlan = imageryPlan
-        this.lastMeasurements = measurements
-        return { frame: result.frame, draws: result.draws, updateState: result.updateState, imageryPlan, measurements,
+        const { imageryPlan, measurements } = await this.planImagery(result, message)
+        const frame = Object.assign({}, result.frame, {
+          projectionView: result.frame.projectionView.slice(), cameraPosition: result.frame.cameraPosition.slice() })
+        return { frame, draws: result.draws, updateState: result.updateState, imageryPlan, measurements,
           requests: this.abi.getRequests(), additions,
           indices: message.needsIndices ? result.indices.slice() : null,
           memoryBytes: this.abi.memoryBytes() }
@@ -101,6 +62,11 @@ class TerrainWorkerHost {
         if (!previousCandidate) this.discardFailedStep()
         throw error
       }
+    }
+    if (message.type === 'imagery') {
+      const result = this.frames.candidate || this.frames.presented
+      common.invariant(result && result.frame.sequence === message.sequence, 'Stale Worker imagery frame')
+      return Object.assign({ sequence: message.sequence }, await this.planImagery(result, message))
     }
     if (message.type === 'present') {
       common.invariant(this.frames.candidate &&
@@ -132,6 +98,48 @@ class TerrainWorkerHost {
       return true
     }
     throw new Error('Unsupported terrain Worker message')
+  }
+
+  async planImagery(result, message) {
+    let imageryPlan = null
+    let measurements = []
+    const planningSignature = JSON.stringify([result.updateState.meshRevision,
+      message.camera, message.viewport, message.imagery])
+    if (message.imagery && !message.imagery.terrainBound &&
+        planningSignature === this.planningSignature) {
+      imageryPlan = this.lastImageryPlan
+      measurements = this.lastMeasurements
+    } else if (message.imagery && !message.imagery.terrainBound) {
+      const descriptor = message.imagery.descriptor
+      const context = surfacePlan.projectionContext(result.frame,
+        Object.assign({}, message.viewport, { devicePixelRatio: message.imagery.devicePixelRatio }),
+        require('./terra_webgl_renderer').invertMatrix4(result.frame.projectionView))
+      const measured = new Map()
+      const sourceDraws = result.draws.filter(draw => !(draw.flags & 1)).map(draw =>
+        Object.assign({}, draw, { texture: Object.assign({}, draw.texture,
+          { matrix: draw.texture.level + descriptor.matrix_level_offset }) }))
+      for (const draw of sourceDraws) {
+        if (measured.has(draw.resourceId)) continue
+        const model = result.resources.get(draw.resourceId).model
+        measured.set(draw.resourceId, Object.assign(
+          await surfacePlan.measureSurfaceAsync(model, draw.origin, context), { bounds: model.bounds, model }))
+      }
+      const measure = draw => measured.get(draw.resourceId)
+      imageryPlan = this.abi.imageryLayout
+        ? await (this.abi.planImageryAsync || this.abi.planImagery).call(this.abi, sourceDraws, measure, message.imagery)
+        : planImageryFrontier(result.frame, sourceDraws, null, null, message.viewport, descriptor,
+          Object.assign({}, message.imagery, { previousLevels: this.imageryLevels, measureDraw: measure }))
+      imageryPlan = surfacePlan.fitImageryPartitionBudget(imageryPlan, message.imagery,
+        draw => result.resources.get(draw.resourceId).model)
+      this.imageryLevels = imageryPlan.levels
+      measurements = Array.from(measured, ([resourceId, m]) => ({ resourceId,
+        pixelsPerUv: m.pixelsPerUv, visible: m.visible, centerDistance: m.centerDistance,
+        regions: m.regions, bounds: m.bounds }))
+    }
+    this.planningSignature = planningSignature
+    this.lastImageryPlan = imageryPlan
+    this.lastMeasurements = measurements
+    return { imageryPlan, measurements }
   }
 
   discardFailedStep() {

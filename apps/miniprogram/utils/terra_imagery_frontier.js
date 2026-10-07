@@ -63,16 +63,14 @@ function planImageryFrontier(frame, draws, positions, textureUv, viewport, descr
   let drawCount = candidates.length
   const splits = new Set()
   let limitedByBudget = false, limitedByTextureBudget = false, limitedByLevel = false
-  const projectionLimited = candidates.some(candidate =>
-    candidate.regions.some(region => !Number.isFinite(region.pixelsPerUv)))
   // Rebuild deterministically from roots. History is keyed by imagery region,
   // so changes to terrain topology cannot change the allocation order.
   while (true) {
-    if (projectionLimited) break
+
     let selected = null
     leaves.forEach(node => {
       const threshold = previous.has(node.key) ? target * 0.8 : target
-      if (node.error <= threshold) return
+      if (node.error <= threshold || (!Number.isFinite(node.error) && !previous.has(node.key))) return
       if (node.tile.level >= maxLevel) { limitedByLevel = node.error > target; return }
       const children = childrenOf(node)
       if (!children.length) return
@@ -106,7 +104,8 @@ function planImageryFrontier(frame, draws, positions, textureUv, viewport, descr
         imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
         imageryClipCell: node.tile.level > draw.texture.level, imageryCoverageDraw: false,
         imageryPixelError: node.error, imageryPriority: node.error,
-        imageryDesiredLevel: node.tile.level }))
+        imageryDesiredLevel: node.tile.level,
+        imageryCapacityCoarsened: limitedByBudget && node.error > target }))
     })
   })
   return { draws: result, coverageDraws: [], levels: splits, quality: {

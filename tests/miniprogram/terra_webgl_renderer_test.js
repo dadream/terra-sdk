@@ -748,6 +748,52 @@ async function main() {
   await loadAllImages(presentationCanvas, requests)
   presentationRenderer.render()
   assert.strictEqual(presentationRenderer.stats().quality.ready, true)
+  {
+  // The coarse parent is now resident. A capacity-derived coarse plan still
+  // cannot erase valid fine leaves whose measured error exceeds the goal.
+  const detailedImageStart = presentationCanvas.images.length
+  presentationRenderer.options.imageryPixelError = 1.25
+  presentationRenderer.setFrame(rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  await loadAllImages(presentationCanvas, detailedImageStart)
+  await waitUntil('Fine detail was not restored', () => {
+    presentationRenderer.render()
+    return presentationRenderer.stats().quality.ready
+  })
+  const detailed = presentationRenderer.renderDraws.slice()
+  const tileModule = require('../../apps/miniprogram/utils/terra_texture_tiles')
+  const coarse = new Map()
+  detailed.forEach(item => {
+    const tile = tileModule.parentTextureTile(item.texture), key = require('../../apps/miniprogram/utils/terra_globe_common').textureKeyString(tile)
+    const t = tileModule.textureCellTransform(item.sourceTexture, tile)
+    assert(presentationRenderer.textures.cache.has(key), 'Cached-parent regression requires resident parent imagery')
+    coarse.set(key, Object.assign({}, item, { texture: tile, imageryCellScale: t.scale,
+      imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
+      imageryClipCell: tile.level > item.sourceTexture.level, imageryPixelError: item.imageryPixelError*2 }))
+  })
+  const constrained = { draws: Array.from(coarse.values()), levels: new Set(),
+    quality: Object.assign({}, presentationRenderer.pendingQualityStats, { limitedByBudget: true }) }
+  presentationRenderer.current.imageryPlan = constrained
+  presentationRenderer.rebuildImageryDraws()
+  presentationRenderer.render()
+  assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel,
+    'A resident coarse parent erased still-required, GPU-resident fine detail')
+  const oldSurface = presentationRenderer.displaySurface
+  const replacement = Object.assign({}, presentationDraw, { key: Object.assign({}, presentationDraw.key, { k: 999 }) })
+  presentationRenderer.setFrame(rotatedFrame, [replacement], qualityPositions, qualityUv, presentationIndices)
+  presentationRenderer.current.imageryPlan = { draws: constrained.draws.map(item =>
+    Object.assign({}, item, { geometryKey: replacement.geometryKey, key: replacement.key })),
+  levels: new Set(), quality: constrained.quality }
+  presentationRenderer.rebuildImageryDraws()
+  presentationRenderer.processUploads(Infinity)
+  assert.strictEqual(presentationRenderer.promoteCurrentSurfaceIfReady(), false,
+    'New terrain was promoted before its fine imagery partitions were prepared')
+  assert.strictEqual(presentationRenderer.displaySurface, oldSurface)
+  await waitUntil('Compatible fine partitions did not unblock new terrain', () => {
+    presentationRenderer.render()
+    return presentationRenderer.displaySurface.current === presentationRenderer.current
+  })
+  assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel)
+  }
   presentationRenderer.destroy()
   assert.strictEqual(presentationRenderer.partitionBytes, 0)
   await settle()

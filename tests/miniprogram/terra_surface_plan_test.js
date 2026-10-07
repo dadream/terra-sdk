@@ -62,4 +62,30 @@ const triangular = plan.prepareSurface(positions, uv, indices, 0, 3)
 assert.strictEqual(plan.intersectsCell(triangular.hull, 0.75, 0.75, 1, 1), false,
   'Empty cells outside a triangular patch must not consume texture budget')
 assert.strictEqual(plan.intersectsCell(triangular.hull, 0, 0, 0.25, 0.25), true)
-console.log('Surface projection and partition contracts passed.')
+const frontier=require('../../apps/miniprogram/utils/terra_imagery_frontier').planImageryFrontier
+const descriptor={maximum_level:8,tile_size:256}
+const budgetDraws=[0,1].map(column=>({geometryKey:'budget-'+column,
+  texture:{level:0,matrix:1,row:0,column}}))
+const budgetOptions={targetPixelError:1.25,maximumTextures:128,maximumDraws:1024,
+  measureDraw:()=>Object.assign(measure(model,identity),{model})}
+const initial=frontier(null,budgetDraws,null,null,{},descriptor,budgetOptions)
+const priced=plan.fitImageryPartitionBudget(initial,{maximumPartitionBytes:1e9,targetPixelError:1.25},()=>model)
+const fitted=plan.fitImageryPartitionBudget(initial,{
+  maximumPartitionBytes:priced.quality.partitionBytes-1,targetPixelError:1.25},()=>model)
+assert(fitted.quality.limitedByPartitionBudget && fitted.quality.partitionBytes<priced.quality.partitionBytes)
+assert.strictEqual(fitted.quality.targetPixelError,1.25,'Capacity admission must retain the original goal')
+assert(fitted.draws.filter(draw=>draw.geometryKey==='budget-1').every(draw=>draw.texture.level===2),
+  'Partition capacity coarsened an unrelated region of the view')
+// All actual points have W=10; the surrounding empty box crosses W=0.
+// A box-only bound invents a near-plane surface and overestimates by 10x.
+const oblique=[0.01,0,0,0,0,0.01,0,0,0,0,0,1,-1,0,1,0]
+const correlated=plan.prepareSurface(new Float32Array([0,0,10,100,0,110,0,100,10]),
+  new Float32Array([0,0,1,0,0,1]),new Uint16Array([0,1,2]),0,3)
+const exact=measure(correlated,oblique)
+assert(exact.visible && Math.abs(exact.pixelsPerUv-51.2)<1e-8,
+  'Empty AABB space must not inflate visible-surface precision or texture demand')
+plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
+  {projectionView:oblique},{width:1024,height:1024},invertMatrix4(oblique))).then(asyncResult=>{
+  assert.deepStrictEqual(asyncResult,exact,'Bounded measurement changed the original SSE goal')
+  console.log('Surface projection and partition contracts passed.')
+}).catch(error=>{console.error(error);process.exitCode=1})

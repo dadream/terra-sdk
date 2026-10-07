@@ -40,6 +40,10 @@ struct imagery_draw {
 
 struct imagery_cut {
   bool complete = false;
+  bool decisions_complete = false;
+  std::size_t change_count = 0U;
+  std::size_t priority_update_count = 0U;
+  std::size_t pending_refinement_count = 0U;
   bool limited_by_texture_budget = false;
   bool limited_by_draw_budget = false;
   bool limited_by_level = false;
@@ -60,6 +64,11 @@ class imagery_controller {
   imagery_controller(const imagery_controller&) = delete;
   imagery_controller& operator=(const imagery_controller&) = delete;
   void clear();
+  bool begin(const std::vector<imagery_surface>& surfaces,
+             const imagery_budget& budget);
+  imagery_cut update_step(std::size_t maximum_changes,
+                          std::size_t maximum_priorities,
+                          double maximum_milliseconds);
   imagery_cut plan(const std::vector<imagery_surface>& surfaces,
                    const imagery_budget& budget);
 

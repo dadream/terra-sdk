@@ -102,13 +102,20 @@ async function main() {
     assert.strictEqual(frames.copiedBytes, copied)
     await assert.rejects(client.step(1, budget, frames, Object.assign({}, imagery, {
       descriptor: Object.assign({}, imagery.descriptor, { maximum_level: 29 })
-    })), /imagery cut|terra_plan_imagery/)
+    })), /imagery cut|terra_(plan|begin)_imagery/)
     packet = await stepFrame()
     frames.adopt(packet)
     await client.presentFrame(packet.frame.sequence)
     frames.present(packet.frame.sequence)
     assert.strictEqual(packet.additions.length, 0,
       'A failed plan must release its candidate and preserve displayed resources')
+    const independent = await client.planImagery(packet.frame.sequence,
+      Object.assign({}, imagery, { maximumTextures: 128 }))
+    assert.strictEqual(independent.sequence, packet.frame.sequence)
+    assert(independent.imageryPlan.quality.selectedTextureCount <= 128)
+    assert.strictEqual(frames.copiedBytes, copied, 'Imagery continuation copied unchanged terrain')
+    assert.strictEqual(independent.additions, undefined, 'Imagery continuation produced a terrain candidate')
+    await assert.rejects(client.planImagery(packet.frame.sequence-1, imagery), /Stale Worker imagery/)
     const resource = frames.resources.values().next().value
     const cells = [
       { key: 'left', bounds: { minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 1 } },

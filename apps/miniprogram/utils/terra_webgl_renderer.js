@@ -1056,6 +1056,11 @@ class TextureStore {
       this.presentationKeys.add(key)
       this.protectedKeys.add(key)
     }
+    // Keep actual GPU submissions pinned until the next submission confirms
+    // their replacement, including finer leaves beneath a cached coarse target.
+    this.renderer.presentedTextures.forEach((tile, key) => {
+      if (this.gpuReady(key)) { this.presentationKeys.add(key); this.protectedKeys.add(key) }
+    })
     this.targetDesired.forEach(protectPresentation)
     this.retainedTargets.forEach(protectPresentation)
 
@@ -2022,7 +2027,7 @@ class TerraWebGlRenderer {
       Math.pow(2, resolvedLevel - source.level))
   }
 
-  presentationDraws(draws) {
+  presentationDraws(draws, prepare = true) {
     const branches = new Set()
     this.presentedTextures.forEach(tile => {
       if (!this.textures.cache.has(common.textureKeyString(tile))) return
@@ -2038,16 +2043,24 @@ class TerraWebGlRenderer {
       const source = draw.sourceTexture || draw.texture
       const visit = tile => {
         if (!textureTileContains(source, tile) && !textureTileContains(tile, source)) return
-        const model = this.measureDraw(draw).model
+        const measured = this.measureDraw(draw), model = measured.model
         const t = textureCellTransform(source, tile)
         if (model && !surfacePlan.intersectsCell(model.hull, -t.offsetX / t.scale,
           -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
+        const loU=-t.offsetX/t.scale,hiU=(1-t.offsetX)/t.scale
+        const loV=-t.offsetY/t.scale,hiV=(1-t.offsetY)/t.scale
+        if (!this.terrainBoundImagery && measured.regions && !measured.regions.some(region => {
+          const b=region.uv
+          return b.maximumU>loU && b.minimumU<hiU && b.maximumV>loV && b.minimumV<hiV
+        })) return
         const key = common.textureKeyString(tile)
         const drawKey = `${draw.geometryKey}:${key}`
         if (visited.has(drawKey)) return
         visited.add(drawKey)
         const exact = this.textures.committedKeys.has(key) && this.textures.cache.has(key)
-        if (!exact && branches.has(key)) {
+        const preserve = !draw.imageryCapacityCoarsened &&
+          this.measureTextureDraw(draw, tile.level) > (this.options.imageryPixelError || 1.25) * 0.8
+        if (branches.has(key) && (!exact || preserve)) {
           for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
             visit(descendantTextureTile(tile, 1, row, column))
           }
@@ -2064,7 +2077,7 @@ class TerraWebGlRenderer {
       }
       visit(this.textures.presentationTileFor(draw.texture))
     })
-    return this.preparePartitions(result)
+    return prepare ? this.preparePartitions(result) : result
   }
 
   partitionCell(draw) {
@@ -2079,6 +2092,9 @@ class TerraWebGlRenderer {
 
   requestPartitionSet(geometry, cells) {
     if (!geometry.partitionPending) geometry.partitionPending = new Set()
+    if (geometry.partitionBlocked && (geometry.partitionBlockedRevision !== (this.partitionAdmissionRevision || 0) ||
+        geometry.partitionBlockedCamera !== this.cameraVersion ||
+        geometry.partitionBlockedCapacity < this.partitionCapacityBytes)) geometry.partitionBlocked.clear()
     const missing = cells.filter(cell => !geometry.partitions.has(cell.key) &&
       !geometry.partitionPending.has(cell.key) &&
       !(geometry.partitionBlocked && geometry.partitionBlocked.has(cell.key)))
@@ -2145,6 +2161,9 @@ class TerraWebGlRenderer {
       if (this.partitionBytes + bytes > budget) {
         this.partitionBudgetLimited = true
         if (!geometry.partitionBlocked) geometry.partitionBlocked = new Set()
+        geometry.partitionBlockedRevision = this.partitionAdmissionRevision || 0
+        geometry.partitionBlockedCamera = this.cameraVersion
+        geometry.partitionBlockedCapacity = budget
         job.cells.forEach(cell => geometry.partitionBlocked.add(cell.key))
         job.cells.forEach(cell => geometry.partitionPending.delete(cell.key))
         continue
@@ -2181,6 +2200,8 @@ class TerraWebGlRenderer {
       this.performanceStats.partitionBuilds += job.parts.length ? 1 : 0
       changed = true
     }
+    this.partitionBudgetLimited = this.geometry.values().some(geometry =>
+      this.geometryPinnedKeys.has(geometry.key) && geometry.partitionBlocked && geometry.partitionBlocked.size > 0)
     this.pumpPartitionRequests()
     if (changed) this.textures.advance()
     if (this.partitionUploads.length || this.partitionQueue.length) this.requestRender()
@@ -2188,8 +2209,10 @@ class TerraWebGlRenderer {
 
   prunePartitions(incoming, capacity, job) {
     const idle = []
+    const visible = new Set(this.displaySurface ? this.displaySurface.renderDraws.concat(
+      this.displaySurface.geometryCoverageDraws || []).map(draw=>draw.geometryKey) : [])
     this.geometry.values().forEach(geometry => {
-      const displayed = new Set((geometry.partitionDraws || []).filter(d => d.imageryClipCell)
+      const displayed = new Set((visible.has(geometry.key) ? geometry.partitionDraws || [] : []).filter(d => d.imageryClipCell)
         .map(d => common.textureKeyString(d.texture)))
       geometry.partitions.forEach((part, key) => {
         if (displayed.has(key) || (geometry.partitionPending && geometry.partitionPending.has(key)) ||
@@ -2207,6 +2230,7 @@ class TerraWebGlRenderer {
       geometry.partitions.delete(key)
       geometry.partitionBytes -= part.byteSize
       this.partitionBytes -= part.byteSize
+      if (part.byteSize) this.partitionAdmissionRevision = (this.partitionAdmissionRevision || 0) + 1
     }
   }
 
@@ -2276,6 +2300,7 @@ class TerraWebGlRenderer {
     geometry.partitionPending = new Set()
     geometry.partitionBlocked = new Set()
     geometry.partitionDraws = null
+    if (geometry.partitionBytes) this.partitionAdmissionRevision = (this.partitionAdmissionRevision || 0) + 1
     this.partitionBytes -= geometry.partitionBytes || 0
     geometry.partitionBytes = 0
   }
@@ -2438,6 +2463,11 @@ class TerraWebGlRenderer {
       if (this.partitionBytes <= capacity) this.partitionCapacityBytes = capacity
     }
     this.geometry.evict()
+    if (this.partitionBudgetLimited && this.partitionNotifiedRevision !== this.partitionAdmissionRevision &&
+        this.options.onImageryCapacityChange) {
+      this.partitionNotifiedRevision = this.partitionAdmissionRevision
+      this.options.onImageryCapacityChange()
+    }
   }
 
   ensureCurrentGeometryQueued() {
@@ -2456,6 +2486,19 @@ class TerraWebGlRenderer {
   promoteCurrentSurfaceIfReady() {
     if (!this.currentGeometryReady()) return false
     const useGeometryCoverage = !this.currentTargetGeometryReady()
+    if (!useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
+        this.presentedTextures.size) {
+      let compatible = true
+      this.presentationDraws(this.renderDraws, false).forEach(draw => {
+        if (!draw.imageryClipCell) return
+        const geometry = this.geometry.get(draw.geometryKey), cell = this.partitionCell(draw)
+        if (!geometry || !geometry.partitions.has(cell.key)) {
+          compatible = false
+          if (geometry) this.requestPartitionSet(geometry, [cell])
+        }
+      })
+      if (!compatible) return false
+    }
     if (this.displaySurface &&
       this.displaySurface.current === this.current &&
       this.displaySurface.renderDraws === this.renderDraws &&
@@ -2504,6 +2547,16 @@ class TerraWebGlRenderer {
         this.options.geometryCacheBytes || 16 * 1024 * 1024) / 3),
       terrainBound: this.terrainBoundImagery,
       devicePixelRatio: this.options.devicePixelRatio || 1 }
+  }
+
+  setImageryPlan(sequence, plan, measurements) {
+    if (!this.current || this.current.frame.sequence !== sequence) return false
+    this.current.imageryPlan = plan
+    this.current.workerMeasurements = new Map(measurements.map(m => [m.resourceId, m]))
+    this.current.planningSignature = JSON.stringify(this.imageryPlanningOptions())
+    this.rebuildImageryDraws()
+    this.requestRender()
+    return true
   }
 
   setMeshFrame(frame, draws, meshResources, indices, updateState, imageryPlan, measurements) {
@@ -3151,7 +3204,15 @@ class TerraWebGlRenderer {
         : (textureStats.state === 'blocked-capacity' ? 'blocked-capacity'
           : (ready ? 'ready' : (!covered ? 'loading'
             : (!resourceStable || !cameraCurrent ? 'refining' : 'limited')))))
+    const limitationReasons = []
+    if (!targetMet) {
+      if (this.qualityStats.limitedByProjection) limitationReasons.push('projection')
+      if (this.qualityStats.limitedByTextureBudget) limitationReasons.push('texture-budget')
+      if (this.qualityStats.limitedByPartitionBudget || this.partitionBudgetLimited) limitationReasons.push('partition-budget')
+      if (this.qualityStats.limitedByLevel) limitationReasons.push('source-level')
+    }
     const quality = Object.assign({}, this.qualityStats, {
+      limitationReasons,
       cameraCurrent,
       cameraVersion: this.cameraVersion,
       presentedCameraVersion: this.presentedCameraVersion,

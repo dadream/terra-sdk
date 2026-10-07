@@ -1,5 +1,5 @@
 // Camera-independent surface derivatives and UV partitions.
-const { textureCellTransform } = require('./terra_texture_tiles')
+const { textureCellTransform, parentTextureTile } = require('./terra_texture_tiles')
 const EDGES = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]]
 const PLANES = [p => p[3]+p[0], p => p[3]-p[0], p => p[3]+p[1],
   p => p[3]-p[1], p => p[3]+p[2], p => p[3]-p[2]]
@@ -165,11 +165,13 @@ function prepareSurface(positions, uv, indices, firstIndex, indexCount) {
     if (!block) {
       block = { minimum: [Infinity, Infinity, Infinity],
         maximum: [-Infinity, -Infinity, -Infinity],
+        faces: [],
         du: [ux, uy, uz], dv: [vx, vy, vz], deviation: 0,
         duRadius: [0, 0, 0], dvRadius: [0, 0, 0],
         uv: { minimumU: Infinity, minimumV: Infinity, maximumU: -Infinity, maximumV: -Infinity } }
       blocks[key] = block
     }
+    block.faces.push(f)
     const dx = ux - block.du[0], dy = uy - block.du[1], dz = uz - block.du[2]
     const ex = vx - block.dv[0], ey = vy - block.dv[1], ez = vz - block.dv[2]
     ;[dx, dy, dz].forEach((v, i) => { block.duRadius[i] = Math.max(block.duRadius[i], Math.abs(v)) })
@@ -190,7 +192,33 @@ function prepareSurface(positions, uv, indices, firstIndex, indexCount) {
   return { positions, uv, faces, blocks: blocks.filter(Boolean), bounds,
     hull: uvHull(uv, faces.boundary) }
 }
-function measureSurface(surface,origin,context) {
+const measurementTrees=new WeakMap()
+const derivativeCache=new WeakMap()
+function faceTree(surface,faces) {
+  const node={minimum:[Infinity,Infinity,Infinity],maximum:[-Infinity,-Infinity,-Infinity]}
+  faces.forEach(f=>{
+    for(let j=0;j<3;++j) for(let axis=0;axis<3;++axis) {
+      const value=surface.positions[surface.faces[f+j]*3+axis]
+      node.minimum[axis]=Math.min(node.minimum[axis],value)
+      node.maximum[axis]=Math.max(node.maximum[axis],value)
+    }
+  })
+  if(faces.length<=64) node.faces=faces
+  else { const middle=Math.floor(faces.length/2);node.children=[faceTree(surface,faces.slice(0,middle)),faceTree(surface,faces.slice(middle))] }
+  return node
+}
+function* visibleFaces(surface,block,origin,context) {
+  if(!measurementTrees.has(block)) measurementTrees.set(block,faceTree(surface,block.faces))
+  const pending=[measurementTrees.get(block)]
+  while(pending.length) {
+    const node=pending.pop(),points=corners(node.minimum,node.maximum)
+      .map(p=>transform(context.matrix,p.map((v,i)=>v+origin[i])))
+    if(PLANES.some(plane=>points.every(p=>plane(p)<0))) continue
+    if(node.children) pending.push(...node.children)
+    else yield* node.faces
+  }
+}
+function* surfaceMeasurements(surface,origin,context) {
   const m=context.matrix,rx=Array.from(m.slice(0,3)),ry=Array.from(m.slice(4,7)),rw=Array.from(m.slice(12,15))
   if(surface.faces.length && !surface.blocks.length) {
     return {pixelsPerUv:Infinity,visible:true,centerDistance:0}
@@ -198,9 +226,69 @@ function measureSurface(surface,origin,context) {
   let pixelsPerUv=0,visible=false,centerDistance=Infinity
   const regions=[]
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
-  surface.blocks.forEach(block=>{
+  for (const block of surface.blocks) {
     const points=visibleBox(block,origin,context)
-    if(!points.length) return
+    if(!points.length) continue
+    // A box may intersect the near plane through empty space. Only a fully
+    // visible, shallow box can safely provide an economical whole-block bound.
+    const complete=corners(block.minimum,block.maximum).every(p=>{
+      const q=transform(m,p.map((v,i)=>v+origin[i]))
+      return PLANES.every(plane=>plane(q)>=0)
+    })
+    const minDepth=Math.min(...points.map(p=>p[3]))
+    const maxDepth=Math.max(...points.map(p=>p[3]))
+    if (block.faces && (!complete || !(minDepth>0) || maxDepth>minDepth*1.2)) {
+      let index=0
+      for (const f of visibleFaces(surface,block,origin,context)) {
+        const ids=Array.from(surface.faces.slice(f,f+3))
+        const positions=ids.map(i=>Array.from(surface.positions.slice(i*3,i*3+3)))
+        const tex=ids.map(i=>Array.from(surface.uv.slice(i*2,i*2+2)))
+        let polygon=positions.map((p,i)=>transform(m,p.map((v,j)=>v+origin[j])).concat(tex[i]))
+        for (const plane of PLANES) {
+          const clipped=[]
+          for(let j=0;j<polygon.length;++j) {
+            const a=polygon[j],b=polygon[(j+1)%polygon.length],da=plane(a),db=plane(b)
+            if(da>=0) clipped.push(a)
+            if((da<0)!==(db<0)) clipped.push(interpolate(a,b,da/(da-db)))
+          }
+          polygon=clipped
+          if(!polygon.length) break
+        }
+        if(polygon.length>=3) {
+          const u1=tex[1][0]-tex[0][0],v1=tex[1][1]-tex[0][1]
+          const u2=tex[2][0]-tex[0][0],v2=tex[2][1]-tex[0][1],det=u1*v2-u2*v1
+          if(Math.abs(det)>=1e-16) {
+            if(!derivativeCache.has(surface)) derivativeCache.set(surface,new Map())
+            const cache=derivativeCache.get(surface)
+            if(!cache.has(f)) {
+              const a=positions[1].map((v,i)=>v-positions[0][i]),b=positions[2].map((v,i)=>v-positions[0][i])
+              cache.set(f,[a.map((v,i)=>(v*v2-b[i]*v1)/det),a.map((v,i)=>(b[i]*u1-v*u2)/det)])
+            }
+            const [du,dv]=cache.get(f)
+            const depth=Math.min(...polygon.map(p=>p[3]))
+            const region={uv:{minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity},pixelsPerUv:0}
+            polygon.forEach(p=>{
+              region.uv.minimumU=Math.min(region.uv.minimumU,p[4]);region.uv.maximumU=Math.max(region.uv.maximumU,p[4])
+              region.uv.minimumV=Math.min(region.uv.minimumV,p[5]);region.uv.maximumV=Math.max(region.uv.maximumV,p[5])
+              const nx=p[0]/p[3],ny=p[1]/p[3]
+              centerDistance=Math.min(centerDistance,Math.hypot(nx,ny))
+              const x=rx.map((v,i)=>context.sx*(v-nx*rw[i])),y=ry.map((v,i)=>context.sy*(v-ny*rw[i]))
+              region.pixelsPerUv=Math.max(region.pixelsPerUv,depth>1e-9
+                ? spectral([dot(x,du),dot(x,dv),0],[dot(y,du),dot(y,dv),0])/depth : Infinity)
+            })
+            if(region.uv.maximumU>region.uv.minimumU && region.uv.maximumV>region.uv.minimumV) {
+              visible=true;regions.push(region)
+              pixelsPerUv=Math.max(pixelsPerUv,region.pixelsPerUv)
+              Object.keys(uv).forEach(key=>{uv[key]=key.startsWith('minimum')
+                ?Math.min(uv[key],region.uv[key]):Math.max(uv[key],region.uv[key])})
+            }
+          }
+        }
+        if(++index%64===0) yield
+      }
+      yield
+      continue
+    }
     visible=true
     Object.keys(uv).forEach(key=>{
       uv[key]=key.startsWith('minimum')?Math.min(uv[key],block.uv[key]):Math.max(uv[key],block.uv[key])
@@ -208,7 +296,7 @@ function measureSurface(surface,origin,context) {
     const region={uv:block.uv,pixelsPerUv:0}
     regions.push(region)
     const minW=Math.min(...points.map(p=>p[3]))
-    if(!(minW>1e-9)) {pixelsPerUv=region.pixelsPerUv=Infinity;return}
+    if(!(minW>1e-9)) {pixelsPerUv=region.pixelsPerUv=Infinity;continue}
     points.forEach(p=>{
       const nx=p[0]/p[3],ny=p[1]/p[3]
       centerDistance=Math.min(centerDistance,Math.hypot(nx,ny))
@@ -225,8 +313,25 @@ function measureSurface(surface,origin,context) {
       region.pixelsPerUv=Math.max(region.pixelsPerUv,(derivative+residual)/minW)
     })
     pixelsPerUv=Math.max(pixelsPerUv,region.pixelsPerUv)
-  })
+    yield
+  }
   return {pixelsPerUv,visible,uv,centerDistance,regions}
+}
+function measureSurface(surface,origin,context) {
+  const work=surfaceMeasurements(surface,origin,context)
+  let result
+  do { result=work.next() } while(!result.done)
+  return result.value
+}
+async function measureSurfaceAsync(surface,origin,context) {
+  const work=surfaceMeasurements(surface,origin,context)
+  for (;;) {
+    const started=Date.now()
+    let result,steps=0
+    do { result=work.next();++steps } while(!result.done && steps<8 && Date.now()-started<4)
+    if(result.done) return result.value
+    await new Promise(resolve=>setTimeout(resolve,0))
+  }
 }
 function clipPolygon(polygon,axis,boundary,greater) {
   const result=[]
@@ -311,7 +416,7 @@ function partitionByteEstimate(surface, cells) {
   }
   return bytes
 }
-function fitImageryPartitionBudget(initial, options, modelFor, replan) {
+function fitImageryPartitionBudget(initial, options, modelFor) {
   if (!(options.maximumPartitionBytes > 0)) return initial
   const requested = options.targetPixelError || 1.25
   const cost = plan => {
@@ -331,20 +436,62 @@ function fitImageryPartitionBudget(initial, options, modelFor, replan) {
     groups.forEach(group => { bytes += partitionByteEstimate(group.model, Array.from(group.cells.values())) })
     return bytes
   }
-  let result = initial, bytes = cost(result), limited = false
-  let feasible = result.quality.feasiblePixelError || requested
-  for (let pass = 0; bytes > options.maximumPartitionBytes && pass < 32; ++pass) {
-    limited = true
-    feasible *= 2
-    result = replan(Object.assign({}, options, { targetPixelError: feasible, resetHistory: true }))
-    bytes = cost(result)
+  const result = Object.assign({}, initial, { draws: initial.draws.slice(), quality: Object.assign({}, initial.quality) })
+  let bytes = cost(result), limited = false
+  // Capacity admission is local to a sibling group. Never replace the original
+  // SSE demand with a whole-view target or clear the native refinement history.
+  while (bytes > options.maximumPartitionBytes) {
+    const parents = new Map()
+    result.draws.forEach(draw => {
+      const parent = parentTextureTile(draw.texture)
+      if (!parent) return
+      const key = `${parent.level}/${parent.matrix}/${parent.row}/${parent.column}`
+      if (!parents.has(key)) parents.set(key, { tile: parent, error: 0, items: [] })
+      const group = parents.get(key)
+      group.error = Math.max(group.error, draw.imageryPixelError * 2)
+      group.items.push(draw)
+    })
+    const groups = Array.from(parents.values()).sort((a,b)=>a.error-b.error ||
+      a.tile.level-b.tile.level || a.tile.row-b.tile.row || a.tile.column-b.tile.column)
+    let admitted = false
+    for (const group of groups) {
+      // A parent can replace only a complete visible sibling cut, including
+      // descendants already split more deeply in another part of that region.
+      const inside = tile => tile.matrix-tile.level === group.tile.matrix-group.tile.level &&
+        tile.level >= group.tile.level &&
+        Math.floor(tile.row / Math.pow(2,tile.level-group.tile.level)) === group.tile.row &&
+        Math.floor(tile.column / Math.pow(2,tile.level-group.tile.level)) === group.tile.column
+      if (result.draws.some(draw=>inside(draw.texture) && draw.texture.level>group.tile.level+1)) continue
+      const merged = new Map()
+      group.items.forEach(draw=>{
+        const id = draw.resourceId || draw.geometryKey || draw.key && JSON.stringify(draw.key)
+        const source = draw.sourceTexture || draw.texture, t=textureCellTransform(source,group.tile)
+        if (!merged.has(id)) merged.set(id,Object.assign({},draw,{
+          texture:group.tile,sourceTexture:source,imageryCellScale:t.scale,
+          imageryCellOffsetX:t.offsetX,imageryCellOffsetY:t.offsetY,
+          imageryClipCell:group.tile.level>source.level,imageryPixelError:group.error,
+          imageryPriority:group.error,imageryDesiredLevel:group.tile.level,imageryCapacityCoarsened:true }))
+      })
+      const old=result.draws
+      const items=new Set(group.items)
+      result.draws=old.filter(draw=>!items.has(draw)).concat(Array.from(merged.values()))
+      const next=cost(result)
+      if(next<=bytes) { bytes=next;admitted=true;limited=true;break }
+      result.draws=old
+    }
+    if(!admitted) throw new Error('Imagery base partition exceeds capacity')
   }
-  if (bytes > options.maximumPartitionBytes) throw new Error('Imagery base partition exceeds capacity')
-  result.quality.targetPixelError = requested
-  result.quality.feasiblePixelError = Math.max(feasible, result.quality.feasiblePixelError || 0)
-  result.quality.limitedByPartitionBudget = limited
-  result.quality.limitedByBudget = result.quality.limitedByBudget || limited
-  result.quality.partitionBytes = bytes
+  const keys=new Set(result.draws.map(draw=>`${draw.texture.level}/${draw.texture.matrix}/${draw.texture.row}/${draw.texture.column}`))
+  const levels=result.draws.map(draw=>draw.texture.level)
+  const error=result.draws.reduce((maximum,draw)=>Math.max(maximum,draw.imageryPixelError),0)
+  Object.assign(result.quality,{
+    targetPixelError:requested,feasiblePixelError:Math.max(requested,error),measuredMaxPixelError:error,
+    limitedByPartitionBudget:limited,limitedByBudget:result.quality.limitedByBudget||limited,
+    partitionBytes:bytes,selectedTextureCount:keys.size,desiredTextureCount:keys.size,
+    renderedDrawCount:result.draws.length,desiredDrawCount:result.draws.length,
+    selectedLevelMinimum:levels.length?Math.min(...levels):null,
+    selectedLevelMaximum:levels.length?Math.max(...levels):null,meetsTarget:error<=requested*1.001 })
+
   return result
 }
-module.exports = { prepareSurface, attachSurface, measureSurface, projectionContext, partitionSurface, partitionByteEstimate, fitImageryPartitionBudget, intersectsCell }
+module.exports = { prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, projectionContext, partitionSurface, partitionByteEstimate, fitImageryPartitionBudget, intersectsCell }

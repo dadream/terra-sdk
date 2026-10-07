@@ -47,10 +47,6 @@ async function main() {
       const actual = abi.planImagery(draws, measure, options)
       const legacyOptions = Object.assign({}, options, { measureDraw: measure, previousLevels: new Set() })
       let expected = planImageryFrontier(null, draws, null, null, {}, descriptor, legacyOptions)
-      if (expected.quality.limitedByBudget && expected.quality.measuredMaxPixelError > options.targetPixelError) {
-        expected = planImageryFrontier(null, draws, null, null, {}, descriptor,
-          Object.assign({}, legacyOptions, { targetPixelError: expected.quality.measuredMaxPixelError }))
-      }
       const signature = result => result.draws.map(draw => [draw.key.i, draw.texture.level,
         draw.texture.matrix, draw.texture.row, draw.texture.column, draw.imageryPixelError].join('/')).sort()
       assert.deepStrictEqual(signature(actual), signature(expected), `Scene/capacity mismatch at ${comparisons}`)
@@ -58,6 +54,9 @@ async function main() {
       assert.strictEqual(actual.quality.targetPixelError, options.targetPixelError)
       assert.strictEqual(actual.quality.planner, 'terra-core')
       assert(actual.draws.every(draw => draw.imageryPixelError <= actual.quality.feasiblePixelError))
+      abi.resetImagery()
+      const resumed = await abi.planImageryAsync(draws, measure, options)
+      assert.deepStrictEqual(signature(resumed), signature(actual), 'Bounded continuations changed the spatial cut')
       const repeated = abi.planImagery(draws, measure, options)
       assert.deepStrictEqual(signature(repeated), signature(actual), 'A stable view did not keep its imagery cut')
       comparisons += 1

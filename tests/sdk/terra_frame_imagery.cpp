@@ -54,30 +54,69 @@ int main() {
   budget.maximum_texture_count = 100U;
   const auto limited = controller.plan({whole}, budget);
   require(limited.complete && limited.limited_by_texture_budget &&
-              limited.selected_texture_count == 64U && limited.feasible_pixel_error == 2.0,
-          "capacity must produce one feasible error for the whole view");
-  for (const auto& draw : limited.draws) require(draw.tile.level == 3 && draw.pixel_error == 2.0,
-      "equal screen-space regions selected inconsistent quality under capacity pressure");
+              limited.selected_texture_count == 100U && limited.feasible_pixel_error == 2.0,
+          "capacity must admit local refinement without resetting the original demand");
+  require(limited.requested_pixel_error == 1.0 && limited.pending_refinement_count > 0U,
+          "unmet original demand was discarded");
+  require(limited.draws.front().tile.level >= 3, "capacity pressure reset the cut to roots");
   budget.maximum_texture_count = 512U;
   budget.maximum_draw_count = 32U;
   const auto draw_limited = controller.plan({whole}, budget);
   require(draw_limited.complete && draw_limited.limited_by_draw_budget &&
-              draw_limited.draws.size() == 16U && draw_limited.feasible_pixel_error == 4.0,
+              draw_limited.draws.size() == 31U && draw_limited.feasible_pixel_error == 4.0,
           "draw budget did not constrain the feasible texture error");
   budget.maximum_draw_count = 1024U;
   auto unbounded = whole;
   unbounded.regions[0].pixels_per_uv = std::numeric_limits<double>::infinity();
   const auto projection_limited = controller.plan({unbounded}, budget);
-  require(projection_limited.complete && projection_limited.selected_texture_count == 1U &&
-              std::isinf(projection_limited.maximum_pixel_error) &&
-              projection_limited.draws.front().tile.level == 0,
-          "unbounded projection must retain coarse coverage without fine requests");
+  require(projection_limited.complete && projection_limited.selected_texture_count == 31U &&
+              std::isinf(projection_limited.maximum_pixel_error),
+          "invalid measurement erased previously admitted detail");
+  controller.clear();
+  unbounded.source.column = 1;
+  const auto partly_invalid = controller.plan({whole, unbounded}, budget);
+  require(partly_invalid.selected_texture_count == 257U,
+          "an invalid region blocked refinement of the valid region");
   const auto returned = controller.plan({whole}, budget);
   require(tiles(returned) == tiles(full), "a camera/budget round trip failed to restore the fine cut");
+  controller.clear();
+  require(controller.begin({whole}, budget), "incremental planning could not begin");
+  terra::frame::imagery_cut stepped;
+  std::size_t rounds = 0U;
+  do {
+    stepped = controller.update_step(3U, 5U, 4.0);
+    require(stepped.complete && stepped.change_count <= 3U && stepped.priority_update_count <= 5U,
+            "a continuation exceeded its topology/priority budget");
+    require(stepped.selected_texture_count <= budget.maximum_texture_count,
+            "a partial cut exceeded the hard capacity");
+    require(++rounds < 256U, "incremental planning did not converge");
+  } while (!stepped.decisions_complete);
+  require(rounds > 1U && tiles(stepped) == tiles(full), "continuations lost their refinement queue");
   budget.maximum_level = 2U;
   const auto level_limited = controller.plan({whole}, budget);
   require(level_limited.complete && level_limited.limited_by_level &&
               level_limited.maximum_pixel_error == 4.0, "source maximum level was ignored");
+  controller.clear();
+  budget.maximum_level = 17U;
+  budget.maximum_texture_count = 40U;
+  auto quiet = surface(0U);
+  quiet.regions[0].pixels_per_uv = 1024.0;
+  const auto quiet_cut = controller.plan({quiet}, budget);
+  require(quiet_cut.selected_texture_count == 16U, "reallocation fixture is invalid");
+  auto urgent = surface(1U);
+  urgent.source.column = 1;
+  const auto reallocated = controller.plan({quiet, urgent}, budget);
+  std::size_t quiet_count = 0U, urgent_count = 0U;
+  for (const auto& draw : reallocated.draws) {
+    if (draw.draw_index == 0U) ++quiet_count;
+    else ++urgent_count;
+  }
+  require(quiet_count < 16U && urgent_count > 24U && reallocated.limited_by_texture_budget,
+          "coarsening priority did not release lower-error slots for urgent refinement");
+  budget.maximum_texture_count = 512U;
+  const auto recovered = controller.plan({quiet, urgent}, budget);
+  require(recovered.maximum_pixel_error <= 1.0 && !recovered.limited_by_texture_budget,
+          "capacity recovery did not resume the unmet original precision demand");
   budget.requested_pixel_error = -1.0;
   require(!controller.plan({whole}, budget).complete, "invalid imagery budget was accepted");
   return 0;
