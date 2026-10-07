@@ -126,6 +126,9 @@ const revisions = []
 for (const mode of ['globe', 'planar']) {
   const html = fs.readFileSync(
     path.join(output, 'demo', mode, 'index.html'), 'utf8')
+  if (!html.includes("worker-src 'self'") || !html.includes("'wasm-unsafe-eval'")) {
+    throw new Error(`${mode} demo policy does not permit its same-origin Wasm Worker`)
+  }
   const bundleMatch =
     /src="\/assets\/terra_browser_bundle\.js\?rev=([0-9a-f]{12})"/.exec(html)
   const appMatch =
