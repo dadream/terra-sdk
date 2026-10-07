@@ -29,6 +29,8 @@
 
 本轮工程证据在忽略目录 `viewer_verify_output/incremental_sdk_*`，浏览器报告在 `viewer_verify_output/web_sdk/report.html`。
 
+修复代码提交为 `13cb40b`。本机 18766 服务已更新，systemd 状态为 `active/running`，已启用并设置 `Linger=yes`；健康与六项静态资源内容/哈希检查通过。真实 49 地形与天地图数据回放九次 `zoomBy(0.6)`，最终距离 6,392,604.339 m，显示 level 13–14，误差 1.2455568145 px，`ready`，目标缺失、分片阻塞及请求队列均为零。近景旋转与拉平补测恢复到 1.1972006617 px，分片保持容量以内。两段回放结束后，测试进程、Worker、浏览器容器、临时目录及显示授权均已清理，服务控制面记录上游活动请求为零。真实证据在 `viewer_verify_output/sdk_management/incremental_texture_*` 与 `incremental_post_deploy.json`。该部署验证记录仅修改文档，额外编译和部署不适用。
+
 ## 2026-10-07 持续缩放后纹理退化修复
 
 本节记录本轮后续修复。下方“管理机制优化记录”中的整幅误差重规划、无界误差退回全部根纹理，以及“粗目标就绪后替换细纹理”的策略已被替换。
