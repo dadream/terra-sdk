@@ -1,5 +1,8 @@
 const common = require('./terra_globe_common')
 const surfacePlan = require('./terra_surface_plan')
+const { planImageryFrontier } = require('./terra_imagery_frontier')
+const { parentTextureTile, ancestorTextureTiles, texturePathFromRoot, globalCoverageTextureTiles, descendantTextureTile, textureTileAtDelta, textureCellTransform, ancestorUvTransform, drawUvBounds } = require('./terra_texture_tiles')
+const { ImageryPyramid } = require('./terra_imagery_pyramid')
 
 const DRAW_FLAG_COVERAGE = 1
 
@@ -318,100 +321,10 @@ function isPowerOfTwo(value) {
 }
 
 function geometryKey(draw) {
+  if (draw.resourceId) return `mesh:${draw.resourceId}`
   // Submitted terrain records are immutable within a runtime, so the CBDAM
   // patch and fragment identity is also the stable GPU mesh identity.
   return `${common.patchKeyString('geometry', draw.key)}:${draw.fragment}`
-}
-
-function parentTextureTile(tile) {
-  if (!tile || tile.level <= 0 || tile.matrix <= 0) {
-    return null
-  }
-  return {
-    level: tile.level - 1,
-    matrix: tile.matrix - 1,
-    row: Math.floor(tile.row / 2),
-    column: Math.floor(tile.column / 2)
-  }
-}
-
-function ancestorTextureTiles(tile) {
-  const result = []
-  let current = parentTextureTile(tile)
-  while (current) {
-    result.push(current)
-    current = parentTextureTile(current)
-  }
-  return result
-}
-
-function texturePathFromRoot(tile) {
-  return ancestorTextureTiles(tile).reverse().concat([tile])
-}
-
-function globalCoverageTextureTiles(texture, maximumCoverageLevel) {
-  if (!texture || texture.kind !== 'global-geodetic') {
-    return []
-  }
-
-  const matrixOffset = texture.matrix_level_offset
-  const levelZeroColumns = texture.level_zero_columns
-  const levelZeroRows = texture.level_zero_rows
-  const maximumLevel = Math.min(texture.maximum_level,
-    maximumCoverageLevel === undefined ? 1 : maximumCoverageLevel)
-  if (!Number.isInteger(matrixOffset) || matrixOffset < 0 ||
-    !Number.isInteger(levelZeroColumns) || levelZeroColumns <= 0 ||
-    !Number.isInteger(levelZeroRows) || levelZeroRows <= 0 ||
-    !Number.isInteger(maximumLevel) || maximumLevel < 0) {
-    return []
-  }
-  const result = []
-  for (let level = 0; level <= maximumLevel; ++level) {
-    const scale = Math.pow(2, level)
-    for (let row = 0; row < levelZeroRows * scale; ++row) {
-      for (let column = 0; column < levelZeroColumns * scale; ++column) {
-        result.push({ level, matrix: level + matrixOffset, row, column })
-      }
-    }
-  }
-  return result
-}
-
-function descendantTextureTile(tile, levelDelta, row, column) {
-  const scale = Math.pow(2, levelDelta)
-  return {
-    level: tile.level + levelDelta,
-    matrix: tile.matrix + levelDelta,
-    row: tile.row * scale + row,
-    column: tile.column * scale + column
-  }
-}
-
-function textureTileAtDelta(tile, levelDelta, row, column) {
-  if (levelDelta >= 0) {
-    return descendantTextureTile(tile, levelDelta, row || 0, column || 0)
-  }
-  const amount = Math.min(tile.level, -levelDelta)
-  const divisor = Math.pow(2, amount)
-  return {
-    level: tile.level - amount,
-    matrix: tile.matrix - amount,
-    row: Math.floor(tile.row / divisor),
-    column: Math.floor(tile.column / divisor)
-  }
-}
-
-function textureCellTransform(source, target) {
-  const delta = target.level - source.level
-  if (delta >= 0) {
-    const scale = Math.pow(2, delta)
-    return {
-      scale,
-      offsetX: source.column * scale - target.column,
-      offsetY: source.row * scale - target.row
-    }
-  }
-  return ancestorUvTransform(source, target)
 }
 
 function textureByteSize(width, height) {
@@ -428,26 +341,6 @@ function textureByteSize(width, height) {
     mipHeight = Math.max(1, Math.floor(mipHeight / 2))
   }
   return pixels * 4
-}
-
-function drawUvBounds(draw, textureUv) {
-  let minimumU = Number.POSITIVE_INFINITY
-  let maximumU = Number.NEGATIVE_INFINITY
-  let minimumV = Number.POSITIVE_INFINITY
-  let maximumV = Number.NEGATIVE_INFINITY
-  for (let vertex = 0; vertex < draw.vertexCount; ++vertex) {
-    const offset = (draw.firstVertex + vertex) * 2
-    minimumU = Math.min(minimumU, textureUv[offset])
-    maximumU = Math.max(maximumU, textureUv[offset])
-    minimumV = Math.min(minimumV, textureUv[offset + 1])
-    maximumV = Math.max(maximumV, textureUv[offset + 1])
-  }
-  return {
-    minimumU: common.clamp(minimumU, 0, 1),
-    maximumU: common.clamp(maximumU, 0, 1),
-    minimumV: common.clamp(minimumV, 0, 1),
-    maximumV: common.clamp(maximumV, 0, 1)
-  }
 }
 
 function projectedDrawDimensions(frame, draw, positions, viewport) {
@@ -846,139 +739,37 @@ function refineImageryDraws(frame, draws, positions, textureUv, viewport,
 
 // One spatial imagery cut for the whole visible surface. Geometry fragments
 // only contribute bounds; they never independently choose a parent or child.
-function planImageryFrontier(frame, draws, positions, textureUv, viewport, descriptor, options) {
-  const value = options || {}
-  const target = value.targetPixelError || 1.25
-  const tileSize = Number(descriptor && descriptor.tile_size) || 256
-  const maxLevel = Number(descriptor && descriptor.maximum_level) || 0
-  const maxTextures = value.maximumTextures || Number.MAX_SAFE_INTEGER
-  const maxDraws = draws.length + (Number.isInteger(value.maximumDraws) ? value.maximumDraws : 512)
-  const previous = value.previousLevels || new Set()
-  const roots = new Map()
-  const intersects = (a, b) => a.minimumU < b.maximumU && a.maximumU > b.minimumU &&
-    a.minimumV < b.maximumV && a.maximumV > b.minimumV
-  const cellBounds = (source, tile) => {
-    const t = textureCellTransform(source, tile)
-    return { minimumU: -t.offsetX / t.scale, maximumU: (1 - t.offsetX) / t.scale,
-      minimumV: -t.offsetY / t.scale, maximumV: (1 - t.offsetY) / t.scale }
-  }
-  const candidates = []
-  draws.forEach(draw => {
-    const m = value.measureDraw(draw)
-    if (!m.visible) return
-    const candidate = { draw, model: m.model, regions: m.regions || [{ uv: m.bounds ||
-      drawUvBounds(draw, textureUv), pixelsPerUv: m.pixelsPerUv }] }
-    candidates.push(candidate)
-    const tile = textureTileAtDelta(draw.texture, -draw.texture.level)
-    const key = common.textureKeyString(tile)
-    if (!roots.has(key)) roots.set(key, { tile, refs: [] })
-    roots.get(key).refs.push({ candidate, regions: candidate.regions })
-  })
-  const makeNode = (tile, refs) => {
-    let error = 0
-    refs.forEach(ref => ref.regions.forEach(region => {
-      error = Math.max(error, region.pixelsPerUv /
-        (tileSize * Math.pow(2, tile.level - ref.candidate.draw.texture.level)))
-    }))
-    return { tile, refs, error, key: common.textureKeyString(tile), children: null }
-  }
-  const childrenOf = node => {
-    if (node.children) return node.children
-    const children = []
-    for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
-      const tile = descendantTextureTile(node.tile, 1, row, column)
-      const refs = []
-      node.refs.forEach(ref => {
-        const c = ref.candidate, bounds = cellBounds(c.draw.texture, tile)
-        if (c.model && !surfacePlan.intersectsCell(c.model.hull,
-          bounds.minimumU, bounds.minimumV, bounds.maximumU, bounds.maximumV)) return
-        const regions = ref.regions.filter(region => intersects(region.uv, bounds))
-        if (regions.length) refs.push({ candidate: c, regions })
-      })
-      if (refs.length) children.push(makeNode(tile, refs))
-    }
-    node.children = children
-    return children
-  }
-  const leaves = new Map(Array.from(roots.values(), r => {
-    const node = makeNode(r.tile, r.refs)
-    return [node.key, node]
-  }))
-  let drawCount = candidates.length
-  const splits = new Set()
-  let limitedByBudget = false, limitedByTextureBudget = false, limitedByLevel = false
-  // Rebuild deterministically from roots. History is keyed by imagery region,
-  // so changes to terrain topology cannot change the allocation order.
-  while (true) {
-    let selected = null
-    leaves.forEach(node => {
-      const threshold = previous.has(node.key) ? target * 0.8 : target
-      if (node.error <= threshold) return
-      if (node.tile.level >= maxLevel) { limitedByLevel = node.error > target; return }
-      const children = childrenOf(node)
-      if (!children.length) return
-      const nextTextures = leaves.size - 1 + children.length
-      const nextDraws = drawCount - node.refs.length + children.reduce((n, c) => n + c.refs.length, 0)
-      if (nextTextures > maxTextures || nextDraws > maxDraws) {
-        if (node.error > target) limitedByBudget = true
-        if (nextTextures > maxTextures && node.error > target) limitedByTextureBudget = true
-        return
+function imageTask(canvas, url, timeoutMs, useFetch) {
+  if (useFetch && canvas && canvas.ownerDocument && typeof createImageBitmap === 'function' &&
+      (typeof useFetch === 'function' || typeof fetch === 'function')) {
+    const requestImage = typeof useFetch === 'function' ? useFetch : fetch
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeoutMs || 15000)
+    return { promise: requestImage(url, { signal: controller.signal }).then(async response => {
+      if (!response.ok) {
+        const error = new Error(`Texture returned HTTP ${response.status}`)
+        error.status = response.status
+        throw error
       }
-      if (!selected || node.error > selected.node.error ||
-          (node.error === selected.node.error && node.key < selected.node.key)) {
-        selected = { node, children, nextDraws }
-      }
-    })
-    if (!selected) break
-    leaves.delete(selected.node.key)
-    selected.children.forEach(child => leaves.set(child.key, child))
-    splits.add(selected.node.key)
-    drawCount = selected.nextDraws
+      const image = await createImageBitmap(await response.blob())
+      if (controller.signal.aborted) { image.close(); throw new Error('Texture image request was cancelled') }
+      return image
+    }).catch(error => {
+      if (timedOut) throw new Error('Texture image request timed out')
+      throw error
+    }).finally(() => clearTimeout(timer)), abort() { controller.abort() } }
   }
-  const result = []
-  let measuredMaxPixelError = 0, minimumLevel = Infinity, maximumLevel = -Infinity
-  Array.from(leaves.values()).sort((a, b) => a.key.localeCompare(b.key)).forEach(node => {
-    measuredMaxPixelError = Math.max(measuredMaxPixelError, node.error)
-    minimumLevel = Math.min(minimumLevel, node.tile.level)
-    maximumLevel = Math.max(maximumLevel, node.tile.level)
-    node.refs.forEach(ref => {
-      const draw = ref.candidate.draw, t = textureCellTransform(draw.texture, node.tile)
-      result.push(Object.assign({}, draw, { texture: node.tile, sourceTexture: draw.texture,
-        imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
-        imageryClipCell: node.tile.level > draw.texture.level, imageryCoverageDraw: false,
-        imageryPixelError: node.error, imageryPriority: node.error,
-        imageryDesiredLevel: node.tile.level }))
-    })
-  })
-  return { draws: result, coverageDraws: [], levels: splits, quality: {
-    targetPixelError: target, measuredMaxPixelError, sourceDrawCount: candidates.length,
-    renderedDrawCount: result.length, desiredDrawCount: result.length,
-    selectedTextureCount: leaves.size, maximumTextureCount: maxTextures,
-    desiredTextureCount: leaves.size, desiredTextureCountIsUpperBound: false,
-    selectedLevelMinimum: Number.isFinite(minimumLevel) ? minimumLevel : null,
-    selectedLevelMaximum: Number.isFinite(maximumLevel) ? maximumLevel : null,
-    clippedDrawCount: result.filter(draw => draw.imageryClipCell).length,
-    coarsenedDrawCount: result.filter(draw => draw.texture.level < draw.sourceTexture.level).length,
-    coverageDrawCount: 0, coverageGuaranteed: true, limitedByBudget, limitedByTextureBudget,
-    limitedByLevel, limitedByProjection: !Number.isFinite(measuredMaxPixelError),
-    meetsTarget: measuredMaxPixelError <= target * 1.001, spatialCut: true
-  } }
-}
-
-function ancestorUvTransform(tile, ancestor) {
-  const delta = tile.level - ancestor.level
-  const divisor = Math.pow(2, delta)
-  return {
-    scale: 1 / divisor,
-    offsetX: (tile.column - ancestor.column * divisor) / divisor,
-    offsetY: (tile.row - ancestor.row * divisor) / divisor
-  }
-}
-
-function imageTask(canvas, url) {
   let image = null
   let settled = false
   let rejectPromise = null
+  let timer = null
+  const finish = () => {
+    settled = true
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+    if (image) { image.onload = null; image.onerror = null }
+  }
   const promise = new Promise((resolve, reject) => {
     rejectPromise = reject
     if (!canvas || typeof canvas.createImage !== 'function') {
@@ -988,23 +779,28 @@ function imageTask(canvas, url) {
     image = canvas.createImage()
     image.onload = () => {
       if (!settled) {
-        settled = true
+        finish()
         resolve(image)
       }
     }
     image.onerror = (error) => {
       if (!settled) {
-        settled = true
+        finish()
         reject(new Error('Texture image failed'))
       }
     }
     image.src = url
+    if (!settled) timer = setTimeout(() => {
+      finish()
+      image.src = ''
+      reject(new Error('Texture image request timed out'))
+    }, timeoutMs || 15000)
   })
   return {
     promise,
     abort() {
       if (!settled) {
-        settled = true
+        finish()
         if (image) {
           image.src = ''
         }
@@ -1017,6 +813,8 @@ function imageTask(canvas, url) {
 class TextureStore {
   constructor(renderer, options) {
     this.renderer = renderer
+    this.resourceBytes = (width, height) => textureByteSize(width, height) +
+      (renderer.options.managedResources ? width * height * 4 : 0)
     this.canvas = renderer.canvas
     this.onDiagnostic = options.onDiagnostic || (() => {})
     this.scheduler = new common.RequestScheduler(options.maximumConcurrent || 3)
@@ -1027,6 +825,8 @@ class TextureStore {
       dispose: (asset) => this.disposeAsset(asset),
       canEvict: (key) => !this.protectedKeys.has(key)
     })
+    this.requestedMaximumBytes = this.cache.maximumBytes
+    this.requestedMaximumEntries = this.cache.maximumEntries
     this.maximumRetries = Number.isInteger(options.maximumRetries)
       ? common.clamp(options.maximumRetries, 0, 3)
       : 2
@@ -1034,12 +834,13 @@ class TextureStore {
       ? 400
       : Math.max(0, common.finiteNumber(options.retryDelayMs,
         'Texture retry delay'))
-    this.desired = new Map()
+    this.pyramid = new ImageryPyramid()
+    this.desired = this.pyramid.desired
     this.targetDesired = new Map()
     this.retainedTargets = new Map()
-    this.requiredChildren = new Map()
-    this.requiredPriorities = new Map()
-    this.currentRoots = new Map()
+    this.requiredChildren = this.pyramid.children
+    this.requiredPriorities = this.pyramid.priorities
+    this.currentRoots = this.pyramid.roots
     this.committedKeys = new Set()
     this.presentationKeys = new Set()
     this.frontierKeys = new Set()
@@ -1048,9 +849,11 @@ class TextureStore {
     this.blockedByCapacity = false
     this.blockedGroupCount = 0
     this.blockedTileCount = 0
+    this.admissionBlocked = new Set()
     this.transitionReserved = 0
     this.retries = new Map()
     this.failed = new Map()
+    this.failureExpiry = new Map()
     this.prefetchAncestors = options.prefetchAncestors !== false
     this.directTargets = options.directTargets === true
     this.configureSource(options.urlForTile, options.coverageTiles)
@@ -1061,7 +864,7 @@ class TextureStore {
       : Math.max(0, common.finiteNumber(options.staleRequestGraceMs,
         'Texture request grace'))
     this.estimatedTileBytes = Math.max(1,
-      Number(options.estimatedTileBytes) || textureByteSize(256, 256))
+      Number(options.estimatedTileBytes) || this.resourceBytes(256, 256))
     this.transitionReserveEntries = Number.isInteger(
       options.transitionReserveEntries)
       ? Math.max(0, options.transitionReserveEntries) : null
@@ -1093,10 +896,10 @@ class TextureStore {
   }
 
   cacheCapacity() {
-    const entryCapacity = this.cache.maximumEntries > 0
-      ? this.cache.maximumEntries : Number.POSITIVE_INFINITY
-    const byteCapacity = this.cache.maximumBytes > 0
-      ? Math.floor(this.cache.maximumBytes / this.estimatedTileBytes)
+    const entryCapacity = this.requestedMaximumEntries > 0
+      ? this.requestedMaximumEntries : Number.POSITIVE_INFINITY
+    const byteCapacity = this.requestedMaximumBytes > 0
+      ? Math.floor(this.requestedMaximumBytes / this.estimatedTileBytes)
       : Number.POSITIVE_INFINITY
     const capacity = Math.min(entryCapacity, byteCapacity)
     return Number.isFinite(capacity) ? Math.max(1, capacity) : Number.MAX_SAFE_INTEGER
@@ -1128,36 +931,12 @@ class TextureStore {
   }
 
   addRequiredPath(tile, priority) {
-    let path = this.prefetchAncestors ? texturePathFromRoot(tile) : [tile]
-    if (this.directTargets && path.length > 2) {
-      // Bootstrap with the root, then request the selected target directly.
-      // Keep the closest already-resident fallback; do not download every
-      // intermediate level while the camera passes through it.
-      const resident = path.slice(1, -1).reverse().find(node =>
-        this.cache.has(common.textureKeyString(node)))
-      path = resident ? [path[0], resident, tile] : [path[0], tile]
-    }
-    path.forEach((node, index) => {
-      const key = common.textureKeyString(node)
-      if (!this.desired.has(key)) this.desired.set(key, node)
-      this.requiredPriorities.set(key, Math.max(
-        this.requiredPriorities.get(key) || Number.NEGATIVE_INFINITY,
-        Number(priority) || 0))
-      if (index === 0) this.currentRoots.set(key, node)
-      if (index === 0) return
-      const parent = path[index - 1]
-      const parentKey = common.textureKeyString(parent)
-      let children = this.requiredChildren.get(parentKey)
-      if (!children) {
-        children = new Map()
-        this.requiredChildren.set(parentKey, children)
-      }
-      children.set(key, node)
-    })
+    this.pyramid.addPath(tile, Number(priority) || 0, this.prefetchAncestors,
+      this.directTargets, key => this.cache.has(key))
   }
 
   buildRequirementTree(draws, retainedDraws) {
-    this.desired.clear()
+    this.pyramid.begin()
     this.targetDesired.clear()
     this.retainedTargets.clear()
     this.requiredChildren.clear()
@@ -1185,6 +964,7 @@ class TextureStore {
     })
     this.configuredRootTiles.forEach((tile) =>
       this.addRequiredPath(tile, 200000))
+    this.pyramid.finish()
   }
 
   coverageReady() {
@@ -1213,7 +993,7 @@ class TextureStore {
     const committed = new Set()
     let rootsReady = this.currentRoots.size > 0
     this.currentRoots.forEach((tile, key) => {
-      rootsReady = rootsReady && this.cache.has(key) && !this.failed.has(key)
+      rootsReady = rootsReady && this.gpuReady(key) && !this.failed.has(key)
     })
     if (rootsReady) {
       this.currentRoots.forEach((tile, key) => committed.add(key))
@@ -1227,8 +1007,13 @@ class TextureStore {
       })
     groups.forEach(([parentKey, children]) => {
       if (!committed.has(parentKey)) return
+      // Adjacent visible children replace their parent together, after upload.
+      const ready = key => (this.gpuReady(key) && !this.failed.has(key)) ||
+        (previous.has(key) && !this.requiresResident(key))
+      if (!this.directTargets && !Array.from(children.keys()).every(ready)) return
+      if (!this.directTargets && !this.renderer.imageryGroupReady(children)) return
       children.forEach((tile, key) => {
-        const resident = this.cache.has(key) && !this.failed.has(key)
+        const resident = this.gpuReady(key) && !this.failed.has(key)
         const logicalParent = previous.has(key) &&
           !this.requiresResident(key)
         if (resident || logicalParent) committed.add(key)
@@ -1244,6 +1029,15 @@ class TextureStore {
       if (this.committedKeys.has(key) && this.cache.has(key)) return key
     }
     return null
+  }
+
+  presentationTileFor(tile) {
+    const path = [tile].concat(ancestorTextureTiles(tile))
+    return path.find(candidate => {
+      const key = common.textureKeyString(candidate)
+      return this.gpuReady(key) && (this.committedKeys.has(key) ||
+        this.renderer.presentedTextures.has(key))
+    }) || path[path.length - 1]
   }
 
   refreshProtection() {
@@ -1282,6 +1076,16 @@ class TextureStore {
     this.protectedKeys.forEach((key) => {
       if (this.cache.has(key)) this.cache.get(key)
     })
+    let protectedBytes = 0, protectedEntries = 0
+    this.protectedKeys.forEach(key => {
+      const entry = this.cache.entries.get(key)
+      if (entry) { protectedBytes += entry.byteSize; ++protectedEntries }
+    })
+    if (protectedBytes <= this.requestedMaximumBytes &&
+        protectedEntries <= this.requestedMaximumEntries) {
+      this.cache.maximumBytes = this.requestedMaximumBytes
+      this.cache.maximumEntries = this.requestedMaximumEntries
+    }
     this.cache.evict()
   }
 
@@ -1321,16 +1125,19 @@ class TextureStore {
           missing.set(key, tile)
         }
       })
-      if (!complete && missing.size) {
+      if (!complete) {
         if (this.directTargets) {
           // Terminal targets are independently committable. A direct jump can
           // have hundreds of descendants, so it must not reserve them as one
           // sibling group larger than the entire transition budget.
-          missing.forEach((tile, key) => {
+          children.forEach((tile, key) => {
+            if (this.committedKeys.has(key) && this.gpuReady(key)) return
             const single = new Map([[key, tile]])
-            groups.push({ parentKey: parentKey + '>' + key, children: single,
+            groups.push({ parentKey: parentKey + '>' + key,
+              children: missing.has(key) ? single : new Map(),
               allChildren: single, groupSize: 1, level: tile.level,
-              priority: this.requiredPriorities.get(key) || 0, staged: 0,
+              priority: this.requiredPriorities.get(key) || 0,
+              staged: this.cache.has(key) ? 1 : 0,
               inFlight: this.scheduler.active.has(key) || this.scheduler.queued.has(key) ? 1 : 0 })
           })
         } else {
@@ -1385,6 +1192,7 @@ class TextureStore {
   }
 
   advance() {
+    if (this.scheduler.paused) return
     this.recomputeCommitted()
     this.refreshProtection()
     this.scheduleFrontier()
@@ -1392,6 +1200,7 @@ class TextureStore {
   }
 
   scheduleAdvance() {
+    if (this.scheduler.paused) return
     if (this.advanceTimer) return
     this.advanceTimer = setTimeout(() => {
       this.advanceTimer = null
@@ -1400,6 +1209,7 @@ class TextureStore {
   }
 
   sync(draws, retainedDraws) {
+    this.admissionBlocked.clear()
     const previous = new Map(this.desired)
     this.buildRequirementTree(draws, retainedDraws)
     const desired = new Set(this.desired.keys())
@@ -1454,13 +1264,14 @@ class TextureStore {
   }
 
   schedule(key, tile, priority) {
+    if (this.admissionBlocked.has(key)) return
     const generation = this.generation
     this.scheduler.enqueue(key, () => {
       let url
       let task
       try {
         url = this.urlForTile(tile)
-        task = imageTask(this.canvas, url)
+        task = imageTask(this.canvas, url, 15000, this.renderer.options.fetchTextures)
       } catch (error) {
         this.failed.set(key, tile)
         this.onDiagnostic('texture_request_failed', {
@@ -1474,6 +1285,7 @@ class TextureStore {
       }
       task.promise.then((image) => {
         if (generation !== this.generation || !this.isWanted(key)) {
+          if (typeof image.close === 'function') image.close()
           return
         }
         const asset = {
@@ -1483,27 +1295,38 @@ class TextureStore {
           height: Number(image.height) || 1,
           url
         }
+        const bytes = this.resourceBytes(asset.width, asset.height)
+        if (bytes > this.estimatedTileBytes) {
+          this.estimatedTileBytes = bytes
+          if (this.renderer.options.onImageryCapacityChange) this.renderer.options.onImageryCapacityChange()
+        }
         this.retries.delete(key)
         this.failed.delete(key)
-        this.cache.set(key, asset, textureByteSize(asset.width, asset.height))
+        if (!this.cache.trySet(key, asset, bytes)) {
+          this.admissionBlocked.add(key)
+          this.disposeAsset(asset)
+          this.onDiagnostic('texture_admission_blocked', { key })
+        }
         this.scheduleAdvance()
       }).catch((error) => {
         if (generation !== this.generation) {
           return
         }
         const message = error.message || String(error)
-        if (/cancelled/.test(message) || !this.isWanted(key)) {
+        if (/cancelled/.test(message) || error.name === 'AbortError' || !this.isWanted(key)) {
           return
         }
+        const terminal = error.status === 404 || error.status === 410
         const attempt = (this.retries.get(key) || 0) + 1
         this.retries.set(key, attempt)
-        if (attempt <= this.maximumRetries) {
+        if (!terminal && attempt <= this.maximumRetries) {
           this.scheduleRetry(key, tile, attempt)
           this.onDiagnostic('texture_retry', { key, attempt, message })
           this.renderer.requestRender()
           return
         }
         this.failed.set(key, tile)
+        this.failureExpiry.set(key, terminal ? Infinity : Date.now() + 30000)
         this.onDiagnostic('texture_load_failed', { key, message })
         this.scheduleAdvance()
       })
@@ -1538,10 +1361,17 @@ class TextureStore {
       }
     })
     this.failed.forEach((value, key) => {
-      if (!desired.has(key)) {
+      if ((this.failureExpiry.get(key) || Infinity) <= Date.now()) {
         this.failed.delete(key)
+        this.failureExpiry.delete(key)
       }
     })
+    if (this.failed.size > 1024) {
+      for (const key of this.failed.keys()) {
+        if (!desired.has(key)) { this.failed.delete(key); this.failureExpiry.delete(key) }
+        if (this.failed.size <= 1024) break
+      }
+    }
   }
 
   retryFailed() {
@@ -1552,16 +1382,39 @@ class TextureStore {
     this.retryTimers.clear()
     this.retries.clear()
     this.failed.clear()
+    this.failureExpiry.clear()
     this.advance()
     return true
   }
 
   uploadedTexture(asset) {
-    if (!asset.texture && !this.renderer.contextLost) {
-      asset.texture = this.renderer.uploadTexture(asset.image,
-        asset.width, asset.height)
-    }
     return asset.texture || this.renderer.fallbackTexture
+  }
+
+  gpuReady(key) {
+    const entry = this.cache.entries.get(key)
+    return !!(entry && entry.value.texture && !this.renderer.contextLost)
+  }
+
+  processUploads(deadline) {
+    if (this.renderer.contextLost) return
+    const keys = new Set(this.currentRoots.keys())
+    this.frontierGroups().forEach(group => {
+      if (group.parentKey && !this.transitionGroupParents.has(group.parentKey)) return
+      ;(group.allChildren || group.children).forEach((tile, key) => keys.add(key))
+    })
+    let uploaded = false
+    let pending = false
+    for (const key of keys) {
+      const entry = this.cache.entries.get(key)
+      if (!entry || entry.value.texture) continue
+      if (monotonicNow() >= deadline) { pending = true; continue }
+      const asset = entry.value
+      asset.texture = this.renderer.uploadTexture(asset.image, asset.width, asset.height)
+      uploaded = true
+    }
+    if (uploaded) this.advance()
+    if (pending) this.renderer.requestRender()
   }
 
   beginFrame() {
@@ -1615,12 +1468,30 @@ class TextureStore {
     this.cache.values().forEach((asset) => {
       asset.texture = null
     })
+    this.committedKeys.clear()
+    this.advance()
+  }
+
+  setPaused(paused) {
+    if (paused) {
+      this.scheduler.pause()
+      if (this.advanceTimer) clearTimeout(this.advanceTimer)
+      if (this.retainedTimer) clearTimeout(this.retainedTimer)
+      this.advanceTimer = null; this.retainedTimer = null
+      this.retryTimers.forEach(timer => clearTimeout(timer))
+      this.retryTimers.clear()
+    } else {
+      this.scheduler.resume()
+      this.advance()
+      this.scheduleRetainedPrune()
+    }
   }
 
   disposeAsset(asset) {
     if (asset && asset.texture && this.renderer.gl) {
       this.renderer.gl.deleteTexture(asset.texture)
     }
+    if (asset && asset.image && typeof asset.image.close === 'function') asset.image.close()
   }
 
   clear() {
@@ -1658,7 +1529,10 @@ class TextureStore {
     this.retries.clear()
     this.failed.clear()
     this.retainedUntil.clear()
+    this.failureExpiry.clear()
     this.cache.clear()
+    this.admissionBlocked.clear()
+    this.pyramid.clear()
   }
 
   stats() {
@@ -1696,12 +1570,14 @@ class TextureStore {
     const targetMissing = this.targetDesired.size - cachedTarget
     const stalledByCapacity = this.blockedByCapacity &&
       scheduler.active === 0 && scheduler.queued === 0 && targetMissing > 0
-    const state = blockedByFailure ? 'degraded'
+    const blockedAdmission = Array.from(this.admissionBlocked).some(key => this.desired.has(key))
+    const state = blockedAdmission ? 'blocked-capacity' : blockedByFailure ? 'degraded'
       : (!coverageReady ? 'bootstrapping'
         : (targetMissing === 0 ? 'settled'
           : (stalledByCapacity ? 'blocked-capacity' : 'refining')))
     return Object.assign(this.cache.stats(), scheduler, {
       state,
+      admissionBlocked: blockedAdmission,
       desired: this.desired.size,
       cachedDesired,
       desiredMissing: this.desired.size - cachedDesired,
@@ -1788,6 +1664,11 @@ class TerraWebGlRenderer {
     this.plannedCameraVersion = -1
     this.measurements = new Map()
     this.partitionBytes = 0
+    this.partitionCapacityBytes = this.options.partitionCacheBytes || this.options.geometryCacheBytes || 16 * 1024 * 1024
+    this.partitionQueue = []
+    this.partitionUploads = []
+    this.partitionActive = null
+    this.partitionGeneration = 0
     this.interactionActive = false
     this.debugOptions = { textureState: false }
     this.geometryPinnedKeys = new Set()
@@ -1812,7 +1693,7 @@ class TerraWebGlRenderer {
     }
     this.drawStats = { submitted: 0, queued: 0 }
     this.geometry = new common.LruCache({
-      maximumEntries: this.options.maximumGeometryEntries || 192,
+      maximumEntries: this.options.managedResources ? 0 : (this.options.maximumGeometryEntries || 192),
       maximumBytes: this.options.geometryCacheBytes || 16 * 1024 * 1024,
       dispose: (value) => this.disposeGeometry(value),
       canEvict: (key) => !this.geometryPinnedKeys.has(key)
@@ -1827,13 +1708,15 @@ class TerraWebGlRenderer {
         (this.options.textureDescriptor &&
           this.options.textureDescriptor.tile_size) || 256,
         (this.options.textureDescriptor &&
-          this.options.textureDescriptor.tile_size) || 256),
+          this.options.textureDescriptor.tile_size) || 256) +
+        (this.options.managedResources ? 4 * Math.pow(Number(this.options.textureDescriptor &&
+          this.options.textureDescriptor.tile_size) || 256, 2) : 0),
       transitionReserveEntries: this.options.textureTransitionReserveEntries,
       maximumRetries: this.options.maximumTextureRetries,
       retryDelayMs: this.options.textureRetryDelayMs,
       staleRequestGraceMs: this.options.textureRequestGraceMs,
       prefetchAncestors: this.options.prefetchTextureAncestors !== false,
-      directTargets: this.options.directTextureTargets !== false,
+      directTargets: this.options.directTextureTargets === true,
       coverageTiles: globalCoverageTextureTiles(
         this.options.textureDescriptor)
     })
@@ -1933,6 +1816,7 @@ class TerraWebGlRenderer {
       this.uniforms.fogDensity && this.uniforms.fogColor,
     'WebGL terrain shader locations are incomplete')
     this.indexBuffer = gl.createBuffer()
+    this.uploadedIndices = null
     this.overlayBuffer = gl.createBuffer()
     this.fallbackTexture = this.createFallbackTexture()
     if (this.atmosphereProgram) {
@@ -1977,18 +1861,24 @@ class TerraWebGlRenderer {
     }
     if (Number.isFinite(value.geometryCacheBytes) &&
       value.geometryCacheBytes > 0) {
-      this.geometry.maximumBytes = value.geometryCacheBytes
+      this.geometry.maximumBytes = this.current && this.options.managedResources ? Math.max(this.geometry.maximumBytes, value.geometryCacheBytes) : value.geometryCacheBytes
+      this.options.geometryCacheBytes = value.geometryCacheBytes
       this.geometry.evict()
+    }
+    if (Number.isFinite(value.partitionCacheBytes) && value.partitionCacheBytes > 0) {
+      this.options.partitionCacheBytes = value.partitionCacheBytes
+      this.partitionCapacityBytes = this.current && this.options.managedResources ? Math.max(this.partitionCapacityBytes, value.partitionCacheBytes) : value.partitionCacheBytes
     }
     if (Number.isFinite(value.maximumTextureEntries) &&
       value.maximumTextureEntries > 0) {
-      this.textures.cache.maximumEntries = Math.max(1,
-        Math.floor(value.maximumTextureEntries))
+      this.textures.requestedMaximumEntries = Math.max(1, Math.floor(value.maximumTextureEntries))
+      this.textures.cache.maximumEntries = Math.max(this.textures.cache.maximumEntries, this.textures.requestedMaximumEntries)
       this.textures.cache.evict()
     }
     if (Number.isFinite(value.textureCacheBytes) &&
       value.textureCacheBytes > 0) {
-      this.textures.cache.maximumBytes = value.textureCacheBytes
+      this.textures.requestedMaximumBytes = value.textureCacheBytes
+      this.textures.cache.maximumBytes = Math.max(this.textures.cache.maximumBytes, value.textureCacheBytes)
       this.textures.cache.evict()
     }
     if (Number.isFinite(value.maximumTextureRequests) &&
@@ -2064,6 +1954,25 @@ class TerraWebGlRenderer {
       'Imagery texture descriptor and URL resolver are required')
     this.options.textureDescriptor = textureDescriptor
     this.options.urlForTile = urlForTile
+    if (this.current) this.current.imageryPlan = null
+    if (this.current && this.options.workerPlanning) {
+      const draws = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE)).map(draw => {
+        const source = Object.assign({}, draw.texture, { matrix: draw.texture.level + textureDescriptor.matrix_level_offset })
+        let root = source
+        while (root.level > 0) root = parentTextureTile(root)
+        const t = textureCellTransform(source, root)
+        return Object.assign({}, draw, { texture: root, sourceTexture: source,
+          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
+          imageryCellOffsetY: t.offsetY, imageryClipCell: false })
+      })
+      this.current.imageryPlan = { draws, levels: new Map(), quality: {
+        targetPixelError: this.options.imageryPixelError || 1.25,
+        measuredMaxPixelError: Infinity, desiredDrawCount: draws.length,
+        provisional: true, spatialCut: false } }
+    }
+    this.partitionGeneration += 1
+    this.partitionQueue = []; this.partitionUploads = []
+    this.geometry.values().forEach(geometry => this.releasePartitions(geometry))
     this.textures.setSource(urlForTile,
       globalCoverageTextureTiles(textureDescriptor))
     this.displaySurface = null
@@ -2073,11 +1982,21 @@ class TerraWebGlRenderer {
     this.requestRender()
   }
 
+  setPaused(paused) {
+    this.paused = Boolean(paused)
+    this.textures.setPaused(paused)
+    if (!this.paused) this.requestRender()
+  }
+
   measureDraw(draw) {
     const key = draw.geometryKey || geometryKey(draw)
     if (this.measurements.has(key)) return this.measurements.get(key)
     const geometry = this.geometry.get(key) || this.uploadQueue.find(item => item.key === key)
-    const measured = geometry && geometry.model && this.projectionContext
+    const fromWorker = this.current && this.current.workerMeasurements &&
+      this.current.workerMeasurements.get(draw.resourceId)
+    const preview = this.plannedCameraVersion !== this.cameraVersion
+    const measured = preview ? { pixelsPerUv: Infinity, visible: true, centerDistance: 0 } :
+      fromWorker ? Object.assign({}, fromWorker) : geometry && geometry.model && this.projectionContext
       ? surfacePlan.measureSurface(geometry.model, draw.origin, this.projectionContext)
       : { pixelsPerUv: Infinity, visible: true, centerDistance: 0 }
     if (geometry && geometry.model) {
@@ -2114,6 +2033,7 @@ class TerraWebGlRenderer {
       }
     })
     const result = []
+    const visited = new Set()
     draws.forEach(draw => {
       const source = draw.sourceTexture || draw.texture
       const visit = tile => {
@@ -2123,6 +2043,9 @@ class TerraWebGlRenderer {
         if (model && !surfacePlan.intersectsCell(model.hull, -t.offsetX / t.scale,
           -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
         const key = common.textureKeyString(tile)
+        const drawKey = `${draw.geometryKey}:${key}`
+        if (visited.has(drawKey)) return
+        visited.add(drawKey)
         const exact = this.textures.committedKeys.has(key) && this.textures.cache.has(key)
         if (!exact && branches.has(key)) {
           for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
@@ -2139,72 +2062,98 @@ class TerraWebGlRenderer {
           imageryClipCell: tile.level > source.level
         }))
       }
-      visit(draw.texture)
+      visit(this.textures.presentationTileFor(draw.texture))
     })
     return this.preparePartitions(result)
   }
 
-  preparePartitions(draws) {
-    const groups = new Map()
-    draws.forEach(draw => {
-      const key = draw.geometryKey
-      if (!groups.has(key)) groups.set(key, [])
-      groups.get(key).push(draw)
+  partitionCell(draw) {
+    const scale = draw.imageryCellScale
+    return { key: common.textureKeyString(draw.texture), bounds: {
+      minimumU: -draw.imageryCellOffsetX / scale,
+      maximumU: (1 - draw.imageryCellOffsetX) / scale,
+      minimumV: -draw.imageryCellOffsetY / scale,
+      maximumV: (1 - draw.imageryCellOffsetY) / scale
+    } }
+  }
+
+  requestPartitionSet(geometry, cells) {
+    if (!geometry.partitionPending) geometry.partitionPending = new Set()
+    const missing = cells.filter(cell => !geometry.partitions.has(cell.key) &&
+      !geometry.partitionPending.has(cell.key) &&
+      !(geometry.partitionBlocked && geometry.partitionBlocked.has(cell.key)))
+    if (!missing.length) return
+    missing.forEach(cell => geometry.partitionPending.add(cell.key))
+    let queued = this.partitionQueue.find(job => job.geometry === geometry)
+    if (queued) queued.cells.push(...missing)
+    else this.partitionQueue.push({ geometry, cells: missing, generation: this.partitionGeneration })
+    this.requestRender()
+  }
+
+  pumpPartitionRequests() {
+    if (this.partitionActive || this.partitionUploads.length || !this.partitionQueue.length || this.contextLost || this.paused) return
+    const job = this.partitionQueue.shift()
+    if (!this.geometryPinnedKeys.has(job.geometry.key)) {
+      job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
+      return
+    }
+    if (job.cells.length > 8) {
+      this.partitionQueue.unshift(Object.assign({}, job, { cells: job.cells.slice(8) }))
+      job.cells = job.cells.slice(0, 8)
+    }
+    this.partitionActive = job
+    const prepare = () => {
+      if (job.generation !== this.partitionGeneration ||
+          !this.geometryPinnedKeys.has(job.geometry.key)) return null
+      return this.options.partitionSurface && job.geometry.resourceId
+        ? this.options.partitionSurface(job.geometry.resourceId, job.cells)
+        : surfacePlan.partitionSurface(job.geometry.model, job.cells)
+    }
+    // A single bounded job is in flight. Its results are immutable per mesh and
+    // tile; a newer camera may safely reuse them without accepting an old frame.
+    Promise.resolve().then(prepare).then(parts => {
+      if (!parts) {
+        job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
+        return
+      }
+      if (job.generation === this.partitionGeneration &&
+          this.geometry.values().includes(job.geometry)) {
+        this.partitionUploads.push(Object.assign(job, { parts }))
+      }
+    }).catch(error => {
+      job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
+      if (job.generation === this.partitionGeneration && this.geometryPinnedKeys.has(job.geometry.key)) {
+        this.onDiagnostic('partition_prepare_failed', { message: error.message || String(error) })
+      }
+    }).finally(() => {
+      if (this.partitionActive === job) this.partitionActive = null
+      this.requestRender()
     })
-    const result = []
-    this.partitionBudgetLimited = false
-    groups.forEach((items, key) => {
-      const geometry = this.geometry.get(key)
-      if (!geometry) { result.push(...items); return }
-      items.sort((a, b) => common.textureKeyString(a.texture).localeCompare(common.textureKeyString(b.texture)))
-      const signature = items.map(draw => common.textureKeyString(draw.texture)).join('|')
-      if (geometry.partitionSignature === signature) { result.push(...items); return }
-      const cells = items.filter(draw => draw.imageryClipCell).map(draw => {
-        const scale = draw.imageryCellScale
-        return { key: common.textureKeyString(draw.texture), bounds: {
-          minimumU: -draw.imageryCellOffsetX / scale,
-          maximumU: (1 - draw.imageryCellOffsetX) / scale,
-          minimumV: -draw.imageryCellOffsetY / scale,
-          maximumV: (1 - draw.imageryCellOffsetY) / scale
-        } }
-      })
-      const parts = cells.length ? surfacePlan.partitionSurface(geometry.model, cells) : []
-      const effectiveSignature = parts.map(p => p.cell.key).sort().join('|')
-      if (geometry.partitionEffectiveSignature === effectiveSignature) {
-        geometry.partitionSignature = signature
-        geometry.partitionDraws = items
-        result.push(...items)
-        return
-      }
-      const bytes = parts.reduce((sum, p) => sum + p.positions.byteLength + p.uv.byteLength +
-        p.indices.byteLength, 0)
-      const previousBytes = geometry.partitionBytes || 0
-      const budget = this.options.geometryCacheBytes || 16 * 1024 * 1024
-      if (this.partitionBytes - previousBytes + bytes > budget) {
-        this.geometry.entries.forEach((entry, cachedKey) => {
-          if (!groups.has(cachedKey)) {
-            this.releasePartitions(entry.value)
-            entry.value.partitionSignature = null
-            entry.value.partitionEffectiveSignature = null
-            entry.value.partitionDraws = null
-          }
-        })
-      }
-      if (this.partitionBytes - previousBytes + bytes > budget) {
+  }
+
+  processPartitionUploads(deadline) {
+    let changed = false
+    while (this.partitionUploads.length && monotonicNow() < deadline) {
+      const job = this.partitionUploads.shift()
+      if (job.generation !== this.partitionGeneration ||
+          !this.geometry.values().includes(job.geometry)) continue
+      const geometry = job.geometry
+      const bytes = job.parts.reduce((n, p) => n + p.positions.byteLength +
+        p.uv.byteLength + p.indices.byteLength, 0)
+      const budget = this.partitionCapacityBytes
+      this.prunePartitions(bytes, budget, job)
+      if (this.partitionBytes + bytes > budget) {
         this.partitionBudgetLimited = true
-        if (geometry.partitionDraws) result.push(...geometry.partitionDraws)
-        else {
-          const source = items[0].sourceTexture || items[0].texture
-          result.push(Object.assign({}, items[0], { texture: source, sourceTexture: source,
-            imageryCellScale: 1, imageryCellOffsetX: 0, imageryCellOffsetY: 0, imageryClipCell: false }))
-        }
-        return
+        if (!geometry.partitionBlocked) geometry.partitionBlocked = new Set()
+        job.cells.forEach(cell => geometry.partitionBlocked.add(cell.key))
+        job.cells.forEach(cell => geometry.partitionPending.delete(cell.key))
+        continue
       }
-      this.releasePartitions(geometry)
       const gl = this.gl
-      parts.forEach(part => {
-        const positionBuffer = gl.createBuffer(), uvBuffer = gl.createBuffer()
-        const indexBuffer = gl.createBuffer()
+      const remaining = []
+      job.parts.forEach(part => {
+        if (monotonicNow() >= deadline) { remaining.push(part); return }
+        const positionBuffer = gl.createBuffer(), uvBuffer = gl.createBuffer(), indexBuffer = gl.createBuffer()
         gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer)
         gl.bufferData(gl.ARRAY_BUFFER, part.positions, gl.STATIC_DRAW)
         gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer)
@@ -2212,22 +2161,109 @@ class TerraWebGlRenderer {
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, part.indices, gl.STATIC_DRAW)
         geometry.partitions.set(part.cell.key, { positionBuffer, uvBuffer, indexBuffer,
-          indexCount: part.indices.length, vertexCount: part.positions.length / 3 })
+          indexCount: part.indices.length, vertexCount: part.positions.length / 3,
+          byteSize: part.positions.byteLength + part.uv.byteLength + part.indices.byteLength,
+          lastUsed: monotonicNow() })
       })
-      geometry.partitionBytes = bytes
-      this.partitionBytes += bytes
-      geometry.partitionSignature = signature
-      geometry.partitionEffectiveSignature = effectiveSignature
-      geometry.partitionDraws = items
-      this.performanceStats.partitionBuilds += parts.length ? 1 : 0
-      result.push(...items)
+      const uploadedBytes = bytes - remaining.reduce((n, p) => n + p.positions.byteLength + p.uv.byteLength + p.indices.byteLength, 0)
+      geometry.partitionBytes = (geometry.partitionBytes || 0) + uploadedBytes
+      this.partitionBytes += uploadedBytes
+      if (remaining.length) {
+        this.partitionUploads.unshift(Object.assign(job, { parts: remaining }))
+        changed = changed || uploadedBytes > 0
+        break
+      }
+      job.cells.forEach(cell => {
+        if (!geometry.partitions.has(cell.key)) geometry.partitions.set(cell.key,
+          { vertexCount: 0, indexCount: 0, byteSize: 0 })
+        geometry.partitionPending.delete(cell.key)
+      })
+      this.performanceStats.partitionBuilds += job.parts.length ? 1 : 0
+      changed = true
+    }
+    this.pumpPartitionRequests()
+    if (changed) this.textures.advance()
+    if (this.partitionUploads.length || this.partitionQueue.length) this.requestRender()
+  }
+
+  prunePartitions(incoming, capacity, job) {
+    const idle = []
+    this.geometry.values().forEach(geometry => {
+      const displayed = new Set((geometry.partitionDraws || []).filter(d => d.imageryClipCell)
+        .map(d => common.textureKeyString(d.texture)))
+      geometry.partitions.forEach((part, key) => {
+        if (displayed.has(key) || (geometry.partitionPending && geometry.partitionPending.has(key)) ||
+            this.textures.stagedKeys.has(key) || this.textures.frontierKeys.has(key) ||
+            (job && geometry === job.geometry && job.cells.some(cell => cell.key === key))) return
+        idle.push({ geometry, key, part })
+      })
+    })
+    idle.sort((a, b) => (a.part.lastUsed || 0) - (b.part.lastUsed || 0))
+    for (const { geometry, key, part } of idle) {
+      if (this.partitionBytes + incoming <= capacity) break
+      if (part.positionBuffer) this.gl.deleteBuffer(part.positionBuffer)
+      if (part.uvBuffer) this.gl.deleteBuffer(part.uvBuffer)
+      if (part.indexBuffer) this.gl.deleteBuffer(part.indexBuffer)
+      geometry.partitions.delete(key)
+      geometry.partitionBytes -= part.byteSize
+      this.partitionBytes -= part.byteSize
+    }
+  }
+
+  imageryGroupReady(children) {
+    if (!this.current) return true
+    let ready = true
+    const groups = new Map()
+    this.renderDraws.forEach(draw => {
+      children.forEach(tile => {
+        if (!textureTileContains(tile, draw.texture) && !textureTileContains(draw.texture, tile)) return
+        const geometry = this.geometry.get(draw.geometryKey)
+        if (!geometry) { ready = false; return }
+        const source = draw.sourceTexture || draw.texture
+        if (tile.level <= source.level) return
+        const t = textureCellTransform(source, tile)
+        const cell = this.partitionCell({ texture: tile, imageryCellScale: t.scale,
+          imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY })
+        if (!surfacePlan.intersectsCell(geometry.model.hull, cell.bounds.minimumU,
+          cell.bounds.minimumV, cell.bounds.maximumU, cell.bounds.maximumV)) return
+        if (!geometry.partitions.has(cell.key)) ready = false
+        if (!groups.has(geometry)) groups.set(geometry, new Map())
+        groups.get(geometry).set(cell.key, cell)
+      })
+    })
+    groups.forEach((cells, geometry) => this.requestPartitionSet(geometry, Array.from(cells.values())))
+    return ready
+  }
+
+  preparePartitions(draws) {
+    const groups = new Map()
+    draws.forEach(draw => {
+      if (!groups.has(draw.geometryKey)) groups.set(draw.geometryKey, [])
+      groups.get(draw.geometryKey).push(draw)
+    })
+    const result = []
+    groups.forEach((items, key) => {
+      const geometry = this.geometry.get(key)
+      if (!geometry) { result.push(...items); return }
+      const cells = items.filter(draw => draw.imageryClipCell).map(draw => this.partitionCell(draw))
+      this.requestPartitionSet(geometry, cells)
+      if (cells.every(cell => geometry.partitions.has(cell.key))) {
+        geometry.partitionDraws = items
+        result.push(...items)
+      } else if (geometry.partitionDraws) result.push(...geometry.partitionDraws)
+      else {
+        const source = items[0].sourceTexture || items[0].texture
+        result.push(Object.assign({}, items[0], { texture: source, sourceTexture: source,
+          imageryCellScale: 1, imageryCellOffsetX: 0, imageryCellOffsetY: 0, imageryClipCell: false }))
+      }
     })
     return result
   }
 
   partitionForDraw(geometry, draw) {
-    return geometry.partitions.get(common.textureKeyString(draw.texture)) ||
-      { vertexCount: 0, indexCount: 0 }
+    const part = geometry.partitions.get(common.textureKeyString(draw.texture))
+    if (part) part.lastUsed = monotonicNow()
+    return part || { vertexCount: 0, indexCount: 0 }
   }
 
   releasePartitions(geometry) {
@@ -2237,6 +2273,9 @@ class TerraWebGlRenderer {
       if (part.indexBuffer) this.gl.deleteBuffer(part.indexBuffer)
     })
     geometry.partitions = new Map()
+    geometry.partitionPending = new Set()
+    geometry.partitionBlocked = new Set()
+    geometry.partitionDraws = null
     this.partitionBytes -= geometry.partitionBytes || 0
     geometry.partitionBytes = 0
   }
@@ -2264,11 +2303,16 @@ class TerraWebGlRenderer {
     const targetDraws = sourceDraws.filter((draw) =>
       (draw.flags & DRAW_FLAG_COVERAGE) === 0)
     this.measurements.clear()
+    // This pass measures the new view. Only immediate camera previews reuse
+    // the displayed cut without running surface selection on the UI thread.
+    this.plannedCameraVersion = this.cameraVersion
     this.projectionContext = surfacePlan.projectionContext(this.current.frame, {
       width: this.canvas.width, height: this.canvas.height,
       devicePixelRatio: this.options.devicePixelRatio || 1
     }, invertMatrix4(this.current.frame.projectionView))
-    const result = (this.terrainBoundImagery ? refineImageryDraws : planImageryFrontier)(this.current.frame, targetDraws,
+    const corePlan = !this.current.imageryPlan && !this.terrainBoundImagery && this.options.planImagery &&
+      this.options.planImagery(targetDraws, draw => this.measureDraw(draw), this.imageryPlanningOptions())
+    let result = this.current.imageryPlan || corePlan || (this.terrainBoundImagery ? refineImageryDraws : planImageryFrontier)(this.current.frame, targetDraws,
       this.current.positions, this.current.textureUv, {
         width: this.canvas.width,
         height: this.canvas.height,
@@ -2282,6 +2326,15 @@ class TerraWebGlRenderer {
         previousLevels: this.imageryLevels,
         measureDraw: draw => this.measureDraw(draw)
       })
+    if (!this.current.imageryPlan && !this.terrainBoundImagery && this.options.managedResources) {
+      result = surfacePlan.fitImageryPartitionBudget(result, this.imageryPlanningOptions(),
+        draw => this.measureDraw(draw).model,
+        options => (this.options.planImagery && this.options.planImagery(targetDraws,
+          draw => this.measureDraw(draw), options)) || planImageryFrontier(this.current.frame,
+          targetDraws, null, null, { width: this.canvas.width, height: this.canvas.height,
+            devicePixelRatio: this.options.devicePixelRatio || 1 }, descriptor,
+          Object.assign({}, options, { previousLevels: new Map(), measureDraw: draw => this.measureDraw(draw) })))
+    }
     this.imageryLevels = result.levels
     this.plannedCameraVersion = this.cameraVersion
     this.renderDraws = result.draws
@@ -2372,6 +2425,18 @@ class TerraWebGlRenderer {
     }
     this.currentGeometryKeys().forEach((key) => pinned.add(key))
     this.geometryPinnedKeys = pinned
+    if (this.current && this.displaySurface && this.displaySurface.current === this.current) {
+      const bytes = Array.from(pinned).reduce((total, key) => {
+        const entry = this.geometry.entries.get(key)
+        return total + (entry ? entry.byteSize : 0)
+      }, 0)
+      if (bytes <= this.options.geometryCacheBytes / 2) {
+        this.geometry.maximumBytes = this.options.geometryCacheBytes
+      }
+      const capacity = this.options.partitionCacheBytes || this.options.geometryCacheBytes || 16 * 1024 * 1024
+      this.prunePartitions(0, capacity)
+      if (this.partitionBytes <= capacity) this.partitionCapacityBytes = capacity
+    }
     this.geometry.evict()
   }
 
@@ -2398,6 +2463,7 @@ class TerraWebGlRenderer {
       this.displaySurface.geometryCoverageDraws ===
         this.geometryCoverageDraws &&
       this.displaySurface.useGeometryCoverage === useGeometryCoverage) {
+      this.notifyPresented()
       return true
     }
     this.uploadIndexBuffer(this.current.indices)
@@ -2414,7 +2480,60 @@ class TerraWebGlRenderer {
     this.textures.sync(this.geometryCoverageDraws.concat(
       this.coverageDraws, this.renderDraws),
       Array.from(this.presentedTextures.values()).map(texture => ({ texture })))
+    this.notifyPresented()
     return true
+  }
+
+  notifyPresented() {
+    if (!this.current || !this.current.meshResources ||
+        !this.currentTargetGeometryReady() ||
+        this.presentedSequence === this.current.frame.sequence) return
+    this.presentedSequence = this.current.frame.sequence
+    if (typeof this.options.onPresented === 'function') {
+      this.options.onPresented(this.presentedSequence)
+    }
+  }
+
+  imageryPlanningOptions() {
+    return { descriptor: this.options.textureDescriptor,
+      targetPixelError: this.options.imageryPixelError || 1.25,
+      maximumSubdivisionLevels: this.options.maximumImagerySubdivisionLevels,
+      maximumDraws: this.options.maximumImageryDraws,
+      maximumTextures: this.textures.targetCapacity(),
+      maximumPartitionBytes: Math.floor((this.options.partitionCacheBytes ||
+        this.options.geometryCacheBytes || 16 * 1024 * 1024) / 3),
+      terrainBound: this.terrainBoundImagery,
+      devicePixelRatio: this.options.devicePixelRatio || 1 }
+  }
+
+  setMeshFrame(frame, draws, meshResources, indices, updateState, imageryPlan, measurements) {
+    common.invariant(frame && Array.isArray(draws) && meshResources instanceof Map && indices,
+      'Renderer mesh frame is incomplete')
+    const previous = this.current
+    const sameCamera = previous && frame.projectionView.every((v, i) =>
+      v === previous.frame.projectionView[i]) && frame.cameraPosition.every((v, i) =>
+      v === previous.frame.cameraPosition[i])
+    const sameGeometry = previous && previous.updateState && updateState &&
+      previous.updateState.meshRevision === updateState.meshRevision
+    const planningSignature = JSON.stringify(this.imageryPlanningOptions())
+    if (sameCamera && sameGeometry && this.plannedCameraVersion === this.cameraVersion &&
+        previous.planningSignature === planningSignature) {
+      previous.frame = frame
+      previous.updateState = updateState
+      this.notifyPresented()
+      return
+    }
+    this.cameraVersion += 1
+    this.current = { frame, draws, meshResources, indices, updateState, imageryPlan, planningSignature,
+      workerMeasurements: measurements ? new Map(measurements.map(m => [m.resourceId, m])) : null }
+    let startedAt = monotonicNow()
+    this.enqueueGeometry(draws)
+    this.updateGeometryPins()
+    recordTiming(this.performanceStats.geometryPrepare, monotonicNow() - startedAt)
+    startedAt = monotonicNow()
+    this.rebuildImageryDraws()
+    recordTiming(this.performanceStats.imageryRebuild, monotonicNow() - startedAt)
+    this.requestRender()
   }
 
   setFrame(frame, draws, positions, textureUv, indices) {
@@ -2468,7 +2587,10 @@ class TerraWebGlRenderer {
       return this.drawStats
     }
     const startedAt = monotonicNow()
-    this.processUploads()
+    const uploadDeadline = monotonicNow() + (this.options.uploadBudgetMs || 6)
+    this.processUploads(uploadDeadline)
+    this.processPartitionUploads(uploadDeadline)
+    this.textures.processUploads(uploadDeadline)
     const gl = this.gl
     const current = this.current
     this.promoteCurrentSurfaceIfReady()
@@ -2778,20 +2900,24 @@ class TerraWebGlRenderer {
       const positionEnd = positionStart + draw.vertexCount * 3
       const uvStart = draw.firstVertex * 2
       const uvEnd = uvStart + draw.vertexCount * 2
-      const localPositions = positions.slice(positionStart, positionEnd)
-      const localUv = textureUv.slice(uvStart, uvEnd)
-      const model = surfacePlan.prepareSurface(localPositions, localUv,
+      const resource = this.current.meshResources &&
+        this.current.meshResources.get(draw.resourceId)
+      common.invariant(resource || (positions && textureUv), 'Mesh resource is unavailable')
+      const localPositions = resource ? resource.positions : positions.slice(positionStart, positionEnd)
+      const localUv = resource ? resource.textureUv : textureUv.slice(uvStart, uvEnd)
+      const model = resource && resource.model || surfacePlan.prepareSurface(localPositions, localUv,
         this.current.indices, draw.firstIndex, draw.indexCount)
-      additions.push({ key, positions: localPositions, uv: localUv, model })
+      additions.push({ key, resourceId: draw.resourceId, positions: localPositions, uv: localUv, model })
       queued.add(key)
     }
     this.uploadQueue = this.uploadQueue.filter((item) => wanted.has(item.key))
     this.uploadQueue.push(...additions)
   }
 
-  processUploads() {
-    const deadline = Date.now() + (this.options.uploadBudgetMs || 6)
-    while (this.uploadQueue.length && Date.now() <= deadline) {
+  processUploads(uploadDeadline) {
+    const deadline = uploadDeadline === undefined
+      ? monotonicNow() + (this.options.uploadBudgetMs || 6) : uploadDeadline
+    while (this.uploadQueue.length && monotonicNow() <= deadline) {
       const item = this.uploadQueue.shift()
       if (this.geometry.has(item.key)) {
         continue
@@ -2803,14 +2929,26 @@ class TerraWebGlRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, item.positions, gl.STATIC_DRAW)
       gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer)
       gl.bufferData(gl.ARRAY_BUFFER, item.uv, gl.STATIC_DRAW)
-      this.geometry.set(item.key, {
+      const asset = {
+        key: item.key,
         positionBuffer,
         uvBuffer,
         positions: item.positions,
         uv: item.uv,
         model: item.model,
+        resourceId: item.key.startsWith('mesh:') ? Number(item.key.slice(5)) : null,
         partitions: new Map()
-      }, item.positions.byteLength + item.uv.byteLength)
+      }
+      const bytes = item.positions.byteLength + item.uv.byteLength
+      const admitted = this.options.managedResources
+        ? this.geometry.trySet(item.key, asset, bytes)
+        : (this.geometry.set(item.key, asset, bytes), true)
+      if (!admitted) {
+        this.disposeGeometry(asset)
+        this.uploadQueue.unshift(item)
+        this.geometryBudgetLimited = true
+        break
+      }
     }
     this.ensureCurrentGeometryQueued()
     if (this.uploadQueue.length) {
@@ -2822,8 +2960,10 @@ class TerraWebGlRenderer {
     if (!this.gl || !this.indexBuffer) {
       return
     }
+    if (indices === this.uploadedIndices) return
     this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer)
     this.gl.bufferData(this.gl.ELEMENT_ARRAY_BUFFER, indices, this.gl.STATIC_DRAW)
+    this.uploadedIndices = indices
   }
 
   createFallbackTexture() {
@@ -2879,6 +3019,8 @@ class TerraWebGlRenderer {
       event.preventDefault()
     }
     this.contextLost = true
+    this.partitionGeneration += 1
+    this.partitionQueue = []; this.partitionUploads = []; this.partitionActive = null
     this.onContextChange({ lost: true })
   }
 
@@ -2886,6 +3028,8 @@ class TerraWebGlRenderer {
     try {
       this.contextLost = false
       this.geometry.clear()
+      this.partitionBudgetLimited = false
+      this.geometryBudgetLimited = false
       this.uploadQueue = []
       this.displaySurface = null
       this.presentedTextures.clear()
@@ -2921,6 +3065,8 @@ class TerraWebGlRenderer {
   }
 
   destroy() {
+    this.partitionGeneration += 1
+    this.partitionQueue = []; this.partitionUploads = []
     this.textures.clear()
     this.geometry.clear()
     this.uploadQueue = []
@@ -3050,6 +3196,9 @@ class TerraWebGlRenderer {
         textureUploads: this.performanceStats.textureUploads,
         partitionBuilds: this.performanceStats.partitionBuilds,
         partitionBytes: this.partitionBytes,
+        partitionCapacityBytes: this.partitionCapacityBytes,
+        geometryCapacityBytes: this.geometry.maximumBytes,
+        textureCapacityBytes: this.textures.cache.maximumBytes,
         render: Object.assign({}, this.performanceStats.render),
         geometryPrepare: Object.assign({},
           this.performanceStats.geometryPrepare),

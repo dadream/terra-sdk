@@ -38,6 +38,13 @@ const modules = [
   ['./terra_globe_common', 'apps/miniprogram/utils/terra_globe_common.js'],
   ['./terra_webgl_renderer', 'apps/miniprogram/utils/terra_webgl_renderer.js'],
   ['./terra_surface_plan', 'apps/miniprogram/utils/terra_surface_plan.js'],
+  ['./terra_mesh_frames', 'apps/miniprogram/utils/terra_mesh_frames.js'],
+  ['./terra_imagery_pyramid', 'apps/miniprogram/utils/terra_imagery_pyramid.js'],
+  ['./terra_texture_tiles', 'apps/miniprogram/utils/terra_texture_tiles.js'],
+  ['./terra_imagery_frontier', 'apps/miniprogram/utils/terra_imagery_frontier.js'],
+  ['./terra_camera_snapshot', 'apps/miniprogram/utils/terra_camera_snapshot.js'],
+  ['./terra_worker_client', 'apps/miniprogram/utils/terra_worker_client.js'],
+  ['./terra_worker_host', 'apps/miniprogram/utils/terra_worker_host.js'],
   ['./terra_globe_runtime', 'apps/miniprogram/utils/terra_globe_runtime.js'],
   ['./terra_interaction_controller',
     'apps/miniprogram/utils/terra_interaction_controller.js'],
@@ -74,12 +81,15 @@ ${wrapped}
     runtime: localRequire('./terra_globe_runtime'),
     viewer: localRequire('./terra_viewer'),
     wasm: localRequire('./terra_wasm'),
-    webgl: localRequire('./terra_webgl_renderer')
+    webgl: localRequire('./terra_webgl_renderer'),
+    worker: localRequire('./terra_worker_host')
   }
-})(window)
+})(typeof self !== 'undefined' ? self : window)
 `
 
 fs.writeFileSync(path.join(generated, 'terra_browser_bundle.js'), bundle)
+fs.writeFileSync(path.join(generated, 'terra_worker.js'),
+  "importScripts('./terra_browser_bundle.js');\nTerraWebSdk.worker.install(self);\n")
 
 const copies = [
   ['tests/web_sdk/index.html', 'index.html'],

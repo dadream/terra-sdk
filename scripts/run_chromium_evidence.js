@@ -40,11 +40,14 @@ function availablePort() {
 async function pageWebSocket(port, targetUrl, deadline, child) {
   const endpoint = `http://127.0.0.1:${port}/json/list`
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    if (child.startupError) throw child.startupError
+    if (browserExited(child)) {
       throw new Error(`Chromium exited before DevTools was ready: ${child.exitCode}`)
     }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), Math.min(1000, Math.max(1, deadline - Date.now())))
     try {
-      const response = await fetch(endpoint)
+      const response = await fetch(endpoint, { signal: controller.signal })
       if (response.ok) {
         const pages = await response.json()
         const page = pages.find((item) => item.type === 'page' &&
@@ -53,7 +56,7 @@ async function pageWebSocket(port, targetUrl, deadline, child) {
       }
     } catch (error) {
       // Browser startup races are expected here.
-    }
+    } finally { clearTimeout(timer) }
     await delay(100)
   }
   throw new Error('Chromium DevTools page did not become ready')
@@ -138,20 +141,22 @@ async function stopBrowser(child, connection, childClosed) {
       // The browser may close the socket before acknowledging Browser.close.
     }
   }
-  if (child.exitCode === null) {
+  if (!browserExited(child)) {
     let exited = await Promise.race([
-      new Promise((resolve) => child.once('exit', () => resolve(true))),
+      childClosed.then(() => true),
       delay(3000).then(() => false)
     ])
-    if (!exited && child.exitCode === null) {
-      child.kill()
+    if (!exited && !browserExited(child)) {
+      terminateOwnedBrowser(child, 'SIGTERM')
       exited = await Promise.race([
-        new Promise((resolve) => child.once('exit', () => resolve(true))),
+        childClosed.then(() => true),
         delay(3000).then(() => false)
       ])
     }
-    if (!exited && child.exitCode === null) {
-      throw new Error('Chromium process did not stop')
+    if (!exited && !browserExited(child)) {
+      terminateOwnedBrowser(child, 'SIGKILL')
+      await Promise.race([childClosed, delay(3000)])
+      if (!browserExited(child)) throw new Error('Chromium process did not stop')
     }
   }
   const closed = await Promise.race([
@@ -162,6 +167,17 @@ async function stopBrowser(child, connection, childClosed) {
     throw new Error('Chromium process handles did not close')
   }
 }
+
+function terminateOwnedBrowser(child, signal) {
+  if (!Number.isInteger(child.pid)) return
+  if (process.platform === 'win32') child.kill(signal)
+  else {
+    try { process.kill(-child.pid, signal) }
+    catch (error) { if (error.code !== 'ESRCH') throw error }
+  }
+}
+
+function browserExited(child) { return child.exitCode !== null || child.signalCode !== null }
 
 async function removeBrowserProfile(profile) {
   let lastError = null
@@ -211,8 +227,13 @@ async function main() {
     `--remote-debugging-port=${port}`,
     '--remote-allow-origins=*',
     targetUrl
-  ], { stdio: ['ignore', 'ignore', log], windowsHide: true })
+  ], { stdio: ['ignore', 'ignore', log], windowsHide: true,
+    detached: process.platform !== 'win32' })
+  const interrupt = () => terminateOwnedBrowser(child, 'SIGTERM')
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', interrupt)
   const childClosed = new Promise((resolve) => child.once('close', resolve))
+  child.on('error', error => { child.startupError = error })
   const deadline = Date.now() + timeoutMilliseconds
   let connection = null
   try {
@@ -232,7 +253,7 @@ async function main() {
         status = ''
       }
       if (status === 'passed' || status === 'failed') break
-      if (child.exitCode !== null) {
+      if (browserExited(child)) {
         throw new Error(`Chromium exited before evidence completed: ${child.exitCode}`)
       }
       await delay(100)
@@ -285,6 +306,8 @@ async function main() {
     } catch (error) {
       if (!cleanupError) cleanupError = error
     }
+    process.removeListener('SIGINT', interrupt)
+    process.removeListener('SIGTERM', interrupt)
     if (cleanupError) throw cleanupError
   }
 }

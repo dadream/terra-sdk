@@ -90,6 +90,45 @@ update requests the record again.
 The older `terra_submit_patch` and `terra_fail_patch` wrappers remain for
 source compatibility; new hosts use the explicit record calls.
 
+### Incremental extension (API version 2)
+
+ABI v1 remains available. The optional extension uses `terra_update_step` with
+count/time limits and a topology capacity. Its budget/state layouts are 32/104
+bytes; query their sizes before use. Persistent refinement and coarsening sets
+retain unfinished work. A capacity prediction chooses one feasible LOD threshold
+for the whole view, including coarsening hysteresis. State reports requested and
+feasible thresholds, topology count, decoded/height/mesh bytes, and work remaining.
+
+`terra_get_mesh_resources` returns 104-byte descriptors with immutable content
+IDs. Position/UV views are local to each resource; the descriptor's v1 vertex
+offset applies only to legacy concatenated buffers. Copy a new resource once.
+After its complete cut reaches the GPU, acknowledge the current sequence with
+`terra_present_frame` (16-byte receipt). The previous presented cut remains
+referenced until then. Borrowed views require a live current/presented resource;
+hosts must not retain views into freed or grown Wasm memory. The Web host allows
+one candidate and discards obsolete camera/source results before adoption.
+
+`terra_plan_imagery` selects a shared spatial cut across all visible surfaces.
+Its options/surface/region/hull/draw/quality layouts are 32/48/40/16/32/48 bytes.
+It admits texture and draw counts before subdivision and reports a globally
+feasible error separately from the requested error. The host additionally counts
+clipped partition bytes before requests; pressure coarsens the whole cut. Source
+changes call `terra_reset_imagery` and invalidate pending jobs.
+
+Web applications supply `wasmUrl` and `workerUrl`. The Worker owns Wasm, terrain
+updates, surface measurement, imagery selection, and partition preparation.
+The UI previews camera matrices, uploads admitted GPU buffers within a shared
+frame deadline, and acknowledges presentation. Hosts without Worker support use
+the same C API synchronously; they do not gain background execution. The
+standalone Wasm clock is a monotonic f64 host import, so no Wasm BigInt integration
+is required. Serialized terrain/imagery formats and v1 exports are unchanged.
+
+Browser hosts can set `fetchTextures: true` for abortable fetch/bitmap decoding,
+or provide a `(url, options) => Promise<Response>` adapter. SDK URL validation
+precedes that adapter; the product demo uses it to route permitted loopback URLs
+through its same-origin HTTP proxy. The host still owns cancellation/timeouts
+and releases decoded bitmaps when their resources are evicted or destroyed.
+
 ## Patch Topology
 
 For the current `patch_dim=64` globe, the shared triangular topology contains:

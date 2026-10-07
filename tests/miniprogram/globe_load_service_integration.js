@@ -143,12 +143,7 @@ function terrainLevelRange(draws) {
 async function instantiate(wasmPath) {
   const bytes = fs.readFileSync(wasmPath)
   const module = await WebAssembly.compile(bytes)
-  const instance = await WebAssembly.instantiate(
-    module, wasmModule.createTerraImports())
-  if (instance.exports._initialize) {
-    instance.exports._initialize()
-  }
-  return new wasmModule.TerraWasmModule(instance)
+  return wasmModule.instantiateTerraWasmBytes(module)
 }
 
 async function main() {

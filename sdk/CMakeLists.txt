@@ -51,11 +51,13 @@ endif()
 
 add_library(terra_frame STATIC
     src/frame/camera.cpp
+    src/frame/imagery.cpp
     src/frame/frame_packet.cpp
     src/frame/lod.cpp
     src/frame/mesh.cpp
     src/frame/surface_mesh.cpp
     include/terra/frame/camera.hpp
+    include/terra/frame/imagery.hpp
     include/terra/frame/frame_packet.hpp
     include/terra/frame/lod.hpp
     include/terra/frame/mesh.hpp

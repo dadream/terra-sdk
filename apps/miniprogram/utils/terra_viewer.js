@@ -488,6 +488,8 @@ class TerraViewer {
       this.runtime.manifest.texture.kind = source.tileScheme
     }
     this.runtime.manifest.texture.maximum_level = maximumLevel
+    this.runtime.imageryRevision = (this.runtime.imageryRevision || 0) + 1
+    if (this.runtime.synchronizeCameraRevision) this.runtime.synchronizeCameraRevision()
     if (this.runtime.renderer &&
       typeof this.runtime.renderer.setImagerySource === 'function') {
       this.runtime.renderer.setImagerySource(
@@ -531,9 +533,9 @@ class TerraViewer {
   }
 
   surfaceSamples() {
-    const frame = this.runtime.lastFrame
-    const surface = this.runtime.lastSurface
-    if (!frame || !surface || !surface.positions || !surface.draws.length) {
+    const frame = this.runtime.presentedFrame || this.runtime.lastFrame
+    const surface = this.runtime.presentedSurface || this.runtime.lastSurface
+    if (!frame || !surface || (!surface.positions && !surface.resources) || !surface.draws.length) {
       return []
     }
     if (this.surfaceCache && this.surfaceCache.sequence === frame.sequence) {
@@ -541,15 +543,18 @@ class TerraViewer {
     }
     const samples = []
     const maximum = 4096
-    const total = surface.positions.length / 3
+    const total = surface.draws.reduce((count, draw) => count + draw.vertexCount, 0)
     const stride = Math.max(1, Math.ceil(total / maximum))
     surface.draws.forEach((draw) => {
+      const resource = surface.resources && surface.resources.get(draw.resourceId)
+      const positions = resource ? resource.positions : surface.positions
+      const first = resource ? 0 : draw.firstVertex
       for (let local = 0; local < draw.vertexCount; local += stride) {
-        const index = (draw.firstVertex + local) * 3
+        const index = (first + local) * 3
         samples.push([
-          surface.positions[index] + draw.origin[0],
-          surface.positions[index + 1] + draw.origin[1],
-          surface.positions[index + 2] + draw.origin[2]
+          positions[index] + draw.origin[0],
+          positions[index + 1] + draw.origin[1],
+          positions[index + 2] + draw.origin[2]
         ])
       }
     })
@@ -565,7 +570,7 @@ class TerraViewer {
   sampleSurfaceUnchecked(value) {
     const input = coordinate(value, 'Surface coordinate')
     const samples = this.surfaceSamples()
-    const frame = this.runtime.lastFrame
+    const frame = this.runtime.presentedFrame || this.runtime.lastFrame
     if (!samples.length || !frame) {
       return { status: 'unavailable', heightMeters: 0, revision: 0 }
     }

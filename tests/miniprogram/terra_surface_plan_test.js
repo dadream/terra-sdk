@@ -36,6 +36,9 @@ const cells=[]
 for(let y=0;y<4;y++) for(let x=0;x<4;x++) cells.push({key:x+'/'+y,
   bounds:{minimumU:x/4,maximumU:(x+1)/4,minimumV:y/4,maximumV:(y+1)/4}})
 const parts=plan.partitionSurface(model,cells)
+assert.strictEqual(plan.partitionByteEstimate(model, cells), parts.reduce((n, part) =>
+  n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0),
+  'Admission estimates must match clipped GPU buffer sizes')
 let area=0
 function addArea(a,b,c) {
   area+=Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))/2

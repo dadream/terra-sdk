@@ -1,0 +1,204 @@
+const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+const { Worker } = require('worker_threads')
+const { TerrainWorkerClient } = require('../../apps/miniprogram/utils/terra_worker_client')
+const { MeshFrames } = require('../../apps/miniprogram/utils/terra_mesh_frames')
+const { TerraAbi, TerraGlobeRuntime, REQUEST_ROOT } = require('../../apps/miniprogram/utils/terra_globe_runtime')
+const common = require('../../apps/miniprogram/utils/terra_globe_common')
+const loader = require('../../apps/miniprogram/utils/terra_wasm')
+const surfacePlan = require('../../apps/miniprogram/utils/terra_surface_plan')
+
+async function main() {
+  assert(process.argv[2], 'A Wasm build path is required')
+  const wasmBytes = fs.readFileSync(process.argv[2])
+  const hostPath = path.resolve(__dirname, '../../apps/miniprogram/utils/terra_worker_host.js')
+  const thread = new Worker(`
+    const { parentPort } = require('worker_threads')
+    const scope = { postMessage: (value, transfer) => parentPort.postMessage(value, transfer) }
+    require(${JSON.stringify(hostPath)}).install(scope)
+    parentPort.on('message', value => scope.onmessage({ data: value }))
+  `, { eval: true })
+  const adapter = { postMessage: (value, transfer) => thread.postMessage(value, transfer),
+    terminate: () => thread.terminate() }
+  thread.on('message', value => adapter.onmessage({ data: value }))
+  thread.on('error', error => adapter.onerror(error))
+  const client = new TerrainWorkerClient(adapter)
+  let oracle = null
+  const manifest = { formatVersion: 1, patchDimension: 64, transform: 'cylindrical',
+    heightScale: 0.001953125, minimumU: -180, minimumV: -90,
+    maximumU: 180, maximumV: 90, radius: 6378000,
+    texture: { matrix_level_offset: 0, maximum_level: 8, minimum_level: 0,
+      tile_size: 256, level_zero_columns: 2, level_zero_rows: 1,
+      bounds: [[-180, -90], [180, 90]] } }
+  const frames = new MeshFrames()
+  let runtime = null
+  try {
+    oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
+    const bytes = new Uint8Array(wasmBytes).buffer
+    await client.send({ type: 'initialize', bytes }, [bytes])
+    assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
+    await client.loadManifest(manifest)
+    oracle.loadManifest(manifest)
+    client.setViewport(1280, 720, Math.PI / 6)
+    oracle.setViewport(1280, 720, Math.PI / 6)
+    const views = [
+      { distance: 28000000, tiltRadians: 0, yawRadians: 0, longitudeDegrees: 0, latitudeDegrees: 0 },
+      { distance: 15000000, tiltRadians: -0.5, yawRadians: 1.1, longitudeDegrees: 116.4074, latitudeDegrees: 39.9042 },
+      { distance: 6500000, tiltRadians: -0.7, yawRadians: 2.4, longitudeDegrees: -179, latitudeDegrees: -67 }
+    ]
+    const close = (a, b) => assert(Math.abs(a - b) <= Math.max(1e-8, Math.abs(b) * 1e-12),
+      `Camera mismatch: ${a} versus ${b}`)
+    views.forEach(view => {
+      client.setCamera(view); client.setGlobeTarget(view.longitudeDegrees, view.latitudeDegrees)
+      oracle.setCamera(view); oracle.setGlobeTarget(view.longitudeDegrees, view.latitudeDegrees)
+      const preview = client.getCameraSnapshot(), expected = oracle.getCameraSnapshot()
+      preview.cameraPosition.forEach((v, i) => close(v, expected.cameraPosition[i]))
+      preview.projectionView.forEach((v, i) => close(v, expected.projectionView[i]))
+    })
+    client.setCamera(views[0]); client.setGlobeTarget(0, 0)
+    const budget = { maximumChangeCount: 1, maximumPriorityUpdateCount: 2, maximumElapsedMs: 0 }
+    const imagery = { descriptor: manifest.texture, targetPixelError: 1.25,
+      maximumTextures: 64, maximumDraws: 256, devicePixelRatio: 1 }
+    const stepFrame = () => client.step(1, budget, frames, imagery)
+    let packet = await stepFrame()
+    assert(packet.updateState.pendingPriorityUpdateCount > 0)
+    // No second cut may replace an unacknowledged display candidate.
+    await assert.rejects(client.step(1, budget, frames), /awaiting presentation/)
+    await assert.rejects(client.presentFrame(packet.frame.sequence + 1), /Stale Worker/)
+    await client.discardFrame(packet.frame.sequence)
+    const root = fs.readFileSync(path.join(__dirname,
+      '../../testdata/miniprogram/golden/globe_root_0_record.bin'))
+    packet.requests.forEach(request => {
+      if (request.kind === REQUEST_ROOT) client.submitRecord(request.kind, request.key, root)
+    })
+    for (let step = 0; step < 16; ++step) {
+      packet = await stepFrame()
+      const candidate = frames.adopt(packet)
+      assert.strictEqual(candidate.updateState.legacyBufferBytes, 0)
+      assert(candidate.updateState.priorityUpdateCount <= 2)
+      candidate.resources.forEach(resource => {
+        assert(resource.positions.length > 0)
+        assert(resource.model && resource.model.blocks.length > 0)
+      })
+      await client.presentFrame(packet.frame.sequence)
+      frames.present(packet.frame.sequence)
+      if (packet.frame.decisionsComplete) break
+    }
+    assert(packet.frame.decisionsComplete && packet.frame.coverageComplete)
+    assert(packet.imageryPlan && packet.imageryPlan.quality.spatialCut,
+      'The Worker must calculate the imagery cut')
+    assert.strictEqual(packet.imageryPlan.quality.planner, 'terra-core')
+    assert(packet.imageryPlan.quality.selectedTextureCount <= imagery.maximumTextures)
+    assert.strictEqual(frames.resources.size, 16)
+    const copied = frames.copiedBytes
+    packet = await stepFrame()
+    assert.strictEqual(packet.additions.length, 0, 'A stable cut must not transfer meshes again')
+    assert.strictEqual(packet.indices, null, 'Shared indices must transfer once')
+    assert.strictEqual(packet.updateState.priorityUpdateCount, 0)
+    frames.adopt(packet)
+    await client.presentFrame(packet.frame.sequence)
+    frames.present(packet.frame.sequence)
+    assert.strictEqual(frames.copiedBytes, copied)
+    await assert.rejects(client.step(1, budget, frames, Object.assign({}, imagery, {
+      descriptor: Object.assign({}, imagery.descriptor, { maximum_level: 29 })
+    })), /imagery cut|terra_plan_imagery/)
+    packet = await stepFrame()
+    frames.adopt(packet)
+    await client.presentFrame(packet.frame.sequence)
+    frames.present(packet.frame.sequence)
+    assert.strictEqual(packet.additions.length, 0,
+      'A failed plan must release its candidate and preserve displayed resources')
+    const resource = frames.resources.values().next().value
+    const cells = [
+      { key: 'left', bounds: { minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 1 } },
+      { key: 'right', bounds: { minimumU: 0.5, maximumU: 1, minimumV: 0, maximumV: 1 } }
+    ]
+    const parts = await client.partitionSurface(resource.resourceId, cells)
+    const expectedParts = surfacePlan.partitionSurface(resource.model, cells)
+    assert.deepStrictEqual(parts, expectedParts, 'Worker partitions differ from the surface oracle')
+    assert(parts.length > 0 && parts.some(part => part.indices.length > 0 || part.positions.length > 0))
+    assert.strictEqual(client.pending.size, 0)
+    // The same preview contract applies to the planar fallback path.
+    const planar = Object.assign({}, manifest, { transform: 'planar', radius: 0,
+      minimumU: 0, minimumV: 0, maximumU: 1000, maximumV: 2000,
+      texture: Object.assign({}, manifest.texture, { kind: 'planar-single', maximum_level: 0,
+        level_zero_columns: 1, bounds: [[0, 0], [1000, 2000]] }) })
+    await client.loadManifest(planar)
+    oracle.loadManifest(planar)
+    const view = { distance: 3500, tiltRadians: -0.7, yawRadians: 1.3, x: 300, y: 1200 }
+    client.setCamera(view); client.setPlanarTarget(view.x, view.y)
+    oracle.setCamera(view); oracle.setPlanarTarget(view.x, view.y)
+    const preview = client.getCameraSnapshot(), expected = oracle.getCameraSnapshot()
+    preview.projectionView.forEach((v, i) => close(v, expected.projectionView[i]))
+
+    // Exercise the production Runtime branch with a real Worker and offline
+    // records. The renderer acknowledges only from its simulated GPU phase.
+    const rawManifest = { schema: 'terra.dataset-manifest', schema_version: 1,
+      dataset_id: 'worker-contract', format_version: 1, patch_dim: 64, height_scale: manifest.heightScale,
+      transform: { kind: 'cylindrical', radius: manifest.radius, bounds: [[-180, -90], [180, 90]] },
+      endpoints: { root: '/root/{i}/{j}/{k}', detail: '/detail/{i}/{j}/{k}' },
+      textures: [Object.assign({}, manifest.texture, { id: 'offline', kind: 'global-geodetic',
+        url_template: 'https://tiles.example/{z}/{x}/{y}.jpg' })] }
+    let renderer
+    runtime = await TerraGlobeRuntime.create({ abi: client, manifest: rawManifest,
+      serviceOrigin: 'http://localhost:18080',
+      viewport: { width: 320, height: 180, devicePixelRatio: 1 },
+      canvas: { requestAnimationFrame: callback => setTimeout(callback, 0) },
+      cameraSettleDelayMs: 0, terrainUpdateBudget: budget,
+      request: options => ({ promise: Promise.resolve({
+        statusCode: options.url.includes('/root/') ? 200 : 404,
+        data: new Uint8Array(root).buffer,
+        header: { 'Content-Length': String(root.byteLength), 'X-Terra-Checksum': `fnv1a64:${common.fnv1a64(root)}` }
+      }), abort() {} }),
+      rendererFactory: (canvas, options) => {
+        renderer = { frames: [], previews: [], capabilities: () => ({}),
+          resize() {}, setBudget() {}, setFrame() { throw new Error('Worker fell back to full frame copies') },
+          setMeshFrame(frame, draws, resources) {
+            this.current = frame
+            this.frames.push({ frame, draws, resources })
+          },
+          setCameraFrame(snapshot) { this.previews.push(snapshot) },
+          render() { if (this.current) options.onPresented(this.current.sequence) },
+          stats: () => ({}), destroy() {}
+        }
+        return renderer
+      }
+    })
+    const waitFor = async (message, predicate) => {
+      const deadline = Date.now() + 3000
+      while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+      assert(predicate(), `${message}: ${JSON.stringify(runtime.state())}`)
+    }
+    await waitFor('Runtime did not settle its initial Worker cut', () =>
+      runtime.lastFrame && runtime.lastFrame.decisionsComplete && runtime.presentedSurface &&
+      !runtime.refreshing && !runtime.meshFrames.candidate)
+    assert(runtime.presentedSurface.resources.size > 0)
+    assert.strictEqual(runtime.meshFrames.presented.updateState.legacyBufferBytes, 0)
+    runtime.setInteractionActive(true)
+    const beforeStale = renderer.frames.length
+    const updating = runtime.refresh()
+    runtime.applyInteraction({ headingDegrees: 15 })
+    assert(renderer.previews.length > 0, 'Camera preview must remain synchronous while the Worker runs')
+    await updating
+    assert.strictEqual(renderer.frames.length, beforeStale,
+      'A result for an obsolete camera must not replace the displayed cut')
+    runtime.setInteractionActive(false)
+    await waitFor('Runtime did not present the latest camera', () => renderer.frames.length > beforeStale &&
+      !runtime.refreshing && !runtime.meshFrames.candidate)
+    const resourcesBeforePause = runtime.meshFrames.resources.size
+    runtime.pause()
+    assert(runtime.scheduler.paused)
+    runtime.resume()
+    await waitFor('Runtime did not resume', () => !runtime.refreshing && !runtime.meshFrames.candidate)
+    assert(runtime.meshFrames.resources.size >= resourcesBeforePause)
+  } finally {
+    if (runtime) runtime.destroy()
+    if (oracle) oracle.destroy()
+    client.destroy()
+    await thread.terminate()
+  }
+  console.log('Terrain Worker transfer, camera parity, and presentation contracts passed.')
+}
+
+main().catch(error => { console.error(error.stack); process.exitCode = 1 })

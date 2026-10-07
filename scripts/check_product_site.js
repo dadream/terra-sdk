@@ -9,6 +9,7 @@ const required = [
   'styles.css',
   'site.js',
   'assets/terra_browser_bundle.js',
+  'assets/terra_worker.js',
   'assets/terra_sdk.wasm',
   'assets/release.json',
   'demo/globe/index.html',
@@ -103,6 +104,10 @@ if (fs.statSync(path.join(output, 'assets/terra_sdk.wasm')).size < 10000) {
   throw new Error('Terra Wasm artifact is incomplete')
 }
 const demo = fs.readFileSync(path.join(output, 'demo/app.js'), 'utf8')
+if (!demo.includes('fetch(rewriteLoopbackUrl(url), options)') ||
+    !demo.includes("workerUrl: '/assets/terra_worker.js'")) {
+  throw new Error('Product demo is missing its Worker or texture fetch URL adapter')
+}
 if (!demo.includes('Object.getOwnPropertyDescriptor') ||
     !demo.includes('descriptor.set.call(image, rewriteLoopbackUrl(value))')) {
   throw new Error('Product demo is missing its public HTTP image URL adapter')

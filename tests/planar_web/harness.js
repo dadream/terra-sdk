@@ -133,16 +133,11 @@
     const response = await fetch('generated/terra_sdk.wasm')
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
-    const loaded = await WebAssembly.instantiate(bytes,
-      sdk.wasm.createTerraImports())
-    const instance = loaded.instance || loaded
-    if (typeof instance.exports._initialize === 'function') {
-      instance.exports._initialize()
-    }
-    check('wasm_abi', instance.exports.terra_abi_version() === 1,
-      `ABI ${instance.exports.terra_abi_version()}`)
+    const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
+    check('wasm_abi', module.exports.terra_abi_version() === 1,
+      `ABI ${module.exports.terra_abi_version()}`)
     return {
-      module: new sdk.wasm.TerraWasmModule(instance),
+      module,
       byteLength: bytes.byteLength
     }
   }

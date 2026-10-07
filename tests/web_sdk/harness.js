@@ -236,16 +236,11 @@
     const response = await fetch('generated/terra_sdk.wasm')
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
-    const loaded = await WebAssembly.instantiate(bytes,
-      sdk.wasm.createTerraImports())
-    const instance = loaded.instance || loaded
-    if (instance.exports && typeof instance.exports._initialize === 'function') {
-      instance.exports._initialize()
-    }
-    check('wasm_abi', instance.exports.terra_abi_version() === 1,
-      `ABI ${instance.exports.terra_abi_version()}`)
+    const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
+    check('wasm_abi', module.exports.terra_abi_version() === 1,
+      `ABI ${module.exports.terra_abi_version()}`)
     return {
-      module: new sdk.wasm.TerraWasmModule(instance),
+      module,
       byteLength: bytes.byteLength
     }
   }
@@ -271,6 +266,7 @@
         renderer.textures.missingRatio === 0 &&
         renderer.textures.failed === 0
       const exactImageryReady = renderer && renderer.textures.idle &&
+        renderer.textures.targetMissing === 0 &&
         renderer.textures.missingRatio === 0 &&
         renderer.textures.fallbackRatio === 0
       if (!frame || !renderer || frame.loadedRecordCount < 8 ||
@@ -278,6 +274,7 @@
         expectedDraws < requiredDraws ||
         renderer.draws.submitted !== expectedDraws ||
         !renderer.quality.geometryCoverageReady ||
+        !renderer.quality.cameraCurrent || runtime.refreshing || runtime.meshFrames.candidate ||
         (!allowProgressiveImagery &&
           renderer.transition.displayingPreviousFrame) ||
         renderer.geometry.entries < requiredDraws ||
@@ -424,6 +421,8 @@
       dataset: manifest,
       serviceOrigin: 'https://terrain.example',
       terraModule: wasm.module,
+      wasmUrl: 'generated/terra_sdk.wasm',
+      workerUrl: 'generated/terra_worker.js',
       request: terrainRequest,
       viewport: { width: 640, height: 360, devicePixelRatio: 1 },
       maximumTerrainRequests: 4,
@@ -436,6 +435,8 @@
       }
     })
     runtime = viewer.runtime
+    check('worker_owns_terrain', runtime.abi.isWorker === true,
+      'Terrain selection and imagery planning execute in the Worker')
 
     await waitForRenderedFrame(undefined, 4)
     simulatedRetryScheduled = runtime.state().diagnostics.some((entry) =>
@@ -536,6 +537,34 @@
       approximatelyEqual(top.state.camera.yawRadians, 0, 1e-12) &&
       approximatelyEqual(top.state.camera.tiltRadians, 0, 1e-12),
     'Top-down preserves north-up heading')
+
+    const replayMemory = []
+    for (let cycle = 0; cycle < 8; ++cycle) {
+      viewer.resize(cycle % 2 ? { width: 640, height: 360, devicePixelRatio: 1 }
+        : { width: 1280, height: 720, devicePixelRatio: 1 })
+      const view = viewer.camera.getView()
+      view.rangeMeters = manifest.transform.radius * (cycle % 2 ? 3.6 : 1.3)
+      view.headingDegrees = cycle * 37
+      view.tiltDegrees = cycle % 2 ? 45 : 0
+      const previous = runtime.state().frame.sequence
+      viewer.camera.setView(view)
+      const settled = await waitForRenderedFrame(previous, 1, { allowProgressiveImagery: true })
+      const p = settled.renderer.performance
+      check(`replay_${cycle}_capacity`, settled.renderer.geometry.bytes <= p.geometryCapacityBytes &&
+        settled.renderer.textures.bytes <= p.textureCapacityBytes && p.partitionBytes <= p.partitionCapacityBytes,
+      'Geometry, image/texture, and partition resources remain within admission capacities')
+      check(`replay_${cycle}_coverage`, settled.renderer.textures.missingRatio === 0,
+        'Repeated zoom and heading changes retain complete displayed coverage')
+      replayMemory.push(settled.performance.wasmMemoryBytes)
+    }
+    check('replay_memory_plateau', replayMemory[7] <= Math.max(...replayMemory.slice(0, 4)),
+      replayMemory.join(','))
+    viewer.pause()
+    const pausedAttempts = Array.from(requestAttempts.values()).reduce((a, b) => a + b, 0)
+    await wait(100)
+    check('pause_request_idle', pausedAttempts === Array.from(requestAttempts.values()).reduce((a, b) => a + b, 0),
+      'Pause stops test-owned terrain traffic')
+    viewer.resume()
 
     viewer.camera.reset()
     await waitForRenderedFrame(top.state.frame.sequence, 1)

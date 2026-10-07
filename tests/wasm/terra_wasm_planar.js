@@ -40,12 +40,7 @@ async function main() {
     )
   }
   const wasm = await WebAssembly.compile(fs.readFileSync(process.argv[2]))
-  const instance = await WebAssembly.instantiate(
-    wasm, loader.createTerraImports())
-  if (instance.exports._initialize) {
-    instance.exports._initialize()
-  }
-  const module = new loader.TerraWasmModule(instance)
+  const module = await loader.instantiateTerraWasmBytes(wasm)
   const abi = new TerraAbi(module)
   try {
     abi.loadManifest({

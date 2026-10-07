@@ -1,6 +1,15 @@
 const assert = require('assert')
 
 const rendererModule = require('../../apps/miniprogram/utils/terra_webgl_renderer')
+const textureUploadRenderers = new Set()
+const Renderer = rendererModule.TerraWebGlRenderer
+rendererModule.TerraWebGlRenderer = class extends Renderer {
+  constructor(canvas, options) {
+    super(canvas, options)
+    textureUploadRenderers.add(this)
+  }
+  destroy() { textureUploadRenderers.delete(this); super.destroy() }
+}
 
 class FakeGl {
   constructor() {
@@ -200,7 +209,14 @@ function draw(column) {
 }
 
 function settle() {
-  return new Promise((resolve) => setTimeout(resolve, 0))
+  return new Promise((resolve) => setTimeout(() => {
+    // Simulate the bounded upload phase independently of issuing draw calls.
+    textureUploadRenderers.forEach(renderer => {
+      renderer.processPartitionUploads(Infinity)
+      renderer.textures.processUploads(Infinity)
+    })
+    resolve()
+  }, 0))
 }
 
 async function waitForImageCount(canvas, count) {
@@ -474,6 +490,7 @@ async function main() {
 
   const directGl = new FakeGl(), directCanvas = new FakeCanvas(directGl)
   const directRenderer = new rendererModule.TerraWebGlRenderer(directCanvas, {
+    directTextureTargets: true,
     urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.jpg`,
     maximumTextureRequests: 8, maximumTextureRetries: 0, terrainBoundImagery: false,
     textureDescriptor: { tile_size: 256, maximum_level: 12 }
@@ -677,11 +694,19 @@ async function main() {
   assert(presentationRenderer.stats().quality.missingCount > 0)
   assert.strictEqual(presentationRenderer.stats().quality.ready, false)
   await loadAllImages(presentationCanvas)
-  presentationRenderer.render()
+  await waitUntil('Presentation partitions did not reach the GPU', () => {
+    presentationRenderer.render()
+    return presentationRenderer.stats().quality.ready
+  })
   const settledPresentation = presentationRenderer.stats()
   assert.strictEqual(settledPresentation.textures.targetMissing, 0)
   assert.strictEqual(settledPresentation.quality.coverageSubmitted, 0)
-  assert.strictEqual(settledPresentation.quality.ready, true)
+  assert.strictEqual(settledPresentation.quality.ready, true, JSON.stringify({
+    quality: settledPresentation.quality, textures: settledPresentation.textures,
+    queuedPartitions: presentationRenderer.partitionQueue.length,
+    stagedPartitions: presentationRenderer.partitionUploads.length,
+    activePartition: !!presentationRenderer.partitionActive
+  }))
   assert.strictEqual(settledPresentation.quality.settled, true)
   presentationRenderer.setFrame(Object.assign(frame(), { decisionsComplete: false, requestCount: 1 }),
     [presentationDraw], qualityPositions, qualityUv, presentationIndices)
@@ -794,14 +819,20 @@ async function main() {
   await waitForImageCount(atomicCanvas, 4)
   assert.strictEqual(atomicCanvas.images.length, 4)
   atomicCanvas.images[2].onload()
-  await waitUntil('First sibling did not commit independently', () =>
-    atomicRenderer.stats().textures.cachedTarget === 1)
+  await settle()
+  await settle()
   let atomicStats = atomicRenderer.stats().textures
   assert.strictEqual(atomicStats.residentTarget, 1)
-  assert.strictEqual(atomicStats.cachedTarget, 1)
-  assert.strictEqual(atomicStats.stagedTiles, 0)
+  assert.strictEqual(atomicStats.cachedTarget, 0,
+    'One decoded sibling must not replace the parent before the visible group is ready')
+  assert.strictEqual(atomicStats.stagedTiles, 1)
   assert.strictEqual(atomicStats.state, 'refining')
   atomicCanvas.images[3].onload()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.strictEqual(atomicRenderer.stats().textures.residentTarget, 2)
+  assert.strictEqual(atomicRenderer.stats().textures.cachedTarget, 0,
+    'Decoded images must not commit before the last sibling reaches the GPU')
   await waitUntil('Sibling group did not finish refining', () =>
     atomicRenderer.stats().textures.state === 'settled')
   atomicStats = atomicRenderer.stats().textures
@@ -857,7 +888,7 @@ async function main() {
         if (!stagedRenderer.textures.cache.has(key)) {
           stagedRenderer.textures.cache.set(key, {
             image: null,
-            texture: null,
+            texture: {},
             width: 1,
             height: 1,
             url: key
@@ -872,7 +903,7 @@ async function main() {
   assert.strictEqual(stagedStats.transitionCapacity, 16)
   assert.strictEqual(stagedStats.transitionGroups, 8)
   assert.strictEqual(stagedStats.transitionReserved, 16)
-  assert.strictEqual(stagedStats.stagedTiles, 0)
+  assert.strictEqual(stagedStats.stagedTiles, 8)
   assert.strictEqual(stagedStats.frontierTiles, 17)
   assert.strictEqual(stagedStats.blockedGroupCount, 9)
   assert.strictEqual(stagedStats.blockedTileCount, 9)
@@ -902,7 +933,7 @@ async function main() {
     if (index < 2) {
       logicalParentRenderer.textures.cache.set(key, {
         image: null,
-        texture: null,
+        texture: {},
         width: 1,
         height: 1,
         url: key
@@ -935,19 +966,19 @@ async function main() {
   await waitForImageCount(failureCanvas, 4)
   failureCanvas.images[2].onload()
   failureCanvas.images[3].onerror(new Error('upstream failed'))
-  await waitUntil('Failed sibling did not preserve the ready target', () => {
+  await waitUntil('Failed sibling did not preserve the complete parent coverage', () => {
     const stats = failureRenderer.stats().textures
-    return stats.state === 'degraded' && stats.cachedTarget === 1
+    return stats.state === 'degraded' && stats.cachedTarget === 0
   })
   let failureStats = failureRenderer.stats().textures
   assert.strictEqual(failureStats.state, 'degraded')
   assert.strictEqual(failureStats.blockedByFailure, true)
-  assert.strictEqual(failureStats.cachedTarget, 1)
+  assert.strictEqual(failureStats.cachedTarget, 0)
   failureRenderer.textures.beginFrame()
   atomicDraws.forEach((item) =>
     failureRenderer.textures.get(item.texture))
   failureStats = failureRenderer.stats().textures
-  assert.strictEqual(failureStats.fallbackRatio, 0.5)
+  assert.strictEqual(failureStats.fallbackRatio, 1)
   assert.strictEqual(failureStats.missingRatio, 0)
   assert.strictEqual(failureRenderer.retryTextures(), true)
   await waitForImageCount(failureCanvas, 5)
@@ -1374,6 +1405,88 @@ async function main() {
   assert(atmosphereRenderer.stats().performance.imageryRebuild.count >= 2)
   atmosphereRenderer.destroy()
 
+  const meshGl = new FakeGl()
+  const meshCanvas = new FakeCanvas(meshGl)
+  const receipts = []
+  const meshRenderer = new rendererModule.TerraWebGlRenderer(meshCanvas, {
+    urlForTile: () => 'https://tiles.example/0.jpg', mode: 'height',
+    onPresented: sequence => receipts.push(sequence)
+  })
+  const meshDraw = Object.assign(draw(0), { resourceId: 51, firstVertex: 999 })
+  const mesh = { resourceId: 51, positions, textureUv }
+  const resources = new Map([[51, mesh]])
+  const meshState = { meshRevision: 1 }
+  meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 1 }), [meshDraw],
+    resources, indices, meshState)
+  assert.deepStrictEqual(receipts, [], 'GPU upload must precede the frame receipt')
+  meshRenderer.render()
+  assert.deepStrictEqual(receipts, [1])
+  assert.strictEqual(meshRenderer.geometry.get('mesh:51').positions, positions,
+    'Resource arrays must be reused without copying concatenated vertex offsets')
+  const geometryUploads = meshGl.calls.filter(call => call.name === 'bufferData').length
+  const rebuilds = meshRenderer.performanceStats.imageryRebuild.count
+  meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 2 }), [meshDraw],
+    resources, indices, meshState)
+  meshRenderer.render()
+  assert.deepStrictEqual(receipts, [1, 2])
+  assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, geometryUploads)
+  assert.strictEqual(meshRenderer.performanceStats.imageryRebuild.count, rebuilds)
+  meshRenderer.setCameraFrame({ cameraPosition: [11, 21, 31], projectionView: frame().projectionView })
+  meshRenderer.render()
+  assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, geometryUploads)
+  meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 3, cameraPosition: [11, 21, 31] }),
+    [meshDraw], resources, indices, meshState)
+  meshRenderer.render()
+  assert.strictEqual(meshRenderer.plannedCameraVersion, meshRenderer.cameraVersion,
+    'A formal frame matching the preview must still replace the previous camera imagery plan')
+  assert.strictEqual(meshRenderer.performanceStats.imageryRebuild.count, rebuilds + 1)
+  assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, geometryUploads)
+  const replacement = Object.assign({}, meshDraw, { resourceId: 52 })
+  meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 4 }), [replacement],
+    new Map([[52, mesh]]), indices, { meshRevision: 2 })
+  assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 3,
+    'Keep the displayed mesh while the replacement awaits GPU admission')
+  meshRenderer.render()
+  assert.deepStrictEqual(receipts, [1, 2, 3, 4])
+  assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 4)
+  meshRenderer.destroy()
+
+  const previousBitmapDecoder = global.createImageBitmap
+  const previousAbortController = global.AbortController
+  const fetchedCanvas = new FakeCanvas(new FakeGl())
+  fetchedCanvas.ownerDocument = {}
+  let closedImages = 0, fetchedUrl = null, fetchedSignal = null
+  let fetchedRenderer
+  try {
+    if (!global.AbortController) global.AbortController = class {
+      constructor() { this.signal = { aborted: false, addEventListener() {} } }
+      abort() { this.signal.aborted = true }
+    }
+    global.createImageBitmap = async () => ({ width: 256, height: 256,
+      close() { closedImages += 1 } })
+    fetchedRenderer = new rendererModule.TerraWebGlRenderer(fetchedCanvas, {
+      urlForTile: () => 'http://127.0.0.1/terra/v1/imagery/test/0/0/0.jpg',
+      fetchTextures: async (url, options) => {
+        fetchedUrl = url
+        fetchedSignal = options.signal
+        return { ok: true, blob: async () => ({}) }
+      }
+    })
+    fetchedRenderer.textures.sync([{ texture: { level: 0, matrix: 0, row: 0, column: 0 } }])
+    await waitUntil('The host texture fetch adapter did not load', () =>
+      fetchedRenderer.textures.cache.entries.size === 1)
+    assert.strictEqual(fetchedUrl, 'http://127.0.0.1/terra/v1/imagery/test/0/0/0.jpg')
+    assert(fetchedSignal && typeof fetchedSignal.addEventListener === 'function')
+    assert.strictEqual(fetchedCanvas.images.length, 0, 'Fetch must use the supplied host adapter')
+  } finally {
+    if (fetchedRenderer) fetchedRenderer.destroy()
+    if (previousBitmapDecoder === undefined) delete global.createImageBitmap
+    else global.createImageBitmap = previousBitmapDecoder
+    if (previousAbortController === undefined) delete global.AbortController
+    else global.AbortController = previousAbortController
+  }
+  assert.strictEqual(closedImages, 1, 'Destroy must release the decoded bitmap')
+
   renderer.setBudget({
     geometryCacheBytes: 1,
     textureCacheBytes: 1,
@@ -1393,4 +1506,4 @@ async function main() {
 main().catch((error) => {
   console.error(error.stack || error.message || String(error))
   process.exitCode = 1
-})
+}).finally(() => { Array.from(textureUploadRenderers).forEach(renderer => renderer.destroy()) })

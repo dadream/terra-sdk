@@ -1,0 +1,74 @@
+#ifndef TERRA_FRAME_IMAGERY_HPP
+#define TERRA_FRAME_IMAGERY_HPP
+
+#include <terra/core/types.hpp>
+#include <terra/core/wmts.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace terra {
+namespace frame {
+
+struct imagery_region {
+  core::bounds2d uv;
+  double pixels_per_uv = 0.0;
+};
+
+struct imagery_surface {
+  std::uint32_t draw_index = 0U;
+  core::wmts_tile_key source;
+  std::vector<imagery_region> regions;
+  std::vector<core::vector2d> hull;
+};
+
+struct imagery_budget {
+  double requested_pixel_error = 1.25;
+  std::uint32_t tile_size = 256U;
+  std::uint32_t maximum_level = 17U;
+  std::size_t maximum_texture_count = 214U;
+  std::size_t maximum_draw_count = 1024U;
+};
+
+struct imagery_draw {
+  std::uint32_t draw_index = 0U;
+  core::wmts_tile_key tile;
+  double pixel_error = 0.0;
+};
+
+struct imagery_cut {
+  bool complete = false;
+  bool limited_by_texture_budget = false;
+  bool limited_by_draw_budget = false;
+  bool limited_by_level = false;
+  double requested_pixel_error = 1.25;
+  double feasible_pixel_error = 1.25;
+  double maximum_pixel_error = 0.0;
+  std::size_t selected_texture_count = 0U;
+  std::size_t cached_node_count = 0U;
+  std::vector<imagery_draw> draws;
+};
+
+// Terrain fragments contribute measurements to one spatial imagery cut.
+// Persistent nodes and split history are independent of terrain topology.
+class imagery_controller {
+ public:
+  imagery_controller();
+  ~imagery_controller();
+  imagery_controller(const imagery_controller&) = delete;
+  imagery_controller& operator=(const imagery_controller&) = delete;
+  void clear();
+  imagery_cut plan(const std::vector<imagery_surface>& surfaces,
+                   const imagery_budget& budget);
+
+ private:
+  struct implementation;
+  std::unique_ptr<implementation> implementation_;
+};
+
+}  // namespace frame
+}  // namespace terra
+
+#endif

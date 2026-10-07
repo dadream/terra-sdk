@@ -93,6 +93,24 @@ set +e
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
+    node tests/wasm/terra_wasm_incremental.js workspace_old/build/wasm/terra_sdk.wasm
+
+  docker run --rm \
+    -v "${ROOT_DIR}:/workspace" \
+    -w /workspace \
+    "${WASM_IMAGE}" \
+    node tests/wasm/terra_worker_contract.js workspace_old/build/wasm/terra_sdk.wasm
+
+  docker run --rm \
+    -v "${ROOT_DIR}:/workspace" \
+    -w /workspace \
+    "${WASM_IMAGE}" \
+    node tests/wasm/terra_wasm_imagery.js workspace_old/build/wasm/terra_sdk.wasm
+
+  docker run --rm \
+    -v "${ROOT_DIR}:/workspace" \
+    -w /workspace \
+    "${WASM_IMAGE}" \
     node tests/miniprogram/terra_wasm_loader_test.js
 
   docker run --rm \
@@ -257,6 +275,20 @@ cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_profiles.js" \
   "${PACKAGE_DIR}/utils/terra_imagery_profiles.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_surface_plan.js" \
   "${PACKAGE_DIR}/utils/terra_surface_plan.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_mesh_frames.js" \
+  "${PACKAGE_DIR}/utils/terra_mesh_frames.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_pyramid.js" \
+  "${PACKAGE_DIR}/utils/terra_imagery_pyramid.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_texture_tiles.js" \
+  "${PACKAGE_DIR}/utils/terra_texture_tiles.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_frontier.js" \
+  "${PACKAGE_DIR}/utils/terra_imagery_frontier.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_camera_snapshot.js" \
+  "${PACKAGE_DIR}/utils/terra_camera_snapshot.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_worker_client.js" \
+  "${PACKAGE_DIR}/utils/terra_worker_client.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_worker_host.js" \
+  "${PACKAGE_DIR}/utils/terra_worker_host.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_webgl_renderer.js" \
   "${PACKAGE_DIR}/utils/terra_webgl_renderer.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_globe_runtime.js" \
@@ -273,6 +305,9 @@ cp "${ROOT_DIR}/NOTICE" "${PACKAGE_DIR}/licenses/NOTICE"
 cp "${ROOT_DIR}/spacelib/COPYING" \
   "${PACKAGE_DIR}/licenses/spacelib/COPYING"
 cp "${ROOT_DIR}/ratman/LICENSE" "${PACKAGE_DIR}/licenses/ratman/LICENSE"
+
+docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+  "${WASM_IMAGE}" node scripts/minify_sdk_package.js workspace_old/package/miniprogram/utils
 
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -e \

@@ -45,6 +45,13 @@ struct lod_cut {
   bool complete = false;
   bool converged = false;
   std::size_t change_count = 0U;
+  std::size_t priority_update_count = 0U;
+  std::size_t pending_priority_update_count = 0U;
+  bool budget_exhausted = false;
+  bool limited_by_capacity = false;
+  float requested_threshold = 0.0F;
+  float feasible_threshold = 0.0F;
+  std::size_t node_count = 0U;
   std::size_t graph_level_count = 0U;
   std::vector<std::size_t> leaf_count_by_level;
   std::vector<lod_patch> patches;
@@ -52,9 +59,22 @@ struct lod_cut {
 };
 
 struct lod_resource_state {
+  // A nonzero revision lets a resource owner avoid rebuilding the index on
+  // unchanged steps. Zero retains compatibility with callers using vectors.
+  std::uint64_t revision = 0U;
   std::vector<lod_detail_key> available_roots;
   std::vector<lod_detail_key> available_details;
   std::vector<lod_detail_key> unavailable_details;
+};
+
+struct lod_update_budget {
+  std::size_t maximum_change_count = 32U;
+  std::size_t maximum_priority_update_count = 256U;
+  // Zero disables the clock limit, allowing deterministic native/Wasm tests.
+  double maximum_elapsed_milliseconds = 4.0;
+  // Zero preserves the configured topology limit. A finite capacity selects
+  // one feasible error threshold for the entire cut before admitting splits.
+  std::size_t maximum_node_count = 0U;
 };
 
 class cylindrical_lod_controller {
@@ -73,6 +93,9 @@ class cylindrical_lod_controller {
   lod_cut update(float threshold, const camera_snapshot& camera,
                  const lod_resource_state& resources,
                  std::size_t maximum_change_count = 32U);
+  lod_cut update_step(float threshold, const camera_snapshot& camera,
+                      const lod_resource_state& resources,
+                      const lod_update_budget& budget);
 
  private:
   struct implementation;

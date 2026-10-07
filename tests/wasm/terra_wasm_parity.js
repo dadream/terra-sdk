@@ -1,6 +1,7 @@
 const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
+const loader = require('../../apps/miniprogram/utils/terra_wasm')
 
 const STATUS_OK = 0
 const STATUS_INVALID_ARGUMENT = 1
@@ -62,16 +63,7 @@ function indexFnv1a32(view, pointer, count) {
 }
 
 function makeImports() {
-  return {
-    env: {
-      emscripten_notify_memory_growth: function () {}
-    },
-    wasi_snapshot_preview1: {
-      proc_exit: function (code) {
-        throw new Error(`Terra Wasm exited with status ${code}`)
-      }
-    }
-  }
+  return loader.createTerraImports()
 }
 
 function createMemoryAccess(exports) {
@@ -142,7 +134,12 @@ async function main() {
   const module = await WebAssembly.compile(wasmBytes)
   const imports = WebAssembly.Module.imports(module)
   requireCondition(
-    imports.length === 2 &&
+    (imports.length === 2 || imports.length === 3) &&
+      imports.every(entry =>
+        (entry.module === 'env' && (entry.name === 'emscripten_notify_memory_growth' ||
+          entry.name === 'terra_monotonic_milliseconds')) ||
+        (entry.module === 'wasi_snapshot_preview1' &&
+         (entry.name === 'proc_exit' || entry.name === 'clock_time_get'))) &&
       imports.some(
         (entry) =>
           entry.module === 'env' &&
@@ -155,7 +152,9 @@ async function main() {
       ),
     `Unexpected Wasm imports: ${JSON.stringify(imports)}`
   )
-  const instance = await WebAssembly.instantiate(module, makeImports())
+  const providedImports = makeImports()
+  const instance = await WebAssembly.instantiate(module, providedImports)
+  providedImports.bindMemory(instance.exports.memory)
   const exports = instance.exports
   if (exports._initialize) {
     exports._initialize()

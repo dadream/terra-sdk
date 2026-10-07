@@ -1,6 +1,8 @@
 const wasmLoader = require('./terra_wasm')
 const common = require('./terra_globe_common')
 const { TerraWebGlRenderer } = require('./terra_webgl_renderer')
+const { MeshFrames } = require('./terra_mesh_frames')
+const { textureCellTransform } = require('./terra_texture_tiles')
 
 const STATUS_OK = 0
 const STATUS_BUFFER_TOO_SMALL = 6
@@ -120,6 +122,26 @@ function readKey(view, pointer) {
   }
 }
 
+function readDraw(view, offset) {
+  return {
+    fragment: view.getUint32(offset + 4, true),
+    key: readKey(view, offset + 8),
+    texture: {
+      level: view.getUint32(offset + 24, true),
+      matrix: view.getInt32(offset + 28, true),
+      row: view.getInt32(offset + 32, true),
+      column: view.getInt32(offset + 36, true)
+    },
+    firstVertex: view.getUint32(offset + 40, true),
+    vertexCount: view.getUint32(offset + 44, true),
+    firstIndex: view.getUint32(offset + 48, true),
+    indexCount: view.getUint32(offset + 52, true),
+    origin: [view.getFloat64(offset + 56, true),
+      view.getFloat64(offset + 64, true), view.getFloat64(offset + 72, true)],
+    flags: view.getUint32(offset + 80, true)
+  }
+}
+
 function requestWithWx(options) {
   common.invariant(typeof wx !== 'undefined' && typeof wx.request === 'function',
     'wx.request is unavailable')
@@ -212,6 +234,8 @@ class TerraAbi {
     this.module = module
     this.exports = module.exports
     this.layout = this.readLayout()
+    this.incrementalLayout = this.readIncrementalLayout()
+    this.imageryLayout = this.readImageryLayout()
     this.context = this.module.call('terra_create')
     common.invariant(this.context, 'terra_create returned null')
   }
@@ -246,6 +270,141 @@ class TerraAbi {
 
   alloc(size) {
     return this.module.alloc(size)
+  }
+
+  readImageryLayout() {
+    const sizes = { options: 32, surface: 48, region: 40, hull_point: 16, draw: 32, quality: 48 }
+    if (typeof this.exports.terra_plan_imagery !== 'function') return null
+    Object.keys(sizes).forEach(name => common.invariant(
+      this.module.call(`terra_sizeof_imagery_${name}_v2`) === sizes[name],
+      `Unsupported Terra imagery ${name} layout`))
+    return sizes
+  }
+
+  planImagery(draws, measureDraw, options) {
+    common.invariant(this.imageryLayout, 'Core imagery planning is unavailable')
+    const value = options || {}, descriptor = value.descriptor || {}
+    const signature = JSON.stringify(descriptor)
+    if (this.imagerySignature !== signature || value.resetHistory) {
+      this.resetImagery()
+      this.imagerySignature = signature
+    }
+    const surfaces = [], regions = [], hull = []
+    draws.forEach((draw, index) => {
+      const m = measureDraw(draw)
+      if (!m.visible) return
+      const surface = { draw, index, firstRegion: regions.length, firstHull: hull.length }
+      const items = m.regions || [{ uv: m.bounds || m.model.bounds, pixelsPerUv: m.pixelsPerUv }]
+      regions.push(...items)
+      hull.push(...(m.model && m.model.hull || []))
+      surface.regionCount = regions.length - surface.firstRegion
+      surface.hullCount = hull.length - surface.firstHull
+      surfaces.push(surface)
+    })
+    const pointers = []
+    const alloc = bytes => {
+      if (!bytes) return 0
+      const pointer = this.alloc(bytes); pointers.push(pointer); return pointer
+    }
+    try {
+      const optionPointer = alloc(32), surfacePointer = alloc(surfaces.length * 48)
+      const regionPointer = alloc(regions.length * 40), hullPointer = alloc(hull.length * 16)
+      const qualityPointer = alloc(48)
+      let view = this.module.refreshMemory().dataView
+      view.setUint32(optionPointer, 32, true); view.setUint32(optionPointer + 4, 2, true)
+      view.setUint32(optionPointer + 8, descriptor.tile_size || 256, true)
+      view.setUint32(optionPointer + 12, descriptor.maximum_level || 0, true)
+      view.setFloat64(optionPointer + 16, value.targetPixelError || 1.25, true)
+      view.setUint32(optionPointer + 24, value.maximumTextures || 214, true)
+      view.setUint32(optionPointer + 28, draws.length +
+        (Number.isInteger(value.maximumDraws) ? value.maximumDraws : 512), true)
+      surfaces.forEach((surface, i) => {
+        const offset = surfacePointer + i * 48, tile = surface.draw.texture
+        view.setUint32(offset, 48, true); view.setUint32(offset + 4, surface.index, true)
+        view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.matrix, true)
+        view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
+        view.setUint32(offset + 24, surface.firstRegion, true); view.setUint32(offset + 28, surface.regionCount, true)
+        view.setUint32(offset + 32, surface.firstHull, true); view.setUint32(offset + 36, surface.hullCount, true)
+        view.setUint32(offset + 40, surface.draw.resourceId || 0, true); view.setUint32(offset + 44, 0, true)
+      })
+      regions.forEach((region, i) => {
+        const offset = regionPointer + i * 40, uv = region.uv
+        ;[uv.minimumU, uv.minimumV, uv.maximumU, uv.maximumV, region.pixelsPerUv]
+          .forEach((number, j) => view.setFloat64(offset + j * 8, number, true))
+      })
+      hull.forEach((point, i) => {
+        view.setFloat64(hullPointer + i * 16, point[0], true)
+        view.setFloat64(hullPointer + i * 16 + 8, point[1], true)
+      })
+      requireStatus(this.module.call('terra_plan_imagery', this.context, optionPointer,
+        surfacePointer, surfaces.length, regionPointer, regions.length, hullPointer, hull.length),
+      'terra_plan_imagery')
+      const buffer = this.copyVector('terra_get_imagery_draws', 32)
+      const output = new DataView(buffer), result = []
+      const selectedLevels = []
+      for (let offset = 0; offset < buffer.byteLength; offset += 32) {
+        const source = draws[output.getUint32(offset + 4, true)]
+        common.invariant(source, 'Core imagery returned an invalid draw index')
+        const tile = { level: output.getUint32(offset + 8, true), matrix: output.getInt32(offset + 12, true),
+          row: output.getInt32(offset + 16, true), column: output.getInt32(offset + 20, true) }
+        const t = textureCellTransform(source.texture, tile), error = output.getFloat64(offset + 24, true)
+        selectedLevels.push(tile.level)
+        result.push(Object.assign({}, source, { texture: tile, sourceTexture: source.texture,
+          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
+          imageryClipCell: tile.level > source.texture.level, imageryCoverageDraw: false,
+          imageryPixelError: error, imageryPriority: error, imageryDesiredLevel: tile.level }))
+      }
+      view = this.module.refreshMemory().dataView
+      view.setUint32(qualityPointer, 48, true)
+      requireStatus(this.module.call('terra_get_imagery_quality', this.context, qualityPointer), 'terra_get_imagery_quality')
+      view = this.module.refreshMemory().dataView
+      const requested = view.getFloat64(qualityPointer + 8, true)
+      const feasible = view.getFloat64(qualityPointer + 16, true)
+      const maximum = view.getFloat64(qualityPointer + 24, true)
+      const textureCount = view.getUint32(qualityPointer + 32, true)
+      const flags = view.getUint32(qualityPointer + 44, true)
+      return { draws: result, coverageDraws: [], levels: new Set(), quality: {
+        targetPixelError: requested, feasiblePixelError: feasible, measuredMaxPixelError: maximum,
+        sourceDrawCount: surfaces.length, renderedDrawCount: result.length, desiredDrawCount: result.length,
+        selectedTextureCount: textureCount, desiredTextureCount: textureCount,
+        maximumTextureCount: value.maximumTextures || 214, desiredTextureCountIsUpperBound: false,
+        selectedLevelMinimum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.min(a, b)) : null,
+        selectedLevelMaximum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.max(a, b)) : null,
+        clippedDrawCount: result.filter(draw => draw.imageryClipCell).length,
+        coarsenedDrawCount: result.filter(draw => draw.texture.level < draw.sourceTexture.level).length,
+        coverageDrawCount: 0, coverageGuaranteed: true, limitedByBudget: !!(flags & 3),
+        limitedByTextureBudget: !!(flags & 1), limitedByLevel: !!(flags & 4), limitedByProjection: !!(flags & 8),
+        meetsTarget: maximum <= requested * 1.001, spatialCut: true, planner: 'terra-core',
+        cachedNodeCount: view.getUint32(qualityPointer + 40, true)
+      } }
+    } finally { pointers.forEach(pointer => this.free(pointer)) }
+  }
+
+  resetImagery() {
+    requireStatus(this.module.call('terra_reset_imagery', this.context), 'terra_reset_imagery')
+  }
+
+  readIncrementalLayout() {
+    const sizes = {
+      budget: ['terra_sizeof_update_budget_v2', 32],
+      state: ['terra_sizeof_update_state_v2', 104],
+      mesh: ['terra_sizeof_mesh_resource_v2', 104],
+      receipt: ['terra_sizeof_frame_receipt_v2', 16]
+    }
+    const functions = ['terra_update_step', 'terra_get_update_state',
+      'terra_get_mesh_resources', 'terra_get_mesh_position_view',
+      'terra_get_mesh_texture_view', 'terra_present_frame']
+      .concat(Object.values(sizes).map(value => value[0]))
+    if (!functions.every(name => typeof this.exports[name] === 'function')) {
+      return null
+    }
+    const result = {}
+    Object.keys(sizes).forEach(name => {
+      result[name] = this.module.call(sizes[name][0])
+      common.invariant(result[name] === sizes[name][1],
+        `Unsupported Terra incremental ABI ${name} size: ${result[name]}`)
+    })
+    return result
   }
 
   free(pointer) {
@@ -427,6 +586,128 @@ class TerraAbi {
     return this.getFrame()
   }
 
+  updateStep(lodThreshold, options) {
+    if (!this.incrementalLayout) return this.update(lodThreshold)
+    const value = options || {}
+    const changes = value.maximumChangeCount === undefined ? 32 : value.maximumChangeCount
+    const priorities = value.maximumPriorityUpdateCount === undefined
+      ? 256 : value.maximumPriorityUpdateCount
+    const milliseconds = value.maximumElapsedMs === undefined ? 4 : value.maximumElapsedMs
+    const nodes = value.maximumNodeCount === undefined ? 0 : value.maximumNodeCount
+    common.invariant(Number.isInteger(changes) && changes >= 0 && changes <= 0xffffffff &&
+      Number.isInteger(priorities) && priorities >= 0 && priorities <= 0xffffffff &&
+      Number.isFinite(milliseconds) && milliseconds >= 0 &&
+      Number.isInteger(nodes) && nodes >= 0 && nodes <= 65536,
+    'Incremental update budget is invalid')
+    const pointer = this.alloc(this.incrementalLayout.budget)
+    try {
+      const view = this.module.refreshMemory().dataView
+      view.setUint32(pointer, this.incrementalLayout.budget, true)
+      view.setUint32(pointer + 4, 2, true)
+      view.setUint32(pointer + 8, changes, true)
+      view.setUint32(pointer + 12, priorities, true)
+      view.setFloat64(pointer + 16, milliseconds, true)
+      view.setUint32(pointer + 24, nodes, true)
+      view.setUint32(pointer + 28, 0, true)
+      const status = this.module.call('terra_update_step', this.context,
+        lodThreshold, pointer)
+      if (status !== STATUS_OK) {
+        throw statusError('terra_update_step', status, this.lastError())
+      }
+      return this.getFrame()
+    } finally {
+      this.free(pointer)
+    }
+  }
+
+  getUpdateState() {
+    if (!this.incrementalLayout) return null
+    const pointer = this.alloc(this.incrementalLayout.state)
+    try {
+      let view = this.module.refreshMemory().dataView
+      view.setUint32(pointer, this.incrementalLayout.state, true)
+      requireStatus(this.module.call('terra_get_update_state', this.context,
+        pointer), 'terra_get_update_state')
+      view = this.module.refreshMemory().dataView
+      return {
+        sequence: readU64(view, pointer + 8),
+        meshRevision: readU64(view, pointer + 16),
+        meshBytes: readU64(view, pointer + 24),
+        decodedRecordBytes: readU64(view, pointer + 32),
+        legacyBufferBytes: readU64(view, pointer + 40),
+        priorityUpdateCount: view.getUint32(pointer + 48, true),
+        pendingPriorityUpdateCount: view.getUint32(pointer + 52, true),
+        budgetExhausted: view.getUint32(pointer + 56, true) !== 0,
+        heightBytes: readU64(view, pointer + 64),
+        heightBuildCount: view.getUint32(pointer + 72, true),
+        requestedLodThreshold: view.getFloat32(pointer + 80, true),
+        feasibleLodThreshold: view.getFloat32(pointer + 84, true),
+        topologyNodeCount: view.getUint32(pointer + 88, true),
+        maximumTopologyNodeCount: view.getUint32(pointer + 92, true),
+        limitedByCapacity: view.getUint32(pointer + 96, true) !== 0
+      }
+    } finally {
+      this.free(pointer)
+    }
+  }
+
+  getMeshResources() {
+    common.invariant(this.incrementalLayout, 'Incremental mesh API is unavailable')
+    const buffer = this.copyVector('terra_get_mesh_resources', this.incrementalLayout.mesh)
+    const view = new DataView(buffer)
+    const result = []
+    for (let offset = 0; offset < buffer.byteLength; offset += this.incrementalLayout.mesh) {
+      const draw = readDraw(view, offset + 16)
+      draw.resourceId = view.getUint32(offset + 4, true)
+      draw.positionFloatCount = view.getUint32(offset + 8, true)
+      draw.textureFloatCount = view.getUint32(offset + 12, true)
+      common.invariant(draw.resourceId > 0 &&
+        draw.positionFloatCount === draw.vertexCount * 3 &&
+        draw.textureFloatCount === draw.vertexCount * 2,
+      'Incremental mesh descriptor is invalid')
+      result.push(draw)
+    }
+    return result
+  }
+
+  copyMeshResource(draw) {
+    common.invariant(this.incrementalLayout && draw &&
+      Number.isInteger(draw.resourceId) && draw.resourceId > 0 &&
+      draw.resourceId <= 0xffffffff, 'Mesh resource ID is invalid')
+    const copy = (name, count) => {
+      const pointer = this.module.call(name, this.context, draw.resourceId)
+      const byteLength = count * 4
+      const memory = this.module.refreshMemory().bytes
+      common.invariant(Number.isSafeInteger(byteLength) && byteLength > 0 &&
+        pointer > 0 && pointer + byteLength <= memory.byteLength,
+      `${name} returned an invalid mesh view`)
+      return new Float32Array(memory.slice(pointer, pointer + byteLength).buffer)
+    }
+    return {
+      resourceId: draw.resourceId,
+      positions: copy('terra_get_mesh_position_view', draw.positionFloatCount),
+      textureUv: copy('terra_get_mesh_texture_view', draw.textureFloatCount)
+    }
+  }
+
+  presentFrame(sequence) {
+    if (!this.incrementalLayout) return
+    common.invariant(Number.isSafeInteger(sequence) && sequence > 0,
+      'Frame receipt sequence is invalid')
+    const pointer = this.alloc(this.incrementalLayout.receipt)
+    try {
+      const view = this.module.refreshMemory().dataView
+      view.setUint32(pointer, this.incrementalLayout.receipt, true)
+      view.setUint32(pointer + 4, 2, true)
+      view.setUint32(pointer + 8, sequence % 4294967296, true)
+      view.setUint32(pointer + 12, Math.floor(sequence / 4294967296), true)
+      requireStatus(this.module.call('terra_present_frame', this.context,
+        pointer), 'terra_present_frame')
+    } finally {
+      this.free(pointer)
+    }
+  }
+
   getFrame() {
     const pointer = this.alloc(this.layout.frame)
     try {
@@ -514,26 +795,7 @@ class TerraAbi {
     const view = new DataView(buffer)
     const result = []
     for (let offset = 0; offset < buffer.byteLength; offset += this.layout.draw) {
-      result.push({
-        fragment: view.getUint32(offset + 4, true),
-        key: readKey(view, offset + 8),
-        texture: {
-          level: view.getUint32(offset + 24, true),
-          matrix: view.getInt32(offset + 28, true),
-          row: view.getInt32(offset + 32, true),
-          column: view.getInt32(offset + 36, true)
-        },
-        firstVertex: view.getUint32(offset + 40, true),
-        vertexCount: view.getUint32(offset + 44, true),
-        firstIndex: view.getUint32(offset + 48, true),
-        indexCount: view.getUint32(offset + 52, true),
-        origin: [
-          view.getFloat64(offset + 56, true),
-          view.getFloat64(offset + 64, true),
-          view.getFloat64(offset + 72, true)
-        ],
-        flags: view.getUint32(offset + 80, true)
-      })
+      result.push(readDraw(view, offset))
     }
     return result
   }
@@ -786,7 +1048,9 @@ class TerraGlobeRuntime {
     this.atmosphere = normalizeAtmosphereOptions(this.options.atmosphere)
     this.desiredRequests = new Map()
     this.retries = new Map()
+    this.terrainRetryTimers = new Map()
     this.failedRequests = new Map()
+    this.failureExpiry = new Map()
     this.recordCache = new common.LruCache({
       maximumEntries: this.options.maximumRecordEntries || 256,
       maximumBytes: this.options.recordCacheBytes || 8 * 1024 * 1024
@@ -806,6 +1070,9 @@ class TerraGlobeRuntime {
     this.camera = null
     this.lastFrame = null
     this.lastSurface = null
+    this.meshFrames = new MeshFrames()
+    this.presentedFrame = null
+    this.presentedSurface = null
     this.lastError = ''
     this.cameraAnimation = null
     this.cameraRefreshTimer = null
@@ -828,8 +1095,8 @@ class TerraGlobeRuntime {
 
   static async create(options) {
     const runtime = new TerraGlobeRuntime(options)
-    await runtime.initialize()
-    return runtime
+    try { await runtime.initialize(); return runtime }
+    catch (error) { runtime.destroy(); throw error }
   }
 
   async initialize() {
@@ -843,8 +1110,25 @@ class TerraGlobeRuntime {
       urlForTile: (tile) => this.textureUrl(tile),
       onDiagnostic: (kind, detail) => this.diagnostic(kind, detail),
       onContextChange: (event) => this.contextChanged(event),
+      onPresented: (sequence) => this.presentMeshFrame(sequence),
+      partitionSurface: (this.options.workerUrl &&
+        (this.options.workerFactory || typeof Worker !== 'undefined')) ||
+        (this.options.abi && this.options.abi.isWorker)
+        ? (resourceId, cells) => this.abi.partitionSurface(resourceId, cells) : null,
+      planImagery: (draws, measure, options) => this.abi && this.abi.imageryLayout && !this.abi.isWorker
+        ? this.abi.planImagery(draws, measure, options) : null,
       requestRender: () => this.scheduleRender(),
+      onImageryCapacityChange: () => {
+        this.cameraSignature = ''
+        this.scheduleRefresh()
+      },
       geometryCacheBytes: this.budget.geometryCacheBytes,
+      partitionCacheBytes: this.budget.partitionCacheBytes,
+      managedResources: true,
+      workerPlanning: Boolean(this.options.workerUrl &&
+        (this.options.workerFactory || typeof Worker !== 'undefined') ||
+        this.options.abi && this.options.abi.isWorker),
+      fetchTextures: this.options.fetchTextures,
       textureCacheBytes: this.budget.textureCacheBytes,
       maximumTextureEntries: this.budget.maximumTextureEntries,
       uploadBudgetMs: this.budget.uploadBudgetMs,
@@ -882,16 +1166,28 @@ class TerraGlobeRuntime {
     this.renderer.resize(this.budget.physicalWidth, this.budget.physicalHeight)
     if (this.options.abi) {
       this.abi = this.options.abi
+    } else if (this.options.workerUrl &&
+        (this.options.workerFactory || typeof Worker !== 'undefined')) {
+      this.abi = await require('./terra_worker_client').TerrainWorkerClient.create({
+        workerUrl: this.options.workerUrl, wasmUrl: this.options.wasmUrl,
+        workerFactory: this.options.workerFactory,
+        onError: error => {
+          this.lastError = common.redactSensitiveText(error.message || String(error))
+          this.diagnostic('terrain_worker_failed', { message: this.lastError })
+          this.publishState()
+        }
+      })
     } else {
-      const module = this.options.terraModule || await wasmLoader.instantiateTerraWasm(
-        this.options.wasmPath)
+      const module = this.options.terraModule || (this.options.wasmUrl
+        ? await wasmLoader.instantiateTerraWasmBytes(await (await fetch(this.options.wasmUrl)).arrayBuffer())
+        : await wasmLoader.instantiateTerraWasm(this.options.wasmPath))
       this.abi = new TerraAbi(module)
     }
     const abiMethods = this.requiredAbiMethods()
     abiMethods.forEach((name) => common.invariant(
       this.abi && typeof this.abi[name] === 'function',
       `Terra ABI is missing ${name}`))
-    this.abi.loadManifest(this.manifest)
+    await this.abi.loadManifest(this.manifest)
     this.abi.setViewport(this.budget.physicalWidth, this.budget.physicalHeight,
       this.fovRadians)
     this.configureAbi()
@@ -922,6 +1218,10 @@ class TerraGlobeRuntime {
   }
 
   requiredAbiMethods() {
+    if (this.abi && this.abi.isWorker) {
+      return ['loadManifest', 'setViewport', 'setCamera', 'step', 'getCameraSnapshot',
+        'submitRecord', 'failRecord', 'retryRecord', 'destroy', 'presentFrame', 'discardFrame']
+    }
     const methods = ['loadManifest', 'setViewport', 'setCamera', 'update',
       'getRequests', 'getDrawRanges', 'getPositions', 'getTextureUv',
       'getIndices', 'getCameraSnapshot', 'submitRecord', 'failRecord',
@@ -943,6 +1243,21 @@ class TerraGlobeRuntime {
       typeof this.abi.computeAtmosphere === 'function' &&
       typeof this.renderer.setAtmosphere === 'function') {
       const atmosphere = this.abi.computeAtmosphere(this.atmosphere)
+      if (atmosphere && typeof atmosphere.then === 'function') {
+        const revision = this.atmosphere
+        atmosphere.then(result => {
+          if (this.destroyed || revision !== this.atmosphere) return
+          this.installAtmosphere(result)
+          this.scheduleRender()
+        }).catch(error => this.diagnostic('atmosphere_failed', { message: error.message }))
+        return
+      }
+      this.installAtmosphere(atmosphere)
+    }
+  }
+
+  installAtmosphere(atmosphere) {
+    if (atmosphere) {
       atmosphere.sunVisible = atmosphere.sunVisible &&
         this.atmosphere.sunEnabled
       atmosphere.fogEnabled = this.atmosphere.fogEnabled
@@ -1005,6 +1320,7 @@ class TerraGlobeRuntime {
     if (this.renderer && typeof this.renderer.setBudget === 'function') {
       this.renderer.setBudget({
         geometryCacheBytes: this.budget.geometryCacheBytes,
+        partitionCacheBytes: this.budget.partitionCacheBytes,
         textureCacheBytes: this.budget.textureCacheBytes,
         maximumTextureEntries: this.budget.maximumTextureEntries,
         uploadBudgetMs: this.budget.uploadBudgetMs,
@@ -1369,6 +1685,7 @@ class TerraGlobeRuntime {
       try {
         this.abi.retryRecord(request.kind, request.key)
         this.failedRequests.delete(key)
+        this.failureExpiry.delete(key)
       } catch (error) {
         this.diagnostic('terrain_retry_record_failed', {
           key, message: error.message || String(error)
@@ -1481,9 +1798,19 @@ class TerraGlobeRuntime {
       this.camera.tiltRadians,
       this.camera.yawRadians,
       this.budget.physicalWidth,
-      this.budget.physicalHeight
+      this.budget.physicalHeight,
+      this.manifest.texture.id, this.manifest.texture.matrix_level_offset,
+      this.manifest.texture.maximum_level,
+      this.imageryRevision || 0
     ]).join('|')
     if (signature !== this.cameraSignature) {
+      this.failureExpiry.forEach((expires, key) => {
+        if (expires > Date.now()) return
+        const request = this.failedRequests.get(key)
+        if (request && this.abi) this.abi.retryRecord(request.kind, request.key)
+        this.failedRequests.delete(key)
+        this.failureExpiry.delete(key)
+      })
       this.cameraSignature = signature
       this.retries.clear()
       this.consecutiveRefreshFailures = 0
@@ -1510,6 +1837,7 @@ class TerraGlobeRuntime {
       this.abi.setCamera(this.camera)
       const snapshot = this.abi.getCameraSnapshot()
       this.lastFrame = Object.assign({}, this.lastFrame, snapshot)
+      if (this.presentedFrame) this.presentedFrame = Object.assign({}, this.presentedFrame, snapshot)
       this.renderer.setCameraFrame(snapshot)
       this.cameraPreviewDirty = true
       recordTiming(this.performanceStats.cameraPreview,
@@ -1574,12 +1902,16 @@ class TerraGlobeRuntime {
     }
   }
 
-  refresh() {
+  async refresh() {
     if (this.destroyed) {
       return
     }
     this.cancelCameraRefresh()
     if (this.paused) {
+      this.refreshPending = true
+      return
+    }
+    if (this.meshFrames.candidate) {
       this.refreshPending = true
       return
     }
@@ -1599,21 +1931,48 @@ class TerraGlobeRuntime {
       }
       this.abi.setCamera(this.camera)
       let phaseStartedAt = monotonicNow()
-      const frame = this.abi.update(this.budget.lodThreshold)
+      const incremental = this.abi.incrementalLayout &&
+        typeof this.renderer.setMeshFrame === 'function'
+      const revision = this.cameraRevision
+      let meshFrame
+      const updateBudget = common.terrainResourceBudget(this.manifest.patchDimension,
+        this.budget, this.options.terrainUpdateBudget)
+      if (this.abi.isWorker) {
+        const packet = await this.abi.step(this.budget.lodThreshold,
+          updateBudget, this.meshFrames,
+          this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
+        if (this.destroyed) return
+        if (this.paused || revision !== this.cameraRevision) {
+          await this.abi.discardFrame(packet.frame.sequence)
+          this.refreshPending = true
+          return
+        }
+        meshFrame = this.meshFrames.adopt(packet)
+      } else {
+        meshFrame = incremental ? this.meshFrames.read(this.abi,
+          this.budget.lodThreshold, updateBudget) : null
+      }
+      const frame = meshFrame ? meshFrame.frame : this.abi.update(this.budget.lodThreshold)
       recordTiming(this.performanceStats.lodUpdate,
         monotonicNow() - phaseStartedAt)
       phaseStartedAt = monotonicNow()
-      const requests = this.abi.getRequests()
-      const draws = this.abi.getDrawRanges()
-      const positions = this.abi.getPositions(frame.positionFloatCount)
-      const textureUv = this.abi.getTextureUv(frame.textureFloatCount)
-      const indices = this.abi.getIndices()
+      const requests = meshFrame && meshFrame.requests || this.abi.getRequests()
+      const draws = meshFrame ? meshFrame.draws : this.abi.getDrawRanges()
+      const positions = meshFrame ? null : this.abi.getPositions(frame.positionFloatCount)
+      const textureUv = meshFrame ? null : this.abi.getTextureUv(frame.textureFloatCount)
+      const indices = meshFrame ? meshFrame.indices : this.abi.getIndices()
       recordTiming(this.performanceStats.frameRead,
         monotonicNow() - phaseStartedAt)
       this.lastFrame = frame
-      this.lastSurface = { draws, positions, textureUv, indices }
+      this.lastSurface = meshFrame || { draws, positions, textureUv, indices }
       phaseStartedAt = monotonicNow()
-      this.renderer.setFrame(frame, draws, positions, textureUv, indices)
+      if (meshFrame) {
+        this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
+          meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements)
+        if (draws.length === 0) this.presentMeshFrame(frame.sequence)
+      } else {
+        this.renderer.setFrame(frame, draws, positions, textureUv, indices)
+      }
       recordTiming(this.performanceStats.rendererSetFrame,
         monotonicNow() - phaseStartedAt)
       this.cameraPreviewDirty = false
@@ -1644,6 +2003,29 @@ class TerraGlobeRuntime {
         this.refreshPending = false
         this.scheduleRefresh()
       }
+    }
+  }
+
+  async presentMeshFrame(sequence) {
+    if (this.destroyed || !this.meshFrames.candidate ||
+        this.meshFrames.candidate.frame.sequence !== sequence ||
+        this.presentingSequence === sequence) return
+    this.presentingSequence = sequence
+    try {
+      await this.abi.presentFrame(sequence)
+      if (this.destroyed || !this.meshFrames.present(sequence)) return
+      this.presentedFrame = this.meshFrames.presented.frame
+      if (this.cameraPreviewDirty) this.presentedFrame = Object.assign({},
+        this.presentedFrame, this.abi.getCameraSnapshot())
+      this.presentedSurface = this.meshFrames.presented
+      if (this.refreshPending) {
+        this.refreshPending = false
+        this.scheduleRefresh()
+      }
+    } catch (error) {
+      if (!this.destroyed) this.diagnostic('frame_receipt_failed', { message: error.message })
+    } finally {
+      this.presentingSequence = null
     }
   }
 
@@ -1769,14 +2151,27 @@ class TerraGlobeRuntime {
   }
 
   syncTerrainRequests(requests) {
-    const desired = new Set()
+    const ordered = orderTerrainRequests(requests)
+    const desired = new Set(ordered.map(request => common.patchKeyString(request.kind, request.key)))
     this.desiredRequests.clear()
-    orderTerrainRequests(requests).forEach((request) => {
+    ordered.forEach(request => this.desiredRequests.set(common.patchKeyString(request.kind, request.key), request))
+    this.scheduler.cancelExcept(desired)
+    ordered.forEach((request) => {
       const key = common.patchKeyString(request.kind, request.key)
       desired.add(key)
       this.desiredRequests.set(key, request)
       const cached = this.recordCache.get(key)
       if (cached) {
+        if (this.abi.isWorker) {
+          this.scheduler.enqueue(key, () => ({
+            promise: this.abi.submitRecord(request.kind, request.key, cached)
+              .then(() => this.scheduleTerrainRefresh()).catch(error => {
+                this.recordCache.delete(key)
+                this.handleTerrainFailure(key, request, this.cameraRevision, error)
+              }), abort() {}
+          }), terrainRequestPriority(request))
+          return
+        }
         try {
           this.abi.submitRecord(request.kind, request.key, cached)
           this.scheduleRefresh()
@@ -1791,8 +2186,9 @@ class TerraGlobeRuntime {
       }
     })
     this.failedRequests.forEach((request, key) => {
-      if (!desired.has(key)) {
+      if (!desired.has(key) && this.failedRequests.size > 1024) {
         this.failedRequests.delete(key)
+        this.failureExpiry.delete(key)
         this.retries.delete(key)
       }
     })
@@ -1825,7 +2221,7 @@ class TerraGlobeRuntime {
       this.handleTerrainFailure(key, request, revision, error)
       return { promise: Promise.resolve(), abort() {} }
     }
-    task.promise.then((response) => {
+    const submitted = task.promise.then(async (response) => {
       if (this.destroyed) {
         return
       }
@@ -1840,21 +2236,20 @@ class TerraGlobeRuntime {
       if (!this.desiredRequests.has(key)) {
         return
       }
-      if (revision !== this.cameraRevision) {
-        this.scheduleRefresh()
-        return
-      }
-      this.abi.submitRecord(request.kind, request.key, bytes)
+      await this.abi.submitRecord(request.kind, request.key, bytes)
       this.retries.delete(key)
       this.scheduleTerrainRefresh()
     }).catch((error) => this.handleTerrainFailure(
       key, request, revision, error))
-    return task
+    // Keep the request slot until decode/submission finishes in the Worker;
+    // otherwise fast network completions can queue unbounded record copies.
+    return { promise: submitted, abort: () => task.abort() }
   }
 
   handleTerrainFailure(key, request, revision, error) {
-    if (this.destroyed || !this.desiredRequests.has(key) ||
-      /cancelled/.test(error && error.message ? error.message : '')) {
+    if (this.destroyed || this.paused || !this.desiredRequests.has(key) ||
+      (error && error.name === 'AbortError') ||
+      /cancelled|aborted/.test(error && error.message ? error.message : '')) {
       return
     }
     if (revision !== this.cameraRevision) {
@@ -1863,20 +2258,25 @@ class TerraGlobeRuntime {
     }
     const attempt = (this.retries.get(key) || 0) + 1
     this.retries.set(key, attempt)
-    const unavailable = error && error.statusCode === 404
+    const unavailable = error && (error.statusCode === 404 || error.statusCode === 410)
     if (!unavailable && attempt <= this.maximumTerrainRetries) {
       const delay = attempt * this.terrainRetryDelayMs
-      setTimeout(() => {
-        if (!this.destroyed && revision === this.cameraRevision &&
+      const timer = setTimeout(() => {
+        this.terrainRetryTimers.delete(key)
+        if (!this.destroyed && !this.paused && revision === this.cameraRevision &&
           this.desiredRequests.has(key)) {
           this.enqueueTerrainRequest(key, request, revision)
         }
       }, delay)
+      const previous = this.terrainRetryTimers.get(key)
+      if (previous) clearTimeout(previous)
+      this.terrainRetryTimers.set(key, timer)
       this.diagnostic('terrain_retry', { key, attempt,
         message: error && error.message ? error.message : String(error) })
       return
     }
     this.failedRequests.set(key, request)
+    this.failureExpiry.set(key, unavailable ? Infinity : Date.now() + 30000)
     try {
       this.abi.failRecord(request.kind, request.key)
     } catch (failure) {
@@ -1946,6 +2346,7 @@ class TerraGlobeRuntime {
       camera: this.camera && Object.assign({}, this.camera),
       view: this.camera && this.getView(),
       budget: this.budget,
+      resources: this.lastSurface && this.lastSurface.updateState || null,
       terrain: Object.assign(this.recordCache.stats(), this.scheduler.stats(), {
         failedRequestCount: this.failedRequests.size
       }),
@@ -1979,6 +2380,13 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = true
+    this.refreshPending = true
+    this.scheduler.pause()
+    this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
+    this.terrainRetryTimers.clear()
+    this.cancelCameraRefresh()
+    this.cancelTerrainRefresh()
+    if (this.renderer.setPaused) this.renderer.setPaused(true)
     this.cancelInteractionRefresh()
     this.cancelAnimation()
   }
@@ -1988,6 +2396,8 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = false
+    this.scheduler.resume()
+    if (this.renderer.setPaused) this.renderer.setPaused(false)
     if (this.refreshPending) {
       this.settleRefreshScheduled = false
       this.refreshPending = false
@@ -2004,7 +2414,10 @@ class TerraGlobeRuntime {
     this.cancelTerrainRefresh()
     this.destroyed = true
     this.scheduler.clear()
+    this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
+    this.terrainRetryTimers.clear()
     this.recordCache.clear()
+    this.meshFrames.clear()
     if (this.renderer) {
       this.renderer.destroy()
     }
@@ -2030,8 +2443,8 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
 
   static async create(options) {
     const runtime = new TerraPlanarRuntime(options)
-    await runtime.initialize()
-    return runtime
+    try { await runtime.initialize(); return runtime }
+    catch (error) { runtime.destroy(); throw error }
   }
 
   validateRuntimeManifest(rawManifest) {

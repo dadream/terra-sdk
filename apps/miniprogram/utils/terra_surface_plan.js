@@ -1,4 +1,5 @@
 // Camera-independent surface derivatives and UV partitions.
+const { textureCellTransform } = require('./terra_texture_tiles')
 const EDGES = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]]
 const PLANES = [p => p[3]+p[0], p => p[3]-p[0], p => p[3]+p[1],
   p => p[3]-p[1], p => p[3]+p[2], p => p[3]-p[2]]
@@ -278,4 +279,72 @@ function partitionSurface(surface, cells) {
     uv: new Float32Array(item.uv), indices: new Uint16Array(item.indices)
   }))
 }
-module.exports = { prepareSurface, measureSurface, projectionContext, partitionSurface, intersectsCell }
+function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) {
+  return Object.assign({}, summary, { positions, uv,
+    faces: triangles(indices, firstIndex, indexCount, positions.length / 3) })
+}
+// Count the same clipped topology without allocating position/UV buffers.
+// This cost belongs to the whole imagery cut, before requests or GPU staging.
+function partitionByteEstimate(surface, cells) {
+  let bytes = 0
+  const uv = surface.uv, faces = surface.faces
+  for (let f = 0; f < faces.length; f += 3) {
+    const polygon = [faces[f], faces[f + 1], faces[f + 2]].map(i => [uv[i * 2], uv[i * 2 + 1]])
+    const minU = Math.min(...polygon.map(p => p[0])), maxU = Math.max(...polygon.map(p => p[0]))
+    const minV = Math.min(...polygon.map(p => p[1])), maxV = Math.max(...polygon.map(p => p[1]))
+    for (const cell of cells) {
+      const b = cell.bounds
+      if (maxU <= b.minimumU || minU >= b.maximumU || maxV <= b.minimumV || minV >= b.maximumV) continue
+      if (minU >= b.minimumU && maxU <= b.maximumU && minV >= b.minimumV && maxV <= b.maximumV) {
+        bytes += 6
+        continue
+      }
+      let clipped = clipPolygon(polygon, 0, b.minimumU, true)
+      clipped = clipPolygon(clipped, 0, b.maximumU, false)
+      clipped = clipPolygon(clipped, 1, b.minimumV, true)
+      clipped = clipPolygon(clipped, 1, b.maximumV, false)
+      for (let i = 2; i < clipped.length; ++i) {
+        const p = clipped[0], q = clipped[i - 1], r = clipped[i]
+        if (Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])) >= 1e-16) bytes += 60
+      }
+    }
+  }
+  return bytes
+}
+function fitImageryPartitionBudget(initial, options, modelFor, replan) {
+  if (!(options.maximumPartitionBytes > 0)) return initial
+  const requested = options.targetPixelError || 1.25
+  const cost = plan => {
+    const groups = new Map()
+    plan.draws.forEach(draw => {
+      const source = draw.sourceTexture || draw.texture
+      if (draw.texture.level <= source.level) return
+      const id = draw.resourceId || draw.geometryKey
+      if (!groups.has(id)) groups.set(id, { model: modelFor(draw), cells: new Map() })
+      const t = textureCellTransform(source, draw.texture)
+      const key = `${draw.texture.level}/${draw.texture.matrix}/${draw.texture.row}/${draw.texture.column}`
+      groups.get(id).cells.set(key, { bounds: {
+        minimumU: -t.offsetX / t.scale, maximumU: (1 - t.offsetX) / t.scale,
+        minimumV: -t.offsetY / t.scale, maximumV: (1 - t.offsetY) / t.scale } })
+    })
+    let bytes = 0
+    groups.forEach(group => { bytes += partitionByteEstimate(group.model, Array.from(group.cells.values())) })
+    return bytes
+  }
+  let result = initial, bytes = cost(result), limited = false
+  let feasible = result.quality.feasiblePixelError || requested
+  for (let pass = 0; bytes > options.maximumPartitionBytes && pass < 32; ++pass) {
+    limited = true
+    feasible *= 2
+    result = replan(Object.assign({}, options, { targetPixelError: feasible, resetHistory: true }))
+    bytes = cost(result)
+  }
+  if (bytes > options.maximumPartitionBytes) throw new Error('Imagery base partition exceeds capacity')
+  result.quality.targetPixelError = requested
+  result.quality.feasiblePixelError = Math.max(feasible, result.quality.feasiblePixelError || 0)
+  result.quality.limitedByPartitionBudget = limited
+  result.quality.limitedByBudget = result.quality.limitedByBudget || limited
+  result.quality.partitionBytes = bytes
+  return result
+}
+module.exports = { prepareSurface, attachSurface, measureSurface, projectionContext, partitionSurface, partitionByteEstimate, fitImageryPartitionBudget, intersectsCell }

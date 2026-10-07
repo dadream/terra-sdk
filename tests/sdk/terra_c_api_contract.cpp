@@ -550,6 +550,94 @@ int main(int argc, char** argv) {
                              draw.key.level == 0U;
                     }) == 16,
             "global root coverage is incomplete");
+
+    require(terra_sizeof_update_budget_v2() == sizeof(terra_update_budget_v2) &&
+                terra_sizeof_update_state_v2() == sizeof(terra_update_state_v2) &&
+                terra_sizeof_mesh_resource_v2() == sizeof(terra_mesh_resource_v2) &&
+                terra_sizeof_frame_receipt_v2() == sizeof(terra_frame_receipt_v2),
+            "incremental ABI size queries disagree with the native layouts");
+    terra_update_state_v2 update_state{};
+    update_state.struct_size = sizeof(update_state);
+    require_status(terra_get_update_state(coverage_context, &update_state),
+                   TERRA_STATUS_OK, "get incremental update state");
+    require(update_state.api_version == TERRA_UPDATE_API_VERSION &&
+                update_state.mesh_revision > 0U && update_state.mesh_bytes > 0U &&
+                update_state.decoded_record_bytes > 0U &&
+                update_state.height_bytes > 0U &&
+                update_state.legacy_buffer_bytes == 0U,
+            "incremental mesh output eagerly materialized legacy frame buffers");
+    std::size_t resource_count = 0U;
+    require_status(terra_get_mesh_resources(coverage_context, nullptr, 0U,
+                                            &resource_count),
+                   TERRA_STATUS_BUFFER_TOO_SMALL, "mesh resource sizing");
+    std::vector<terra_mesh_resource_v2> resources(resource_count);
+    require_status(terra_get_mesh_resources(coverage_context, resources.data(),
+                                            resources.size(), &resource_count),
+                   TERRA_STATUS_OK, "get stable mesh resources");
+    require(resource_count == coverage_frame.draw_count,
+            "mesh resources do not describe the display draw set");
+    const float* legacy_positions =
+        terra_get_position_buffer_view(coverage_context);
+    const float* legacy_texture =
+        terra_get_texture_uv_buffer_view(coverage_context);
+    for (const auto& resource : resources) {
+      const float* mesh_positions = terra_get_mesh_position_view(
+          coverage_context, resource.resource_id);
+      const float* mesh_texture = terra_get_mesh_texture_view(
+          coverage_context, resource.resource_id);
+      require(resource.resource_id != 0U && mesh_positions != nullptr &&
+                  mesh_texture != nullptr &&
+                  resource.position_float_count == resource.draw.vertex_count * 3U &&
+                  resource.texture_float_count == resource.draw.vertex_count * 2U &&
+                  std::equal(mesh_positions,
+                      mesh_positions + resource.position_float_count,
+                      legacy_positions + resource.draw.first_vertex * 3U) &&
+                  std::equal(mesh_texture,
+                      mesh_texture + resource.texture_float_count,
+                      legacy_texture + resource.draw.first_vertex * 2U),
+              "stable resources differ from the compatible v1 frame buffers");
+    }
+    terra_frame_receipt_v2 receipt{};
+    receipt.struct_size = sizeof(receipt);
+    receipt.api_version = TERRA_UPDATE_API_VERSION;
+    receipt.sequence = coverage_frame.sequence + 1U;
+    require_status(terra_present_frame(coverage_context, &receipt),
+                   TERRA_STATUS_INVALID_STATE, "reject a stale frame receipt");
+    receipt.sequence = coverage_frame.sequence;
+    require_status(terra_present_frame(coverage_context, &receipt),
+                   TERRA_STATUS_OK, "retain the presented mesh set");
+    terra_camera_v1 moved_camera{};
+    moved_camera.struct_size = sizeof(moved_camera);
+    moved_camera.distance = 15000000.0;
+    moved_camera.tilt_radians = 0.3;
+    moved_camera.yaw_radians = 0.2;
+    require_status(terra_set_camera(coverage_context, &moved_camera),
+                   TERRA_STATUS_OK, "move camera for incremental update");
+    terra_update_budget_v2 update_budget{};
+    update_budget.struct_size = sizeof(update_budget);
+    update_budget.api_version = TERRA_UPDATE_API_VERSION;
+    update_budget.maximum_change_count = 1U;
+    update_budget.maximum_priority_update_count = 1U;
+    require_status(terra_update_step(coverage_context, 0.005F, &update_budget),
+                   TERRA_STATUS_OK, "resume a bounded camera update");
+    terra_update_state_v2 moving_state{};
+    moving_state.struct_size = sizeof(moving_state);
+    require_status(terra_get_update_state(coverage_context, &moving_state),
+                   TERRA_STATUS_OK, "get bounded camera update state");
+    require(moving_state.budget_exhausted == 1U &&
+                moving_state.priority_update_count == 1U &&
+                moving_state.pending_priority_update_count > 0U &&
+                moving_state.mesh_revision == update_state.mesh_revision &&
+                terra_get_mesh_position_view(coverage_context,
+                    resources.front().resource_id) != nullptr,
+            "a partial camera update rebuilt or released presented geometry");
+    require_status(terra_present_frame(coverage_context, &receipt),
+                   TERRA_STATUS_INVALID_STATE, "reject a superseded candidate");
+    require_status(terra_load_manifest(coverage_context, &manifest),
+                   TERRA_STATUS_OK, "reset incremental resource ownership");
+    require(terra_get_mesh_position_view(coverage_context,
+                resources.front().resource_id) == nullptr,
+            "a manifest reset retained obsolete mesh resource views");
     terra_destroy(coverage_context);
 
     terra_destroy(context);

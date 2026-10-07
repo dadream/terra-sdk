@@ -648,7 +648,8 @@ async function testStaleTerrainResponseUsesCurrentGeneration() {
   assert(result.runtime.cameraRevision > requestRevision)
   resolveRequest(response(payload()))
   await settle(4)
-  assert.strictEqual(abi.submissions.length, 0)
+  assert.strictEqual(abi.submissions.length, 1,
+    'Immutable data still required by the current cut must survive a camera revision')
   assert.strictEqual(result.runtime.state().terrain.entries, 1)
 
   result.runtime.setInteractionActive(false)

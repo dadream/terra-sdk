@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     emscripten=3.1.5~dfsg-3ubuntu1 \
     binaryen=105-1 \
     nodejs \
+    node-terser \
     python3 \
     ca-certificates \
     && apt-get clean \

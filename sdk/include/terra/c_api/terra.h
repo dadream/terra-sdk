@@ -165,6 +165,107 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
+/* Optional incremental update extension; the v1 ABI remains unchanged. */
+#define TERRA_UPDATE_API_VERSION 2U
+
+typedef struct terra_update_budget_v2 {
+  uint32_t struct_size;
+  uint32_t api_version;
+  uint32_t maximum_change_count;
+  uint32_t maximum_priority_update_count;
+  double maximum_elapsed_milliseconds;
+  uint32_t maximum_node_count;
+  uint32_t reserved;
+} terra_update_budget_v2;
+
+typedef struct terra_update_state_v2 {
+  uint32_t struct_size;
+  uint32_t api_version;
+  uint64_t sequence;
+  uint64_t mesh_revision;
+  uint64_t mesh_bytes;
+  uint64_t decoded_record_bytes;
+  uint64_t legacy_buffer_bytes;
+  uint32_t priority_update_count;
+  uint32_t pending_priority_update_count;
+  uint32_t budget_exhausted;
+  uint32_t reserved;
+  uint64_t height_bytes;
+  uint32_t height_build_count;
+  uint32_t reserved_height;
+  float requested_lod_threshold;
+  float feasible_lod_threshold;
+  uint32_t topology_node_count;
+  uint32_t maximum_topology_node_count;
+  uint32_t limited_by_capacity;
+  uint32_t reserved_capacity;
+} terra_update_state_v2;
+
+typedef struct terra_mesh_resource_v2 {
+  uint32_t struct_size;
+  uint32_t resource_id;
+  uint32_t position_float_count;
+  uint32_t texture_float_count;
+  terra_draw_range_v1 draw;
+} terra_mesh_resource_v2;
+
+typedef struct terra_frame_receipt_v2 {
+  uint32_t struct_size;
+  uint32_t api_version;
+  uint64_t sequence;
+} terra_frame_receipt_v2;
+
+typedef struct terra_imagery_options_v2 {
+  uint32_t struct_size;
+  uint32_t api_version;
+  uint32_t tile_size;
+  uint32_t maximum_level;
+  double requested_pixel_error;
+  uint32_t maximum_texture_count;
+  uint32_t maximum_draw_count;
+} terra_imagery_options_v2;
+
+typedef struct terra_imagery_surface_v2 {
+  uint32_t struct_size;
+  uint32_t draw_index;
+  terra_texture_key_v1 source;
+  uint32_t first_region;
+  uint32_t region_count;
+  uint32_t first_hull_point;
+  uint32_t hull_point_count;
+  uint32_t resource_id;
+  uint32_t reserved;
+} terra_imagery_surface_v2;
+
+typedef struct terra_imagery_region_v2 {
+  double minimum_u;
+  double minimum_v;
+  double maximum_u;
+  double maximum_v;
+  double pixels_per_uv;
+} terra_imagery_region_v2;
+
+typedef struct terra_imagery_hull_point_v2 { double u; double v; } terra_imagery_hull_point_v2;
+
+typedef struct terra_imagery_draw_v2 {
+  uint32_t struct_size;
+  uint32_t draw_index;
+  terra_texture_key_v1 texture;
+  double pixel_error;
+} terra_imagery_draw_v2;
+
+typedef struct terra_imagery_quality_v2 {
+  uint32_t struct_size;
+  uint32_t api_version;
+  double requested_pixel_error;
+  double feasible_pixel_error;
+  double maximum_pixel_error;
+  uint32_t selected_texture_count;
+  uint32_t draw_count;
+  uint32_t cached_node_count;
+  uint32_t limit_flags; /* 1: textures, 2: draws, 4: source level, 8: projection */
+} terra_imagery_quality_v2;
+
 typedef struct terra_atmosphere_parameters_v1 {
   uint32_t struct_size;
   uint32_t flags;
@@ -244,6 +345,44 @@ terra_status terra_retry_record(terra_context* context,
                                 uint32_t kind,
                                 const terra_patch_key_v1* key);
 terra_status terra_update(terra_context* context, float lod_threshold);
+size_t terra_sizeof_update_budget_v2(void);
+size_t terra_sizeof_update_state_v2(void);
+size_t terra_sizeof_mesh_resource_v2(void);
+size_t terra_sizeof_frame_receipt_v2(void);
+terra_status terra_update_step(terra_context* context, float lod_threshold,
+                               const terra_update_budget_v2* budget);
+terra_status terra_get_update_state(const terra_context* context,
+                                    terra_update_state_v2* state);
+terra_status terra_get_mesh_resources(const terra_context* context,
+                                      terra_mesh_resource_v2* resources,
+                                      size_t capacity, size_t* count);
+/* Stable content IDs let consumers transfer only previously unseen meshes.
+ * Views have the same lifetime as v1 views. Presenting the current sequence
+ * retains its resources until a later sequence is presented or context reset.
+ * Consumers must acknowledge a candidate before submitting another candidate.
+ */
+const float* terra_get_mesh_position_view(const terra_context* context,
+                                         uint32_t resource_id);
+const float* terra_get_mesh_texture_view(const terra_context* context,
+                                        uint32_t resource_id);
+terra_status terra_present_frame(terra_context* context,
+                                 const terra_frame_receipt_v2* receipt);
+size_t terra_sizeof_imagery_options_v2(void);
+size_t terra_sizeof_imagery_surface_v2(void);
+size_t terra_sizeof_imagery_region_v2(void);
+size_t terra_sizeof_imagery_hull_point_v2(void);
+size_t terra_sizeof_imagery_draw_v2(void);
+size_t terra_sizeof_imagery_quality_v2(void);
+terra_status terra_plan_imagery(terra_context* context,
+    const terra_imagery_options_v2* options,
+    const terra_imagery_surface_v2* surfaces, size_t surface_count,
+    const terra_imagery_region_v2* regions, size_t region_count,
+    const terra_imagery_hull_point_v2* hull_points, size_t hull_point_count);
+terra_status terra_get_imagery_draws(const terra_context* context,
+    terra_imagery_draw_v2* draws, size_t capacity, size_t* count);
+terra_status terra_get_imagery_quality(const terra_context* context,
+    terra_imagery_quality_v2* quality);
+terra_status terra_reset_imagery(terra_context* context);
 
 terra_status terra_get_camera_snapshot(const terra_context* context,
                                        terra_camera_snapshot_v1* snapshot);

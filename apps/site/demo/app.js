@@ -116,6 +116,7 @@
 
   function browserRequest(options) {
     const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), options.timeout || 15000)
     const promise = fetch(rewriteLoopbackUrl(options.url), {
       method: options.method || 'GET',
       signal: controller.signal,
@@ -131,7 +132,7 @@
       const header = {}
       response.headers.forEach((value, name) => { header[name] = value })
       return { statusCode: response.status, data, header }
-    })
+    }).finally(() => clearTimeout(timer))
     return { promise, abort: () => controller.abort() }
   }
 
@@ -143,21 +144,6 @@
       ? 'tianditu-img-c' : 'blue-marble'
     return sdk.imagery.resolveImageryProfile(
       supported, '', supported, sdkOrigin)
-  }
-
-  async function instantiateWasm() {
-    const response = await fetch('/assets/terra_sdk.wasm', { cache: 'no-store' })
-    if (!response.ok) throw new Error(`Wasm HTTP ${response.status}`)
-    const loaded = await WebAssembly.instantiate(
-      await response.arrayBuffer(), sdk.wasm.createTerraImports())
-    const instance = loaded.instance || loaded
-    if (instance.exports && typeof instance.exports._initialize === 'function') {
-      instance.exports._initialize()
-    }
-    if (instance.exports.terra_abi_version() !== 1) {
-      throw new Error('Terra Wasm ABI is incompatible')
-    }
-    return new sdk.wasm.TerraWasmModule(instance)
   }
 
   function viewport() {
@@ -553,7 +539,11 @@
       manifestPath: isGlobe
         ? '/terra/v1/datasets/globe/manifest'
         : '/terra/v1/datasets/ps-1k/manifest',
-      terraModule: await instantiateWasm(),
+      wasmUrl: '/assets/terra_sdk.wasm',
+      fetchTextures: (url, options) => fetch(rewriteLoopbackUrl(url), options),
+      workerUrl: '/assets/terra_worker.js' +
+        new URL(document.currentScript && document.currentScript.src ||
+          document.querySelector('script[src*="app.js"]').src, window.location.href).search,
       request: browserRequest,
       imagery,
       viewport: viewport(),

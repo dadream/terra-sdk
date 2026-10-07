@@ -117,8 +117,33 @@ async function testSchedulerPriority() {
   assert.deepStrictEqual(events, ['active', 'target', 'support'])
 }
 
+async function testSchedulerCameraRevisionAndPause() {
+  const scheduler = new common.RequestScheduler(1)
+  const order = []
+  let release
+  scheduler.enqueue('active', () => ({ promise: new Promise(resolve => { release = resolve }),
+    abort() { release() } }))
+  const start = key => () => { order.push(key); return { promise: Promise.resolve(), abort() {} } }
+  scheduler.enqueue('old-center', start('old-center'), 100)
+  scheduler.enqueue('new-center', start('new-center'), 50)
+  scheduler.enqueue('old-center', start('old-center'), 1)
+  release()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepStrictEqual(order, ['new-center', 'old-center'])
+  scheduler.pause()
+  scheduler.enqueue('paused', start('paused'), 1)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert(!order.includes('paused'))
+  scheduler.resume()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert(order.includes('paused'))
+  scheduler.clear()
+  assert.deepStrictEqual(scheduler.stats(), { active: 0, queued: 0 })
+}
+
 async function main() {
   await testSchedulerPriority()
+  await testSchedulerCameraRevisionAndPause()
   const hello = bytes('hello')
   assert.strictEqual(common.fnv1a64(hello), 'a430d84680aabd0b')
   assert.deepStrictEqual(Array.from(common.validateRecordPayload(hello, {
@@ -197,6 +222,17 @@ async function main() {
   assert.strictEqual(protectedCache.has('a'), true)
   assert.strictEqual(protectedCache.has('b'), false)
   assert.strictEqual(protectedCache.has('c'), true)
+
+  const admitted = new common.LruCache({ maximumBytes: 8, maximumEntries: 2,
+    canEvict: key => key !== 'displayed' })
+  assert(admitted.trySet('displayed', 'old mesh', 6))
+  assert(admitted.trySet('idle', 'idle mesh', 2))
+  assert.strictEqual(admitted.trySet('candidate', 'oversized transition', 4), false)
+  assert(admitted.has('displayed') && admitted.has('idle'),
+    'Rejected admission must retain the displayed resource and existing cache')
+  assert(admitted.trySet('candidate', 'bounded transition', 2))
+  assert(admitted.has('displayed') && !admitted.has('idle'))
+  assert.strictEqual(admitted.stats().bytes, 8)
   assert.deepStrictEqual(protectedDisposed, ['b'])
   protectedKeys.add('c')
   protectedCache.maximumEntries = 1

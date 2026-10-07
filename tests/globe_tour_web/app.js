@@ -105,16 +105,7 @@
       cache: 'no-store'
     })
     if (!response.ok) throw new Error(`Wasm HTTP ${response.status}`)
-    const loaded = await WebAssembly.instantiate(
-      await response.arrayBuffer(), sdk.wasm.createTerraImports())
-    const instance = loaded.instance || loaded
-    if (instance.exports && typeof instance.exports._initialize === 'function') {
-      instance.exports._initialize()
-    }
-    if (instance.exports.terra_abi_version() !== 1) {
-      throw new Error('Terra Wasm ABI 不兼容')
-    }
-    return new sdk.wasm.TerraWasmModule(instance)
+    return sdk.wasm.instantiateTerraWasmBytes(await response.arrayBuffer())
   }
 
   function viewport() {

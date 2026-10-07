@@ -342,6 +342,27 @@ class LruCache {
     return this.entries.has(key)
   }
 
+  trySet(key, value, byteSize) {
+    const size = Math.max(0, Number(byteSize) || 0)
+    if (this.maximumBytes > 0 && size > this.maximumBytes) return false
+    const previous = this.entries.get(key)
+    const neededBytes = this.bytes - (previous ? previous.byteSize : 0) + size
+    const neededEntries = this.entries.size + (previous ? 0 : 1)
+    let bytes = neededBytes, entries = neededEntries
+    const evictions = []
+    for (const [candidate, entry] of this.entries) {
+      if ((this.maximumBytes <= 0 || bytes <= this.maximumBytes) &&
+          (this.maximumEntries <= 0 || entries <= this.maximumEntries)) break
+      if (candidate === key || !this.canEvict(candidate, entry.value)) continue
+      evictions.push(candidate); bytes -= entry.byteSize; entries -= 1
+    }
+    if ((this.maximumBytes > 0 && bytes > this.maximumBytes) ||
+        (this.maximumEntries > 0 && entries > this.maximumEntries)) return false
+    evictions.forEach(candidate => this.delete(candidate))
+    this.set(key, value, size)
+    return true
+  }
+
   set(key, value, byteSize) {
     const size = Math.max(0, Number(byteSize) || 0)
     const previous = this.entries.get(key)
@@ -405,6 +426,7 @@ class RequestScheduler {
     this.maximumConcurrent = Math.max(1, maximumConcurrent || 1)
     this.active = new Map()
     this.queued = new Map()
+    this.paused = false
   }
 
   enqueue(key, start, priority) {
@@ -419,9 +441,7 @@ class RequestScheduler {
     }
     const existing = this.queued.get(key)
     if (existing) {
-      if (queued.priority > existing.priority) {
-        this.queued.set(key, queued)
-      }
+      this.queued.set(key, queued)
       return
     }
     this.queued.set(key, queued)
@@ -454,11 +474,15 @@ class RequestScheduler {
     this.queued.clear()
   }
 
+  pause() { this.paused = true; this.clear() }
+  resume() { this.paused = false; this.pump() }
+
   stats() {
     return { active: this.active.size, queued: this.queued.size }
   }
 
   pump() {
+    if (this.paused) return
     while (this.active.size < this.maximumConcurrent && this.queued.size) {
       let key = null
       let next = null
@@ -529,10 +553,31 @@ function deriveFrameBudget(viewport, capabilities, quality) {
       2 * Math.tan(verticalFovRadians / 2), 0.00001, 0.05),
     maximumConcurrentRequests: area > 700000 ? 3 : 5,
     uploadBudgetMs: area > 700000 ? 4 : 7,
-    geometryCacheBytes: area > 700000 ? 8 * 1024 * 1024 : 16 * 1024 * 1024,
+    // Includes the displayed cut and one candidate. Each cut is admitted
+    // against half this capacity by terrainResourceBudget.
+    geometryCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
+    partitionCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
     maximumTextureEntries: area > 700000 ? 256 : 128,
     textureCacheBytes: area > 700000 ? 96 * 1024 * 1024 : 48 * 1024 * 1024
   }
+}
+
+function terrainResourceBudget(dimension, budget, options) {
+  invariant(Number.isInteger(dimension) && dimension > 0, 'Patch dimension is invalid')
+  const vertexCount = (dimension + 1) * (dimension + 2) / 2
+  const meshBytes = vertexCount * 5 * 4
+  const workingBytes = Math.floor(budget.geometryCacheBytes / 2)
+  // Two fragments per diamond, plus persistent root coverage. Height and
+  // decoded dependencies have their own capacities and must fit as well.
+  const capacity = Math.max(8, Math.min(65536,
+    Math.floor(workingBytes / (2 * meshBytes)) - 8,
+    Math.floor(16 * 1024 * 1024 / ((dimension + 1) ** 2 * 4)) - 128,
+    Math.floor(32 * 1024 * 1024 / (2 * vertexCount * 4)) - 8))
+  invariant(workingBytes >= 16 * meshBytes, 'Terrain capacity cannot hold root coverage')
+  const value = Object.assign({}, options)
+  value.maximumNodeCount = Math.min(capacity,
+    value.maximumNodeCount > 0 ? value.maximumNodeCount : capacity)
+  return value
 }
 
 function relativeProjectionView(rowMajorProjectionView, cameraPosition) {
@@ -574,6 +619,7 @@ module.exports = {
   RequestScheduler,
   clamp,
   deriveFrameBudget,
+  terrainResourceBudget,
   finiteNumber,
   fnv1a64,
   getHeader,

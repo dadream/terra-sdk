@@ -1,0 +1,123 @@
+const common = require('./terra_globe_common')
+const { cameraSnapshot } = require('./terra_camera_snapshot')
+const surfacePlan = require('./terra_surface_plan')
+
+class TerrainWorkerClient {
+  constructor(worker, options) {
+    this.worker = worker
+    this.options = options || {}
+    this.pending = new Map()
+    this.nextId = 1
+    this.destroyed = false
+    this.incrementalLayout = true
+    this.isWorker = true
+    this.lastMemoryBytes = 0
+    worker.onmessage = event => this.receive(event.data)
+    worker.onerror = event => {
+      this.fail(new Error(event.message || 'Terrain Worker failed'))
+      this.destroy()
+    }
+  }
+
+  static async create(options) {
+    const worker = options.workerFactory ? options.workerFactory(options.workerUrl) : new Worker(options.workerUrl)
+    const client = new TerrainWorkerClient(worker, options)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 15000)
+    try {
+      const response = await fetch(options.wasmUrl, { cache: 'no-store', signal: controller.signal })
+      common.invariant(response.ok, `Worker Wasm returned HTTP ${response.status}`)
+      const bytes = await response.arrayBuffer()
+      await client.send({ type: 'initialize', bytes }, [bytes])
+      return client
+    } catch (error) {
+      client.destroy()
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  send(message, transfer) {
+    if (this.destroyed) return Promise.reject(new Error('Terrain Worker is destroyed'))
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const error = new Error(`Terrain Worker ${message.type} timed out`)
+        this.fail(error)
+        this.destroy()
+      }, this.options.workerTimeoutMs || 30000)
+      this.pending.set(id, { resolve, reject, timer })
+      try { this.worker.postMessage(Object.assign({ id }, message), transfer || []) }
+      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error) }
+    })
+  }
+
+  receive(message) {
+    const pending = this.pending.get(message.id)
+    if (!pending) return
+    this.pending.delete(message.id)
+    clearTimeout(pending.timer)
+    if (message.error) pending.reject(new Error(message.error))
+    else pending.resolve(message.value)
+  }
+
+  fail(error) {
+    this.pending.forEach(pending => { clearTimeout(pending.timer); pending.reject(error) })
+    this.pending.clear()
+  }
+
+  async call(method, ...args) {
+    return this.send({ type: 'call', method, args })
+  }
+
+  command(method, ...args) {
+    this.call(method, ...args).catch(error => {
+      if (!this.destroyed && this.options.onError) this.options.onError(error)
+    })
+  }
+
+  async loadManifest(manifest) {
+    this.manifest = manifest
+    return this.call('loadManifest', manifest)
+  }
+  setViewport(width, height, fovRadians) { this.viewport = { width, height, fovRadians } }
+  setCamera(camera) { this.camera = Object.assign({}, camera) }
+  setGlobeTarget(longitudeDegrees, latitudeDegrees) { this.target = { longitudeDegrees, latitudeDegrees } }
+  setPlanarTarget(x, y) { this.target = { x, y } }
+  setPlanarLevel(level) { this.command('setPlanarLevel', level) }
+  submitRecord(kind, key, bytes) { return this.call('submitRecord', kind, key, bytes) }
+  failRecord(kind, key) { this.command('failRecord', kind, key) }
+  retryRecord(kind, key) { this.command('retryRecord', kind, key) }
+  computeAtmosphere(options) { return this.call('computeAtmosphere', options) }
+  getCameraSnapshot() {
+    return cameraSnapshot(this.manifest, Object.assign({}, this.camera, this.target), this.viewport)
+  }
+  memoryBytes() { return this.lastMemoryBytes }
+  presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
+  discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
+  partitionSurface(resourceId, cells) { return this.send({ type: 'partition', resourceId, cells }) }
+
+  async step(threshold, budget, frames, imagery) {
+    const result = await this.send({ type: 'step', threshold, budget,
+      camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
+      residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
+    const indices = result.indices || frames.indices
+    result.additions.forEach(resource => {
+      const draw = result.draws.find(draw => draw.resourceId === resource.resourceId)
+      resource.model = surfacePlan.attachSurface(resource.model, resource.positions,
+        resource.textureUv, indices, draw.firstIndex, draw.indexCount)
+    })
+    this.lastMemoryBytes = result.memoryBytes
+    return result
+  }
+
+  destroy() {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.fail(new Error('Terrain Worker is destroyed'))
+    this.worker.terminate()
+  }
+}
+
+module.exports = { TerrainWorkerClient }

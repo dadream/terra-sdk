@@ -55,6 +55,23 @@ async function main() {
   assert.notStrictEqual(terra.buffer, initialBuffer)
   assert.strictEqual(terra.dataView.buffer, memory.buffer)
   assert.strictEqual(terra.bytes.buffer, memory.buffer)
+  const clock = capturedImports.wasi_snapshot_preview1.clock_time_get
+  assert.strictEqual(clock(1, 0, 0, 16), 0)
+  const nanoseconds = () => terra.dataView.getUint32(16, true) +
+    terra.dataView.getUint32(20, true) * 4294967296
+  const firstTime = nanoseconds()
+  assert(firstTime >= 0)
+  assert.strictEqual(clock(1, BigInt(0), 16), 0)
+  assert(nanoseconds() >= firstTime)
+  assert.strictEqual(clock(2, 0, 16), 28)
+  assert.strictEqual(clock(1, 0, memory.buffer.byteLength - 4), 28)
+  const other = loader.createTerraImports()
+  assert.strictEqual(other.wasi_snapshot_preview1.clock_time_get(1, 0, 16), 28)
+  const otherMemory = new WebAssembly.Memory({ initial: 1 })
+  other.bindMemory(otherMemory)
+  const previousTime = nanoseconds()
+  assert.strictEqual(other.wasi_snapshot_preview1.clock_time_get(0, 0, 16), 0)
+  assert.strictEqual(nanoseconds(), previousTime)
   assert.throws(() => terra.call('fail'),
     /call fail failed at 0\.1 MiB: Terra Wasm exited with status 1/)
   const pointer = terra.alloc(32)

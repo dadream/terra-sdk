@@ -1,0 +1,84 @@
+#include <terra/frame/imagery.hpp>
+
+#include <cmath>
+#include <limits>
+#include <set>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+void require(bool value, const char* message) {
+  if (!value) throw std::runtime_error(message);
+}
+
+terra::frame::imagery_surface surface(std::uint32_t index) {
+  terra::frame::imagery_surface value;
+  value.draw_index = index;
+  value.source = terra::core::wmts_tile_key(0, 1, 0, 0);
+  terra::frame::imagery_region region;
+  region.uv = terra::core::bounds2d(terra::core::vector2d{{0.0, 0.0}},
+                                   terra::core::vector2d{{1.0, 1.0}});
+  region.pixels_per_uv = 4096.0;
+  value.regions.push_back(region);
+  value.hull = {{{0.0, 0.0}}, {{1.0, 0.0}}, {{1.0, 1.0}}, {{0.0, 1.0}}};
+  return value;
+}
+
+std::set<std::string> tiles(const terra::frame::imagery_cut& cut) {
+  std::set<std::string> result;
+  for (const auto& draw : cut.draws) result.insert(std::to_string(draw.tile.level) + "/" +
+      std::to_string(draw.tile.row) + "/" + std::to_string(draw.tile.column));
+  return result;
+}
+
+}  // namespace
+
+int main() {
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.requested_pixel_error = 1.0;
+  budget.maximum_texture_count = 512U;
+  budget.maximum_draw_count = 1024U;
+  const auto whole = surface(0U);
+  const auto full = controller.plan({whole}, budget);
+  require(full.complete && full.selected_texture_count == 256U &&
+              full.maximum_pixel_error == 1.0, "screen-space target did not select the correct pyramid cut");
+  auto first = surface(1U), second = surface(2U);
+  first.hull = {{{0.0, 0.0}}, {{1.0, 0.0}}, {{0.0, 1.0}}};
+  second.hull = {{{1.0, 0.0}}, {{1.0, 1.0}}, {{0.0, 1.0}}};
+  controller.clear();
+  const auto fragmented = controller.plan({first, second}, budget);
+  require(fragmented.complete && tiles(fragmented) == tiles(full),
+          "terrain fragmentation changed the spatial texture cut");
+  budget.maximum_texture_count = 100U;
+  const auto limited = controller.plan({whole}, budget);
+  require(limited.complete && limited.limited_by_texture_budget &&
+              limited.selected_texture_count == 64U && limited.feasible_pixel_error == 2.0,
+          "capacity must produce one feasible error for the whole view");
+  for (const auto& draw : limited.draws) require(draw.tile.level == 3 && draw.pixel_error == 2.0,
+      "equal screen-space regions selected inconsistent quality under capacity pressure");
+  budget.maximum_texture_count = 512U;
+  budget.maximum_draw_count = 32U;
+  const auto draw_limited = controller.plan({whole}, budget);
+  require(draw_limited.complete && draw_limited.limited_by_draw_budget &&
+              draw_limited.draws.size() == 16U && draw_limited.feasible_pixel_error == 4.0,
+          "draw budget did not constrain the feasible texture error");
+  budget.maximum_draw_count = 1024U;
+  auto unbounded = whole;
+  unbounded.regions[0].pixels_per_uv = std::numeric_limits<double>::infinity();
+  const auto projection_limited = controller.plan({unbounded}, budget);
+  require(projection_limited.complete && projection_limited.selected_texture_count == 1U &&
+              std::isinf(projection_limited.maximum_pixel_error) &&
+              projection_limited.draws.front().tile.level == 0,
+          "unbounded projection must retain coarse coverage without fine requests");
+  const auto returned = controller.plan({whole}, budget);
+  require(tiles(returned) == tiles(full), "a camera/budget round trip failed to restore the fine cut");
+  budget.maximum_level = 2U;
+  const auto level_limited = controller.plan({whole}, budget);
+  require(level_limited.complete && level_limited.limited_by_level &&
+              level_limited.maximum_pixel_error == 4.0, "source maximum level was ignored");
+  budget.requested_pixel_error = -1.0;
+  require(!controller.plan({whole}, budget).complete, "invalid imagery budget was accepted");
+  return 0;
+}

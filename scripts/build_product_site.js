@@ -44,7 +44,14 @@ function browserBundle() {
     ['./terra_wasm', 'apps/miniprogram/utils/terra_wasm.js'],
     ['./terra_globe_common', 'apps/miniprogram/utils/terra_globe_common.js'],
     ['./terra_webgl_renderer', 'apps/miniprogram/utils/terra_webgl_renderer.js'],
-  ['./terra_surface_plan', 'apps/miniprogram/utils/terra_surface_plan.js'],
+    ['./terra_surface_plan', 'apps/miniprogram/utils/terra_surface_plan.js'],
+    ['./terra_mesh_frames', 'apps/miniprogram/utils/terra_mesh_frames.js'],
+    ['./terra_imagery_pyramid', 'apps/miniprogram/utils/terra_imagery_pyramid.js'],
+    ['./terra_texture_tiles', 'apps/miniprogram/utils/terra_texture_tiles.js'],
+    ['./terra_imagery_frontier', 'apps/miniprogram/utils/terra_imagery_frontier.js'],
+    ['./terra_camera_snapshot', 'apps/miniprogram/utils/terra_camera_snapshot.js'],
+    ['./terra_worker_client', 'apps/miniprogram/utils/terra_worker_client.js'],
+    ['./terra_worker_host', 'apps/miniprogram/utils/terra_worker_host.js'],
     ['./terra_globe_runtime', 'apps/miniprogram/utils/terra_globe_runtime.js'],
     ['./terra_interaction_controller',
       'apps/miniprogram/utils/terra_interaction_controller.js'],
@@ -78,13 +85,14 @@ ${wrapped}
   }
   global.TerraWebSdk = {
     common: localRequire('./terra_globe_common'),
+    worker: localRequire('./terra_worker_host'),
     imagery: localRequire('./terra_imagery_profiles'),
     runtime: localRequire('./terra_globe_runtime'),
     viewer: localRequire('./terra_viewer'),
     wasm: localRequire('./terra_wasm'),
     webgl: localRequire('./terra_webgl_renderer')
   }
-})(window)
+})(typeof self !== 'undefined' ? self : window)
 `
 }
 
@@ -143,6 +151,10 @@ for (const mode of ['globe', 'planar']) {
 fs.writeFileSync(path.join(output, 'demo', 'index.html'),
   '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" ' +
   'content="0;url=/demo/globe/"><title>Terra Demo</title>\n', 'utf8')
+
+fs.writeFileSync(path.join(output, 'assets', 'terra_worker.js'),
+  `importScripts('./terra_browser_bundle.js?v=${assetRevision}');\n` +
+  'TerraWebSdk.worker.install(self);\n', 'utf8')
 
 const version = cmakeVersion()
 const releasePath = path.join(root, 'workspace_old/package/release',
