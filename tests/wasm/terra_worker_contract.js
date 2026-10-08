@@ -65,7 +65,7 @@ async function main() {
     const planFrame = async (sequence, options) => {
       for (let round = 0; round < 2048; ++round) {
         const result = await client.planImagery(sequence, options)
-        if (!result.pending) return result
+        if (!result.pending && !result.continuation) return result
       }
       throw new Error('Bounded imagery measurements did not converge')
     }

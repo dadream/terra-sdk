@@ -3,6 +3,36 @@ const common = require('./terra_globe_common')
 const surfacePlan = require('./terra_surface_plan')
 const { MeshFrames } = require('./terra_mesh_frames')
 const { planImageryFrontier } = require('./terra_imagery_frontier')
+const { parentTextureTile, textureCellTransform } = require('./terra_texture_tiles')
+
+function exportMeasurements(measured) {
+  return Array.from(measured, ([resourceId, m]) => ({resourceId,
+    pixelsPerUv: m.pixelsPerUv, visible: m.visible, centerDistance: m.centerDistance,
+    regions: m.regions, bounds: m.bounds}))
+}
+
+function measurementPreview(draws, measured, options) {
+  const tiles = new Set(), result = [], target = options.targetPixelError || 1.25
+  draws.forEach(draw => {
+    const m = measured.get(draw.resourceId)
+    if (!m || !m.visible) return
+    let tile = draw.texture
+    const delta = Math.ceil(Math.log2(m.pixelsPerUv / ((options.descriptor.tile_size || 256) * target)))
+    const level = Number.isFinite(delta) ? Math.max(0, tile.level + Math.min(0, delta)) : tile.level
+    while (tile.level > level) tile = parentTextureTile(tile)
+    const key = common.textureKeyString(tile)
+    if (!tiles.has(key) && tiles.size >= (options.maximumTextures || 214)) return
+    tiles.add(key)
+    const t = textureCellTransform(draw.texture, tile)
+    result.push(Object.assign({}, draw, {texture: tile, sourceTexture: draw.texture,
+      imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
+      imageryClipCell: false, imageryPriority: m.pixelsPerUv,
+      imageryCapacityCoarsened: false}))
+  })
+  return {draws: result, levels: new Set(), quality: {targetPixelError: target,
+    planningComplete: false, measurementPending: true, spatialCut: false,
+    measuredMaxPixelError: Infinity, desiredDrawCount: result.length}}
+}
 
 class TerrainWorkerHost {
   constructor(options) {
@@ -105,7 +135,31 @@ class TerrainWorkerHost {
     if (message.type === 'imagery') {
       const result = this.frames.candidate || this.frames.presented
       common.invariant(result && result.frame.sequence === message.sequence, 'Stale Worker imagery frame')
-      return Object.assign({ sequence: message.sequence }, await this.planImagery(result, message))
+      if (!this.imageryJob) {
+        this.checkView(message)
+        // Finish one bounded snapshot across pointer changes and terrain
+        // publications. Its immutable resources live only until this job ends.
+        this.imageryJob = {
+          result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
+          message: Object.assign({}, message, {viewRevision: undefined}),
+          viewRevision: message.viewRevision
+        }
+      }
+      const job = this.imageryJob
+      if (this.measurementJob && job.result.updateState.meshRevision !== result.updateState.meshRevision) {
+        // Keep the camera epoch and completed per-resource measurements, but
+        // follow the latest topology instead of finishing retired patches.
+        job.result = Object.assign({}, result, {frame: Object.assign({}, result.frame, job.message.snapshot)})
+      }
+      try {
+        const plan = await this.planImagery(job.result, job.message)
+        if (!plan.pending && !plan.continuation) this.imageryJob = null
+        return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
+          meshRevision: job.result.updateState.meshRevision}, plan, plan.pending ? {
+          progress: this.measurementJob ? {stage: 'measurement', index: this.measurementJob.index,
+            measured: this.measurementJob.measured.size} : {stage: 'partition-budget'}
+        } : null)
+      } catch (error) { this.imageryJob = null; throw error }
     }
     if (message.type === 'present') {
       common.invariant(this.frames.candidate &&
@@ -115,16 +169,16 @@ class TerrainWorkerHost {
       return true
     }
     if (message.type === 'partition') {
-      this.checkView(message)
       const resource = this.frames.resources.get(message.resourceId)
-      common.invariant(resource && resource.model, 'Partition mesh resource is unavailable')
+      // A receipt may retire this CPU resource before its queued partition
+      // request arrives. The renderer still owns the immutable display model.
+      if (!resource || !resource.model) return null
       return surfacePlan.partitionSurfaceAsync(resource.model, message.cells, async () => {
         if (this.yieldWork) await this.yieldWork()
-        this.checkView(message)
       })
     }
     if (message.type === 'discard') {
-      if (this.planSequence === message.sequence) this.clearPlanning()
+      if (this.planSequence === message.sequence && !this.imageryJob) this.clearPlanning()
       return this.frames.discard(message.sequence)
     }
     if (message.type === 'call') {
@@ -182,7 +236,7 @@ class TerrainWorkerHost {
         message.viewport, descriptor, message.imagery.devicePixelRatio])
       if (this.measurementJob || measurementSignature !== this.measurementSignature ||
           result.updateState.meshRevision !== this.measurementMeshRevision) {
-        const jobSignature = JSON.stringify([measurementSignature, result.updateState.meshRevision])
+        const jobSignature = measurementSignature
         if (!this.measurementJob || this.measurementJob.signature !== jobSignature) {
           if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
           measured = measurementSignature === this.measurementSignature && measured ? measured : new Map()
@@ -197,21 +251,42 @@ class TerrainWorkerHost {
         measured = job.measured
         // Immutable content IDs keep their measured surface when another patch
         // refines. Retain only resources still owned by the two display cuts.
-        for (const id of measured.keys()) if (!this.frames.resources.has(id)) measured.delete(id)
-        sourceDraws = result.draws.filter(draw => !(draw.flags & 1)).map(draw =>
-          Object.assign({}, draw, { texture: Object.assign({}, draw.texture,
-            { matrix: draw.texture.level + descriptor.matrix_level_offset }) }))
+        for (const id of measured.keys()) if (!result.resources.has(id)) measured.delete(id)
+        if (!job.draws || job.meshRevision !== result.updateState.meshRevision) {
+          job.index = 0
+          job.meshRevision = result.updateState.meshRevision
+          job.draws = result.draws.filter(draw => !(draw.flags & 1)).map(draw =>
+            Object.assign({}, draw, {texture: Object.assign({}, draw.texture,
+              {matrix: draw.texture.level + descriptor.matrix_level_offset})}))
+          const active = job.draws.findIndex(draw => draw.resourceId === job.resourceId)
+          if (job.work && active < 0) {job.work.return(); job.work = null}
+          else if (job.work) job.draws.unshift(job.draws.splice(active, 1)[0])
+        }
+        sourceDraws = job.draws
         while (job.index < sourceDraws.length) {
           const draw = sourceDraws[job.index]
           if (measured.has(draw.resourceId)) { ++job.index; continue }
           const model = result.resources.get(draw.resourceId).model
-          if (!job.work) job.work = surfacePlan.surfaceMeasurements(model, draw.origin, job.context)
+          if (!job.work) {
+            job.resourceId = draw.resourceId
+            job.work = surfacePlan.surfaceMeasurements(model, draw.origin, job.context)
+          }
           const next = job.work.next()
           if (next.done) {
             measured.set(draw.resourceId, Object.assign(next.value, { bounds: model.bounds, model }))
             job.work = null; ++job.index
           }
-          if (Date.now() - sliceStarted >= 4) return { pending: true }
+          if (Date.now() - sliceStarted >= 4) {
+            if (measured.size >= (job.publishedCount || 0) + 4) {
+              const preview = measurementPreview(sourceDraws, measured, message.imagery)
+              job.publishedCount = measured.size
+              if (preview.draws.length) {
+                preview.revision = ++this.imageryPlanRevision
+                return {continuation: true, imageryPlan: preview, measurements: exportMeasurements(measured)}
+              }
+            }
+            return {pending: true}
+          }
         }
         this.measurementJob = null
         this.imagerySourceDraws = sourceDraws
@@ -232,9 +307,18 @@ class TerrainWorkerHost {
           Object.assign({}, message.imagery, { maximumRounds: 1, continuation: same, yieldWork }))
         : planImageryFrontier(result.frame, sourceDraws, null, null, message.viewport, descriptor,
           Object.assign({}, message.imagery, { previousLevels: this.imageryLevels, measureDraw: measure }))
-      if (!this.partitionFit) this.partitionFit = { signature: admissionSignature, plan: imageryPlan,
-        work: surfacePlan.fitPartitionSteps(imageryPlan, message.imagery,
-          draw => result.resources.get(draw.resourceId).model) }
+      if (!this.partitionFit) {
+        this.partitionFit = { signature: admissionSignature, plan: imageryPlan,
+          work: surfacePlan.fitPartitionSteps(imageryPlan, message.imagery,
+            draw => result.resources.get(draw.resourceId).model) }
+        // Publish usable demand before the exact partition estimate finishes.
+        // Texture and GPU admission remain bounded; only the fitted cut is
+        // accepted by the native controller and reported as planning complete.
+        return {continuation: true, measurements: exportMeasurements(measured),
+          imageryPlan: Object.assign({}, imageryPlan, {revision: ++this.imageryPlanRevision,
+            quality: Object.assign({}, imageryPlan.quality, {
+              planningComplete: false, partitionBudgetPending: true})})}
+      }
       if (Date.now() - sliceStarted >= 4) return { pending: true }
       for (;;) {
         const next = this.partitionFit.work.next()
@@ -246,9 +330,7 @@ class TerrainWorkerHost {
         this.abi.acceptImagery(imageryPlan, this.admissionEpoch)
       }
       this.imageryLevels = imageryPlan.levels
-      measurements = Array.from(measured, ([resourceId, m]) => ({ resourceId,
-        pixelsPerUv: m.pixelsPerUv, visible: m.visible, centerDistance: m.centerDistance,
-        regions: m.regions, bounds: m.bounds }))
+      measurements = exportMeasurements(measured)
       this.imagerySourceDraws = sourceDraws
       this.imageryMeasurements = measured
       this.measurementSignature = measurementSignature
@@ -264,10 +346,12 @@ class TerrainWorkerHost {
 
   discardFailedStep() {
     if (this.frames.candidate) this.frames.discard(this.frames.candidate.frame.sequence)
-    this.clearPlanning()
+    // A cancelled terrain publication does not invalidate immutable resources
+    // already owned by the independent imagery snapshot.
   }
 
   clearPlanning() {
+    this.imageryJob = null
     if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
     if (this.partitionFit) this.partitionFit.work.return()
     this.measurementJob = null
@@ -334,7 +418,11 @@ function install(scope, options) {
         await drainControls()
         if (work.length) {
           const terrain = work.findIndex(m => m.type === 'step')
-          await respond(work.splice(terrain < 0 ? 0 : terrain, 1)[0])
+          const background = work.findIndex(m => m.type !== 'step')
+          const index = terrain >= 0 && (!host.backgroundTurn || background < 0) ? terrain :
+            background >= 0 ? background : 0
+          host.backgroundTurn = work[index].type === 'step'
+          await respond(work.splice(index, 1)[0])
         }
       }
     } finally { running = false }

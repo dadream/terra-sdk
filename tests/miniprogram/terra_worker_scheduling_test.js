@@ -44,6 +44,14 @@ async function main() {
       scope.onmessage({ data: Object.assign({ id }, message) })
     })
   }
+  async function planUntilDone(message) {
+    let result
+    for (let i = 0; i < 100; ++i) {
+      result = await send(message)
+      if (!result.pending && !result.continuation) return result
+    }
+    throw new Error('Worker fixture planning did not finish')
+  }
   await send({ type: 'initialize' })
   scope.onmessage({ data: { type: 'view', revision: 1 } })
   const imagery = { descriptor: { matrix_level_offset: 0 }, maximumTextures: 32 }
@@ -51,9 +59,9 @@ async function main() {
     viewport: { width: 100, height: 100 }, viewRevision: 1 }
   await send(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
   assert.strictEqual(planning, 0, 'Terrain I/O must be published before imagery planning')
-  await send(Object.assign({ type: 'imagery', sequence: 1, imagery }, view))
+  await planUntilDone(Object.assign({ type: 'imagery', sequence: 1, imagery }, view))
   let started = new Promise(resolve => { entered = resolve })
-  const update = send(Object.assign({ type: 'imagery', sequence: 1,
+  const update = planUntilDone(Object.assign({ type: 'imagery', sequence: 1,
     imagery: Object.assign({}, imagery, { maximumTextures: 64 }) }, view))
   await started
   const receipt = send({ type: 'present', sequence: 1 })
@@ -62,30 +70,46 @@ async function main() {
   assert(events.indexOf('receipt') < events.lastIndexOf('planned'), 'Receipt waited for the whole imagery job')
   assert(events.indexOf('data') < events.lastIndexOf('planned'), 'Data arrival waited for the whole imagery job')
   started = new Promise(resolve => { entered = resolve })
-  const stale = send(Object.assign({ type: 'imagery', sequence: 1,
+  const stale = planUntilDone(Object.assign({ type: 'imagery', sequence: 1,
     imagery: Object.assign({}, imagery, { maximumTextures: 128 }) }, view))
   await started
   scope.onmessage({ data: { type: 'view', revision: 2 } })
-  assert.strictEqual((await stale).superseded, true, 'Old camera work continued through the next checkpoint')
+  const partitions = send({type: 'partition', resourceId: 1, viewRevision: 1,
+    cells: [{key: 'all', bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}}]})
+  const completed = await stale
+  assert.strictEqual(completed.superseded, undefined, 'Pointer movement cancelled a started imagery snapshot')
+  assert.strictEqual(completed.viewRevision, 1, 'A completed old snapshot was mislabeled as the new view')
+  assert((await partitions).length > 0, 'Pointer movement cancelled immutable texture partitions')
+  assert.strictEqual((await send(Object.assign({type: 'step'}, view))).superseded, true,
+    'Obsolete terrain work must still be cancelled')
   assert.strictEqual(responses.size, 0)
   planning = 0
   const host = new TerrainWorkerHost({ abi })
+  async function planHost(message) {
+    for (let i = 0; i < 100; ++i) {
+      const result = await host.handle(message)
+      if (!result.pending && !result.continuation) return result
+    }
+    throw new Error('Host fixture planning did not finish')
+  }
   await host.handle({ type: 'initialize' })
   await host.handle(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
-  await host.handle(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
+  await planHost(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
   assert(host.imageryMeasurements.size > 0)
   const measured = host.imageryMeasurements
   const beginCount = begun
-  await host.handle(Object.assign({ type: 'imagery', sequence: 1,
+  await planHost(Object.assign({ type: 'imagery', sequence: 1,
     imagery: Object.assign({}, imagery, { admissionRevision: 1 }) }, view))
   assert.strictEqual(host.imageryMeasurements, measured, 'Resource admission invalidated unchanged screen measurements')
   assert.strictEqual(begun, beginCount, 'Resource admission recopied unchanged native demand')
   await host.handle({ type: 'discard', sequence: 1 })
   assert.strictEqual(host.imageryMeasurements, null, 'Discarded imagery planning retained mesh resources')
   assert.strictEqual(host.imagerySourceDraws, null)
+  assert.strictEqual(await host.handle({type: 'partition', resourceId: 99, cells: []}), null,
+    'Retired Worker resources must allow partitioning the retained renderer model')
   planning = 0
   await host.handle(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
-  await host.handle(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
+  await planHost(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
   await host.handle({ type: 'present', sequence: 1 })
   let batches = 0, receipts = 0
   abi.getUpdateState = () => ({ meshRevision: 1, budgetExhausted: ++batches < 5 })
@@ -111,24 +135,41 @@ async function main() {
   host.clearPlanning()
   const clock = Date.now, measure = surfacePlan.surfaceMeasurements
   let ticks = 0, visits = 0, pending = 0
+  const projectionMatrices = []
   try {
     Date.now = () => ++ticks
     surfacePlan.surfaceMeasurements = function* (...args) {
+      projectionMatrices.push(args[2].matrix[0])
       for (let i = 0; i < 50; ++i) { ++visits; yield }
       return yield* measure(...args)
     }
     let plan
+    const snapshot = {projectionView: new Float64Array([2,0,0,0,0,2,0,0,0,0,1,0,0,0,0,1]),
+      cameraPosition: [0,0,2]}
+    let latestView = Object.assign({}, view, {snapshot})
     do {
-      plan = await host.handle(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
-      if (plan.pending) {
+      plan = await host.handle(Object.assign({type: 'imagery', sequence: 1, imagery}, latestView))
+      if (plan.pending || plan.continuation) {
         ++pending
+        latestView = Object.assign({}, view, {viewRevision: pending + 1,
+          camera: {longitudeDegrees: pending, latitudeDegrees: 0}})
+        host.latestViewRevision = latestView.viewRevision
+        abi.getUpdateState = () => ({meshRevision: pending + 2})
+        await host.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: [1]}, latestView))
+        await host.handle({type: 'present', sequence: 1})
+        host.discardFailedStep()
         await host.handle({type: 'call', method: 'submitRecord', args: []})
       }
       assert(pending < 100, 'Measurement continuation restarted instead of retaining progress')
-    } while (plan.pending)
+    } while (plan.pending || plan.continuation)
     assert(pending > 2, 'A long near-surface measurement must return between time slices')
     assert.strictEqual(visits, 50, 'Continuation repeated already measured work')
+    assert.strictEqual(plan.viewRevision, view.viewRevision)
+    assert.deepStrictEqual(projectionMatrices, [2],
+      'Imagery used the old terrain camera or restarted its snapshot after movement')
+    assert.strictEqual(host.imageryJob, null, 'Completed snapshot retained an extra terrain cut')
   } finally { Date.now = clock; surfacePlan.surfaceMeasurements = measure }
+  host.latestViewRevision = view.viewRevision
   let priorities = 0
   abi.getUpdateState = () => ({meshRevision: 2, pendingPriorityUpdateCount: Math.max(0, 40 - ++priorities)})
   let publications = 0
@@ -139,6 +180,31 @@ async function main() {
     assert(publications < 45, 'Incomplete priorities prevented subsequent terrain advancement')
   }
   assert(publications > 1, 'The priority fixture must span more than one publication')
+  const streaming = new TerrainWorkerHost({abi: Object.assign({}, abi, {
+    getUpdateState: () => ({meshRevision: 1}),
+    getMeshResources: () => Array.from({length: 8}, (_, i) => ({resourceId: i + 1,
+      flags: 0, firstIndex: 0, indexCount: 3, origin: [0,0,0],
+      texture: {level: 2, matrix: 2, row: 0, column: i}}))
+  })})
+  await streaming.handle({type: 'initialize'})
+  await streaming.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
+  const realClock = Date.now
+  try {
+    let now = 0, preview
+    Date.now = () => ++now
+    for (let i = 0; i < 30; ++i) {
+      preview = await streaming.handle(Object.assign({type: 'imagery', sequence: 1,
+        imagery: Object.assign({}, imagery, {maximumTextures: 3})}, view))
+      if (preview.imageryPlan && preview.imageryPlan.quality.measurementPending) break
+    }
+    assert(preview.continuation, 'Measured regions waited for the whole view before publishing demand')
+    assert(streaming.measurementJob && streaming.measurementJob.measured.size < 8)
+    assert(preview.imageryPlan.draws.length > 0)
+    assert(preview.imageryPlan.draws.every(draw => !draw.imageryClipCell &&
+      draw.texture.level <= draw.sourceTexture.level), 'Measurement preview required new terrain partitions')
+    assert(new Set(preview.imageryPlan.draws.map(draw => JSON.stringify(draw.texture))).size <= 3)
+  } finally { Date.now = realClock; streaming.clearPlanning() }
   console.log('Worker checkpoints, receipt priority, and latest-camera contracts passed.')
 }
-main().catch(error => { console.error(error.stack); process.exitCode = 1 })
+const deadline = setTimeout(() => {console.error('Worker scheduling test did not finish'); process.exit(1)}, 10000)
+main().catch(error => { console.error(error.stack); process.exitCode = 1 }).finally(() => clearTimeout(deadline))

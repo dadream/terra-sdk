@@ -541,6 +541,10 @@ function partitionByteEstimate(surface, cells) { return drain(partitionCost(surf
 function* fitPartitionSteps(initial, options, modelFor) {
   if (!(options.maximumPartitionBytes > 0)) return initial
   const requested = options.targetPixelError || 1.25
+  // Keep scalar estimates for this fit even when the shared topology cache
+  // evicts a model. Coarsening one sibling group must not rescan every other
+  // triangle in a large cut. No topology or GPU buffers are retained here.
+  const estimates = new WeakMap()
   const cost = function* (plan) {
     const groups = new Map()
     plan.draws.forEach(draw => {
@@ -555,7 +559,16 @@ function* fitPartitionSteps(initial, options, modelFor) {
         minimumV: -t.offsetY / t.scale, maximumV: (1 - t.offsetY) / t.scale } })
     })
     let bytes = 0
-    for (const group of groups.values()) bytes += yield* partitionCost(group.model, Array.from(group.cells.values()))
+    for (const group of groups.values()) {
+      if (!estimates.has(group.model)) estimates.set(group.model, new Map())
+      const known = estimates.get(group.model)
+      for (const cell of group.cells.values()) {
+        const b = cell.bounds
+        const key = [b.minimumU, b.maximumU, b.minimumV, b.maximumV].join('/')
+        if (!known.has(key)) known.set(key, yield* partitionCost(group.model, [cell]))
+        bytes += known.get(key)
+      }
+    }
     return bytes
   }
   const result = Object.assign({}, initial, { draws: initial.draws.slice(), quality: Object.assign({}, initial.quality) })

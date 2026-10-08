@@ -1200,10 +1200,15 @@ class TerraGlobeRuntime {
       partitionSurface: (this.options.workerUrl &&
         (this.options.workerFactory || typeof Worker !== 'undefined')) ||
         (this.options.abi && this.options.abi.isWorker)
-        ? (resourceId, cells, geometry) => geometry && this.abi.generation !== undefined &&
-          geometry.key !== `mesh:${this.abi.generation}:${resourceId}`
-          ? surfacePlan.partitionSurfaceAsync(geometry.model, cells)
-          : this.abi.partitionSurface(resourceId, cells) : null,
+        ? async (resourceId, cells, geometry) => {
+          if (geometry && this.abi.generation !== undefined &&
+              (geometry.key !== `mesh:${this.abi.generation}:${resourceId}` ||
+                !this.meshFrames.resources.has(resourceId))) {
+            return surfacePlan.partitionSurfaceAsync(geometry.model, cells)
+          }
+          const parts = await this.abi.partitionSurface(resourceId, cells)
+          return parts || surfacePlan.partitionSurfaceAsync(geometry.model, cells)
+        } : null,
       planImagery: (draws, measure, options) => this.abi && this.abi.imageryLayout && !this.abi.isWorker
         ? this.abi.planImagery(draws, measure, options) : null,
       requestRender: () => this.scheduleRender(),
@@ -1824,7 +1829,7 @@ class TerraGlobeRuntime {
       this.refresh()
       return
     }
-    this.cancelCameraRefresh()
+    if (this.cameraRefreshTimer !== null) return
     this.cameraRefreshTimer = setTimeout(() => {
       this.cameraRefreshTimer = null
       if (this.destroyed) return
@@ -2066,6 +2071,7 @@ class TerraGlobeRuntime {
       if (this.presentedFrame) this.presentedFrame = Object.assign({}, this.presentedFrame, snapshot)
       this.renderer.setCameraFrame(snapshot)
       this.cameraPreviewDirty = true
+      if (this.abi.isWorker) this.scheduleImageryContinuation()
       recordTiming(this.performanceStats.cameraPreview,
         monotonicNow() - startedAt)
       this.lastError = ''
@@ -2128,12 +2134,12 @@ class TerraGlobeRuntime {
     }
   }
 
-  scheduleImageryContinuation() {
+  scheduleImageryContinuation(delayMs = 16) {
     if (this.destroyed || this.paused || this.imageryContinuationTimer !== null) return
     this.imageryContinuationTimer = setTimeout(() => {
       this.imageryContinuationTimer = null
       this.refreshImagery()
-    }, 16)
+    }, delayMs)
   }
 
   async refreshImagery() {
@@ -2144,35 +2150,44 @@ class TerraGlobeRuntime {
       return
     }
     if (this.imageryRefreshing) { this.imageryRefreshPending = true; return }
-    if (this.refreshing || this.cameraPreviewDirty) {
-      this.imageryRefreshPending = true
-      return
-    }
     const surface = this.meshFrames.candidate || this.meshFrames.presented
     if (!surface) return
     const revision = this.cameraRevision, source = this.imageryRevision || 0
-    const options = this.renderer.imageryPlanningOptions(), signature = JSON.stringify(options)
+    const options = this.renderer.imageryPlanningOptions()
+    const signature = value => JSON.stringify(Object.assign({}, value, {admissionRevision: undefined}))
+    const planningSignature = signature(options)
     this.imageryRefreshing = true
     this.imageryRefreshPending = false
     try {
       const result = await this.abi.planImagery(surface.frame.sequence, options)
       if (result.superseded) { this.imageryRefreshPending = true; return }
-      if (result.pending) { this.scheduleImageryContinuation(); return }
+      if (result.pending) { this.scheduleImageryContinuation(4); return }
       if (this.destroyed || this.paused) return
-      if (revision !== this.cameraRevision || source !== (this.imageryRevision || 0) ||
-          (surface !== this.meshFrames.presented && surface !== this.meshFrames.candidate) ||
-          signature !== JSON.stringify(this.renderer.imageryPlanningOptions())) {
-        // A receipt or partition release can change admission during planning.
-        // Discard this result, but keep the continuation alive independently of
-        // terrain I/O. The next tick selects the current surface and budget.
+      if (source !== (this.imageryRevision || 0) ||
+          planningSignature !== signature(this.renderer.imageryPlanningOptions())) {
+        // Source and capacity changes need a fresh plan. A partition eviction
+        // alone can reuse this snapshot; GPU admission still checks its bytes.
         this.scheduleImageryContinuation()
         return
       }
-      if (this.renderer.setImageryPlan(result.sequence, result.imageryPlan, result.measurements) === false) {
+      const currentSurface = this.meshFrames.candidate || this.meshFrames.presented
+      if (!currentSurface) return
+      const currentView = revision === this.cameraRevision && surface === currentSurface &&
+        (result.viewRevision === undefined || result.viewRevision === this.abi.viewRevision) &&
+        (result.meshRevision === undefined || result.meshRevision === currentSurface.updateState.meshRevision)
+      const plan = Object.assign({}, result.imageryPlan, {
+        draws: currentView ? result.imageryPlan.draws : result.imageryPlan.draws.map(draw =>
+          Object.assign({}, draw, {imageryCapacityCoarsened: false})),
+        quality: Object.assign({}, result.imageryPlan.quality,
+        {planningComplete: result.imageryPlan.quality.planningComplete !== false && currentView})})
+      if (this.renderer.setImageryPlan(currentSurface.frame.sequence, plan,
+        currentView ? result.measurements : []) === false) {
         this.scheduleImageryContinuation()
         return
       }
-      if (result.imageryPlan && result.imageryPlan.quality.planningComplete === false) this.scheduleImageryContinuation()
+      if (result.continuation) this.scheduleImageryContinuation(4)
+      else if (plan.quality.planningComplete === false || this.renderer.current &&
+          this.renderer.current.imageryPlan.quality.planningComplete === false) this.scheduleImageryContinuation()
       this.scheduleRender()
     } catch (error) {
       if (!this.destroyed && !this.workerRecovering) {

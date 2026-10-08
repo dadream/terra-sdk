@@ -22,6 +22,8 @@
   ]
   const checks = []
   const captures = []
+  const imageryTrace = []
+  let imageryProgress = ''
   const requestAttempts = new Map()
   let viewer = null
   let runtime = null
@@ -256,7 +258,7 @@
       const frame = state.frame
       const renderer = state.renderer
       const progress = JSON.stringify([frame && frame.sequence,
-        frame && frame.loadedRecordCount, renderer && renderer.textures.cachedTarget])
+        frame && frame.loadedRecordCount, renderer && renderer.textures.cachedTarget, imageryProgress])
       if (progress !== progressSignature) {
         progressSignature = progress
         lastProgressAt = performance.now()
@@ -430,6 +432,7 @@
     if (!report.passed && runtime && runtime.renderer) {
       const r = runtime.renderer
       report.pendingWork = { refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
+        imageryTrace,
         imageryRefreshing: runtime.imageryRefreshing, imageryRefreshPending: runtime.imageryRefreshPending,
         candidate: runtime.meshFrames.candidate && runtime.meshFrames.candidate.frame.sequence,
         displayed: r.displaySurface && r.displaySurface.current.frame.sequence,
@@ -478,6 +481,25 @@
       }
     })
     runtime = viewer.runtime
+    const traceImagery = runtime.abi.planImagery
+    runtime.abi.planImagery = async function (sequence, options) {
+      const result = await traceImagery.call(this, sequence, options)
+      imageryProgress = JSON.stringify([result.viewRevision, result.meshRevision, result.progress ||
+        result.imageryPlan && [result.imageryPlan.quality.selectedLevelMinimum,
+          result.imageryPlan.quality.selectedLevelMaximum, result.imageryPlan.quality.planningComplete]])
+      if (!result.pending || !imageryTrace.length || performance.now() - imageryTrace[imageryTrace.length - 1].time > 500) {
+        imageryTrace.push({sequence, view: result.viewRevision, currentView: this.viewRevision,
+          time: performance.now(), progress: result.progress,
+          mesh: result.meshRevision, currentMesh: runtime.renderer.current.updateState.meshRevision,
+          admission: options.admissionRevision, maximumTextures: options.maximumTextures,
+          complete: result.imageryPlan && result.imageryPlan.quality.planningComplete,
+          levels: result.imageryPlan && [result.imageryPlan.quality.selectedLevelMinimum,
+            result.imageryPlan.quality.selectedLevelMaximum],
+          measurements: result.measurements && result.measurements.length})
+        if (imageryTrace.length > 32) imageryTrace.shift()
+      }
+      return result
+    }
     check('worker_owns_terrain', runtime.abi.isWorker === true,
       'Terrain selection and imagery planning execute in the Worker')
 
@@ -607,6 +629,33 @@
     // waiting for either terrain or imagery. DOM wheel handling is verified
     // separately in the deployed demo; here exercise the public SDK camera.
     terrainFrozen = false
+    const continuitySequence = runtime.state().frame.sequence
+    const originalFine = Array.from(runtime.renderer.presentedTextures)
+      .filter(([, tile]) => tile.level > 1).map(([key]) => key)
+    const planImagery = runtime.abi.planImagery
+    let completedDuringMotion = 0, retainedDuringMotion = originalFine.length
+    runtime.abi.planImagery = async function (...args) {
+      const result = await planImagery.apply(this, args)
+      if (!result.pending && !result.superseded) completedDuringMotion++
+      return result
+    }
+    runtime.setInteractionActive(true)
+    try {
+      for (let i = 0; i < 40; ++i) {
+        runtime.applyInteraction({headingDegrees: i % 2 ? -0.2 : 0.2})
+        await wait(40)
+        retainedDuringMotion = Math.min(retainedDuringMotion,
+          originalFine.filter(key => runtime.renderer.presentedTextures.has(key)).length)
+      }
+    } finally {
+      runtime.setInteractionActive(false)
+      runtime.abi.planImagery = planImagery
+    }
+    check('interaction_fine_continuity', originalFine.length > 0 && retainedDuringMotion > 0,
+      `${retainedDuringMotion}/${originalFine.length} original fine tiles remain presented during motion`)
+    check('interaction_imagery_progress', completedDuringMotion > 0 &&
+      runtime.state().frame.sequence > continuitySequence,
+    `${completedDuringMotion} imagery snapshots completed while terrain and camera continued updating`)
     const beforeBurst = runtime.state().frame.sequence
     const zoomView = viewer.camera.getView()
     zoomView.rangeMeters = manifest.transform.radius + 300000

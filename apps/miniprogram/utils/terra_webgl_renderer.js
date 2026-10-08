@@ -2460,7 +2460,7 @@ class TerraWebGlRenderer {
   }
 
   currentTargetGeometryReady() {
-    return this.currentSelectionReady() && (!this.options.workerPlanning || this.terrainBoundImagery || Boolean(this.current.imageryPlan)) && Boolean(this.current && this.current.draws.some(draw =>
+    return this.currentSelectionReady() && Boolean(this.current && this.current.draws.some(draw =>
       !(draw.flags & DRAW_FLAG_COVERAGE))) &&
       this.missingCurrentGeometryCount() === 0 &&
       this.omittedCurrentGeometryCount() === 0
@@ -2522,7 +2522,12 @@ class TerraWebGlRenderer {
           if (geometry) this.requestPartitionSet(geometry, [cell])
         }
       })
-      if (!compatible) return false
+      if (!compatible) {
+        // The owned CPU copies and uploaded geometry may advance the native
+        // cut even while the visible cut waits for compatible fine partitions.
+        this.notifyPresented()
+        return false
+      }
     }
     if (this.displaySurface &&
       this.displaySurface.current === this.current &&
@@ -2554,7 +2559,7 @@ class TerraWebGlRenderer {
 
   notifyPresented() {
     if (!this.current || !this.current.meshResources ||
-        !this.displaySurface || this.displaySurface.current !== this.current ||
+        !this.displaySurface ||
         !this.currentGeometryReady() ||
         this.presentedSequence === this.current.frame.sequence) return
     this.presentedSequence = this.current.frame.sequence
@@ -2578,8 +2583,32 @@ class TerraWebGlRenderer {
 
   setImageryPlan(sequence, plan, measurements) {
     if (!this.current || this.current.frame.sequence !== sequence) return false
-    this.current.imageryPlan = plan
-    this.current.workerMeasurements = new Map(measurements.map(m => [m.resourceId, m]))
+    const targets = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE))
+    const targetIds = new Set(targets.map(draw => draw.resourceId))
+    const resources = new Map(targets.map(draw => [draw.geometryKey, draw]))
+    const measuredIds = new Set(measurements.map(m => m.resourceId))
+    const planned = new Set()
+    const draws = plan.draws.filter(draw => resources.has(draw.geometryKey)).map(draw => {
+      planned.add(draw.geometryKey)
+      return draw
+    })
+    targets.forEach(draw => {
+      if (planned.has(draw.geometryKey)) return
+      const source = Object.assign({}, draw.texture, {matrix: draw.texture.level +
+        (Number(this.options.textureDescriptor && this.options.textureDescriptor.matrix_level_offset) || 0)})
+      let root = source
+      while (root.level > 0) root = parentTextureTile(root)
+      const t = textureCellTransform(source, root)
+      draws.push(Object.assign({}, draw, {texture: root, sourceTexture: source,
+        imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
+        imageryCellOffsetY: t.offsetY, imageryClipCell: false}))
+    })
+    this.current.imageryPlan = Object.assign({}, plan, {draws,
+      quality: Object.assign({}, plan.quality, {
+        planningComplete: plan.quality.planningComplete !== false && targets.every(draw =>
+          planned.has(draw.geometryKey) || measuredIds.has(draw.resourceId))})})
+    this.current.workerMeasurements = new Map(measurements.filter(m =>
+      targetIds.has(m.resourceId)).map(m => [m.resourceId, m]))
     this.current.planningSignature = JSON.stringify(this.imageryPlanningOptions())
     this.rebuildImageryDraws()
     this.requestRender()
@@ -2733,16 +2762,18 @@ class TerraWebGlRenderer {
       textureStatsBeforeRender.coverageReady &&
       textureStatsBeforeRender.targetMissing === 0 &&
       textureStatsBeforeRender.failed === 0
-    const previewCoverage = !this.currentSelectionReady() || (!surface.useGeometryCoverage &&
+    const previewCoverage = surface.useGeometryCoverage ||
+      this.options.workerPlanning && !this.terrainBoundImagery && !current.imageryPlan ||
+      !this.currentSelectionReady() || (!surface.useGeometryCoverage &&
       (this.plannedCameraVersion !== this.cameraVersion || surface.current !== current))
     const geometryCoverageDraws = surface.useGeometryCoverage || previewCoverage
       ? (surface.geometryCoverageDraws || []) : []
     const imageryCoverageDraws = this.mode === 'texture' &&
       !targetTexturesReady ? (surface.coverageDraws || []) : []
-    const targetTerrainDraws = surface.useGeometryCoverage && this.currentSelectionReady() ? [] : (this.mode === 'texture'
+    const targetTerrainDraws = this.mode === 'texture'
       ? this.presentationDraws(surface.renderDraws)
       : surface.current.draws.filter((draw) =>
-        (draw.flags & DRAW_FLAG_COVERAGE) === 0))
+        (draw.flags & DRAW_FLAG_COVERAGE) === 0)
     let submitted = 0
     const terrainDraws = targetTerrainDraws.concat(geometryCoverageDraws)
       .filter(draw => this.terrainBoundImagery || this.measureDraw(draw).visible)

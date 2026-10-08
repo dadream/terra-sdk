@@ -932,10 +932,10 @@ async function testConfirmedNoData() {
 }
 
 async function testImageryContinuationSurvivesAdmissionChanges() {
-  for (const invalidation of ['admission', 'receipt', 'renderer', 'pending']) {
+  for (const invalidation of ['admission', 'receipt', 'renderer', 'pending', 'moving']) {
     const runtime = Object.create(runtimeModule.TerraGlobeRuntime.prototype)
     Object.assign(runtime, { destroyed: false, paused: false, refreshing: false,
-      cameraPreviewDirty: false, cameraRevision: 1, imageryRevision: 0,
+      cameraPreviewDirty: invalidation === 'moving', cameraRevision: 1, imageryRevision: 0,
       imageryContinuationTimer: null, imageryRefreshing: false, imageryRefreshPending: false,
       meshFrames: { candidate: null, presented: { frame: { sequence: 1 } } } })
     let admissionRevision = 0, calls = 0, applied = 0
@@ -954,20 +954,42 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
       if (calls === 1) {
         if (invalidation === 'pending') return {sequence, pending: true}
         if (invalidation === 'admission') admissionRevision++
+        if (invalidation === 'moving') runtime.cameraRevision++
         if (invalidation === 'receipt') runtime.meshFrames.presented = { frame: { sequence: 2 } }
       }
-      return { sequence, measurements: [], imageryPlan: { quality: { planningComplete: true } } }
+      return { sequence, measurements: [], imageryPlan: {draws: [], quality: { planningComplete: true } } }
     } }
     await runtime.refreshImagery()
     await settle(40)
     runtime.destroyed = true
     if (runtime.imageryContinuationTimer !== null) clearTimeout(runtime.imageryContinuationTimer)
-    assert.strictEqual(calls, 2, `${invalidation} must reschedule without a terrain response`)
-    assert.strictEqual(applied, 1)
+    assert.strictEqual(calls, invalidation === 'admission' ? 1 : 2,
+      `${invalidation} must retain progress without waiting for terrain I/O or pointer settling`)
+    assert.strictEqual(applied, ['receipt', 'moving'].includes(invalidation) ? 2 : 1)
   }
 }
 
+async function testContinuousCameraRefresh() {
+  const runtime = Object.create(runtimeModule.TerraGlobeRuntime.prototype)
+  Object.assign(runtime, {destroyed: false, paused: false, interactionActive: false,
+    cameraRefreshTimer: null, cameraSettleDelayMs: 15})
+  let input = 0
+  const refreshed = []
+  runtime.previewCamera = () => true
+  runtime.refresh = () => refreshed.push(input)
+  try {
+    for (input = 1; input <= 24; ++input) {
+      runtime.scheduleCameraRefresh()
+      await settle(5)
+    }
+    assert(refreshed.length > 0, 'Continuous wheel input deferred every terrain update until settling')
+    await settle(20)
+    assert(refreshed[refreshed.length - 1] >= 22, 'Coalesced camera refresh did not use the latest input')
+  } finally { runtime.destroyed = true; runtime.cancelCameraRefresh() }
+}
+
 async function main() {
+  await testContinuousCameraRefresh()
   await testWorkerRecoverySchedulesTerrain()
   await testImageryContinuationSurvivesAdmissionChanges()
   testPanProjectionAndClearance()

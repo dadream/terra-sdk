@@ -249,7 +249,75 @@ async function loadAllImages(canvas, startIndex) {
   return index
 }
 
+async function testWorkerFinePresentationContinuity() {
+  const canvas = new FakeCanvas(new FakeGl())
+  canvas.width = canvas.height = 1024
+  const receipts = []
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+      maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+    terrainBoundImagery: false, maximumTextureEntries: 64,
+    textureCacheBytes: 64 * 349524, maximumTextureRequests: 64,
+    maximumTextureRetries: 0, prefetchTextureAncestors: false,
+    onPresented: sequence => receipts.push(sequence)
+  })
+  try {
+    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const coverage = Object.assign({}, target, {flags: 1,
+      texture: {level: 0, matrix: 1, row: 0, column: 1}})
+    const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
+    const resources = new Map([[51, resource]])
+    const indices = new Uint16Array([0,1,2,3])
+    const state = {meshRevision: 1, pendingPriorityUpdateCount: 0}
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      [target, coverage], resources, indices, state)
+    renderer.render()
+    await loadAllImages(canvas)
+    await waitUntil('Fine initial presentation did not settle', () => {
+      renderer.render()
+      return renderer.stats().quality.ready
+    })
+    const fine = Array.from(renderer.presentedTextures.keys())
+    assert(renderer.stats().quality.resolvedLevelMinimum > 0)
+    renderer.options.workerPlanning = true
+    for (let sequence = 2; sequence < 5; ++sequence) {
+      renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true,
+        cameraPosition: [10 + sequence,20,30]}), [target, coverage], resources, indices, state)
+      renderer.render()
+      assert(fine.every(key => renderer.presentedTextures.has(key)),
+        'A pending Worker imagery plan discarded resident fine presentation')
+      assert.strictEqual(renderer.stats().quality.ready, false)
+      assert(canvas.gl.calls.some(call => call.name === 'stencilFunc' && call.args[0] === canvas.gl.EQUAL),
+        'Coarse roots must fill uncovered pixels after fine terrain')
+    }
+    const oldDisplay = renderer.displaySurface
+    const replacement = Object.assign({}, target, {resourceId: 52})
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 5, coverageComplete: true}),
+      [replacement, coverage], new Map([[51, resource], [52, resource]]), indices, {meshRevision: 2})
+    renderer.processUploads(Infinity)
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
+    assert.strictEqual(renderer.displaySurface, oldDisplay)
+    assert(receipts.includes(5), 'Fine partition preparation blocked the owned terrain receipt')
+    await waitUntil('Fine partitions did not prepare the new terrain', () => {
+      renderer.render()
+      return renderer.displaySurface.current === renderer.current
+    })
+    assert(fine.every(key => renderer.presentedTextures.has(key)))
+    const stalePlan = {draws: oldDisplay.renderDraws, levels: new Set(),
+      quality: {planningComplete: true, targetPixelError: 1.25}}
+    renderer.setImageryPlan(5, stalePlan, [])
+    assert(renderer.current.imageryPlan.draws.every(item => item.resourceId === 52),
+      'An old imagery snapshot introduced retired terrain resources')
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false)
+    renderer.render()
+    assert(fine.every(key => renderer.presentedTextures.has(key)))
+  } finally { renderer.destroy() }
+}
+
 async function main() {
+  await testWorkerFinePresentationContinuity()
   assert.strictEqual(rendererModule.isPowerOfTwo(256), true)
   assert.strictEqual(rendererModule.isPowerOfTwo(255), false)
   assert.strictEqual(rendererModule.geometryKey(draw(2)),

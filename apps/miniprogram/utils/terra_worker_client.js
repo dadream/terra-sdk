@@ -117,13 +117,14 @@ class TerrainWorkerClient {
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
   async partitionSurface(resourceId, cells) {
-    const result = await this.send({ type: 'partition', resourceId, cells, viewRevision: this.viewRevision })
-    return result.superseded ? [] : result
+    const result = await this.send({ type: 'partition', resourceId, cells })
+    return result && result.superseded ? [] : result
   }
 
   planImagery(sequence, imagery) {
     return this.send({ type: 'imagery', sequence, imagery, viewRevision: this.viewRevision,
-      camera: Object.assign({}, this.camera, this.target), viewport: this.viewport })
+      camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
+      snapshot: this.getCameraSnapshot() })
   }
 
   async step(threshold, budget, frames, imagery) {
