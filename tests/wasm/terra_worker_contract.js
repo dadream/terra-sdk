@@ -36,6 +36,7 @@ async function main() {
   try {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
+    client.wasmBytes = bytes.slice(0)
     await client.send({ type: 'initialize', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await client.loadManifest(manifest)
@@ -61,10 +62,17 @@ async function main() {
     const imagery = { descriptor: manifest.texture, targetPixelError: 1.25,
       maximumTextures: 64, maximumDraws: 256, devicePixelRatio: 1 }
     const stepFrame = () => client.step(1, budget, frames, imagery)
+    const planFrame = async (sequence, options) => {
+      for (let round = 0; round < 2048; ++round) {
+        const result = await client.planImagery(sequence, options)
+        if (!result.pending) return result
+      }
+      throw new Error('Bounded imagery measurements did not converge')
+    }
     let packet = await stepFrame()
-    assert.strictEqual(packet.updateState.pendingPriorityUpdateCount, 0,
-      "Worker should finish the short retained-cut scan before publishing imagery")
-    assert(packet.frame.sequence >= 4, "Worker did not advance the bounded native scan")
+    assert(packet.updateState.priorityUpdateCount <= 2,
+      'Publication must respect the native priority batch limit')
+    assert(packet.frame.sequence >= 1, 'Worker did not publish terrain before imagery work')
     // No second cut may replace an unacknowledged display candidate.
     await assert.rejects(client.step(1, budget, frames), /awaiting presentation/)
     await assert.rejects(client.presentFrame(packet.frame.sequence + 1), /Stale Worker/)
@@ -88,10 +96,12 @@ async function main() {
       if (packet.frame.decisionsComplete) break
     }
     assert(packet.frame.decisionsComplete && packet.frame.coverageComplete)
-    assert(packet.imageryPlan && packet.imageryPlan.quality.spatialCut,
+    assert.strictEqual(packet.imageryPlan, undefined, 'Terrain publication waited for an imagery cut')
+    const initialPlan = await planFrame(packet.frame.sequence, imagery)
+    assert(initialPlan.imageryPlan && initialPlan.imageryPlan.quality.spatialCut,
       'The Worker must calculate the imagery cut')
-    assert.strictEqual(packet.imageryPlan.quality.planner, 'terra-core')
-    assert(packet.imageryPlan.quality.selectedTextureCount <= imagery.maximumTextures)
+    assert.strictEqual(initialPlan.imageryPlan.quality.planner, 'terra-core')
+    assert(initialPlan.imageryPlan.quality.selectedTextureCount <= imagery.maximumTextures)
     assert.strictEqual(frames.resources.size, 16)
     const copied = frames.copiedBytes
     packet = await stepFrame()
@@ -102,7 +112,7 @@ async function main() {
     await client.presentFrame(packet.frame.sequence)
     frames.present(packet.frame.sequence)
     assert.strictEqual(frames.copiedBytes, copied)
-    await assert.rejects(client.step(1, budget, frames, Object.assign({}, imagery, {
+    await assert.rejects(planFrame(packet.frame.sequence, Object.assign({}, imagery, {
       descriptor: Object.assign({}, imagery.descriptor, { maximum_level: 29 })
     })), /imagery cut|terra_(plan|begin)_imagery/)
     packet = await stepFrame()
@@ -110,14 +120,14 @@ async function main() {
     await client.presentFrame(packet.frame.sequence)
     frames.present(packet.frame.sequence)
     assert.strictEqual(packet.additions.length, 0,
-      'A failed plan must release its candidate and preserve displayed resources')
-    const independent = await client.planImagery(packet.frame.sequence,
+      'A failed imagery plan must preserve displayed terrain resources')
+    const independent = await planFrame(packet.frame.sequence,
       Object.assign({}, imagery, { maximumTextures: 128 }))
     assert.strictEqual(independent.sequence, packet.frame.sequence)
     assert(independent.imageryPlan.quality.selectedTextureCount <= 128)
     let progressive = independent, continuations = 0
     while (progressive.imageryPlan.quality.planningComplete === false) {
-      progressive = await client.planImagery(packet.frame.sequence, Object.assign({}, imagery, { maximumTextures: 128 }))
+      progressive = await planFrame(packet.frame.sequence, Object.assign({}, imagery, { maximumTextures: 128 }))
       assert(++continuations < 256, 'Independent imagery did not converge')
     }
     assert(progressive.imageryPlan.quality.meetsTarget || progressive.imageryPlan.quality.limitedByBudget,

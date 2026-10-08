@@ -42,7 +42,9 @@ class TerrainWorkerHost {
         // Finish a bounded number of priority batches before paying for imagery
         // measurement and GPU publication. Yield between every native batch so
         // receipt and latest-camera messages can interrupt this work.
-        for (let round = 1; round < 8 && result.updateState.pendingPriorityUpdateCount > 0; ++round) {
+        const batchStarted = Date.now()
+        for (let round = 1; round < 8 && Date.now() - batchStarted < 4 &&
+          result.updateState.pendingPriorityUpdateCount > 0; ++round) {
           this.frames.discard(result.frame.sequence)
           if (this.yieldWork) await this.yieldWork()
           else await new Promise(resolve => setTimeout(resolve, 0))
@@ -53,7 +55,7 @@ class TerrainWorkerHost {
         // Priority-only work can continue in the background without another GPU
         // receipt for the same content and camera. Keep each native batch bounded
         // and stop as soon as a new mesh, view, or request needs publication.
-        for (let round = 1; round < 8 && displayed && result.updateState.budgetExhausted &&
+        for (let round = 1; round < 8 && Date.now() - batchStarted < 4 && displayed && result.updateState.budgetExhausted &&
           !result.frame.requestCount && result.updateState.meshRevision === displayed.updateState.meshRevision &&
           result.frame.projectionView.every((v, i) => v === displayed.frame.projectionView[i]) &&
           result.frame.cameraPosition.every((v, i) => v === displayed.frame.cameraPosition[i]); ++round) {
@@ -68,7 +70,8 @@ class TerrainWorkerHost {
         const prepared = new Set()
         let started = Date.now()
         for (const draw of result.draws) {
-          draw.geometryKey = `mesh:${draw.resourceId}`
+          draw.workerGeneration = message.generation || 0
+          draw.geometryKey = `mesh:${message.generation || 0}:${draw.resourceId}`
           if (prepared.has(draw.resourceId)) continue
           prepared.add(draw.resourceId)
           const resource = result.resources.get(draw.resourceId)
@@ -86,10 +89,11 @@ class TerrainWorkerHost {
             started = Date.now()
           }
         }
-        const { imageryPlan, measurements } = await this.planImagery(result, message)
         const frame = Object.assign({}, result.frame, {
           projectionView: result.frame.projectionView.slice(), cameraPosition: result.frame.cameraPosition.slice() })
-        return { frame, draws: result.draws, updateState: result.updateState, imageryPlan, measurements,
+        // Publish terrain and its I/O immediately. Imagery has its own bounded
+        // continuation and must not hold up a display receipt or data request.
+        return { frame, draws: result.draws, updateState: result.updateState,
           requests: this.abi.getRequests(), additions,
           indices: message.needsIndices ? result.indices.slice() : null,
           memoryBytes: this.abi.memoryBytes() }
@@ -111,9 +115,13 @@ class TerrainWorkerHost {
       return true
     }
     if (message.type === 'partition') {
+      this.checkView(message)
       const resource = this.frames.resources.get(message.resourceId)
       common.invariant(resource && resource.model, 'Partition mesh resource is unavailable')
-      return surfacePlan.partitionSurfaceAsync(resource.model, message.cells, this.yieldWork)
+      return surfacePlan.partitionSurfaceAsync(resource.model, message.cells, async () => {
+        if (this.yieldWork) await this.yieldWork()
+        this.checkView(message)
+      })
     }
     if (message.type === 'discard') {
       if (this.planSequence === message.sequence) this.clearPlanning()
@@ -148,6 +156,7 @@ class TerrainWorkerHost {
   }
 
   async planImagery(result, message) {
+    const sliceStarted = Date.now()
     let imageryPlan = null, measurements = []
     this.checkView(message)
     const yieldWork = async () => {
@@ -171,39 +180,67 @@ class TerrainWorkerHost {
       let sourceDraws = this.imagerySourceDraws, measured = this.imageryMeasurements
       const measurementSignature = JSON.stringify([message.camera,
         message.viewport, descriptor, message.imagery.devicePixelRatio])
-      if (measurementSignature !== this.measurementSignature ||
+      if (this.measurementJob || measurementSignature !== this.measurementSignature ||
           result.updateState.meshRevision !== this.measurementMeshRevision) {
-        const context = surfacePlan.projectionContext(result.frame,
-          Object.assign({}, message.viewport, { devicePixelRatio: message.imagery.devicePixelRatio }),
-          require('./terra_webgl_renderer').invertMatrix4(result.frame.projectionView))
-        measured = measurementSignature === this.measurementSignature && measured ? measured : new Map()
+        const jobSignature = JSON.stringify([measurementSignature, result.updateState.meshRevision])
+        if (!this.measurementJob || this.measurementJob.signature !== jobSignature) {
+          if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
+          measured = measurementSignature === this.measurementSignature && measured ? measured : new Map()
+          this.measurementJob = { signature: jobSignature, index: 0, measured,
+            context: surfacePlan.projectionContext(result.frame,
+              Object.assign({}, message.viewport, { devicePixelRatio: message.imagery.devicePixelRatio }),
+              require('./terra_webgl_renderer').invertMatrix4(result.frame.projectionView)) }
+          this.imageryMeasurements = measured
+          this.measurementSignature = measurementSignature
+        }
+        const job = this.measurementJob
+        measured = job.measured
         // Immutable content IDs keep their measured surface when another patch
         // refines. Retain only resources still owned by the two display cuts.
         for (const id of measured.keys()) if (!this.frames.resources.has(id)) measured.delete(id)
         sourceDraws = result.draws.filter(draw => !(draw.flags & 1)).map(draw =>
           Object.assign({}, draw, { texture: Object.assign({}, draw.texture,
             { matrix: draw.texture.level + descriptor.matrix_level_offset }) }))
-        let started = Date.now()
-        for (const draw of sourceDraws) {
-          if (measured.has(draw.resourceId)) continue
+        while (job.index < sourceDraws.length) {
+          const draw = sourceDraws[job.index]
+          if (measured.has(draw.resourceId)) { ++job.index; continue }
           const model = result.resources.get(draw.resourceId).model
-          measured.set(draw.resourceId, Object.assign(
-            await surfacePlan.measureSurfaceAsync(model, draw.origin, context, yieldWork), { bounds: model.bounds, model }))
-          if (Date.now() - started >= 4) { await yieldWork(); started = Date.now() }
+          if (!job.work) job.work = surfacePlan.surfaceMeasurements(model, draw.origin, job.context)
+          const next = job.work.next()
+          if (next.done) {
+            measured.set(draw.resourceId, Object.assign(next.value, { bounds: model.bounds, model }))
+            job.work = null; ++job.index
+          }
+          if (Date.now() - sliceStarted >= 4) return { pending: true }
         }
+        this.measurementJob = null
+        this.imagerySourceDraws = sourceDraws
+        this.imageryMeasurements = measured
+        this.measurementSignature = measurementSignature
+        this.measurementMeshRevision = result.updateState.meshRevision
       }
       if (admissionChanged) {
         if (this.abi.acceptImagery) this.abi.acceptImagery(null, ++this.admissionEpoch)
         this.admissionSignature = admissionSignature
       }
       const measure = draw => measured.get(draw.resourceId)
-      imageryPlan = this.abi.imageryLayout
+      if (this.partitionFit && this.partitionFit.signature !== admissionSignature) {
+        this.partitionFit.work.return(); this.partitionFit = null
+      }
+      imageryPlan = this.partitionFit ? this.partitionFit.plan : this.abi.imageryLayout
         ? await (this.abi.planImageryAsync || this.abi.planImagery).call(this.abi, sourceDraws, measure,
           Object.assign({}, message.imagery, { maximumRounds: 1, continuation: same, yieldWork }))
         : planImageryFrontier(result.frame, sourceDraws, null, null, message.viewport, descriptor,
           Object.assign({}, message.imagery, { previousLevels: this.imageryLevels, measureDraw: measure }))
-      imageryPlan = await surfacePlan.fitImageryPartitionBudgetAsync(imageryPlan, message.imagery,
-        draw => result.resources.get(draw.resourceId).model, yieldWork)
+      if (!this.partitionFit) this.partitionFit = { signature: admissionSignature, plan: imageryPlan,
+        work: surfacePlan.fitPartitionSteps(imageryPlan, message.imagery,
+          draw => result.resources.get(draw.resourceId).model) }
+      if (Date.now() - sliceStarted >= 4) return { pending: true }
+      for (;;) {
+        const next = this.partitionFit.work.next()
+        if (next.done) { imageryPlan = next.value; this.partitionFit = null; break }
+        if (Date.now() - sliceStarted >= 4) return { pending: true }
+      }
       this.checkView(message)
       if (imageryPlan.quality.planningComplete !== false && this.abi.acceptImagery) {
         this.abi.acceptImagery(imageryPlan, this.admissionEpoch)
@@ -231,6 +268,10 @@ class TerrainWorkerHost {
   }
 
   clearPlanning() {
+    if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
+    if (this.partitionFit) this.partitionFit.work.return()
+    this.measurementJob = null
+    this.partitionFit = null
     this.planSequence = null
     this.planningSignature = null
     this.lastImageryPlan = null
@@ -270,20 +311,14 @@ function install(scope, options) {
     }
   }
   const drainControls = async () => {
-    if (draining) {
-      // Data and receipts may interrupt a partition batch; a second partition
-      // cannot recursively enter the same cache job.
-      for (;;) {
-        const index = controls.findIndex(m => m.type !== 'partition')
-        if (index < 0) return
-        await respond(controls.splice(index, 1)[0])
-      }
-    }
+    if (draining) return
     draining = true
     try {
+      const started = Date.now()
       while (controls.length) {
-        const urgent = controls.findIndex(m => m.type !== 'partition')
+        const urgent = controls.findIndex(m => m.type === 'present' || m.type === 'discard')
         await respond(controls.splice(urgent < 0 ? 0 : urgent, 1)[0])
+        if (Date.now() - started >= 4) break
       }
     } finally { draining = false }
   }
@@ -297,7 +332,10 @@ function install(scope, options) {
     try {
       while (work.length || controls.length) {
         await drainControls()
-        if (work.length) await respond(work.shift())
+        if (work.length) {
+          const terrain = work.findIndex(m => m.type === 'step')
+          await respond(work.splice(terrain < 0 ? 0 : terrain, 1)[0])
+        }
       }
     } finally { running = false }
   }
@@ -307,7 +345,7 @@ function install(scope, options) {
       host.latestViewRevision = Math.max(host.latestViewRevision, message.revision)
       return
     }
-    const control = ['present', 'discard', 'partition'].includes(message.type) ||
+    const control = ['present', 'discard'].includes(message.type) ||
       message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere'].includes(message.method)
     ;(control ? controls : work).push(message)
     pump()

@@ -5,6 +5,7 @@ const { MeshFrames } = require('./terra_mesh_frames')
 const ground = require('./terra_ground')
 const { cameraSnapshot } = require('./terra_camera_snapshot')
 const { textureCellTransform } = require('./terra_texture_tiles')
+const surfacePlan = require('./terra_surface_plan')
 
 const STATUS_OK = 0
 const STATUS_BUFFER_TOO_SMALL = 6
@@ -1199,7 +1200,10 @@ class TerraGlobeRuntime {
       partitionSurface: (this.options.workerUrl &&
         (this.options.workerFactory || typeof Worker !== 'undefined')) ||
         (this.options.abi && this.options.abi.isWorker)
-        ? (resourceId, cells) => this.abi.partitionSurface(resourceId, cells) : null,
+        ? (resourceId, cells, geometry) => geometry && this.abi.generation !== undefined &&
+          geometry.key !== `mesh:${this.abi.generation}:${resourceId}`
+          ? surfacePlan.partitionSurfaceAsync(geometry.model, cells)
+          : this.abi.partitionSurface(resourceId, cells) : null,
       planImagery: (draws, measure, options) => this.abi && this.abi.imageryLayout && !this.abi.isWorker
         ? this.abi.planImagery(draws, measure, options) : null,
       requestRender: () => this.scheduleRender(),
@@ -1250,15 +1254,7 @@ class TerraGlobeRuntime {
       this.abi = this.options.abi
     } else if (this.options.workerUrl &&
         (this.options.workerFactory || typeof Worker !== 'undefined')) {
-      this.abi = await require('./terra_worker_client').TerrainWorkerClient.create({
-        workerUrl: this.options.workerUrl, wasmUrl: this.options.wasmUrl,
-        workerFactory: this.options.workerFactory,
-        onError: error => {
-          this.lastError = common.redactSensitiveText(error.message || String(error))
-          this.diagnostic('terrain_worker_failed', { message: this.lastError })
-          this.publishState()
-        }
-      })
+      this.abi = await this.createWorker()
     } else {
       const module = this.options.terraModule || (this.options.wasmUrl
         ? await wasmLoader.instantiateTerraWasmBytes(await (await fetch(this.options.wasmUrl)).arrayBuffer())
@@ -1276,6 +1272,88 @@ class TerraGlobeRuntime {
     this.applyAtmosphere()
     this.camera = this.createInitialCamera()
     this.refresh()
+  }
+
+  createWorker(wasmBytes) {
+    return require('./terra_worker_client').TerrainWorkerClient.create({
+      workerUrl: this.options.workerUrl, wasmUrl: this.options.wasmUrl,
+      workerFactory: this.options.workerFactory,
+      workerTimeoutMs: this.options.workerTimeoutMs,
+      wasmBytes: wasmBytes && wasmBytes.slice(0),
+      onFatal: error => { this.recoverWorker(error) },
+      onError: error => {
+        this.lastError = common.redactSensitiveText(error.message || String(error))
+        this.diagnostic('terrain_worker_failed', { message: this.lastError })
+        this.publishState()
+      }
+    })
+  }
+
+  async recoverWorker(error) {
+    if (this.destroyed || this.workerRecovering || !this.abi || !this.abi.destroyed) return
+    this.lastError = common.redactSensitiveText(error.message || String(error))
+    this.diagnostic('terrain_worker_failed', { message: this.lastError })
+    if (Date.now() - (this.workerRecoveryAt || 0) > 30000) this.workerRecoveryCount = 0
+    const old = this.abi
+    this.workerRecovering = true
+    this.scheduler.pause()
+    this.scheduler.clear()
+    this.desiredRequests.clear()
+    this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
+    this.terrainRetryTimers.clear()
+    this.cancelCameraRefresh(); this.cancelTerrainRefresh(); this.cancelInteractionRefresh()
+    clearTimeout(this.imageryContinuationTimer)
+    this.imageryContinuationTimer = null
+    let next
+    try {
+      // Termination rejects all old RPCs. Let their finally blocks finish before
+      // replacing ownership; retain the renderer's last CPU/GPU display cut.
+      while (this.refreshing || this.imageryRefreshing || this.presentingSequence) {
+        await new Promise(resolve => setTimeout(resolve, 0))
+        if (this.destroyed) return
+      }
+      while ((this.workerRecoveryCount || 0) < 3 && !this.destroyed) {
+        this.workerRecoveryAt = Date.now()
+        this.workerRecoveryCount = (this.workerRecoveryCount || 0) + 1
+        await new Promise(resolve => setTimeout(resolve, this.workerRecoveryCount * 100))
+        if (this.destroyed) return
+        try {
+          next = await this.createWorker(old.wasmBytes)
+          await next.loadManifest(this.manifest)
+          break
+        } catch (failure) {
+          if (next) next.destroy()
+          next = null
+          this.lastError = common.redactSensitiveText(failure.message || String(failure))
+        }
+      }
+      if (!next || this.destroyed) { if (next) next.destroy(); return }
+      this.abi = next
+      this.abi.setViewport(this.budget.physicalWidth, this.budget.physicalHeight, this.fovRadians)
+      this.meshFrames.clear()
+      this.presentedFrame = null; this.presentedSurface = null
+      this.lastFrame = null; this.lastSurface = null
+      this.failedRequests.clear(); this.failureExpiry.clear(); this.retries.clear()
+      if (this.renderer.resetWorker) this.renderer.resetWorker()
+      this.configureAbi(); this.applyAtmosphere()
+      this.refreshPending = true
+      this.imageryRefreshPending = false
+      this.lastError = ''
+      this.diagnostic('terrain_worker_recovered', { attempt: this.workerRecoveryCount })
+    } catch (failure) {
+      if (next) next.destroy()
+      this.lastError = common.redactSensitiveText(failure.message || String(failure))
+    } finally {
+      this.workerRecovering = false
+      if (!this.destroyed && !this.abi.destroyed && !this.paused) {
+        this.scheduler.resume()
+        this.refreshPending = false
+        this.scheduleRefresh()
+      }
+      if (!this.destroyed && this.abi.destroyed) this.diagnostic('terrain_worker_recovery_failed',
+        {message: this.lastError, attempts: this.workerRecoveryCount || 0})
+      if (!this.destroyed) this.publishState()
+    }
   }
 
   validateRuntimeManifest(rawManifest) {
@@ -1815,6 +1893,11 @@ class TerraGlobeRuntime {
 
   retryFailed() {
     common.invariant(!this.destroyed, 'Terra globe runtime is destroyed')
+    if (this.abi && this.abi.isWorker && this.abi.destroyed) {
+      this.workerRecoveryCount = 0
+      this.recoverWorker(new Error('Retry terrain Worker'))
+      return true
+    }
     const terrainFailures = Array.from(this.failedRequests.entries())
     const terrainRetry = terrainFailures.length || this.retries.size
     const textureRetry = this.renderer &&
@@ -2054,7 +2137,7 @@ class TerraGlobeRuntime {
   }
 
   async refreshImagery() {
-    if (this.destroyed || this.paused) return
+    if (this.destroyed || this.paused || this.workerRecovering || this.abi && this.abi.destroyed) return
     if (!this.abi || !this.abi.isWorker || !this.renderer.setImageryPlan) {
       this.cameraSignature = ''
       this.scheduleRefresh()
@@ -2074,6 +2157,7 @@ class TerraGlobeRuntime {
     try {
       const result = await this.abi.planImagery(surface.frame.sequence, options)
       if (result.superseded) { this.imageryRefreshPending = true; return }
+      if (result.pending) { this.scheduleImageryContinuation(); return }
       if (this.destroyed || this.paused) return
       if (revision !== this.cameraRevision || source !== (this.imageryRevision || 0) ||
           (surface !== this.meshFrames.presented && surface !== this.meshFrames.candidate) ||
@@ -2091,7 +2175,10 @@ class TerraGlobeRuntime {
       if (result.imageryPlan && result.imageryPlan.quality.planningComplete === false) this.scheduleImageryContinuation()
       this.scheduleRender()
     } catch (error) {
-      if (!this.destroyed) this.diagnostic('imagery_refresh_failed', { message: error.message })
+      if (!this.destroyed && !this.workerRecovering) {
+        this.diagnostic('imagery_refresh_failed', { message: error.message })
+        if (!this.abi.destroyed) this.scheduleImageryContinuation()
+      }
     } finally {
       this.imageryRefreshing = false
       if (this.imageryRefreshPending && !this.destroyed && !this.paused) this.refreshImagery()
@@ -2099,7 +2186,7 @@ class TerraGlobeRuntime {
   }
 
   async refresh() {
-    if (this.destroyed) {
+    if (this.destroyed || this.workerRecovering || this.abi && this.abi.destroyed) {
       return
     }
     this.cancelCameraRefresh()
@@ -2178,7 +2265,7 @@ class TerraGlobeRuntime {
         this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
           meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements)
         if (draws.length === 0) this.presentMeshFrame(frame.sequence)
-        if (meshFrame.imageryPlan && meshFrame.imageryPlan.quality.planningComplete === false) this.imageryRefreshPending = true
+        if (this.abi.isWorker && this.renderer.setImageryPlan) this.imageryRefreshPending = true
       } else {
         this.renderer.setFrame(frame, draws, positions, textureUv, indices)
       }
@@ -2191,8 +2278,8 @@ class TerraGlobeRuntime {
       recordTiming(this.performanceStats.fullUpdate,
         monotonicNow() - startedAt)
       this.scheduleRender()
-      if (frame.decisionsComplete === false &&
-        requests.length === 0) {
+      if (frame.decisionsComplete === false && (requests.length === 0 || meshFrame &&
+        (meshFrame.updateState.pendingPriorityUpdateCount > 0 || meshFrame.updateState.budgetExhausted))) {
         this.scheduleRefresh()
       }
       this.publishState()
@@ -2375,9 +2462,11 @@ class TerraGlobeRuntime {
       const cached = this.recordCache.get(key)
       if (cached) {
         if (this.abi.isWorker) {
+          const owner = this.abi
           this.scheduler.enqueue(key, () => ({
-            promise: this.abi.submitRecord(request.kind, request.key, cached)
+            promise: owner.submitRecord(request.kind, request.key, cached)
               .then(() => this.scheduleTerrainRefresh()).catch(error => {
+                if (owner !== this.abi || owner.destroyed) return
                 this.recordCache.delete(key)
                 this.handleTerrainFailure(key, request, this.cameraRevision, error)
               }), abort() {}
@@ -2414,6 +2503,7 @@ class TerraGlobeRuntime {
   }
 
   startTerrainRequest(key, request, revision) {
+    const owner = this.abi
     const endpoint = request.kind === REQUEST_ROOT
       ? this.manifest.rootEndpoint
       : this.manifest.detailEndpoint
@@ -2453,14 +2543,15 @@ class TerraGlobeRuntime {
       }
       const bytes = common.validateRecordPayload(response.data, response.header)
       this.recordCache.set(key, bytes.slice(), bytes.byteLength)
-      if (!this.desiredRequests.has(key)) {
+      if (!this.desiredRequests.has(key) || owner !== this.abi || owner.destroyed) {
         return
       }
       await this.abi.submitRecord(request.kind, request.key, bytes)
       this.retries.delete(key)
       this.scheduleTerrainRefresh()
-    }).catch((error) => this.handleTerrainFailure(
-      key, request, revision, error))
+    }).catch((error) => {
+      if (owner === this.abi && !owner.destroyed) this.handleTerrainFailure(key, request, revision, error)
+    })
     // Keep the request slot until decode/submission finishes in the Worker;
     // otherwise fast network completions can queue unbounded record copies.
     return { promise: submitted, abort: () => task.abort() }

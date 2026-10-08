@@ -298,6 +298,8 @@
         expectedDraws < requiredDraws ||
         renderer.draws.submitted !== expectedDraws ||
         !renderer.quality.geometryCoverageReady ||
+        !renderer.quality.terrainSelectionCurrent || renderer.quality.provisional ||
+        renderer.quality.planningComplete !== true ||
         !renderer.quality.cameraCurrent || runtime.refreshing || runtime.meshFrames.candidate ||
         (!allowProgressiveImagery &&
           renderer.transition.displayingPreviousFrame) ||
@@ -600,6 +602,57 @@
     }
     check('replay_memory_plateau', replayMemory[7] <= Math.max(...replayMemory.slice(0, 4)),
       replayMemory.join(','))
+
+    // Unlike the settled replays, these bursts reverse direction without
+    // waiting for either terrain or imagery. DOM wheel handling is verified
+    // separately in the deployed demo; here exercise the public SDK camera.
+    terrainFrozen = false
+    const beforeBurst = runtime.state().frame.sequence
+    const zoomView = viewer.camera.getView()
+    zoomView.rangeMeters = manifest.transform.radius + 300000
+    zoomView.tiltDegrees = 76.3; zoomView.headingDegrees = 14.5
+    viewer.camera.setView(zoomView)
+    let minimumRange = Infinity, maximumRange = 0, minimumClearance = Infinity
+    for (const direction of [-1, 1, -1, 1]) {
+      for (let i = 0; i < 30; ++i) {
+        viewer.camera.zoomBy(Math.exp(direction * 0.288))
+        const range = viewer.camera.getView().rangeMeters
+        minimumRange = Math.min(minimumRange, range); maximumRange = Math.max(maximumRange, range)
+        const ground = runtime.state().cameraGround
+        if (ground && ground.terrainSampleAvailable) minimumClearance = Math.min(minimumClearance,
+          ground.eyeHeightMeters - ground.terrainHeightMeters)
+        await wait(25)
+      }
+    }
+    const afterBurst = await waitForRenderedFrame(beforeBurst, 1, progressiveImagery)
+    // The synthetic mountain fixture can force a higher range than sea-level
+    // minimum. Verify approach to the actual DEM as well as wide ascent.
+    check('rapid_zoom_range', minimumRange < manifest.transform.radius + 100000 &&
+      minimumClearance < 1000 && maximumRange > manifest.transform.radius * 4,
+    `${minimumRange} .. ${maximumRange}; ground clearance ${minimumClearance}`)
+    check('rapid_zoom_progress', afterBurst.frame.sequence > beforeBurst && !runtime.abi.destroyed,
+      'Continuous near-ground descent, ascent, and reversal keep updating')
+    check('rapid_zoom_coverage', afterBurst.renderer.textures.missingRatio === 0 &&
+      afterBurst.renderer.quality.geometryCoverageReady, 'Rapid zoom retains complete displayed coverage')
+
+    const failedWorker = runtime.abi
+    const oldDisplay = runtime.renderer.displaySurface
+    failedWorker.worker.onerror({message: 'injected Worker failure'})
+    check('worker_failure_preserves_display', runtime.renderer.displaySurface === oldDisplay,
+      'Worker termination retains the displayed GPU cut')
+    await waitFor('Worker reconstruction', () => runtime.abi !== failedWorker &&
+      !runtime.workerRecovering, 8000)
+    const recovered = await waitForRenderedFrame(undefined, 1, progressiveImagery)
+    check('worker_recovery_progress', runtime.lastFrame.coverageComplete &&
+      failedWorker.destroyed && runtime.abi.generation !== failedWorker.generation,
+      'Reconstruction reloads the manifest, replays requested cached records, and publishes a new cut')
+    check('worker_recovery_ownership', Array.from(runtime.renderer.current.draws).every(draw =>
+      draw.geometryKey.startsWith(`mesh:${runtime.abi.generation}:`)),
+      'New Worker content IDs cannot collide with retained geometry')
+    check('worker_partition_owner', runtime.renderer.geometry.values().filter(geometry =>
+      geometry.key.startsWith(`mesh:${runtime.abi.generation}:`)).every(geometry =>
+      Number.isInteger(geometry.resourceId) && geometry.resourceId > 0),
+    'GPU resources retain native mesh IDs for Worker partition scheduling')
     viewer.pause()
     const pausedAttempts = Array.from(requestAttempts.values()).reduce((a, b) => a + b, 0)
     await wait(100)
@@ -608,9 +661,10 @@
     viewer.resume()
     terrainFrozen = false
 
+    const beforeReset = runtime.state().frame.sequence
     viewer.camera.reset()
-    await waitForRenderedFrame(top.state.frame.sequence, 1, { requireStableTerrain: true })
-    check('reset_sequence', runtime.state().frame.sequence > top.state.frame.sequence,
+    await waitForRenderedFrame(beforeReset, 1, { requireStableTerrain: true })
+    check('reset_sequence', runtime.state().frame.sequence > beforeReset,
       'SDK frame sequence advanced')
     const reset = await capture('reset_world')
     check('reset_state',

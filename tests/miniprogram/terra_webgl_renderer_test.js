@@ -1518,6 +1518,7 @@ async function main() {
     'planning imagery with the new camera must not disable coverage while terrain selection is pending')
   assert.strictEqual(meshRenderer.stats().quality.terrainSelectionCurrent, false)
   assert.strictEqual(meshRenderer.stats().quality.geometryTargetComplete, false)
+  assert(receipts.includes(31), 'A safe display receipt must not wait for unfinished terrain priorities')
   meshRenderer.measureDraw = originalMeasure
   meshRenderer.setMeshFrame(Object.assign(frame(), {sequence: 3, cameraPosition: [11, 21, 31]}),
     [meshDraw], resources, indices, meshState)
@@ -1528,7 +1529,7 @@ async function main() {
   assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 3,
     'Keep the displayed mesh while the replacement awaits GPU admission')
   meshRenderer.render()
-  assert.deepStrictEqual(receipts, [1, 2, 3, 4])
+  assert.deepStrictEqual(receipts, [1, 2, 3, 31, 3, 4])
   assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 4)
   const sameCut = meshRenderer.current
   const sameCutUploads = meshGl.calls.filter(call => call.name === 'bufferData').length

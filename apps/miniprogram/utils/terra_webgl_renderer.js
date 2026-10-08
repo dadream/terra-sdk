@@ -321,6 +321,7 @@ function isPowerOfTwo(value) {
 }
 
 function geometryKey(draw) {
+  if (draw.resourceId && draw.workerGeneration !== undefined) return `mesh:${draw.workerGeneration}:${draw.resourceId}`
   if (draw.resourceId) return `mesh:${draw.resourceId}`
   // Submitted terrain records are immutable within a runtime, so the CBDAM
   // patch and fragment identity is also the stable GPU mesh identity.
@@ -2004,7 +2005,8 @@ class TerraWebGlRenderer {
     const fromWorker = this.current && this.current.workerMeasurements &&
       this.current.workerMeasurements.get(draw.resourceId)
     const preview = this.plannedCameraVersion !== this.cameraVersion
-    const measured = preview ? { pixelsPerUv: Infinity, visible: true, centerDistance: 0 } :
+    const measured = preview || this.options.workerPlanning && !this.terrainBoundImagery && !fromWorker
+      ? { pixelsPerUv: Infinity, visible: true, centerDistance: 0 } :
       fromWorker ? Object.assign({}, fromWorker) : geometry && geometry.model && this.projectionContext
       ? surfacePlan.measureSurface(geometry.model, draw.origin, this.projectionContext)
       : { pixelsPerUv: Infinity, visible: true, centerDistance: 0 }
@@ -2019,6 +2021,9 @@ class TerraWebGlRenderer {
   measureTextureDraw(draw, resolvedLevel) {
     const m = this.measureDraw(draw)
     const source = draw.sourceTexture || draw.texture
+    const key = `${common.textureKeyString(source)}:${common.textureKeyString(draw.texture)}:${resolvedLevel}`
+    if (!m.textureErrors) m.textureErrors = new Map()
+    if (m.textureErrors.has(key)) return m.textureErrors.get(key)
     const t = textureCellTransform(source, draw.texture)
     const loU = -t.offsetX / t.scale, hiU = (1 - t.offsetX) / t.scale
     const loV = -t.offsetY / t.scale, hiV = (1 - t.offsetY) / t.scale
@@ -2027,8 +2032,11 @@ class TerraWebGlRenderer {
       return b.maximumU > loU && b.minimumU < hiU && b.maximumV > loV && b.minimumV < hiV
         ? Math.max(maximum, region.pixelsPerUv) : maximum
     }, 0) : m.pixelsPerUv
-    return pixels / ((Number(this.options.textureDescriptor && this.options.textureDescriptor.tile_size) || 256) *
+    const error = pixels / ((Number(this.options.textureDescriptor && this.options.textureDescriptor.tile_size) || 256) *
       Math.pow(2, resolvedLevel - source.level))
+    if (m.textureErrors.size >= 256) m.textureErrors.clear()
+    m.textureErrors.set(key, error)
+    return error
   }
 
   presentationDraws(draws, prepare = true) {
@@ -2126,7 +2134,7 @@ class TerraWebGlRenderer {
       if (job.generation !== this.partitionGeneration ||
           !this.geometryPinnedKeys.has(job.geometry.key)) return null
       return this.options.partitionSurface && job.geometry.resourceId
-        ? this.options.partitionSurface(job.geometry.resourceId, job.cells)
+        ? this.options.partitionSurface(job.geometry.resourceId, job.cells, job.geometry)
         : surfacePlan.partitionSurface(job.geometry.model, job.cells)
     }
     // A single bounded job is in flight. Its results are immutable per mesh and
@@ -2341,7 +2349,19 @@ class TerraWebGlRenderer {
     }, invertMatrix4(this.current.frame.projectionView))
     const corePlan = !this.current.imageryPlan && !this.terrainBoundImagery && this.options.planImagery &&
       this.options.planImagery(targetDraws, draw => this.measureDraw(draw), this.imageryPlanningOptions())
-    let result = this.current.imageryPlan || corePlan || (this.terrainBoundImagery ? refineImageryDraws : planImageryFrontier)(this.current.frame, targetDraws,
+    const provisional = this.options.workerPlanning && !this.terrainBoundImagery && !this.current.imageryPlan ? {
+      draws: targetDraws.map(draw => {
+        let root = draw.texture
+        while (root.level > 0) root = parentTextureTile(root)
+        const t = textureCellTransform(draw.texture, root)
+        return Object.assign({}, draw, { texture: root, sourceTexture: draw.texture,
+          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
+          imageryCellOffsetY: t.offsetY, imageryClipCell: false })
+      }), levels: new Map(), quality: { targetPixelError: this.options.imageryPixelError || 1.25,
+        measuredMaxPixelError: Infinity, desiredDrawCount: targetDraws.length,
+        provisional: true, planningComplete: false, spatialCut: false }
+    } : null
+    let result = this.current.imageryPlan || provisional || corePlan || (this.terrainBoundImagery ? refineImageryDraws : planImageryFrontier)(this.current.frame, targetDraws,
       this.current.positions, this.current.textureUv, {
         width: this.canvas.width,
         height: this.canvas.height,
@@ -2355,7 +2375,7 @@ class TerraWebGlRenderer {
         previousLevels: this.imageryLevels,
         measureDraw: draw => this.measureDraw(draw)
       })
-    if (!this.current.imageryPlan && !this.terrainBoundImagery && this.options.managedResources) {
+    if (!this.current.imageryPlan && !provisional && !this.terrainBoundImagery && this.options.managedResources) {
       result = surfacePlan.fitImageryPartitionBudget(result, this.imageryPlanningOptions(),
         draw => this.measureDraw(draw).model)
     }
@@ -2440,7 +2460,7 @@ class TerraWebGlRenderer {
   }
 
   currentTargetGeometryReady() {
-    return this.currentSelectionReady() && Boolean(this.current && this.current.draws.some(draw =>
+    return this.currentSelectionReady() && (!this.options.workerPlanning || this.terrainBoundImagery || Boolean(this.current.imageryPlan)) && Boolean(this.current && this.current.draws.some(draw =>
       !(draw.flags & DRAW_FLAG_COVERAGE))) &&
       this.missingCurrentGeometryCount() === 0 &&
       this.omittedCurrentGeometryCount() === 0
@@ -2534,7 +2554,8 @@ class TerraWebGlRenderer {
 
   notifyPresented() {
     if (!this.current || !this.current.meshResources ||
-        !this.currentTargetGeometryReady() ||
+        !this.displaySurface || this.displaySurface.current !== this.current ||
+        !this.currentGeometryReady() ||
         this.presentedSequence === this.current.frame.sequence) return
     this.presentedSequence = this.current.frame.sequence
     if (typeof this.options.onPresented === 'function') {
@@ -2565,6 +2586,16 @@ class TerraWebGlRenderer {
     return true
   }
 
+  resetWorker() {
+    this.current = null
+    this.presentedSequence = null
+    this.uploadQueue = []
+    this.partitionGeneration += 1
+    this.partitionQueue = []; this.partitionUploads = []
+    this.measurements.clear()
+    this.updateGeometryPins()
+  }
+
   setMeshFrame(frame, draws, meshResources, indices, updateState, imageryPlan, measurements) {
     common.invariant(frame && Array.isArray(draws) && meshResources instanceof Map && indices,
       'Renderer mesh frame is incomplete')
@@ -2573,7 +2604,8 @@ class TerraWebGlRenderer {
       v === previous.frame.projectionView[i]) && frame.cameraPosition.every((v, i) =>
       v === previous.frame.cameraPosition[i])
     const sameGeometry = previous && previous.updateState && updateState &&
-      previous.updateState.meshRevision === updateState.meshRevision
+      previous.updateState.meshRevision === updateState.meshRevision &&
+      previous.updateState.workerGeneration === updateState.workerGeneration
     const planningSignature = JSON.stringify(this.imageryPlanningOptions())
     if (sameCamera && sameGeometry && this.plannedCameraVersion === this.cameraVersion &&
         previous.planningSignature === planningSignature) {
@@ -3011,7 +3043,7 @@ class TerraWebGlRenderer {
         positions: item.positions,
         uv: item.uv,
         model: item.model,
-        resourceId: item.key.startsWith('mesh:') ? Number(item.key.slice(5)) : null,
+        resourceId: item.resourceId || null,
         partitions: new Map()
       }
       const bytes = item.positions.byteLength + item.uv.byteLength

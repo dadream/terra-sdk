@@ -932,7 +932,7 @@ async function testConfirmedNoData() {
 }
 
 async function testImageryContinuationSurvivesAdmissionChanges() {
-  for (const invalidation of ['admission', 'receipt', 'renderer']) {
+  for (const invalidation of ['admission', 'receipt', 'renderer', 'pending']) {
     const runtime = Object.create(runtimeModule.TerraGlobeRuntime.prototype)
     Object.assign(runtime, { destroyed: false, paused: false, refreshing: false,
       cameraPreviewDirty: false, cameraRevision: 1, imageryRevision: 0,
@@ -952,6 +952,7 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
     runtime.abi = { isWorker: true, async planImagery(sequence) {
       calls++
       if (calls === 1) {
+        if (invalidation === 'pending') return {sequence, pending: true}
         if (invalidation === 'admission') admissionRevision++
         if (invalidation === 'receipt') runtime.meshFrames.presented = { frame: { sequence: 2 } }
       }
@@ -967,6 +968,7 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
 }
 
 async function main() {
+  await testWorkerRecoverySchedulesTerrain()
   await testImageryContinuationSurvivesAdmissionChanges()
   testPanProjectionAndClearance()
   await testConfirmedNoData()
@@ -986,6 +988,32 @@ async function main() {
   await testPublicImageryAndLifecycle()
   await testWxCancellation()
   console.log('Mini Program globe runtime tests passed.')
+}
+
+async function testWorkerRecoverySchedulesTerrain() {
+  const old = new FakeAbi()
+  const result = await createRuntime({abi: old,
+    request: () => ({promise: Promise.resolve(response(payload())), abort() {}})})
+  await settle(5)
+  const runtime = result.runtime, camera = runtime.camera
+  let next, attempts = 0, scheduled = 0
+  runtime.createWorker = async () => {
+    ++attempts
+    if (attempts < 3) throw new Error('Restart failed')
+    next = new FakeAbi()
+    return next
+  }
+  runtime.canvas.requestAnimationFrame = () => { ++scheduled }
+  old.destroy()
+  await runtime.recoverWorker(new Error('Injected timeout'))
+  assert.strictEqual(attempts, 3, 'Recovery must retry a bounded number of failed starts')
+  assert.strictEqual(runtime.abi, next)
+  assert.strictEqual(next.loadedManifest, runtime.manifest)
+  assert.strictEqual(runtime.camera, camera, 'Recovery reset the latest camera')
+  assert(scheduled > 0, 'Recovery set a pending flag without scheduling terrain work')
+  assert.strictEqual(runtime.scheduler.paused, false)
+  assert(runtime.recordCache.entries.size > 0, 'Recovery discarded reusable terrain data')
+  runtime.destroy()
 }
 
 main().catch((error) => {

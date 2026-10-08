@@ -1,6 +1,7 @@
 const common = require('./terra_globe_common')
 const { cameraSnapshot } = require('./terra_camera_snapshot')
 const surfacePlan = require('./terra_surface_plan')
+let nextGeneration = 1
 
 class TerrainWorkerClient {
   constructor(worker, options) {
@@ -13,22 +14,26 @@ class TerrainWorkerClient {
     this.isWorker = true
     this.lastMemoryBytes = 0
     this.viewRevision = 0
+    this.generation = nextGeneration++
     worker.onmessage = event => this.receive(event.data)
     worker.onerror = event => {
-      this.fail(new Error(event.message || 'Terrain Worker failed'))
-      this.destroy()
+      this.crash(new Error(event.message || 'Terrain Worker failed'))
     }
   }
 
   static async create(options) {
     const worker = options.workerFactory ? options.workerFactory(options.workerUrl) : new Worker(options.workerUrl)
     const client = new TerrainWorkerClient(worker, options)
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 15000)
+    const controller = options.wasmBytes ? null : new AbortController()
+    const timer = controller ? setTimeout(() => controller.abort(), 15000) : null
     try {
-      const response = await fetch(options.wasmUrl, { cache: 'no-store', signal: controller.signal })
-      common.invariant(response.ok, `Worker Wasm returned HTTP ${response.status}`)
-      const bytes = await response.arrayBuffer()
+      let bytes = options.wasmBytes
+      if (!bytes) {
+        const response = await fetch(options.wasmUrl, { cache: 'no-store', signal: controller.signal })
+        common.invariant(response.ok, `Worker Wasm returned HTTP ${response.status}`)
+        bytes = await response.arrayBuffer()
+      }
+      client.wasmBytes = bytes.slice(0)
       await client.send({ type: 'initialize', bytes }, [bytes])
       return client
     } catch (error) {
@@ -45,12 +50,11 @@ class TerrainWorkerClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const error = new Error(`Terrain Worker ${message.type} timed out`)
-        this.fail(error)
-        this.destroy()
+        this.crash(error)
       }, this.options.workerTimeoutMs || 30000)
       this.pending.set(id, { resolve, reject, timer })
       try { this.worker.postMessage(Object.assign({ id }, message), transfer || []) }
-      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error) }
+      catch (error) { this.crash(error) }
     })
   }
 
@@ -66,6 +70,14 @@ class TerrainWorkerClient {
   fail(error) {
     this.pending.forEach(pending => { clearTimeout(pending.timer); pending.reject(error) })
     this.pending.clear()
+  }
+
+  crash(error) {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.fail(error)
+    this.worker.terminate()
+    if (this.options.onFatal) this.options.onFatal(error)
   }
 
   async call(method, ...args) {
@@ -104,7 +116,10 @@ class TerrainWorkerClient {
   memoryBytes() { return this.lastMemoryBytes }
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
-  partitionSurface(resourceId, cells) { return this.send({ type: 'partition', resourceId, cells }) }
+  async partitionSurface(resourceId, cells) {
+    const result = await this.send({ type: 'partition', resourceId, cells, viewRevision: this.viewRevision })
+    return result.superseded ? [] : result
+  }
 
   planImagery(sequence, imagery) {
     return this.send({ type: 'imagery', sequence, imagery, viewRevision: this.viewRevision,
@@ -114,6 +129,7 @@ class TerrainWorkerClient {
   async step(threshold, budget, frames, imagery) {
     const result = await this.send({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
+      generation: this.generation,
       residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
     if (result.superseded) return result
     const indices = result.indices || frames.indices
@@ -123,6 +139,7 @@ class TerrainWorkerClient {
         resource.textureUv, indices, draw.firstIndex, draw.indexCount)
     })
     this.lastMemoryBytes = result.memoryBytes
+    result.updateState.workerGeneration = this.generation
     return result
   }
 

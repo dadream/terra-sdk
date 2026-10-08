@@ -224,7 +224,31 @@ function* surfaceMeasurements(surface,origin,context) {
     return {pixelsPerUv:Infinity,visible:true,centerDistance:0}
   }
   let pixelsPerUv=0,visible=false,centerDistance=Infinity
-  const regions=[]
+  const regions=[], buckets=new Map()
+  // Preserve conservative error bounds without emitting one ABI record per
+  // clipped triangle. Each occupied UV bin holds the union and maximum error.
+  const addRegion=region=>{
+    const b=region.uv
+    const bin=v=>Math.max(0,Math.min(7,Math.floor(v*8)))
+    for(let y=bin(b.minimumV);y<=bin(b.maximumV);++y)
+      for(let x=bin(b.minimumU);x<=bin(b.maximumU);++x) {
+        const key=y*8+x
+        const bounds={minimumU:Math.max(b.minimumU,x===0?-Infinity:x/8),
+          maximumU:Math.min(b.maximumU,x===7?Infinity:(x+1)/8),
+          minimumV:Math.max(b.minimumV,y===0?-Infinity:y/8),
+          maximumV:Math.min(b.maximumV,y===7?Infinity:(y+1)/8)}
+        if(bounds.minimumU>=bounds.maximumU || bounds.minimumV>=bounds.maximumV) continue
+        if(!buckets.has(key)) {
+          const item={uv:bounds,pixelsPerUv:region.pixelsPerUv}
+          buckets.set(key,item);regions.push(item)
+        } else {
+          const item=buckets.get(key)
+          Object.keys(bounds).forEach(k=>{item.uv[k]=k.startsWith('minimum')
+            ?Math.min(item.uv[k],bounds[k]):Math.max(item.uv[k],bounds[k])})
+          item.pixelsPerUv=Math.max(item.pixelsPerUv,region.pixelsPerUv)
+        }
+      }
+  }
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
   for (const block of surface.blocks) {
     const points=visibleBox(block,origin,context)
@@ -277,7 +301,7 @@ function* surfaceMeasurements(surface,origin,context) {
                 ? spectral([dot(x,du),dot(x,dv),0],[dot(y,du),dot(y,dv),0])/depth : Infinity)
             })
             if(region.uv.maximumU>region.uv.minimumU && region.uv.maximumV>region.uv.minimumV) {
-              visible=true;regions.push(region)
+              visible=true;addRegion(region)
               pixelsPerUv=Math.max(pixelsPerUv,region.pixelsPerUv)
               Object.keys(uv).forEach(key=>{uv[key]=key.startsWith('minimum')
                 ?Math.min(uv[key],region.uv[key]):Math.max(uv[key],region.uv[key])})
@@ -294,9 +318,8 @@ function* surfaceMeasurements(surface,origin,context) {
       uv[key]=key.startsWith('minimum')?Math.min(uv[key],block.uv[key]):Math.max(uv[key],block.uv[key])
     })
     const region={uv:block.uv,pixelsPerUv:0}
-    regions.push(region)
     const minW=Math.min(...points.map(p=>p[3]))
-    if(!(minW>1e-9)) {pixelsPerUv=region.pixelsPerUv=Infinity;continue}
+    if(!(minW>1e-9)) {pixelsPerUv=region.pixelsPerUv=Infinity;addRegion(region);continue}
     points.forEach(p=>{
       const nx=p[0]/p[3],ny=p[1]/p[3]
       centerDistance=Math.min(centerDistance,Math.hypot(nx,ny))
@@ -313,6 +336,7 @@ function* surfaceMeasurements(surface,origin,context) {
       region.pixelsPerUv=Math.max(region.pixelsPerUv,(derivative+residual)/minW)
     })
     pixelsPerUv=Math.max(pixelsPerUv,region.pixelsPerUv)
+    addRegion(region)
     yield
   }
   return {pixelsPerUv,visible,uv,centerDistance,regions}
@@ -597,4 +621,4 @@ async function fitImageryPartitionBudgetAsync(initial, options, modelFor, yieldW
   return runAsync(fitPartitionSteps(initial, options, modelFor), yieldWork)
 }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, projectionContext, partitionSurface, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, intersectsCell }
+module.exports = { prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }
