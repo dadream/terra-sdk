@@ -875,7 +875,101 @@ async function testWxCancellation() {
   delete global.wx
 }
 
+function testPanProjectionAndClearance() {
+  const { cameraSnapshot } = require('../../apps/miniprogram/utils/terra_camera_snapshot')
+  const ground = require('../../apps/miniprogram/utils/terra_ground')
+  for (const mode of ['cylindrical', 'planar']) {
+    for (const heading of [0, 45, 90, 135, 180, 270]) {
+      for (const tilt of [0, 45, 76.3]) {
+        const runtime = Object.create((mode === 'cylindrical' ? runtimeModule.TerraGlobeRuntime : runtimeModule.TerraPlanarRuntime).prototype)
+        runtime.options = {}
+        runtime.manifest = { transform: mode, radius: 6378000, minimumU: -1e6, maximumU: 1e6, minimumV: -1e6, maximumV: 1e6 }
+        runtime.budget = { physicalWidth: 1000, physicalHeight: 800, devicePixelRatio: 1 }
+        runtime.fovRadians = 0.6
+        runtime.camera = { longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, x: 0, y: 0,
+          distance: mode === 'cylindrical' ? 6384378 : 6378, yawRadians: heading * Math.PI / 180, tiltRadians: -tilt * Math.PI / 180 }
+        const viewport = { width: 1000, height: 800, fovRadians: 0.6 }
+        const before = cameraSnapshot(runtime.manifest, runtime.camera, viewport)
+        const ray = ground.cameraRay(before, 500, 400, 1000, 800, 0.6)
+        const point = mode === 'cylindrical' ? ground.sphereHit(ray, runtime.manifest.radius) : [0, 0, 0]
+        runtime.applyPanPixels(2, 3)
+        const after = cameraSnapshot(runtime.manifest, runtime.camera, viewport)
+        const clip = [0, 1, 3].map(row => after.projectionView[row * 4 + 3] +
+          point.reduce((sum, v, i) => sum + after.projectionView[row * 4 + i] * v, 0))
+        const x = clip[0] / clip[2] * 500, y = -clip[1] / clip[2] * 400
+        assert(Math.abs(x - 2) < 0.03 && Math.abs(y - 3) < 0.03,
+          `${mode} heading ${heading} tilt ${tilt}: drag projected to ${x},${y}`)
+        if (mode === 'cylindrical') {
+          runtime.camera.distance = runtime.manifest.radius + 1
+          assert(runtime.constrainCamera(), 'terrain clearance must use the actual eye, not the orbit range')
+          const eye = cameraSnapshot(runtime.manifest, runtime.camera, viewport).cameraPosition
+          assert(Math.hypot(...eye) - runtime.manifest.radius >= 199.99)
+        }
+      }
+    }
+  }
+  const surface = { draws: [{resourceId: 1, origin: [0, 0, 0], firstIndex: 0, indexCount: 3}],
+    indices: new Uint16Array([0, 1, 2]), resources: new Map([[1, {
+      positions: new Float32Array([0,0,100, 10,0,110, 0,10,120]), textureUv: new Float32Array([0,0,1,0,0,1]) }]]) }
+  const hit = ground.surfaceHit(surface, {origin: [2,3,1000], direction: [0,0,-1]})
+  assert(Math.abs(hit[2] - 108) < 1e-6, 'ground sample must interpolate the triangle rather than its nearest vertex')
+}
+
+async function testConfirmedNoData() {
+  const abi = new FakeAbi(), absent = []
+  const detail = { kind: runtimeModule.REQUEST_DETAIL, key: recordRequest.key }
+  abi.getRequests = () => absent.length ? [] : [detail]
+  abi.noDataRecord = key => { absent.push(key) }
+  const result = await createRuntime({abi, request() {
+    const json = Buffer.from(JSON.stringify({code: 'patch_not_found'}))
+    return {promise: Promise.resolve({statusCode: 404, data: json.buffer.slice(json.byteOffset, json.byteOffset + json.byteLength), header: {}}), abort() {}}
+  }})
+  await settle(6)
+  assert.strictEqual(absent.length, 1)
+  assert.strictEqual(abi.failures.length, 0)
+  assert.strictEqual(result.runtime.state().terrain.failedRequestCount, 0)
+  result.runtime.destroy()
+}
+
+async function testImageryContinuationSurvivesAdmissionChanges() {
+  for (const invalidation of ['admission', 'receipt', 'renderer']) {
+    const runtime = Object.create(runtimeModule.TerraGlobeRuntime.prototype)
+    Object.assign(runtime, { destroyed: false, paused: false, refreshing: false,
+      cameraPreviewDirty: false, cameraRevision: 1, imageryRevision: 0,
+      imageryContinuationTimer: null, imageryRefreshing: false, imageryRefreshPending: false,
+      meshFrames: { candidate: null, presented: { frame: { sequence: 1 } } } })
+    let admissionRevision = 0, calls = 0, applied = 0
+    runtime.renderer = {
+      imageryPlanningOptions: () => ({ admissionRevision }),
+      setImageryPlan() {
+        if (invalidation === 'renderer' && calls === 1) return false
+        applied++
+        return true
+      }
+    }
+    runtime.scheduleRender = () => {}
+    runtime.diagnostic = (_, error) => { throw new Error(error.message) }
+    runtime.abi = { isWorker: true, async planImagery(sequence) {
+      calls++
+      if (calls === 1) {
+        if (invalidation === 'admission') admissionRevision++
+        if (invalidation === 'receipt') runtime.meshFrames.presented = { frame: { sequence: 2 } }
+      }
+      return { sequence, measurements: [], imageryPlan: { quality: { planningComplete: true } } }
+    } }
+    await runtime.refreshImagery()
+    await settle(40)
+    runtime.destroyed = true
+    if (runtime.imageryContinuationTimer !== null) clearTimeout(runtime.imageryContinuationTimer)
+    assert.strictEqual(calls, 2, `${invalidation} must reschedule without a terrain response`)
+    assert.strictEqual(applied, 1)
+  }
+}
+
 async function main() {
+  await testImageryContinuationSurvivesAdmissionChanges()
+  testPanProjectionAndClearance()
+  await testConfirmedNoData()
   testTerrainRequestOrdering()
   testGeographicCamera()
   await testSuccessfulLoadAndControls()

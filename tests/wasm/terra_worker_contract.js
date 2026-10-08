@@ -62,7 +62,9 @@ async function main() {
       maximumTextures: 64, maximumDraws: 256, devicePixelRatio: 1 }
     const stepFrame = () => client.step(1, budget, frames, imagery)
     let packet = await stepFrame()
-    assert(packet.updateState.pendingPriorityUpdateCount > 0)
+    assert.strictEqual(packet.updateState.pendingPriorityUpdateCount, 0,
+      "Worker should finish the short retained-cut scan before publishing imagery")
+    assert(packet.frame.sequence >= 4, "Worker did not advance the bounded native scan")
     // No second cut may replace an unacknowledged display candidate.
     await assert.rejects(client.step(1, budget, frames), /awaiting presentation/)
     await assert.rejects(client.presentFrame(packet.frame.sequence + 1), /Stale Worker/)

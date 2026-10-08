@@ -80,9 +80,11 @@ struct lod_update_budget {
   std::size_t maximum_priority_update_count = 256U;
   // Zero disables the clock limit, allowing deterministic native/Wasm tests.
   double maximum_elapsed_milliseconds = 4.0;
-  // Zero preserves the configured topology limit. A finite capacity selects
-  // one feasible error threshold for the entire cut before admitting splits.
+  // Capacity limits admission of data-ready local splits, never the requested
+  // error. Unmet demand survives until coarsening or a budget change frees space.
   std::size_t maximum_node_count = 0U;
+  std::size_t maximum_visible_fragment_count = 0U;
+  std::size_t maximum_split_count = 0U;
 };
 
 class cylindrical_lod_controller {

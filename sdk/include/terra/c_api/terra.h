@@ -342,6 +342,11 @@ terra_status terra_fail_record(terra_context* context,
                                const terra_patch_key_v1* key);
 terra_status terra_fail_patch(terra_context* context,
                               const terra_patch_key_v1* key);
+/* Confirmed missing detail uses zero residual synthesis, as desktop NULL_DATA.
+ * Missing roots and network failures must continue to use terra_fail_record. */
+terra_status terra_no_data_record(terra_context* context,
+                                  const terra_patch_key_v1* key);
+terra_status terra_set_terrain_mesh_budget(terra_context* context, uint32_t bytes);
 terra_status terra_retry_record(terra_context* context,
                                 uint32_t kind,
                                 const terra_patch_key_v1* key);
@@ -352,6 +357,8 @@ size_t terra_sizeof_mesh_resource_v2(void);
 size_t terra_sizeof_frame_receipt_v2(void);
 terra_status terra_update_step(terra_context* context, float lod_threshold,
                                const terra_update_budget_v2* budget);
+float terra_get_terrain_error(const terra_context* context);
+uint32_t terra_get_no_data_count(const terra_context* context);
 terra_status terra_get_update_state(const terra_context* context,
                                     terra_update_state_v2* state);
 terra_status terra_get_mesh_resources(const terra_context* context,

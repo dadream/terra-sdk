@@ -82,6 +82,34 @@ async function main() {
   } finally {
     abi.destroy()
   }
+  const replay = new TerraAbi(module)
+  try {
+    replay.loadManifest({formatVersion: 1, patchDimension: 64, transform: 'cylindrical',
+      heightScale: 1, minimumU: -180, minimumV: -90, maximumU: 180, maximumV: 90, radius: 6378000,
+      texture: {matrix_level_offset: 0, maximum_level: 8, bounds: [[-180,-90],[180,90]]}})
+    replay.setViewport(640, 360, Math.PI / 4)
+    replay.setGlobeTarget(116.4074, 39.9042)
+    const detail = fs.readFileSync(path.join(__dirname, '../../testdata/miniprogram/golden/globe_patch_record.bin'))
+    const step = receive => {
+      const f = replay.updateStep(0.0018597704681097907, {maximumChangeCount: 16,
+        maximumPriorityUpdateCount: 256, maximumElapsedMs: 0, maximumNodeCount: 65536, meshBudgetBytes: 8*1024*1024})
+      const requests = replay.getRequests()
+      if (receive) requests.forEach(r => replay.submitRecord(r.kind, r.key, r.kind === REQUEST_ROOT ? root : detail))
+      replay.presentFrame(f.sequence)
+      return f.decisionsComplete && requests.length === 0
+    }
+    for (let i=0; i<12; ++i) step(true)
+    for (let i=0; i<8; ++i) {
+      replay.setCamera({distance: 6378000*(i%2 ? 3.6 : 1.3), tiltRadians: i%2 ? -Math.PI/4 : 0, yawRadians: i*37*Math.PI/180})
+      for (let j=0; j<3; ++j) step(false)
+    }
+    replay.setCamera({distance: 25887657.618864898, tiltRadians: 0, yawRadians: 0})
+    let settled = false
+    for (let i=0; i<200 && !settled; ++i) settled = step(true)
+    assert(settled, 'Returning to a cached view stalled with no request or pending priority work')
+    const state = replay.getUpdateState()
+    assert(state.heightBytes <= 32*1024*1024 && state.decodedRecordBytes <= 16*1024*1024)
+  } finally { replay.destroy() }
   process.stdout.write('Wasm incremental update and resource lifetime contracts passed.\n')
 }
 

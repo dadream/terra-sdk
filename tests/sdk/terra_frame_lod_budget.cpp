@@ -171,19 +171,34 @@ int main() {
   resources bounded_data;
   budget.maximum_node_count = 96U;
   const auto limited = settle(bounded, threshold, camera.snapshot(), bounded_data, budget);
-  require(limited.limited_by_capacity && limited.feasible_threshold > threshold &&
+  require(limited.limited_by_capacity && limited.feasible_threshold == threshold &&
               limited.node_count <= budget.maximum_node_count,
-          "capacity did not select a globally feasible terrain threshold");
-  const auto feasible_reference = terra::frame::select_procedural_cylindrical_lod(
-      radius, 64U, limited.feasible_threshold, camera.snapshot(), 30U, 65536U);
-  require(visible_keys(limited) == visible_keys(feasible_reference),
-          "capacity produced an isolated finer region instead of one feasible cut");
+          "local admission lost the requested terrain precision or exceeded capacity");
+  const auto limited_visible = visible_keys(limited);
+  budget.maximum_node_count = 65536U;
+  const auto resumed = settle(bounded, threshold, camera.snapshot(), bounded_data, budget);
+  require(!resumed.limited_by_capacity && visible_keys(resumed) == visible_keys(reference) &&
+              visible_keys(resumed) != limited_visible,
+          "capacity recovery did not resume the original refinement demand");
+  budget.maximum_node_count = 96U;
   camera.set_distance(radius * 2.5);
   settle(bounded, threshold, camera.snapshot(), bounded_data, budget);
   camera.set_distance(6424237.5);
   const auto returned = settle(bounded, threshold, camera.snapshot(), bounded_data, budget);
   require(returned.node_count <= budget.maximum_node_count &&
-              visible_keys(returned) == visible_keys(limited),
+              returned.limited_by_capacity && returned.feasible_threshold == threshold,
           "a repeated interaction exceeded capacity or changed the feasible cut");
+  terra::frame::cylindrical_lod_controller grazing_model;
+  grazing_model.configure(radius, 64U, 30U, 65536U);
+  resources grazing_data;
+  require(camera.set_target_degrees(116.56230, 40.74863), "invalid reported target");
+  camera.set_distance(6384378.0);
+  camera.set_tilt_radians(-76.3 * 3.14159265358979323846 / 180.0);
+  camera.rotate_yaw_radians(14.5 * 3.14159265358979323846 / 180.0);
+  budget.maximum_visible_fragment_count = 64U;
+  budget.maximum_node_count = 1024U;
+  const auto reported = settle(grazing_model, threshold, camera.snapshot(), grazing_data, budget);
+  require(reported.complete && reported.feasible_threshold == threshold && reported.node_count > 8U,
+          "a camera inside conservative bounds stopped data-ready local refinement");
   return 0;
 }

@@ -39,6 +39,7 @@ const modules = [
   ['./terra_texture_tiles', 'apps/miniprogram/utils/terra_texture_tiles.js'],
   ['./terra_imagery_frontier', 'apps/miniprogram/utils/terra_imagery_frontier.js'],
   ['./terra_camera_snapshot', 'apps/miniprogram/utils/terra_camera_snapshot.js'],
+    ['./terra_ground', 'apps/miniprogram/utils/terra_ground.js'],
   ['./terra_worker_client', 'apps/miniprogram/utils/terra_worker_client.js'],
   ['./terra_worker_host', 'apps/miniprogram/utils/terra_worker_host.js'],
   ['./terra_globe_runtime', 'apps/miniprogram/utils/terra_globe_runtime.js']

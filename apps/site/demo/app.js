@@ -408,7 +408,7 @@
       `${text('demo.draws')} ${frame.drawCount || 0} · ` +
       `${text('demo.textures')} ${textures.entries || 0}`
     const coverageReady = Boolean(textures.coverageReady) &&
-      transition.coverageComplete !== false
+      transition.coverageComplete !== false && quality.terrainSelectionCurrent !== false
     const pending = (current.terrain && current.terrain.active || 0) +
       (current.terrain && current.terrain.queued || 0) +
       (textures.active || 0) + (textures.queued || 0)
@@ -451,6 +451,14 @@
         `${transition.pendingGeometry || 0} ${text('demo.debug.omitted')} ` +
         `${transition.omittedGeometry || 0} ${text('demo.debug.coverage')} ` +
         `${transition.coverageComplete ? text('demo.status.ready') : text('demo.debug.loading')}`,
+      `${text('demo.debug.terrainLod')} ${current.resources ? number(current.resources.requestedLodThreshold, 6) : '-'} ` +
+        `${text('demo.debug.resolved')} ${current.resources ? number(current.resources.achievedLodError, 6) : '-'} ` +
+        `${text('demo.patches')} ${quality.terrainNodeCount || 0} ` +
+        `${quality.terrainLimitedByCapacity ? text('demo.status.limited') :
+          (quality.terrainSelectionCurrent === false ? text('demo.status.refining') : text('demo.status.ready'))}`,
+      `${text('demo.debug.noData')} ${current.resources && current.resources.noDataRecordCount || 0} ` +
+        `${text('demo.debug.eyeHeight')} ${current.cameraGround ? number(current.cameraGround.eyeHeightMeters, 1) : '-'}m ` +
+        `${text('demo.debug.terrainHeight')} ${current.cameraGround ? number(current.cameraGround.terrainHeightMeters, 1) : '-'}m`,
       `${text('demo.imagery')} ${textures.state || '-'} ` +
         `${text('demo.debug.roots')} ${textures.cachedRoots || 0}/` +
         `${textures.rootDesired || 0} ${text('demo.debug.requests')} ` +

@@ -151,6 +151,41 @@ int main(int argc, char** argv) {
 
     terra_destroy(context);
 
+    // Desktop NULL_DATA is a zero residual subtree, distinct from a failed fetch.
+    context = terra_create();
+    require_ok(terra_load_manifest(context, &dataset), "load procedural fixture");
+    require_ok(terra_set_viewport(context, &viewport), "set procedural viewport");
+    require_ok(terra_update(context, 0.0025F), "request procedural roots");
+    for (const auto& request : requests(context)) {
+      if (request.kind == TERRA_REQUEST_ROOT) {
+        require_ok(terra_submit_record(context, request.kind, &request.key, root_bytes.data(), root_bytes.size()), "submit procedural root");
+      } else require_ok(terra_no_data_record(context, &request.key), "confirm absent detail");
+    }
+    terra_update_budget_v2 budget{};
+    budget.struct_size = sizeof(budget);
+    budget.api_version = TERRA_UPDATE_API_VERSION;
+    budget.maximum_change_count = 4U;
+    budget.maximum_priority_update_count = 128U;
+    budget.maximum_node_count = 64U;
+    bool refined = false;
+    for (std::size_t step = 0U; step < 100U; ++step) {
+      require_ok(terra_update_step(context, 0.0025F, &budget), "refine zero residual subtree");
+      std::size_t count = 0U;
+      require(terra_get_requests(context, nullptr, 0U, &count) == TERRA_STATUS_OK && count == 0U,
+              "procedural descendants made network requests");
+      terra_update_state_v2 state{};
+      state.struct_size = sizeof(state);
+      require_ok(terra_get_update_state(context, &state), "read procedural state");
+      refined = refined || state.topology_node_count > 8U;
+      require(state.topology_node_count <= 64U && state.decoded_record_bytes < 1024U * 1024U &&
+              state.height_bytes <= 32U * 1024U * 1024U, "procedural refinement exceeded byte or topology limits");
+    }
+    terra_stats_v1 stats{};
+    stats.struct_size = sizeof(stats);
+    require_ok(terra_get_stats(context, &stats), "read procedural statistics");
+    require(refined && stats.failed_patch_count == 0U, "confirmed absence stalled refinement or became a failure");
+    terra_destroy(context);
+
     // A response can arrive while a newer cut is being prepared in the Worker,
     // before that cut's request frontier has reached the main thread.
     context = terra_create();

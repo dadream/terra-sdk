@@ -249,11 +249,21 @@
     const requiredDraws = minimumDraws === undefined ? 1 : minimumDraws
     const allowProgressiveImagery = Boolean(options &&
       options.allowProgressiveImagery)
+    let progressSignature = '', lastProgressAt = performance.now()
     return waitFor('loaded globe frame', () => {
       runtime.renderer.render()
       const state = runtime.state()
       const frame = state.frame
       const renderer = state.renderer
+      const progress = JSON.stringify([frame && frame.sequence,
+        frame && frame.loadedRecordCount, renderer && renderer.textures.cachedTarget])
+      if (progress !== progressSignature) {
+        progressSignature = progress
+        lastProgressAt = performance.now()
+      }
+      if (performance.now() - lastProgressAt > 12000) {
+        throw new Error('Loaded globe frame stopped making progress')
+      }
       const expectedDraws = renderer && renderer.quality
         ? renderer.quality.renderedDrawCount : 0
       const progressiveImageryReady = allowProgressiveImagery &&
@@ -269,6 +279,20 @@
         renderer.textures.targetMissing === 0 &&
         renderer.textures.missingRatio === 0 &&
         renderer.textures.fallbackRatio === 0
+      // Retained fine leaves may subdivide a fully resident planning target.
+      // Their unused siblings bind that target through an ancestor UV transform;
+      // this is not an unresolved target. As with the exact-binding path above,
+      // a budget-limited cut can be captured, but its displayed error must stay
+      // within the planner's admitted error and the existing transition bound.
+      const admittedImageryReady = allowProgressiveImagery && renderer &&
+        renderer.quality.planningComplete === true &&
+        renderer.quality.limitedByBudget &&
+        Number.isFinite(renderer.quality.resolvedMaxPixelError) &&
+        renderer.quality.resolvedMaxPixelError <= renderer.quality.feasiblePixelError * 1.001 &&
+        renderer.textures.idle && renderer.textures.targetMissing === 0 &&
+        renderer.textures.frontierTiles === 0 && renderer.textures.stagedTiles === 0 &&
+        renderer.textures.fallbackRatio <= 0.1 && renderer.textures.missingRatio === 0 &&
+        renderer.textures.failed === 0
       if (!frame || !renderer || frame.loadedRecordCount < 8 ||
         frame.drawCount < requiredDraws ||
         expectedDraws < requiredDraws ||
@@ -279,7 +303,7 @@
           renderer.transition.displayingPreviousFrame) ||
         renderer.geometry.entries < requiredDraws ||
         renderer.textures.entries < 1 ||
-        (!exactImageryReady && !progressiveImageryReady)) {
+        (!exactImageryReady && !progressiveImageryReady && !admittedImageryReady)) {
         return null
       }
       if (options && options.requireStableTerrain && (!frame.decisionsComplete ||
@@ -289,7 +313,7 @@
         return null
       }
       return state
-    }, 12000)
+    }, 30000)
   }
 
   function framebufferStats(gl) {

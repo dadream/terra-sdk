@@ -94,6 +94,7 @@ class TerrainWorkerClient {
   setPlanarTarget(x, y) { this.target = { x, y }; this.notifyView() }
   setPlanarLevel(level) { this.command('setPlanarLevel', level) }
   submitRecord(kind, key, bytes) { return this.call('submitRecord', kind, key, bytes) }
+  noDataRecord(key) { return this.call('noDataRecord', key) }
   failRecord(kind, key) { this.command('failRecord', kind, key) }
   retryRecord(kind, key) { this.command('retryRecord', kind, key) }
   computeAtmosphere(options) { return this.call('computeAtmosphere', options) }

@@ -289,6 +289,7 @@ cp "${ROOT_DIR}/apps/miniprogram/utils/terra_texture_tiles.js" \
   "${PACKAGE_DIR}/utils/terra_texture_tiles.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_frontier.js" \
   "${PACKAGE_DIR}/utils/terra_imagery_frontier.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_ground.js" "${PACKAGE_DIR}/utils/terra_ground.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_camera_snapshot.js" \
   "${PACKAGE_DIR}/utils/terra_camera_snapshot.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_worker_client.js" \

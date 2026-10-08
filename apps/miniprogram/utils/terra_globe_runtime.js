@@ -2,6 +2,8 @@ const wasmLoader = require('./terra_wasm')
 const common = require('./terra_globe_common')
 const { TerraWebGlRenderer } = require('./terra_webgl_renderer')
 const { MeshFrames } = require('./terra_mesh_frames')
+const ground = require('./terra_ground')
+const { cameraSnapshot } = require('./terra_camera_snapshot')
 const { textureCellTransform } = require('./terra_texture_tiles')
 
 const STATUS_OK = 0
@@ -655,6 +657,10 @@ class TerraAbi {
   updateStep(lodThreshold, options) {
     if (!this.incrementalLayout) return this.update(lodThreshold)
     const value = options || {}
+    if (value.meshBudgetBytes && typeof this.exports.terra_set_terrain_mesh_budget === 'function') {
+      requireStatus(this.module.call('terra_set_terrain_mesh_budget', this.context,
+        value.meshBudgetBytes), 'terra_set_terrain_mesh_budget')
+    }
     const changes = value.maximumChangeCount === undefined ? 32 : value.maximumChangeCount
     const priorities = value.maximumPriorityUpdateCount === undefined
       ? 256 : value.maximumPriorityUpdateCount
@@ -710,7 +716,11 @@ class TerraAbi {
         feasibleLodThreshold: view.getFloat32(pointer + 84, true),
         topologyNodeCount: view.getUint32(pointer + 88, true),
         maximumTopologyNodeCount: view.getUint32(pointer + 92, true),
-        limitedByCapacity: view.getUint32(pointer + 96, true) !== 0
+        limitedByCapacity: view.getUint32(pointer + 96, true) !== 0,
+        achievedLodError: typeof this.exports.terra_get_terrain_error === 'function'
+          ? this.module.call('terra_get_terrain_error', this.context) : null,
+        noDataRecordCount: typeof this.exports.terra_get_no_data_count === 'function'
+          ? this.module.call('terra_get_no_data_count', this.context) : 0
       }
     } finally {
       this.free(pointer)
@@ -905,6 +915,14 @@ class TerraAbi {
     } finally {
       this.free(pointer)
     }
+  }
+
+  noDataRecord(key) {
+    const pointer = this.alloc(this.layout.key)
+    try {
+      writeKey(this.module.refreshMemory().dataView, pointer, key)
+      requireStatus(this.module.call('terra_no_data_record', this.context, pointer), 'terra_no_data_record')
+    } finally { this.free(pointer) }
   }
 
   retryRecord(kind, key) {
@@ -1564,7 +1582,67 @@ class TerraGlobeRuntime {
     }
   }
 
+  panGround(deltaX, deltaY) {
+    const dpr = Math.max(1, this.budget.devicePixelRatio || 1)
+    const width = this.budget.physicalWidth / dpr, height = this.budget.physicalHeight / dpr
+    const snapshot = cameraSnapshot(this.manifest, this.camera,
+      { width: this.budget.physicalWidth, height: this.budget.physicalHeight, fovRadians: this.fovRadians })
+    const ray = (x, y) => ground.cameraRay(snapshot, x, y, width, height, this.fovRadians)
+    const globe = this.manifest.transform === 'cylindrical'
+    const hit = r => ground.surfaceHit(this.presentedSurface, r) || (globe
+      ? ground.sphereHit(r, this.manifest.radius)
+      : (r.direction[2] < -1e-8 ? r.origin.map((v, i) => v - r.origin[2] / r.direction[2] * r.direction[i]) : null))
+    const anchor = hit(ray(width / 2, height / 2))
+    const moved = hit(ray(width / 2 + deltaX, height / 2 + deltaY))
+    if (!anchor || !moved) return false
+    if (!globe) {
+      this.camera.x = common.clamp(this.camera.x + anchor[0] - moved[0], this.manifest.minimumU, this.manifest.maximumU)
+      this.camera.y = common.clamp(this.camera.y + anchor[1] - moved[1], this.manifest.minimumV, this.manifest.maximumV)
+      return true
+    }
+    const lon = this.camera.longitudeDegrees * DEGREES_TO_RADIANS
+    const lat = this.camera.latitudeDegrees * DEGREES_TO_RADIANS
+    const target = [Math.sin(lon) * Math.cos(lat), Math.sin(lat), Math.cos(lon) * Math.cos(lat)]
+    const rotated = ground.rotateBetween(target, moved, anchor)
+    if (!rotated) return false
+    this.camera.longitudeDegrees = wrapDegrees(Math.atan2(rotated[0], rotated[2]) * RADIANS_TO_DEGREES)
+    this.camera.latitudeDegrees = common.clamp(Math.asin(common.clamp(rotated[1], -1, 1)) * RADIANS_TO_DEGREES, -85, 85)
+    return true
+  }
+
+  constrainCamera() {
+    if (this.manifest.transform !== 'cylindrical') return false
+    const signature = [this.camera.longitudeDegrees, this.camera.latitudeDegrees,
+      this.camera.distance, this.camera.tiltRadians, this.camera.yawRadians,
+      this.presentedSurface && this.presentedSurface.updateState && this.presentedSurface.updateState.meshRevision].join('|')
+    if (signature === this.clearanceSignature) return false
+    const clearance = this.options.minimumTerrainClearanceMeters === undefined
+      ? 200 : common.finiteNumber(this.options.minimumTerrainClearanceMeters, 'Terrain clearance')
+    common.invariant(clearance >= 0 && clearance <= 10000, 'Terrain clearance is invalid')
+    let changed = false
+    for (let pass = 0; pass < 2; ++pass) {
+      const snapshot = cameraSnapshot(this.manifest, this.camera, {
+        width: this.budget.physicalWidth, height: this.budget.physicalHeight, fovRadians: this.fovRadians })
+      const radius = this.manifest.radius, length = Math.hypot(...snapshot.cameraPosition)
+      const up = snapshot.cameraPosition.map(v => v / length)
+      const surface = ground.surfaceHit(this.presentedSurface,
+        { origin: up.map(v => v * (radius + 100000)), direction: up.map(v => -v) })
+      const elevation = surface ? Math.max(0, Math.hypot(...surface) - radius) : 0
+      this.cameraGround = { eyeHeightMeters: length - radius, terrainHeightMeters: elevation,
+        minimumClearanceMeters: clearance, terrainSampleAvailable: Boolean(surface) }
+      const height = elevation + clearance
+      if (length - radius >= height - 0.01) break
+      const c = radius * Math.cos(this.camera.tiltRadians)
+      const q = 2 * radius * height + height * height
+      this.camera.distance = Math.min(this.rangeLimits().maximum, radius + q / (Math.sqrt(c * c + q) + c))
+      changed = true
+    }
+    this.clearanceSignature = changed ? null : signature
+    return changed
+  }
+
   applyPanPixels(deltaX, deltaY) {
+    if (this.panGround(deltaX, deltaY)) return
     const radius = this.manifest.radius
     const devicePixelRatio = Math.max(1, this.budget.devicePixelRatio || 1)
     const viewportHeight = Math.max(1,
@@ -1578,9 +1656,9 @@ class TerraGlobeRuntime {
     const localEast = -deltaX * metersPerPixel
     const localNorth = deltaY * metersPerPixel * tiltScale
     const heading = this.camera.yawRadians
-    const east = localEast * Math.cos(heading) -
+    const east = localEast * Math.cos(heading) +
       localNorth * Math.sin(heading)
-    const north = localEast * Math.sin(heading) +
+    const north = -localEast * Math.sin(heading) +
       localNorth * Math.cos(heading)
     const latitudeRadians = this.camera.latitudeDegrees * DEGREES_TO_RADIANS
     const longitudeRadius = radius * Math.max(Math.cos(latitudeRadians),
@@ -1857,6 +1935,7 @@ class TerraGlobeRuntime {
     const target = this.manifest.transform === 'cylindrical'
       ? [this.camera.longitudeDegrees, this.camera.latitudeDegrees]
       : [this.camera.x, this.camera.y]
+    this.constrainCamera()
     const signature = target.concat([
       this.camera.distance,
       this.camera.tiltRadians,
@@ -1995,10 +2074,20 @@ class TerraGlobeRuntime {
     try {
       const result = await this.abi.planImagery(surface.frame.sequence, options)
       if (result.superseded) { this.imageryRefreshPending = true; return }
-      if (this.destroyed || this.paused || revision !== this.cameraRevision || source !== (this.imageryRevision || 0) ||
+      if (this.destroyed || this.paused) return
+      if (revision !== this.cameraRevision || source !== (this.imageryRevision || 0) ||
           (surface !== this.meshFrames.presented && surface !== this.meshFrames.candidate) ||
-          signature !== JSON.stringify(this.renderer.imageryPlanningOptions())) return
-      this.renderer.setImageryPlan(result.sequence, result.imageryPlan, result.measurements)
+          signature !== JSON.stringify(this.renderer.imageryPlanningOptions())) {
+        // A receipt or partition release can change admission during planning.
+        // Discard this result, but keep the continuation alive independently of
+        // terrain I/O. The next tick selects the current surface and budget.
+        this.scheduleImageryContinuation()
+        return
+      }
+      if (this.renderer.setImageryPlan(result.sequence, result.imageryPlan, result.measurements) === false) {
+        this.scheduleImageryContinuation()
+        return
+      }
       if (result.imageryPlan && result.imageryPlan.quality.planningComplete === false) this.scheduleImageryContinuation()
       this.scheduleRender()
     } catch (error) {
@@ -2139,6 +2228,7 @@ class TerraGlobeRuntime {
       if (this.cameraPreviewDirty) this.presentedFrame = Object.assign({},
         this.presentedFrame, this.abi.getCameraSnapshot())
       this.presentedSurface = this.meshFrames.presented
+      if (this.constrainCamera()) { this.previewCamera(); this.refreshPending = true }
       if (this.refreshPending) {
         this.refreshPending = false
         this.scheduleRefresh()
@@ -2351,6 +2441,14 @@ class TerraGlobeRuntime {
         const error = new Error(
           `Terrain record returned HTTP ${response.statusCode}`)
         error.statusCode = response.statusCode
+        if (request.kind === REQUEST_DETAIL && response.statusCode === 404) {
+          try {
+            const data = response.data
+            const body = typeof data === 'string' ? data : (data instanceof ArrayBuffer
+              ? String.fromCharCode(...new Uint8Array(data).subarray(0, 4096)) : data)
+            error.noData = (typeof body === 'string' ? JSON.parse(body) : body).code === 'patch_not_found'
+          } catch (_) { /* Unrecognized responses remain failures. */ }
+        }
         throw error
       }
       const bytes = common.validateRecordPayload(response.data, response.header)
@@ -2376,6 +2474,13 @@ class TerraGlobeRuntime {
     }
     if (revision !== this.cameraRevision) {
       this.scheduleRefresh()
+      return
+    }
+    if (error && error.noData && typeof this.abi.noDataRecord === 'function') {
+      Promise.resolve(this.abi.noDataRecord(request.key)).then(() => {
+        this.retries.delete(key)
+        this.scheduleTerrainRefresh()
+      }).catch(failure => this.diagnostic('terrain_no_data_recording_failed', { key, message: failure.message }))
       return
     }
     const attempt = (this.retries.get(key) || 0) + 1
@@ -2466,6 +2571,7 @@ class TerraGlobeRuntime {
         vertexCount: this.lastFrame.vertexCount
       },
       camera: this.camera && Object.assign({}, this.camera),
+      cameraGround: this.cameraGround || null,
       view: this.camera && this.getView(),
       budget: this.budget,
       resources: this.lastSurface && this.lastSurface.updateState || null,
@@ -2681,6 +2787,7 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
   }
 
   applyPanPixels(deltaX, deltaY) {
+    if (this.panGround(deltaX, deltaY)) return
     const dpr = Math.max(1, this.budget.devicePixelRatio || 1)
     const cssHeight = Math.max(1, this.budget.physicalHeight / dpr)
     const unitsPerPixel = 2 * this.camera.distance *
@@ -2688,8 +2795,8 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     const yaw = this.camera.yawRadians
     const localX = -deltaX * unitsPerPixel
     const localY = deltaY * unitsPerPixel
-    const worldX = localX * Math.cos(yaw) - localY * Math.sin(yaw)
-    const worldY = localX * Math.sin(yaw) + localY * Math.cos(yaw)
+    const worldX = localX * Math.cos(yaw) + localY * Math.sin(yaw)
+    const worldY = -localX * Math.sin(yaw) + localY * Math.cos(yaw)
     this.camera.x = common.clamp(this.camera.x + worldX,
       this.manifest.minimumU, this.manifest.maximumU)
     this.camera.y = common.clamp(this.camera.y + worldY,

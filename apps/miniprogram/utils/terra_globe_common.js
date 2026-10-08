@@ -567,16 +567,12 @@ function terrainResourceBudget(dimension, budget, options) {
   const vertexCount = (dimension + 1) * (dimension + 2) / 2
   const meshBytes = vertexCount * 5 * 4
   const workingBytes = Math.floor(budget.geometryCacheBytes / 2)
-  // Two fragments per diamond, plus persistent root coverage. Height and
-  // decoded dependencies have their own capacities and must fit as well.
-  const capacity = Math.max(8, Math.min(65536,
-    Math.floor(workingBytes / (2 * meshBytes)) - 8,
-    Math.floor(16 * 1024 * 1024 / ((dimension + 1) ** 2 * 4)) - 128,
-    Math.floor(32 * 1024 * 1024 / (2 * vertexCount * 4)) - 8))
-  invariant(workingBytes >= 16 * meshBytes, 'Terrain capacity cannot hold root coverage')
+  // Mesh capacity is charged to visible fragments by the native local planner.
+  // Topology has a separate safety limit; it is not a count of GPU meshes.
+  invariant(workingBytes >= 32 * meshBytes, 'Terrain capacity cannot hold root coverage')
   const value = Object.assign({}, options)
-  value.maximumNodeCount = Math.min(capacity,
-    value.maximumNodeCount > 0 ? value.maximumNodeCount : capacity)
+  value.maximumNodeCount = value.maximumNodeCount > 0 ? value.maximumNodeCount : 65536
+  value.meshBudgetBytes = Math.min(16 * 1024 * 1024, workingBytes)
   return value
 }
 

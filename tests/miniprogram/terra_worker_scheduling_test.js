@@ -88,6 +88,16 @@ async function main() {
   await host.handle(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [1], imagery }, view))
   assert.strictEqual(batches, 5, 'Priority work waited for GPU receipts for unchanged content')
   assert.strictEqual(receipts, 0, 'Background continuation falsely acknowledged GPU presentation')
+  await host.handle({type: 'present', sequence: 1})
+  const retainedMeasurement = host.imageryMeasurements.get(1)
+  abi.getUpdateState = () => ({meshRevision: 2, budgetExhausted: false})
+  await host.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: [1], imagery}, view))
+  assert.strictEqual(host.imageryMeasurements.get(1), retainedMeasurement,
+    'Refinement elsewhere invalidated an unchanged mesh screen measurement')
+  let absentCalls = 0
+  abi.noDataRecord = () => { ++absentCalls }
+  await host.handle({type: 'call', method: 'noDataRecord', args: [{}]})
+  assert.strictEqual(absentCalls, 1, 'Confirmed missing detail must reach the native owner')
   console.log('Worker checkpoints, receipt priority, and latest-camera contracts passed.')
 }
 main().catch(error => { console.error(error.stack); process.exitCode = 1 })

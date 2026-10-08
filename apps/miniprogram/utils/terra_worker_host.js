@@ -13,6 +13,7 @@ class TerrainWorkerHost {
     this.imageryLevels = new Set()
     this.latestViewRevision = 0
     this.admissionEpoch = 0
+    this.imageryPlanRevision = 0
   }
 
   async handle(message) {
@@ -37,6 +38,17 @@ class TerrainWorkerHost {
         }
         this.abi.setCamera(message.camera)
         let result = this.frames.read(this.abi, message.threshold, message.budget)
+        // A retained cut is valid fallback, but is not a new visible selection.
+        // Finish a bounded number of priority batches before paying for imagery
+        // measurement and GPU publication. Yield between every native batch so
+        // receipt and latest-camera messages can interrupt this work.
+        for (let round = 1; round < 8 && result.updateState.pendingPriorityUpdateCount > 0; ++round) {
+          this.frames.discard(result.frame.sequence)
+          if (this.yieldWork) await this.yieldWork()
+          else await new Promise(resolve => setTimeout(resolve, 0))
+          this.checkView(message)
+          result = this.frames.read(this.abi, message.threshold, message.budget)
+        }
         const displayed = this.frames.presented
         // Priority-only work can continue in the background without another GPU
         // receipt for the same content and camera. Keep each native batch bounded
@@ -109,7 +121,7 @@ class TerrainWorkerHost {
     }
     if (message.type === 'call') {
       const allowed = ['loadManifest', 'setPlanarLevel', 'submitRecord', 'failRecord',
-        'retryRecord', 'computeAtmosphere']
+        'noDataRecord', 'retryRecord', 'computeAtmosphere']
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
         this.frames.clear(); this.imageryLevels.clear(); this.clearPlanning()
@@ -157,13 +169,17 @@ class TerrainWorkerHost {
       }
       const descriptor = message.imagery.descriptor
       let sourceDraws = this.imagerySourceDraws, measured = this.imageryMeasurements
-      const measurementSignature = JSON.stringify([result.updateState.meshRevision, message.camera,
+      const measurementSignature = JSON.stringify([message.camera,
         message.viewport, descriptor, message.imagery.devicePixelRatio])
-      if (measurementSignature !== this.measurementSignature) {
+      if (measurementSignature !== this.measurementSignature ||
+          result.updateState.meshRevision !== this.measurementMeshRevision) {
         const context = surfacePlan.projectionContext(result.frame,
           Object.assign({}, message.viewport, { devicePixelRatio: message.imagery.devicePixelRatio }),
           require('./terra_webgl_renderer').invertMatrix4(result.frame.projectionView))
-        measured = new Map()
+        measured = measurementSignature === this.measurementSignature && measured ? measured : new Map()
+        // Immutable content IDs keep their measured surface when another patch
+        // refines. Retain only resources still owned by the two display cuts.
+        for (const id of measured.keys()) if (!this.frames.resources.has(id)) measured.delete(id)
         sourceDraws = result.draws.filter(draw => !(draw.flags & 1)).map(draw =>
           Object.assign({}, draw, { texture: Object.assign({}, draw.texture,
             { matrix: draw.texture.level + descriptor.matrix_level_offset }) }))
@@ -199,10 +215,12 @@ class TerrainWorkerHost {
       this.imagerySourceDraws = sourceDraws
       this.imageryMeasurements = measured
       this.measurementSignature = measurementSignature
+      this.measurementMeshRevision = result.updateState.meshRevision
     }
     this.planningSignature = signature
     this.planSequence = result.frame.sequence
     this.lastImageryPlan = imageryPlan
+    if (imageryPlan) imageryPlan.revision = ++this.imageryPlanRevision
     this.lastMeasurements = measurements
     return { imageryPlan, measurements }
   }
@@ -290,7 +308,7 @@ function install(scope, options) {
       return
     }
     const control = ['present', 'discard', 'partition'].includes(message.type) ||
-      message.type === 'call' && ['submitRecord', 'failRecord', 'retryRecord', 'computeAtmosphere'].includes(message.method)
+      message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere'].includes(message.method)
     ;(control ? controls : work).push(message)
     pump()
   }

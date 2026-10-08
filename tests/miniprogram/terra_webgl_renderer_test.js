@@ -793,6 +793,26 @@ async function main() {
     return presentationRenderer.displaySurface.current === presentationRenderer.current
   })
   assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel)
+  const displayedTiles = Array.from(presentationRenderer.presentedTextures.keys()).sort()
+  const imageCountBeforeRestore = presentationCanvas.images.length
+  presentationCanvas.emit('webglcontextlost', { preventDefault() {} })
+  presentationCanvas.emit('webglcontextrestored')
+  assert.deepStrictEqual(Array.from(presentationRenderer.presentedTextures.keys()).sort(), displayedTiles,
+    'Context recovery discarded the content ledger of the displayed fine cut')
+  await waitUntil('Context recovery did not restore fine presentation', () => {
+    presentationRenderer.render()
+    return !presentationRenderer.restoringPresentation &&
+      presentationRenderer.stats().textures.fallbackRatio === 0
+  })
+  assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel)
+  assert.deepStrictEqual(Array.from(presentationRenderer.presentedTextures.keys()).sort(), displayedTiles)
+  assert.strictEqual(presentationCanvas.images.length, imageCountBeforeRestore,
+    'Restoring pinned imagery unnecessarily fetched its content again')
+  presentationRenderer.current.updateState = { limitedByCapacity: true }
+  assert.strictEqual(presentationRenderer.stats().quality.geometryTargetComplete, false)
+  assert.strictEqual(presentationRenderer.stats().quality.resourceStable, true,
+    'A stable capacity-limited cut must not be reported as endless work')
+  assert.strictEqual(presentationRenderer.stats().quality.ready, false)
   }
   presentationRenderer.destroy()
   assert.strictEqual(presentationRenderer.partitionBytes, 0)
@@ -1487,6 +1507,21 @@ async function main() {
     'A formal frame matching the preview must still replace the previous camera imagery plan')
   assert.strictEqual(meshRenderer.performanceStats.imageryRebuild.count, rebuilds + 1)
   assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, geometryUploads)
+  const rootMeshDraw = Object.assign({}, meshDraw, {flags: 1})
+  meshRenderer.setMeshFrame(Object.assign(frame(), {sequence: 31, coverageComplete: true}),
+    [meshDraw, rootMeshDraw], resources, indices, {meshRevision: 31, pendingPriorityUpdateCount: 6})
+  const originalMeasure = meshRenderer.measureDraw
+  meshRenderer.measureDraw = d => ({visible: Boolean(d.flags & 1), pixelError: 0})
+  const waitingRender = meshRenderer.render()
+  assert(waitingRender.submitted > 0, 'a moved camera with an old cut must still render root coverage')
+  assert(meshRenderer.stats().quality.coverageSubmitted > 0,
+    'planning imagery with the new camera must not disable coverage while terrain selection is pending')
+  assert.strictEqual(meshRenderer.stats().quality.terrainSelectionCurrent, false)
+  assert.strictEqual(meshRenderer.stats().quality.geometryTargetComplete, false)
+  meshRenderer.measureDraw = originalMeasure
+  meshRenderer.setMeshFrame(Object.assign(frame(), {sequence: 3, cameraPosition: [11, 21, 31]}),
+    [meshDraw], resources, indices, meshState)
+  meshRenderer.render()
   const replacement = Object.assign({}, meshDraw, { resourceId: 52 })
   meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 4 }), [replacement],
     new Map([[52, mesh]]), indices, { meshRevision: 2 })
@@ -1495,6 +1530,22 @@ async function main() {
   meshRenderer.render()
   assert.deepStrictEqual(receipts, [1, 2, 3, 4])
   assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 4)
+  const sameCut = meshRenderer.current
+  const sameCutUploads = meshGl.calls.filter(call => call.name === 'bufferData').length
+  const pendingPlan = {revision: 101, draws: sameCut.draws, levels: new Set(),
+    quality: Object.assign({}, meshRenderer.qualityStats, {planningComplete: false})}
+  meshRenderer.setMeshFrame(Object.assign({}, sameCut.frame, {sequence: 81}), sameCut.draws,
+    sameCut.meshResources, indices, sameCut.updateState, pendingPlan)
+  meshRenderer.render()
+  const completedPlan = Object.assign({}, pendingPlan, {revision: 102,
+    quality: Object.assign({}, pendingPlan.quality, {planningComplete: true})})
+  meshRenderer.setMeshFrame(Object.assign({}, sameCut.frame, {sequence: 82}), sameCut.draws,
+    sameCut.meshResources, indices, sameCut.updateState, completedPlan)
+  meshRenderer.render()
+  assert.strictEqual(meshRenderer.stats().quality.planningComplete, true,
+    'The unchanged-mesh path lost the completed background imagery plan')
+  assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, sameCutUploads,
+    'Independent imagery progress reuploaded immutable terrain')
   meshRenderer.destroy()
 
   const previousBitmapDecoder = global.createImageBitmap

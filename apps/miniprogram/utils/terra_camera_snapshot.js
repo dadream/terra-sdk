@@ -74,7 +74,7 @@ function cameraSnapshot(manifest, camera, viewport) {
     0, 0, -1, 0
   ])
   return { cameraPosition: position, projectionView: multiply(projection, view),
-    nearPlane: near, farPlane: far, distance, tiltRadians: camera.tiltRadians }
+    viewMatrix: view, nearPlane: near, farPlane: far, distance, tiltRadians: camera.tiltRadians }
 }
 
 module.exports = { cameraSnapshot }

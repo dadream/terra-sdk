@@ -1059,7 +1059,7 @@ class TextureStore {
     // Keep actual GPU submissions pinned until the next submission confirms
     // their replacement, including finer leaves beneath a cached coarse target.
     this.renderer.presentedTextures.forEach((tile, key) => {
-      if (this.gpuReady(key)) { this.presentationKeys.add(key); this.protectedKeys.add(key) }
+      if (this.cache.has(key)) { this.presentationKeys.add(key); this.protectedKeys.add(key) }
     })
     this.targetDesired.forEach(protectPresentation)
     this.retainedTargets.forEach(protectPresentation)
@@ -1404,6 +1404,9 @@ class TextureStore {
   processUploads(deadline) {
     if (this.renderer.contextLost) return
     const keys = new Set(this.currentRoots.keys())
+    // Context recovery must restore the actual displayed cut, including fine
+    // tiles retained beneath coarser planning targets. Keep uploads bounded.
+    this.renderer.presentedTextures.forEach((tile, key) => keys.add(key))
     this.frontierGroups().forEach(group => {
       if (group.parentKey && !this.transitionGroupParents.has(group.parentKey)) return
       ;(group.allChildren || group.children).forEach((tile, key) => keys.add(key))
@@ -1433,7 +1436,7 @@ class TextureStore {
       const key = common.textureKeyString(candidate)
       if (!this.committedKeys.has(key) && !this.renderer.presentedTextures.has(key)) continue
       const asset = this.cache.get(key)
-      if (!asset) continue
+      if (!asset || !asset.texture) continue
       if (index === 0) {
         this.frameUsage.exact += 1
         return {
@@ -1982,6 +1985,7 @@ class TerraWebGlRenderer {
       globalCoverageTextureTiles(textureDescriptor))
     this.displaySurface = null
     this.presentedTextures.clear()
+    this.restoringPresentation = false
     this.imageryLevels.clear()
     this.rebuildImageryDraws()
     this.requestRender()
@@ -2430,8 +2434,14 @@ class TerraWebGlRenderer {
       this.omittedCurrentGeometryCount() === 0
   }
 
+  currentSelectionReady() {
+    return Boolean(this.current) && !(this.current.updateState &&
+      this.current.updateState.pendingPriorityUpdateCount > 0)
+  }
+
   currentTargetGeometryReady() {
-    return Boolean(this.current && this.current.draws.length > 0) &&
+    return this.currentSelectionReady() && Boolean(this.current && this.current.draws.some(draw =>
+      !(draw.flags & DRAW_FLAG_COVERAGE))) &&
       this.missingCurrentGeometryCount() === 0 &&
       this.omittedCurrentGeometryCount() === 0
   }
@@ -2569,6 +2579,16 @@ class TerraWebGlRenderer {
         previous.planningSignature === planningSignature) {
       previous.frame = frame
       previous.updateState = updateState
+      // Mesh identity does not imply imagery identity. A background planner can
+      // finish refinement on this same cut while terrain I/O is stalled.
+      const samePlan = imageryPlan === previous.imageryPlan || (imageryPlan &&
+        previous.imageryPlan && imageryPlan.revision !== undefined &&
+        imageryPlan.revision === previous.imageryPlan.revision)
+      if (imageryPlan && !samePlan) {
+        previous.imageryPlan = imageryPlan
+        previous.workerMeasurements = new Map((measurements || []).map(m => [m.resourceId, m]))
+        this.rebuildImageryDraws()
+      }
       this.notifyPresented()
       return
     }
@@ -2681,13 +2701,13 @@ class TerraWebGlRenderer {
       textureStatsBeforeRender.coverageReady &&
       textureStatsBeforeRender.targetMissing === 0 &&
       textureStatsBeforeRender.failed === 0
-    const previewCoverage = !surface.useGeometryCoverage &&
-      (this.plannedCameraVersion !== this.cameraVersion || surface.current !== current)
+    const previewCoverage = !this.currentSelectionReady() || (!surface.useGeometryCoverage &&
+      (this.plannedCameraVersion !== this.cameraVersion || surface.current !== current))
     const geometryCoverageDraws = surface.useGeometryCoverage || previewCoverage
       ? (surface.geometryCoverageDraws || []) : []
     const imageryCoverageDraws = this.mode === 'texture' &&
       !targetTexturesReady ? (surface.coverageDraws || []) : []
-    const targetTerrainDraws = surface.useGeometryCoverage ? [] : (this.mode === 'texture'
+    const targetTerrainDraws = surface.useGeometryCoverage && this.currentSelectionReady() ? [] : (this.mode === 'texture'
       ? this.presentationDraws(surface.renderDraws)
       : surface.current.draws.filter((draw) =>
         (draw.flags & DRAW_FLAG_COVERAGE) === 0))
@@ -2784,6 +2804,12 @@ class TerraWebGlRenderer {
     this.presentedCameraVersion = this.cameraVersion
     const changedPresentation = nextPresentedTextures.size !== this.presentedTextures.size ||
       Array.from(nextPresentedTextures.keys()).some(key => !this.presentedTextures.has(key))
+    if (this.restoringPresentation) {
+      const restored = Array.from(this.presentedTextures.keys()).every(key => this.textures.gpuReady(key)) &&
+        !this.partitionActive && !this.partitionQueue.length && !this.partitionUploads.length
+      if (restored) this.restoringPresentation = false
+      else this.presentedTextures.forEach((tile, key) => nextPresentedTextures.set(key, tile))
+    }
     this.presentedTextures = nextPresentedTextures
     if (changedPresentation) {
       this.textures.sync(this.geometryCoverageDraws.concat(this.renderDraws),
@@ -3081,7 +3107,10 @@ class TerraWebGlRenderer {
       this.geometryBudgetLimited = false
       this.uploadQueue = []
       this.displaySurface = null
-      this.presentedTextures.clear()
+      // GPU handles are lost, but the pinned image content and presentation
+      // history are still valid. Release that history after uploads and the
+      // corresponding partitions have been rebuilt and submitted.
+      this.restoringPresentation = this.presentedTextures.size > 0
       this.presentedCameraVersion = -1
       this.initialize()
       this.textures.restoreContext()
@@ -3164,9 +3193,11 @@ class TerraWebGlRenderer {
     const displayingCurrent = Boolean(this.displaySurface &&
       this.displaySurface.current === this.current)
     const geometryCoverageReady = this.currentGeometryCoverageReady()
-    const geometryTargetComplete = this.omittedCurrentGeometryCount() === 0 &&
-      Boolean(this.current) && this.current.frame.decisionsComplete !== false &&
+    const geometryWorkComplete = this.omittedCurrentGeometryCount() === 0 &&
+      this.currentSelectionReady() && this.current.frame.decisionsComplete !== false &&
       !(this.current.frame.requestCount > 0)
+    const geometryTargetComplete = geometryWorkComplete &&
+      !(this.current.updateState && this.current.updateState.limitedByCapacity)
     const transitionCoverageSubmitted =
       (this.qualityStats.coverageSubmitted || 0) > 0
     const covered = textureStats.coverageReady &&
@@ -3174,7 +3205,7 @@ class TerraWebGlRenderer {
       this.currentGeometryReady()
     const resourceStable = textureStats.targetMissing === 0 &&
       textureStats.stagedTiles === 0 && textureStats.frontierTiles === 0 &&
-      geometryTargetComplete && this.qualityStats.planningComplete !== false
+      geometryWorkComplete && this.qualityStats.planningComplete !== false
     const requestIdle = textureStats.active === 0 && textureStats.queued === 0
     const cameraCurrent = this.presentedCameraVersion === this.cameraVersion &&
       this.plannedCameraVersion === this.cameraVersion
@@ -3201,6 +3232,7 @@ class TerraWebGlRenderer {
           : (ready ? 'ready' : (!covered ? 'loading'
             : (!resourceStable || !cameraCurrent ? 'refining' : 'limited')))))
     const limitationReasons = []
+    if (this.current && this.current.updateState && this.current.updateState.limitedByCapacity) limitationReasons.push('terrain-budget')
     if (!targetMet) {
       if (this.qualityStats.limitedByProjection) limitationReasons.push('projection')
       if (this.qualityStats.limitedByTextureBudget) limitationReasons.push('texture-budget')
@@ -3222,6 +3254,10 @@ class TerraWebGlRenderer {
       targetCoverage,
       geometryCoverageReady,
       geometryTargetComplete,
+      terrainSelectionCurrent: this.currentSelectionReady(),
+      terrainLimitedByCapacity: Boolean(this.current && this.current.updateState && this.current.updateState.limitedByCapacity),
+      terrainRequestedError: this.current && this.current.updateState && this.current.updateState.requestedLodThreshold,
+      terrainNodeCount: this.current && this.current.updateState && this.current.updateState.topologyNodeCount,
       transitionCoverageSubmitted,
       covered,
       resourceStable,
