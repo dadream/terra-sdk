@@ -1968,15 +1968,8 @@ class TerraWebGlRenderer {
     this.options.urlForTile = urlForTile
     if (this.current) this.current.imageryPlan = null
     if (this.current && this.options.workerPlanning) {
-      const draws = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE)).map(draw => {
-        const source = Object.assign({}, draw.texture, { matrix: draw.texture.level + textureDescriptor.matrix_level_offset })
-        let root = source
-        while (root.level > 0) root = parentTextureTile(root)
-        const t = textureCellTransform(source, root)
-        return Object.assign({}, draw, { texture: root, sourceTexture: source,
-          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
-          imageryCellOffsetY: t.offsetY, imageryClipCell: false })
-      })
+      const draws = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE))
+        .map(draw => this.rootImageryDraw(draw))
       this.current.imageryPlan = { draws, levels: new Map(), quality: {
         targetPixelError: this.options.imageryPixelError || 1.25,
         measuredMaxPixelError: Infinity, desiredDrawCount: draws.length,
@@ -1993,6 +1986,17 @@ class TerraWebGlRenderer {
     this.imageryLevels.clear()
     this.rebuildImageryDraws()
     this.requestRender()
+  }
+
+  rootImageryDraw(draw) {
+    const source = Object.assign({}, draw.texture, {matrix: draw.texture.level +
+      (Number(this.options.textureDescriptor && this.options.textureDescriptor.matrix_level_offset) || 0)})
+    let root = source
+    while (root.level > 0) root = parentTextureTile(root)
+    const t = textureCellTransform(source, root)
+    return Object.assign({}, draw, {texture: root, sourceTexture: source,
+      imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
+      imageryCellOffsetY: t.offsetY, imageryClipCell: false})
   }
 
   setPaused(paused) {
@@ -2044,17 +2048,19 @@ class TerraWebGlRenderer {
 
   presentationDraws(draws, prepare = true) {
     const handover = this.capacityHandover || (this.capacityHandover = new Map())
+    const currentCamera = this.plannedCameraVersion === this.cameraVersion
+    if (!currentCamera) handover.clear()
     const finer = tile => Array.from(this.presentedTextures.values()).filter(child =>
       child.level > tile.level && textureTileContains(tile,child))
     handover.forEach((tile,key) => {
       if (!this.textures.targetDesired.has(key) || !finer(tile).length) handover.delete(key)
     })
-    if (!handover.size && this.textures.admissionBlocked.size && this.current.imageryPlan &&
+    if (currentCamera && !handover.size && this.textures.admissionBlocked.size && this.current.imageryPlan &&
         this.current.imageryPlan.quality.planningComplete) {
       const groups = new Map()
       draws.forEach(draw => {
         const key = common.textureKeyString(draw.texture)
-        if (!this.measureDraw(draw).visible || !finer(draw.texture).length) return
+        if (!this.textures.targetDesired.has(key) || !this.measureDraw(draw).visible || !finer(draw.texture).length) return
         const fallback = this.textures.presentationTileFor(draw.texture)
         if (!this.textures.gpuReady(common.textureKeyString(fallback))) return
         const error = this.measureTextureDraw(draw,fallback.level)
@@ -2097,7 +2103,7 @@ class TerraWebGlRenderer {
         if (visited.has(drawKey)) return
         visited.add(drawKey)
         const exact = this.textures.committedKeys.has(key) && this.textures.cache.has(key)
-        const preserve = !draw.imageryCapacityCoarsened &&
+        const preserve = !(currentCamera && draw.imageryCapacityCoarsened) &&
           this.measureTextureDraw(draw, tile.level) > (this.options.imageryPixelError || 1.25) * 0.8
         if (branches.has(key) && (!exact || preserve) && !handover.has(key)) {
           for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
@@ -2314,8 +2320,10 @@ class TerraWebGlRenderer {
       if (cells.every(cell => geometry.partitions.has(cell.key))) {
         geometry.partitionDraws = items
         result.push(...items)
-      } else if (geometry.partitionDraws) result.push(...geometry.partitionDraws)
-      else {
+      } else if (geometry.partitionDraws) {
+        result.coveragePending = true
+        result.push(...geometry.partitionDraws)
+      } else {
         const source = items[0].sourceTexture || items[0].texture
         result.push(Object.assign({}, items[0], { texture: source, sourceTexture: source,
           imageryCellScale: 1, imageryCellOffsetX: 0, imageryCellOffsetY: 0, imageryClipCell: false }))
@@ -2370,7 +2378,8 @@ class TerraWebGlRenderer {
     this.measurements.clear()
     // This pass measures the new view. Only immediate camera previews reuse
     // the displayed cut without running surface selection on the UI thread.
-    this.plannedCameraVersion = this.cameraVersion
+    this.plannedCameraVersion = this.current.imageryPlan &&
+      this.current.imageryPlan.quality.cameraCurrent === false ? -1 : this.cameraVersion
     this.projectionContext = surfacePlan.projectionContext(this.current.frame, {
       width: this.canvas.width, height: this.canvas.height,
       devicePixelRatio: this.options.devicePixelRatio || 1
@@ -2378,14 +2387,8 @@ class TerraWebGlRenderer {
     const corePlan = !this.current.imageryPlan && !this.terrainBoundImagery && this.options.planImagery &&
       this.options.planImagery(targetDraws, draw => this.measureDraw(draw), this.imageryPlanningOptions())
     const provisional = this.options.workerPlanning && !this.terrainBoundImagery && !this.current.imageryPlan ? {
-      draws: targetDraws.map(draw => {
-        let root = draw.texture
-        while (root.level > 0) root = parentTextureTile(root)
-        const t = textureCellTransform(draw.texture, root)
-        return Object.assign({}, draw, { texture: root, sourceTexture: draw.texture,
-          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
-          imageryCellOffsetY: t.offsetY, imageryClipCell: false })
-      }), levels: new Map(), quality: { targetPixelError: this.options.imageryPixelError || 1.25,
+      draws: targetDraws.map(draw => this.rootImageryDraw(draw)),
+      levels: new Map(), quality: { targetPixelError: this.options.imageryPixelError || 1.25,
         measuredMaxPixelError: Infinity, desiredDrawCount: targetDraws.length,
         provisional: true, planningComplete: false, spatialCut: false }
     } : null
@@ -2408,7 +2411,6 @@ class TerraWebGlRenderer {
         draw => this.measureDraw(draw).model)
     }
     this.imageryLevels = result.levels
-    this.plannedCameraVersion = this.cameraVersion
     this.renderDraws = result.draws
     // Resolve fallback per region instead of overlaying a whole coarse mesh.
     this.coverageDraws = []
@@ -2420,11 +2422,14 @@ class TerraWebGlRenderer {
       ? (this.displaySurface.geometryCoverageDraws || []).concat(
         this.displaySurface.coverageDraws || [],
         this.displaySurface.renderDraws) : null
+    const coarsening = result.quality.coarsening && this.plannedCameraVersion === this.cameraVersion
     this.textures.sync(this.geometryCoverageDraws.concat(
       this.coverageDraws, this.renderDraws), (retainedDraws || []).concat(
-        Array.from(this.presentedTextures.values()).map(texture => ({ texture }))), Boolean(result.quality.coarsening))
-    if (result.quality.coarsening) {
-      const wanted = new Set(this.presentationDraws(this.renderDraws, false).filter(draw =>
+        Array.from(this.presentedTextures.values()).map(texture => ({ texture }))), Boolean(coarsening))
+    if (coarsening) {
+      const retained = this.displaySurface && this.displaySurface.current !== this.current
+        ? this.displaySurface.renderDraws : []
+      const wanted = new Set(this.presentationDraws(this.renderDraws.concat(retained), false).filter(draw =>
         draw.imageryClipCell).map(draw => `${draw.geometryKey}:${common.textureKeyString(draw.texture)}`))
       this.partitionQueue = this.partitionQueue.filter(job => {
         job.cells = job.cells.filter(cell => {
@@ -2634,14 +2639,7 @@ class TerraWebGlRenderer {
     })
     targets.forEach(draw => {
       if (planned.has(draw.geometryKey)) return
-      const source = Object.assign({}, draw.texture, {matrix: draw.texture.level +
-        (Number(this.options.textureDescriptor && this.options.textureDescriptor.matrix_level_offset) || 0)})
-      let root = source
-      while (root.level > 0) root = parentTextureTile(root)
-      const t = textureCellTransform(source, root)
-      draws.push(Object.assign({}, draw, {texture: root, sourceTexture: source,
-        imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
-        imageryCellOffsetY: t.offsetY, imageryClipCell: false}))
+      draws.push(this.rootImageryDraw(draw))
     })
     this.current.imageryPlan = Object.assign({}, plan, {draws,
       quality: Object.assign({}, plan.quality, {
@@ -2802,18 +2800,19 @@ class TerraWebGlRenderer {
       textureStatsBeforeRender.coverageReady &&
       textureStatsBeforeRender.targetMissing === 0 &&
       textureStatsBeforeRender.failed === 0
-    const previewCoverage = surface.useGeometryCoverage ||
-      this.options.workerPlanning && !this.terrainBoundImagery && !current.imageryPlan ||
+    const targetTerrainDraws = this.mode === 'texture'
+      ? this.presentationDraws(surface.renderDraws)
+      : surface.current.draws.filter((draw) =>
+        (draw.flags & DRAW_FLAG_COVERAGE) === 0)
+    const previewCoverage = surface.useGeometryCoverage || targetTerrainDraws.coveragePending ||
+      this.options.workerPlanning && !this.terrainBoundImagery &&
+        (!current.imageryPlan || current.imageryPlan.quality.planningComplete === false) ||
       !this.currentSelectionReady() || (!surface.useGeometryCoverage &&
       (this.plannedCameraVersion !== this.cameraVersion || surface.current !== current))
     const geometryCoverageDraws = surface.useGeometryCoverage || previewCoverage
       ? (surface.geometryCoverageDraws || []) : []
     const imageryCoverageDraws = this.mode === 'texture' &&
       !targetTexturesReady ? (surface.coverageDraws || []) : []
-    const targetTerrainDraws = this.mode === 'texture'
-      ? this.presentationDraws(surface.renderDraws)
-      : surface.current.draws.filter((draw) =>
-        (draw.flags & DRAW_FLAG_COVERAGE) === 0)
     let submitted = 0
     const terrainDraws = targetTerrainDraws.concat(geometryCoverageDraws)
       .filter(draw => this.terrainBoundImagery || this.measureDraw(draw).visible)
@@ -2822,7 +2821,7 @@ class TerraWebGlRenderer {
       gl.stencilFunc(gl.ALWAYS, 1, 255)
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
     }
-    const geometryCoverageDrawCount = geometryCoverageDraws.length
+    let geometryCoverageDrawCount = 0
     const imageryCoverageDrawCount = imageryCoverageDraws.length
     const nextPresentedTextures = new Map()
     let maximumResolvedError = 0
@@ -2902,6 +2901,7 @@ class TerraWebGlRenderer {
         gl.drawElements(gl.TRIANGLE_STRIP, draw.indexCount, gl.UNSIGNED_SHORT, draw.firstIndex * 2)
       }
       submitted += 1
+      if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
     }
     if (previewCoverage && stencil) gl.disable(gl.STENCIL_TEST)
     this.presentedCameraVersion = this.cameraVersion
@@ -2917,7 +2917,8 @@ class TerraWebGlRenderer {
     if (changedPresentation) {
       this.textures.sync(this.geometryCoverageDraws.concat(this.renderDraws),
         Array.from(nextPresentedTextures.values()).map(texture => ({ texture })),
-        Boolean(this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
+        Boolean(this.plannedCameraVersion === this.cameraVersion &&
+          this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
     }
     const coverageSubmitted = geometryCoverageDrawCount
     if (coverageSubmitted > 0) {

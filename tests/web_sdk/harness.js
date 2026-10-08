@@ -357,6 +357,83 @@
     }
   }
 
+  async function verifyPanPixels() {
+    const surface = document.createElement('canvas')
+    surface.width = surface.height = 1024
+    surface.createImage = canvas.createImage
+    const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {
+      urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.png`,
+      textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+        maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+      terrainBoundImagery: false, maximumTextureEntries: 64,
+      textureCacheBytes: 64 * 349524, maximumTextureRequests: 16,
+      maximumTextureRetries: 0, prefetchTextureAncestors: false
+    })
+    try {
+      const matrix = new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1])
+      const frame = {sequence: 1, coverageComplete: true, projectionView: matrix, cameraPosition: [10,20,30]}
+      const target = {resourceId: 1, flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
+        texture: {level: 2, matrix: 2, row: 3, column: 4}, origin: [0,0,0],
+        firstVertex: 0, vertexCount: 4, firstIndex: 0, indexCount: 4}
+      const root = Object.assign({}, target, {flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
+      renderer.setMeshFrame(frame, [target, root], new Map([[1, {resourceId: 1,
+        positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+        textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
+        {meshRevision: 1, pendingPriorityUpdateCount: 0})
+      await waitFor('pixel pan fixture', () => {renderer.render(); return renderer.stats().quality.ready}, 10000)
+      const draws = renderer.renderDraws.slice(), geometry = renderer.geometry.get(draws[0].geometryKey)
+      const old = geometry.partitionDraws.slice(), cell = renderer.partitionCell(old[0])
+      const pixel = new Uint8Array(4), retained = new Uint8Array(4)
+      const x = Math.floor((cell.bounds.minimumU + cell.bounds.maximumU) * surface.width / 2)
+      const y = Math.floor((cell.bounds.minimumV + cell.bounds.maximumV) * surface.height / 2)
+      renderer.gl.readPixels(x,y,1,1,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,retained)
+      const missing = renderer.partitionCell(old[1]).key, part = geometry.partitions.get(missing)
+      geometry.partitions.delete(missing)
+      geometry.partitionBytes -= part.byteSize; renderer.partitionBytes -= part.byteSize
+      for (const buffer of [part.positionBuffer, part.uvBuffer, part.indexBuffer]) renderer.gl.deleteBuffer(buffer)
+      geometry.partitionDraws = [old[0]]
+      renderer.options.workerPlanning = true
+      renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+        planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
+        [{resourceId: 1, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
+      renderer.render()
+      renderer.gl.readPixels(x,y,1,1,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,pixel)
+      check('pan_retained_pixel', Array.from(pixel).every((v,i) => v === retained[i]),
+        'Stencil fallback preserves the actual retained fine pixel')
+      let minimum = 1, coveredFrames = 0
+      const pixels = new Uint8Array(surface.width * surface.height * 4)
+      for (let i = 0; i < 8; ++i) {
+        const moved = matrix.slice(); moved[3] = i % 2 ? -0.04 : 0.04
+        renderer.setCameraFrame({projectionView: moved, cameraPosition: [11,20,30]})
+        renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+          planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}, [])
+        renderer.render()
+        renderer.gl.readPixels(0,0,surface.width,surface.height,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,pixels)
+        let covered = 0
+        for (let j=0;j<pixels.length;j+=4) if (Math.abs(pixels[j]-6)>3 ||
+          Math.abs(pixels[j+1]-11)>3 || Math.abs(pixels[j+2]-18)>3) ++covered
+        minimum = Math.min(minimum, covered / (surface.width * surface.height))
+        if (renderer.stats().quality.geometryCoverageSubmitted > 0) ++coveredFrames
+      }
+      check('pan_pending_uv_pixels', minimum > 0.95 && coveredFrames === 8,
+        `Eight stale-plan pan frames retain ${(minimum*100).toFixed(1)}% pixel coverage while a UV cell is delayed`)
+      renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+        planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
+        [{resourceId: 1, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
+      await waitFor('pixel pan partition handover', () => {
+        renderer.render(); return renderer.stats().quality.geometryCoverageSubmitted === 0
+      }, 10000)
+      check('pan_uv_handover', renderer.stats().quality.renderedDrawCount === draws.length,
+        'Coarse coverage retires after compatible UV cells reach the GPU')
+    } finally {
+      const gl = renderer.gl
+      renderer.destroy()
+      const lose = gl && gl.getExtension('WEBGL_lose_context')
+      if (lose) lose.loseContext()
+      surface.remove()
+    }
+  }
+
   async function capture(name) {
     runtime.renderer.render()
     const gl = runtime.renderer.gl
@@ -514,6 +591,7 @@
       'Transient root record failure entered retry scheduling')
     check('terrain_retry_recovered', simulatedRetryRecovered,
       'Transient root record failure recovered')
+    await verifyPanPixels()
     const initial = await capture('initial_world')
     check('initial_target',
       approximatelyEqual(initial.state.camera.longitudeDegrees, 116.4074, 1e-12) &&
@@ -638,18 +716,30 @@
       .filter(([, tile]) => tile.level > 1).map(([key]) => key)
     const planImagery = runtime.abi.planImagery
     let completedDuringMotion = 0, retainedDuringMotion = originalFine.length
+    const panStart = viewer.camera.getView().target
+    let panDisplacement = 0
     runtime.abi.planImagery = async function (...args) {
       const result = await planImagery.apply(this, args)
-      if (!result.pending && !result.superseded) completedDuringMotion++
+      if (!result.pending && !result.continuation && !result.superseded &&
+          result.imageryPlan && result.imageryPlan.quality.planningComplete === true) completedDuringMotion++
       return result
     }
     runtime.setInteractionActive(true)
     try {
-      for (let i = 0; i < 40; ++i) {
-        runtime.applyInteraction({headingDegrees: i % 2 ? -0.2 : 0.2})
+      // Completion includes exact measurement and partition admission, rather
+      // than a usable preview. Keep a bounded pan running long enough for that
+      // work while the synthetic terrain fixture continues publishing cuts.
+      const motionStarted = performance.now()
+      for (let i = 0; performance.now() - motionStarted < 30000; ++i) {
+        runtime.applyInteraction({xPixels: i % 40 < 20 ? 4 : -4, yPixels: 0,
+          headingDegrees: i % 2 ? -0.2 : 0.2})
         await wait(40)
+        const target = viewer.camera.getView().target
+        panDisplacement = Math.max(panDisplacement, Math.hypot(target.longitudeDegrees-panStart.longitudeDegrees,
+          target.latitudeDegrees-panStart.latitudeDegrees))
         retainedDuringMotion = Math.min(retainedDuringMotion,
           originalFine.filter(key => runtime.renderer.presentedTextures.has(key)).length)
+        if (i >= 39 && completedDuringMotion > 0) break
       }
     } finally {
       runtime.setInteractionActive(false)
@@ -660,8 +750,13 @@
     check('interaction_imagery_progress', completedDuringMotion > 0 &&
       runtime.state().frame.sequence > continuitySequence,
     `${completedDuringMotion} imagery snapshots completed while terrain and camera continued updating`)
+    check('interaction_pan_target', panDisplacement > 0.01,
+      `Continuous pan crosses ${panDisplacement.toFixed(2)} geographic degrees`)
     const beforeBurst = runtime.state().frame.sequence
     const zoomView = viewer.camera.getView()
+    // Pan can cross different synthetic mountains. Reuse the original target
+    // so the existing near-DEM clearance contract measures the same fixture.
+    zoomView.target = Object.assign({}, initial.state.view.target)
     zoomView.rangeMeters = manifest.transform.radius + 300000
     zoomView.tiltDegrees = 76.3; zoomView.headingDegrees = 14.5
     viewer.camera.setView(zoomView)

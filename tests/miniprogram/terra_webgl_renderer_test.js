@@ -314,6 +314,8 @@ async function testWorkerFinePresentationContinuity() {
     assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false)
     renderer.render()
     assert(fine.every(key => renderer.presentedTextures.has(key)))
+    assert(renderer.stats().quality.geometryCoverageSubmitted > 0,
+      'A partial imagery plan disabled the coarse coverage of newly exposed regions')
     const currentGeometry = renderer.geometry.get(renderer.renderDraws[0].geometryKey)
     const obsolete = {key:'obsolete-zoom-cell',bounds:{minimumU:0,maximumU:0.01,minimumV:0,maximumV:0.01}}
     renderer.requestPartitionSet(currentGeometry,[obsolete])
@@ -376,8 +378,78 @@ async function testWorkerFinePresentationContinuity() {
   } finally { renderer.destroy() }
 }
 
+async function testPanPartitionCoverage() {
+  const canvas = new FakeCanvas(new FakeGl())
+  canvas.width = canvas.height = 1024
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+      maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+    terrainBoundImagery: false, maximumTextureEntries: 64,
+    textureCacheBytes: 64 * 349524, maximumTextureRequests: 64,
+    maximumTextureRetries: 0, prefetchTextureAncestors: false
+  })
+  try {
+    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const coverage = Object.assign({}, target, {flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
+    const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      [target, coverage], new Map([[51, resource]]), new Uint16Array([0,1,2,3]),
+      {meshRevision: 1, pendingPriorityUpdateCount: 0})
+    renderer.render()
+    await loadAllImages(canvas)
+    await waitUntil('Pan fixture failed to warm fine imagery', () => {
+      renderer.render(); return renderer.stats().quality.ready
+    })
+    const draws = renderer.renderDraws.slice()
+    const geometry = renderer.geometry.get(draws[0].geometryKey)
+    const displayed = geometry.partitionDraws.slice()
+    const pending = displayed[1], key = keyOf(pending.texture)
+    const part = geometry.partitions.get(key)
+    assert(part, 'The fixture requires cached UV partitions')
+    geometry.partitions.delete(key)
+    renderer.partitionBytes -= part.byteSize
+    geometry.partitionBytes -= part.byteSize
+    for (const buffer of [part.positionBuffer, part.uvBuffer, part.indexBuffer]) canvas.gl.deleteBuffer(buffer)
+    geometry.partitionDraws = [displayed[0]]
+    renderer.options.workerPlanning = true
+    renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+      planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
+    renderer.render()
+    assert(renderer.stats().quality.geometryCoverageSubmitted > 0,
+      'A complete plan hid coarse coverage before its newly visible UV cells were ready')
+    assert.strictEqual(renderer.stats().textures.missingRatio, 0)
+    assert(renderer.presentedTextures.has(keyOf(displayed[0].texture)), 'Coarse coverage overwrote retained detail')
+    await waitUntil('Completed UV partitions did not retire temporary coverage', () => {
+      renderer.render(); return renderer.stats().quality.geometryCoverageSubmitted === 0
+    })
+    assert.strictEqual(renderer.stats().quality.renderedDrawCount, draws.length)
+    const fine = Array.from(renderer.presentedTextures.keys())
+    renderer.capacityHandover = new Map([[keyOf(draws[0].texture), draws[0].texture]])
+    renderer.setCameraFrame(Object.assign(frame(), {cameraPosition: [11,20,30]}))
+    let cancelledAsCoarsening = false
+    const sync = renderer.textures.sync
+    renderer.textures.sync = function (wanted, retained, coarsening) {
+      cancelledAsCoarsening = cancelledAsCoarsening || coarsening
+      return sync.call(this, wanted, retained, coarsening)
+    }
+    renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+      planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}, [])
+    renderer.render()
+    assert.notStrictEqual(renderer.plannedCameraVersion, renderer.cameraVersion)
+    assert.strictEqual(renderer.capacityHandover.size, 0, 'Pan kept the previous camera capacity bridge')
+    assert(!cancelledAsCoarsening, 'Pan inherited obsolete zoom cancellation')
+    assert(fine.every(key => renderer.presentedTextures.has(key)))
+    assert(renderer.stats().quality.geometryCoverageSubmitted > 0)
+  } finally { renderer.destroy() }
+  function keyOf(tile) { return `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}` }
+}
+
 async function main() {
   await testWorkerFinePresentationContinuity()
+  await testPanPartitionCoverage()
   assert.strictEqual(rendererModule.isPowerOfTwo(256), true)
   assert.strictEqual(rendererModule.isPowerOfTwo(255), false)
   assert.strictEqual(rendererModule.geometryKey(draw(2)),

@@ -148,7 +148,7 @@ class TerrainWorkerHost {
       // snapshot after a scale jump. CPU models, partitions and native history
       // remain reusable; only the obsolete camera-dependent work is retired.
       if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
-          previous.viewRevision !== message.viewRevision && (scaleChanged || Date.now() - previous.started >= 1000))) {
+          previous.viewRevision !== message.viewRevision && scaleChanged)) {
         this.clearPlanning()
       }
       if (!this.imageryJob) {
@@ -171,6 +171,7 @@ class TerrainWorkerHost {
       }
       try {
         const plan = await this.planImagery(job.result, job.message)
+        if (plan.imageryPlan && plan.imageryPlan.quality.planningComplete === false) plan.continuation = true
         if (!plan.pending && !plan.continuation) this.imageryJob = null
         if (plan.imageryPlan) plan.imageryPlan.quality.coarsening = job.coarsening
         return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,

@@ -939,10 +939,13 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
       imageryContinuationTimer: null, imageryRefreshing: false, imageryRefreshPending: false,
       meshFrames: { candidate: null, presented: { frame: { sequence: 1 } } } })
     let admissionRevision = 0, calls = 0, applied = 0
+    const cameraStates = [], coarseningStates = []
     runtime.renderer = {
       imageryPlanningOptions: () => ({ admissionRevision }),
-      setImageryPlan() {
+      setImageryPlan(sequence, plan) {
         if (invalidation === 'renderer' && calls === 1) return false
+        cameraStates.push(plan.quality.cameraCurrent)
+        coarseningStates.push(plan.quality.coarsening)
         applied++
         return true
       }
@@ -957,7 +960,7 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
         if (invalidation === 'moving') runtime.cameraRevision++
         if (invalidation === 'receipt') runtime.meshFrames.presented = { frame: { sequence: 2 } }
       }
-      return { sequence, measurements: [], imageryPlan: {draws: [], quality: { planningComplete: true } } }
+      return { sequence, measurements: [], imageryPlan: {draws: [], quality: { planningComplete: true, coarsening: true } } }
     } }
     await runtime.refreshImagery()
     await settle(40)
@@ -966,6 +969,10 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
     assert.strictEqual(calls, invalidation === 'admission' ? 1 : 2,
       `${invalidation} must retain progress without waiting for terrain I/O or pointer settling`)
     assert.strictEqual(applied, ['receipt', 'moving'].includes(invalidation) ? 2 : 1)
+    if (invalidation === 'moving') assert.deepStrictEqual(cameraStates, [false, true],
+      'An old-camera plan was relabeled as a current-camera presentation')
+    if (['receipt', 'moving'].includes(invalidation)) assert.deepStrictEqual(coarseningStates, [false, true],
+      'A plan for an old camera or terrain cut cancelled current imagery demand')
   }
 }
 

@@ -153,6 +153,7 @@ async function main() {
       plan = await host.handle(Object.assign({type: 'imagery', sequence: 1, imagery}, latestView))
       if (plan.pending || plan.continuation) {
         ++pending
+        ticks += 200 // Time waiting between RPCs must not retire pure-pan work.
         latestView = Object.assign({}, view, {viewRevision: pending + 1,
           camera: {longitudeDegrees: pending, latitudeDegrees: 0}})
         host.latestViewRevision = latestView.viewRevision
@@ -166,6 +167,7 @@ async function main() {
     } while (plan.pending || plan.continuation)
     assert(pending > 2, 'A long near-surface measurement must return between time slices')
     assert.strictEqual(visits, 50, 'Continuation repeated already measured work')
+    assert(plan.cameraPlanAgeMs > 1000, 'The pan fixture must outlive the former age cutoff')
     assert.strictEqual(plan.viewRevision, view.viewRevision)
     assert.deepStrictEqual(projectionMatrices, [2],
       'Imagery used the old terrain camera or restarted its snapshot after movement')
@@ -206,6 +208,31 @@ async function main() {
       draw.texture.level <= draw.sourceTexture.level), 'Measurement preview required new terrain partitions')
     assert(new Set(preview.imageryPlan.draws.map(draw => JSON.stringify(draw.texture))).size <= 3)
   } finally { Date.now = realClock; streaming.clearPlanning() }
+  const nativeContinuations = []
+  const refining = new TerrainWorkerHost({abi: Object.assign({}, abi, {
+    getUpdateState: () => ({meshRevision: 1}),
+    async planImageryAsync(draws, measure, options) {
+      nativeContinuations.push(options.continuation)
+      return {draws, levels: new Set(), quality: {planningComplete: nativeContinuations.length >= 3}}
+    }
+  })})
+  await refining.handle({type: 'initialize'})
+  await refining.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
+  let refined
+  for (let i = 0; i < 100; ++i) {
+    refined = await refining.handle(Object.assign({}, view, {type: 'imagery', sequence: 1, imagery,
+      viewRevision: i + 1, camera: {longitudeDegrees: i, latitudeDegrees: 0}}))
+    if (refined.imageryPlan && refined.imageryPlan.quality.planningComplete === false) {
+      assert(refined.continuation && refining.imageryJob,
+        'An unfinished Native round retired the persistent camera snapshot')
+    }
+    if (!refined.pending && !refined.continuation) break
+  }
+  assert(refined.imageryPlan.quality.planningComplete, 'Native refinement never completed during pan')
+  assert.deepStrictEqual(nativeContinuations, [false, true, true],
+    'Pointer movement restarted Native demand between refinement rounds')
+  assert.strictEqual(refined.viewRevision, view.viewRevision)
+  assert.strictEqual(refining.imageryJob, null)
   const zoom = new TerrainWorkerHost({abi: Object.assign({}, abi, {
     getUpdateState: () => ({meshRevision:1}),
     planImageryAsync: async draws => ({draws,levels:new Set(),quality:{planningComplete:true}})

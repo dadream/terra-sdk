@@ -2181,7 +2181,8 @@ class TerraGlobeRuntime {
           Object.assign({}, draw, {imageryCapacityCoarsened: false})),
         quality: Object.assign({}, result.imageryPlan.quality,
         {planningComplete: result.imageryPlan.quality.planningComplete !== false && currentView,
-          coarsening: Boolean(result.imageryPlan.quality.coarsening && currentCamera)})})
+          cameraCurrent: currentCamera,
+          coarsening: Boolean(result.imageryPlan.quality.coarsening && currentView)})})
       if (this.renderer.setImageryPlan(currentSurface.frame.sequence, plan,
         currentCamera ? result.measurements : []) === false) {
         this.scheduleImageryContinuation()
