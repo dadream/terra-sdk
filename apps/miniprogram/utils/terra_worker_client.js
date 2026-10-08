@@ -98,7 +98,9 @@ class TerrainWorkerClient {
     const signature = JSON.stringify([this.viewport, this.camera, this.target])
     if (signature === this.viewSignature || this.destroyed) return
     this.viewSignature = signature
-    this.worker.postMessage({ type: 'view', revision: ++this.viewRevision })
+    this.worker.postMessage({ type: 'view', revision: ++this.viewRevision,
+      camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
+      snapshot: this.manifest && this.camera && this.viewport ? this.getCameraSnapshot() : null })
   }
   setViewport(width, height, fovRadians) { this.viewport = { width, height, fovRadians }; this.notifyView() }
   setCamera(camera) { this.camera = Object.assign({}, camera); this.notifyView() }

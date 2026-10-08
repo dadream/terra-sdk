@@ -135,6 +135,22 @@ class TerrainWorkerHost {
     if (message.type === 'imagery') {
       const result = this.frames.candidate || this.frames.presented
       common.invariant(result && result.frame.sequence === message.sequence, 'Stale Worker imagery frame')
+      if (!this.imageryJob) this.checkView(message)
+      if (this.latestView && this.latestView.snapshot) message = Object.assign({}, message,
+        this.latestView, {type: 'imagery', viewRevision: this.latestView.revision})
+      const range = Math.max(1, (Number(message.camera.distance) || 0) -
+        (Number(this.manifest && this.manifest.radius) || 0))
+      const scale = range * Math.tan((message.viewport.fovRadians || Math.PI / 3) / 2) /
+        Math.max(1, message.viewport.height)
+      const previous = this.imageryJob
+      const scaleChanged = previous && (scale >= previous.scale * 4 || scale <= previous.scale / 4)
+      // Keep useful work through small movements, but do not finish a near-ground
+      // snapshot after a scale jump. CPU models, partitions and native history
+      // remain reusable; only the obsolete camera-dependent work is retired.
+      if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
+          previous.viewRevision !== message.viewRevision && (scaleChanged || Date.now() - previous.started >= 1000))) {
+        this.clearPlanning()
+      }
       if (!this.imageryJob) {
         this.checkView(message)
         // Finish one bounded snapshot across pointer changes and terrain
@@ -142,8 +158,10 @@ class TerrainWorkerHost {
         this.imageryJob = {
           result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
           message: Object.assign({}, message, {viewRevision: undefined}),
-          viewRevision: message.viewRevision
+          viewRevision: message.viewRevision, scale, started: Date.now(),
+          coarsening: scale > (this.imageryScale || scale) * 2
         }
+        this.imageryScale = scale
       }
       const job = this.imageryJob
       if (this.measurementJob && job.result.updateState.meshRevision !== result.updateState.meshRevision) {
@@ -154,9 +172,13 @@ class TerrainWorkerHost {
       try {
         const plan = await this.planImagery(job.result, job.message)
         if (!plan.pending && !plan.continuation) this.imageryJob = null
+        if (plan.imageryPlan) plan.imageryPlan.quality.coarsening = job.coarsening
         return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
+          cameraPlanAgeMs: Date.now() - job.started,
           meshRevision: job.result.updateState.meshRevision}, plan, plan.pending ? {
-          progress: this.measurementJob ? {stage: 'measurement', index: this.measurementJob.index,
+          progress: this.measurementJob ? {stage: this.measurementJob.boundsIndex < this.measurementJob.draws.length
+            ? 'coverage' : 'measurement', index: this.measurementJob.boundsIndex < this.measurementJob.draws.length
+            ? this.measurementJob.boundsIndex : this.measurementJob.index,
             measured: this.measurementJob.measured.size} : {stage: 'partition-budget'}
         } : null)
       } catch (error) { this.imageryJob = null; throw error }
@@ -186,6 +208,8 @@ class TerrainWorkerHost {
         'noDataRecord', 'retryRecord', 'computeAtmosphere']
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
+        this.manifest = message.args[0]
+        this.imageryScale = null
         this.frames.clear(); this.imageryLevels.clear(); this.clearPlanning()
         this.admissionSignature = null
       }
@@ -241,6 +265,7 @@ class TerrainWorkerHost {
           if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
           measured = measurementSignature === this.measurementSignature && measured ? measured : new Map()
           this.measurementJob = { signature: jobSignature, index: 0, measured,
+            bounds: new Map(), boundsIndex: 0,
             context: surfacePlan.projectionContext(result.frame,
               Object.assign({}, message.viewport, { devicePixelRatio: message.imagery.devicePixelRatio }),
               require('./terra_webgl_renderer').invertMatrix4(result.frame.projectionView)) }
@@ -252,8 +277,10 @@ class TerrainWorkerHost {
         // Immutable content IDs keep their measured surface when another patch
         // refines. Retain only resources still owned by the two display cuts.
         for (const id of measured.keys()) if (!result.resources.has(id)) measured.delete(id)
+        for (const id of job.bounds.keys()) if (!result.resources.has(id)) job.bounds.delete(id)
         if (!job.draws || job.meshRevision !== result.updateState.meshRevision) {
           job.index = 0
+          job.boundsIndex = 0
           job.meshRevision = result.updateState.meshRevision
           job.draws = result.draws.filter(draw => !(draw.flags & 1)).map(draw =>
             Object.assign({}, draw, {texture: Object.assign({}, draw.texture,
@@ -261,8 +288,40 @@ class TerrainWorkerHost {
           const active = job.draws.findIndex(draw => draw.resourceId === job.resourceId)
           if (job.work && active < 0) {job.work.return(); job.work = null}
           else if (job.work) job.draws.unshift(job.draws.splice(active, 1)[0])
+          if (job.boundsWork && !job.draws.some(draw => draw.resourceId === job.boundsResourceId)) {
+            job.boundsWork.return(); job.boundsWork = null
+          }
         }
         sourceDraws = job.draws
+        // The box/derivative bound never scans triangles. It can safely release
+        // oversampled imagery and start coverage I/O before exact measurement.
+        while (job.boundsIndex < sourceDraws.length) {
+          const draw = sourceDraws[job.boundsIndex]
+          if (job.bounds.has(draw.resourceId)) { ++job.boundsIndex; continue }
+          const model = result.resources.get(draw.resourceId).model
+          if (job.boundsWork && job.boundsResourceId !== draw.resourceId) {
+            job.boundsWork.return(); job.boundsWork = null
+          }
+          if (!job.boundsWork) {
+            job.boundsResourceId = draw.resourceId
+            job.boundsWork = surfacePlan.surfaceMeasurements(model, draw.origin, job.context, true)
+          }
+          const next = job.boundsWork.next()
+          if (next.done) {
+            job.bounds.set(draw.resourceId, Object.assign(next.value, {bounds: model.bounds, model}))
+            job.boundsWork = null; ++job.boundsIndex; job.boundsDirty = true
+          }
+          if (Date.now() - sliceStarted >= 4) break
+        }
+        if (job.boundsDirty && (job.boundsIndex === sourceDraws.length ||
+            job.bounds.size >= (job.boundsPublished || 0) + 4)) {
+          job.boundsDirty = false; job.boundsPublished = job.bounds.size
+          const bounded = new Map([...job.bounds, ...measured])
+          const preview = measurementPreview(sourceDraws, bounded, message.imagery)
+          preview.revision = ++this.imageryPlanRevision
+          return {continuation: true, imageryPlan: preview, measurements: exportMeasurements(bounded)}
+        }
+        if (job.boundsIndex < sourceDraws.length || Date.now() - sliceStarted >= 4) return {pending: true}
         while (job.index < sourceDraws.length) {
           const draw = sourceDraws[job.index]
           if (measured.has(draw.resourceId)) { ++job.index; continue }
@@ -353,6 +412,7 @@ class TerrainWorkerHost {
   clearPlanning() {
     this.imageryJob = null
     if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
+    if (this.measurementJob && this.measurementJob.boundsWork) this.measurementJob.boundsWork.return()
     if (this.partitionFit) this.partitionFit.work.return()
     this.measurementJob = null
     this.partitionFit = null
@@ -431,6 +491,7 @@ function install(scope, options) {
     const message = event.data
     if (message.type === 'view') {
       host.latestViewRevision = Math.max(host.latestViewRevision, message.revision)
+      if (message.revision === host.latestViewRevision) host.latestView = message
       return
     }
     const control = ['present', 'discard'].includes(message.type) ||

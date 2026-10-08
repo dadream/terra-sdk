@@ -438,6 +438,10 @@
         displayed: r.displaySurface && r.displaySurface.current.frame.sequence,
         workerMessages: runtime.abi.pending && runtime.abi.pending.size,
         partitionActive: r.partitionActive && { key: r.partitionActive.geometry.key, cells: r.partitionActive.cells },
+        handover: Array.from(r.capacityHandover || []),
+        presentation: Array.from(r.presentedTextures.values()),
+        targets: r.renderDraws.map(draw => ({texture:draw.texture,
+          error:r.measureTextureDraw(draw,draw.texture.level)})),
         partitionQueue: r.partitionQueue.map(job => ({ key: job.geometry.key, cells: job.cells })),
         partitionUploads: r.partitionUploads.map(job => ({ key: job.geometry.key, cells: job.cells.length })),
         geometry: r.geometry.values().map(g => ({ key: g.key,
@@ -662,17 +666,36 @@
     zoomView.tiltDegrees = 76.3; zoomView.headingDegrees = 14.5
     viewer.camera.setView(zoomView)
     let minimumRange = Infinity, maximumRange = 0, minimumClearance = Infinity
-    for (const direction of [-1, 1, -1, 1]) {
-      for (let i = 0; i < 30; ++i) {
-        viewer.camera.zoomBy(Math.exp(direction * 0.288))
-        const range = viewer.camera.getView().rangeMeters
-        minimumRange = Math.min(minimumRange, range); maximumRange = Math.max(maximumRange, range)
-        const ground = runtime.state().cameraGround
-        if (ground && ground.terrainSampleAvailable) minimumClearance = Math.min(minimumClearance,
-          ground.eyeHeightMeters - ground.terrainHeightMeters)
-        await wait(25)
+    const zoomPlanner = runtime.abi.planImagery
+    let latestZoomRevision = -1, latestZoomAt = 0, coarseUpdates = 0
+    runtime.abi.planImagery = async function (...args) {
+      const result = await zoomPlanner.apply(this,args)
+      if (result.measurements && result.measurements.length && result.viewRevision === this.viewRevision) {
+        latestZoomRevision = result.viewRevision; latestZoomAt = performance.now()
+        if (result.imageryPlan.quality.coarsening) ++coarseUpdates
       }
+      return result
     }
+    let finalMotionAt
+    try {
+      for (const direction of [-1, 1, -1, 1]) {
+        for (let i = 0; i < 30; ++i) {
+          viewer.camera.zoomBy(Math.exp(direction * 0.288))
+          const range = viewer.camera.getView().rangeMeters
+          minimumRange = Math.min(minimumRange, range); maximumRange = Math.max(maximumRange, range)
+          const ground = runtime.state().cameraGround
+          if (ground && ground.terrainSampleAvailable) minimumClearance = Math.min(minimumClearance,
+            ground.eyeHeightMeters - ground.terrainHeightMeters)
+          await wait(25)
+        }
+      }
+      finalMotionAt = performance.now()
+      await waitFor('latest scale coverage', () => latestZoomRevision === runtime.abi.viewRevision, 4000)
+    } finally { runtime.abi.planImagery = zoomPlanner }
+    check('rapid_zoom_latest_imagery', Math.max(0,latestZoomAt-finalMotionAt) < 4000,
+      `Latest camera received usable imagery after ${Math.round(Math.max(0,latestZoomAt-finalMotionAt))}ms`)
+    check('rapid_zoom_coarsening', coarseUpdates > 0,
+      `${coarseUpdates} latest-camera coarse coverage updates during large scale changes`)
     const afterBurst = await waitForRenderedFrame(beforeBurst, 1, progressiveImagery)
     // The synthetic mountain fixture can force a higher range than sea-level
     // minimum. Verify approach to the actual DEM as well as wide ascent.

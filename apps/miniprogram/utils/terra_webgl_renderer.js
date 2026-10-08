@@ -958,10 +958,12 @@ class TextureStore {
     retained.forEach((draw) => {
       const tile = draw.texture
       const key = common.textureKeyString(tile)
+      // Presentation references protect resident fallbacks, not obsolete I/O.
+      // A cached fine tile can be drawn directly from the presentation ledger.
+      if (!this.cache.has(key)) return
       if (!draw.imageryCoverageDraw) {
         this.retainedTargets.set(key, tile)
       }
-      this.addRequiredPath(tile, Number(draw.imageryPriority) || 0)
     })
     this.configuredRootTiles.forEach((tile) =>
       this.addRequiredPath(tile, 200000))
@@ -1214,14 +1216,15 @@ class TextureStore {
     }, 0)
   }
 
-  sync(draws, retainedDraws) {
+  sync(draws, retainedDraws, coarsening = false) {
     this.admissionBlocked.clear()
     const previous = new Map(this.desired)
     this.buildRequirementTree(draws, retainedDraws)
     const desired = new Set(this.desired.keys())
     const now = Date.now()
+    if (coarsening) this.retainedUntil.clear()
     previous.forEach((tile, key) => {
-      if (!desired.has(key) && this.staleRequestGraceMs > 0) {
+      if (!coarsening && !desired.has(key) && this.staleRequestGraceMs > 0) {
         this.retainedUntil.set(key, now + this.staleRequestGraceMs)
       }
     })
@@ -2040,6 +2043,30 @@ class TerraWebGlRenderer {
   }
 
   presentationDraws(draws, prepare = true) {
+    const handover = this.capacityHandover || (this.capacityHandover = new Map())
+    const finer = tile => Array.from(this.presentedTextures.values()).filter(child =>
+      child.level > tile.level && textureTileContains(tile,child))
+    handover.forEach((tile,key) => {
+      if (!this.textures.targetDesired.has(key) || !finer(tile).length) handover.delete(key)
+    })
+    if (!handover.size && this.textures.admissionBlocked.size && this.current.imageryPlan &&
+        this.current.imageryPlan.quality.planningComplete) {
+      const groups = new Map()
+      draws.forEach(draw => {
+        const key = common.textureKeyString(draw.texture)
+        if (!this.measureDraw(draw).visible || !finer(draw.texture).length) return
+        const fallback = this.textures.presentationTileFor(draw.texture)
+        if (!this.textures.gpuReady(common.textureKeyString(fallback))) return
+        const error = this.measureTextureDraw(draw,fallback.level)
+        const previous = groups.get(key)
+        groups.set(key,{tile:draw.texture,error:Math.max(error,previous ? previous.error : 0)})
+      })
+      const candidate = Array.from(groups.values()).filter(group => Number.isFinite(group.error))
+        .sort((a,b)=>a.error-b.error)[0]
+      // One local cell uses its ready ancestor to free slots for the demanded
+      // cut. Keep the precision demand alive and pin old images until submission.
+      if (candidate) handover.set(common.textureKeyString(candidate.tile),candidate.tile)
+    }
     const branches = new Set()
     this.presentedTextures.forEach(tile => {
       if (!this.textures.cache.has(common.textureKeyString(tile))) return
@@ -2072,7 +2099,7 @@ class TerraWebGlRenderer {
         const exact = this.textures.committedKeys.has(key) && this.textures.cache.has(key)
         const preserve = !draw.imageryCapacityCoarsened &&
           this.measureTextureDraw(draw, tile.level) > (this.options.imageryPixelError || 1.25) * 0.8
-        if (branches.has(key) && (!exact || preserve)) {
+        if (branches.has(key) && (!exact || preserve) && !handover.has(key)) {
           for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
             visit(descendantTextureTile(tile, 1, row, column))
           }
@@ -2087,7 +2114,8 @@ class TerraWebGlRenderer {
           imageryClipCell: tile.level > source.level
         }))
       }
-      visit(this.textures.presentationTileFor(draw.texture))
+      visit(handover.has(common.textureKeyString(draw.texture)) ? draw.texture :
+        this.textures.presentationTileFor(draw.texture))
     })
     return prepare ? this.preparePartitions(result) : result
   }
@@ -2394,7 +2422,19 @@ class TerraWebGlRenderer {
         this.displaySurface.renderDraws) : null
     this.textures.sync(this.geometryCoverageDraws.concat(
       this.coverageDraws, this.renderDraws), (retainedDraws || []).concat(
-        Array.from(this.presentedTextures.values()).map(texture => ({ texture }))))
+        Array.from(this.presentedTextures.values()).map(texture => ({ texture }))), Boolean(result.quality.coarsening))
+    if (result.quality.coarsening) {
+      const wanted = new Set(this.presentationDraws(this.renderDraws, false).filter(draw =>
+        draw.imageryClipCell).map(draw => `${draw.geometryKey}:${common.textureKeyString(draw.texture)}`))
+      this.partitionQueue = this.partitionQueue.filter(job => {
+        job.cells = job.cells.filter(cell => {
+          if (wanted.has(`${job.geometry.key}:${cell.key}`)) return true
+          job.geometry.partitionPending.delete(cell.key)
+          return false
+        })
+        return job.cells.length > 0
+      })
+    }
     this.promoteCurrentSurfaceIfReady()
   }
 
@@ -2876,7 +2916,8 @@ class TerraWebGlRenderer {
     this.presentedTextures = nextPresentedTextures
     if (changedPresentation) {
       this.textures.sync(this.geometryCoverageDraws.concat(this.renderDraws),
-        Array.from(nextPresentedTextures.values()).map(texture => ({ texture })))
+        Array.from(nextPresentedTextures.values()).map(texture => ({ texture })),
+        Boolean(this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
     }
     const coverageSubmitted = geometryCoverageDrawCount
     if (coverageSubmitted > 0) {

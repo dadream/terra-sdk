@@ -218,7 +218,7 @@ function* visibleFaces(surface,block,origin,context) {
     else yield* node.faces
   }
 }
-function* surfaceMeasurements(surface,origin,context) {
+function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
   const m=context.matrix,rx=Array.from(m.slice(0,3)),ry=Array.from(m.slice(4,7)),rw=Array.from(m.slice(12,15))
   if(surface.faces.length && !surface.blocks.length) {
     return {pixelsPerUv:Infinity,visible:true,centerDistance:0}
@@ -261,7 +261,7 @@ function* surfaceMeasurements(surface,origin,context) {
     })
     const minDepth=Math.min(...points.map(p=>p[3]))
     const maxDepth=Math.max(...points.map(p=>p[3]))
-    if (block.faces && (!complete || !(minDepth>0) || maxDepth>minDepth*1.2)) {
+    if (!boundsOnly && block.faces && (!complete || !(minDepth>0) || maxDepth>minDepth*1.2)) {
       let index=0
       for (const f of visibleFaces(surface,block,origin,context)) {
         const ids=Array.from(surface.faces.slice(f,f+3))

@@ -139,8 +139,10 @@ async function main() {
   try {
     Date.now = () => ++ticks
     surfacePlan.surfaceMeasurements = function* (...args) {
-      projectionMatrices.push(args[2].matrix[0])
-      for (let i = 0; i < 50; ++i) { ++visits; yield }
+      if (!args[3]) {
+        projectionMatrices.push(args[2].matrix[0])
+        for (let i = 0; i < 50; ++i) { ++visits; yield }
+      }
       return yield* measure(...args)
     }
     let plan
@@ -204,6 +206,45 @@ async function main() {
       draw.texture.level <= draw.sourceTexture.level), 'Measurement preview required new terrain partitions')
     assert(new Set(preview.imageryPlan.draws.map(draw => JSON.stringify(draw.texture))).size <= 3)
   } finally { Date.now = realClock; streaming.clearPlanning() }
+  const zoom = new TerrainWorkerHost({abi: Object.assign({}, abi, {
+    getUpdateState: () => ({meshRevision:1}),
+    planImageryAsync: async draws => ({draws,levels:new Set(),quality:{planningComplete:true}})
+  })})
+  await zoom.handle({type:'initialize'})
+  zoom.manifest = {radius:6371000}
+  await zoom.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
+  const precise = surfacePlan.surfaceMeasurements, clockBeforeZoom = Date.now
+  try {
+    let now = 0, obsoleteVisits = 0
+    Date.now = () => ++now
+    surfacePlan.surfaceMeasurements = function* (...args) {
+      if (!args[3] && args[2].matrix[0] === 2) {
+        for (let i=0;i<50;++i) { ++obsoleteVisits; yield }
+      }
+      return yield* precise(...args)
+    }
+    const request = (revision,range,scale) => Object.assign({},view,{
+      type:'imagery',sequence:1,imagery,viewRevision:revision,
+      camera:{distance:zoom.manifest.radius+range},
+      snapshot:{projectionView:new Float64Array([scale,0,0,0,0,scale,0,0,0,0,1,0,0,0,0,1]),
+        cameraPosition:[0,0,range]}})
+    await zoom.handle(request(1,100,2))
+    await zoom.handle(request(1,100,2))
+    assert(obsoleteVisits>0 && obsoleteVisits<50)
+    const beforeZoom = obsoleteVisits
+    zoom.latestViewRevision=2
+    zoom.latestView=Object.assign(request(2,1e8,0.00001),{type:'view',revision:2})
+    const global = await zoom.handle(request(1,100,2))
+    assert.strictEqual(global.viewRevision,2,'Global coverage waited for obsolete near-ground work')
+    assert(global.continuation && global.imageryPlan.quality.coarsening)
+    assert.strictEqual(obsoleteVisits,beforeZoom,'Scale change continued obsolete triangle measurement')
+    assert(global.measurements.every(m=>m.pixelsPerUv<1),'New coverage used the old projection')
+    zoom.latestViewRevision=3
+    zoom.latestView=Object.assign(request(3,100,2),{type:'view',revision:3})
+    const reversed = await zoom.handle(request(3,100,2))
+    assert.strictEqual(reversed.viewRevision,3,'A zoom reversal completed the wrong camera epoch')
+    assert.strictEqual(reversed.imageryPlan.quality.coarsening,false)
+  } finally {Date.now=clockBeforeZoom;surfacePlan.surfaceMeasurements=precise;zoom.clearPlanning()}
   console.log('Worker checkpoints, receipt priority, and latest-camera contracts passed.')
 }
 const deadline = setTimeout(() => {console.error('Worker scheduling test did not finish'); process.exit(1)}, 10000)

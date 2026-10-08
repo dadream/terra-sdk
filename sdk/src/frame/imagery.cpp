@@ -130,6 +130,7 @@ struct imagery_controller::implementation {
                 const imagery_budget& budget) {
     node& result = nodes[tile_key(tile)];
     result.tile = tile;
+    result.split = splits.count(tile_key(tile)) != 0U;
     result.refs = std::move(refs);
     result.error = 0.0;
     result.revision = revision;
@@ -300,6 +301,14 @@ struct imagery_controller::implementation {
       measuring.pop_back();
       ++priorities;
       const auto key = tile_key(value.tile);
+      if (value.split && std::isfinite(value.error) &&
+          value.error < budget.requested_pixel_error * 0.8) {
+        // A valid parent bound covers the whole subtree. Retire descendants
+        // lazily instead of remeasuring every obsolete fine leaf before merging.
+        if (changes >= maximum_changes) { measuring.push_back(&value); break; }
+        value.split = false;
+        ++changes;
+      }
       if (value.split && value.tile.level < static_cast<int>(budget.maximum_level)) {
         const auto descendants = children(value, surfaces, budget);
         if (!descendants.empty()) {

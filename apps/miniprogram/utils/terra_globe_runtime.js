@@ -2172,16 +2172,18 @@ class TerraGlobeRuntime {
       }
       const currentSurface = this.meshFrames.candidate || this.meshFrames.presented
       if (!currentSurface) return
-      const currentView = revision === this.cameraRevision && surface === currentSurface &&
-        (result.viewRevision === undefined || result.viewRevision === this.abi.viewRevision) &&
+      const currentCamera = result.viewRevision === undefined ? revision === this.cameraRevision :
+        result.viewRevision === this.abi.viewRevision
+      const currentView = currentCamera && surface === currentSurface &&
         (result.meshRevision === undefined || result.meshRevision === currentSurface.updateState.meshRevision)
       const plan = Object.assign({}, result.imageryPlan, {
         draws: currentView ? result.imageryPlan.draws : result.imageryPlan.draws.map(draw =>
           Object.assign({}, draw, {imageryCapacityCoarsened: false})),
         quality: Object.assign({}, result.imageryPlan.quality,
-        {planningComplete: result.imageryPlan.quality.planningComplete !== false && currentView})})
+        {planningComplete: result.imageryPlan.quality.planningComplete !== false && currentView,
+          coarsening: Boolean(result.imageryPlan.quality.coarsening && currentCamera)})})
       if (this.renderer.setImageryPlan(currentSurface.frame.sequence, plan,
-        currentView ? result.measurements : []) === false) {
+        currentCamera ? result.measurements : []) === false) {
         this.scheduleImageryContinuation()
         return
       }

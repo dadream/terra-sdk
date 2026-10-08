@@ -127,6 +127,15 @@ int main() {
   } while (!stepped.decisions_complete);
   require(tiles(stepped) == tiles(retained) && repeated_changes == 0U,
           "unchanged measurements reconstructed the actual texture topology");
+  auto distant = whole;
+  distant.regions[0].pixels_per_uv = 64.0;
+  require(controller.begin({distant}, budget), "large ascent could not begin");
+  const auto coarse = controller.update_step(1U, 1U, 0.0);
+  require(coarse.decisions_complete && coarse.selected_texture_count == 1U &&
+              coarse.priority_update_count == 1U && coarse.change_count == 1U,
+          "a valid coarse parent remeasured its obsolete fine subtree");
+  require(tiles(controller.plan({whole}, budget)) == tiles(retained),
+          "a zoom reversal resurrected stale splits or lost fine demand");
   std::vector<terra::core::wmts_tile_key> accepted;
   accepted.emplace_back(3, 4, 0, 0);
   for (const auto& draw : retained.draws) {

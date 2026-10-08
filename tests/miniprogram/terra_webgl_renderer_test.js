@@ -280,6 +280,7 @@ async function testWorkerFinePresentationContinuity() {
       return renderer.stats().quality.ready
     })
     const fine = Array.from(renderer.presentedTextures.keys())
+    const fineTiles = new Map(renderer.presentedTextures)
     assert(renderer.stats().quality.resolvedLevelMinimum > 0)
     renderer.options.workerPlanning = true
     for (let sequence = 2; sequence < 5; ++sequence) {
@@ -313,6 +314,65 @@ async function testWorkerFinePresentationContinuity() {
     assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false)
     renderer.render()
     assert(fine.every(key => renderer.presentedTextures.has(key)))
+    const currentGeometry = renderer.geometry.get(renderer.renderDraws[0].geometryKey)
+    const obsolete = {key:'obsolete-zoom-cell',bounds:{minimumU:0,maximumU:0.01,minimumV:0,maximumV:0.01}}
+    renderer.requestPartitionSet(currentGeometry,[obsolete])
+    renderer.setImageryPlan(5,{draws:renderer.renderDraws,levels:new Set(),quality:{
+      planningComplete:true,coarsening:true,targetPixelError:1.25}},
+      [{resourceId:52,pixelsPerUv:1,visible:true,centerDistance:0}])
+    assert(!renderer.partitionQueue.some(job=>job.cells.some(cell=>cell.key===obsolete.key)),
+      'Valid coarse coverage kept preparing obsolete fine partitions')
+    renderer.render()
+    assert(fine.every(key=>!renderer.presentedTextures.has(key)),
+      'Latest conservative measurement could not release oversampled fine imagery')
+    assert(fine.every(key=>renderer.textures.cache.has(key)),
+      'Coarsening erased reusable fine imagery instead of retiring its demand')
+    assert(fine.every(key=>!renderer.textures.desired.has(key) && !renderer.textures.isWanted(key)),
+      'Retained presentation continued obsolete texture requests after coarse takeover')
+    const {parentTextureTile,textureCellTransform} = require('../../apps/miniprogram/utils/terra_texture_tiles')
+    const parents = new Map()
+    fineTiles.forEach(tile => {
+      const parent=parentTextureTile(tile), key=`${parent.level}/${parent.matrix}/${parent.row}/${parent.column}`
+      parents.set(key,parent)
+      renderer.textures.cache.delete(key)
+    })
+    renderer.presentedTextures = new Map(Array.from(parents.values(),parent =>
+      Array.from(fineTiles).find(([,tile])=>rendererModule.textureTileContains(parent,tile))))
+    const pressureFineCount = renderer.presentedTextures.size
+    const coarseDraws = Array.from(parents.values(),texture => {
+      const t=textureCellTransform(replacement.texture,texture)
+      return Object.assign({},replacement,{geometryKey:currentGeometry.key,texture,sourceTexture:replacement.texture,
+        imageryCellScale:t.scale,imageryCellOffsetX:t.offsetX,imageryCellOffsetY:t.offsetY,
+        imageryClipCell:true,imageryCapacityCoarsened:true})
+    })
+    renderer.textures.cache.maximumEntries = renderer.textures.requestedMaximumEntries = renderer.textures.cache.entries.size
+    const pendingStart = canvas.images.length
+    renderer.setImageryPlan(5,{draws:coarseDraws,levels:new Set(),quality:{
+      planningComplete:true,targetPixelError:1.25,feasiblePixelError:2,limitedByBudget:true}},
+      [{resourceId:52,pixelsPerUv:1024,visible:true,centerDistance:0}])
+    renderer.textures.admissionBlocked.add('capacity-fixture')
+    const measured = renderer.measureDraw, error = renderer.measureTextureDraw
+    renderer.measureDraw = function(draw) { return draw.resourceId===99 ? {visible:false} : measured.call(this,draw) }
+    renderer.measureTextureDraw = function(draw,level) { return draw.resourceId===99 ? 0 : error.call(this,draw,level) }
+    const hidden = Object.assign({},renderer.renderDraws[0],{resourceId:99,geometryKey:'hidden',texture:coverage.texture})
+    const handover = renderer.presentationDraws([hidden].concat(renderer.renderDraws),false)
+    renderer.measureDraw=measured;renderer.measureTextureDraw=error
+    assert(Array.from(renderer.capacityHandover.values()).every(tile=>tile.level===3),
+      'A hidden root hijacked capacity handover for visible fine imagery')
+    assert(handover.some(draw=>draw.texture.level===3) && handover.some(draw=>draw.texture.level===4),
+      'Capacity handover must free one local cell while retaining other fine regions')
+    await waitUntil('Local ancestor handover did not free presentation slots',()=>{
+      renderer.render()
+      return fine.filter(key=>renderer.presentedTextures.has(key)).length<pressureFineCount
+    })
+    await loadAllImages(canvas,pendingStart)
+    await waitUntil('New coarse demand remained blocked after local handover',()=>{
+      renderer.render()
+      return renderer.stats().textures.targetMissing===0
+    })
+    assert.strictEqual(renderer.stats().textures.missingRatio,0)
+    assert.strictEqual(renderer.current.imageryPlan.quality.targetPixelError,1.25,
+      'A temporary capacity bridge changed the precision demand')
   } finally { renderer.destroy() }
 }
 

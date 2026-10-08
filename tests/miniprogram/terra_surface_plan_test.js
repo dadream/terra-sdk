@@ -89,6 +89,22 @@ const correlated=plan.prepareSurface(new Float32Array([0,0,10,100,0,110,0,100,10
 const exact=measure(correlated,oblique)
 assert(exact.visible && Math.abs(exact.pixelsPerUv-51.2)<1e-8,
   'Empty AABB space must not inflate visible-surface precision or texture demand')
+function bounded(model, matrix) {
+  let inverse = null
+  try { inverse = invertMatrix4(matrix) } catch (error) { /* Intentional singular projection fixture. */ }
+  const work = plan.surfaceMeasurements(model, [0,0,0], plan.projectionContext(
+    {projectionView:matrix}, {width:1024,height:1024}, inverse), true)
+  let result
+  do { result = work.next() } while (!result.done)
+  return result.value
+}
+for (const [surface, matrix] of [[model,identity],[huge,identity],[stretched,perspective],[correlated,oblique]]) {
+  const fast = bounded(surface,matrix), precise = surface === stretched ? bound : measure(surface,matrix)
+  assert(fast.visible && fast.pixelsPerUv >= precise.pixelsPerUv * (1 - 1e-12),
+    'Early coverage underestimated visible texel density')
+}
+assert.strictEqual(bounded(model,hidden).visible,false)
+assert.strictEqual(bounded(model,identity).pixelsPerUv,1024)
 const densePositions = new Float32Array(3000 * 9), denseUv = new Float32Array(3000 * 6)
 for (let i = 0; i < 3000; ++i) {
   densePositions.set([0,0,10,100,0,110,0,100,10], i*9)
