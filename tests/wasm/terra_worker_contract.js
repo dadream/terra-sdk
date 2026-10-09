@@ -61,6 +61,19 @@ async function main() {
     const budget = { maximumChangeCount: 1, maximumPriorityUpdateCount: 2, maximumElapsedMs: 0 }
     const imagery = { descriptor: manifest.texture, targetPixelError: 1.25,
       maximumTextures: 64, maximumDraws: 256, devicePixelRatio: 1 }
+    // Worker-owned immutable copies outlive Native mesh registry entries.
+    // The optional Native resource reference must not invalidate that snapshot.
+    const detachedDraw = {resourceId: 0xfffffffe, texture: {level: 0, matrix: 0, row: 0, column: 0}}
+    const detachedMeasure = () => ({visible: true, pixelsPerUv: 100,
+      bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1},
+      model: {hull: [[0,0], [1,0], [0,1]]}})
+    assert.throws(() => oracle.planImagery([detachedDraw], detachedMeasure, imagery), /Terra status 7/,
+      'The normal Native path must still reject a missing nonzero mesh resource')
+    const detachedPlan = oracle.planImagery([detachedDraw], detachedMeasure,
+      Object.assign({}, imagery, {detached: true}))
+    assert(detachedPlan.quality.planningComplete)
+    assert.strictEqual(detachedPlan.draws[0].resourceId, detachedDraw.resourceId,
+      'Detached Native input lost the renderer snapshot identity')
     const stepFrame = () => client.step(1, budget, frames, imagery)
     const planFrame = async (sequence, options) => {
       for (let round = 0; round < 2048; ++round) {

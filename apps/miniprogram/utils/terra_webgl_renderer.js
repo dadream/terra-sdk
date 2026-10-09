@@ -162,9 +162,9 @@ function createShader(gl, type, source) {
   return shader
 }
 
-function createProgram(gl) {
-  const vertex = createShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER)
-  const fragment = createShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER)
+function createProgram(gl, vertexSource = VERTEX_SHADER, fragmentSource = FRAGMENT_SHADER) {
+  const vertex = createShader(gl, gl.VERTEX_SHADER, vertexSource)
+  const fragment = createShader(gl, gl.FRAGMENT_SHADER, fragmentSource)
   const program = gl.createProgram()
   gl.attachShader(program, vertex)
   gl.attachShader(program, fragment)
@@ -173,45 +173,6 @@ function createProgram(gl) {
   gl.deleteShader(fragment)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     const message = gl.getProgramInfoLog(program) || 'WebGL program link failed'
-    gl.deleteProgram(program)
-    throw new Error(message)
-  }
-  return program
-}
-
-function createOverlayProgram(gl) {
-  const vertex = createShader(gl, gl.VERTEX_SHADER, OVERLAY_VERTEX_SHADER)
-  const fragment = createShader(gl, gl.FRAGMENT_SHADER,
-    OVERLAY_FRAGMENT_SHADER)
-  const program = gl.createProgram()
-  gl.attachShader(program, vertex)
-  gl.attachShader(program, fragment)
-  gl.linkProgram(program)
-  gl.deleteShader(vertex)
-  gl.deleteShader(fragment)
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    const message = gl.getProgramInfoLog(program) ||
-      'WebGL overlay program link failed'
-    gl.deleteProgram(program)
-    throw new Error(message)
-  }
-  return program
-}
-
-function createAtmosphereProgram(gl) {
-  const vertex = createShader(gl, gl.VERTEX_SHADER,
-    ATMOSPHERE_VERTEX_SHADER)
-  const fragment = createShader(gl, gl.FRAGMENT_SHADER,
-    ATMOSPHERE_FRAGMENT_SHADER)
-  const program = gl.createProgram()
-  gl.attachShader(program, vertex)
-  gl.attachShader(program, fragment)
-  gl.linkProgram(program)
-  gl.deleteShader(vertex)
-  gl.deleteShader(fragment)
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    const message = gl.getProgramInfoLog(program) ||
-      'WebGL atmosphere program link failed'
     gl.deleteProgram(program)
     throw new Error(message)
   }
@@ -1755,9 +1716,9 @@ class TerraWebGlRenderer {
     this.gl = gl
     this.program = createProgram(gl)
     if (this.atmosphereCapable) {
-      this.atmosphereProgram = createAtmosphereProgram(gl)
+      this.atmosphereProgram = createProgram(gl, ATMOSPHERE_VERTEX_SHADER, ATMOSPHERE_FRAGMENT_SHADER)
     }
-    this.overlayProgram = createOverlayProgram(gl)
+    this.overlayProgram = createProgram(gl, OVERLAY_VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER)
     this.attributes = {
       position: gl.getAttribLocation(this.program, 'a_position'),
       uv: gl.getAttribLocation(this.program, 'a_uv')
@@ -2049,14 +2010,17 @@ class TerraWebGlRenderer {
   presentationDraws(draws, prepare = true) {
     const handover = this.capacityHandover || (this.capacityHandover = new Map())
     const currentCamera = this.plannedCameraVersion === this.cameraVersion
+    const quality = this.current.imageryPlan && this.current.imageryPlan.quality
+    const coarsening = currentCamera && quality && quality.coarsening
     if (!currentCamera) handover.clear()
     const finer = tile => Array.from(this.presentedTextures.values()).filter(child =>
       child.level > tile.level && textureTileContains(tile,child))
     handover.forEach((tile,key) => {
       if (!this.textures.targetDesired.has(key) || !finer(tile).length) handover.delete(key)
     })
-    if (currentCamera && !handover.size && this.textures.admissionBlocked.size && this.current.imageryPlan &&
-        this.current.imageryPlan.quality.planningComplete) {
+    if (currentCamera && !handover.size && quality &&
+        (this.textures.admissionBlocked.size || coarsening && this.textures.blockedByCapacity) &&
+        (quality.planningComplete || coarsening)) {
       const groups = new Map()
       draws.forEach(draw => {
         const key = common.textureKeyString(draw.texture)
@@ -2103,9 +2067,11 @@ class TerraWebGlRenderer {
         if (visited.has(drawKey)) return
         visited.add(drawKey)
         const exact = this.textures.committedKeys.has(key) && this.textures.cache.has(key)
+        const coarseReady = coarsening &&
+          this.textures.gpuReady(key) && this.measureTextureDraw(draw, tile.level) <= (this.options.imageryPixelError || 1.25)
         const preserve = !(currentCamera && draw.imageryCapacityCoarsened) &&
           this.measureTextureDraw(draw, tile.level) > (this.options.imageryPixelError || 1.25) * 0.8
-        if (branches.has(key) && (!exact || preserve) && !handover.has(key)) {
+        if (branches.has(key) && (!exact || preserve) && !coarseReady && !handover.has(key)) {
           for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
             visit(descendantTextureTile(tile, 1, row, column))
           }
@@ -2486,16 +2452,12 @@ class TerraWebGlRenderer {
 
   currentGeometryReady() {
     if (!this.current || this.current.draws.length === 0) return false
-    if (this.geometryCoverageDraws.length > 0) {
-      if (!this.displaySurface) {
-        return this.currentGeometryCoverageReady() &&
-          this.missingCurrentCoverageGeometryCount() === 0
-      }
-      return this.currentGeometryCoverageReady() &&
-        this.missingCurrentGeometryCount() === 0 &&
-        this.omittedCurrentGeometryCount() === 0
+    if (this.geometryCoverageDraws.length > 0 && (!this.displaySurface ||
+        this.pendingQualityStats.coarsening && this.plannedCameraVersion === this.cameraVersion &&
+        this.textures.coverageReady())) {
+      return this.currentGeometryCoverageReady() && this.missingCurrentCoverageGeometryCount() === 0
     }
-    return this.missingCurrentGeometryCount() === 0 &&
+    return this.currentGeometryCoverageReady() && this.missingCurrentGeometryCount() === 0 &&
       this.omittedCurrentGeometryCount() === 0
   }
 
@@ -2556,6 +2518,10 @@ class TerraWebGlRenderer {
   promoteCurrentSurfaceIfReady() {
     if (!this.currentGeometryReady()) return false
     const useGeometryCoverage = !this.currentTargetGeometryReady()
+    // A complete GPU coarse cover can retire the old fine geometry pins. Do
+    // not rebuild its fine partitions while replacement geometry is admitted.
+    const renderDraws = useGeometryCoverage && this.pendingQualityStats.coarsening &&
+      this.missingCurrentGeometryCount() > 0 ? this.coverageDraws : this.renderDraws
     if (!useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
         this.presentedTextures.size) {
       let compatible = true
@@ -2576,7 +2542,7 @@ class TerraWebGlRenderer {
     }
     if (this.displaySurface &&
       this.displaySurface.current === this.current &&
-      this.displaySurface.renderDraws === this.renderDraws &&
+      this.displaySurface.renderDraws === renderDraws &&
       this.displaySurface.coverageDraws === this.coverageDraws &&
       this.displaySurface.geometryCoverageDraws ===
         this.geometryCoverageDraws &&
@@ -2587,7 +2553,7 @@ class TerraWebGlRenderer {
     this.uploadIndexBuffer(this.current.indices)
     this.displaySurface = {
       current: this.current,
-      renderDraws: this.renderDraws,
+      renderDraws,
       coverageDraws: this.coverageDraws,
       geometryCoverageDraws: this.geometryCoverageDraws,
       useGeometryCoverage,
@@ -2670,10 +2636,15 @@ class TerraWebGlRenderer {
     const sameCamera = previous && frame.projectionView.every((v, i) =>
       v === previous.frame.projectionView[i]) && frame.cameraPosition.every((v, i) =>
       v === previous.frame.cameraPosition[i])
-    const sameGeometry = previous && previous.updateState && updateState &&
-      previous.updateState.meshRevision === updateState.meshRevision &&
+    const sameWorker = previous && previous.updateState && updateState &&
       previous.updateState.workerGeneration === updateState.workerGeneration
+    const sameGeometry = sameWorker &&
+      previous.updateState.meshRevision === updateState.meshRevision
     const planningSignature = JSON.stringify(this.imageryPlanningOptions())
+    const retainPlan = !imageryPlan && sameCamera && sameWorker && previous.imageryPlan &&
+      !previous.imageryPlan.quality.provisional &&
+      this.plannedCameraVersion === this.cameraVersion &&
+      previous.planningSignature === planningSignature
     if (sameCamera && sameGeometry && this.plannedCameraVersion === this.cameraVersion &&
         previous.planningSignature === planningSignature) {
       previous.frame = frame
@@ -2699,7 +2670,12 @@ class TerraWebGlRenderer {
     this.updateGeometryPins()
     recordTiming(this.performanceStats.geometryPrepare, monotonicNow() - startedAt)
     startedAt = monotonicNow()
-    this.rebuildImageryDraws()
+    if (retainPlan) {
+      // Keep same-camera downloads alive through terrain publications. Filter
+      // the cut by immutable resources; new models still need measurement.
+      this.setImageryPlan(frame.sequence, previous.imageryPlan,
+        Array.from((previous.workerMeasurements || new Map()).values()))
+    } else this.rebuildImageryDraws()
     recordTiming(this.performanceStats.imageryRebuild, monotonicNow() - startedAt)
     this.requestRender()
   }

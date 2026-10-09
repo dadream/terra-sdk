@@ -312,6 +312,14 @@ async function testWorkerFinePresentationContinuity() {
     assert(renderer.current.imageryPlan.draws.every(item => item.resourceId === 52),
       'An old imagery snapshot introduced retired terrain resources')
     assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false)
+    const compatible = {draws: renderer.current.imageryPlan.draws.slice(), levels: new Set(),
+      quality: {planningComplete: true, cameraCurrent: true, coarsening: true, targetPixelError: 1.25}}
+    renderer.setImageryPlan(5, compatible, [])
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, true,
+      'A complete coarse cut covering all current resource IDs was rejected')
+    renderer.setImageryPlan(5, stalePlan, [])
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false,
+      'Coarse compatibility accepted an unmeasured replacement model')
     renderer.render()
     assert(fine.every(key => renderer.presentedTextures.has(key)))
     assert(renderer.stats().quality.geometryCoverageSubmitted > 0,
@@ -320,7 +328,7 @@ async function testWorkerFinePresentationContinuity() {
     const obsolete = {key:'obsolete-zoom-cell',bounds:{minimumU:0,maximumU:0.01,minimumV:0,maximumV:0.01}}
     renderer.requestPartitionSet(currentGeometry,[obsolete])
     renderer.setImageryPlan(5,{draws:renderer.renderDraws,levels:new Set(),quality:{
-      planningComplete:true,coarsening:true,targetPixelError:1.25}},
+      planningComplete:false,cameraCurrent:true,coarsening:true,targetPixelError:1.25}},
       [{resourceId:52,pixelsPerUv:1,visible:true,centerDistance:0}])
     assert(!renderer.partitionQueue.some(job=>job.cells.some(cell=>cell.key===obsolete.key)),
       'Valid coarse coverage kept preparing obsolete fine partitions')
@@ -329,6 +337,9 @@ async function testWorkerFinePresentationContinuity() {
       'Latest conservative measurement could not release oversampled fine imagery')
     assert(fine.every(key=>renderer.textures.cache.has(key)),
       'Coarsening erased reusable fine imagery instead of retiring its demand')
+    assert.strictEqual(renderer.stats().quality.planningComplete, false,
+      'Ready coarse coverage was mistaken for a completed precision plan')
+    assert.strictEqual(renderer.stats().quality.ready, false)
     assert(fine.every(key=>!renderer.textures.desired.has(key) && !renderer.textures.isWanted(key)),
       'Retained presentation continued obsolete texture requests after coarse takeover')
     const {parentTextureTile,textureCellTransform} = require('../../apps/miniprogram/utils/terra_texture_tiles')
@@ -350,9 +361,16 @@ async function testWorkerFinePresentationContinuity() {
     renderer.textures.cache.maximumEntries = renderer.textures.requestedMaximumEntries = renderer.textures.cache.entries.size
     const pendingStart = canvas.images.length
     renderer.setImageryPlan(5,{draws:coarseDraws,levels:new Set(),quality:{
-      planningComplete:true,targetPixelError:1.25,feasiblePixelError:2,limitedByBudget:true}},
+      planningComplete:false,cameraCurrent:true,coarsening:true,targetPixelError:1.25,feasiblePixelError:2,limitedByBudget:true}},
       [{resourceId:52,pixelsPerUv:1024,visible:true,centerDistance:0}])
-    renderer.textures.admissionBlocked.add('capacity-fixture')
+    renderer.textures.admissionBlocked.clear()
+    renderer.textures.blockedByCapacity = true
+    renderer.current.imageryPlan.quality.coarsening = false
+    renderer.capacityHandover.clear()
+    renderer.presentationDraws(renderer.renderDraws, false)
+    assert.strictEqual(renderer.capacityHandover.size, 0,
+      'An ordinary refinement frontier triggered the zoom capacity bridge')
+    renderer.current.imageryPlan.quality.coarsening = true
     const measured = renderer.measureDraw, error = renderer.measureTextureDraw
     renderer.measureDraw = function(draw) { return draw.resourceId===99 ? {visible:false} : measured.call(this,draw) }
     renderer.measureTextureDraw = function(draw,level) { return draw.resourceId===99 ? 0 : error.call(this,draw,level) }
@@ -375,6 +393,146 @@ async function testWorkerFinePresentationContinuity() {
     assert.strictEqual(renderer.stats().textures.missingRatio,0)
     assert.strictEqual(renderer.current.imageryPlan.quality.targetPixelError,1.25,
       'A temporary capacity bridge changed the precision demand')
+  } finally { renderer.destroy() }
+}
+
+async function testCoarseGeometryAdmission() {
+  const canvas = new FakeCanvas(new FakeGl())
+  canvas.width = canvas.height = 1024
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+      maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+    terrainBoundImagery: false, managedResources: true,
+    maximumTextureEntries: 64, textureCacheBytes: 64 * 611668,
+    maximumTextureRequests: 64, maximumTextureRetries: 0, prefetchTextureAncestors: false
+  })
+  try {
+    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const coverage = Object.assign({}, target, {resourceId: 53, flags: 1,
+      texture: {level: 0, matrix: 1, row: 0, column: 1}})
+    const resource = {positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
+    const indices = new Uint16Array([0,1,2,3])
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      [target, coverage], new Map([[51, resource], [53, resource]]), indices, {meshRevision: 1})
+    renderer.render()
+    await loadAllImages(canvas)
+    await waitUntil('Geometry pressure fixture did not display fine imagery', () => {
+      renderer.render(); return renderer.stats().quality.ready
+    })
+    const fine = Array.from(renderer.presentedTextures.keys())
+    const oldKey = target.geometryKey
+    renderer.geometry.maximumBytes = renderer.options.geometryCacheBytes = renderer.geometry.bytes
+    renderer.options.workerPlanning = true
+    const replacement = Object.assign({}, target, {resourceId: 52})
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
+      [replacement, coverage], new Map([[52, resource], [53, resource]]), indices, {meshRevision: 2})
+    renderer.processUploads(Infinity)
+    assert(renderer.missingCurrentGeometryCount() > 0, 'Old pinned geometry must block replacement admission')
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
+    assert(renderer.geometryPinnedKeys.has(oldKey))
+    const plan = {draws: [renderer.rootImageryDraw(renderer.current.draws[0])], levels: new Set(),
+      quality: {planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}
+    const measurements = [{resourceId: 52, pixelsPerUv: 1, visible: true, centerDistance: 0}]
+    renderer.setImageryPlan(2, plan, measurements)
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'An old camera retired the fine geometry pins')
+    plan.quality.cameraCurrent = true
+    const coverageReady = renderer.textures.coverageReady
+    renderer.textures.coverageReady = () => false
+    renderer.setImageryPlan(2, plan, measurements)
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'Missing GPU roots retired the fine geometry pins')
+    renderer.textures.coverageReady = coverageReady
+    renderer.current.frame.coverageComplete = false
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'Incomplete terrain coverage retired the old cut')
+    renderer.current.frame.coverageComplete = true
+    renderer.setImageryPlan(2, plan, measurements)
+    assert(renderer.displaySurface.useGeometryCoverage)
+    assert.strictEqual(renderer.displaySurface.renderDraws.length, 0,
+      'Coarse admission rebuilt fine partitions before replacement geometry was resident')
+    assert(fine.every(key => renderer.textures.protectedKeys.has(key)), 'Old images were released before submission')
+    renderer.render()
+    assert(renderer.stats().quality.geometryCoverageSubmitted > 0)
+    assert.strictEqual(renderer.stats().textures.missingRatio, 0)
+    renderer.processUploads(Infinity)
+    assert.strictEqual(renderer.missingCurrentGeometryCount(), 0, 'Ready coarse coverage did not unblock geometry admission')
+    assert(!renderer.geometryPinnedKeys.has(oldKey))
+    assert(renderer.geometry.bytes <= renderer.options.geometryCacheBytes)
+    assert.strictEqual(renderer.stats().quality.ready, false)
+  } finally {renderer.destroy()}
+}
+
+async function testSameCameraDemandContinuity() {
+  const canvas = new FakeCanvas(new FakeGl())
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+      maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+    terrainBoundImagery: false, workerPlanning: true, textureRequestGraceMs: 0,
+    maximumTextureRequests: 64, maximumTextureRetries: 0
+  })
+  try {
+    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const coverage = Object.assign({}, target, {flags: 1,
+      texture: {level: 0, matrix: 1, row: 0, column: 1}})
+    const resource = {positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
+    const resources = new Map([[51, resource]])
+    const indices = new Uint16Array([0,1,2,3])
+    const publish = (sequence, generation, targets = [target, coverage]) => {
+      renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true}),
+        targets, resources, indices, {meshRevision: sequence, workerGeneration: generation})
+    }
+    publish(1, 1)
+    renderer.render()
+    await loadAllImages(canvas)
+    const fine = Object.assign({}, target, {
+      texture: {level: 6, matrix: 7, row: 8, column: 16}})
+    const key = '6/7/8/16'
+    const plan = {draws: [fine], levels: new Set(), quality: {
+      cameraCurrent: true, coarsening: true, planningComplete: true, targetPixelError: 1.25}}
+    const measurements = [{resourceId: 51, visible: true, pixelsPerUv: 1024, centerDistance: 0}]
+    const install = () => renderer.setImageryPlan(renderer.current.frame.sequence, plan, measurements)
+    install()
+    await settle()
+    assert(renderer.textures.targetDesired.has(key), 'The fixture must demand a fine target')
+    const requests = new Map(renderer.textures.scheduler.active)
+    assert(requests.size, 'The fixture must have unfinished pyramid downloads')
+    const intact = () => requests.forEach((request, key) =>
+      assert.strictEqual(renderer.textures.scheduler.active.get(key), request,
+        'A same-camera terrain publication cancelled an applicable download'))
+    publish(2, 1)
+    intact()
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, true)
+    assert(renderer.current.workerMeasurements.has(51))
+    const replacement = Object.assign({}, target, {resourceId: 52})
+    resources.set(52, resource)
+    publish(3, 1, [target, replacement, coverage])
+    intact()
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false,
+      'A new unmeasured model incorrectly inherited complete precision')
+    assert(renderer.current.imageryPlan.draws.some(d => d.resourceId === 52 && d.texture.level === 0))
+    publish(4, 1, [replacement, coverage])
+    assert(!renderer.current.imageryPlan.draws.some(d => d.resourceId === 51),
+      'A retired model remained in the demand cut')
+    publish(5, 1)
+    install()
+    renderer.setCameraFrame({cameraPosition: [11,20,30], projectionView: frame().projectionView})
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 6, cameraPosition: [11,20,30]}),
+      [target, coverage], resources, indices, {meshRevision: 6, workerGeneration: 1})
+    assert.strictEqual(renderer.current.imageryPlan, undefined, 'A preview carried old-camera demand')
+    publish(7, 1)
+    install()
+    renderer.options.devicePixelRatio = 2
+    publish(8, 1)
+    assert.strictEqual(renderer.current.imageryPlan, undefined, 'DPR changes reused an obsolete SSE cut')
+    install()
+    renderer.options.textureDescriptor = Object.assign({}, renderer.options.textureDescriptor, {maximum_level: 7})
+    publish(9, 1)
+    assert.strictEqual(renderer.current.imageryPlan, undefined, 'Changed imagery source reused old demand')
+    install()
+    publish(10, 2)
+    assert.strictEqual(renderer.current.imageryPlan, undefined, 'Worker generations shared model measurements')
   } finally { renderer.destroy() }
 }
 
@@ -449,6 +607,8 @@ async function testPanPartitionCoverage() {
 
 async function main() {
   await testWorkerFinePresentationContinuity()
+  await testCoarseGeometryAdmission()
+  await testSameCameraDemandContinuity()
   await testPanPartitionCoverage()
   assert.strictEqual(rendererModule.isPowerOfTwo(256), true)
   assert.strictEqual(rendererModule.isPowerOfTwo(255), false)

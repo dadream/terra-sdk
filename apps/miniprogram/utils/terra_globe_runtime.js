@@ -349,7 +349,7 @@ class TerraAbi {
         view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
         view.setUint32(offset + 24, surface.firstRegion, true); view.setUint32(offset + 28, surface.regionCount, true)
         view.setUint32(offset + 32, surface.firstHull, true); view.setUint32(offset + 36, surface.hullCount, true)
-        view.setUint32(offset + 40, surface.draw.resourceId || 0, true); view.setUint32(offset + 44, 0, true)
+        view.setUint32(offset + 40, value.detached ? 0 : surface.draw.resourceId || 0, true); view.setUint32(offset + 44, 0, true)
       })
       regions.forEach((region, i) => {
         const offset = regionPointer + i * 40, uv = region.uv
@@ -2050,6 +2050,14 @@ class TerraGlobeRuntime {
     return this.cameraRevision
   }
 
+  applyNativeCamera() {
+    this.synchronizeCameraRevision()
+    if (this.manifest.transform === 'cylindrical') {
+      this.abi.setGlobeTarget(this.camera.longitudeDegrees, this.camera.latitudeDegrees)
+    } else this.abi.setPlanarTarget(this.camera.x, this.camera.y)
+    this.abi.setCamera(this.camera)
+  }
+
   previewCamera() {
     if (!this.lastFrame || !this.abi ||
       typeof this.abi.getCameraSnapshot !== 'function' ||
@@ -2058,14 +2066,7 @@ class TerraGlobeRuntime {
     }
     const startedAt = monotonicNow()
     try {
-      this.synchronizeCameraRevision()
-      if (this.manifest.transform === 'cylindrical') {
-        this.abi.setGlobeTarget(this.camera.longitudeDegrees,
-          this.camera.latitudeDegrees)
-      } else {
-        this.abi.setPlanarTarget(this.camera.x, this.camera.y)
-      }
-      this.abi.setCamera(this.camera)
+      this.applyNativeCamera()
       const snapshot = this.abi.getCameraSnapshot()
       this.lastFrame = Object.assign({}, this.lastFrame, snapshot)
       if (this.presentedFrame) this.presentedFrame = Object.assign({}, this.presentedFrame, snapshot)
@@ -2174,15 +2175,19 @@ class TerraGlobeRuntime {
       if (!currentSurface) return
       const currentCamera = result.viewRevision === undefined ? revision === this.cameraRevision :
         result.viewRevision === this.abi.viewRevision
-      const currentView = currentCamera && surface === currentSurface &&
-        (result.meshRevision === undefined || result.meshRevision === currentSurface.updateState.meshRevision)
-      const plan = Object.assign({}, result.imageryPlan, {
-        draws: currentView ? result.imageryPlan.draws : result.imageryPlan.draws.map(draw =>
+      const nativePlan = result.imageryPlan, quality = nativePlan.quality
+      // Coarse snapshots can span terrain publications. The renderer validates
+      // every current immutable resource before calling that plan complete.
+      const currentView = currentCamera && (quality.coarsening ||
+        surface === currentSurface &&
+        (result.meshRevision === undefined || result.meshRevision === currentSurface.updateState.meshRevision))
+      const plan = Object.assign({}, nativePlan, {
+        draws: currentView ? nativePlan.draws : nativePlan.draws.map(draw =>
           Object.assign({}, draw, {imageryCapacityCoarsened: false})),
-        quality: Object.assign({}, result.imageryPlan.quality,
-        {planningComplete: result.imageryPlan.quality.planningComplete !== false && currentView,
+        quality: Object.assign({}, quality,
+        {planningComplete: quality.planningComplete !== false && currentView,
           cameraCurrent: currentCamera,
-          coarsening: Boolean(result.imageryPlan.quality.coarsening && currentView)})})
+          coarsening: Boolean(quality.coarsening && currentCamera)})})
       if (this.renderer.setImageryPlan(currentSurface.frame.sequence, plan,
         currentCamera ? result.measurements : []) === false) {
         this.scheduleImageryContinuation()
@@ -2234,14 +2239,7 @@ class TerraGlobeRuntime {
         if (this.destroyed) return
         if (this.paused) { this.refreshPending = true; return }
       }
-      this.synchronizeCameraRevision()
-      if (this.manifest.transform === 'cylindrical') {
-        this.abi.setGlobeTarget(this.camera.longitudeDegrees,
-          this.camera.latitudeDegrees)
-      } else {
-        this.abi.setPlanarTarget(this.camera.x, this.camera.y)
-      }
-      this.abi.setCamera(this.camera)
+      this.applyNativeCamera()
       let phaseStartedAt = monotonicNow()
       const incremental = this.abi.incrementalLayout &&
         typeof this.renderer.setMeshFrame === 'function'

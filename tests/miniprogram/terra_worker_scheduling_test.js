@@ -19,6 +19,7 @@ async function main() {
     presentFrame() { events.push('receipt') },
     submitRecord() { events.push('data') },
     async planImageryAsync(draws, measure, options) {
+      assert.strictEqual(options.detached, true, 'Worker CPU snapshots must not require a live Native mesh registry entry')
       if (!options.continuation) ++begun
       if (++planning > 1) {
         events.push('planning')
@@ -208,6 +209,42 @@ async function main() {
       draw.texture.level <= draw.sourceTexture.level), 'Measurement preview required new terrain partitions')
     assert(new Set(preview.imageryPlan.draws.map(draw => JSON.stringify(draw.texture))).size <= 3)
   } finally { Date.now = realClock; streaming.clearPlanning() }
+  let cutRevision = 1, retiredGenerator = false, retiredModel
+  const target = id => ({resourceId:id,flags:0,firstIndex:0,indexCount:3,
+    origin:[0,0,0],texture:{level:0,matrix:0,row:0,column:0}})
+  const retiring = new TerrainWorkerHost({abi:Object.assign({},abi,{
+    getUpdateState:()=>({meshRevision:cutRevision}),
+    getMeshResources:()=>cutRevision===1 ? [target(1)] :
+      [Object.assign(target(1),{flags:1}),target(2)],
+    planImageryAsync:async draws=>({draws,levels:new Set(),quality:{planningComplete:true}})
+  })})
+  await retiring.handle({type:'initialize'})
+  await retiring.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
+  retiredModel=retiring.frames.resources.get(1).model
+  try {
+    let now=0
+    Date.now=()=>++now
+    surfacePlan.surfaceMeasurements=function* (...args) {
+      if (args[3]) return yield* measure(...args)
+      try {
+        for(let i=0;i<20;++i) yield
+        return Object.assign(yield* measure(...args),{pixelsPerUv:args[0]===retiredModel?1234:5678})
+      } finally {if(args[0]===retiredModel)retiredGenerator=true}
+    }
+    const request=Object.assign({type:'imagery',sequence:1,imagery},view)
+    while(!retiring.measurementJob || !retiring.measurementJob.work) await retiring.handle(request)
+    await retiring.handle({type:'present',sequence:1})
+    cutRevision=2
+    await retiring.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
+    for(let i=0;i<100;++i) {
+      const plan=await retiring.handle(request)
+      if(!plan.pending&&!plan.continuation)break
+    }
+    assert(retiring.frames.resources.has(1),'The retired target must remain resident as coverage')
+    assert(retiredGenerator,'A target retired into coverage kept its exact generator')
+    assert.strictEqual(retiring.imageryMeasurements.get(2).pixelsPerUv,5678,
+      'A retained coverage resource attributed its measurement to a new target')
+  } finally {Date.now=realClock;surfacePlan.surfaceMeasurements=measure;retiring.clearPlanning()}
   const nativeContinuations = []
   const refining = new TerrainWorkerHost({abi: Object.assign({}, abi, {
     getUpdateState: () => ({meshRevision: 1}),
@@ -242,13 +279,20 @@ async function main() {
   await zoom.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   const precise = surfacePlan.surfaceMeasurements, clockBeforeZoom = Date.now
   try {
-    let now = 0, obsoleteVisits = 0
+    let now = 0, obsoleteVisits = 0, coarseVisits = 0
     Date.now = () => ++now
     surfacePlan.surfaceMeasurements = function* (...args) {
       if (!args[3] && args[2].matrix[0] === 2) {
         for (let i=0;i<50;++i) { ++obsoleteVisits; yield }
       }
-      return yield* precise(...args)
+      if (!args[3] && args[2].matrix[0] === 0.00001) {
+        for (let i=0;i<50;++i) { ++coarseVisits; yield }
+      }
+      const measured = yield* precise(...args)
+      // Force an inconclusive conservative bound so this fixture exercises the
+      // persistent exact generator even for its tiny global-view triangle.
+      if (args[3] && args[2].matrix[0] === 0.00001) measured.pixelsPerUv = Infinity
+      return measured
     }
     const request = (revision,range,scale) => Object.assign({},view,{
       type:'imagery',sequence:1,imagery,viewRevision:revision,
@@ -265,13 +309,152 @@ async function main() {
     assert.strictEqual(global.viewRevision,2,'Global coverage waited for obsolete near-ground work')
     assert(global.continuation && global.imageryPlan.quality.coarsening)
     assert.strictEqual(obsoleteVisits,beforeZoom,'Scale change continued obsolete triangle measurement')
-    assert(global.measurements.every(m=>m.pixelsPerUv<1),'New coverage used the old projection')
+    assert(global.measurements.every(m=>m.pixelsPerUv===Infinity),'New coverage used the old projection')
+    await zoom.handle({type:'present',sequence:1})
+    zoom.abi.getUpdateState = () => ({meshRevision:2})
+    zoom.abi.getMeshResources = () => abi.getMeshResources().map(draw => Object.assign({},draw,{resourceId:99}))
+    await zoom.handle(Object.assign(request(2,1e8,0.00001), {type:'step',threshold:1,budget:{},residentIds:[],
+      camera:{distance:zoom.manifest.radius+1e8,longitudeDegrees:0,latitudeDegrees:0}}))
+    await zoom.handle({type:'present',sequence:1})
+    await zoom.handle(request(2,1e8,0.00001))
+    assert(coarseVisits>0 && coarseVisits<50, 'The coarse fixture must have unfinished exact work')
+    assert(!zoom.frames.resources.has(1))
+    assert(zoom.imageryJob.result.resources.has(1) && zoom.measurementJob.meshRevision===1,
+      'Coarsening chased replacement models and reset its persistent measurement batch')
+    let finished
+    for (let i=0;i<100;++i) {
+      finished=await zoom.handle(request(2,1e8,0.00001))
+      if (!finished.pending && !finished.continuation) break
+    }
+    assert(finished.imageryPlan.quality.planningComplete)
+    assert.strictEqual(zoom.imageryJob,null)
+    const currentCut=await zoom.handle(request(2,1e8,0.00001))
+    assert(currentCut.imageryPlan.quality.coarsening,
+      'Finishing an older mesh lost coarse intent before measuring the current cut')
+    assert.strictEqual(zoom.imageryJob.result.updateState.meshRevision,2)
     zoom.latestViewRevision=3
-    zoom.latestView=Object.assign(request(3,100,2),{type:'view',revision:3})
-    const reversed = await zoom.handle(request(3,100,2))
-    assert.strictEqual(reversed.viewRevision,3,'A zoom reversal completed the wrong camera epoch')
+    zoom.latestView=Object.assign(request(3,2.5e8,0.000004),{type:'view',revision:3})
+    await zoom.handle(request(3,2.5e8,0.000004))
+    now += 170
+    const tail = await zoom.handle(request(3,2.5e8,0.000004))
+    assert.strictEqual(tail.viewRevision,3,'A stopped 2.5x zoom tail retained the obsolete camera epoch')
+    assert(tail.imageryPlan.quality.coarsening)
+    assert(tail.measurements.every(m=>m.pixelsPerUv<global.measurements[0].pixelsPerUv),
+      'Tail coarsening retained obsolete screen-space measurements')
+    zoom.latestViewRevision=4
+    zoom.latestView=Object.assign(request(4,100,2),{type:'view',revision:4})
+    const reversed = await zoom.handle(request(4,100,2))
+    assert.strictEqual(reversed.viewRevision,4,'A zoom reversal completed the wrong camera epoch')
     assert.strictEqual(reversed.imageryPlan.quality.coarsening,false)
   } finally {Date.now=clockBeforeZoom;surfacePlan.surfaceMeasurements=precise;zoom.clearPlanning()}
+  const economical = new TerrainWorkerHost({abi: Object.assign({}, abi, {
+    getMeshResources:()=>[target(1),target(2),target(3)],
+    planImageryAsync: async (draws,measureDraw) => ({draws:draws.map(draw=>{
+      if(draw.resourceId===3 && budgetLimit && exactVisits<2) unchanged=measureDraw(draw)
+      return Object.assign({},draw,
+        {imageryPixelError:draw.resourceId===1 && (genuineLimit || (budgetLimit||levelLimit)&&exactVisits<2)?2:0.1})}),
+      levels:new Set(),quality:{planningComplete:true,
+      limitedByBudget: genuineLimit || budgetLimit && exactVisits<2, limitedByLevel: levelLimit && exactVisits<2,
+      meetsTarget: !genuineLimit && (!(budgetLimit || levelLimit) || exactVisits>=2)}})
+  })})
+  let exactVisits = 0, budgetLimit = false, levelLimit = false, genuineLimit = false, unchanged, preciseVisits = 0
+  await economical.handle({type:'initialize'})
+  await economical.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
+  economical.imageryScale = 1
+  const coarseRequest = revision => Object.assign({},view,{type:'imagery',sequence:1,imagery,
+    viewRevision:revision,camera:{distance:1e8*revision},
+    snapshot:{projectionView:new Float64Array([0.00001,0,0,0,0,0.00001,0,0,0,0,1,0,0,0,0,1]),
+      cameraPosition:[0,0,1e8]}})
+  const preciseModel=economical.frames.resources.get(3).model
+  surfacePlan.surfaceMeasurements = function* (...args) {
+    if (!args[3]) {if(args[0]===preciseModel)++preciseVisits;else ++exactVisits}
+    const measured=yield* precise(...args)
+    // Even a finite bound larger than source-tile SSE may drive a finer Native
+    // target; conservative budget/level limits must trigger the exact fallback.
+    if (args[3]) measured.pixelsPerUv=args[0]===preciseModel?Infinity:500
+    return measured
+  }
+  try {
+    const finish = async request => {
+      for (let i=0;i<100;++i) {
+        const plan=await economical.handle(request)
+        if (!plan.pending && !plan.continuation) return plan
+      }
+      throw new Error('Conservative measurement fixture did not converge')
+    }
+    const safe=await finish(coarseRequest(1))
+    assert(safe.imageryPlan.quality.planningComplete && safe.imageryPlan.quality.meetsTarget)
+    assert.strictEqual(exactVisits,0,'SSE-safe upper bounds rescanned oversampled triangles')
+    assert.strictEqual(preciseVisits,1,'An infinite near-plane bound skipped exact clipping')
+    budgetLimit=true
+    const fitted=await finish(coarseRequest(2))
+    assert(exactVisits>0,'Conservative capacity limits did not trigger exact measurement')
+    assert.strictEqual(exactVisits,2,'Shared quota was accepted without verifying a nonfailing overestimate')
+    assert.strictEqual(economical.imageryMeasurements.get(3),unchanged,
+      'Budget fallback discarded an already exact measurement')
+    assert(fitted.imageryPlan.quality.meetsTarget && !fitted.imageryPlan.quality.limitedByBudget,
+      'An overestimated upper bound was reported as final precision limitation')
+    budgetLimit=false; levelLimit=true; exactVisits=0
+    const levelFitted=await finish(coarseRequest(3))
+    assert(exactVisits>0 && levelFitted.imageryPlan.quality.meetsTarget &&
+      !levelFitted.imageryPlan.quality.limitedByLevel,
+      'A conservative level limit was reported before exact clipping')
+    levelLimit=false; genuineLimit=true; exactVisits=0
+    const limited=await finish(coarseRequest(4))
+    assert(limited.imageryPlan.quality.planningComplete && limited.imageryPlan.quality.limitedByBudget &&
+      !limited.imageryPlan.quality.meetsTarget,'Genuine capacity limits must remain visible')
+    assert.strictEqual(exactVisits,2,'A genuine precision limit restarted exact measurement indefinitely')
+    assert.strictEqual(economical.coarseningRevision,4,
+      'Completing one mesh cut lost coarse intent before later terrain batches')
+    const pan=await economical.handle(Object.assign(coarseRequest(5),{camera:coarseRequest(4).camera}))
+    if (pan.imageryPlan) assert(!pan.imageryPlan.quality.coarsening,'Pure pan inherited a completed coarse epoch')
+    assert.strictEqual(economical.coarseningRevision,null)
+  } finally {surfacePlan.surfaceMeasurements=precise;economical.clearPlanning()}
+  let backgroundRounds=0, queued=false, yields=0
+  const autonomous=new TerrainWorkerHost({abi:Object.assign({},abi,{
+    getUpdateState:()=>({meshRevision:1}),getMeshResources:()=>[target(1)],
+    planImageryAsync:async draws=>({draws,levels:new Set(),
+      quality:{planningComplete:++backgroundRounds>=40, meetsTarget:backgroundRounds>=40}})
+  })})
+  await autonomous.handle({type:'initialize'})
+  await autonomous.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
+  autonomous.yieldWork=async()=>{++yields;return !queued || autonomous.imageryJob.coarsening}
+  try {
+    let now=0
+    Date.now=()=>++now
+    const request=Object.assign({type:'imagery',sequence:1,imagery},view)
+    const first=await autonomous.handle(request)
+    assert(first.continuation && first.imageryPlan.quality.measurementPending,
+      'Background batching delayed the first usable coverage demand')
+    assert.strictEqual(backgroundRounds,0)
+    await autonomous.handle(request)
+    assert(backgroundRounds>1 && backgroundRounds<40,
+      'Each background slice still required a main-thread render/RPC round trip')
+    queued=true
+    let before=backgroundRounds, yieldedBefore=yields
+    await autonomous.handle(request)
+    assert(backgroundRounds-before<=1 && yields-yieldedBefore<=1,
+      'Background batching ignored queued terrain/partition work')
+    autonomous.imageryJob.coarsening=true
+    before=backgroundRounds
+    const unfinishedCoarse=await autonomous.handle(request)
+    assert(unfinishedCoarse.pending && !unfinishedCoarse.imageryPlan,
+      'An unfinished coarse root cut replaced useful measurement demand')
+    assert(backgroundRounds-before>1 && backgroundRounds<40,
+      'Same-view terrain polling starved the bounded coarse turn')
+    queued=false
+    autonomous.latestViewRevision=view.viewRevision+1
+    before=backgroundRounds
+    await autonomous.handle(request)
+    assert(backgroundRounds-before<=1,'A new camera waited for the whole background batch')
+    autonomous.latestViewRevision=view.viewRevision
+    let complete
+    for(let i=0;i<100;++i){
+      complete=await autonomous.handle(request)
+      if(!complete.pending&&!complete.continuation)break
+    }
+    assert(complete.imageryPlan.quality.planningComplete && backgroundRounds===40)
+  } finally {Date.now=clockBeforeZoom;autonomous.clearPlanning()}
   console.log('Worker checkpoints, receipt priority, and latest-camera contracts passed.')
 }
 const deadline = setTimeout(() => {console.error('Worker scheduling test did not finish'); process.exit(1)}, 10000)

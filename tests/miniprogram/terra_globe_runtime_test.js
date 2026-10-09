@@ -966,13 +966,14 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
     await settle(40)
     runtime.destroyed = true
     if (runtime.imageryContinuationTimer !== null) clearTimeout(runtime.imageryContinuationTimer)
-    assert.strictEqual(calls, invalidation === 'admission' ? 1 : 2,
+    assert.strictEqual(calls, ['admission','receipt'].includes(invalidation) ? 1 : 2,
       `${invalidation} must retain progress without waiting for terrain I/O or pointer settling`)
-    assert.strictEqual(applied, ['receipt', 'moving'].includes(invalidation) ? 2 : 1)
+    assert.strictEqual(applied, invalidation === 'moving' ? 2 : 1)
     if (invalidation === 'moving') assert.deepStrictEqual(cameraStates, [false, true],
       'An old-camera plan was relabeled as a current-camera presentation')
-    if (['receipt', 'moving'].includes(invalidation)) assert.deepStrictEqual(coarseningStates, [false, true],
-      'A plan for an old camera or terrain cut cancelled current imagery demand')
+    if (['receipt', 'moving'].includes(invalidation)) assert.deepStrictEqual(coarseningStates,
+      invalidation === 'moving' ? [false, true] : [true],
+      'Coarsening must require the latest camera without waiting for an identical terrain cut')
   }
 }
 
