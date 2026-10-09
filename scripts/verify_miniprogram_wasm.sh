@@ -167,6 +167,9 @@ set +e
     "${WASM_IMAGE}" \
     node tests/miniprogram/terra_webgl_renderer_test.js
 
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/miniprogram/terra_imagery_presentation_test.js
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
@@ -289,6 +292,8 @@ cp "${ROOT_DIR}/apps/miniprogram/utils/terra_surface_plan.js" \
   "${PACKAGE_DIR}/utils/terra_surface_plan.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_mesh_frames.js" \
   "${PACKAGE_DIR}/utils/terra_mesh_frames.js"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_presentation.js" \
+  "${PACKAGE_DIR}/utils/terra_imagery_presentation.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_pyramid.js" \
   "${PACKAGE_DIR}/utils/terra_imagery_pyramid.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_texture_tiles.js" \
@@ -325,6 +330,16 @@ docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -e \
   "require('./workspace_old/package/miniprogram/utils/terra_viewer')"
+
+# Reuse source contracts against the exact distributed modules. Lexical name
+# minification must not change public properties, scheduling or rendering.
+for contract in terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
+  terra_imagery_presentation terra_webgl_renderer terra_worker_client \
+  terra_worker_scheduling terra_globe_runtime; do
+  docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+    "${WASM_IMAGE}" node -r ./tests/miniprogram/use_packaged_sdk.js \
+    "tests/miniprogram/${contract}_test.js"
+done
 
 wasm_sha256=$(sha256sum "${PACKAGE_DIR}/wasm/terra_sdk.wasm" | awk '{print $1}')
 core_size=${wasm_size}

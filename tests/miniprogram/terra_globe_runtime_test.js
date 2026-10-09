@@ -932,13 +932,13 @@ async function testConfirmedNoData() {
 }
 
 async function testImageryContinuationSurvivesAdmissionChanges() {
-  for (const invalidation of ['admission', 'receipt', 'renderer', 'pending', 'moving']) {
+  for (const invalidation of ['admission', 'receipt', 'renderer', 'pending', 'moving', 'source-stream']) {
     const runtime = Object.create(runtimeModule.TerraGlobeRuntime.prototype)
     Object.assign(runtime, { destroyed: false, paused: false, refreshing: false,
       cameraPreviewDirty: invalidation === 'moving', cameraRevision: 1, imageryRevision: 0,
       imageryContinuationTimer: null, imageryRefreshing: false, imageryRefreshPending: false,
       meshFrames: { candidate: null, presented: { frame: { sequence: 1 } } } })
-    let admissionRevision = 0, calls = 0, applied = 0
+    let admissionRevision = 0, calls = 0, applied = 0, cancelled = 0
     const cameraStates = [], coarseningStates = []
     runtime.renderer = {
       imageryPlanningOptions: () => ({ admissionRevision }),
@@ -952,9 +952,15 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
     }
     runtime.scheduleRender = () => {}
     runtime.diagnostic = (_, error) => { throw new Error(error.message) }
-    runtime.abi = { isWorker: true, async planImagery(sequence) {
+    runtime.abi = { isWorker: true, cancelImagery() { cancelled++ }, async planImagery(sequence, options, onProgress) {
       calls++
       if (calls === 1) {
+        if (invalidation === 'source-stream') {
+          runtime.imageryRevision++
+          onProgress({sequence, pending: true})
+          assert.strictEqual(cancelled, 1, 'Source change waited for an obsolete stream to finish measuring')
+          return {sequence, superseded: true}
+        }
         if (invalidation === 'pending') return {sequence, pending: true}
         if (invalidation === 'admission') admissionRevision++
         if (invalidation === 'moving') runtime.cameraRevision++

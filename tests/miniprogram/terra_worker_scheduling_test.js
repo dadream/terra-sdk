@@ -455,6 +455,44 @@ async function main() {
     }
     assert(complete.imageryPlan.quality.planningComplete && backgroundRounds===40)
   } finally {Date.now=clockBeforeZoom;autonomous.clearPlanning()}
+  // One RPC must make progress to completion without main-thread polling.
+  const { TerrainWorkerClient } = require('../../apps/miniprogram/utils/terra_worker_client')
+  let streamRounds = 0, targetRounds = 60, progressCount = 0, dataAt = null
+  const streamAbi = Object.assign({}, abi, {
+    getUpdateState: () => ({meshRevision: 1}), getMeshResources: () => [target(1)],
+    submitRecord() { dataAt = streamRounds },
+    async planImageryAsync(draws) {
+      return {draws, levels: new Set(), quality: {
+        planningComplete: ++streamRounds >= targetRounds, meetsTarget: streamRounds >= targetRounds}}
+    }
+  })
+  const streamScope = {postMessage: message => streamWorker.onmessage({data: message})}
+  const streamWorker = {postMessage: message => streamScope.onmessage({data: message}), terminate() {}}
+  install(streamScope, {abi: streamAbi})
+  const client = new TerrainWorkerClient(streamWorker, {})
+  try {
+    await client.send({type: 'initialize'})
+    await client.send(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
+    const request = Object.assign({type: 'imagery', sequence: 1, imagery, stream: true}, view)
+    let control
+    const result = await client.send(request, [], () => {
+      if (++progressCount === 1) control = client.send({type: 'call', method: 'submitRecord', args: []})
+    })
+    await control
+    assert(result.imageryPlan.quality.planningComplete && streamRounds === 60)
+    assert(progressCount > 1 && dataAt < 60, 'Streaming monopolized Worker data/control processing')
+    const completed = streamRounds
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.strictEqual(streamRounds, completed, 'Completed stream kept computing while idle')
+    targetRounds = 10000
+    const cancelled = await client.send(Object.assign({}, request, {
+      imagery: Object.assign({}, imagery, {maximumTextures: 96})}), [], () => client.cancelImagery())
+    assert.strictEqual(cancelled.superseded, true)
+    const stopped = streamRounds
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.strictEqual(streamRounds, stopped, 'Cancelled stream kept running after pause')
+    assert.strictEqual(client.pending.size, 0)
+  } finally { client.destroy() }
   console.log('Worker checkpoints, receipt priority, and latest-camera contracts passed.')
 }
 const deadline = setTimeout(() => {console.error('Worker scheduling test did not finish'); process.exit(1)}, 10000)

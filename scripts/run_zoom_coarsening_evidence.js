@@ -283,7 +283,7 @@ async function main() {
             missing:tex.missingRatio,targetMissing:tex.targetMissing,requestsActive:tex.active,requestsQueued:tex.queued,
             cachedTarget:tex.cachedTarget,targetCount:tex.targetDesired,cacheEntries:tex.entries,cacheBytes:tex.bytes,
             capacity:tex.capacity,targetCapacity:tex.targetCapacity,failed:tex.failed,
-            roots:q.geometryCoverageSubmitted,draws:q.renderedDrawCount,coverage:q.geometryCoverageReady,
+            transitioning:q.transitioningCells||0,roots:q.geometryCoverageSubmitted,draws:q.renderedDrawCount,coverage:q.geometryCoverageReady,
             partitionQueue:r.partitionQueue.reduce((n,v)=>n+v.cells.length,0),partitionUploads:r.partitionUploads.length,
             partitionBytes:s.performance.partitionBytes,partitionCapacity:s.performance.partitionCapacityBytes,
             geometryBytes:s.geometry.bytes,geometryCapacity:s.performance.geometryCapacityBytes,
@@ -293,16 +293,18 @@ async function main() {
             oldDisplay:s.transition.displayingPreviousFrame};
         };
         const render=r.render;r.render=function(){const result=render.call(this);if(p.frames.length<16000)p.frames.push(p.snapshot());return result};
-        const send=rt.abi.send;rt.abi.send=function(message,transfer){const started=performance.now();
-          return send.call(this,message,transfer).then(v=>{
-            if(message.type==='imagery')p.rpc.push({time:performance.now(),phase:p.phase,ms:performance.now()-started,
+        const send=rt.abi.send;rt.abi.send=function(message,transfer,onProgress){const started=performance.now();
+          const record=(v,progress)=>{
+            if(message.type==='imagery')p.rpc.push({time:performance.now(),phase:p.phase,ms:performance.now()-started,streamProgress:progress,
               range:rt.camera.distance,view:v.viewRevision,currentView:rt.abi.viewRevision,mesh:v.meshRevision,
               complete:!!(v.imageryPlan&&v.imageryPlan.quality.planningComplete),pending:!!v.pending,
               continuation:!!v.continuation,coarsening:!!(v.imageryPlan&&v.imageryPlan.quality.coarsening),
               measurements:v.measurements&&v.measurements.length,age:v.cameraPlanAgeMs,progress:v.progress,
               levels:v.imageryPlan&&[v.imageryPlan.quality.selectedLevelMinimum,v.imageryPlan.quality.selectedLevelMaximum]});
-            return v
-          },e=>{p.errors.push({time:performance.now(),phase:p.phase,type:message.type,error:e.message});throw e})};
+            return v;
+          };
+          return send.call(this,message,transfer,onProgress&&((v)=>{record(v,true);onProgress(v)}))
+            .then(v=>record(v,false),e=>{p.errors.push({time:performance.now(),phase:p.phase,type:message.type,error:e.message});throw e})};
         const sync=t.sync;t.sync=function(draws,retained,coarse){const result=sync.call(this,draws,retained,coarse);
           if(coarse)p.sync.push({time:performance.now(),phase:p.phase,current:r.plannedCameraVersion===r.cameraVersion,
             complete:r.current.imageryPlan.quality.planningComplete,target:histogram(this.targetDesired.values()),
@@ -335,7 +337,7 @@ async function main() {
         while(Date.now()<until){
           last=await sample(name)
           const fine=Object.entries(last.presented).some(([level,n])=>Number(level)>=10&&n>0)
-          if(last.complete&&last.cameraCurrent&&last.coverage&&last.targetMissing===0&&
+          if(!last.transitioning&&last.complete&&last.cameraCurrent&&last.coverage&&last.targetMissing===0&&
               last.requestsActive===0&&last.requestsQueued===0&&last.missing===0&&
               !last.oldDisplay&&Number.isFinite(last.error)&&(!near||fine))return last
           await delay(200)

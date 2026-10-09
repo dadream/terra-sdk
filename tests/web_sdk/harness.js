@@ -278,6 +278,7 @@
         renderer.textures.missingRatio === 0 &&
         renderer.textures.failed === 0
       const exactImageryReady = renderer && renderer.textures.idle &&
+        !renderer.quality.transitioningCells &&
         renderer.textures.targetMissing === 0 &&
         renderer.textures.missingRatio === 0 &&
         renderer.textures.fallbackRatio === 0
@@ -310,7 +311,8 @@
         (!exactImageryReady && !progressiveImageryReady && !admittedImageryReady)) {
         return null
       }
-      if (options && options.requireStableTerrain && (!frame.decisionsComplete ||
+      if (options && options.requireStableTerrain && (!renderer.quality.resourceStable ||
+          renderer.quality.transitioningCells || !frame.decisionsComplete ||
           state.terrain.active || state.terrain.queued || runtime.terrainRefreshTimer !== null ||
           runtime.refreshPending || runtime.cameraRefreshTimer !== null)) return null
       if (previousSequence !== undefined && frame.sequence <= previousSequence) {
@@ -357,6 +359,73 @@
     }
   }
 
+  function verifyTextureBlend(renderer, surface, fineDraws) {
+    const gl = renderer.gl, pixel = new Uint8Array(4)
+    const root = {level: 0, matrix: 1, row: 0, column: 1}
+    const red = [240, 20, 0, 255], blue = [0, 40, 220, 255]
+    renderer.textures.cache.entries.forEach((entry, key) => {
+      const asset = entry.value
+      if (!asset.texture) return
+      const color = Number(key.split('/')[0]) > 1 ? red : blue
+      const rgba = new Uint8Array(asset.width * asset.height * 4)
+      for (let i = 0; i < rgba.length; i += 4) rgba.set(color, i)
+      gl.bindTexture(gl.TEXTURE_2D, asset.texture)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, asset.width, asset.height, 0,
+        gl.RGBA, gl.UNSIGNED_BYTE, rgba)
+      gl.generateMipmap(gl.TEXTURE_2D)
+    })
+    const sample = () => {
+      renderer.render()
+      gl.readPixels(surface.width / 2, surface.height / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+      return Array.from(pixel)
+    }
+    const close = (actual, expected) => actual.every((v, i) => Math.abs(v - expected[i]) <= 2)
+    const original = sample()
+    check('transition_fine_pixel', close(original, red), original)
+    const source = fineDraws[0].sourceTexture, divisor = Math.pow(2, source.level)
+    const coarse = Object.assign({}, fineDraws[0], {texture: root,
+      imageryCellScale: 1 / divisor, imageryCellOffsetX: source.column / divisor - root.column,
+      imageryCellOffsetY: source.row / divisor - root.row, imageryClipCell: false})
+    const select = (draws, coarsening) => renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+      planningComplete: true, cameraCurrent: true, coarsening, targetPixelError: 1.25}},
+      [{resourceId: 1, visible: true, pixelsPerUv: coarsening ? 1 : 1024, centerDistance: 0}])
+    let now = 0
+    renderer.options.textureClock = () => now
+    renderer.options.workerPlanning = true
+    select([coarse], true)
+    const first = sample()
+    now = 100
+    const middle = sample()
+    const fading = renderer.stats().quality
+    check('transition_coarse_pixels', close(first, red) && close(middle, [120, 30, 110, 255]) &&
+      fading.transitioningCells > 0 && !fading.ready,
+      JSON.stringify({first, middle, transitioning: fading.transitioningCells}))
+    select(fineDraws, false)
+    const reversed = sample()
+    now = 150
+    const reverseMiddle = sample()
+    now = 201
+    const fine = sample()
+    check('transition_reverse_pixels', close(reversed, middle) &&
+      close(reverseMiddle, [180, 25, 55, 255]) && close(fine, red),
+      JSON.stringify({reversed, reverseMiddle, fine}))
+    select([coarse], true)
+    sample()
+    now = 402
+    const done = sample()
+    now = 403
+    sample()
+    check('transition_release_after_submit', close(done, blue) && !renderer.presentation.active &&
+      Array.from(renderer.presentedTextures.values()).every(tile => tile.level <= 1) &&
+      renderer.stats().textures.entries <= renderer.textures.requestedMaximumEntries,
+      JSON.stringify({done, cells: renderer.presentation.cells.size}))
+    select(fineDraws, false)
+    sample()
+    now = 604
+    sample()
+    delete renderer.options.textureClock
+  }
+
   async function verifyPanPixels() {
     const surface = document.createElement('canvas')
     surface.width = surface.height = 1024
@@ -382,6 +451,7 @@
         {meshRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('pixel pan fixture', () => {renderer.render(); return renderer.stats().quality.ready}, 10000)
       const draws = renderer.renderDraws.slice(), geometry = renderer.geometry.get(draws[0].geometryKey)
+      verifyTextureBlend(renderer, surface, draws)
       const old = geometry.partitionDraws.slice(), cell = renderer.partitionCell(old[0])
       const pixel = new Uint8Array(4), retained = new Uint8Array(4)
       const x = Math.floor((cell.bounds.minimumU + cell.bounds.maximumU) * surface.width / 2)
@@ -563,8 +633,8 @@
     })
     runtime = viewer.runtime
     const traceImagery = runtime.abi.planImagery
-    runtime.abi.planImagery = async function (sequence, options) {
-      const result = await traceImagery.call(this, sequence, options)
+    runtime.abi.planImagery = async function (sequence, options, onProgress) {
+      const result = await traceImagery.call(this, sequence, options, onProgress)
       imageryProgress = JSON.stringify([result.viewRevision, result.meshRevision, result.progress ||
         result.imageryPlan && [result.imageryPlan.quality.selectedLevelMinimum,
           result.imageryPlan.quality.selectedLevelMaximum, result.imageryPlan.quality.planningComplete]])
@@ -686,12 +756,21 @@
     'Top-down preserves north-up heading')
 
     const replayMemory = []
-    for (let cycle = 0; cycle < 8; ++cycle) {
+    // Enter at the final view so both laps contain the same 7 -> 0 transition.
+    // First visits to different headings grow the persistent cache; only an
+    // identical second lap can establish the strict no-growth plateau.
+    const entryView = viewer.camera.getView()
+    entryView.rangeMeters = manifest.transform.radius * 3.6
+    entryView.headingDegrees = 7 * 37
+    entryView.tiltDegrees = 45
+    viewer.camera.setView(entryView)
+    await waitForRenderedFrame(undefined, 1, progressiveImagery)
+    for (let cycle = 0; cycle < 16; ++cycle) {
       viewer.resize(cycle % 2 ? { width: 640, height: 360, devicePixelRatio: 1 }
         : { width: 1280, height: 720, devicePixelRatio: 1 })
       const view = viewer.camera.getView()
       view.rangeMeters = manifest.transform.radius * (cycle % 2 ? 3.6 : 1.3)
-      view.headingDegrees = cycle * 37
+      view.headingDegrees = (cycle % 8) * 37
       view.tiltDegrees = cycle % 2 ? 45 : 0
       const previous = runtime.state().frame.sequence
       viewer.camera.setView(view)
@@ -704,7 +783,7 @@
         'Repeated zoom and heading changes retain complete displayed coverage')
       replayMemory.push(settled.performance.wasmMemoryBytes)
     }
-    check('replay_memory_plateau', replayMemory[7] <= Math.max(...replayMemory.slice(0, 4)),
+    check('replay_memory_plateau', Math.max(...replayMemory.slice(8)) <= Math.max(...replayMemory.slice(0, 8)),
       replayMemory.join(','))
 
     // Unlike the settled replays, these bursts reverse direction without

@@ -2159,18 +2159,20 @@ class TerraGlobeRuntime {
     const planningSignature = signature(options)
     this.imageryRefreshing = true
     this.imageryRefreshPending = false
-    try {
-      const result = await this.abi.planImagery(surface.frame.sequence, options)
+    const applyResult = (result, streaming) => {
       if (result.superseded) { this.imageryRefreshPending = true; return }
-      if (result.pending) { this.scheduleImageryContinuation(4); return }
       if (this.destroyed || this.paused) return
       if (source !== (this.imageryRevision || 0) ||
           planningSignature !== signature(this.renderer.imageryPlanningOptions())) {
         // Source and capacity changes need a fresh plan. A partition eviction
         // alone can reuse this snapshot; GPU admission still checks its bytes.
-        this.scheduleImageryContinuation()
+        if (streaming && this.abi.cancelImagery) {
+          this.imageryRefreshPending = true
+          this.abi.cancelImagery()
+        } else this.scheduleImageryContinuation()
         return
       }
+      if (result.pending) { if (!streaming) this.scheduleImageryContinuation(4); return }
       const currentSurface = this.meshFrames.candidate || this.meshFrames.presented
       if (!currentSurface) return
       const currentCamera = result.viewRevision === undefined ? revision === this.cameraRevision :
@@ -2179,7 +2181,7 @@ class TerraGlobeRuntime {
       // Coarse snapshots can span terrain publications. The renderer validates
       // every current immutable resource before calling that plan complete.
       const currentView = currentCamera && (quality.coarsening ||
-        surface === currentSurface &&
+        (surface === currentSurface || result.sequence === currentSurface.frame.sequence) &&
         (result.meshRevision === undefined || result.meshRevision === currentSurface.updateState.meshRevision))
       const plan = Object.assign({}, nativePlan, {
         draws: currentView ? nativePlan.draws : nativePlan.draws.map(draw =>
@@ -2193,10 +2195,15 @@ class TerraGlobeRuntime {
         this.scheduleImageryContinuation()
         return
       }
+      if (streaming) { this.scheduleRender(); return }
       if (result.continuation) this.scheduleImageryContinuation(4)
       else if (plan.quality.planningComplete === false || this.renderer.current &&
           this.renderer.current.imageryPlan.quality.planningComplete === false) this.scheduleImageryContinuation()
       this.scheduleRender()
+    }
+    try {
+      const result = await this.abi.planImagery(surface.frame.sequence, options, value => applyResult(value, true))
+      applyResult(result, false)
     } catch (error) {
       if (!this.destroyed && !this.workerRecovering) {
         this.diagnostic('imagery_refresh_failed', { message: error.message })
@@ -2715,6 +2722,7 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = true
+    if (this.abi && this.abi.cancelImagery) this.abi.cancelImagery()
     this.refreshPending = true
     this.scheduler.pause()
     this.terrainRetryTimers.forEach(timer => clearTimeout(timer))

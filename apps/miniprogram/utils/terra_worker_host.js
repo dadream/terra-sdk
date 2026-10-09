@@ -491,13 +491,24 @@ function transferList(value) {
 function install(scope, options) {
   const host = new TerrainWorkerHost(options), controls = [], work = []
   let running = false, draining = false
+  const streams = new Map()
   const respond = async message => {
     const previousCandidate = host.frames.candidate
     try {
-      const value = await host.handle(message)
-      scope.postMessage({ id: message.id, value }, transferList(value))
+      if (message.stream && message.type === 'imagery') {
+        const surface = host.frames.candidate || host.frames.presented
+        if (surface) message.sequence = surface.frame.sequence
+      }
+      let value
+      if (!message.cancelled) value = await host.handle(message)
+      if (message.cancelled) { host.clearPlanning(); value = {superseded: true} }
+      const progress = Boolean(message.stream && (value.pending || value.continuation))
+      scope.postMessage({ id: message.id, value, progress }, transferList(value))
+      if (progress) work.push(message)
+      else streams.delete(message.id)
     } catch (error) {
       if (message.type === 'step' && !previousCandidate) host.discardFailedStep()
+      streams.delete(message.id)
       scope.postMessage(error.superseded
         ? { id: message.id, value: { superseded: true } }
         : { id: message.id, error: common.redactSensitiveText(error.message || String(error)) })
@@ -535,12 +546,21 @@ function install(scope, options) {
             background >= 0 ? background : 0
           host.backgroundTurn = work[index].type === 'step'
           await respond(work.splice(index, 1)[0])
+          // A stream owns no timer when idle. Between bounded batches allow
+          // view notifications, receipts and new work to enter the queue.
+          if (work.length) await new Promise(resolve => setTimeout(resolve, 0))
         }
       }
     } finally { running = false }
   }
   scope.onmessage = event => {
     const message = event.data
+    if (message.type === 'cancel-imagery') {
+      const stream = streams.get(message.id)
+      if (stream) stream.cancelled = true
+      return
+    }
+    if (message.stream) streams.set(message.id, message)
     if (message.type === 'view') {
       host.latestViewRevision = Math.max(host.latestViewRevision, message.revision)
       if (message.revision === host.latestViewRevision) host.latestView = message

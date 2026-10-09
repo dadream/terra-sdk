@@ -44,15 +44,16 @@ class TerrainWorkerClient {
     }
   }
 
-  send(message, transfer) {
+  send(message, transfer, onProgress) {
     if (this.destroyed) return Promise.reject(new Error('Terrain Worker is destroyed'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timeout = () => {
         const error = new Error(`Terrain Worker ${message.type} timed out`)
         this.crash(error)
-      }, this.options.workerTimeoutMs || 30000)
-      this.pending.set(id, { resolve, reject, timer })
+      }
+      const timer = setTimeout(timeout, this.options.workerTimeoutMs || 30000)
+      this.pending.set(id, { resolve, reject, timer, timeout, onProgress, type: message.type })
       try { this.worker.postMessage(Object.assign({ id }, message), transfer || []) }
       catch (error) { this.crash(error) }
     })
@@ -61,8 +62,19 @@ class TerrainWorkerClient {
   receive(message) {
     const pending = this.pending.get(message.id)
     if (!pending) return
-    this.pending.delete(message.id)
     clearTimeout(pending.timer)
+    if (message.progress) {
+      pending.timer = setTimeout(pending.timeout, this.options.workerTimeoutMs || 30000)
+      try { if (pending.onProgress) pending.onProgress(message.value) }
+      catch (error) {
+        clearTimeout(pending.timer)
+        this.pending.delete(message.id)
+        this.worker.postMessage({type: 'cancel-imagery', id: message.id})
+        pending.reject(error)
+      }
+      return
+    }
+    this.pending.delete(message.id)
     if (message.error) pending.reject(new Error(message.error))
     else pending.resolve(message.value)
   }
@@ -123,10 +135,16 @@ class TerrainWorkerClient {
     return result && result.superseded ? [] : result
   }
 
-  planImagery(sequence, imagery) {
-    return this.send({ type: 'imagery', sequence, imagery, viewRevision: this.viewRevision,
+  planImagery(sequence, imagery, onProgress) {
+    return this.send({ stream: Boolean(onProgress), type: 'imagery', sequence, imagery, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
-      snapshot: this.getCameraSnapshot() })
+      snapshot: this.getCameraSnapshot() }, [], onProgress)
+  }
+
+  cancelImagery() {
+    this.pending.forEach((pending, id) => {
+      if (pending.type === 'imagery') this.worker.postMessage({type: 'cancel-imagery', id})
+    })
   }
 
   async step(threshold, budget, frames, imagery) {

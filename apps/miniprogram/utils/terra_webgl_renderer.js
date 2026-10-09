@@ -3,6 +3,7 @@ const surfacePlan = require('./terra_surface_plan')
 const { planImageryFrontier } = require('./terra_imagery_frontier')
 const { parentTextureTile, ancestorTextureTiles, texturePathFromRoot, globalCoverageTextureTiles, descendantTextureTile, textureTileAtDelta, textureCellTransform, ancestorUvTransform, drawUvBounds } = require('./terra_texture_tiles')
 const { ImageryPyramid } = require('./terra_imagery_pyramid')
+const { ImageryPresentation } = require('./terra_imagery_presentation')
 
 const DRAW_FLAG_COVERAGE = 1
 
@@ -16,12 +17,15 @@ const VERTEX_SHADER = [
   'uniform vec2 u_cell_uv_offset;',
   'uniform vec2 u_uv_scale;',
   'uniform vec2 u_uv_offset;',
+  'uniform vec2 u_old_uv_scale;',
+  'uniform vec2 u_old_uv_offset;',
   'uniform float u_clip_cell;',
   'uniform float u_debug_mode;',
   'uniform float u_texture_state;',
   'uniform float u_fog_density;',
   'varying mediump vec2 v_cell_uv;',
   'varying mediump vec2 v_uv;',
+  'varying mediump vec2 v_old_uv;',
   'varying mediump float v_height;',
   'varying mediump float v_fog_visibility;',
   'void main() {',
@@ -29,6 +33,7 @@ const VERTEX_SHADER = [
   '  gl_Position = u_projection_view * vec4(relativePosition, 1.0);',
   '  v_cell_uv = a_uv * u_cell_uv_scale + u_cell_uv_offset;',
   '  v_uv = v_cell_uv * u_uv_scale + u_uv_offset;',
+  '  v_old_uv = v_cell_uv * u_old_uv_scale + u_old_uv_offset;',
   '  v_height = a_position.z + u_height_origin;',
   '  v_fog_visibility = exp(-u_fog_density * length(relativePosition));',
   '}'
@@ -37,6 +42,8 @@ const VERTEX_SHADER = [
 const FRAGMENT_SHADER = [
   'precision mediump float;',
   'uniform sampler2D u_texture;',
+  'uniform sampler2D u_old_texture;',
+  'uniform float u_texture_mix;',
   'uniform float u_render_mode;',
   'uniform vec2 u_height_range;',
   'uniform float u_clip_cell;',
@@ -45,6 +52,7 @@ const FRAGMENT_SHADER = [
   'uniform vec3 u_fog_color;',
   'varying mediump vec2 v_cell_uv;',
   'varying mediump vec2 v_uv;',
+  'varying mediump vec2 v_old_uv;',
   'varying mediump float v_height;',
   'varying mediump float v_fog_visibility;',
   'void main() {',
@@ -61,6 +69,8 @@ const FRAGMENT_SHADER = [
   '      v_cell_uv.x > 1.0001 || v_cell_uv.y < -0.0001 ||',
   '      v_cell_uv.y > 1.0001)) discard;',
   '    vec4 color = texture2D(u_texture, v_uv);',
+  '    if (u_texture_mix < 1.0) color = mix(',
+  '      texture2D(u_old_texture, v_old_uv), color, u_texture_mix);',
   '    if (u_debug_mode > 0.5) {',
   '      float edge = min(min(v_cell_uv.x, 1.0 - v_cell_uv.x),',
   '        min(v_cell_uv.y, 1.0 - v_cell_uv.y));',
@@ -892,9 +902,9 @@ class TextureStore {
     return Math.max(1, capacity - coverage - this.targetCapacity())
   }
 
-  addRequiredPath(tile, priority) {
+  addRequiredPath(tile, priority, pixelError) {
     this.pyramid.addPath(tile, Number(priority) || 0, this.prefetchAncestors,
-      this.directTargets, key => this.cache.has(key))
+      this.directTargets, key => this.cache.has(key), pixelError)
   }
 
   buildRequirementTree(draws, retainedDraws) {
@@ -913,7 +923,9 @@ class TextureStore {
       if (!draw.imageryCoverageDraw) {
         this.targetDesired.set(key, tile)
       }
-      this.addRequiredPath(tile, 1000 + (Number(draw.imageryPriority) || 0))
+      this.addRequiredPath(tile, 1000 + (Number(draw.imageryPriority) || 0),
+        Math.max(1, Number(draw.imageryPixelError) || 1.25) /
+          (this.renderer.options.imageryPixelError || 1.25))
     })
     const retained = Array.isArray(retainedDraws) ? retainedDraws : []
     retained.forEach((draw) => {
@@ -1119,7 +1131,7 @@ class TextureStore {
       Number(right.staged + right.inFlight > 0) -
         Number(left.staged + left.inFlight > 0) ||
       right.staged - left.staged ||
-      left.level - right.level || right.priority - left.priority)
+      right.priority - left.priority || left.level - right.level)
     return groups
   }
 
@@ -1153,8 +1165,7 @@ class TextureStore {
         (this.requiredPriorities.get(left.key) || 0))
       unscheduled.forEach(({ key, tile }) => {
         const priority = bootstrapping ? 1000000 :
-          500000 - group.level * 10000 +
-          (this.requiredPriorities.get(key) || 0)
+          500000 + Math.min(400000, this.requiredPriorities.get(key) || 0)
         this.schedule(key, tile, priority)
       })
     })
@@ -1394,7 +1405,14 @@ class TextureStore {
     this.frameUsage = { exact: 0, fallback: 0, missing: 0 }
   }
 
-  get(tile) {
+  binding(cell, tile) {
+    const asset = this.cache.get(common.textureKeyString(tile))
+    if (!asset || !asset.texture || !textureTileContains(tile, cell)) return null
+    return Object.assign({texture: asset.texture, resolvedTile: tile, resolvedLevel: tile.level,
+      kind: tile.level === cell.level ? 'exact' : 'fallback'}, ancestorUvTransform(cell, tile))
+  }
+
+  get(tile, record = true) {
     const candidates = [tile].concat(ancestorTextureTiles(tile))
     for (let index = 0; index < candidates.length; ++index) {
       const candidate = candidates[index]
@@ -1403,7 +1421,7 @@ class TextureStore {
       const asset = this.cache.get(key)
       if (!asset || !asset.texture) continue
       if (index === 0) {
-        this.frameUsage.exact += 1
+        if (record) this.frameUsage.exact += 1
         return {
           texture: this.uploadedTexture(asset),
           scale: 1,
@@ -1416,7 +1434,7 @@ class TextureStore {
         }
       }
       const transform = ancestorUvTransform(tile, candidate)
-      this.frameUsage.fallback += 1
+      if (record) this.frameUsage.fallback += 1
       return Object.assign({
         texture: this.uploadedTexture(asset),
         exact: false,
@@ -1425,7 +1443,7 @@ class TextureStore {
         resolvedLevel: candidate.level
       }, transform)
     }
-    this.frameUsage.missing += 1
+    if (record) this.frameUsage.missing += 1
     return {
       texture: this.renderer.fallbackTexture,
       scale: 1,
@@ -1631,6 +1649,8 @@ class TerraWebGlRenderer {
     this.geometryCoverageDraws = []
     this.displaySurface = null
     this.presentedTextures = new Map()
+    this.presentation = new ImageryPresentation(this.options.textureTransitionMs)
+    this.presentationBridges = []
     this.imageryLevels = new Map()
     this.cameraVersion = 0
     this.presentedCameraVersion = -1
@@ -1733,6 +1753,10 @@ class TerraWebGlRenderer {
       uvOffset: gl.getUniformLocation(this.program, 'u_uv_offset'),
       clipCell: gl.getUniformLocation(this.program, 'u_clip_cell'),
       texture: gl.getUniformLocation(this.program, 'u_texture'),
+      oldTexture: gl.getUniformLocation(this.program, 'u_old_texture'),
+      oldUvScale: gl.getUniformLocation(this.program, 'u_old_uv_scale'),
+      oldUvOffset: gl.getUniformLocation(this.program, 'u_old_uv_offset'),
+      textureMix: gl.getUniformLocation(this.program, 'u_texture_mix'),
       renderMode: gl.getUniformLocation(this.program, 'u_render_mode'),
       heightRange: gl.getUniformLocation(this.program, 'u_height_range'),
       debugMode: gl.getUniformLocation(this.program, 'u_debug_mode'),
@@ -1943,6 +1967,8 @@ class TerraWebGlRenderer {
       globalCoverageTextureTiles(textureDescriptor))
     this.displaySurface = null
     this.presentedTextures.clear()
+    this.presentation.clear()
+    this.presentationBridges = []
     this.restoringPresentation = false
     this.imageryLevels.clear()
     this.rebuildImageryDraws()
@@ -2089,7 +2115,38 @@ class TerraWebGlRenderer {
       visit(handover.has(common.textureKeyString(draw.texture)) ? draw.texture :
         this.textures.presentationTileFor(draw.texture))
     })
-    return prepare ? this.preparePartitions(result) : result
+    if (!prepare) return result
+    const cells = []
+    result.forEach(draw => {
+      const binding = this.textures.get(draw.texture, false)
+      if (!binding.resolvedTile) { cells.push(draw); return }
+      const source = draw.sourceTexture || draw.texture
+      this.presentation.cover(draw.texture, binding.resolvedTile, tile => {
+        const t = textureCellTransform(source, tile)
+        const geometry = this.geometry.get(draw.geometryKey)
+        if (geometry && !surfacePlan.intersectsCell(geometry.model.hull,
+          -t.offsetX / t.scale, -t.offsetY / t.scale,
+          (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
+        const bridge = this.presentationBridges.find(goal => textureTileContains(goal, tile))
+        cells.push(Object.assign({}, draw, {texture: tile, imageryTarget: bridge || binding.resolvedTile,
+          imageryHandover: Boolean(bridge),
+          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
+          imageryCellOffsetY: t.offsetY, imageryClipCell: tile.level > source.level}))
+      })
+    })
+    // A visible sibling group starts together, including every mesh fragment
+    // intersecting it. Readiness is local; an unrelated slow group cannot stall
+    // the rest of the view. Existing submitted cuts stay valid until then.
+    this.presentationReady = new Map()
+    cells.forEach(draw => {
+      if (!draw.imageryTarget) return
+      const group = this.presentation.group(draw.texture, draw.imageryTarget)
+      const geometry = this.geometry.get(draw.geometryKey)
+      const ready = geometry && (!draw.imageryClipCell ||
+        geometry.partitions.has(common.textureKeyString(draw.texture)))
+      this.presentationReady.set(group, this.presentationReady.get(group) !== false && Boolean(ready))
+    })
+    return this.preparePartitions(cells)
   }
 
   partitionCell(draw) {
@@ -2515,9 +2572,64 @@ class TerraWebGlRenderer {
     }
   }
 
+  updatePresentationBridges() {
+    this.presentationBridges = []
+    if (this.mode !== 'texture' || !this.presentation.duration || !this.displaySurface ||
+        this.displaySurface.current === this.current ||
+        this.plannedCameraVersion !== this.cameraVersion) return
+    const goals = new Map(), targetError = this.options.imageryPixelError || 1.25
+    this.renderDraws.forEach(draw => {
+      if (!this.measureDraw(draw).visible) return
+      const tile = draw.texture, key = common.textureKeyString(tile)
+      const previous = goals.get(key)
+      goals.set(key, {tile, error: Math.max(this.measureTextureDraw(draw, tile.level),
+        previous ? previous.error : 0)})
+    })
+    goals.forEach(({tile, error}) => {
+      if (!Number.isFinite(error) || error > targetError ||
+          !this.textures.gpuReady(common.textureKeyString(tile))) return
+      for (const state of this.presentation.cells.values()) {
+        if (tile.level < state.cell.level && textureTileContains(tile, state.cell) &&
+            (common.textureKeyString(state.a) !== common.textureKeyString(tile) ||
+             common.textureKeyString(state.b) !== common.textureKeyString(tile))) {
+          this.presentationBridges.push(tile)
+          break
+        }
+      }
+    })
+    this.presentationBridges.sort((a, b) => b.level - a.level)
+    if (this.presentationBridges.length) {
+      const displayed = new Set(this.displaySurface.current.draws.map(draw => draw.geometryKey))
+      this.partitionQueue = this.partitionQueue.filter(job => {
+        if (displayed.has(job.geometry.key)) return true
+        job.cells = job.cells.filter(cell => {
+          const values = cell.key.split('/').map(Number)
+          const tile = {level: values[0], matrix: values[1], row: values[2], column: values[3]}
+          const obsolete = this.presentationBridges.some(goal => goal.level < tile.level && textureTileContains(goal, tile))
+          if (obsolete) job.geometry.partitionPending.delete(cell.key)
+          return !obsolete
+        })
+        return job.cells.length > 0
+      })
+    }
+  }
+
   promoteCurrentSurfaceIfReady() {
+    this.updatePresentationBridges()
     if (!this.currentGeometryReady()) return false
+    if (this.presentationBridges.length && this.displaySurface &&
+        this.displaySurface.current !== this.current) {
+      // Fade on the already partitioned display mesh first. Reconstructing its
+      // obsolete fine cells on a new coarse mesh can otherwise block both cuts.
+      this.notifyPresented()
+      return false
+    }
     const useGeometryCoverage = !this.currentTargetGeometryReady()
+    if (useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
+        this.uploadQueue.length && !this.geometryBudgetLimited) {
+      this.notifyPresented()
+      return false
+    }
     // A complete GPU coarse cover can retire the old fine geometry pins. Do
     // not rebuild its fine partitions while replacement geometry is admitted.
     const renderDraws = useGeometryCoverage && this.pendingQualityStats.coarsening &&
@@ -2597,9 +2709,38 @@ class TerraWebGlRenderer {
     const targets = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE))
     const targetIds = new Set(targets.map(draw => draw.resourceId))
     const resources = new Map(targets.map(draw => [draw.geometryKey, draw]))
+    const previous = this.current.imageryPlan
+    const retain = previous && this.plannedCameraVersion === this.cameraVersion &&
+      plan.quality.cameraCurrent !== false && !previous.quality.provisional
+    const stable = new Map()
+    if (retain) previous.draws.forEach(draw => {
+      // Measurement previews describe provisional demand. Do not replace an
+      // already planned immutable surface with another root/upper-bound cut on
+      // each terrain publication; that repeatedly cancels useful downloads.
+      if (!resources.has(draw.geometryKey) || draw.imageryPixelError === undefined) return
+      if (!stable.has(draw.geometryKey)) stable.set(draw.geometryKey, [])
+      stable.get(draw.geometryKey).push(draw)
+    })
+    let candidates = plan.draws
+    const retainedIds = new Set()
+    if (stable.size) {
+      const incoming = new Set(candidates.map(draw => draw.geometryKey))
+      const invisible = new Set(measurements.filter(m => !m.visible).map(m => m.resourceId))
+      const preview = plan.quality.measurementPending === true
+      candidates = candidates.filter(draw => !preview || !stable.has(draw.geometryKey))
+      stable.forEach((items, key) => {
+        if ((preview || !incoming.has(key)) && !invisible.has(items[0].resourceId)) {
+          candidates = candidates.concat(items)
+          items.forEach(draw => retainedIds.add(draw.resourceId))
+        }
+      })
+    }
+    const currentMeasurements = this.current.workerMeasurements || new Map()
+    measurements = measurements.filter(m => !retainedIds.has(m.resourceId)).concat(
+      Array.from(retainedIds).filter(id => currentMeasurements.has(id)).map(id => currentMeasurements.get(id)))
     const measuredIds = new Set(measurements.map(m => m.resourceId))
     const planned = new Set()
-    const draws = plan.draws.filter(draw => resources.has(draw.geometryKey)).map(draw => {
+    const draws = candidates.filter(draw => resources.has(draw.geometryKey)).map(draw => {
       planned.add(draw.geometryKey)
       return draw
     })
@@ -2609,11 +2750,11 @@ class TerraWebGlRenderer {
     })
     this.current.imageryPlan = Object.assign({}, plan, {draws,
       quality: Object.assign({}, plan.quality, {
-        planningComplete: plan.quality.planningComplete !== false && targets.every(draw =>
+        planningComplete: plan.quality.planningComplete !== false && !retainedIds.size && targets.every(draw =>
           planned.has(draw.geometryKey) || measuredIds.has(draw.resourceId))})})
     this.current.workerMeasurements = new Map(measurements.filter(m =>
       targetIds.has(m.resourceId)).map(m => [m.resourceId, m]))
-    this.current.planningSignature = JSON.stringify(this.imageryPlanningOptions())
+    this.current.planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))
     this.rebuildImageryDraws()
     this.requestRender()
     return true
@@ -2640,7 +2781,7 @@ class TerraWebGlRenderer {
       previous.updateState.workerGeneration === updateState.workerGeneration
     const sameGeometry = sameWorker &&
       previous.updateState.meshRevision === updateState.meshRevision
-    const planningSignature = JSON.stringify(this.imageryPlanningOptions())
+    const planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))
     const retainPlan = !imageryPlan && sameCamera && sameWorker && previous.imageryPlan &&
       !previous.imageryPlan.quality.provisional &&
       this.plannedCameraVersion === this.cameraVersion &&
@@ -2755,6 +2896,7 @@ class TerraWebGlRenderer {
     gl.useProgram(this.program)
     gl.uniformMatrix4fv(this.uniforms.projectionView, false, relative)
     gl.uniform1i(this.uniforms.texture, 0)
+    gl.uniform1i(this.uniforms.oldTexture, 1)
     gl.uniform1f(this.uniforms.renderMode, this.mode === 'height' ? 1 : 0)
     gl.uniform2f(this.uniforms.heightRange,
       this.heightRange[0], this.heightRange[1])
@@ -2771,6 +2913,7 @@ class TerraWebGlRenderer {
     gl.activeTexture(gl.TEXTURE0)
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer)
     this.textures.beginFrame()
+    this.presentation.beginFrame(this.options.textureClock ? this.options.textureClock() : monotonicNow())
     const textureStatsBeforeRender = this.textures.stats()
     const targetTexturesReady = surface.current === current &&
       textureStatsBeforeRender.coverageReady &&
@@ -2837,7 +2980,30 @@ class TerraWebGlRenderer {
         draw.imageryCellOffsetX || 0, draw.imageryCellOffsetY || 0)
       gl.uniform1f(this.uniforms.clipCell,
         0)
-      const binding = this.textures.get(draw.texture)
+      const candidate = draw.imageryHandover && this.textures.binding(draw.texture, draw.imageryTarget) ||
+        this.textures.get(draw.imageryTarget &&
+        textureTileContains(draw.imageryTarget, draw.texture) ? draw.imageryTarget : draw.texture, false)
+      let binding = candidate.resolvedTile ? this.textures.binding(draw.texture, candidate.resolvedTile) : candidate
+      let oldBinding = binding, alpha = 1
+      if (binding.resolvedTile && !(draw.flags & DRAW_FLAG_COVERAGE)) {
+        const state = this.presentation.resolve(draw.texture, binding.resolvedTile,
+          tile => this.textures.gpuReady(common.textureKeyString(tile)),
+          !this.presentationReady || this.presentationReady.get(
+            this.presentation.group(draw.texture, binding.resolvedTile)) !== false)
+        binding = this.textures.binding(draw.texture, state.b)
+        oldBinding = this.textures.binding(draw.texture, state.a)
+        alpha = state.alpha
+        // Pin both ends even at alpha=0; the next upload pass may evict others.
+        nextPresentedTextures.set(common.textureKeyString(state.a), state.a)
+        nextPresentedTextures.set(common.textureKeyString(state.b), state.b)
+      }
+      const requested = draw.imageryTarget || draw.texture
+      const usage = binding.resolvedLevel < 0 ? 'missing' :
+        Math.min(binding.resolvedLevel, oldBinding.resolvedLevel) < requested.level ? 'fallback' : 'exact'
+      this.textures.frameUsage[usage] += 1
+      gl.uniform2f(this.uniforms.oldUvScale, oldBinding.scale, oldBinding.scale)
+      gl.uniform2f(this.uniforms.oldUvOffset, oldBinding.offsetX, oldBinding.offsetY)
+      gl.uniform1f(this.uniforms.textureMix, alpha)
       gl.uniform2f(this.uniforms.uvScale, binding.scale, binding.scale)
       gl.uniform2f(this.uniforms.uvOffset,
         binding.offsetX, binding.offsetY)
@@ -2849,16 +3015,19 @@ class TerraWebGlRenderer {
       if (binding.kind === 'missing') missingCount += 1
       if (binding.resolvedLevel >= 0) {
         minimumResolvedLevel = Math.min(minimumResolvedLevel,
-          binding.resolvedLevel)
+          Math.min(binding.resolvedLevel, oldBinding.resolvedLevel))
         maximumResolvedLevel = Math.max(maximumResolvedLevel,
-          binding.resolvedLevel)
+          binding.resolvedLevel, oldBinding.resolvedLevel)
         maximumResolvedError = Math.max(maximumResolvedError,
-          this.measureTextureDraw(draw, binding.resolvedLevel))
+          this.measureTextureDraw(draw, Math.min(binding.resolvedLevel, oldBinding.resolvedLevel)))
         if (binding.resolvedTile) nextPresentedTextures.set(
           common.textureKeyString(binding.resolvedTile), binding.resolvedTile)
       } else {
         maximumResolvedError = Number.POSITIVE_INFINITY
       }
+      gl.activeTexture(gl.TEXTURE0 + 1)
+      gl.bindTexture(gl.TEXTURE_2D, oldBinding.texture)
+      gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, binding.texture)
       if (part) {
         if (part.indexCount) {
@@ -2889,6 +3058,8 @@ class TerraWebGlRenderer {
       if (restored) this.restoringPresentation = false
       else this.presentedTextures.forEach((tile, key) => nextPresentedTextures.set(key, tile))
     }
+    this.presentation.endFrame()
+    if (this.presentation.active) this.requestRender()
     this.presentedTextures = nextPresentedTextures
     if (changedPresentation) {
       this.textures.sync(this.geometryCoverageDraws.concat(this.renderDraws),
@@ -2908,6 +3079,7 @@ class TerraWebGlRenderer {
     }
     this.drawStats = { submitted, queued: this.uploadQueue.length }
     this.qualityStats = Object.assign({}, surface.quality, {
+      transitioningCells: this.presentation.active,
       resolvedMaxPixelError: maximumResolvedError,
       renderedDrawCount: terrainSubmitted,
       meetsTarget: Number.isFinite(maximumResolvedError) && maximumResolvedError <=
@@ -3071,6 +3243,7 @@ class TerraWebGlRenderer {
   }
 
   processUploads(uploadDeadline) {
+    this.geometryBudgetLimited = false
     const deadline = uploadDeadline === undefined
       ? monotonicNow() + (this.options.uploadBudgetMs || 6) : uploadDeadline
     while (this.uploadQueue.length && monotonicNow() <= deadline) {
@@ -3224,6 +3397,7 @@ class TerraWebGlRenderer {
   }
 
   destroy() {
+    if (this.presentation) this.presentation.clear()
     this.partitionGeneration += 1
     this.partitionQueue = []; this.partitionUploads = []
     this.textures.clear()
@@ -3284,7 +3458,7 @@ class TerraWebGlRenderer {
     const covered = textureStats.coverageReady &&
       textureStats.missingRatio === 0 && displayingCurrent &&
       this.currentGeometryReady()
-    const resourceStable = textureStats.targetMissing === 0 &&
+    const resourceStable = !this.presentation.active && textureStats.targetMissing === 0 &&
       textureStats.stagedTiles === 0 && textureStats.frontierTiles === 0 &&
       geometryWorkComplete && this.qualityStats.planningComplete !== false
     const requestIdle = textureStats.active === 0 && textureStats.queued === 0
@@ -3292,7 +3466,7 @@ class TerraWebGlRenderer {
       this.plannedCameraVersion === this.cameraVersion
     const targetMet = cameraCurrent && hasResolvedError && Number.isFinite(resolvedError) &&
       resolvedError <= this.qualityStats.targetPixelError * 1.001
-    const ready = !this.interactionActive && this.qualityStats.planningComplete !== false &&
+    const ready = !this.interactionActive && !this.presentation.active && this.qualityStats.planningComplete !== false &&
       covered &&
       geometryTargetComplete &&
       this.currentTargetGeometryReady() &&

@@ -5,7 +5,7 @@ const textureUploadRenderers = new Set()
 const Renderer = rendererModule.TerraWebGlRenderer
 rendererModule.TerraWebGlRenderer = class extends Renderer {
   constructor(canvas, options) {
-    super(canvas, options)
+    super(canvas, Object.assign({textureTransitionMs: 0}, options))
     textureUploadRenderers.add(this)
   }
   destroy() { textureUploadRenderers.delete(this); super.destroy() }
@@ -249,7 +249,7 @@ async function loadAllImages(canvas, startIndex) {
   return index
 }
 
-async function testWorkerFinePresentationContinuity() {
+async function testWorkerFinePresentationContinuity(handoverOnly = false) {
   const canvas = new FakeCanvas(new FakeGl())
   canvas.width = canvas.height = 1024
   const receipts = []
@@ -281,8 +281,62 @@ async function testWorkerFinePresentationContinuity() {
     })
     const fine = Array.from(renderer.presentedTextures.keys())
     const fineTiles = new Map(renderer.presentedTextures)
+    if (handoverOnly) {
+      let clock = 0
+      renderer.presentation.duration = 200
+      renderer.options.textureClock = () => clock
+      renderer.options.workerPlanning = true
+      const oldSurface = renderer.displaySurface
+      const nextTarget = Object.assign({}, target, {resourceId: 52})
+      renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
+        [nextTarget, coverage], new Map([[51, resource], [52, resource]]), indices, {meshRevision: 2})
+      renderer.processUploads(Infinity)
+      const coarseTarget = renderer.rootImageryDraw(renderer.current.draws[0])
+      renderer.setImageryPlan(2, {draws: [coarseTarget], levels: new Set(), quality: {
+        planningComplete: true, cameraCurrent: true, coarsening: false, targetPixelError: 1.25}},
+        [{resourceId: 52, pixelsPerUv: 1, visible: true, centerDistance: 0}])
+      renderer.render()
+      assert.strictEqual(renderer.displaySurface, oldSurface,
+        'Coarse geometry replaced the display mesh before its texture fade')
+      assert(renderer.presentationBridges.length > 0 && renderer.presentation.active > 0,
+        'A settled-direction plan did not fade resident coarse imagery on the old mesh')
+      clock = 201
+      renderer.render()
+      renderer.render()
+      assert.strictEqual(renderer.displaySurface.current, renderer.current,
+        'Coarse geometry did not take over after old-mesh texture handover')
+      assert.strictEqual(renderer.geometry.get(nextTarget.geometryKey).partitions.size, 0,
+        'The new coarse mesh reconstructed the retiring fine texture cells')
+      return
+    }
     assert(renderer.stats().quality.resolvedLevelMinimum > 0)
     renderer.options.workerPlanning = true
+    const preciseDraws = renderer.renderDraws.slice()
+    renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
+      planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 1024, visible: true, centerDistance: 0}])
+    const stableDemand = Array.from(renderer.textures.targetDesired.keys()).sort()
+    renderer.partitionAdmissionRevision = (renderer.partitionAdmissionRevision || 0) + 1
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      [target, coverage], resources, indices, state)
+    assert.deepStrictEqual(Array.from(renderer.textures.targetDesired.keys()).sort(), stableDemand,
+      'Partition cache eviction invalidated unchanged camera/mesh precision demand')
+    renderer.setImageryPlan(1, {draws: [renderer.rootImageryDraw(renderer.current.draws[0])],
+      levels: new Set(), quality: {measurementPending: true, planningComplete: false,
+        cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 1, visible: true, centerDistance: 0}])
+    assert.deepStrictEqual(Array.from(renderer.textures.targetDesired.keys()).sort(), stableDemand,
+      'A same-view measurement preview cancelled already planned imagery demand')
+    assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv, 1024,
+      'A preview replaced the measurement supporting the retained precision cut')
+    renderer.setImageryPlan(1, {draws: [], levels: new Set(), quality: {
+      planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 0, visible: false, centerDistance: 0}])
+    assert(!Array.from(renderer.textures.targetDesired.values()).some(tile => tile.level > 0),
+      'Retained demand overrode an authoritative invisible-surface result')
+    renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
+      planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 1024, visible: true, centerDistance: 0}])
     for (let sequence = 2; sequence < 5; ++sequence) {
       renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true,
         cameraPosition: [10 + sequence,20,30]}), [target, coverage], resources, indices, state)
@@ -332,7 +386,24 @@ async function testWorkerFinePresentationContinuity() {
       [{resourceId:52,pixelsPerUv:1,visible:true,centerDistance:0}])
     assert(!renderer.partitionQueue.some(job=>job.cells.some(cell=>cell.key===obsolete.key)),
       'Valid coarse coverage kept preparing obsolete fine partitions')
+    let fadeTime = 0
+    renderer.presentation.duration = 200
+    renderer.options.textureClock = () => fadeTime
     renderer.render()
+    assert(renderer.presentation.active > 0, 'Coarsening bypassed the display transition')
+    assert(fine.every(key => renderer.presentedTextures.has(key)), 'Transition evicted its fine source')
+    assert.strictEqual(renderer.stats().quality.ready, false)
+    fadeTime = 100
+    renderer.render()
+    assert(Array.from(renderer.presentation.cells.values()).some(s => s.alpha === 0.5),
+      'Coarsening did not sample the intermediate mixture')
+    assert(canvas.gl.calls.some(call => call.name === 'uniform1f' &&
+      call.args[0].name === 'u_texture_mix' && call.args[1] === 0.5), 'Blend weight did not reach the shader')
+    assert(fine.every(key => renderer.textures.protectedKeys.has(key)), 'GPU admission unpinned a blend endpoint')
+    fadeTime = 201
+    renderer.render()
+    assert.strictEqual(renderer.presentation.active, 0)
+    renderer.presentation.duration = 0
     assert(fine.every(key=>!renderer.presentedTextures.has(key)),
       'Latest conservative measurement could not release oversampled fine imagery')
     assert(fine.every(key=>renderer.textures.cache.has(key)),
@@ -351,6 +422,11 @@ async function testWorkerFinePresentationContinuity() {
     })
     renderer.presentedTextures = new Map(Array.from(parents.values(),parent =>
       Array.from(fineTiles).find(([,tile])=>rendererModule.textureTileContains(parent,tile))))
+    renderer.presentation.clear()
+    renderer.presentation.duration = 200
+    renderer.presentation.beginFrame(fadeTime)
+    renderer.presentedTextures.forEach(tile => renderer.presentation.resolve(tile, tile, () => true))
+    renderer.presentation.endFrame()
     const pressureFineCount = renderer.presentedTextures.size
     const coarseDraws = Array.from(parents.values(),texture => {
       const t=textureCellTransform(replacement.texture,texture)
@@ -382,17 +458,22 @@ async function testWorkerFinePresentationContinuity() {
     assert(handover.some(draw=>draw.texture.level===3) && handover.some(draw=>draw.texture.level===4),
       'Capacity handover must free one local cell while retaining other fine regions')
     await waitUntil('Local ancestor handover did not free presentation slots',()=>{
+      fadeTime += 50
       renderer.render()
+      assert(renderer.textures.cache.entries.size <= renderer.textures.requestedMaximumEntries,
+        'Pinned transition endpoints exceeded the full cache budget')
       return fine.filter(key=>renderer.presentedTextures.has(key)).length<pressureFineCount
     })
     await loadAllImages(canvas,pendingStart)
     await waitUntil('New coarse demand remained blocked after local handover',()=>{
+      fadeTime += 50
       renderer.render()
       return renderer.stats().textures.targetMissing===0
     })
     assert.strictEqual(renderer.stats().textures.missingRatio,0)
     assert.strictEqual(renderer.current.imageryPlan.quality.targetPixelError,1.25,
       'A temporary capacity bridge changed the precision demand')
+
   } finally { renderer.destroy() }
 }
 
@@ -607,6 +688,7 @@ async function testPanPartitionCoverage() {
 
 async function main() {
   await testWorkerFinePresentationContinuity()
+  await testWorkerFinePresentationContinuity(true)
   await testCoarseGeometryAdmission()
   await testSameCameraDemandContinuity()
   await testPanPartitionCoverage()

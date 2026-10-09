@@ -7,9 +7,10 @@ async function main() {
   if (!directory) throw new Error('SDK utilities directory is required')
   for (const name of fs.readdirSync(directory).filter(name => name.endsWith('.js')).sort()) {
     const file = path.join(directory, name)
-    // Formatting only: preserve identifiers, exports, and evaluation order.
+    // Rename lexical locals only. Public properties, exported names, function
+    // names and evaluation order are preserved; no optimizing transforms.
     const result = await terser.minify(fs.readFileSync(file, 'utf8'), {
-      compress: false, mangle: false, ecma: 2018,
+      compress: false, mangle: true, keep_fnames: true, keep_classnames: true, ecma: 2018,
       output: { comments: /^!|@preserve|@license|@cc_on/ }
     })
     if (result.error) throw result.error

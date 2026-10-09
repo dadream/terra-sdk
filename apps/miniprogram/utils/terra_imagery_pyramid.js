@@ -23,7 +23,7 @@ class ImageryPyramid {
     this.desired.clear(); this.children.clear(); this.priorities.clear(); this.roots.clear()
   }
 
-  addPath(tile, priority, ancestors, direct, resident) {
+  addPath(tile, priority, ancestors, direct, resident, pixelError) {
     let path = [tile]
     if (ancestors) {
       let ancestor = parent(tile)
@@ -39,7 +39,9 @@ class ImageryPyramid {
       if (!entry) { entry = { tile: node, revision: this.revision }; this.nodes.set(key, entry) }
       entry.revision = this.revision
       this.desired.set(key, entry.tile)
-      this.priorities.set(key, Math.max(this.priorities.get(key) || -Infinity, priority))
+      const urgency = pixelError === undefined ? priority :
+        pixelError * Math.pow(2, tile.level - node.level)
+      this.priorities.set(key, Math.max(this.priorities.get(key) || -Infinity, urgency))
       if (!index) this.roots.set(key, entry.tile)
       else {
         const parentKey = common.textureKeyString(path[index - 1])
