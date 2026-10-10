@@ -102,7 +102,7 @@ details in [WASM_SDK_V1.md](miniprogram/WASM_SDK_V1.md).
 ## SDK runtime ownership and upgrade work (2026-10-10)
 
 The active SDK JavaScript sources live in `sdk/js/`, grouped into portable
-`api`, `core`, `camera`, `diagnostics`, `imagery`, `interaction`, `math`, `runtime`,
+`api`, `core`, `camera`, `diagnostics`, `imagery`, `interaction`, `math`, `resources`, `runtime`,
 and `terrain` modules.
 These modules may depend only on other portable SDK modules. The public facade
 accepts a runtime factory; `adapters/webgl/terra_viewer.js` composes the default
@@ -197,6 +197,51 @@ timeline and failure state. Preserve the initial failure as well as the passing
 evidence in `viewer_verify_output/terrain_epoch/` when investigating admission and
 presentation waits. Tests close their owned browsers; the manual service remains
 running. No remote application or data service was deployed.
+
+Resource admission now lives in `sdk/js/resources/resource_cache.js`. Producers
+reserve bytes and an entry before allocating; they commit only completed owned
+content. Pins cannot be evicted to fund a reservation. A denied reservation does
+not evict a partial set of victims. Geometry admission precedes buffer creation,
+and capacity pressure waits for an ownership/budget change instead of scheduling
+an endless sequence of rejected uploads.
+
+`adapters/webgl/texture_store.js` owns image I/O, decoded images, texture residency
+and source lifecycle separately from draw submission. It reserves the declared
+tile's decoded-image and mipmap capacity before requesting it. Real image sizes
+reconcile that estimate before cache admission. Aborted decoders retain their
+reservation across a source change until their promise actually settles, and
+late decoded images are closed. A source switch cannot spend those bytes twice.
+This bounds admitted/reserved texture capacity; browser-internal fetch/decode
+scratch and unexpectedly large provider images are not a proven process-memory
+bound. Worker/native meshes, retained CPU geometry and partition working buffers
+still require the shared resource ledger in P1.
+
+`sdk/js/terrain/surface_handoff.js` records each candidate's preparation,
+geometry/capacity/partition/imagery wait, submission eligibility and actual GPU
+submission. Renderer statistics and the demo debug panel expose its wait reason
+and age; scenario reports retain these states and reserved texture bytes. This
+does not turn the current whole-terrain-cut barrier into a local replacement
+transaction. It makes that barrier explicit and preserves the submission receipt
+invariant while the remaining ownership redesign is implemented.
+
+The resource/handoff increment passed the native build with zero warnings, the
+remaining full baseline (including viewer/nav3d), and the release gate with 125
+Web checks. Reservation and cancellation contracts run against both source and
+the packaged modules. The package contains 31 JavaScript modules and totals
+507,255 core bytes under the existing 524,288-byte gate.
+
+The rebuilt local Tianditu demo completed three eight-second trajectories with
+60/11/18 sampled terrain publications and no reported blank/missing samples.
+Post-motion selection caught up in 1.59 seconds. Texture reservations peaked at
+1,835,004 sampled bytes; the largest sampled resident-plus-reserved texture
+charge was 65,448,476 bytes against the 100,663,296-byte configured capacity.
+The new handoff evidence identified a **2.66-second `partition-build` wait during
+flight**. Passing coverage/catch-up checks does not make that latency acceptable
+or establish final image convergence. The earlier ten-second failure remains
+unexplained; the next scheduling work must address this recorded partition wait
+and the whole-cut dependency instead of increasing timeouts. Evidence and the
+deployed bundle hashes are retained in `viewer_verify_output/resource_handoff/`.
+The test browser/containers exited and the user service remains on port 18766.
 
 The following work remains required:
 

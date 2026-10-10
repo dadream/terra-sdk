@@ -398,6 +398,7 @@
     const textures = renderer.textures || {}
     const quality = renderer.quality || {}
     const transition = renderer.transition || {}
+    const handoff = transition.handoff || {}
     const runtimePerformance = current.performance || {}
     const coordinator = runtimePerformance.frameCoordinator || {}
     const rendererPerformance = renderer.performance || {}
@@ -491,6 +492,9 @@
         `${textures.presentationTiles || 0} ${text('demo.debug.fallback')} ` +
         `${quality.fallbackCount || 0} ${text('demo.debug.missing')} ` +
         `${quality.missingCount || 0}`,
+      `${text('demo.debug.handoff')} ${handoff.phase || '-'} ` +
+        `${number(handoff.waitMs, 0)}ms · ${text('demo.debug.reserved')} ` +
+        `${number((textures.reservedBytes || 0) / (1024 * 1024), 2)}MiB`,
       `${text('demo.debug.environment')} ` +
         `${atmosphere.enabled ? text('demo.atmosphere') : text('demo.debug.off')} ` +
         `${text('demo.sun')} ${atmosphere.sunEnabled ? text('demo.debug.on') : text('demo.debug.off')} ` +

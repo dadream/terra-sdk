@@ -1,0 +1,152 @@
+// Cache admission owns a reservation before a producer starts allocating. A
+// reservation is not resident content and cannot be used for presentation.
+// Cancellation, source replacement and failed allocation release it exactly once.
+class ResourceCache {
+  constructor(options = {}) {
+    this.maximumEntries = options.maximumEntries || 0
+    this.maximumBytes = options.maximumBytes || 0
+    this.dispose = options.dispose || (() => {})
+    this.canEvict = options.canEvict || (() => true)
+    this.entries = new Map()
+    this.reservations = new Map()
+    this.bytes = 0
+    this.reservedBytes = 0
+    this.revision = 0
+    this.highWaterBytes = 0
+  }
+
+  get(key) {
+    const entry = this.entries.get(key)
+    if (!entry) return null
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    return entry.value
+  }
+
+  has(key) { return this.entries.has(key) }
+
+  size(value) {
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error('Resource byte size must be a nonnegative safe integer')
+    return value
+  }
+
+  within(bytes, entries) {
+    return (this.maximumBytes <= 0 || bytes <= this.maximumBytes) &&
+      (this.maximumEntries <= 0 || entries <= this.maximumEntries)
+  }
+
+  // Select all victims before mutating the cache. Rejected admission cannot
+  // evict a partial set or take memory from a submitted/pinned resource.
+  makeRoom(key, bytes, entries) {
+    const victims = []
+    for (const [candidate, entry] of this.entries) {
+      if (this.within(bytes, entries)) break
+      if (candidate === key || !this.canEvict(candidate, entry.value)) continue
+      victims.push(candidate); bytes -= entry.byteSize; --entries
+    }
+    if (!this.within(bytes, entries)) return false
+    victims.forEach(candidate => this.delete(candidate))
+    return true
+  }
+
+  changed() {
+    ++this.revision
+    this.highWaterBytes = Math.max(this.highWaterBytes, this.bytes + this.reservedBytes)
+  }
+
+  reserve(key, byteSize) {
+    const size = this.size(byteSize)
+    if (this.reservations.has(key)) return null
+    if (!this.makeRoom(key, this.bytes + this.reservedBytes + size,
+      this.entries.size + this.reservations.size + 1)) return null
+    const reservation = {byteSize: size}
+    this.reservations.set(key, reservation)
+    this.reservedBytes += size
+    this.changed()
+    const current = () => this.reservations.get(key) === reservation
+    const cancel = () => {
+      if (!current()) return false
+      this.reservations.delete(key)
+      this.reservedBytes -= reservation.byteSize
+      this.changed()
+      return true
+    }
+    return {
+      resize: bytes => {
+        const next = this.size(bytes)
+        if (!current()) return false
+        if (next > reservation.byteSize && !this.makeRoom(key,
+          this.bytes + this.reservedBytes - reservation.byteSize + next,
+          this.entries.size + this.reservations.size)) return false
+        this.reservedBytes += next - reservation.byteSize
+        reservation.byteSize = next
+        this.changed()
+        return true
+      },
+      commit: value => {
+        if (!current()) return false
+        // Previously owned content stays charged until its replacement exists.
+        this.delete(key)
+        this.entries.set(key, {value, byteSize: reservation.byteSize})
+        this.bytes += reservation.byteSize
+        cancel()
+        return true
+      },
+      cancel
+    }
+  }
+
+  trySet(key, value, byteSize) {
+    const reservation = this.reserve(key, byteSize)
+    return Boolean(reservation && reservation.commit(value))
+  }
+
+  // Synchronous record caches may insert then evict. Allocation-producing
+  // owners use reserve instead, including all managed renderer resources.
+  set(key, value, byteSize) {
+    const size = this.size(byteSize)
+    if (this.reservations.has(key)) throw new Error('Resource key is reserved')
+    this.delete(key)
+    this.entries.set(key, {value, byteSize: size})
+    this.bytes += size
+    this.changed()
+    this.evict()
+    return value
+  }
+
+  delete(key) {
+    const entry = this.entries.get(key)
+    if (!entry) return false
+    this.entries.delete(key)
+    this.bytes -= entry.byteSize
+    this.changed()
+    this.dispose(entry.value)
+    return true
+  }
+
+  clear(options = {}) {
+    if (!options.retainReservations) {
+      this.reservations.clear()
+      this.reservedBytes = 0
+    }
+    for (const key of this.entries.keys()) this.delete(key)
+    this.changed()
+  }
+
+  values() { return Array.from(this.entries.values(), entry => entry.value) }
+
+  stats() {
+    return {entries: this.entries.size, bytes: this.bytes,
+      reservedEntries: this.reservations.size, reservedBytes: this.reservedBytes,
+      highWaterBytes: this.highWaterBytes}
+  }
+
+  evict() {
+    for (const [key, entry] of this.entries) {
+      if (this.within(this.bytes + this.reservedBytes, this.entries.size + this.reservations.size)) break
+      if (this.canEvict(key, entry.value)) this.delete(key)
+    }
+  }
+}
+
+module.exports = { ResourceCache }

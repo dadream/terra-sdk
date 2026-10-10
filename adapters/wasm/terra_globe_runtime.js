@@ -290,7 +290,7 @@ class TerraGlobeRuntime {
     this.terrainRetryTimers = new Map()
     this.failedRequests = new Map()
     this.failureExpiry = new Map()
-    this.recordCache = new common.LruCache({
+    this.recordCache = new common.ResourceCache({
       maximumEntries: this.options.maximumRecordEntries || 256,
       maximumBytes: this.options.recordCacheBytes || 8 * 1024 * 1024
     })

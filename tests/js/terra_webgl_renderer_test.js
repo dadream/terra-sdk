@@ -515,9 +515,14 @@ async function testCoarseGeometryAdmission() {
     const replacement = Object.assign({}, target, {resourceId: 52})
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
       [replacement, coverage], new Map([[52, resource], [53, resource]]), indices, {meshRevision: 2})
+    const allocated = renderer.gl.calls.filter(call => call.name === 'bufferData').length
     renderer.processUploads(Infinity)
     assert(renderer.missingCurrentGeometryCount() > 0, 'Old pinned geometry must block replacement admission')
+    assert.strictEqual(renderer.gl.calls.filter(call => call.name === 'bufferData').length, allocated,
+      'Rejected GPU admission allocated a buffer before checking capacity')
+    assert.strictEqual(renderer.geometry.stats().reservedBytes, 0)
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
+    assert.strictEqual(renderer.stats().transition.handoff.phase, 'geometry-capacity')
     assert(renderer.geometryPinnedKeys.has(oldKey))
     const plan = {draws: [renderer.rootImageryDraw(renderer.current.draws[0])], levels: new Set(),
       quality: {planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}
@@ -1794,7 +1799,7 @@ async function main() {
   canvas.images[5].onload()
   renderer.textures.clear()
   renderer.textures.sync([{ texture: sourceSwitchDraw.texture }])
-  await settle()
+  await waitUntil('Cancelled source reservation did not unblock replacement', () => canvas.images.length === 7)
   assert.strictEqual(canvas.images.length, 7)
   assert.strictEqual(renderer.textures.cache.has('2/2/3/7'), false)
   canvas.images[6].onload()
@@ -1956,6 +1961,7 @@ async function main() {
   assert.deepStrictEqual(receipts, [], 'GPU upload must precede the frame receipt')
   meshRenderer.render()
   assert.deepStrictEqual(receipts, [1])
+  assert.strictEqual(meshRenderer.stats().transition.handoff.phase, 'presented')
   assert.strictEqual(meshRenderer.geometry.get('mesh:51').positions, positions,
     'Resource arrays must be reused without copying concatenated vertex offsets')
   const geometryUploads = meshGl.calls.filter(call => call.name === 'bufferData').length

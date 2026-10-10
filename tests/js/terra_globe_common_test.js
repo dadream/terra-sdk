@@ -197,7 +197,7 @@ async function main() {
     'http://127.0.0.1:65536', '/manifest'), /loopback/)
 
   const disposed = []
-  const cache = new common.LruCache({
+  const cache = new common.ResourceCache({
     maximumEntries: 2,
     maximumBytes: 8,
     dispose: (value) => disposed.push(value)
@@ -207,11 +207,12 @@ async function main() {
   assert.strictEqual(cache.get('a'), 'a')
   cache.set('c', 'c', 2)
   assert.deepStrictEqual(disposed, ['b'])
-  assert.deepStrictEqual(cache.stats(), { entries: 2, bytes: 4 })
+  assert.deepStrictEqual(cache.stats(), { entries: 2, bytes: 4,
+    reservedEntries: 0, reservedBytes: 0, highWaterBytes: 6 })
 
   const protectedKeys = new Set(['a'])
   const protectedDisposed = []
-  const protectedCache = new common.LruCache({
+  const protectedCache = new common.ResourceCache({
     maximumEntries: 2,
     canEvict: (key) => !protectedKeys.has(key),
     dispose: (value) => protectedDisposed.push(value)
@@ -223,7 +224,7 @@ async function main() {
   assert.strictEqual(protectedCache.has('b'), false)
   assert.strictEqual(protectedCache.has('c'), true)
 
-  const admitted = new common.LruCache({ maximumBytes: 8, maximumEntries: 2,
+  const admitted = new common.ResourceCache({ maximumBytes: 8, maximumEntries: 2,
     canEvict: key => key !== 'displayed' })
   assert(admitted.trySet('displayed', 'old mesh', 6))
   assert(admitted.trySet('idle', 'idle mesh', 2))
@@ -237,10 +238,12 @@ async function main() {
   protectedKeys.add('c')
   protectedCache.maximumEntries = 1
   protectedCache.evict()
-  assert.deepStrictEqual(protectedCache.stats(), { entries: 2, bytes: 2 })
+  assert.deepStrictEqual(protectedCache.stats(), { entries: 2, bytes: 2,
+    reservedEntries: 0, reservedBytes: 0, highWaterBytes: 3 })
   protectedKeys.delete('a')
   protectedCache.evict()
-  assert.deepStrictEqual(protectedCache.stats(), { entries: 1, bytes: 1 })
+  assert.deepStrictEqual(protectedCache.stats(), { entries: 1, bytes: 1,
+    reservedEntries: 0, reservedBytes: 0, highWaterBytes: 3 })
   assert.strictEqual(protectedCache.has('c'), true)
 
   const budget = common.deriveFrameBudget({

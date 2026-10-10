@@ -38,6 +38,8 @@ void (async function () {
       if (!settleSamples.length || performance.now() - settleStarted - settleSamples[settleSamples.length - 1].timeMs >= 500) {
         const runtime = demo.viewer.runtime
         settleSamples.push({timeMs: performance.now() - settleStarted, selection,
+          handoff: finalState.renderer.transition.handoff,
+          textureReservations: finalState.renderer.textures.reservedBytes,
           resources: finalState.resources, error: finalState.error,
           refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
           candidateSequence: runtime.meshFrames.candidate && runtime.meshFrames.candidate.frame.sequence,

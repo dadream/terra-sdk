@@ -1,3 +1,4 @@
+const { ResourceCache } = require('../resources/resource_cache')
 const FNV64_OFFSET_HIGH = 0xcbf29ce4
 const FNV64_OFFSET_LOW = 0x84222325
 const FNV64_PRIME_LOW = 0x1b3
@@ -316,111 +317,6 @@ function validatePlanarManifest(manifest, textureId) {
   return result
 }
 
-class LruCache {
-  constructor(options) {
-    const value = options || {}
-    this.maximumEntries = value.maximumEntries || 0
-    this.maximumBytes = value.maximumBytes || 0
-    this.dispose = value.dispose || (() => {})
-    this.canEvict = typeof value.canEvict === 'function'
-      ? value.canEvict : (() => true)
-    this.entries = new Map()
-    this.bytes = 0
-  }
-
-  get(key) {
-    const entry = this.entries.get(key)
-    if (!entry) {
-      return null
-    }
-    this.entries.delete(key)
-    this.entries.set(key, entry)
-    return entry.value
-  }
-
-  has(key) {
-    return this.entries.has(key)
-  }
-
-  trySet(key, value, byteSize) {
-    const size = Math.max(0, Number(byteSize) || 0)
-    if (this.maximumBytes > 0 && size > this.maximumBytes) return false
-    const previous = this.entries.get(key)
-    const neededBytes = this.bytes - (previous ? previous.byteSize : 0) + size
-    const neededEntries = this.entries.size + (previous ? 0 : 1)
-    let bytes = neededBytes, entries = neededEntries
-    const evictions = []
-    for (const [candidate, entry] of this.entries) {
-      if ((this.maximumBytes <= 0 || bytes <= this.maximumBytes) &&
-          (this.maximumEntries <= 0 || entries <= this.maximumEntries)) break
-      if (candidate === key || !this.canEvict(candidate, entry.value)) continue
-      evictions.push(candidate); bytes -= entry.byteSize; entries -= 1
-    }
-    if ((this.maximumBytes > 0 && bytes > this.maximumBytes) ||
-        (this.maximumEntries > 0 && entries > this.maximumEntries)) return false
-    evictions.forEach(candidate => this.delete(candidate))
-    this.set(key, value, size)
-    return true
-  }
-
-  set(key, value, byteSize) {
-    const size = Math.max(0, Number(byteSize) || 0)
-    const previous = this.entries.get(key)
-    if (previous) {
-      this.entries.delete(key)
-      this.bytes -= previous.byteSize
-      this.dispose(previous.value)
-    }
-    this.entries.set(key, { value, byteSize: size })
-    this.bytes += size
-    this.evict()
-    return value
-  }
-
-  delete(key) {
-    const entry = this.entries.get(key)
-    if (!entry) {
-      return false
-    }
-    this.entries.delete(key)
-    this.bytes -= entry.byteSize
-    this.dispose(entry.value)
-    return true
-  }
-
-  clear() {
-    this.entries.forEach((entry) => this.dispose(entry.value))
-    this.entries.clear()
-    this.bytes = 0
-  }
-
-  values() {
-    return Array.from(this.entries.values()).map((entry) => entry.value)
-  }
-
-  stats() {
-    return { entries: this.entries.size, bytes: this.bytes }
-  }
-
-  evict() {
-    while (this.entries.size > 0 &&
-      ((this.maximumEntries > 0 && this.entries.size > this.maximumEntries) ||
-       (this.maximumBytes > 0 && this.bytes > this.maximumBytes))) {
-      let oldest = null
-      for (const [key, entry] of this.entries) {
-        if (this.canEvict(key, entry.value)) {
-          oldest = key
-          break
-        }
-      }
-      if (oldest === null) {
-        break
-      }
-      this.delete(oldest)
-    }
-  }
-}
-
 class RequestScheduler {
   constructor(maximumConcurrent) {
     this.maximumConcurrent = Math.max(1, maximumConcurrent || 1)
@@ -611,7 +507,7 @@ function rowMajorToWebGlMatrix(rowMajor) {
 }
 
 module.exports = {
-  LruCache,
+  ResourceCache,
   RequestScheduler,
   clamp,
   deriveFrameBudget,

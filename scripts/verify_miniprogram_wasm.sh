@@ -121,6 +121,12 @@ set +e
     "${WASM_IMAGE}" node tests/js/frame_coordinator_test.js
 
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/resource_cache_test.js
+
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/texture_reservation_test.js
+
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" node tests/web_sdk/navigation_scenarios_test.js
 
   docker run --rm \
@@ -310,7 +316,7 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 # minification must not change public properties, scheduling or rendering.
 for contract in terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
-  terra_worker_scheduling terra_globe_runtime; do
+  terra_worker_scheduling terra_globe_runtime resource_cache texture_reservation; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"

@@ -122,4 +122,15 @@ function drawUvBounds(draw, textureUv) {
 }
 
 
-module.exports = { parentTextureTile, ancestorTextureTiles, texturePathFromRoot, globalCoverageTextureTiles, descendantTextureTile, textureTileAtDelta, textureCellTransform, ancestorUvTransform, drawUvBounds }
+function textureTileContains(ancestor, descendant) {
+  if (!ancestor || !descendant || ancestor.level > descendant.level) {
+    return false
+  }
+  const delta = descendant.level - ancestor.level
+  const scale = Math.pow(2, delta)
+  return Math.floor(descendant.row / scale) === ancestor.row &&
+    Math.floor(descendant.column / scale) === ancestor.column
+}
+
+module.exports = {
+  textureTileContains, parentTextureTile, ancestorTextureTiles, texturePathFromRoot, globalCoverageTextureTiles, descendantTextureTile, textureTileAtDelta, textureCellTransform, ancestorUvTransform, drawUvBounds }

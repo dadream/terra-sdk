@@ -171,3 +171,15 @@ Navigation reports also include sampled `terrainPublicationCount` and
 These counts are bounded sampling observations, not an exhaustive event log.
 Web navigation acceptance requires model publication and mesh changes during motion as well as
 nonblank coverage; `fullUpdate.count` alone does not prove GPU presentation.
+
+`renderer.transition.handoff` reports the candidate sequence, phase, total age
+and time waiting in the current phase. `geometry-capacity`, `partition-capacity`,
+`partition-build` and `imagery-transition` identify different waits;
+`gpu-submit` means eligible for submission, and `presented` requires a successful
+GPU submission. It does not imply that terrain or imagery has met its SSE target.
+
+Cache statistics distinguish resident `bytes` from `reservedBytes`/
+`reservedEntries` owned by work in flight. `highWaterBytes` includes both and is
+a cache-lifetime high-water mark. Navigation reports sample texture reservations,
+combined resident/reserved capacity and model handoff waits. These are resource
+accounting values, not total browser-process or graphics-driver memory usage.

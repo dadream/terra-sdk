@@ -239,6 +239,8 @@
     'demo.debug.frameBuild': ['帧构建', 'frame build'],
     'demo.debug.rendererPhases': ['渲染器', 'renderer'],
     'demo.debug.geometryPrepare': ['几何准备', 'geometry'],
+    'demo.debug.handoff': ['模型交接', 'model handoff'],
+    'demo.debug.reserved': ['影像预留', 'imagery reserved'],
     'demo.debug.imageryRebuild': ['影像调度', 'imagery'],
     'demo.debug.on': ['开', 'on'],
     'demo.debug.off': ['关', 'off'],
