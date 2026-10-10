@@ -37,7 +37,7 @@
       rangeMeters: radius * (name === 'flight' ? 0.08 : 0.0015),
       headingDegrees: 14.5, tiltDegrees: name === 'oblique' ? 76.3 : 30 }
     let presentedSequence = initial.terrainSelection && initial.terrainSelection.presentedSequence
-    let meshRevision = initial.terrainSelection && initial.terrainSelection.presentedMeshRevision
+    let modelRevision = initial.terrainSelection && initial.terrainSelection.presentedModelRevision
     const sample = elapsed => {
       const state = viewer.getState(), renderer = state.renderer || {}, quality = renderer.quality || {}
       const textures = renderer.textures || {}, drawn = renderer.draws && renderer.draws.submitted || 0
@@ -46,8 +46,8 @@
       if (selection.presentedSequence !== undefined && selection.presentedSequence !== presentedSequence) {
         ++report.terrainPublicationCount; presentedSequence = selection.presentedSequence
       }
-      if (selection.presentedMeshRevision !== undefined && selection.presentedMeshRevision !== meshRevision) {
-        ++report.terrainMeshChangeCount; meshRevision = selection.presentedMeshRevision
+      if (selection.presentedModelRevision !== undefined && selection.presentedModelRevision !== modelRevision) {
+        ++report.terrainMeshChangeCount; modelRevision = selection.presentedModelRevision
       }
       if (!drawn) ++report.blankSamples
       if (quality.missingCount > 0) ++report.missingSamples

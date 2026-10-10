@@ -135,7 +135,7 @@ struct terra_context {
            terra_surface_key_less> live_surfaces;
   std::vector<terra_mesh_resource_v2> mesh_resources;
   std::uint32_t next_mesh_id = 1U;
-  std::uint64_t mesh_revision = 0U;
+  std::uint64_t model_revision = 0U;
   terra_update_state_v2 update_state{};
   terra::frame::lod_resource_state terrain_resources;
   std::uint64_t record_revision = 1U;
@@ -153,7 +153,7 @@ struct terra_context {
   std::map<terra_surface_key, terra_cached_surface,
            terra_surface_key_less> surface_cache;
   terra_frame_v1 frame{};
-  std::vector<std::int64_t> render_signature;
+  std::vector<std::int64_t> model_signature;
   std::size_t surface_cache_bytes = 0U;
   terra_stats_v1 stats{};
   terra::frame::cylindrical_lod_controller globe_lod;
@@ -785,13 +785,8 @@ terra_status prepare_terrain_heights(
   return TERRA_STATUS_OK;
 }
 
-terra_status build_render_buffers(
-    terra_context& context, const terra::frame::lod_cut& cut,
-    std::uint32_t& expected_draw_count,
-    std::uint32_t& omitted_draw_count,
-    std::uint32_t& coverage_draw_count,
-    std::uint32_t& coverage_complete) {
-  const loaded_record_index loaded_records = index_loaded_records(context);
+void update_model_revision(terra_context& context, const terra::frame::lod_cut& cut,
+                           const loaded_record_index& loaded_records) {
   std::set<terra_patch_key_v1, patch_key_less> leaves;
   for (const auto& patch : cut.patches) leaves.insert(to_key(patch));
   height_map& heights = context.heights;
@@ -824,7 +819,20 @@ terra_status build_render_buffers(
   }
   signature.push_back(-1);
   for (const auto& patch : cut.patches) if (patch.visible) append_signature(patch);
-  if (signature == context.render_signature) {
+  if (signature != context.model_signature) {
+    context.model_signature = std::move(signature);
+    ++context.model_revision;
+  }
+}
+
+terra_status build_render_buffers(
+    terra_context& context, const terra::frame::lod_cut& cut,
+    std::uint32_t& expected_draw_count,
+    std::uint32_t& omitted_draw_count,
+    std::uint32_t& coverage_draw_count,
+    std::uint32_t& coverage_complete) {
+  height_map& heights = context.heights;
+  if (context.model_revision == context.update_state.model_revision) {
     expected_draw_count = context.frame.expected_draw_count;
     omitted_draw_count = context.frame.omitted_draw_count;
     coverage_draw_count = context.frame.coverage_draw_count;
@@ -1087,8 +1095,6 @@ terra_status build_render_buffers(
     return fail(&context, TERRA_STATUS_RESOURCE_LIMIT,
                 "frame buffers exceed the C ABI range");
   }
-  context.render_signature = std::move(signature);
-  ++context.mesh_revision;
   for (auto iterator = context.mesh_registry.begin();
        iterator != context.mesh_registry.end();) {
     if (iterator->second.expired()) {
@@ -1231,7 +1237,7 @@ void reset_runtime_state(terra_context& context) {
   context.imagery.clear();
   context.imagery_draws.clear();
   context.imagery_quality = terra_imagery_quality_v3{};
-  context.render_signature.clear();
+  context.model_signature.clear();
   context.loaded_records.clear();
   context.failed_records.clear();
   context.requests.clear();
@@ -1251,7 +1257,7 @@ void reset_runtime_state(terra_context& context) {
   context.mesh_registry.clear();
   context.live_surfaces.clear();
   context.mesh_resources.clear();
-  context.mesh_revision = 0U;
+  context.model_revision = 0U;
   context.update_state = terra_update_state_v2{};
   context.terrain_resources = terra::frame::lod_resource_state();
   context.heights.clear();
@@ -1910,11 +1916,12 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     const bool height_pending = context->incremental_updates &&
         context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL &&
         context->terrain_resources.height_revision != context->height_revision;
+    update_model_revision(*context, cut, loaded_records);
     terra_update_state_v2 model_state{};
     model_state.struct_size = sizeof(model_state);
     model_state.api_version = TERRA_UPDATE_API_VERSION;
     model_state.sequence = context->sequence;
-    model_state.mesh_revision = context->mesh_revision;
+    model_state.model_revision = context->model_revision;
     model_state.height_build_count = context->height_build_count;
     model_state.requested_lod_threshold = lod_threshold;
     model_state.feasible_lod_threshold = cut.feasible_threshold > 0.0F
@@ -1993,7 +2000,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     context->stats.last_sequence = context->frame.sequence;
     context->update_state = model_state;
     context->update_state.sequence = context->sequence;
-    context->update_state.mesh_revision = context->mesh_revision;
+    context->update_state.model_revision = context->model_revision;
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected frame update error")

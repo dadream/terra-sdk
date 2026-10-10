@@ -91,9 +91,16 @@ async function main() {
     abi.submitRecord(requests[0].kind, requests[0].key,
       fixtureBytes(process.argv[4]))
     frame = abi.update(0.005)
-    const draws = abi.getDrawRanges()
-    const positions = abi.getPositions()
-    const textureUv = abi.getTextureUv()
+    const draws = abi.getMeshResources()
+    const positions = new Float32Array(frame.positionFloatCount)
+    const textureUv = new Float32Array(frame.textureFloatCount)
+    draws.forEach(draw => {
+      const resource = abi.copyMeshResource(draw)
+      positions.set(resource.positions, draw.firstVertex * 3)
+      textureUv.set(resource.textureUv, draw.firstVertex * 2)
+    })
+    invariant(abi.getUpdateState().legacyBufferBytes === 0,
+      'Planar resource reads unexpectedly assembled legacy frame arrays')
     invariant(frame.drawCount === 4 && frame.vertexCount === 8580 &&
       draws.length === 4 && positions.length === 25740 &&
       textureUv.length === 17160, 'Wasm planar draw buffers changed')

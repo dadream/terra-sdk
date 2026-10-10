@@ -1698,3 +1698,93 @@ were removed, verified through local control-plane state. No deployment to 49
 occurred. Evidence is under `viewer_verify_output/mixed_presentation/`; the
 root-admission audit is under `viewer_verify_output/terrain_admission_audit/`.
 The P0–P4 upgrade remains in progress.
+
+### Prepared model revisions and candidate supersession
+
+The complete-candidate barrier previously allowed the background terrain model
+to advance, but it could not replace renderer preparation until the old candidate
+had been fully presented. A flight could therefore keep preparing geometry for
+an obsolete view even after a coherent newer model was available. Removing that
+barrier requires a display owner independent of the candidate; the preceding
+mixed-retention contract supplies it.
+
+ABI 10 calls the terrain content version `model_revision`. Terrain advancement
+updates this version after preparing heights, without constructing a render
+snapshot. Its exact signature includes visible topology, height content and
+coverage dependencies. Repeating unchanged advancement does not increment it.
+Published update state keeps the version captured by that candidate. The Worker
+protocol is `terra.worker.v4`; all in-repository consumers use `modelRevision`,
+and older handshakes are rejected. No old-name compatibility path is provided.
+
+The refresh loop may replace an unacknowledged complete candidate once priority
+updates and height preparation have finished and the prepared model version is
+newer. A full presentation receipt already in progress finishes first. Otherwise
+the renderer freezes new local promotions and geometry preparation, records the
+actually submitted mixed draw set, and cancels obsolete boundary preparation.
+Ordered mesh receipts acknowledge that exact display set in native, Worker and
+host ownership before the candidate is discarded. The successor then uses the
+latest coalesced camera demand. Existing submitted geometry remains renderable;
+in-flight GPU work keeps its reservations until completion. A retention failure
+leaves the candidate intact, releases the renderer hold and obeys the retry
+limit. Pause, destruction and owner changes are checked after asynchronous
+receipts. `terrainSelection.supersededCandidateCount` exposes actual replacement
+events instead of inferring them from publication counts.
+
+The JavaScript renderer and Wasm adapter now have one immutable-resource mesh
+ingress. The unused concatenated-array renderer entry and convenience readers
+were removed, including their in-repository callers. Native C buffer queries
+remain available for independent consumers and native/Wasm comparison tests.
+This removes a second ownership path without increasing the core package cap.
+
+Native, direct Wasm and real Worker tests distinguish a prepared model revision
+from the still-published revision. Runtime tests exercise delayed and failed
+retention, latest-input coalescing, unchanged models, pause/resume and destruction.
+The constrained WebGL fixture retains a mixed display during a hold, supersedes
+its candidate, and verifies both unchanged pixels and the successor's changed
+pixels without acknowledging the discarded candidate or enlarging capacity.
+
+This implements bounded candidate replacement by count, not a complete bound on
+all memory and work. Native/Worker/host mesh production still needs unified
+preallocation admission; multi-version jobs and large shared-boundary groups
+need further work. Coarse terrain admission remains coupled to imagery. These
+limits keep P1 and the overall P0–P4 upgrade open.
+
+The frozen source set passed the full native build and 16 baseline CTests, the
+full integration baseline (including 27 SDK tests and viewer/nav3d checks), and
+the automated SDK release gate. Source and distributed JavaScript, native/Wasm
+parity, real Worker contracts, reproducible Wasm and installed package consumers
+passed. Compiler logs contain zero warnings. Real WebGL passed 180 checks in
+183.789 seconds, including both new candidate pixel checks. Core size is 523,931
+bytes under the unchanged 524,288-byte cap. ABI 10 Wasm is 178,921 bytes with
+SHA-256 `cb4c7a8e09dc8e8d3e3d2becbdc8b23a8fafec94b7ebc846a196fc4eb4124c80`.
+
+Matching browser, Worker and Wasm artifacts were deployed to the local systemd
+service on port 18766. One bounded roam/flight/oblique replay recorded zero
+blank/missing state samples and 23/6/11 terrain publications. Candidate
+supersession actually occurred seven times during roam and twice during flight;
+the oblique phase needed none. There were 22 mixed-owner commits and 61 summed
+resource additions relative to the preceding owner, not 61 unique resources.
+The local owner released ten mesh references (429,000 position/UV array bytes).
+No retention, refresh, presentation receipt or GL allocation failure was found.
+
+Camera-to-submit P95 was 75.6/65.5/54.8 ms; maximum sampled handoff wait was
+2.255/2.931/2.060 seconds. After the last movement, selection caught up in 1.542
+seconds and imagery required a further 17.919 seconds to reach 1.2491 px against
+the 1.25-px target. Terrain remained budget limited. Managed payload high-water
+was 146,309,410 bytes and upload/measurement allowance checks passed; this is
+not total process memory. The browser observed 128 terrain HTTP error responses
+across 745 resource timings, whereas the bounded diagnostic buffer retained
+only four terrain failure entries. The imagery timings recorded no HTTP error
+responses; thirteen imagery response statuses were unavailable. These counts
+must not be mistaken for unique failing terrain records or all-session error
+totals derived from the short diagnostic buffer.
+
+The controlled pixel fixture establishes safe candidate replacement. The online
+state samples and final screenshot do not prove that every transition is free
+of pixel artifacts, and this software-GL run with uncontrolled cache variation
+does not establish a general performance gain. In particular, imagery settle
+time remains too long to declare industrial readiness. The manual service stays
+active with linger enabled; test browser processes, containers, profiles and
+temporary display were removed and verified through local control-plane state.
+No deployment to 49 occurred. Evidence is in
+`viewer_verify_output/candidate_publication/`.

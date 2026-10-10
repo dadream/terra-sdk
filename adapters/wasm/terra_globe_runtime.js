@@ -330,6 +330,7 @@ class TerraGlobeRuntime {
     this.terrainEpoch = new TerrainEpoch()
     this.presentedFrame = null
     this.presentedSurface = null
+    this.supersededCandidateCount = 0
     this.renderedSurface = null
     this.renderedSurfaceRevision = 0
     this.lastError = ''
@@ -453,7 +454,7 @@ class TerraGlobeRuntime {
       ((canvas, options) => new TerraWebGlRenderer(canvas, options))
     this.renderer = rendererFactory(this.canvas, rendererOptions)
     const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render',
-      'stats', 'destroy']
+      'holdCandidate', 'releaseCandidate', 'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
       `Terra renderer is missing ${name}`))
@@ -1408,7 +1409,7 @@ class TerraGlobeRuntime {
       // every current immutable resource before calling that plan complete.
       const currentView = currentCamera && (quality.coarsening ||
         (surface === currentSurface || result.sequence === currentSurface.frame.sequence) &&
-        (result.meshRevision === undefined || result.meshRevision === currentSurface.updateState.meshRevision))
+        (result.modelRevision === undefined || result.modelRevision === currentSurface.updateState.modelRevision))
       const plan = Object.assign({}, nativePlan, {
         draws: currentView ? nativePlan.draws : nativePlan.draws.map(draw =>
           Object.assign({}, draw, {imageryCapacityCoarsened: false})),
@@ -1455,23 +1456,38 @@ class TerraGlobeRuntime {
       return
     }
     const candidate = this.meshFrames.candidate
+    let held = null
     if (candidate && (candidate.frame.coverageComplete !== false ||
         this.presentingSequence === candidate.frame.sequence)) {
       this.refreshPending = true
-      if (this.presentingSequence !== candidate.frame.sequence) {
-        await this.advanceTerrain()
-      }
-      return
+      if (this.presentingSequence === candidate.frame.sequence) return
+      if (!await this.advanceTerrain()) return
+      const model = this.terrainProgress && this.terrainProgress.progress
+      if (this.destroyed || this.paused || this.refreshing || this.meshFrames.candidate !== candidate ||
+          this.presentingSequence || !model || model.pendingPriorityUpdateCount > 0 ||
+          model.budgetExhausted && !model.limitedByCapacity ||
+          !(model.modelRevision > candidate.updateState.modelRevision)) return
+      held = this.renderer.holdCandidate(candidate.frame.sequence)
+      if (!held) return
     }
     const startedAt = monotonicNow()
     this.refreshing = true
+    this.refreshPending = false
     try {
       // An incomplete coverage cut cannot receive a display receipt. New
       // records or a camera change must be able to replace it while the last
       // presented cut remains owned and visible.
       if (candidate) {
+        const owner = this.abi
+        // Stop new promotions before draining receipts. The exact submitted
+        // mixed cut then survives removal of this candidate in all CPU owners.
+        const retained = !held || await this.meshReceipts.retain(candidate.frame.sequence, held.draws)
+        if (this.destroyed || this.paused || owner !== this.abi || this.meshFrames.candidate !== candidate) return
+        if (!retained) throw new Error('Candidate replacement retention failed')
         if (this.abi.isWorker) await this.abi.discardFrame(candidate.frame.sequence)
+        if (this.destroyed || owner !== this.abi) return
         this.meshFrames.discard(candidate.frame.sequence)
+        if (held) ++this.supersededCandidateCount
         if (this.destroyed) return
         if (this.paused) { this.refreshPending = true; return }
       }
@@ -1561,6 +1577,7 @@ class TerraGlobeRuntime {
       }
       this.publishState()
     } finally {
+      if (held) this.renderer.releaseCandidate(held)
       this.refreshing = false
       if (this.imageryRefreshPending) this.refreshImagery()
       if (this.refreshPending) {
@@ -1601,9 +1618,8 @@ class TerraGlobeRuntime {
       continueModel = result.progress.pendingPriorityUpdateCount > 0 ||
         result.progress.budgetExhausted && !result.progress.limitedByCapacity ||
         result.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)
-      this.consecutiveRefreshFailures = 0
-      this.lastError = ''
       this.publishState()
+      return true
     } catch (error) {
       this.terrainEpoch.clear()
       this.lastError = common.redactSensitiveText(error.message || String(error))
@@ -1614,7 +1630,7 @@ class TerraGlobeRuntime {
       this.refreshing = false
       // A settled model parks while presentation is blocked. A new camera,
       // data arrival or bounded model continuation wakes it; never poll the GPU
-      // barrier, and never replace the candidate to make room for model work.
+      // barrier. A coherent changed model may subsequently replace preparation.
       if (!this.destroyed && !this.paused && (continueModel || !this.meshFrames.candidate ||
           workRevision !== this.terrainWorkRevision || viewRevision !== this.cameraRevision)) {
         this.refreshPending = false
@@ -1630,6 +1646,8 @@ class TerraGlobeRuntime {
     this.presentingSequence = sequence
     try {
       if (!await this.meshReceipts.present(sequence) || this.destroyed) return
+      this.consecutiveRefreshFailures = 0
+      this.lastError = ''
       this.presentedFrame = this.meshFrames.presented.frame
       if (this.cameraPreviewDirty) this.presentedFrame = Object.assign({},
         this.presentedFrame, this.abi.getCameraSnapshot())
@@ -1945,14 +1963,15 @@ class TerraGlobeRuntime {
       resources: this.lastSurface && this.lastSurface.updateState || null,
       resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
+        supersededCandidateCount: this.supersededCandidateCount,
         retiredMeshCount: this.meshFrames.retiredCount,
         retiredMeshArrayBytes: this.meshFrames.retiredBytes,
         desiredViewRevision: this.abi && this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision,
         preparedViewRevision: this.lastSurface && this.lastSurface.selectionViewRevision,
         presentedViewRevision: this.presentedSurface && this.presentedSurface.selectionViewRevision,
         presentedSequence: this.presentedFrame && this.presentedFrame.sequence,
-        presentedMeshRevision: this.presentedSurface && this.presentedSurface.updateState &&
-          this.presentedSurface.updateState.meshRevision
+        presentedModelRevision: this.presentedSurface && this.presentedSurface.updateState &&
+          this.presentedSurface.updateState.modelRevision
       },
       terrain: Object.assign(this.recordCache.stats(), this.scheduler.stats(), {
         failedRequestCount: this.failedRequests.size

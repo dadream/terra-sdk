@@ -118,7 +118,7 @@ class FakeAbi {
     return this.submissions.length ? [] : [recordRequest]
   }
 
-  getUpdateState() { return {meshRevision: 1, pendingPriorityUpdateCount: 0, budgetExhausted: false} }
+  getUpdateState() { return {modelRevision: 1, pendingPriorityUpdateCount: 0, budgetExhausted: false} }
   advanceTerrain() { return this.getUpdateState() }
   getMeshResources() { return [] }
   copyMeshResource() { throw new Error('No mesh resources in this fixture') }
@@ -147,6 +147,8 @@ class FakeAbi {
 }
 
 class FakeRenderer {
+  holdCandidate() { return null }
+  releaseCandidate() {}
   constructor(options) {
     this.options = options
     this.frames = []
@@ -575,6 +577,73 @@ async function testFailedWorkerAdoption() {
   } finally { result.runtime.destroy() }
 }
 
+async function testCandidateReplacement() {
+  const abi = new FakeAbi()
+  abi.nextModel = 1
+  const baseUpdate = abi.updateStep.bind(abi)
+  abi.updateStep = () => { abi.model = abi.nextModel; return Object.assign(baseUpdate(), {drawCount: 1, coverageComplete: true}) }
+  const state = revision => ({modelRevision: revision, pendingPriorityUpdateCount: 0, budgetExhausted: false})
+  abi.getUpdateState = () => state(abi.model)
+  abi.advanceTerrain = () => state(abi.nextModel)
+  abi.getRequests = () => []
+  abi.getMeshResources = () => [{resourceId: abi.model}]
+  abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
+    positions: new Float32Array(9), textureUv: new Float32Array(6)})
+  const {runtime, renderer} = await createRuntime({abi, maximumRefreshRetries: 0,
+    canvas: {requestAnimationFrame: () => 1}})
+  let release, enter
+  const beginReceipt = () => {
+    const started = new Promise(resolve => {enter = resolve})
+    abi.retainMeshes = () => new Promise((resolve, reject) => {release = {resolve, reject}; enter()})
+    return started
+  }
+  renderer.holdCandidate = () => {
+    renderer.held = {draws: runtime.meshFrames.presented.draws.concat(runtime.meshFrames.candidate.draws)}
+    return renderer.held
+  }
+  renderer.releaseCandidate = token => { if (renderer.held === token) renderer.held = null }
+  try {
+    await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
+    abi.nextModel = 2; await runtime.refresh()
+    const candidate = runtime.meshFrames.candidate
+    abi.nextModel = 3
+    let entered = beginReceipt(), replacing = runtime.refresh()
+    await entered
+    assert(renderer.held && runtime.meshFrames.candidate === candidate)
+    assert.strictEqual(abi.updateCount, 2, 'Successor published before display ownership acknowledgement')
+    // Continuous movement coalesces behind the one transaction.
+    abi.nextModel = 4
+    await runtime.refresh(); await runtime.refresh()
+    release.resolve(); await replacing
+    assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 4)
+    assert.deepStrictEqual(Array.from(runtime.meshFrames.resources.keys()), [1,2,4])
+    assert(!renderer.held)
+    const publications = abi.updateCount
+    await runtime.refresh(); await runtime.refresh()
+    assert.strictEqual(abi.updateCount, publications, 'An unchanged model kept replacing itself')
+
+    abi.nextModel = 5
+    entered = beginReceipt(); replacing = runtime.refresh(); await entered
+    release.reject(new Error('injected receipt failure')); await replacing
+    assert.strictEqual(abi.updateCount, publications, 'Failed retention discarded the pending candidate')
+    assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 4)
+    assert(!renderer.held)
+    assert.strictEqual(runtime.refreshPending, false, 'Failed retention bypassed the retry limit')
+    entered = beginReceipt(); replacing = runtime.refresh(); await entered
+    runtime.pause(); release.resolve(); await replacing
+    assert.strictEqual(abi.updateCount, publications, 'Pause published a successor after a delayed receipt')
+    assert(runtime.meshFrames.presented.resources.has(4), 'Pause lost a submitted candidate mesh')
+    assert(!renderer.held)
+    abi.retainMeshes = () => {}; runtime.resume(); await settle(5)
+    assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 5)
+    assert.strictEqual(runtime.state().terrainSelection.supersededCandidateCount, 2)
+    abi.nextModel = 6
+    entered = beginReceipt(); replacing = runtime.refresh(); await entered
+    runtime.destroy(); release.resolve(); await replacing
+    assert.strictEqual(runtime.meshFrames.resources.size, 0, 'Late retention resurrected destroyed resources')
+  } finally { runtime.destroy() }
+}
+
 async function testResourceContract() {
   for (const name of ['updateStep', 'getUpdateState', 'getMeshResources', 'copyMeshResource',
     'advanceTerrain', 'retainMeshes', 'presentFrame']) {
@@ -587,7 +656,7 @@ async function testResourceContract() {
     assert(abi.destroyed && renderer.destroyed, 'Rejected resource adapter leaked runtime owners')
     assert.strictEqual(abi.loadedManifest, null, 'Incomplete adapter was started')
   }
-  for (const name of ['setMeshFrame', 'setCameraFrame']) {
+  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'releaseCandidate']) {
     let renderer
     await assert.rejects(createRuntime({abi: new FakeAbi(), rendererFactory(node, options) {
       renderer = new FakeRenderer(options); renderer[name] = undefined; return renderer
@@ -1142,6 +1211,7 @@ async function main() {
   await testCloseRangePanUsesSurfaceScale()
   await testFailedWorkerAdoption()
   await testResourceContract()
+  await testCandidateReplacement()
   await testIncrementalConvergence()
   await testNetworkWaitDoesNotSpin()
   await testTerrainResponsesAreBatched()

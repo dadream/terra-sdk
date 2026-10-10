@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 9 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 10 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -92,17 +92,22 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 9; older binaries are rejected.
+This development release requires ABI 10; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
 104-byte `terra_update_state_v2` layout with the current publication sequence and
-mesh revision; memory counters are not populated. `terra_get_update_state` still
+prepared model revision; memory counters are not populated. `terra_get_update_state` still
 describes the published candidate (with current owned-memory accounting). Model
 progress is not a presentation receipt. The candidate's mesh IDs, positions, UVs,
 frame and receipt sequence remain valid while the model advances. Only
-`terra_update_step` publishes another frame; the host calls it after actual GPU
-submission releases the existing candidate. The current ABI requires this entry point in
+`terra_update_step` publishes another frame. ABI 10 replaces `mesh_revision` with
+`model_revision` at the same offset: visible topology, fragment height content
+and coverage dependencies change it, without constructing mesh buffers. The
+published state retains the revision used to generate its candidate. Repeated
+unchanged model work does not advance the revision. The host publishes after
+complete presentation, or after freezing an obsolete candidate and retaining the
+actual mixed display. The current ABI requires model advancement in
 both the Worker and direct Wasm paths.
 
 ### Incremental extension (API version 2)
@@ -120,7 +125,7 @@ offset applies only to legacy concatenated buffers. Copy a new resource once.
 After its complete cut reaches the GPU, acknowledge the current sequence with
 `terra_present_frame` (16-byte receipt). The previous presented cut remains
 referenced until then, except when a local retention receipt replaces that owner
-with the exact mixed display under ABI 9. Borrowed views require a live current/presented resource;
+with the exact mixed display under ABI 10. Borrowed views require a live current/presented resource;
 hosts must not retain views into freed or grown Wasm memory. The Web host allows
 one candidate and discards obsolete camera/source results before adoption.
 
@@ -131,8 +136,12 @@ increasing, and belong to the candidate or the previous display. Validation and
 allocation finish before any ownership changes. An invalid batch changes no
 ownership; a valid empty batch releases the display. Mixed old/new resources
 survive later candidate replacement. This neither acknowledges the complete
-candidate nor publishes another. The runtime still waits for a complete
-candidate; superseding it safely also requires renderer and task coordination.
+candidate nor publishes another. The runtime can supersede a complete candidate
+when background selection has produced a newer coherent model. It freezes new
+promotions, drains a receipt for the actual display, discards the old candidate,
+then publishes its successor. Existing submissions finish under their current
+GPU ownership; rendering can continue from the retained display. Failed or
+invalidated receipts do not authorize replacement.
 Idle cache residency is independent of display ownership and does not permit
 re-admission by retention. Releasing an owner allows later eviction, without
 guaranteeing immediate heap shrinkage. The Wasm adapter deduplicates and sorts

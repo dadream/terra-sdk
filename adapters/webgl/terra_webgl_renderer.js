@@ -1661,7 +1661,7 @@ class TerraWebGlRenderer {
         provisional: true, planningComplete: false, spatialCut: false }
     } : null
     let result = this.current.imageryPlan || provisional || corePlan || (this.terrainBoundImagery ? refineImageryDraws : planImageryFrontier)(this.current.frame, targetDraws,
-      this.current.positions, this.current.textureUv, {
+      null, null, {
         width: this.canvas.width,
         height: this.canvas.height,
         devicePixelRatio: this.options.devicePixelRatio || 1
@@ -1822,8 +1822,7 @@ class TerraWebGlRenderer {
       if (!this.geometry.has(key) && !queued.has(key) && !this.geometry.reservations.has(key)) requiresQueue = true
     })
     if (requiresQueue) {
-      this.enqueueGeometry(this.current.draws, this.current.positions,
-        this.current.textureUv)
+      this.enqueueGeometry(this.current.draws)
     }
   }
 
@@ -1870,6 +1869,7 @@ class TerraWebGlRenderer {
   }
 
   promoteCurrentSurfaceIfReady() {
+    if (this.heldCandidate) return this.handoff.wait('model-replacement')
     if (this.current && this.current.indices !== this.uploadedIndices &&
         (!this.preparedIndices || this.preparedIndices.source !== this.current.indices)) {
       return this.handoff.wait('index-upload')
@@ -1945,6 +1945,7 @@ class TerraWebGlRenderer {
 
   localReplacementSurface() {
     const displayed = this.displaySurface, current = this.current
+    if (this.heldCandidate) return displayed
     if (!displayed || displayed.current === current ||
         current.frame.coverageComplete === false || displayed.useGeometryCoverage ||
         !current.meshResources || !displayed.current.meshResources ||
@@ -2025,7 +2026,7 @@ class TerraWebGlRenderer {
   }
 
   notifyPresented() {
-    if (!this.current || !this.current.meshResources ||
+    if (this.heldCandidate || !this.current || !this.current.meshResources ||
         !this.displaySurface || this.displaySurface.current !== this.current ||
         this.submittedSequence !== this.current.frame.sequence ||
         !this.currentGeometryReady() ||
@@ -2120,6 +2121,7 @@ class TerraWebGlRenderer {
   }
 
   resetWorker() {
+    this.heldCandidate = null
     this.clearReplacement()
     this.handoff.clear()
     this.current = null
@@ -2131,9 +2133,28 @@ class TerraWebGlRenderer {
     this.updateGeometryPins()
   }
 
+  holdCandidate(sequence) {
+    const display = this.displaySurface
+    if (this.heldCandidate || this.paused || this.contextLost || !this.current ||
+        this.current.frame.sequence !== sequence || !display ||
+        this.lastSubmittedSurface !== display.current) return null
+    const token = {current: this.current, draws: display.current.draws}
+    this.heldCandidate = token
+    this.clearReplacement()
+    return token
+  }
+
+  releaseCandidate(token) {
+    if (this.heldCandidate !== token) return
+    this.heldCandidate = null
+    this.requestRender()
+  }
+
   setMeshFrame(frame, draws, meshResources, indices, updateState, imageryPlan, measurements, presentation) {
     invariant(frame && Array.isArray(draws) && meshResources instanceof Map && indices,
       'Renderer mesh frame is incomplete')
+    this.heldCandidate = null
+    this.clearReplacement()
     this.handoff.prepare(frame.sequence)
     const selectionFrame = frame
     const selectionCurrent = !presentation || presentation.selectionCurrent
@@ -2145,7 +2166,7 @@ class TerraWebGlRenderer {
     const sameWorker = previous && previous.updateState && updateState &&
       previous.updateState.workerGeneration === updateState.workerGeneration
     const sameGeometry = sameWorker &&
-      previous.updateState.meshRevision === updateState.meshRevision
+      previous.updateState.modelRevision === updateState.modelRevision
     const planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))
     const retainPlan = !imageryPlan && sameCamera && sameWorker && previous.imageryPlan &&
       !previous.imageryPlan.quality.provisional &&
@@ -2188,24 +2209,6 @@ class TerraWebGlRenderer {
         Array.from((previous.workerMeasurements || new Map()).values()))
     } else this.rebuildImageryDraws()
     recordTiming(this.performanceStats.imageryRebuild, monotonicNow() - startedAt)
-    this.requestRender()
-  }
-
-  setFrame(frame, draws, positions, textureUv, indices) {
-    invariant(frame && draws && positions && textureUv && indices,
-      'Renderer frame data is incomplete')
-    this.handoff.prepare(frame.sequence)
-    this.cameraVersion += 1
-    this.current = { frame, draws, positions, textureUv, indices }
-    let startedAt = monotonicNow()
-    this.enqueueGeometry(draws, positions, textureUv)
-    this.updateGeometryPins()
-    recordTiming(this.performanceStats.geometryPrepare,
-      monotonicNow() - startedAt)
-    startedAt = monotonicNow()
-    this.rebuildImageryDraws()
-    recordTiming(this.performanceStats.imageryRebuild,
-      monotonicNow() - startedAt)
     this.requestRender()
   }
 
@@ -2286,8 +2289,8 @@ class TerraWebGlRenderer {
     this.uploadBatch = batch
     let uploaded = false
     try {
-      const stages = [() => this.stageAuxiliaryResources(), () => this.processUploads(uploadDeadline),
-        () => this.processPartitionUploads(uploadDeadline), () => this.textures.processUploads(uploadDeadline)]
+      const stages = [() => this.stageAuxiliaryResources(), () => !this.heldCandidate && this.processUploads(uploadDeadline),
+        () => !this.heldCandidate && this.processPartitionUploads(uploadDeadline), () => this.textures.processUploads(uploadDeadline)]
       const first = this.uploadPhase || 0
       this.uploadPhase = (first + 1) % stages.length
       for (let index = 0; index < stages.length && monotonicNow() < uploadDeadline; ++index) {
@@ -2713,7 +2716,7 @@ class TerraWebGlRenderer {
     return submitted
   }
 
-  enqueueGeometry(draws, positions, textureUv) {
+  enqueueGeometry(draws) {
     const wanted = new Set()
     const queued = new Set(this.uploadQueue.map((item) => item.key))
     const additions = []
@@ -2725,16 +2728,10 @@ class TerraWebGlRenderer {
       if (this.geometry.has(key) || queued.has(key) || this.geometry.reservations.has(key)) {
         continue
       }
-      const positionStart = draw.firstVertex * 3
-      const positionEnd = positionStart + draw.vertexCount * 3
-      const uvStart = draw.firstVertex * 2
-      const uvEnd = uvStart + draw.vertexCount * 2
-      const resource = this.current.meshResources &&
-        this.current.meshResources.get(draw.resourceId)
-      invariant(resource || (positions && textureUv), 'Mesh resource is unavailable')
-      const localPositions = resource ? resource.positions : positions.slice(positionStart, positionEnd)
-      const localUv = resource ? resource.textureUv : textureUv.slice(uvStart, uvEnd)
-      const model = resource && resource.model || surfacePlan.prepareSurface(localPositions, localUv,
+      const resource = this.current.meshResources.get(draw.resourceId)
+      invariant(resource, 'Mesh resource is unavailable')
+      const localPositions = resource.positions, localUv = resource.textureUv
+      const model = resource.model || surfacePlan.prepareSurface(localPositions, localUv,
         this.current.indices, draw.firstIndex, draw.indexCount)
       additions.push({ key, resourceId: draw.resourceId, positions: localPositions, uv: localUv, model })
       queued.add(key)
@@ -2855,6 +2852,7 @@ class TerraWebGlRenderer {
   }
 
   contextWasLost(event) {
+    this.heldCandidate = null
     if (event && typeof event.preventDefault === 'function') {
       event.preventDefault()
     }
@@ -2888,8 +2886,7 @@ class TerraWebGlRenderer {
       this.initialize()
       this.textures.restoreContext()
       if (this.current) {
-        this.enqueueGeometry(this.current.draws, this.current.positions,
-          this.current.textureUv)
+        this.enqueueGeometry(this.current.draws)
         this.updateGeometryPins()
       }
       this.onContextChange({ lost: false })
@@ -2916,6 +2913,7 @@ class TerraWebGlRenderer {
   }
 
   destroy() {
+    this.heldCandidate = null
     this.destroyed = true
     if (this.releaseMemoryListener) this.releaseMemoryListener()
     if (this.pendingSubmission) this.pendingSubmission.cancel(this.contextLost)

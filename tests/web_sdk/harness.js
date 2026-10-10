@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 9,
+    check('wasm_abi', module.exports.terra_abi_version() === 10,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -469,7 +469,7 @@
           new Map([[sequence,{resourceId:sequence,
             positions:new Float32Array([-10,-10,0,10,-10,0,-10,10,0,10,10,0]),
             textureUv:new Float32Array([0,0,1,0,0,1,1,1])}]]), new Uint16Array([0,1,2,3]),
-          {meshRevision:sequence,pendingPriorityUpdateCount:0})
+          {modelRevision:sequence,pendingPriorityUpdateCount:0})
         await waitFor('near-ground target pixel', () => {
           if (!renderer.render()) return false
           const gl=renderer.gl
@@ -512,7 +512,7 @@
         [target], new Map([[1, {resourceId: 1,
           positions: new Float32Array([-0.5,-0.5,0, 0.5,-0.5,0, -0.5,0.5,0, 0.5,0.5,0]),
           textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
-        {meshRevision: 1, pendingPriorityUpdateCount: 0})
+        {modelRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('GPU admission fixture upload', () => {renderer.render(); return renderer.geometry.entries.size === 1}, 10000)
       await waitFor('GPU admission fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
       held = true
@@ -584,7 +584,7 @@
     const publish = (sequence, patches) => renderer.setMeshFrame({sequence,coverageComplete:true,
       projectionView:new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),cameraPosition:[10,20,30]},
       patches.map(p=>p.draw),new Map(patches.map(p=>[p.draw.resourceId,p.resource])),indices,
-      {meshRevision:sequence,workerGeneration:1,pendingPriorityUpdateCount:1})
+      {modelRevision:sequence,workerGeneration:1,pendingPriorityUpdateCount:1})
     const pixel = (x,y) => {const p=new Uint8Array(4);gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);return Array.from(p)}
     try {
       publish(1,[patch(1,false,0),patch(2,true,0)])
@@ -611,6 +611,24 @@
       check('local_preparation_capacity',renderer.geometry.maximumBytes===240 &&
         renderer.geometry.bytes<=240 && !renderer.geometryPinnedKeys.has('mesh:1'),
         'The second group reused capacity released by the submitted first group')
+      const localStart=local.length
+      publish(3,[patch(5,false,0.45),patch(6,true,0.45)])
+      await waitFor('mixed candidate to supersede',()=>{renderer.render();return local.length>localStart},10000)
+      const token=renderer.holdCandidate(3), mixed=renderer.displaySurface
+      const frozenLower=pixel(96,96), frozenUpper=pixel(160,160)
+      await renderForReadback(renderer)
+      check('candidate_hold_pixels',token && renderer.displaySurface===mixed && !receipts.includes(3) &&
+        pixel(96,96).every((v,i)=>v===frozenLower[i]) && pixel(160,160).every((v,i)=>v===frozenUpper[i]),
+        'Holding preparation preserved the actually submitted mixed display')
+      publish(4,[patch(5,false,0.45),patch(7,true,0.15)])
+      renderer.releaseCandidate(token)
+      await waitFor('successor of mixed display',()=>{renderer.render();return receipts.includes(4)},10000)
+      await renderForReadback(renderer)
+      const successorLower=pixel(96,96),successorUpper=pixel(160,160)
+      check('candidate_successor_pixels',!receipts.includes(3) &&
+        successorLower.every((v,i)=>v===frozenLower[i]) &&
+        successorUpper.some((v,i)=>Math.abs(v-frozenUpper[i])>10) && renderer.geometry.bytes<=240,
+        JSON.stringify({frozenLower,frozenUpper,successorLower,successorUpper}))
     } finally {
       gl.clientWaitSync=waitSync;gl.drawElements=drawElements
       renderer.destroy()
@@ -665,7 +683,7 @@
         cameraPosition: [10,20,30]}, [target], new Map([[1, {resourceId: 1,
         positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
         textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
-        {meshRevision: 1, pendingPriorityUpdateCount: 0})
+        {modelRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('independent regional GPU refinement', () => {
         renderer.render()
         return releaseRoot && renderer.textures.availableKeys.has('1/2/0/0')
@@ -723,7 +741,7 @@
         textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}], [2, {resourceId: 2,
         positions: new Float32Array([-1,-1,0.5, 1,-1,0.5, -1,1,0.5, 1,1,0.5]),
         textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
-        {meshRevision: 1, pendingPriorityUpdateCount: 0})
+        {modelRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('pixel pan fixture', () => {renderer.render(); return renderer.stats().quality.ready}, 10000)
       const draws = renderer.renderDraws.slice(), geometry = renderer.geometry.get(draws[0].geometryKey)
       await verifyTextureBlend(renderer, surface, draws)
@@ -961,13 +979,13 @@
     const traceImagery = runtime.abi.planImagery
     runtime.abi.planImagery = async function (sequence, options, onProgress) {
       const result = await traceImagery.call(this, sequence, options, onProgress)
-      imageryProgress = JSON.stringify([result.viewRevision, result.meshRevision, result.progress ||
+      imageryProgress = JSON.stringify([result.viewRevision, result.modelRevision, result.progress ||
         result.imageryPlan && [result.imageryPlan.quality.selectedLevelMinimum,
           result.imageryPlan.quality.selectedLevelMaximum, result.imageryPlan.quality.planningComplete]])
       if (!result.pending || !imageryTrace.length || performance.now() - imageryTrace[imageryTrace.length - 1].time > 500) {
         imageryTrace.push({sequence, view: result.viewRevision, currentView: this.viewRevision,
           time: performance.now(), progress: result.progress,
-          mesh: result.meshRevision, currentMesh: runtime.renderer.current.updateState.meshRevision,
+          mesh: result.modelRevision, currentMesh: runtime.renderer.current.updateState.modelRevision,
           admission: options.admissionRevision, maximumTextures: options.maximumTextures,
           complete: result.imageryPlan && result.imageryPlan.quality.planningComplete,
           levels: result.imageryPlan && [result.imageryPlan.quality.selectedLevelMinimum,

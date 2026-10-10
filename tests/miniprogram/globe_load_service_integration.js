@@ -63,12 +63,18 @@ class CaptureRenderer {
   setBudget() {}
   resize() {}
 
-  setFrame(frame, draws) {
+  setMeshFrame(frame, draws) {
     this.frame = frame
     this.draws = draws.slice()
   }
 
+  setCameraFrame(snapshot) { this.frame = Object.assign({}, this.frame, snapshot) }
+  holdCandidate() { return null }
+  releaseCandidate() {}
+
   render() {
+    // This is a CPU data-loading probe, not WebGL presentation evidence.
+    if (this.frame && this.frame.coverageComplete) this.options.onPresented(this.frame.sequence)
     return { submitted: this.draws.length, queued: 0 }
   }
 
@@ -169,7 +175,8 @@ async function main() {
     },
     maximumTerrainRetries: 0,
     request: requestWithNode,
-    rendererFactory() {
+    rendererFactory(node, options) {
+      renderer.options = options
       return renderer
     }
   })

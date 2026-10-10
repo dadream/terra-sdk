@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 9U
+#define TERRA_C_API_VERSION 10U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -169,7 +169,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 9. */
+/* Incremental update record layout; independently versioned within ABI 10. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -186,7 +186,9 @@ typedef struct terra_update_state_v2 {
   uint32_t struct_size;
   uint32_t api_version;
   uint64_t sequence;
-  uint64_t mesh_revision;
+  /* Prepared content revision in advance_terrain; candidate's content revision
+   * in get_update_state. Advancing a model never changes published resources. */
+  uint64_t model_revision;
   uint64_t mesh_bytes;
   uint64_t decoded_record_bytes;
   uint64_t legacy_buffer_bytes;

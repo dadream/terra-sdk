@@ -38,7 +38,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v3', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v4', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const verifyRetention = require('./mesh_retention_contract')
     await verifyRetention(oracle, false)
@@ -238,6 +238,7 @@ async function main() {
             this.frames.push({ frame: this.current, selectionFrame: frame, draws, resources, presentation, updateState })
           },
           setCameraFrame(snapshot) { this.previews.push(snapshot) },
+          holdCandidate() { return null }, releaseCandidate() {},
           render() { if (!this.hold && this.current && this.current.coverageComplete) options.onPresented(this.current.sequence) },
           stats: () => ({}), destroy() {}
         }

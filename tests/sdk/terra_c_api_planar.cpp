@@ -305,6 +305,24 @@ int main(int argc, char** argv) {
     receipt.sequence = tilted.sequence;
     require_ok(terra_present_frame(context.get(), &receipt), "present fine planar cut");
     require_ok(terra_set_planar_level(context.get(), 0U), "prepare coarser planar cut");
+    terra_update_state_v2 published{}, prepared{};
+    published.struct_size = sizeof(published);
+    prepared.struct_size = sizeof(prepared);
+    require_ok(terra_get_update_state(context.get(), &published), "read published model version");
+    terra_update_budget_v2 budget{};
+    budget.struct_size = sizeof(budget);
+    budget.api_version = TERRA_UPDATE_API_VERSION;
+    budget.maximum_change_count = 32U;
+    budget.maximum_priority_update_count = 256U;
+    require_ok(terra_advance_terrain(context.get(), 0.005F, &budget, &prepared), "prepare successor model");
+    require(prepared.model_revision > published.model_revision && prepared.sequence == receipt.sequence,
+            "model version did not advance independently of publication");
+    const auto model_revision = prepared.model_revision;
+    require_ok(terra_advance_terrain(context.get(), 0.005F, &budget, &prepared), "repeat stable model work");
+    require(prepared.model_revision == model_revision, "unchanged model work changed its version");
+    require_ok(terra_get_update_state(context.get(), &prepared), "read retained publication version");
+    require(prepared.model_revision == published.model_revision,
+            "background preparation changed the published candidate version");
     require_ok(terra_update(context.get(), 0.005F), "publish coarse candidate");
     const auto candidate_meshes = copy_vector(context.get(), terra_get_mesh_resources,
                                               "candidate planar mesh resources");

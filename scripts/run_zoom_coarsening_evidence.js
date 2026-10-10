@@ -296,7 +296,7 @@ async function main() {
         const send=rt.abi.send;rt.abi.send=function(message,transfer,onProgress){const started=performance.now();
           const record=(v,progress)=>{
             if(message.type==='imagery')p.rpc.push({time:performance.now(),phase:p.phase,ms:performance.now()-started,streamProgress:progress,
-              range:rt.camera.distance,view:v.viewRevision,currentView:rt.abi.viewRevision,mesh:v.meshRevision,
+              range:rt.camera.distance,view:v.viewRevision,currentView:rt.abi.viewRevision,mesh:v.modelRevision,
               complete:!!(v.imageryPlan&&v.imageryPlan.quality.planningComplete),pending:!!v.pending,
               continuation:!!v.continuation,coarsening:!!(v.imageryPlan&&v.imageryPlan.quality.coarsening),
               measurements:v.measurements&&v.measurements.length,age:v.cameraPlanAgeMs,progress:v.progress,

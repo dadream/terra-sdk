@@ -196,6 +196,31 @@ function frame() {
   }
 }
 
+// Fixtures enter through the same immutable resource API as the SDK runtime.
+const fixtureFrames = new WeakMap()
+function publishFrame(renderer, view, draws, positions, uv, indices) {
+  let state = fixtureFrames.get(renderer)
+  if (!state) {state = {sequence: 0, nextId: 1, resources: new Map()}; fixtureFrames.set(renderer, state)}
+  const resources = new Map()
+  draws = draws.map(input => {
+    const key = JSON.stringify([input.key, input.fragment])
+    const p = positions.slice(input.firstVertex * 3, (input.firstVertex + input.vertexCount) * 3)
+    const t = uv.slice(input.firstVertex * 2, (input.firstVertex + input.vertexCount) * 2)
+    let resource = state.resources.get(key)
+    const same = (a,b) => a.length === b.length && a.every((v,i) => v === b[i])
+    if (!resource || !same(p, resource.positions) || !same(t, resource.textureUv)) {
+      resource = {resourceId: state.nextId++, positions: p, textureUv: t}
+      state.resources.set(key, resource)
+    }
+    input.resourceId = resource.resourceId
+    input.geometryKey = rendererModule.geometryKey(input)
+    resources.set(resource.resourceId, resource)
+    return Object.assign({}, input)
+  })
+  const sequence = ++state.sequence
+  renderer.setMeshFrame(Object.assign({},view,{sequence}), draws, resources, indices, {modelRevision:sequence})
+}
+
 function draw(column) {
   return {
     key: { level: 0, i: 1, j: 2, k: 3 },
@@ -321,7 +346,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
     const resources = new Map([[51, resource]])
     const indices = new Uint16Array([0,1,2,3])
-    const state = {meshRevision: 1, pendingPriorityUpdateCount: 0}
+    const state = {modelRevision: 1, pendingPriorityUpdateCount: 0}
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
       [target, coverage], resources, indices, state)
     renderer.render()
@@ -344,7 +369,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
         texture: Object.assign({}, nextTarget.texture, {column: 5})})
       renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
         (nestedGoals ? [nextTarget, neighbor] : [nextTarget]).concat(coverage),
-        new Map([[51, resource], [52, resource], [53, resource]]), indices, {meshRevision: 2})
+        new Map([[51, resource], [52, resource], [53, resource]]), indices, {modelRevision: 2})
       renderer.processUploads(Infinity)
       const coarseTarget = renderer.rootImageryDraw(renderer.current.draws[0])
       const planned = nestedGoals ? [Object.assign({}, coarseTarget, {
@@ -432,7 +457,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     const oldDisplay = renderer.displaySurface
     const replacement = Object.assign({}, target, {resourceId: 52})
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 5, coverageComplete: true}),
-      [replacement, coverage], new Map([[51, resource], [52, resource]]), indices, {meshRevision: 2})
+      [replacement, coverage], new Map([[51, resource], [52, resource]]), indices, {modelRevision: 2})
     renderer.processUploads(Infinity)
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
     assert.strictEqual(renderer.displaySurface, oldDisplay)
@@ -601,7 +626,7 @@ async function testCoarseGeometryAdmission(workLimited = false) {
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
     const indices = new Uint16Array([0,1,2,3])
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
-      [target, coverage], new Map([[51, resource], [53, resource]]), indices, {meshRevision: 1})
+      [target, coverage], new Map([[51, resource], [53, resource]]), indices, {modelRevision: 1})
     renderer.render()
     await loadAllImages(canvas)
     await waitUntil('Geometry pressure fixture did not display fine imagery', () => {
@@ -614,7 +639,7 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     const replacement = Object.assign({}, target, {resourceId: 52})
     const raised = Object.assign({}, resource, {positions: resource.positions.map((v, i) => i % 3 === 2 ? 0.25 : v)})
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
-      [replacement, coverage], new Map([[52, raised], [53, resource]]), indices, {meshRevision: 2})
+      [replacement, coverage], new Map([[52, raised], [53, resource]]), indices, {modelRevision: 2})
     const allocated = renderer.gl.calls.filter(call => call.name === 'bufferData').length
     if (workLimited) {
       const {GlSubmission, UploadBudget} = require('../../adapters/webgl/gl_allocation')
@@ -746,7 +771,7 @@ async function testLocalGeometryReplacement(coupled = false, changeGeneration = 
   // One patch is 300 bytes. The old cut and one replacement fit, both do not.
   const publish = (sequence, value) => renderer.setMeshFrame(
     Object.assign(frame(), {sequence, coverageComplete: true}), value.draws,
-    value.meshResources, old.indices, {meshRevision: sequence, pendingPriorityUpdateCount: scanning ? 1 : 0,
+    value.meshResources, old.indices, {modelRevision: sequence, pendingPriorityUpdateCount: scanning ? 1 : 0,
       workerGeneration: changeGeneration ? sequence : 1})
   const gl = canvas.gl, bindBuffer = gl.bindBuffer, attrib = gl.vertexAttribPointer, issue = gl.drawElements
   let bound, position, drawnBuffers = []
@@ -834,7 +859,7 @@ async function testSameCameraDemandContinuity() {
     const indices = new Uint16Array([0,1,2,3])
     const publish = (sequence, generation, targets = [target, coverage]) => {
       renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true}),
-        targets, resources, indices, {meshRevision: sequence, workerGeneration: generation})
+        targets, resources, indices, {modelRevision: sequence, workerGeneration: generation})
     }
     publish(1, 1)
     renderer.render()
@@ -882,7 +907,7 @@ async function testSameCameraDemandContinuity() {
     install()
     renderer.setCameraFrame({cameraPosition: [11,20,30], projectionView: frame().projectionView})
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 6, cameraPosition: [11,20,30]}),
-      [target, coverage], resources, indices, {meshRevision: 6, workerGeneration: 1})
+      [target, coverage], resources, indices, {modelRevision: 6, workerGeneration: 1})
     assert.strictEqual(renderer.current.imageryPlan, undefined, 'A preview carried old-camera demand')
     publish(7, 1)
     install()
@@ -917,7 +942,7 @@ async function testPanPartitionCoverage() {
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
       [target, coverage], new Map([[51, resource]]), new Uint16Array([0,1,2,3]),
-      {meshRevision: 1, pendingPriorityUpdateCount: 0})
+      {modelRevision: 1, pendingPriorityUpdateCount: 0})
     renderer.render()
     await loadAllImages(canvas)
     await waitUntil('Pan fixture failed to warm fine imagery', () => {
@@ -1051,7 +1076,7 @@ function testGlAllocationAndSubmission() {
   const indices = new Uint16Array([0,1,2])
   const resource = {positions, textureUv}, meshDraw = Object.assign(draw(0), {resourceId: 51})
   const publish = sequence => renderer.setMeshFrame(Object.assign(frame(), {sequence}),
-    [meshDraw], new Map([[51, resource]]), indices, {meshRevision: 1})
+    [meshDraw], new Map([[51, resource]]), indices, {modelRevision: 1})
   try {
     const {GlSubmission} = require('../../adapters/webgl/gl_allocation')
     const batch = new GlSubmission(gl), published = [], cancelled = []
@@ -1263,7 +1288,7 @@ function testUploadBudget() {
   const performance = global.performance
   global.performance = {now: () => 1000} // Cheap GL calls must still consume work credit.
   try {
-    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1}), draws, resources, indices, {meshRevision: 1})
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1}), draws, resources, indices, {modelRevision: 1})
     renderer.setOverlays({points: [{world: [1,2,3]}]})
     for (let i = 0; i < 10; ++i) {
       const before = renderer.gl.calls.length
@@ -1342,7 +1367,7 @@ function testBoundedGpuFrames() {
     mode: 'height', urlForTile: () => 'unused', requestRender: () => { ++wakes }
   })
   try {
-    renderer.setFrame(frame(), [draw(0)], new Float32Array([0,0,0, 1,0,0, 0,1,0]),
+    publishFrame(renderer, frame(), [draw(0)], new Float32Array([0,0,0, 1,0,0, 0,1,0]),
       new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,1,2]))
     renderer.render(); gl.complete(); renderer.render()
     const draws = () => gl.calls.filter(call => call.name === 'drawElements').length
@@ -1383,7 +1408,7 @@ function testBoundedGpuFrames() {
 async function testReplacementPreparation() {
   const {patch, surface} = require('./terrain_surface_fixture')
   const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
-  for (const cancel of [null, 'pause', 'reset', 'loss', 'destroy']) {
+  for (const cancel of [null, 'supersede', 'pause', 'reset', 'loss', 'destroy']) {
     const old = surface([patch(51, lower, undefined, 4), patch(52, upper, undefined, 4)])
     const next = surface([patch(53, lower, undefined, 4), patch(54, upper, undefined, 4)])
     const gl = new AsyncGl(), receipts = [], local = []
@@ -1394,7 +1419,7 @@ async function testReplacementPreparation() {
     })
     const publish = (sequence, value) => renderer.setMeshFrame(Object.assign(frame(), {
       sequence, coverageComplete: true}), value.draws, value.meshResources, old.indices,
-      {meshRevision: sequence, workerGeneration: 1, pendingPriorityUpdateCount: 1})
+      {modelRevision: sequence, workerGeneration: 1, pendingPriorityUpdateCount: 1})
     try {
       publish(1, old)
       await waitUntil('Initial cut did not submit', () => {
@@ -1404,7 +1429,7 @@ async function testReplacementPreparation() {
       publish(2, next); gl.complete(); renderer.render(false)
       const plan = renderer.replacement, task = plan && plan.task, commands = gl.calls.length
       assert(task && renderer.pendingSubmission)
-      if (cancel) {
+      if (cancel && cancel !== 'supersede') {
         // A cooperative continuation must not resurrect a cancelled plan.
         if (cancel === 'pause') renderer.setPaused(true)
         else if (cancel === 'reset') renderer.resetWorker()
@@ -1424,10 +1449,23 @@ async function testReplacementPreparation() {
         assert(local.some(value => value.meshResources.has(53) && value.meshResources.has(52)),
           'A prepared independent group did not publish after GPU admission')
         assert.deepStrictEqual(receipts, [1])
+        if (cancel === 'supersede') {
+          const held = renderer.holdCandidate(2), submitted = renderer.displaySurface
+          assert(held && held.draws.some(draw => draw.resourceId === 53))
+          assert(held.draws.some(draw => draw.resourceId === 52))
+          assert.strictEqual(renderer.holdCandidate(2), null, 'A second replacement transaction was admitted')
+          gl.complete(); renderer.render()
+          assert.strictEqual(renderer.displaySurface, submitted, 'Held candidate continued promoting geometry')
+          assert.deepStrictEqual(receipts, [1], 'Frozen preparation acknowledged the obsolete candidate')
+          const successor = surface([patch(53, lower, undefined, 4), patch(55, upper, undefined, 4)])
+          publish(3, successor)
+          renderer.releaseCandidate(held)
+        }
         await waitUntil('Remaining group failed to use released capacity', () => {
           gl.complete(); renderer.render(false)
-          return receipts.includes(2)
+          return receipts.includes(cancel === 'supersede' ? 3 : 2)
         })
+        assert.deepStrictEqual(receipts, cancel === 'supersede' ? [1,3] : [1,2])
       }
     } finally { renderer.destroy() }
     await settle()
@@ -1446,7 +1484,7 @@ function testAsynchronousUploads() {
   const publish = id => renderer.setMeshFrame(Object.assign(frame(), {sequence: id}),
     [Object.assign(draw(0), {resourceId: id})], new Map([[id, {
       positions: new Float32Array([0,0,0, 1,0,0, 0,1,0]), textureUv: new Float32Array([0,0, 1,0, 0,1])
-    }]]), indices, {meshRevision: id})
+    }]]), indices, {modelRevision: id})
   const nextFrame = () => { gl.complete(); return renderer.render() }
   try {
     publish(1)
@@ -1868,7 +1906,7 @@ async function main() {
     texture: { level: 0, matrix: 0, row: 0, column: 0 } })
   const rootDraw = Object.assign({}, visibleDraw, { flags: 1,
     key: { level: 0, i: 9, j: 9, k: 9 } })
-  directRenderer.setFrame(frame(), [visibleDraw, rootDraw], positions, textureUv, indices)
+  publishFrame(directRenderer, frame(), [visibleDraw, rootDraw], positions, textureUv, indices)
   directRenderer.render()
   await loadAllImages(directCanvas, directLoaded)
   directRenderer.render()
@@ -1942,7 +1980,7 @@ async function main() {
     })
   const coverageDraw = draw(13)
   coverageDraw.texture = { level: 3, matrix: 4, row: 5, column: 13 }
-  coverageRenderer.setFrame(frame(), [coverageDraw], positions, textureUv,
+  publishFrame(coverageRenderer, frame(), [coverageDraw], positions, textureUv,
     indices)
   assert.strictEqual(coverageCanvas.images[0].src,
     'https://tiles.example/1/0/0.jpg')
@@ -1987,7 +2025,7 @@ async function main() {
       maximumTextureRequests: 16,
       maximumTextureRetries: 0
     })
-  capacityRenderer.setFrame(frame(), [qualityDraw], qualityPositions,
+  publishFrame(capacityRenderer, frame(), [qualityDraw], qualityPositions,
     qualityUv, indices)
   capacityRenderer.render()
   const capacityStats = capacityRenderer.stats()
@@ -2042,7 +2080,7 @@ async function main() {
     })
   const presentationDraw = Object.assign({}, qualityDraw, { indexCount: 4 })
   const presentationIndices = new Uint16Array([0, 1, 2, 3])
-  presentationRenderer.setFrame(frame(), [presentationDraw], qualityPositions,
+  publishFrame(presentationRenderer, frame(), [presentationDraw], qualityPositions,
     qualityUv, presentationIndices)
   const loadingPresentation = presentationRenderer.render()
   assert(loadingPresentation.submitted > 0)
@@ -2064,12 +2102,12 @@ async function main() {
     activePartition: !!presentationRenderer.partitionActive
   }))
   assert.strictEqual(settledPresentation.quality.settled, true)
-  presentationRenderer.setFrame(Object.assign(frame(), { decisionsComplete: false, requestCount: 1 }),
+  publishFrame(presentationRenderer, Object.assign(frame(), { decisionsComplete: false, requestCount: 1 }),
     [presentationDraw], qualityPositions, qualityUv, presentationIndices)
   presentationRenderer.render()
   assert.strictEqual(presentationRenderer.stats().quality.ready, false)
   assert.strictEqual(presentationRenderer.stats().quality.state, 'refining')
-  presentationRenderer.setFrame(frame(), [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  publishFrame(presentationRenderer, frame(), [presentationDraw], qualityPositions, qualityUv, presentationIndices)
   presentationRenderer.render()
   const uploaded = settledPresentation.performance.textureUploads
   const partitions = settledPresentation.performance.partitionBuilds
@@ -2087,7 +2125,7 @@ async function main() {
   assert.strictEqual(presentationRenderer.stats().performance.partitionBuilds, partitions)
   presentationRenderer.setInteractionActive(false)
   assert.notStrictEqual(presentationRenderer.stats().quality.state, 'ready')
-  presentationRenderer.setFrame(rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  publishFrame(presentationRenderer, rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
   presentationRenderer.render()
   assert.strictEqual(presentationRenderer.stats().quality.ready, true)
   assert.strictEqual(presentationCanvas.images.length, requests)
@@ -2096,7 +2134,7 @@ async function main() {
   // A new, uncached coarser target must not erase the already presented detail.
   const oldLevel = presentationRenderer.stats().quality.resolvedLevelMinimum
   presentationRenderer.options.imageryPixelError = 3
-  presentationRenderer.setFrame(rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  publishFrame(presentationRenderer, rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
   presentationRenderer.render()
   assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel)
   assert.strictEqual(presentationRenderer.stats().performance.textureUploads, uploaded)
@@ -2109,7 +2147,7 @@ async function main() {
   // cannot erase valid fine leaves whose measured error exceeds the goal.
   const detailedImageStart = presentationCanvas.images.length
   presentationRenderer.options.imageryPixelError = 1.25
-  presentationRenderer.setFrame(rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  publishFrame(presentationRenderer, rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
   await loadAllImages(presentationCanvas, detailedImageStart)
   await waitUntil('Fine detail was not restored', () => {
     presentationRenderer.render()
@@ -2135,9 +2173,9 @@ async function main() {
     'A resident coarse parent erased still-required, GPU-resident fine detail')
   const oldSurface = presentationRenderer.displaySurface
   const replacement = Object.assign({}, presentationDraw, { key: Object.assign({}, presentationDraw.key, { k: 999 }) })
-  presentationRenderer.setFrame(rotatedFrame, [replacement], qualityPositions, qualityUv, presentationIndices)
+  publishFrame(presentationRenderer, rotatedFrame, [replacement], qualityPositions, qualityUv, presentationIndices)
   presentationRenderer.current.imageryPlan = { draws: constrained.draws.map(item =>
-    Object.assign({}, item, { geometryKey: replacement.geometryKey, key: replacement.key })),
+    Object.assign({}, item, { geometryKey: replacement.geometryKey, resourceId: replacement.resourceId, key: replacement.key })),
   levels: new Set(), quality: constrained.quality }
   presentationRenderer.rebuildImageryDraws()
   presentationRenderer.processUploads(Infinity)
@@ -2428,14 +2466,14 @@ async function main() {
       uploadBudgetMs: 20
     })
   const firstTransitionDraw = draw(20)
-  transitionRenderer.setFrame(frame(), [firstTransitionDraw], positions,
+  publishFrame(transitionRenderer, frame(), [firstTransitionDraw], positions,
     textureUv, indices)
   transitionRenderer.render()
   assert.strictEqual(
     transitionRenderer.stats().transition.displayingPreviousFrame, false)
   const drawCallsBeforeEmptyFrame = transitionGl.calls.filter((call) =>
     call.name === 'drawElements').length
-  transitionRenderer.setFrame(frame(), [], new Float32Array(0),
+  publishFrame(transitionRenderer, frame(), [], new Float32Array(0),
     new Float32Array(0), indices)
   const emptyFrameStats = transitionRenderer.render()
   assert.strictEqual(emptyFrameStats.submitted, 1)
@@ -2454,7 +2492,7 @@ async function main() {
     2, 0, 0,
     0, 2, 0
   ])
-  transitionRenderer.setFrame(frame(), [secondTransitionDraw],
+  publishFrame(transitionRenderer, frame(), [secondTransitionDraw],
     secondTransitionPositions, textureUv, indices)
   const drawCallsBeforePendingRender = transitionGl.calls.filter((call) =>
     call.name === 'drawElements').length
@@ -2482,7 +2520,7 @@ async function main() {
   const incompleteGeometryFrame = frame()
   incompleteGeometryFrame.expectedDrawCount = 2
   incompleteGeometryFrame.omittedDrawCount = 1
-  transitionRenderer.setFrame(incompleteGeometryFrame,
+  publishFrame(transitionRenderer, incompleteGeometryFrame,
     [secondTransitionDraw], secondTransitionPositions, textureUv, indices)
   transitionRenderer.render()
   assert.strictEqual(
@@ -2517,7 +2555,7 @@ async function main() {
     1, 0,
     0, 1
   ])
-  transitionRenderer.setFrame(coveredGeometryFrame,
+  publishFrame(transitionRenderer, coveredGeometryFrame,
     [rootCoverageDraw, pendingDetailDraw], coveredPositions,
     coveredUv, indices)
   transitionRenderer.processUploads = () => {}
@@ -2564,7 +2602,7 @@ async function main() {
     expectedDrawCount: 1,
     omittedDrawCount: 0
   })
-  transitionRenderer.setFrame(completeGeometryFrame,
+  publishFrame(transitionRenderer, completeGeometryFrame,
     [rootCoverageDraw, pendingDetailDraw], coveredPositions,
     coveredUv, indices)
   const promotedRenderStats = transitionRenderer.render()
@@ -2594,7 +2632,7 @@ async function main() {
   const descendant = draw(11)
   descendant.texture = { level: 3, matrix: 3, row: 7, column: 11 }
   renderer.options.imageryPixelError = 0.0001
-  renderer.setFrame(frame(), [descendant], positions, textureUv, indices)
+  publishFrame(renderer, frame(), [descendant], positions, textureUv, indices)
   let interactionRebuilds = 0
   const rebuildImageryDraws = renderer.rebuildImageryDraws
   renderer.rebuildImageryDraws = () => { interactionRebuilds += 1 }
@@ -2786,10 +2824,10 @@ async function main() {
     seaLevelFogDensity: 0.00002,
     rgba: new Uint8Array(4 * 2 * 4).fill(128)
   })
-  atmosphereRenderer.setFrame(frame(), [draw(0)], positions,
+  publishFrame(atmosphereRenderer, frame(), [draw(0)], positions,
     textureUv, indices)
   const geometryEntries = atmosphereRenderer.stats().geometry.entries
-  atmosphereRenderer.setFrame(frame(), [draw(0)], positions,
+  publishFrame(atmosphereRenderer, frame(), [draw(0)], positions,
     textureUv, indices)
   assert.strictEqual(atmosphereRenderer.uploadQueue.length, 1)
   assert.strictEqual(atmosphereRenderer.stats().geometry.entries,
@@ -2844,7 +2882,7 @@ async function main() {
   const meshDraw = Object.assign(draw(0), { resourceId: 51, firstVertex: 999 })
   const mesh = { resourceId: 51, positions, textureUv }
   const resources = new Map([[51, mesh]])
-  const meshState = { meshRevision: 1 }
+  const meshState = { modelRevision: 1 }
   meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 1 }), [meshDraw],
     resources, indices, meshState)
   assert.deepStrictEqual(receipts, [], 'GPU upload must precede the frame receipt')
@@ -2885,7 +2923,7 @@ async function main() {
   assert(receipts.includes(30), 'Camera movement starved a GPU submission receipt')
   const rootMeshDraw = Object.assign({}, meshDraw, {flags: 1})
   meshRenderer.setMeshFrame(Object.assign(frame(), {sequence: 31, coverageComplete: true}),
-    [meshDraw, rootMeshDraw], resources, indices, {meshRevision: 31, pendingPriorityUpdateCount: 6})
+    [meshDraw, rootMeshDraw], resources, indices, {modelRevision: 31, pendingPriorityUpdateCount: 6})
   const originalMeasure = meshRenderer.measureDraw
   meshRenderer.measureDraw = d => ({visible: Boolean(d.flags & 1), pixelError: 0})
   const waitingRender = meshRenderer.render()
@@ -2901,7 +2939,7 @@ async function main() {
   meshRenderer.render()
   const replacement = Object.assign({}, meshDraw, { resourceId: 52 })
   meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 4 }), [replacement],
-    new Map([[52, mesh]]), indices, { meshRevision: 2 })
+    new Map([[52, mesh]]), indices, { modelRevision: 2 })
   assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 3,
     'Keep the displayed mesh while the replacement awaits GPU admission')
   meshRenderer.render()

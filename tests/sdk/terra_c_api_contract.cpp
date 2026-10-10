@@ -117,11 +117,11 @@ int main(int argc, char** argv) {
     terra_terrain_manifest_v3 obsolete = globe_manifest();
     obsolete.api_version = 3;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_UNSUPPORTED,
-                   "ABI 9 rejects obsolete manifest versions");
+                   "ABI 10 rejects obsolete manifest versions");
     obsolete.api_version = TERRA_C_API_VERSION;
     obsolete.struct_size -= 8;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_INVALID_ARGUMENT,
-                   "ABI 9 requires its complete terrain descriptor");
+                   "ABI 10 requires its complete terrain descriptor");
 
     terra_terrain_manifest_v3 manifest = globe_manifest();
     require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK,
@@ -540,7 +540,7 @@ int main(int argc, char** argv) {
     require_status(terra_get_update_state(coverage_context, &update_state),
                    TERRA_STATUS_OK, "get incremental update state");
     require(update_state.api_version == TERRA_UPDATE_API_VERSION &&
-                update_state.mesh_revision > 0U && update_state.mesh_bytes > 0U &&
+                update_state.model_revision > 0U && update_state.mesh_bytes > 0U &&
                 update_state.decoded_record_bytes > 0U &&
                 update_state.height_bytes > 0U &&
                 update_state.legacy_buffer_bytes == 0U,
@@ -606,7 +606,7 @@ int main(int argc, char** argv) {
     require(moving_state.budget_exhausted == 1U &&
                 moving_state.priority_update_count == 1U &&
                 moving_state.pending_priority_update_count > 0U &&
-                moving_state.mesh_revision == update_state.mesh_revision &&
+                moving_state.model_revision == update_state.model_revision &&
                 terra_get_mesh_position_view(coverage_context,
                     resources.front().resource_id) != nullptr,
             "a partial camera update rebuilt or released presented geometry");

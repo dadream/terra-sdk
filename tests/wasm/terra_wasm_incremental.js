@@ -36,6 +36,15 @@ async function main() {
       abi.getRequests().forEach(request => {
         if (request.kind === REQUEST_ROOT) abi.submitRecord(request.kind, request.key, root)
       })
+      if (step === 0) {
+        const before = abi.getUpdateState()
+        const prepared = abi.advanceTerrain(1, budget)
+        assert(prepared.modelRevision > before.modelRevision,
+          'Root height arrival with unchanged topology did not change model identity')
+        assert.strictEqual(abi.getUpdateState().modelRevision, before.modelRevision,
+          'Height preparation changed the published candidate version')
+        assert.deepStrictEqual(abi.getFrame(), frame)
+      }
       abi.presentFrame(frame.sequence)
       frame = abi.updateStep(1, budget)
       assert(abi.getUpdateState().priorityUpdateCount <= 2)
@@ -52,18 +61,18 @@ async function main() {
     assert.strictEqual(copied.size, 16, 'Root coverage and visible draws must share content IDs')
     assert.strictEqual(abi.getUpdateState().legacyBufferBytes, 0,
       'Reading individual meshes must not assemble full legacy arrays')
-    const revision = abi.getUpdateState().meshRevision
+    const revision = abi.getUpdateState().modelRevision
     abi.presentFrame(frame.sequence)
     frame = abi.updateStep(1, budget)
     assert(frame.decisionsComplete)
     assert.strictEqual(abi.getUpdateState().priorityUpdateCount, 0)
     assert.strictEqual(abi.getUpdateState().heightBuildCount, 0)
     assert(abi.getUpdateState().heightBytes > 0)
-    assert.strictEqual(abi.getUpdateState().meshRevision, revision)
+    assert.strictEqual(abi.getUpdateState().modelRevision, revision)
     assert(abi.getMeshResources().every(draw => copied.has(draw.resourceId)),
       'A stable update must not allocate new mesh identities')
-    const positions = abi.getPositions(frame.positionFloatCount)
-    const uv = abi.getTextureUv(frame.textureFloatCount)
+    const positions = new Float32Array(abi.copyVector('terra_get_position_buffer', 4))
+    const uv = new Float32Array(abi.copyVector('terra_get_texture_uv_buffer', 4))
     meshes.forEach(draw => {
       const mesh = copied.get(draw.resourceId)
       assert.deepStrictEqual(positions.slice(draw.firstVertex * 3,
@@ -77,7 +86,7 @@ async function main() {
     // Exercise the real Wasm clock import, not just deterministic work limits.
     frame = abi.updateStep(1, Object.assign({}, budget, { maximumElapsedMs: 10 }))
     assert(abi.getUpdateState().priorityUpdateCount <= 2)
-    assert.strictEqual(abi.getUpdateState().meshRevision, revision)
+    assert.strictEqual(abi.getUpdateState().modelRevision, revision)
     assert.throws(() => abi.presentFrame(frame.sequence - 1), /Terra status 2/)
     const published = abi.getUpdateState(), held = abi.getMeshResources()
     let advanced = 0

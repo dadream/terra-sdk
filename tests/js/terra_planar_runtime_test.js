@@ -83,7 +83,7 @@ class FakeAbi {
     }]
   }
 
-  getUpdateState() { return {meshRevision: 1, pendingPriorityUpdateCount: 0, budgetExhausted: false} }
+  getUpdateState() { return {modelRevision: 1, pendingPriorityUpdateCount: 0, budgetExhausted: false} }
   advanceTerrain() { return this.getUpdateState() }
   getMeshResources() { return [] }
   copyMeshResource() { throw new Error('No mesh resources in this fixture') }
@@ -111,6 +111,8 @@ class FakeRenderer {
   setBudget() {}
   resize() {}
   setMeshFrame() {}
+  holdCandidate() { return null }
+  releaseCandidate() {}
   setCameraFrame(snapshot) { this.cameraFrame = snapshot }
   render() { return { submitted: 0, queued: 0 } }
   setMode(mode) { this.mode = mode }

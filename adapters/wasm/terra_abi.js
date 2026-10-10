@@ -579,7 +579,7 @@ class TerraAbi {
     const view = this.module.refreshMemory().dataView
     return {
       sequence: readU64(view, pointer + 8),
-      meshRevision: readU64(view, pointer + 16),
+      modelRevision: readU64(view, pointer + 16),
       meshBytes: readU64(view, pointer + 24),
       decodedRecordBytes: readU64(view, pointer + 32),
       legacyBufferBytes: readU64(view, pointer + 40),
@@ -765,27 +765,6 @@ class TerraAbi {
     return result
   }
 
-  getDrawRanges() {
-    const buffer = this.copyVector('terra_get_draw_ranges', this.layout.draw)
-    const view = new DataView(buffer)
-    const result = []
-    for (let offset = 0; offset < buffer.byteLength; offset += this.layout.draw) {
-      result.push(this.imageryAdapter.prepareDraw(readDraw(view, offset)))
-    }
-    return result
-  }
-
-  getPositions(count) {
-    return new Float32Array(this.copyVectorView(
-      'terra_get_position_buffer_view', 'terra_get_position_buffer', count, 4))
-  }
-
-  getTextureUv(count) {
-    return new Float32Array(this.copyVectorView(
-      'terra_get_texture_uv_buffer_view', 'terra_get_texture_uv_buffer',
-      count, 4))
-  }
-
   getIndices() {
     return new Uint16Array(this.copyVector('terra_get_index_buffer', 2))
   }
@@ -833,25 +812,6 @@ class TerraAbi {
     } finally {
       this.free(pointer)
     }
-  }
-
-  copyVectorView(viewFunctionName, copyFunctionName, count, elementSize) {
-    if (!Number.isInteger(count) || count < 0 ||
-        typeof this.exports[viewFunctionName] !== 'function') {
-      return this.copyVector(copyFunctionName, elementSize)
-    }
-    if (count === 0) {
-      return new ArrayBuffer(0)
-    }
-    const pointer = this.module.call(viewFunctionName, this.context)
-    common.invariant(pointer,
-      `${viewFunctionName} returned null for ${count} elements`)
-    const byteLength = count * elementSize
-    const memory = this.module.refreshMemory().bytes
-    common.invariant(Number.isSafeInteger(byteLength) &&
-      pointer >= 0 && pointer + byteLength <= memory.byteLength,
-      `${viewFunctionName} returned an invalid view`)
-    return memory.slice(pointer, pointer + byteLength).buffer
   }
 
   memoryBytes() {

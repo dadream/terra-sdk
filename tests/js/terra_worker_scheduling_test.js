@@ -63,7 +63,7 @@ async function main() {
     setViewport() {}, setCamera() {}, setGlobeTarget() {}, loadManifest() {},
     updateStep() { return { sequence: 1, projectionView: new Float64Array([
       1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]), cameraPosition: [0,0,2] } },
-    getUpdateState: () => ({ meshRevision: 1 }),
+    getUpdateState: () => ({ modelRevision: 1 }),
     advanceTerrain() { events.push('advance'); return {pendingPriorityUpdateCount: 0} },
     getMeshResources: () => [{ resourceId: 1, flags: 0, firstIndex: 0, indexCount: 3,
       origin: [0,0,0], textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: { level: 0, matrix: 0, row: 0, column: 0 } }],
@@ -109,7 +109,7 @@ async function main() {
     }
     throw new Error('Worker fixture planning did not finish')
   }
-  await send({ type: 'initialize', protocol: 'terra.worker.v3' })
+  await send({ type: 'initialize', protocol: 'terra.worker.v4' })
   // Tests inject a ready ABI; production initializes this from loadManifest.
   await send({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   scope.onmessage({ data: { type: 'view', revision: 1 } })
@@ -195,8 +195,9 @@ async function main() {
   }
   await assert.rejects(host.handle({type: 'initialize'}), /protocol mismatch/)
   await assert.rejects(host.handle({type: 'initialize', protocol: 'terra.worker.v2'}), /protocol mismatch/)
+  await assert.rejects(host.handle({type: 'initialize', protocol: 'terra.worker.v3'}), /protocol mismatch/)
   assert.strictEqual(host.abi, null, 'Protocol mismatch allocated a native owner')
-  await host.handle({ type: 'initialize', protocol: 'terra.worker.v3' })
+  await host.handle({ type: 'initialize', protocol: 'terra.worker.v4' })
   await host.handle({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await host.handle(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
   await planHost(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
@@ -232,7 +233,7 @@ async function main() {
     'Returning to an exact cached view remeasured immutable geometry')
   await host.handle({ type: 'present', sequence: 1 })
   let batches = 0, receipts = 0
-  abi.getUpdateState = () => ({ meshRevision: 1, budgetExhausted: ++batches < 5 })
+  abi.getUpdateState = () => ({ modelRevision: 1, budgetExhausted: ++batches < 5 })
   abi.presentFrame = () => { ++receipts }
   await host.handle(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [1], imagery }, view))
   assert(batches > 1 && batches <= 5, 'Unchanged-cut work must advance within the batch time limit')
@@ -243,7 +244,7 @@ async function main() {
     await host.handle({type: 'present', sequence: 1})
   }
   const retainedMeasurement = host.imageryMeasurements.get(1)
-  abi.getUpdateState = () => ({meshRevision: 2, budgetExhausted: false})
+  abi.getUpdateState = () => ({modelRevision: 2, budgetExhausted: false})
   await host.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: [1], imagery}, view))
   assert.strictEqual(host.imageryMeasurements.get(1), retainedMeasurement,
     'Refinement elsewhere invalidated an unchanged mesh screen measurement')
@@ -278,7 +279,7 @@ async function main() {
         latestView = Object.assign({}, view, {viewRevision: pending + 1,
           camera: {longitudeDegrees: pending, latitudeDegrees: 0}})
         host.latestViewRevision = latestView.viewRevision
-        abi.getUpdateState = () => ({meshRevision: pending + 2})
+        abi.getUpdateState = () => ({modelRevision: pending + 2})
         await host.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: [1]}, latestView))
         await host.handle({type: 'present', sequence: 1})
         host.discardFailedStep()
@@ -296,7 +297,7 @@ async function main() {
   } finally { Date.now = clock; surfacePlan.surfaceMeasurements = measure }
   host.latestViewRevision = view.viewRevision
   let priorities = 0
-  abi.getUpdateState = () => ({meshRevision: 2, pendingPriorityUpdateCount: Math.max(0, 40 - ++priorities)})
+  abi.getUpdateState = () => ({modelRevision: 2, pendingPriorityUpdateCount: Math.max(0, 40 - ++priorities)})
   let publications = 0
   while (priorities < 40) {
     const packet = await host.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: [1]}, view))
@@ -306,12 +307,12 @@ async function main() {
   }
   assert(publications > 1, 'The priority fixture must span more than one publication')
   const streaming = new TerrainWorkerHost({abi: Object.assign({}, abi, {
-    getUpdateState: () => ({meshRevision: 1}),
+    getUpdateState: () => ({modelRevision: 1}),
     getMeshResources: () => Array.from({length: 8}, (_, i) => ({resourceId: i + 1,
       flags: 0, firstIndex: 0, indexCount: 3, origin: [0,0,0],
       textureNode: {level: 1, root: Math.floor(i/2), row: 0, column: i}, texture: {level: 2, matrix: 2, row: 0, column: i}}))
   })})
-  await streaming.handle({type: 'initialize', protocol: 'terra.worker.v3'})
+  await streaming.handle({type: 'initialize', protocol: 'terra.worker.v4'})
   await streaming.handle({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await streaming.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
   const realClock = Date.now
@@ -334,12 +335,12 @@ async function main() {
   const target = id => ({resourceId:id,flags:0,firstIndex:0,indexCount:3,
     origin:[0,0,0],textureNode:{level:0,root:0,row:0,column:0},texture:{level:1,matrix:1,row:0,column:0}})
   const retiring = new TerrainWorkerHost({abi:Object.assign({},abi,{
-    getUpdateState:()=>({meshRevision:cutRevision}),
+    getUpdateState:()=>({modelRevision:cutRevision}),
     getMeshResources:()=>cutRevision===1 ? [target(1)] :
       [Object.assign(target(1),{flags:1}),target(2)],
     planImageryAsync:async draws=>({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
-  await retiring.handle({type:'initialize', protocol:'terra.worker.v3'})
+  await retiring.handle({type:'initialize', protocol:'terra.worker.v4'})
   await retiring.handle({type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await retiring.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   retiredModel=retiring.frames.resources.get(1).model
@@ -369,13 +370,13 @@ async function main() {
   } finally {Date.now=realClock;surfacePlan.surfaceMeasurements=measure;retiring.clearPlanning()}
   const nativeContinuations = []
   const refining = new TerrainWorkerHost({abi: Object.assign({}, abi, {
-    getUpdateState: () => ({meshRevision: 1}),
+    getUpdateState: () => ({modelRevision: 1}),
     async planImageryAsync(draws, measure, options) {
       nativeContinuations.push(options.continuation)
       return {draws, levels: new Set(), quality: {planningComplete: nativeContinuations.length >= 3}}
     }
   })})
-  await refining.handle({type: 'initialize', protocol: 'terra.worker.v3'})
+  await refining.handle({type: 'initialize', protocol: 'terra.worker.v4'})
   await refining.handle({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await refining.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
   let refined
@@ -394,10 +395,10 @@ async function main() {
   assert.strictEqual(refined.viewRevision, view.viewRevision)
   assert.strictEqual(refining.imageryJob, null)
   const zoom = new TerrainWorkerHost({abi: Object.assign({}, abi, {
-    getUpdateState: () => ({meshRevision:1}),
+    getUpdateState: () => ({modelRevision:1}),
     planImageryAsync: async draws => ({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
-  await zoom.handle({type:'initialize', protocol:'terra.worker.v3'})
+  await zoom.handle({type:'initialize', protocol:'terra.worker.v4'})
   await zoom.handle({type:'call',method:'loadManifest',args:[{radius:6378000}]})
   zoom.manifest = {radius:6371000}
   await zoom.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
@@ -435,7 +436,7 @@ async function main() {
     assert.strictEqual(obsoleteVisits,beforeZoom,'Scale change continued obsolete triangle measurement')
     assert(global.measurements.every(m=>m.pixelsPerUv===Infinity),'New coverage used the old projection')
     await zoom.handle({type:'present',sequence:1})
-    zoom.abi.getUpdateState = () => ({meshRevision:2})
+    zoom.abi.getUpdateState = () => ({modelRevision:2})
     zoom.abi.getMeshResources = () => abi.getMeshResources().map(draw => Object.assign({},draw,{resourceId:99}))
     await zoom.handle(Object.assign(request(2,1e8,0.00001), {type:'step',threshold:1,budget:{},residentIds:[],
       camera:{distance:1e8,longitudeDegrees:0,latitudeDegrees:0}}))
@@ -443,7 +444,7 @@ async function main() {
     await zoom.handle(request(2,1e8,0.00001))
     assert(coarseVisits>0 && coarseVisits<50, 'The coarse fixture must have unfinished exact work')
     assert(!zoom.frames.resources.has(1))
-    assert(zoom.imageryJob.result.resources.has(1) && zoom.measurementJob.meshRevision===1,
+    assert(zoom.imageryJob.result.resources.has(1) && zoom.measurementJob.modelRevision===1,
       'Coarsening chased replacement models and reset its persistent measurement batch')
     let finished
     for (let i=0;i<100;++i) {
@@ -455,7 +456,7 @@ async function main() {
     const currentCut=await zoom.handle(request(2,1e8,0.00001))
     assert(currentCut.imageryPlan.quality.coarsening,
       'Finishing an older mesh lost coarse intent before measuring the current cut')
-    assert.strictEqual(zoom.imageryJob.result.updateState.meshRevision,2)
+    assert.strictEqual(zoom.imageryJob.result.updateState.modelRevision,2)
     zoom.latestViewRevision=3
     zoom.latestView=Object.assign(request(3,2.5e8,0.000004),{type:'view',revision:3})
     await zoom.handle(request(3,2.5e8,0.000004))
@@ -482,7 +483,7 @@ async function main() {
       meetsTarget: !genuineLimit && (!(budgetLimit || levelLimit) || exactVisits>=2)}})
   })})
   let exactVisits = 0, budgetLimit = false, levelLimit = false, genuineLimit = false, unchanged, preciseVisits = 0
-  await economical.handle({type:'initialize', protocol:'terra.worker.v3'})
+  await economical.handle({type:'initialize', protocol:'terra.worker.v4'})
   await economical.handle({type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await economical.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   economical.imageryScale = 1
@@ -538,11 +539,11 @@ async function main() {
   } finally {surfacePlan.surfaceMeasurements=precise;economical.clearPlanning()}
   let backgroundRounds=0, queued=false, yields=0
   const autonomous=new TerrainWorkerHost({abi:Object.assign({},abi,{
-    getUpdateState:()=>({meshRevision:1}),getMeshResources:()=>[target(1)],
+    getUpdateState:()=>({modelRevision:1}),getMeshResources:()=>[target(1)],
     planImageryAsync:async draws=>({draws,levels:new Set(),
       quality:{planningComplete:++backgroundRounds>=40, meetsTarget:backgroundRounds>=40}})
   })})
-  await autonomous.handle({type:'initialize', protocol:'terra.worker.v3'})
+  await autonomous.handle({type:'initialize', protocol:'terra.worker.v4'})
   await autonomous.handle({type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await autonomous.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   autonomous.yieldWork=async()=>{++yields;return !queued || autonomous.imageryJob.coarsening}
@@ -586,7 +587,7 @@ async function main() {
   const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
   let streamRounds = 0, targetRounds = 60, progressCount = 0, dataAt = null
   const streamAbi = Object.assign({}, abi, {
-    getUpdateState: () => ({meshRevision: 1}), getMeshResources: () => [target(1)],
+    getUpdateState: () => ({modelRevision: 1}), getMeshResources: () => [target(1)],
     submitRecord() { dataAt = streamRounds },
     async planImageryAsync(draws) {
       return {draws, levels: new Set(), quality: {
@@ -598,7 +599,7 @@ async function main() {
   install(streamScope, {abi: streamAbi})
   const client = new TerrainWorkerClient(streamWorker, {})
   try {
-    await client.send({type: 'initialize', protocol: 'terra.worker.v3'})
+    await client.send({type: 'initialize', protocol: 'terra.worker.v4'})
     await client.send({type: 'call',method: 'loadManifest',args: [{radius:6378000}]})
     await client.send(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
     const request = Object.assign({type: 'imagery', sequence: 1, imagery, stream: true}, view)

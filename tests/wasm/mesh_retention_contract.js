@@ -33,7 +33,18 @@ module.exports = async function verifyRetention(abi, worker) {
   assert.strictEqual(frames.presented.draws.length, 4)
   const previous = Array.from(frames.presented.resources.keys())
   await abi.setPlanarLevel(0)
+  const publishedRevision = frames.presented.updateState.modelRevision
+  const advance = async () => {
+    const value = await abi.advanceTerrain(0.005, budget)
+    return worker ? value.progress : value
+  }
+  const model = await advance()
+  assert(model.modelRevision > publishedRevision, 'Background topology did not advance its own model version')
+  assert.strictEqual((await advance()).modelRevision, model.modelRevision, 'Stable background work changed model identity')
+  if (!worker) assert.strictEqual(abi.getUpdateState().modelRevision, publishedRevision,
+    'Model advancement rewrote the immutable candidate version')
   const cut = await read(), sequence = cut.frame.sequence
+  assert.strictEqual(cut.updateState.modelRevision, model.modelRevision)
   assert.strictEqual(cut.draws.length, 2)
   assert(previous.every(id => !cut.resources.has(id)), 'Fixture did not replace the old topology')
   const displayed = frames.presented.draws.slice(1).concat(cut.draws.slice(0,1))
