@@ -1083,7 +1083,7 @@ class TerraWebGlRenderer {
 
   setPaused(paused) {
     this.paused = Boolean(paused)
-    if (this.paused) this.cancelPartitionTask()
+    if (this.paused) { this.cancelPartitionTask(); this.clearReplacement() }
     this.textures.setPaused(paused)
     if (!this.paused) this.requestRender()
   }
@@ -1774,7 +1774,7 @@ class TerraWebGlRenderer {
   }
 
   currentTargetGeometryReady() {
-    return this.selectionEvaluated() && Boolean(this.current && this.current.draws.some(draw =>
+    return Boolean(this.current && this.current.draws.some(draw =>
       !(draw.flags & DRAW_FLAG_COVERAGE))) &&
       this.missingCurrentGeometryCount() === 0 &&
       this.omittedCurrentGeometryCount() === 0
@@ -1945,7 +1945,7 @@ class TerraWebGlRenderer {
 
   localReplacementSurface() {
     const displayed = this.displaySurface, current = this.current
-    if (!displayed || displayed.current === current || !this.selectionEvaluated() ||
+    if (!displayed || displayed.current === current ||
         current.frame.coverageComplete === false || displayed.useGeometryCoverage ||
         !current.meshResources || !displayed.current.meshResources ||
         current.indices !== displayed.current.indices ||
@@ -1959,13 +1959,22 @@ class TerraWebGlRenderer {
       this.replacement = {current, committed: new Set(), task:
         createReplacementTask(displayed.current, current,
           Boolean(this.options.textureDescriptor && this.options.textureDescriptor.kind === 'global-geodetic'))}
+      const plan = this.replacement
+      // Preparing a boundary transaction must progress while the GPU is busy.
+      // Selection freshness describes demand, not the validity of this retained
+      // immutable cut. Only the actual old/new boundaries authorize mixing.
+      plan.task.run().then(groups => {
+        if (this.replacement !== plan) return
+        plan.groups = groups; plan.task = null
+        this.requestRender()
+      }, error => {
+        if (this.replacement !== plan) return
+        plan.task = null
+        this.onDiagnostic('surface_replacement_failed', {message: error.message})
+      })
     }
     const plan = this.replacement
-    if (plan.task) {
-      const result = plan.task.step()
-      if (!result.done) { this.requestRender(); return displayed }
-      plan.groups = result.value; plan.task = null
-    }
+    if (plan.task) return displayed
     if (!plan.groups) return displayed
     const blocked = new Set()
     ;(this.mode === 'texture' ? this.presentationDraws(this.renderDraws, false) : []).forEach(draw => {

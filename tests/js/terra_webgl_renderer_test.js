@@ -724,7 +724,7 @@ function testSubmittedSurfaceClipping() {
   assert.strictEqual(empty.resources.size, 0)
 }
 
-function testLocalGeometryReplacement(coupled = false, changeGeneration = false) {
+async function testLocalGeometryReplacement(coupled = false, changeGeneration = false, scanning = false) {
   const {patch, surface} = require('./terrain_surface_fixture')
   const canvas = new FakeCanvas(new FakeGl()), receipts = [], submissions = [], local = [], snapshots = []
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
@@ -746,7 +746,7 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
   // One patch is 300 bytes. The old cut and one replacement fit, both do not.
   const publish = (sequence, value) => renderer.setMeshFrame(
     Object.assign(frame(), {sequence, coverageComplete: true}), value.draws,
-    value.meshResources, old.indices, {meshRevision: sequence, pendingPriorityUpdateCount: 0,
+    value.meshResources, old.indices, {meshRevision: sequence, pendingPriorityUpdateCount: scanning ? 1 : 0,
       workerGeneration: changeGeneration ? sequence : 1})
   const gl = canvas.gl, bindBuffer = gl.bindBuffer, attrib = gl.vertexAttribPointer, issue = gl.drawElements
   let bound, position, drawnBuffers = []
@@ -762,6 +762,9 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
   try {
     publish(1, old); renderer.render()
     assert.deepStrictEqual(receipts, [1])
+    assert.strictEqual(renderer.displaySurface.useGeometryCoverage, false,
+      'A resident retained cut was mislabeled coarse because selection was still scanning')
+    if (scanning) assert.strictEqual(renderer.stats().quality.terrainSelectionCurrent, false)
     const previousSurface = renderer.renderedSurface
     publish(2, next)
     if (!coupled && !changeGeneration && renderer.localReplacementSurface) {
@@ -770,7 +773,7 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
       renderer.setDebugOptions({webglErrors: true})
       gl.drawElements = function () { drawElements.apply(this, arguments); drawing = true }
       gl.getError = () => drawing ? 0x0502 : 0
-      for (let i = 0; i < 30; ++i) { drawing = false; renderer.render() }
+      for (let i = 0; i < 30; ++i) { drawing = false; renderer.render(); await settle() }
       assert.strictEqual(renderer.stats().transition.localReplacement.submitted, 0,
         'Rejected GPU submission committed local ownership')
       assert.deepStrictEqual(submissions, [[51, 52]], 'Rejected partial surface reached ground queries')
@@ -780,7 +783,7 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
       renderer.setDebugOptions({webglErrors: false})
     }
     for (let i = 0; i < 30 && !submissions.some(ids => ids.includes(53)); ++i) {
-      drawnBuffers = []; renderer.render()
+      drawnBuffers = []; renderer.render(); await settle()
     }
     if (coupled || changeGeneration) {
       assert.deepStrictEqual(submissions, [[51, 52]], 'A dependent boundary was torn by partial replacement')
@@ -1377,6 +1380,62 @@ function testBoundedGpuFrames() {
   assert.strictEqual(gl.syncs.size, 0, 'Destroy retained a frame-only completion handle')
 }
 
+async function testReplacementPreparation() {
+  const {patch, surface} = require('./terrain_surface_fixture')
+  const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
+  for (const cancel of [null, 'pause', 'reset', 'loss', 'destroy']) {
+    const old = surface([patch(51, lower, undefined, 4), patch(52, upper, undefined, 4)])
+    const next = surface([patch(53, lower, undefined, 4), patch(54, upper, undefined, 4)])
+    const gl = new AsyncGl(), receipts = [], local = []
+    const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
+      mode: 'height', managedResources: true, geometryCacheBytes: 900,
+      urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence),
+      onSurfaceSubmitted: (value, partial) => { if (partial) local.push(value) }
+    })
+    const publish = (sequence, value) => renderer.setMeshFrame(Object.assign(frame(), {
+      sequence, coverageComplete: true}), value.draws, value.meshResources, old.indices,
+      {meshRevision: sequence, workerGeneration: 1, pendingPriorityUpdateCount: 1})
+    try {
+      publish(1, old)
+      await waitUntil('Initial cut did not submit', () => {
+        gl.complete(); renderer.render(false)
+        return receipts.includes(1)
+      })
+      publish(2, next); gl.complete(); renderer.render(false)
+      const plan = renderer.replacement, task = plan && plan.task, commands = gl.calls.length
+      assert(task && renderer.pendingSubmission)
+      if (cancel) {
+        // A cooperative continuation must not resurrect a cancelled plan.
+        if (cancel === 'pause') renderer.setPaused(true)
+        else if (cancel === 'reset') renderer.resetWorker()
+        else if (cancel === 'loss') renderer.contextWasLost()
+        else renderer.destroy()
+        assert(task.done && !renderer.replacement, 'Cancellation retained boundary ownership')
+        await settle()
+        assert.strictEqual(renderer.replacement, null, 'A cancelled result was adopted')
+        if (cancel === 'loss') gl.syncs.clear() // Browser invalidates context handles.
+      } else {
+        await waitUntil('Boundary preparation waited for an unfinished GPU submission', () => !plan.task)
+        assert.strictEqual(gl.calls.length, commands, 'Boundary preparation issued GL work')
+        assert.strictEqual(plan.groups.length, 2)
+        assert.deepStrictEqual(receipts, [1], 'Preparation falsely acknowledged display')
+        assert.strictEqual(local.length, 0)
+        gl.complete(); renderer.render(false)
+        assert(local.some(value => value.meshResources.has(53) && value.meshResources.has(52)),
+          'A prepared independent group did not publish after GPU admission')
+        assert.deepStrictEqual(receipts, [1])
+        await waitUntil('Remaining group failed to use released capacity', () => {
+          gl.complete(); renderer.render(false)
+          return receipts.includes(2)
+        })
+      }
+    } finally { renderer.destroy() }
+    await settle()
+    assert.strictEqual(gl.syncs.size, 0)
+    assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
+  }
+}
+
 function testAsynchronousUploads() {
   const gl = new AsyncGl(), canvas = new FakeCanvas(gl), receipts = []
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
@@ -1510,6 +1569,7 @@ function testAsynchronousUploads() {
 
 async function main() {
   testBoundedGpuFrames()
+  await testReplacementPreparation()
   await testIndependentImageryRoots(true)
   await testIndependentImageryRoots(false)
   testSubmittedSurfaceClipping()
@@ -1524,9 +1584,11 @@ async function main() {
   await testWorkerFinePresentationContinuity(true, true)
   await testCoarseGeometryAdmission()
   await testCoarseGeometryAdmission(true)
-  testLocalGeometryReplacement()
-  testLocalGeometryReplacement(true)
-  testLocalGeometryReplacement(false, true)
+  await testLocalGeometryReplacement()
+  await testLocalGeometryReplacement(true)
+  await testLocalGeometryReplacement(false, true)
+  await testLocalGeometryReplacement(false, false, true)
+  await testLocalGeometryReplacement(true, false, true)
   await testSameCameraDemandContinuity()
   await testPanPartitionCoverage()
   assert.strictEqual(rendererModule.isPowerOfTwo(256), true)

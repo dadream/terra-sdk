@@ -556,6 +556,71 @@
     }
   }
 
+  async function verifyLocalPreparation() {
+    const surface = document.createElement('canvas')
+    surface.width = surface.height = 256
+    const gl = surface.getContext('webgl2', {alpha: false, depth: true, stencil: true})
+    const receipts = [], local = []
+    const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {gl, mode: 'height',
+      heightRange: [0, 0.5], managedResources: true, geometryCacheBytes: 240,
+      urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence),
+      onSurfaceSubmitted: (value, partial) => { if (partial) local.push(value) }})
+    renderer.textures.scheduler.pause()
+    const waitSync = gl.clientWaitSync.bind(gl), drawElements = gl.drawElements.bind(gl)
+    let held = false, draws = 0
+    gl.clientWaitSync = (...args) => held ? gl.TIMEOUT_EXPIRED : waitSync(...args)
+    gl.drawElements = (...args) => { ++draws; return drawElements(...args) }
+    const indices = new Uint16Array([1,0,2,0,3,0,1])
+    const patch = (id, upper, height) => {
+      const corners = upper ? [[1,1],[0,1],[1,0]] : [[0,0],[1,0],[0,1]]
+      const centre = upper ? 2 / 3 : 1 / 3
+      const points = [[centre,centre]].concat(corners)
+      return {draw: {resourceId:id, flags:0, key:{level:0,i:1,j:2,k:3}, fragment:upper ? 1 : 0,
+        textureNode:{level:0,root:0,column:0,row:0}, texture:{level:0,matrix:0,column:0,row:0},
+        origin:[0,0,0], firstVertex:0, vertexCount:4, firstIndex:0,indexCount:7},
+      resource:{resourceId:id, positions:new Float32Array(points.flatMap((p,i)=>
+        [p[0]*1.6-0.8,p[1]*1.6-0.8,i ? 0 : height])), textureUv:new Float32Array(points.flat())}}
+    }
+    const publish = (sequence, patches) => renderer.setMeshFrame({sequence,coverageComplete:true,
+      projectionView:new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),cameraPosition:[10,20,30]},
+      patches.map(p=>p.draw),new Map(patches.map(p=>[p.draw.resourceId,p.resource])),indices,
+      {meshRevision:sequence,workerGeneration:1,pendingPriorityUpdateCount:1})
+    const pixel = (x,y) => {const p=new Uint8Array(4);gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);return Array.from(p)}
+    try {
+      publish(1,[patch(1,false,0),patch(2,true,0)])
+      await waitFor('retained scan cut',()=>{renderer.render();return receipts.includes(1)},10000)
+      await renderForReadback(renderer)
+      const beforeLower=pixel(96,96), beforeUpper=pixel(160,160)
+      check('retained_cut_geometry_ready', !renderer.displaySurface.useGeometryCoverage &&
+        !renderer.currentSelectionReady(), 'Resident geometry stays usable while terrain priorities remain pending')
+      publish(2,[patch(3,false,0.3),patch(4,true,0.3)])
+      await waitFor('boundary task started',()=>{renderer.render();return renderer.replacement && renderer.replacement.task},10000)
+      held=true
+      const beforeDraws=draws, plan=renderer.replacement
+      await waitFor('boundary task while GPU pending',()=>!plan.task,10000)
+      check('local_preparation_without_gpu',draws===beforeDraws && renderer.pendingSubmission &&
+        plan.groups.length===2 && local.length===0 && receipts.length===1,
+        'CPU dependencies completed behind an unfinished submission without issuing draws or receipts')
+      held=false
+      await waitFor('local group submitted',()=>{const result=renderer.render();return result && local.length},10000)
+      const lower=pixel(96,96), upper=pixel(160,160)
+      check('local_preparation_pixels',local[0].meshResources.has(3) && local[0].meshResources.has(2) &&
+        lower.some((v,i)=>Math.abs(v-beforeLower[i])>10) && upper.every((v,i)=>v===beforeUpper[i]) &&
+        receipts.length===1,JSON.stringify({beforeLower,beforeUpper,lower,upper}))
+      await waitFor('local preparation complete receipt',()=>{renderer.render();return receipts.includes(2)},10000)
+      check('local_preparation_capacity',renderer.geometry.maximumBytes===240 &&
+        renderer.geometry.bytes<=240 && !renderer.geometryPinnedKeys.has('mesh:1'),
+        'The second group reused capacity released by the submitted first group')
+    } finally {
+      gl.clientWaitSync=waitSync;gl.drawElements=drawElements
+      renderer.destroy()
+      check('local_preparation_cleanup',!renderer.replacement && !renderer.pendingSubmission &&
+        renderer.resourceLedger.stats().bytes===0,'Boundary tasks and GPU resources were released')
+      const lose=gl.getExtension('WEBGL_lose_context');if(lose)lose.loseContext()
+      surface.remove()
+    }
+  }
+
   async function verifyIndependentImageryRoots(contextType) {
     const surface = document.createElement('canvas')
     surface.width = surface.height = 256
@@ -934,6 +999,7 @@
     await verifyNearCameraPixels(wasm.module)
     await verifyNearCameraPixels(wasm.module, 'webgl')
     await verifyGpuFrameAdmission()
+    await verifyLocalPreparation()
     await verifyIndependentImageryRoots('webgl2')
     await verifyIndependentImageryRoots('webgl')
     await verifyPanPixels()

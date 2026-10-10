@@ -1495,3 +1495,107 @@ retirement or receipt failure appeared. Evidence is under
 18766 with linger enabled; browsers, test containers, profiles and the temporary
 display were removed. No application/service update was deployed to 49. The full
 P0–P4 upgrade remains in progress.
+
+## Terrain handoff independent of selection and GPU progress
+
+A bounded probe of the deployed `aea2f42` renderer found 375 callbacks with a
+candidate different from the display owner. The local-replacement guard rejected
+180 solely for the display's coarse-coverage flag, 34 solely for unfinished
+selection, and 130 for both; only 31 passed those guards. This is an observation
+of one live replay, not a population estimate or a timing benchmark. The probe
+and its control-plane cleanup are under `viewer_verify_output/handoff_preparation/`.
+
+Two separate dependencies amplified the full-candidate barrier. First,
+`currentTargetGeometryReady()` required the priority scan to finish even when
+all meshes of the immutable retained cut were resident. That mislabeled an
+otherwise complete displayed mesh as coarse coverage, blocking local replacement
+by the next candidate. Second, dependency preparation advanced eight iterator
+steps only during an admitted render callback. With one GPU submission in flight,
+each CPU preparation slice inherited GPU completion latency.
+
+Geometry admission now tests the actual mesh resources and omitted fragments.
+Selection freshness remains a separate requirement for quality/readiness and
+continues to enable stencil-backed root coverage for newly exposed pixels.
+Unfinished priorities no longer prevent boundary-safe local replacement. Native
+`retained_cut()` preserves the previously published cut while priority scanning
+continues; height changes are still checked against the actual boundary
+polylines. The desktop separation between refinement and `update_swap_cuts()`
+informs this distinction; this does not import its Qt threading model.
+
+The existing cancellable `CooperativeTask` now runs boundary preparation across
+host event-loop turns, independently of subsequent GPU completions. Its result
+wakes rendering once and never issues a draw or a receipt itself. The renderer
+retains one plan for its current candidate. Pause, Worker reset, context loss,
+destruction invalidate that plan; rendering also discards it when its candidate
+changes. Late promise results cannot reinstate an invalidated plan. A preparation failure reports `surface_replacement_failed`
+and leaves full-cut handoff available. Actual coarse-only displays, incompatible
+index layouts/Worker generations, invalid boundaries and changed shared edges
+retain their existing conservative rules.
+
+The regression contracts use a pending priority scan and a memory allowance for
+the old two-patch cut plus just one replacement. They verify that independently
+ready terrain can appear without falsely reporting the current selection ready,
+and that changed common edges remain atomic. Another contract holds GPU
+completion while boundary preparation finishes, then permits a real submission
+and checks that the second group uses capacity released by the first. All four
+cancellation paths reject the delayed preparation result. The previous renderer
+fails the resident-cut classification assertion; removing only the selection
+guards still fails independent preparation behind a held GPU submission.
+
+This increment does not remove the single complete native candidate or prove a
+hard CPU slice bound. Per-patch boundary processing and per-line event sorting
+remain indivisible work. Actual coarse-only displays, large connected boundary
+changes and a slow individual GPU frame can still delay handoff. Multiple
+independent versions, complete ownership accounting and device-level smoothness
+remain part of the P0–P4 upgrade.
+
+The final source and distributed contracts passed the complete baseline (reusing
+only the unchanged full native build), SDK/native/Wasm checks, desktop viewer/nav3d
+checks and SDK release gate with zero compiler warnings. Real WebGL passed 178
+checks in 189.559 seconds. Its constrained two-region fixture reads the initial
+color `[20,71,107,255]` in both regions; after the first local submission the
+ready region is `[105,166,90,255]` while its neighbour remains
+`[20,71,107,255]`. The other group then completes using the same 240-byte geometry
+allowance. A held completion-observation boundary is a protocol fixture, not a
+hardware latency benchmark. Core size is 524,278 bytes under the unchanged
+524,288-byte limit (only 10 bytes of headroom); Wasm remains 179,267 bytes, ABI 8,
+with the preceding SHA-256. Future feature growth requires reducing duplicate
+responsibilities or optional packaging, not silently increasing the size cap.
+
+The updated local service passed bounded roam/flight/oblique replays with zero
+reported blank/missing samples and 21/4/12 complete terrain publications. Local
+replacement with at least one submitted group appeared in 19/14/2 samples;
+flight reached 135 of 136 groups submitted. These counters include unchanged
+retained groups and repeated observations, so they are **not** counts of newly
+replaced terrain regions. The host retirement ledger recorded 20 actually retired
+old meshes (858,000 array bytes) across the replay. Sampled flight state still had
+134 groups submitted while 140 through 94 candidate geometries remained missing:
+the few remaining dependency groups can dominate complete-frame handoff.
+
+Camera-to-submit P95 was 86.3/383.8/53.6 ms and maximum sampled complete-handoff
+wait was 2.295/4.807/1.211 seconds. The same instrumented preceding-version probe
+had flight P95 303.8 ms and handoff wait 5.302 seconds; the earlier uninstrumented
+validation had 242.4 ms and 3.112 seconds. The present replay therefore supplies
+**no general latency improvement claim** and does not pass industrial smoothness
+acceptance. Work/caches and software-GL scheduling differ, and a partial display
+transaction alone does not bound a single frame or the largest dependency group.
+Selection caught up in 2.909 seconds; imagery converged in a further 18.318 seconds
+to 1.1465 px against 1.25 px. Terrain remained budget limited. Managed payload
+high-water was 146,096,151 bytes, not total process memory. Three retained terrain
+HTTP 404 diagnostics remained; there were no retained rendering, allocation,
+retirement or receipt failures.
+
+A remaining architectural coupling is `currentGeometryReady()`'s use of the
+imagery coarsening/current-plan flags to admit coarse terrain before all detail
+uploads. Further work must establish a CBDAM geometric-error admission decision
+for the live view, independently of imagery demand freshness, while preserving
+stencil coverage and submitted texture transitions. Removing that guard without
+a terrain-quality proof would repeat the earlier flattening/panning regressions.
+This, larger connected replacement groups and independent version ownership
+remain priorities; the P0–P4 goal is not complete.
+
+The manual systemd service is active on port 18766 with linger enabled. Browser,
+Worker and Wasm artifacts match the checked worktree. Test-owned browsers,
+containers, profiles and the temporary display were removed. No application or
+service deployment to 49 occurred. Evidence is under
+`viewer_verify_output/handoff_preparation/`.
