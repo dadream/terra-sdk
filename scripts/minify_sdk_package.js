@@ -5,8 +5,15 @@ const terser = require('terser')
 async function main() {
   const directory = process.argv[2]
   if (!directory) throw new Error('SDK utilities directory is required')
-  for (const name of fs.readdirSync(directory).filter(name => name.endsWith('.js')).sort()) {
-    const file = path.join(directory, name)
+  function files(dir) {
+    return fs.readdirSync(dir).sort().reduce((result, name) => {
+      const file = path.join(dir, name)
+      if (fs.statSync(file).isDirectory()) result.push(...files(file))
+      else if (name.endsWith('.js')) result.push(file)
+      return result
+    }, [])
+  }
+  for (const file of files(directory)) {
     // Rename lexical locals only. Public properties, exported names, function
     // names and evaluation order are preserved; no optimizing transforms.
     const result = await terser.minify(fs.readFileSync(file, 'utf8'), {
@@ -14,7 +21,7 @@ async function main() {
       output: { comments: /^!|@preserve|@license|@cc_on/ }
     })
     if (result.error) throw result.error
-    if (!result.code) throw new Error(`Empty SDK module: ${name}`)
+    if (!result.code) throw new Error(`Empty SDK module: ${file}`)
     fs.writeFileSync(file, result.code + '\n')
   }
 }

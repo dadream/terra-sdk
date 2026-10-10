@@ -39,65 +39,7 @@ function cmakeVersion() {
   return match[1]
 }
 
-function browserBundle() {
-  const modules = [
-    ['./terra_wasm', 'apps/miniprogram/utils/terra_wasm.js'],
-    ['./terra_globe_common', 'apps/miniprogram/utils/terra_globe_common.js'],
-    ['./terra_webgl_renderer', 'apps/miniprogram/utils/terra_webgl_renderer.js'],
-    ['./terra_surface_plan', 'apps/miniprogram/utils/terra_surface_plan.js'],
-    ['./terra_mesh_frames', 'apps/miniprogram/utils/terra_mesh_frames.js'],
-    ['./terra_imagery_pyramid', 'apps/miniprogram/utils/terra_imagery_pyramid.js'],
-    ['./terra_imagery_presentation', 'apps/miniprogram/utils/terra_imagery_presentation.js'],
-    ['./terra_imagery_adapter', 'apps/miniprogram/utils/terra_imagery_adapter.js'],
-    ['./terra_texture_tiles', 'apps/miniprogram/utils/terra_texture_tiles.js'],
-    ['./terra_imagery_frontier', 'apps/miniprogram/utils/terra_imagery_frontier.js'],
-    ['./terra_camera_snapshot', 'apps/miniprogram/utils/terra_camera_snapshot.js'],
-    ['./terra_ground', 'apps/miniprogram/utils/terra_ground.js'],
-    ['./terra_worker_client', 'apps/miniprogram/utils/terra_worker_client.js'],
-    ['./terra_worker_host', 'apps/miniprogram/utils/terra_worker_host.js'],
-    ['./terra_globe_runtime', 'apps/miniprogram/utils/terra_globe_runtime.js'],
-    ['./terra_interaction_controller',
-      'apps/miniprogram/utils/terra_interaction_controller.js'],
-    ['./terra_camera_motion',
-      'apps/miniprogram/utils/terra_camera_motion.js'],
-    ['./terra_viewer', 'apps/miniprogram/utils/terra_viewer.js'],
-    ['./terra_imagery_profiles',
-      'apps/miniprogram/utils/terra_imagery_profiles.js']
-  ]
-  const wrapped = modules.map(([id, relativePath]) => {
-    const source = fs.readFileSync(path.join(root, relativePath), 'utf8')
-    return `${JSON.stringify(id)}: function (require, module, exports) {\n` +
-      `${source}\n}`
-  }).join(',\n')
-  return `(function (global) {
-  'use strict'
-  const modules = {
-${wrapped}
-  }
-  const cache = {}
-  function localRequire(id) {
-    if (!Object.prototype.hasOwnProperty.call(modules, id)) {
-      throw new Error('Unknown Terra browser module: ' + id)
-    }
-    if (!cache[id]) {
-      const module = { exports: {} }
-      cache[id] = module
-      modules[id](localRequire, module, module.exports)
-    }
-    return cache[id].exports
-  }
-  global.TerraWebSdk = {
-    common: localRequire('./terra_globe_common'),
-    worker: localRequire('./terra_worker_host'),
-    imagery: localRequire('./terra_imagery_profiles'),
-    runtime: localRequire('./terra_globe_runtime'),
-    viewer: localRequire('./terra_viewer'),
-    wasm: localRequire('./terra_wasm'),
-    webgl: localRequire('./terra_webgl_renderer')
-  }
-})(typeof self !== 'undefined' ? self : window)
-`
-}
+const { browserBundle, workerBundle } = require('./sdk_modules')
 
 removeTree(output)
 fs.mkdirSync(path.join(output, 'assets'), { recursive: true })
@@ -118,7 +60,7 @@ const copies = [
 copies.forEach(([source, destination]) => copyFile(source, destination))
 
 const bundlePath = path.join(output, 'assets', 'terra_browser_bundle.js')
-fs.writeFileSync(bundlePath, browserBundle(), 'utf8')
+fs.writeFileSync(bundlePath, browserBundle(root), 'utf8')
 const assetRevision = crypto.createHash('sha256')
   .update(fs.readFileSync(path.join(output, 'site.js')))
   .update(fs.readFileSync(path.join(output, 'styles.css')))
@@ -156,8 +98,7 @@ fs.writeFileSync(path.join(output, 'demo', 'index.html'),
   'content="0;url=/demo/globe/"><title>Terra Demo</title>\n', 'utf8')
 
 fs.writeFileSync(path.join(output, 'assets', 'terra_worker.js'),
-  `importScripts('./terra_browser_bundle.js?v=${assetRevision}');\n` +
-  'TerraWebSdk.worker.install(self);\n', 'utf8')
+  workerBundle(root), 'utf8')
 
 const version = cmakeVersion()
 const releasePath = path.join(root, 'workspace_old/package/release',

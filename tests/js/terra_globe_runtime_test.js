@@ -1,0 +1,1058 @@
+const assert = require('assert')
+
+const common = require('../../sdk/js/core/terra_globe_common')
+const runtimeModule = require('../../adapters/wasm/terra_globe_runtime')
+const imageryProfiles = require('../../sdk/js/imagery/terra_imagery_profiles')
+
+const recordRequest = {
+  kind: runtimeModule.REQUEST_ROOT,
+  key: { level: 0, i: 0, j: 134217728, k: 134217728 }
+}
+
+function manifest() {
+  return {
+    schema: 'terra.dataset-manifest',
+    schema_version: 1,
+    dataset_id: 'globe',
+    format_version: 1,
+    patch_dim: 64,
+    height_scale: 1,
+    transform: {
+      kind: 'cylindrical',
+      bounds: [[-180, -90], [180, 90]],
+      radius: 6378000
+    },
+    endpoints: {
+      root: '/terra/v1/datasets/globe/root/{i}/{j}/{k}',
+      detail: '/terra/v1/datasets/globe/detail/{i}/{j}/{k}'
+    },
+    textures: [{
+      id: 'blue-marble',
+      kind: 'global-geodetic',
+      url_template: 'https://tiles.example/{z}/{x}/{y}.jpg',
+      matrix_level_offset: 0,
+      maximum_level: 8
+    }]
+  }
+}
+
+function payload() {
+  return new Uint8Array([1, 2, 3, 4, 5])
+}
+
+function response(bytes) {
+  return {
+    statusCode: 200,
+    data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    header: {
+      'Content-Length': String(bytes.byteLength),
+      'X-Terra-Checksum': `fnv1a64:${common.fnv1a64(bytes)}`
+    }
+  }
+}
+
+function identity() {
+  return new Float64Array([
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1
+  ])
+}
+
+class FakeAbi {
+  constructor() {
+    this.loadedManifest = null
+    this.viewports = []
+    this.cameras = []
+    this.targets = []
+    this.submissions = []
+    this.failures = []
+    this.retryRecords = []
+    this.updateCount = 0
+    this.cameraSnapshotCount = 0
+    this.destroyed = false
+  }
+
+  loadManifest(value) {
+    this.loadedManifest = value
+  }
+
+  setViewport(width, height, fovRadians) {
+    this.viewports.push({ width, height, fovRadians })
+  }
+
+  setCamera(value) {
+    this.cameras.push(Object.assign({}, value))
+  }
+
+  setGlobeTarget(longitudeDegrees, latitudeDegrees) {
+    this.targets.push({ longitudeDegrees, latitudeDegrees })
+  }
+
+  getCameraSnapshot() {
+    this.cameraSnapshotCount += 1
+    return {
+      cameraPosition: [4, 5, 6],
+      projectionView: identity()
+    }
+  }
+
+  update() {
+    this.updateCount += 1
+    return {
+      sequence: this.updateCount,
+      patchCount: 1,
+      requestCount: this.getRequests().length,
+      loadedRecordCount: this.submissions.length,
+      failedRecordCount: this.failures.length,
+      drawCount: 0,
+      vertexCount: 0,
+      decisionsComplete: true,
+      cameraPosition: [1, 2, 3],
+      projectionView: identity()
+    }
+  }
+
+  getRequests() {
+    return this.submissions.length ? [] : [recordRequest]
+  }
+
+  getDrawRanges() {
+    return []
+  }
+
+  getPositions() {
+    return new Float32Array(0)
+  }
+
+  getTextureUv() {
+    return new Float32Array(0)
+  }
+
+  getIndices() {
+    return new Uint16Array(0)
+  }
+
+  submitRecord(kind, key, bytes) {
+    this.submissions.push({ kind, key, bytes: Array.from(bytes) })
+  }
+
+  failRecord(kind, key) {
+    this.failures.push({ kind, key })
+  }
+
+  retryRecord(kind, key) {
+    this.retryRecords.push({ kind, key })
+  }
+
+  destroy() {
+    this.destroyed = true
+  }
+}
+
+class FakeRenderer {
+  constructor(options) {
+    this.options = options
+    this.frames = []
+    this.budgets = []
+    this.resizes = []
+    this.cameraFrames = []
+    this.interactionStates = []
+    this.renderCount = 0
+    this.destroyed = false
+    this.contextLost = false
+  }
+
+  capabilities() {
+    return { maxTextureSize: 2048, maxVertexAttribs: 8, version: 'fake' }
+  }
+
+  setBudget(value) {
+    this.budgets.push(value)
+  }
+
+  resize(width, height) {
+    this.resizes.push({ width, height })
+  }
+
+  setFrame(frame, draws, positions, textureUv, indices) {
+    this.frames.push({ frame, draws, positions, textureUv, indices })
+  }
+
+  setCameraFrame(snapshot) {
+    this.cameraFrames.push(snapshot)
+  }
+
+  setInteractionActive(active) {
+    this.interactionStates.push(active)
+  }
+
+  render() {
+    this.renderCount += 1
+    return { submitted: 0, queued: 0 }
+  }
+
+  stats() {
+    return {
+      geometry: { entries: 0, bytes: 0 },
+      textures: { entries: 0, bytes: 0, active: 0, queued: 0 },
+      draws: { submitted: 0, queued: 0 }
+    }
+  }
+
+  destroy() {
+    this.destroyed = true
+  }
+}
+
+function canvas() {
+  return {
+    width: 0,
+    height: 0,
+    requestAnimationFrame(callback) {
+      callback()
+      return 1
+    }
+  }
+}
+
+async function settle(turns) {
+  for (let index = 0; index < (turns || 1); ++index) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+}
+
+async function createRuntime(options) {
+  let renderer = null
+  const runtime = await runtimeModule.TerraGlobeRuntime.create(Object.assign({
+    canvas: canvas(),
+    manifest: manifest(),
+    serviceOrigin: 'https://terrain.example',
+    terrainRefreshBatchMs: 0,
+    terrainRefreshMaximumDelayMs: 0,
+    viewport: { width: 1280, height: 720, devicePixelRatio: 2 },
+    rendererFactory(node, rendererOptions) {
+      renderer = new FakeRenderer(rendererOptions)
+      return renderer
+    }
+  }, options))
+  return { runtime, renderer }
+}
+
+function testTerrainRequestOrdering() {
+  const fine = {
+    kind: runtimeModule.REQUEST_DETAIL,
+    key: { level: 8, i: 1, j: 2, k: 3 }
+  }
+  const root = {
+    kind: runtimeModule.REQUEST_ROOT,
+    key: { level: 0, i: 4, j: 5, k: 6 }
+  }
+  const coarse = {
+    kind: runtimeModule.REQUEST_DETAIL,
+    key: { level: 1, i: 7, j: 8, k: 9 }
+  }
+  const sameLevel = {
+    kind: runtimeModule.REQUEST_DETAIL,
+    key: { level: 1, i: 10, j: 11, k: 12 }
+  }
+  const requests = [fine, sameLevel, root, coarse]
+  assert.deepStrictEqual(runtimeModule.orderTerrainRequests(requests),
+    [root, fine, sameLevel, coarse])
+  assert.deepStrictEqual(requests, [fine, sameLevel, root, coarse])
+  assert(runtimeModule.terrainRequestPriority(root) >
+    runtimeModule.terrainRequestPriority(coarse))
+  assert.strictEqual(runtimeModule.terrainRequestPriority(coarse),
+    runtimeModule.terrainRequestPriority(fine))
+}
+
+function testGeographicCamera() {
+  const target = {
+    longitudeDegrees: 116.4074,
+    latitudeDegrees: 39.9042
+  }
+  const camera = runtimeModule.geographicCamera(
+    6378000, 1280, 720, 30 * Math.PI / 180, target)
+  assert.strictEqual(camera.yawRadians, 0)
+  assert.strictEqual(camera.tiltRadians, 0)
+  assert.strictEqual(camera.longitudeDegrees, target.longitudeDegrees)
+  assert.strictEqual(camera.latitudeDegrees, target.latitudeDegrees)
+  assert.throws(() => runtimeModule.geographicCamera(
+    6378000, 1280, 720, 0.5, { longitudeDegrees: 181, latitudeDegrees: 0 }),
+  /longitude/)
+  const defaultAtmosphere = runtimeModule.normalizeAtmosphereOptions()
+  assert.strictEqual(defaultAtmosphere.enabled, true)
+  assert.strictEqual(defaultAtmosphere.sunEnabled, true)
+  assert.strictEqual(defaultAtmosphere.fogEnabled, false)
+  assert.strictEqual(defaultAtmosphere.fogDensityMultiplier, 1)
+  const fog = runtimeModule.normalizeAtmosphereOptions({
+    fogEnabled: true, fogDensityMultiplier: 2.5
+  })
+  assert.strictEqual(fog.fogEnabled, true)
+  assert.strictEqual(fog.fogDensityMultiplier, 2.5)
+}
+
+async function testSuccessfulLoadAndControls() {
+  const abi = new FakeAbi()
+  const requests = []
+  const bytes = payload()
+  const initialTarget = {
+    longitudeDegrees: 116.4074,
+    latitudeDegrees: 39.9042
+  }
+  const result = await createRuntime({
+    abi,
+    initialTarget,
+    cameraSettleDelayMs: 5,
+    request(options) {
+      requests.push(options)
+      return { promise: Promise.resolve(response(bytes)), abort() {} }
+    }
+  })
+  await settle(4)
+
+  assert.strictEqual(abi.loadedManifest.datasetId, 'globe')
+  assert.strictEqual(requests.length, 1)
+  assert.strictEqual(requests[0].url,
+    'https://terrain.example/terra/v1/datasets/globe/root/0/134217728/134217728')
+  assert.strictEqual(abi.submissions.length, 1)
+  assert.deepStrictEqual(abi.submissions[0].bytes, Array.from(bytes))
+  assert.strictEqual(result.runtime.state().terrain.entries, 1)
+  assert.strictEqual(
+    result.runtime.state().frame.decisionsComplete, true)
+  assert.strictEqual(result.runtime.state().radiusMeters, 6378000)
+  assert.strictEqual(result.runtime.textureUrl({ level: 3, matrix: 3, row: 4, column: 5 }),
+    'https://tiles.example/3/5/4.jpg')
+
+  const initialCamera = Object.assign({}, result.runtime.camera)
+  assert.deepStrictEqual(abi.targets[0], initialTarget)
+  assert.strictEqual(initialCamera.tiltRadians, 0)
+  assert.strictEqual(initialCamera.yawRadians, 0)
+  assert.strictEqual(initialCamera.longitudeDegrees, 116.4074)
+  assert.strictEqual(initialCamera.latitudeDegrees, 39.9042)
+  assert.deepStrictEqual(result.runtime.getView(), {
+    schema: 'terra.view-state.v1',
+    mode: 'globe',
+    target: {
+      longitudeDegrees: 116.4074,
+      latitudeDegrees: 39.9042,
+      heightMeters: 0
+    },
+    rangeMeters: initialCamera.distance,
+    headingDegrees: 0,
+    tiltDegrees: 0
+  })
+  const previewUpdateCount = abi.updateCount
+  const previewFrameCount = result.renderer.frames.length
+  result.runtime.setInteractionActive(true)
+  result.runtime.applyInteraction({
+    headingDegrees: 2,
+    tiltDegrees: 1
+  })
+  result.runtime.applyInteraction({ headingDegrees: 3 })
+  result.runtime.scheduleRefresh()
+  await settle(2)
+
+  assert.strictEqual(abi.updateCount, previewUpdateCount)
+  assert.strictEqual(result.renderer.frames.length, previewFrameCount)
+  assert.strictEqual(abi.cameraSnapshotCount, 2)
+  assert.strictEqual(result.renderer.cameraFrames.length, 2)
+  assert.deepStrictEqual(result.renderer.interactionStates, [true])
+  assert.strictEqual(
+    result.runtime.state().performance.cameraPreview.count, 2)
+  result.runtime.setInteractionActive(false)
+  assert.strictEqual(abi.updateCount, previewUpdateCount)
+  assert.strictEqual(result.renderer.frames.length, previewFrameCount)
+  await settle(2)
+  assert.strictEqual(abi.updateCount, previewUpdateCount + 1)
+  assert.strictEqual(result.renderer.frames.length, previewFrameCount + 1)
+  assert.deepStrictEqual(result.renderer.interactionStates, [true, false])
+  assert(result.runtime.state().performance.fullUpdate.count > 0)
+
+  const continuousStart = abi.updateCount
+  result.runtime.setInteractionActive(true)
+  result.runtime.applyInteraction({ headingDegrees: 8, tiltDegrees: 8 })
+  await settle(150)
+  assert(abi.updateCount > continuousStart, 'Continuous look interaction must advance before release')
+  assert(abi.updateCount <= continuousStart + 2, 'Interaction updates must be coalesced')
+  const stationaryCount = abi.updateCount
+  await settle(160)
+  assert.strictEqual(abi.updateCount, stationaryCount, 'A stationary held gesture must not spin')
+  result.runtime.setInteractionActive(false)
+  await settle(2)
+
+  const debouncedUpdates = abi.updateCount
+  const debouncedSnapshots = abi.cameraSnapshotCount
+  for (let index = 0; index < 12; ++index) {
+    result.runtime.zoomBy(index % 2 === 0 ? 0.98 : 1.02)
+  }
+  assert.strictEqual(abi.updateCount, debouncedUpdates)
+  assert.strictEqual(abi.cameraSnapshotCount, debouncedSnapshots + 12)
+  assert.strictEqual(result.runtime.cameraPreviewDirty, true)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await settle(2)
+  assert.strictEqual(abi.updateCount, debouncedUpdates + 1)
+  assert.strictEqual(result.runtime.cameraRefreshTimer, null)
+  assert.strictEqual(result.runtime.cameraPreviewDirty, false)
+
+  const atomicUpdates = abi.updateCount
+  result.runtime.setView({
+    schema: 'terra.view-state.v1',
+    mode: 'globe',
+    target: {
+      longitudeDegrees: 120,
+      latitudeDegrees: 30,
+      heightMeters: 0
+    },
+    rangeMeters: initialCamera.distance * 0.9,
+    headingDegrees: 20,
+    tiltDegrees: 35
+  })
+  assert.strictEqual(abi.updateCount, atomicUpdates + 1)
+  assert.strictEqual(result.runtime.getView().tiltDegrees, 35)
+
+  const animationUpdates = abi.updateCount
+  const animationSnapshots = abi.cameraSnapshotCount
+  result.runtime.setView(Object.assign({}, result.runtime.getView(), {
+    headingDegrees: 30,
+    tiltDegrees: 40
+  }), { animate: true, durationMs: 48 })
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.strictEqual(abi.updateCount, animationUpdates + 1)
+  assert(abi.cameraSnapshotCount > animationSnapshots)
+  assert.strictEqual(result.runtime.getView().tiltDegrees, 40)
+
+  assert.throws(() => result.runtime.setView({
+    schema: 'terra.view-state.v1',
+    mode: 'globe',
+    target: { longitudeDegrees: 200, latitudeDegrees: 30 },
+    rangeMeters: initialCamera.distance,
+    headingDegrees: 0,
+    tiltDegrees: 0
+  }), /outside globe bounds/)
+  assert.strictEqual(result.runtime.camera.longitudeDegrees, 120)
+  result.runtime.reset()
+  result.runtime.applyCamera({ tiltDelta: -0.25, yawDelta: 0.5 })
+  assert.strictEqual(result.runtime.camera.tiltRadians, -0.25)
+  assert.strictEqual(result.runtime.camera.yawRadians, 0.5)
+  result.runtime.reset()
+  result.runtime.moveSurfacePixels(100, -50)
+  assert(result.runtime.camera.longitudeDegrees < initialCamera.longitudeDegrees)
+  assert(result.runtime.camera.latitudeDegrees < initialCamera.latitudeDegrees)
+  result.runtime.setTargetDegrees(120, 30)
+  assert.strictEqual(result.runtime.camera.longitudeDegrees, 120)
+  assert.strictEqual(result.runtime.camera.latitudeDegrees, 30)
+  result.runtime.focusInitialTarget()
+  assert.strictEqual(result.runtime.camera.distance, 6378000 * 1.45)
+  assert.strictEqual(result.runtime.camera.longitudeDegrees, 116.4074)
+  assert.strictEqual(result.runtime.camera.latitudeDegrees, 39.9042)
+  result.runtime.zoom(0.8)
+  assert(result.runtime.camera.distance < 6378000 * 1.45)
+  result.runtime.tilt45()
+  assert.strictEqual(result.runtime.camera.tiltRadians, -Math.PI / 4)
+  result.runtime.rotateYaw(0.5)
+  assert.strictEqual(result.runtime.camera.yawRadians, 0.5)
+  result.runtime.topDown()
+  assert.strictEqual(result.runtime.camera.tiltRadians, 0)
+  result.runtime.northUp()
+  assert.strictEqual(result.runtime.camera.yawRadians, 0)
+  result.runtime.reset()
+  assert.deepStrictEqual(result.runtime.camera, initialCamera)
+  result.runtime.resize({ width: 1600, height: 900, devicePixelRatio: 2 })
+  assert.strictEqual(result.runtime.scheduler.maximumConcurrent, 3)
+  assert(result.renderer.budgets.length >= 2)
+  assert.strictEqual(result.runtime.maximumTextureRequests, 4)
+  assert.strictEqual(result.renderer.options.maximumTextureRequests, 3)
+  assert.strictEqual(result.renderer.options.terrainBoundImagery, false)
+  assert.strictEqual(result.renderer.options.maximumTextureEntries, 256)
+  assert.strictEqual(result.renderer.budgets[
+    result.renderer.budgets.length - 1].maximumTextureRequests, 3)
+  assert.strictEqual(result.renderer.budgets[
+    result.renderer.budgets.length - 1].maximumTextureEntries, 256)
+  assert.strictEqual(result.runtime.retryFailed(), false)
+  result.runtime.destroy()
+  assert.strictEqual(abi.destroyed, true)
+  assert.strictEqual(result.renderer.destroyed, true)
+}
+
+async function testCloseRangePanUsesSurfaceScale() {
+  const abi = new FakeAbi()
+  const result = await createRuntime({
+    abi,
+    request() {
+      return { promise: Promise.resolve(response(payload())), abort() {} }
+    }
+  })
+  await settle(4)
+  const radius = result.runtime.manifest.radius
+  result.runtime.setView({
+    schema: 'terra.view-state.v1',
+    mode: 'globe',
+    target: {
+      longitudeDegrees: 120.6,
+      latitudeDegrees: 31.3,
+      heightMeters: 0
+    },
+    rangeMeters: radius + 15000,
+    headingDegrees: 0,
+    tiltDegrees: 0
+  })
+  const before = result.runtime.getView()
+  result.runtime.panBy({ xPixels: 96, yPixels: 40 })
+  const after = result.runtime.getView()
+  const longitudeDelta = Math.abs(after.target.longitudeDegrees -
+    before.target.longitudeDegrees)
+  const latitudeDelta = Math.abs(after.target.latitudeDegrees -
+    before.target.latitudeDegrees)
+  assert(longitudeDelta > 0.005)
+  assert(longitudeDelta < 0.05)
+  assert(latitudeDelta > 0.001)
+  assert(latitudeDelta < 0.05)
+  assert.strictEqual(after.rangeMeters, before.rangeMeters)
+
+  result.runtime.setView({
+    schema: 'terra.view-state.v1',
+    mode: 'globe',
+    target: before.target,
+    rangeMeters: radius + 15000,
+    headingDegrees: 0,
+    tiltDegrees: 0
+  })
+  const zoomTarget = result.runtime.getView()
+  result.runtime.zoomBy(1.25, { anchor: { x: 960, y: 360 } })
+  const zoomedOut = result.runtime.getView()
+  assert(Math.abs((zoomedOut.rangeMeters - radius) - 18750) < 0.000001)
+  assert(Math.abs(zoomedOut.target.longitudeDegrees -
+    zoomTarget.target.longitudeDegrees) < 0.02)
+  result.runtime.zoomBy(0.8, { anchor: { x: 960, y: 360 } })
+  const zoomedBack = result.runtime.getView()
+  assert(Math.abs((zoomedBack.rangeMeters - radius) - 15000) < 0.000001)
+  assert(Math.abs(zoomedBack.target.longitudeDegrees -
+    zoomTarget.target.longitudeDegrees) < 0.000001)
+
+  result.runtime.applyInteraction({ zoomScale: 2 })
+  assert(Math.abs((result.runtime.getView().rangeMeters - radius) -
+    30000) < 0.000001)
+  result.runtime.applyCamera({ zoomScale: 0.5 })
+  assert(Math.abs((result.runtime.getView().rangeMeters - radius) -
+    15000) < 0.000001)
+  assert.throws(() => result.runtime.zoomBy(0), /must be positive/)
+  result.runtime.destroy()
+}
+
+async function testIncrementalConvergence() {
+  class IncrementalAbi extends FakeAbi {
+    update() {
+      const frame = super.update()
+      frame.decisionsComplete = this.updateCount >= 2
+      return frame
+    }
+
+    getRequests() {
+      return []
+    }
+  }
+  const abi = new IncrementalAbi()
+  const result = await createRuntime({
+    abi,
+    request() {
+      return { promise: Promise.resolve(response(payload())), abort() {} }
+    }
+  })
+  await settle(4)
+  assert.strictEqual(abi.updateCount, 2)
+  assert.strictEqual(result.runtime.lastFrame.decisionsComplete, true)
+  result.runtime.destroy()
+}
+
+async function testNetworkWaitDoesNotSpin() {
+  class WaitingAbi extends FakeAbi {
+    update() {
+      const frame = super.update()
+      frame.decisionsComplete = false
+      return frame
+    }
+
+    getRequests() {
+      return [recordRequest]
+    }
+  }
+  const abi = new WaitingAbi()
+  let aborts = 0
+  const result = await createRuntime({
+    abi,
+    request() {
+      return {
+        promise: new Promise(() => {}),
+        abort() {
+          aborts += 1
+        }
+      }
+    }
+  })
+  await settle(8)
+  assert.strictEqual(abi.updateCount, 1,
+    'pending terrain I/O caused an empty LOD refresh loop')
+  result.runtime.destroy()
+  assert.strictEqual(aborts, 1)
+}
+
+async function testTerrainResponsesAreBatched() {
+  const requests = [0, 1, 2].map((index) => ({
+    kind: runtimeModule.REQUEST_DETAIL,
+    key: { level: 1, i: index, j: 2, k: 3 }
+  }))
+  class BatchedAbi extends FakeAbi {
+    getRequests() {
+      return this.submissions.length >= requests.length ? [] : requests
+    }
+  }
+  const abi = new BatchedAbi()
+  const result = await createRuntime({
+    abi,
+    terrainRefreshBatchMs: 20,
+    terrainRefreshMaximumDelayMs: 100,
+    request() {
+      return {
+        promise: Promise.resolve(response(payload())),
+        abort() {}
+      }
+    }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.strictEqual(abi.submissions.length, requests.length)
+  assert.strictEqual(abi.updateCount, 2,
+    'one terrain batch caused multiple full LOD updates')
+  assert.strictEqual(result.runtime.terrainRefreshTimer, null)
+  result.runtime.destroy()
+}
+
+async function testStaleTerrainResponseUsesCurrentGeneration() {
+  const abi = new FakeAbi()
+  let resolveRequest = null
+  const result = await createRuntime({
+    abi,
+    cameraSettleDelayMs: 0,
+    request() {
+      return {
+        promise: new Promise((resolve) => { resolveRequest = resolve }),
+        abort() {}
+      }
+    }
+  })
+  assert.strictEqual(typeof resolveRequest, 'function')
+  const requestRevision = result.runtime.cameraRevision
+  result.runtime.setInteractionActive(true)
+  result.runtime.applyInteraction({ headingDegrees: 10 })
+  assert(result.runtime.cameraRevision > requestRevision)
+  resolveRequest(response(payload()))
+  await settle(4)
+  assert.strictEqual(abi.submissions.length, 1,
+    'Immutable data still required by the current cut must survive a camera revision')
+  assert.strictEqual(result.runtime.state().terrain.entries, 1)
+
+  result.runtime.setInteractionActive(false)
+  await settle(4)
+  assert.strictEqual(abi.submissions.length, 1)
+  assert.strictEqual(result.runtime.state().terrain.entries, 1)
+  result.runtime.destroy()
+}
+
+async function testRefreshFailureKeepsCommittedFrame() {
+  class RecoveringAbi extends FakeAbi {
+    update() {
+      if (this.updateCount === 1) {
+        this.updateCount += 1
+        throw new Error('transient frame failure')
+      }
+      return super.update()
+    }
+
+    getRequests() {
+      return []
+    }
+  }
+  const abi = new RecoveringAbi()
+  const result = await createRuntime({
+    abi,
+    request() {
+      throw new Error('unexpected terrain request')
+    }
+  })
+  const committedSequence = result.runtime.lastFrame.sequence
+  const committedFrames = result.renderer.frames.length
+  result.runtime.refresh()
+  await settle(4)
+  assert(result.runtime.lastFrame.sequence > committedSequence)
+  assert.strictEqual(result.renderer.frames.length, committedFrames + 1)
+  assert.strictEqual(result.runtime.lastError, '')
+  assert(result.runtime.state().diagnostics.some((entry) =>
+    entry.kind === 'runtime_refresh_failed'))
+  result.runtime.destroy()
+}
+
+async function testFailureRecovery() {
+  const abi = new FakeAbi()
+  const bytes = payload()
+  let online = false
+  const result = await createRuntime({
+    abi,
+    maximumTerrainRetries: 0,
+    terrainRetryDelayMs: 0,
+    request() {
+      return {
+        promise: online
+          ? Promise.resolve(response(bytes))
+          : Promise.reject(new Error('offline')),
+        abort() {}
+      }
+    }
+  })
+  await settle(4)
+  assert.strictEqual(abi.failures.length, 1)
+  assert.strictEqual(result.runtime.state().terrain.failedRequestCount, 1)
+  online = true
+  assert.strictEqual(result.runtime.retryFailed(), true)
+  await settle(4)
+  assert.strictEqual(abi.retryRecords.length, 1)
+  assert.deepStrictEqual(abi.retryRecords[0], recordRequest)
+  assert.strictEqual(abi.submissions.length, 1)
+  assert.strictEqual(result.runtime.state().terrain.failedRequestCount, 0)
+  result.runtime.destroy()
+}
+
+async function testTransientFailureIsRetried() {
+  const abi = new FakeAbi()
+  const bytes = payload()
+  let attempts = 0
+  const result = await createRuntime({
+    abi,
+    maximumTerrainRetries: 1,
+    terrainRetryDelayMs: 0,
+    request() {
+      attempts += 1
+      return {
+        promise: attempts === 1
+          ? Promise.reject(new Error('transient'))
+          : Promise.resolve(response(bytes)),
+        abort() {}
+      }
+    }
+  })
+  await settle(8)
+  assert.strictEqual(attempts, 2)
+  assert.strictEqual(abi.submissions.length, 1)
+  assert.strictEqual(abi.failures.length, 0)
+  assert.strictEqual(result.runtime.state().terrain.failedRequestCount, 0)
+  assert(result.runtime.state().diagnostics.some((entry) =>
+    entry.kind === 'terrain_retry'))
+  result.runtime.destroy()
+}
+
+async function testSparseNotFoundIsNotRetried() {
+  const abi = new FakeAbi()
+  let requests = 0
+  const result = await createRuntime({
+    abi,
+    maximumTerrainRetries: 2,
+    terrainRetryDelayMs: 0,
+    request() {
+      requests += 1
+      return {
+        promise: Promise.resolve({
+          statusCode: 404,
+          data: new ArrayBuffer(0),
+          header: {}
+        }),
+        abort() {}
+      }
+    }
+  })
+  await settle(6)
+  assert.strictEqual(requests, 1)
+  assert.strictEqual(abi.failures.length, 1)
+  assert.strictEqual(result.runtime.state().terrain.failedRequestCount, 1)
+  assert(result.runtime.state().diagnostics.some((entry) =>
+    entry.kind === 'terrain_request_failed' &&
+    /HTTP 404/.test(entry.detail.message)))
+  result.runtime.destroy()
+}
+
+async function testTiandituProfile() {
+  const abi = new FakeAbi()
+  const token = '0123456789abcdef0123456789abcdef'
+  const imagery = imageryProfiles.resolveImageryProfile('tianditu-img-c', token)
+  const result = await createRuntime({
+    abi,
+    imagery,
+    request() {
+      return { promise: Promise.resolve(response(payload())), abort() {} }
+    }
+  })
+  await settle(4)
+  assert.strictEqual(abi.loadedManifest.texture.matrix_level_offset, 1)
+  assert.strictEqual(abi.loadedManifest.texture.maximum_level, 17)
+  assert.strictEqual(result.runtime.state().imageryId, 'tianditu-img-c')
+  const url = result.runtime.textureUrl({
+    level: 0,
+    matrix: 1,
+    row: 0,
+    column: 0
+  })
+  assert.strictEqual(url.indexOf('https://t0.tianditu.gov.cn/img_c/wmts?'), 0)
+  result.runtime.diagnostic('texture_load_failed', { message: url })
+  const report = JSON.stringify(result.runtime.state())
+  assert.strictEqual(report.indexOf(token), -1)
+  assert(report.indexOf('tk=[redacted]') >= 0)
+  result.runtime.destroy()
+}
+
+async function testPublicImageryAndLifecycle() {
+  const invalidMinimumRuntime = new runtimeModule.TerraGlobeRuntime({
+    canvas: canvas(),
+    imagery: {
+      id: 'unsupported-minimum',
+      tileScheme: 'global-geodetic',
+      minimumLevel: 1,
+      maximumLevel: 6,
+      resolveTile: () => 'https://public.example/tile.png'
+    }
+  })
+  assert.throws(() => invalidMinimumRuntime.validateRuntimeManifest(manifest()),
+    /minimum level must be zero/)
+
+  const abi = new FakeAbi()
+  const result = await createRuntime({
+    abi,
+    imagery: {
+      id: 'public-source',
+      tileScheme: 'global-geodetic',
+      minimumLevel: 0,
+      maximumLevel: 6,
+      resolveTile: (tile) =>
+        `https://public.example/${tile.matrix}/${tile.column}/${tile.row}.png`
+    },
+    request() {
+      return { promise: Promise.resolve(response(payload())), abort() {} }
+    }
+  })
+  await settle(4)
+  assert.strictEqual(abi.loadedManifest.texture.id, 'public-source')
+  assert.strictEqual(abi.loadedManifest.texture.maximum_level, 6)
+  assert.strictEqual(result.runtime.textureUrl({
+    level: 1, matrix: 2, row: 3, column: 4
+  }), 'https://public.example/1/4/3.png')
+  const updateCount = abi.updateCount
+  result.runtime.pause()
+  result.runtime.panBy({ xPixels: 10, yPixels: 5 })
+  assert.strictEqual(abi.updateCount, updateCount)
+  assert.strictEqual(result.runtime.state().paused, true)
+  result.runtime.resume()
+  assert.strictEqual(abi.updateCount, updateCount + 1)
+  assert.strictEqual(result.runtime.state().paused, false)
+  result.runtime.destroy()
+}
+
+async function testWxCancellation() {
+  let aborts = 0
+  global.wx = {
+    request() {
+      return {
+        abort() {
+          aborts += 1
+        }
+      }
+    }
+  }
+  const task = runtimeModule.requestWithWx({
+    url: 'https://terrain.example/record',
+    responseType: 'arraybuffer'
+  })
+  task.abort()
+  await assert.rejects(task.promise, /cancelled/)
+  assert.strictEqual(aborts, 1)
+  delete global.wx
+}
+
+function testPanProjectionAndClearance() {
+  const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
+  const ground = require('../../sdk/js/terrain/terra_ground')
+  for (const mode of ['cylindrical', 'planar']) {
+    for (const heading of [0, 45, 90, 135, 180, 270]) {
+      for (const tilt of [0, 45, 76.3]) {
+        const runtime = Object.create((mode === 'cylindrical' ? runtimeModule.TerraGlobeRuntime : runtimeModule.TerraPlanarRuntime).prototype)
+        runtime.options = {}
+        runtime.manifest = { transform: mode, radius: 6378000, minimumU: -1e6, maximumU: 1e6, minimumV: -1e6, maximumV: 1e6 }
+        runtime.budget = { physicalWidth: 1000, physicalHeight: 800, devicePixelRatio: 1 }
+        runtime.fovRadians = 0.6
+        runtime.camera = { longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, x: 0, y: 0,
+          distance: mode === 'cylindrical' ? 6384378 : 6378, yawRadians: heading * Math.PI / 180, tiltRadians: -tilt * Math.PI / 180 }
+        const viewport = { width: 1000, height: 800, fovRadians: 0.6 }
+        const before = cameraSnapshot(runtime.manifest, runtime.camera, viewport)
+        const ray = ground.cameraRay(before, 500, 400, 1000, 800, 0.6)
+        const point = mode === 'cylindrical' ? ground.sphereHit(ray, runtime.manifest.radius) : [0, 0, 0]
+        runtime.applyPanPixels(2, 3)
+        const after = cameraSnapshot(runtime.manifest, runtime.camera, viewport)
+        const clip = [0, 1, 3].map(row => after.projectionView[row * 4 + 3] +
+          point.reduce((sum, v, i) => sum + after.projectionView[row * 4 + i] * v, 0))
+        const x = clip[0] / clip[2] * 500, y = -clip[1] / clip[2] * 400
+        assert(Math.abs(x - 2) < 0.03 && Math.abs(y - 3) < 0.03,
+          `${mode} heading ${heading} tilt ${tilt}: drag projected to ${x},${y}`)
+        if (mode === 'cylindrical') {
+          runtime.camera.distance = runtime.manifest.radius + 1
+          assert(runtime.constrainCamera(), 'terrain clearance must use the actual eye, not the orbit range')
+          const eye = cameraSnapshot(runtime.manifest, runtime.camera, viewport).cameraPosition
+          assert(Math.hypot(...eye) - runtime.manifest.radius >= 199.99)
+        }
+      }
+    }
+  }
+  const surface = { draws: [{resourceId: 1, origin: [0, 0, 0], firstIndex: 0, indexCount: 3}],
+    indices: new Uint16Array([0, 1, 2]), resources: new Map([[1, {
+      positions: new Float32Array([0,0,100, 10,0,110, 0,10,120]), textureUv: new Float32Array([0,0,1,0,0,1]) }]]) }
+  const hit = ground.surfaceHit(surface, {origin: [2,3,1000], direction: [0,0,-1]})
+  assert(Math.abs(hit[2] - 108) < 1e-6, 'ground sample must interpolate the triangle rather than its nearest vertex')
+}
+
+async function testConfirmedNoData() {
+  const abi = new FakeAbi(), absent = []
+  const detail = { kind: runtimeModule.REQUEST_DETAIL, key: recordRequest.key }
+  abi.getRequests = () => absent.length ? [] : [detail]
+  abi.noDataRecord = key => { absent.push(key) }
+  const result = await createRuntime({abi, request() {
+    const json = Buffer.from(JSON.stringify({code: 'patch_not_found'}))
+    return {promise: Promise.resolve({statusCode: 404, data: json.buffer.slice(json.byteOffset, json.byteOffset + json.byteLength), header: {}}), abort() {}}
+  }})
+  await settle(6)
+  assert.strictEqual(absent.length, 1)
+  assert.strictEqual(abi.failures.length, 0)
+  assert.strictEqual(result.runtime.state().terrain.failedRequestCount, 0)
+  result.runtime.destroy()
+}
+
+async function testImageryContinuationSurvivesAdmissionChanges() {
+  for (const invalidation of ['admission', 'receipt', 'renderer', 'pending', 'moving', 'source-stream']) {
+    const runtime = Object.create(runtimeModule.TerraGlobeRuntime.prototype)
+    Object.assign(runtime, { destroyed: false, paused: false, refreshing: false,
+      cameraPreviewDirty: invalidation === 'moving', cameraRevision: 1, imageryRevision: 0,
+      imageryContinuationTimer: null, imageryRefreshing: false, imageryRefreshPending: false,
+      meshFrames: { candidate: null, presented: { frame: { sequence: 1 } } } })
+    let admissionRevision = 0, calls = 0, applied = 0, cancelled = 0
+    const cameraStates = [], coarseningStates = []
+    runtime.renderer = {
+      imageryPlanningOptions: () => ({ admissionRevision }),
+      setImageryPlan(sequence, plan) {
+        if (invalidation === 'renderer' && calls === 1) return false
+        cameraStates.push(plan.quality.cameraCurrent)
+        coarseningStates.push(plan.quality.coarsening)
+        applied++
+        return true
+      }
+    }
+    runtime.scheduleRender = () => {}
+    runtime.diagnostic = (_, error) => { throw new Error(error.message) }
+    runtime.abi = { isWorker: true, cancelImagery() { cancelled++ }, async planImagery(sequence, options, onProgress) {
+      calls++
+      if (calls === 1) {
+        if (invalidation === 'source-stream') {
+          runtime.imageryRevision++
+          onProgress({sequence, pending: true})
+          assert.strictEqual(cancelled, 1, 'Source change waited for an obsolete stream to finish measuring')
+          return {sequence, superseded: true}
+        }
+        if (invalidation === 'pending') return {sequence, pending: true}
+        if (invalidation === 'admission') admissionRevision++
+        if (invalidation === 'moving') runtime.cameraRevision++
+        if (invalidation === 'receipt') runtime.meshFrames.presented = { frame: { sequence: 2 } }
+      }
+      return { sequence, measurements: [], imageryPlan: {draws: [], quality: { planningComplete: true, coarsening: true } } }
+    } }
+    await runtime.refreshImagery()
+    await settle(40)
+    runtime.destroyed = true
+    if (runtime.imageryContinuationTimer !== null) clearTimeout(runtime.imageryContinuationTimer)
+    assert.strictEqual(calls, ['admission','receipt'].includes(invalidation) ? 1 : 2,
+      `${invalidation} must retain progress without waiting for terrain I/O or pointer settling`)
+    assert.strictEqual(applied, invalidation === 'moving' ? 2 : 1)
+    if (invalidation === 'moving') assert.deepStrictEqual(cameraStates, [false, true],
+      'An old-camera plan was relabeled as a current-camera presentation')
+    if (['receipt', 'moving'].includes(invalidation)) assert.deepStrictEqual(coarseningStates,
+      invalidation === 'moving' ? [false, true] : [true],
+      'Coarsening must require the latest camera without waiting for an identical terrain cut')
+  }
+}
+
+async function testContinuousCameraRefresh() {
+  const runtime = Object.create(runtimeModule.TerraGlobeRuntime.prototype)
+  Object.assign(runtime, {destroyed: false, paused: false, interactionActive: false,
+    cameraRefreshTimer: null, cameraSettleDelayMs: 15})
+  let input = 0
+  const refreshed = []
+  runtime.previewCamera = () => true
+  runtime.refresh = () => refreshed.push(input)
+  try {
+    for (input = 1; input <= 24; ++input) {
+      runtime.scheduleCameraRefresh()
+      await settle(5)
+    }
+    assert(refreshed.length > 0, 'Continuous wheel input deferred every terrain update until settling')
+    await settle(20)
+    assert(refreshed[refreshed.length - 1] >= 22, 'Coalesced camera refresh did not use the latest input')
+  } finally { runtime.destroyed = true; runtime.cancelCameraRefresh() }
+}
+
+async function main() {
+  await testContinuousCameraRefresh()
+  await testWorkerRecoverySchedulesTerrain()
+  await testImageryContinuationSurvivesAdmissionChanges()
+  testPanProjectionAndClearance()
+  await testConfirmedNoData()
+  testTerrainRequestOrdering()
+  testGeographicCamera()
+  await testSuccessfulLoadAndControls()
+  await testCloseRangePanUsesSurfaceScale()
+  await testIncrementalConvergence()
+  await testNetworkWaitDoesNotSpin()
+  await testTerrainResponsesAreBatched()
+  await testStaleTerrainResponseUsesCurrentGeneration()
+  await testRefreshFailureKeepsCommittedFrame()
+  await testFailureRecovery()
+  await testTransientFailureIsRetried()
+  await testSparseNotFoundIsNotRetried()
+  await testTiandituProfile()
+  await testPublicImageryAndLifecycle()
+  await testWxCancellation()
+  console.log('Mini Program globe runtime tests passed.')
+}
+
+async function testWorkerRecoverySchedulesTerrain() {
+  const old = new FakeAbi()
+  const result = await createRuntime({abi: old,
+    request: () => ({promise: Promise.resolve(response(payload())), abort() {}})})
+  await settle(5)
+  const runtime = result.runtime, camera = runtime.camera
+  let next, attempts = 0, scheduled = 0
+  runtime.createWorker = async () => {
+    ++attempts
+    if (attempts < 3) throw new Error('Restart failed')
+    next = new FakeAbi()
+    return next
+  }
+  runtime.canvas.requestAnimationFrame = () => { ++scheduled }
+  old.destroy()
+  await runtime.recoverWorker(new Error('Injected timeout'))
+  assert.strictEqual(attempts, 3, 'Recovery must retry a bounded number of failed starts')
+  assert.strictEqual(runtime.abi, next)
+  assert.strictEqual(next.loadedManifest, runtime.manifest)
+  assert.strictEqual(runtime.camera, camera, 'Recovery reset the latest camera')
+  assert(scheduled > 0, 'Recovery set a pending flag without scheduling terrain work')
+  assert.strictEqual(runtime.scheduler.paused, false)
+  assert(runtime.recordCache.entries.size > 0, 'Recovery discarded reusable terrain data')
+  runtime.destroy()
+}
+
+main().catch((error) => {
+  console.error(error.stack || error.message || String(error))
+  process.exitCode = 1
+})

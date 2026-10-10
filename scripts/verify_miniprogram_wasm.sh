@@ -14,9 +14,10 @@ LOG_FILE="${ROOT_DIR}/viewer_verify_output/miniprogram_wasm_verify.log"
 
 bash "${ROOT_DIR}/scripts/check_desktop_oracle.sh"
 bash "${ROOT_DIR}/scripts/build_wasm_image.sh"
+node "${ROOT_DIR}/scripts/stage_sdk_js.js" "${ROOT_DIR}/apps/miniprogram/vendor/terra"
 rm -rf "${PACKAGE_DIR}"
 mkdir -p "${BUILD_DIR}" "${PACKAGE_DIR}/include/terra/c_api" \
-  "${PACKAGE_DIR}/utils" "${PACKAGE_DIR}/wasm" \
+  "${PACKAGE_DIR}/wasm" \
   "${PACKAGE_DIR}/docs" "${PACKAGE_DIR}/licenses/spacelib" \
   "${PACKAGE_DIR}/licenses/ratman" \
   "$(dirname "${LOG_FILE}")"
@@ -111,46 +112,49 @@ set +e
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_wasm_loader_test.js
-
-  docker run --rm \
-    -v "${ROOT_DIR}:/workspace" \
-    -w /workspace \
-    "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_globe_common_test.js
-
-  docker run --rm \
-    -v "${ROOT_DIR}:/workspace" \
-    -w /workspace \
-    "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_interaction_controller_test.js
-
-  docker run --rm \
-    -v "${ROOT_DIR}:/workspace" \
-    -w /workspace \
-    "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_camera_motion_test.js
-
-  docker run --rm \
-    -v "${ROOT_DIR}:/workspace" \
-    -w /workspace \
-    "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_viewer_test.js
+    node tests/js/sdk_structure_test.js
 
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
-    "${WASM_IMAGE}" node tests/miniprogram/terra_imagery_adapter_test.js
+    "${WASM_IMAGE}" node tests/js/terra_wasm_loader_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_imagery_profiles_test.js
+    node tests/js/terra_globe_common_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_local_resource_url_test.js
+    node tests/js/terra_interaction_controller_test.js
+
+  docker run --rm \
+    -v "${ROOT_DIR}:/workspace" \
+    -w /workspace \
+    "${WASM_IMAGE}" \
+    node tests/js/terra_camera_motion_test.js
+
+  docker run --rm \
+    -v "${ROOT_DIR}:/workspace" \
+    -w /workspace \
+    "${WASM_IMAGE}" \
+    node tests/js/terra_viewer_test.js
+
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/terra_imagery_adapter_test.js
+
+  docker run --rm \
+    -v "${ROOT_DIR}:/workspace" \
+    -w /workspace \
+    "${WASM_IMAGE}" \
+    node tests/js/terra_imagery_profiles_test.js
+
+  docker run --rm \
+    -v "${ROOT_DIR}:/workspace" \
+    -w /workspace \
+    "${WASM_IMAGE}" \
+    node tests/js/terra_local_resource_url_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
@@ -168,40 +172,40 @@ set +e
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_webgl_renderer_test.js
+    node tests/js/terra_webgl_renderer_test.js
 
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
-    "${WASM_IMAGE}" node tests/miniprogram/terra_imagery_presentation_test.js
+    "${WASM_IMAGE}" node tests/js/terra_imagery_presentation_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_surface_plan_test.js
+    node tests/js/terra_surface_plan_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_worker_scheduling_test.js
+    node tests/js/terra_worker_scheduling_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_worker_client_test.js
+    node tests/js/terra_worker_client_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_imagery_frontier_test.js
+    node tests/js/terra_imagery_frontier_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_globe_runtime_test.js
+    node tests/js/terra_globe_runtime_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
@@ -213,7 +217,7 @@ set +e
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
     "${WASM_IMAGE}" \
-    node tests/miniprogram/terra_planar_runtime_test.js
+    node tests/js/terra_planar_runtime_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
@@ -275,46 +279,7 @@ cp "${BUILD_DIR}/package/terra_sdk_wasm_manifest.json" \
   "${PACKAGE_DIR}/wasm/terra_sdk_wasm_manifest.json"
 cp "${ROOT_DIR}/sdk/include/terra/c_api/terra.h" \
   "${PACKAGE_DIR}/include/terra/c_api/terra.h"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_wasm.js" \
-  "${PACKAGE_DIR}/utils/terra_wasm.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_globe_common.js" \
-  "${PACKAGE_DIR}/utils/terra_globe_common.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_interaction_controller.js" \
-  "${PACKAGE_DIR}/utils/terra_interaction_controller.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_miniprogram_interaction.js" \
-  "${PACKAGE_DIR}/utils/terra_miniprogram_interaction.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_camera_motion.js" \
-  "${PACKAGE_DIR}/utils/terra_camera_motion.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_viewer.js" \
-  "${PACKAGE_DIR}/utils/terra_viewer.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_viewer.d.ts" \
-  "${PACKAGE_DIR}/utils/terra_viewer.d.ts"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_adapter.js" "${PACKAGE_DIR}/utils/terra_imagery_adapter.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_profiles.js" \
-  "${PACKAGE_DIR}/utils/terra_imagery_profiles.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_surface_plan.js" \
-  "${PACKAGE_DIR}/utils/terra_surface_plan.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_mesh_frames.js" \
-  "${PACKAGE_DIR}/utils/terra_mesh_frames.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_presentation.js" \
-  "${PACKAGE_DIR}/utils/terra_imagery_presentation.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_pyramid.js" \
-  "${PACKAGE_DIR}/utils/terra_imagery_pyramid.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_texture_tiles.js" \
-  "${PACKAGE_DIR}/utils/terra_texture_tiles.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_frontier.js" \
-  "${PACKAGE_DIR}/utils/terra_imagery_frontier.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_ground.js" "${PACKAGE_DIR}/utils/terra_ground.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_camera_snapshot.js" \
-  "${PACKAGE_DIR}/utils/terra_camera_snapshot.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_worker_client.js" \
-  "${PACKAGE_DIR}/utils/terra_worker_client.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_worker_host.js" \
-  "${PACKAGE_DIR}/utils/terra_worker_host.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_webgl_renderer.js" \
-  "${PACKAGE_DIR}/utils/terra_webgl_renderer.js"
-cp "${ROOT_DIR}/apps/miniprogram/utils/terra_globe_runtime.js" \
-  "${PACKAGE_DIR}/utils/terra_globe_runtime.js"
+node "${ROOT_DIR}/scripts/stage_sdk_js.js" "${PACKAGE_DIR}"
 cp "${ROOT_DIR}/docs/miniprogram/WASM_SDK_V1.md" \
   "${PACKAGE_DIR}/README.md"
 cp "${ROOT_DIR}/docs/miniprogram/SDK_PRODUCT_API.md" \
@@ -329,11 +294,11 @@ cp "${ROOT_DIR}/spacelib/COPYING" \
 cp "${ROOT_DIR}/ratman/LICENSE" "${PACKAGE_DIR}/licenses/ratman/LICENSE"
 
 docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
-  "${WASM_IMAGE}" node scripts/minify_sdk_package.js workspace_old/package/miniprogram/utils
+  "${WASM_IMAGE}" node scripts/minify_sdk_package.js workspace_old/package/miniprogram
 
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -e \
-  "require('./workspace_old/package/miniprogram/utils/terra_viewer')"
+  "require('./workspace_old/package/miniprogram')"
 
 # Reuse source contracts against the exact distributed modules. Lexical name
 # minification must not change public properties, scheduling or rendering.
@@ -341,15 +306,16 @@ for contract in terra_viewer terra_globe_common terra_camera_motion terra_surfac
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
   terra_worker_scheduling terra_globe_runtime; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
-    "${WASM_IMAGE}" node -r ./tests/miniprogram/use_packaged_sdk.js \
-    "tests/miniprogram/${contract}_test.js"
+    "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
+    "tests/js/${contract}_test.js"
 done
 
 wasm_sha256=$(sha256sum "${PACKAGE_DIR}/wasm/terra_sdk.wasm" | awk '{print $1}')
 core_size=${wasm_size}
-for core_file in "${PACKAGE_DIR}/utils/"*.js; do
+while IFS= read -r -d '' core_file; do
   core_size=$((core_size + $(stat -c %s "${core_file}")))
-done
+done < <(find "${PACKAGE_DIR}/sdk" "${PACKAGE_DIR}/adapters" -type f -name '*.js' -print0)
+
 if [ "${core_size}" -gt "${MAX_CORE_SIZE}" ]; then
   echo "Mini Program core size ${core_size} exceeds limit ${MAX_CORE_SIZE}." >&2
   exit 1

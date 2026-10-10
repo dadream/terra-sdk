@@ -19,9 +19,9 @@ nav3d 是本地正确性参考；本轮不迁移其 Qt/OpenGL 客户端，也不
 | 小程序发布包依赖不完整 | 将新增 surface plan 及原先漏打包的 camera motion 模块纳入发布包，增加对打包后 viewer 的实际导入检查。 |
 
 主要代码位于：
-- apps/miniprogram/utils/terra_surface_plan.js
-- apps/miniprogram/utils/terra_webgl_renderer.js
-- apps/miniprogram/utils/terra_globe_runtime.js
+- sdk/js/terrain/terra_surface_plan.js
+- adapters/webgl/terra_webgl_renderer.js
+- adapters/wasm/terra_globe_runtime.js
 - sdk/src/c_api/terra.cpp
 - apps/site/demo/app.js
 

@@ -2,9 +2,9 @@ const assert = require('assert')
 const fs = require('fs')
 const http = require('http')
 
-const imageryProfiles = require('../../apps/miniprogram/utils/terra_imagery_profiles')
-const runtimeModule = require('../../apps/miniprogram/utils/terra_globe_runtime')
-const wasmModule = require('../../apps/miniprogram/utils/terra_wasm')
+const imageryProfiles = require('../../sdk/js/imagery/terra_imagery_profiles')
+const runtimeModule = require('../../adapters/wasm/terra_globe_runtime')
+const wasmModule = require('../../adapters/wasm/terra_wasm')
 
 const BEIJING_SHARED_DIAMOND = '/patches/-134217728/134217728/-134217728'
 

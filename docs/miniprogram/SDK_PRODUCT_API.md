@@ -8,7 +8,7 @@ Tour、标签避让或任意 HTML。
 ## Create And Lifecycle
 
 ```js
-const { TerraViewer } = require('./utils/terra_viewer')
+const { TerraViewer } = require('@terra/sdk')
 
 const viewer = await TerraViewer.create({
   canvas,

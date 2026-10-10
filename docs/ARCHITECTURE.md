@@ -98,3 +98,48 @@ deltas, with exact measurements cached for up to three views and 32,768 regions.
 The renderer admits safe coarsening per visible cell and preserves the existing
 submitted-surface, texture pinning and fade handover. See the ABI and verification
 details in [WASM_SDK_V1.md](miniprogram/WASM_SDK_V1.md).
+
+## SDK runtime ownership and upgrade work (2026-10-10)
+
+The active SDK JavaScript sources live in `sdk/js/`, grouped into portable
+`api`, `core`, `camera`, `imagery`, `interaction`, `math`, and `terrain` modules.
+These modules may depend only on other portable SDK modules. The public facade
+accepts a runtime factory; `adapters/webgl/terra_viewer.js` composes the default
+Wasm/WebGL runtime. Platform integration belongs to `adapters/wasm/`,
+`adapters/webgl/`, and `adapters/miniprogram/`. The Wasm ABI reader is independent
+of the UI runtime. A Worker bundle contains only its transitive computation and
+data dependencies, never a renderer or viewer.
+
+`apps/site/` and `apps/miniprogram/` consume the SDK. Mini Program pages use the
+generated `apps/miniprogram/vendor/terra/` distribution, staged with
+`node scripts/stage_sdk_js.js apps/miniprogram/vendor/terra`. App-specific probes
+remain application code. `scripts/sdk_modules.js` resolves one module graph for
+browser bundles, independent Worker bundles and the portable release package;
+there are no hand-maintained duplicate lists of runtime implementation files.
+`tests/js/sdk_structure_test.js` checks inward dependencies and loads the release
+layout outside this repository. Existing JavaScript SDK behavior tests now live
+in `tests/js/`; Mini Program page/platform tests remain in `tests/miniprogram/`.
+
+Directory extraction is the first step of the runtime upgrade, not completion
+of the product plan. The following work remains required:
+
+1. P0: reproducible flight, hiking and continuous-navigation trajectories;
+   per-stage CPU time, frame latency, queue age, resource occupancy and temporal
+   image continuity evidence on specified hardware/network profiles.
+2. P1: one frame coordinator, explicit desired/prepared/presented state, local
+   replacement transactions and a resource budget ledger spanning CPU, decoded
+   images, GPU objects and transition reservations. Preserve coverage and retain
+   resources until submission receipts permit release.
+3. P2: persistent priority advancement under changing views, hierarchical local
+   projection bounds, bounded active measurement storage and transferable deltas;
+   checkpoints inside expensive work and backpressure across fetch/decode/upload.
+4. P3: bounded flight-path prefetch, actual target elevation and near-ground
+   camera semantics, independent terrain queries with confidence, stable clipping
+   and precision, image filtering and verified terrain/imagery transitions.
+5. P4: public API and error/quality contracts, scenario-driven demo acceptance,
+   package documentation and real-device continuous-navigation/long-run gates.
+
+CBDAM, the eight-root internal imagery model, deterministic terrain anchors,
+source adapters, data formats and desktop regression oracles remain the basis.
+Development interfaces are replaced directly; no legacy compatibility branch is
+introduced. No cloud data/service deployment is required during local development.

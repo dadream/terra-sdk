@@ -23,7 +23,7 @@ target_compile_features(my_app PRIVATE cxx_std_14)</code></pre>
       <p data-i18n="quickstart.native.body">稳定的 C 边界使用 Terra::c_api，仓库解码使用 Terra::codec。可运行的 C 与 C++ 消费端示例安装在 share/doc/TerraSdk/examples。</p>
 
       <h2 data-i18n="quickstart.web.title">Web 与小程序</h2>
-      <p data-i18n="quickstart.web.intro">跨端归档包含 wasm/terra_sdk.wasm、utils/ 中的 CommonJS 运行时模块和 terra_viewer.d.ts。宿主创建 Wasm 模块，提供 Canvas 与请求适配器，然后构造 TerraViewer。</p>
+      <p data-i18n="quickstart.web.intro">跨端归档包含 wasm/terra_sdk.wasm、sdk/js/ 与 adapters/ 中的 CommonJS 模块和类型声明。宿主创建 Wasm 模块，提供 Canvas 与请求适配器，然后构造 TerraViewer。</p>
       <pre><code>const viewer = await TerraViewer.create({
   mode: 'globe',
   canvas,

@@ -13,9 +13,12 @@ depend on the former adjacent repositories.
 - `ratman/ratman/apps/`: viewer, nav3d, builders, and retained legacy source.
 - `ratman/apache_mod_*/`: Apache service modules.
 - `cmake/`: integrated target and dependency definitions.
-- `sdk/`: platform-neutral C++14 libraries and the versioned C ABI.
+- `sdk/include/`, `sdk/src/`: platform-neutral C++14 libraries and the versioned C ABI.
+- `sdk/js/`: portable camera, imagery, terrain, interaction and public API modules.
 - `examples/`: consumers built only against an installed SDK package.
-- `apps/miniprogram/`, `adapters/wasm/`: WebAssembly and Mini Program runtime.
+- `adapters/wasm/`, `adapters/webgl/`, `adapters/miniprogram/`: Wasm ABI/worker/runtime, rendering and host integrations.
+- `apps/miniprogram/`, `apps/site/`: SDK consumers; generated Mini Program dependencies live under `vendor/terra/`.
+- `tests/js/`: JavaScript SDK and adapter contracts, including dependency boundaries.
 - `tests/`: headless CTest smoke coverage.
 - `docker/`, `scripts/`, `testdata/`: fixed environment and regression tools.
 

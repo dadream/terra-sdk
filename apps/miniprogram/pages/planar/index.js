@@ -1,10 +1,10 @@
 const runtimeConfig = require('../../config/runtime')
-const imageryProfiles = require('../../utils/terra_imagery_profiles')
-const { TerraViewer } = require('../../utils/terra_viewer')
+const imageryProfiles = require('../../vendor/terra/sdk/js/imagery/terra_imagery_profiles')
+const { TerraViewer } = require('../../vendor/terra/adapters/webgl/terra_viewer')
 const { createCloudbaseRequest } = require(
-  '../../utils/terra_cloudbase_transport')
+  '../../vendor/terra/adapters/miniprogram/terra_cloudbase_transport')
 const { TerraMiniProgramInteractionAdapter } = require(
-  '../../utils/terra_miniprogram_interaction')
+  '../../vendor/terra/adapters/miniprogram/terra_miniprogram_interaction')
 
 function viewport(width, height) {
   const info = typeof wx.getWindowInfo === 'function'

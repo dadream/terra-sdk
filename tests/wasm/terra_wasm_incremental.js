@@ -1,8 +1,8 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const loader = require('../../apps/miniprogram/utils/terra_wasm')
-const { TerraAbi, REQUEST_ROOT } = require('../../apps/miniprogram/utils/terra_globe_runtime')
+const loader = require('../../adapters/wasm/terra_wasm')
+const { TerraAbi, REQUEST_ROOT } = require('../../adapters/wasm/terra_globe_runtime')
 
 async function main() {
   const wasmPath = process.argv[2]

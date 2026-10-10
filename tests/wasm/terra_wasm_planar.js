@@ -1,7 +1,7 @@
 const fs = require('fs')
-const loader = require('../../apps/miniprogram/utils/terra_wasm')
+const loader = require('../../adapters/wasm/terra_wasm')
 const { TerraAbi, REQUEST_DETAIL, REQUEST_ROOT } =
-  require('../../apps/miniprogram/utils/terra_globe_runtime')
+  require('../../adapters/wasm/terra_globe_runtime')
 
 function invariant(condition, message) {
   if (!condition) {

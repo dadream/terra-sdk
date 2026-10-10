@@ -1,7 +1,7 @@
 const assert = require('assert')
 
 const transport = require(
-  '../../apps/miniprogram/utils/terra_cloudbase_transport')
+  '../../adapters/miniprogram/terra_cloudbase_transport')
 const runtimeConfig = require('../../apps/miniprogram/config/runtime')
 
 async function main() {

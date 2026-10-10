@@ -34,11 +34,11 @@ The generated package is:
 ```text
 workspace_old/package/miniprogram/
   include/terra/c_api/terra.h
-  utils/terra_wasm.js
-  utils/terra_globe_common.js
-  utils/terra_imagery_profiles.js
-  utils/terra_webgl_renderer.js
-  utils/terra_globe_runtime.js
+  package.json                     # @terra/sdk entry and declarations
+  sdk/js/{api,core,camera,imagery,interaction,math,terrain}/
+  adapters/wasm/                    # ABI, loader, worker and host runtime
+  adapters/webgl/                   # renderer and composed public viewer
+  adapters/miniprogram/             # input and CloudBase transport
   wasm/terra_sdk.wasm
   wasm/terra_sdk_wasm_manifest.json
 ```
@@ -156,7 +156,7 @@ env.emscripten_notify_memory_growth
 wasi_snapshot_preview1.proc_exit
 ```
 
-`apps/miniprogram/utils/terra_wasm.js` instantiates the module through
+`adapters/wasm/terra_wasm.js` instantiates the module through
 `WXWebAssembly`. It compares `memory.buffer` after every exported call and
 recreates `DataView` and `Uint8Array` whenever growth replaces the buffer. Host
 code must request views again instead of retaining old typed arrays.

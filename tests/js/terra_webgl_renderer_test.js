@@ -1,0 +1,2076 @@
+const assert = require('assert')
+
+const rendererModule = require('../../adapters/webgl/terra_webgl_renderer')
+const textureUploadRenderers = new Set()
+const Renderer = rendererModule.TerraWebGlRenderer
+rendererModule.TerraWebGlRenderer = class extends Renderer {
+  constructor(canvas, options) {
+    super(canvas, Object.assign({textureTransitionMs: 0}, options))
+    textureUploadRenderers.add(this)
+  }
+  destroy() { textureUploadRenderers.delete(this); super.destroy() }
+}
+
+class FakeGl {
+  constructor() {
+    this.VERTEX_SHADER = 0x8b31
+    this.FRAGMENT_SHADER = 0x8b30
+    this.COMPILE_STATUS = 0x8b81
+    this.LINK_STATUS = 0x8b82
+    this.DEPTH_TEST = 0x0b71
+    this.LEQUAL = 0x0203
+    this.CULL_FACE = 0x0b44
+    this.BLEND = 0x0be2
+    this.SRC_ALPHA = 0x0302
+    this.ONE_MINUS_SRC_ALPHA = 0x0303
+    this.MAX_TEXTURE_SIZE = 0x0d33
+    this.MAX_VERTEX_ATTRIBS = 0x8869
+    this.VERSION = 0x1f02
+    this.ARRAY_BUFFER = 0x8892
+    this.ELEMENT_ARRAY_BUFFER = 0x8893
+    this.STATIC_DRAW = 0x88e4
+    this.STENCIL_TEST = 0x0b90
+    this.STENCIL_BUFFER_BIT = 0x0400
+    this.ALWAYS = 0x0207
+    this.EQUAL = 0x0202
+    this.KEEP = 0x1e00
+    this.REPLACE = 0x1e01
+    this.COLOR_BUFFER_BIT = 0x4000
+    this.DEPTH_BUFFER_BIT = 0x0100
+    this.FLOAT = 0x1406
+    this.TEXTURE0 = 0x84c0
+    this.TEXTURE_2D = 0x0de1
+    this.TRIANGLES = 0x0004
+    this.TRIANGLE_STRIP = 0x0005
+    this.POINTS = 0x0000
+    this.LINE_STRIP = 0x0003
+    this.UNSIGNED_SHORT = 0x1403
+    this.NO_ERROR = 0
+    this.RGBA = 0x1908
+    this.UNSIGNED_BYTE = 0x1401
+    this.TEXTURE_MIN_FILTER = 0x2801
+    this.LINEAR = 0x2601
+    this.TEXTURE_MAG_FILTER = 0x2800
+    this.TEXTURE_WRAP_S = 0x2802
+    this.REPEAT = 0x2901
+    this.CLAMP_TO_EDGE = 0x812f
+    this.TEXTURE_WRAP_T = 0x2803
+    this.LINEAR_MIPMAP_LINEAR = 0x2703
+    this.UNPACK_FLIP_Y_WEBGL = 0x9240
+    this.calls = []
+    this.nextId = 1
+  }
+
+  record(name, args) {
+    this.calls.push({ name, args: Array.from(args || []) })
+  }
+
+  object(name) {
+    const value = { name, id: this.nextId }
+    this.nextId += 1
+    return value
+  }
+
+  createShader() { return this.object('shader') }
+  shaderSource() { this.record('shaderSource', arguments) }
+  compileShader() { this.record('compileShader', arguments) }
+  getShaderParameter() { return true }
+  getShaderInfoLog() { return '' }
+  deleteShader() { this.record('deleteShader', arguments) }
+  createProgram() { return this.object('program') }
+  attachShader() { this.record('attachShader', arguments) }
+  linkProgram() { this.record('linkProgram', arguments) }
+  getProgramParameter() { return true }
+  getProgramInfoLog() { return '' }
+  deleteProgram() { this.record('deleteProgram', arguments) }
+  getAttribLocation(program, name) { return name === 'a_position' ? 0 : 1 }
+  getUniformLocation(program, name) { return { name } }
+  createBuffer() { return this.object('buffer') }
+  enable() { this.record('enable', arguments) }
+  stencilMask() { this.record('stencilMask', arguments) }
+  clearStencil() { this.record('clearStencil', arguments) }
+  stencilFunc() { this.record('stencilFunc', arguments) }
+  stencilOp() { this.record('stencilOp', arguments) }
+  depthMask() { this.record('depthMask', arguments) }
+  depthFunc() { this.record('depthFunc', arguments) }
+  disable() { this.record('disable', arguments) }
+  blendFunc() { this.record('blendFunc', arguments) }
+  clearColor() { this.record('clearColor', arguments) }
+  getParameter(parameter) {
+    if (parameter === this.MAX_TEXTURE_SIZE) {
+      return 4096
+    }
+    if (parameter === this.MAX_VERTEX_ATTRIBS) {
+      return 8
+    }
+    if (parameter === this.VERSION) {
+      return 'WebGL 1.0 fake'
+    }
+    return 0
+  }
+  viewport() { this.record('viewport', arguments) }
+  bindBuffer() { this.record('bindBuffer', arguments) }
+  bufferData() { this.record('bufferData', arguments) }
+  createTexture() { return this.object('texture') }
+  bindTexture() { this.record('bindTexture', arguments) }
+  texImage2D() { this.record('texImage2D', arguments) }
+  texParameteri() { this.record('texParameteri', arguments) }
+  generateMipmap() { this.record('generateMipmap', arguments) }
+  pixelStorei() { this.record('pixelStorei', arguments) }
+  clear() { this.record('clear', arguments) }
+  useProgram() { this.record('useProgram', arguments) }
+  uniformMatrix4fv() { this.record('uniformMatrix4fv', arguments) }
+  uniform1i() { this.record('uniform1i', arguments) }
+  uniform1f() { this.record('uniform1f', arguments) }
+  uniform2f() { this.record('uniform2f', arguments) }
+  activeTexture() { this.record('activeTexture', arguments) }
+  enableVertexAttribArray() { this.record('enableVertexAttribArray', arguments) }
+  vertexAttribPointer() { this.record('vertexAttribPointer', arguments) }
+  uniform3f() { this.record('uniform3f', arguments) }
+  uniform4f() { this.record('uniform4f', arguments) }
+  lineWidth() { this.record('lineWidth', arguments) }
+  drawArrays() { this.record('drawArrays', arguments) }
+  drawElements() { this.record('drawElements', arguments) }
+  getError() { return this.NO_ERROR }
+  deleteBuffer() { this.record('deleteBuffer', arguments) }
+  deleteTexture() { this.record('deleteTexture', arguments) }
+}
+
+class FakeCanvas {
+  constructor(gl) {
+    this.gl = gl
+    this.listeners = {}
+    this.images = []
+  }
+
+  getContext() {
+    return this.gl
+  }
+
+  addEventListener(name, handler) {
+    this.listeners[name] = handler
+  }
+
+  removeEventListener(name) {
+    delete this.listeners[name]
+  }
+
+  emit(name, event) {
+    this.listeners[name](event || {})
+  }
+
+  createImage() {
+    const canvas = this
+    const image = {
+      width: 256,
+      height: 256,
+      onload: null,
+      onerror: null,
+      sources: []
+    }
+    Object.defineProperty(image, 'src', {
+      get() {
+        return image.sources[image.sources.length - 1] || ''
+      },
+      set(value) {
+        image.sources.push(value)
+        if (value) {
+          canvas.images.push(image)
+        }
+      }
+    })
+    return image
+  }
+}
+
+function frame() {
+  return {
+    projectionView: new Float64Array([
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1
+    ]),
+    cameraPosition: [10, 20, 30]
+  }
+}
+
+function draw(column) {
+  return {
+    key: { level: 0, i: 1, j: 2, k: 3 },
+    fragment: 0,
+    texture: { level: 2, matrix: 2, row: 3, column },
+    firstVertex: 0,
+    vertexCount: 3,
+    firstIndex: 0,
+    indexCount: 3,
+    origin: [100, 200, 300]
+  }
+}
+
+function settle() {
+  return new Promise((resolve) => setTimeout(() => {
+    // Simulate the bounded upload phase independently of issuing draw calls.
+    textureUploadRenderers.forEach(renderer => {
+      renderer.processPartitionUploads(Infinity)
+      renderer.textures.processUploads(Infinity)
+    })
+    resolve()
+  }, 0))
+}
+
+async function waitForImageCount(canvas, count) {
+  for (let attempt = 0; attempt < 20 && canvas.images.length < count;
+    ++attempt) {
+    await settle()
+  }
+  assert(canvas.images.length >= count,
+    `Expected ${count} texture requests, received ${canvas.images.length}`)
+}
+
+async function waitUntil(message, predicate) {
+  for (let attempt = 0; attempt < 20 && !predicate(); ++attempt) {
+    await settle()
+  }
+  assert(predicate(), message)
+}
+
+async function loadAllImages(canvas, startIndex) {
+  let index = startIndex || 0
+  let loaded = 0
+  while (index < canvas.images.length) {
+    const image = canvas.images[index++]
+    image.onload()
+    await settle()
+    await settle()
+    loaded += 1
+    assert(loaded < 1000, 'Texture refinement did not converge')
+  }
+  return index
+}
+
+async function testWorkerFinePresentationContinuity(handoverOnly = false) {
+  const canvas = new FakeCanvas(new FakeGl())
+  canvas.width = canvas.height = 1024
+  const receipts = []
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+      maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+    terrainBoundImagery: false, maximumTextureEntries: 64,
+    textureCacheBytes: 64 * 349524, maximumTextureRequests: 64,
+    maximumTextureRetries: 0, prefetchTextureAncestors: false,
+    onPresented: sequence => receipts.push(sequence)
+  })
+  try {
+    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const coverage = Object.assign({}, target, {flags: 1,
+      texture: {level: 0, matrix: 1, row: 0, column: 1}})
+    const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
+    const resources = new Map([[51, resource]])
+    const indices = new Uint16Array([0,1,2,3])
+    const state = {meshRevision: 1, pendingPriorityUpdateCount: 0}
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      [target, coverage], resources, indices, state)
+    renderer.render()
+    await loadAllImages(canvas)
+    await waitUntil('Fine initial presentation did not settle', () => {
+      renderer.render()
+      return renderer.stats().quality.ready
+    })
+    const fine = Array.from(renderer.presentedTextures.keys())
+    const fineTiles = new Map(renderer.presentedTextures)
+    if (handoverOnly) {
+      let clock = 0
+      renderer.presentation.duration = 200
+      renderer.options.textureClock = () => clock
+      renderer.options.workerPlanning = true
+      const oldSurface = renderer.displaySurface
+      const nextTarget = Object.assign({}, target, {resourceId: 52})
+      renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
+        [nextTarget, coverage], new Map([[51, resource], [52, resource]]), indices, {meshRevision: 2})
+      renderer.processUploads(Infinity)
+      const coarseTarget = renderer.rootImageryDraw(renderer.current.draws[0])
+      renderer.setImageryPlan(2, {draws: [coarseTarget], levels: new Set(), quality: {
+        planningComplete: true, cameraCurrent: true, coarsening: false, targetPixelError: 1.25}},
+        [{resourceId: 52, pixelsPerUv: 1, visible: true, centerDistance: 0}])
+      renderer.render()
+      assert.strictEqual(renderer.displaySurface, oldSurface,
+        'Coarse geometry replaced the display mesh before its texture fade')
+      assert(renderer.presentationBridges.length > 0 && renderer.presentation.active > 0,
+        'A settled-direction plan did not fade resident coarse imagery on the old mesh')
+      clock = 201
+      renderer.render()
+      renderer.render()
+      assert.strictEqual(renderer.displaySurface.current, renderer.current,
+        'Coarse geometry did not take over after old-mesh texture handover')
+      assert.strictEqual(renderer.geometry.get(nextTarget.geometryKey).partitions.size, 0,
+        'The new coarse mesh reconstructed the retiring fine texture cells')
+      return
+    }
+    assert(renderer.stats().quality.resolvedLevelMinimum > 0)
+    renderer.options.workerPlanning = true
+    const preciseDraws = renderer.renderDraws.slice()
+    renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
+      planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 1024, visible: true, centerDistance: 0}])
+    const stableDemand = Array.from(renderer.textures.targetDesired.keys()).sort()
+    renderer.current.imageryPlan.quality.provisional = true
+    renderer.setImageryPlan(1, renderer.current.imageryPlan, [])
+    assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv, 1024,
+      'An unchanged Worker delta erased measurements from a provisional cut')
+    renderer.current.imageryPlan.quality.provisional = false
+    renderer.partitionAdmissionRevision = (renderer.partitionAdmissionRevision || 0) + 1
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      [target, coverage], resources, indices, state)
+    assert.deepStrictEqual(Array.from(renderer.textures.targetDesired.keys()).sort(), stableDemand,
+      'Partition cache eviction invalidated unchanged camera/mesh precision demand')
+    renderer.setImageryPlan(1, {draws: [renderer.rootImageryDraw(renderer.current.draws[0])],
+      levels: new Set(), quality: {measurementPending: true, planningComplete: false,
+        cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 1, visible: true, centerDistance: 0}])
+    assert.deepStrictEqual(Array.from(renderer.textures.targetDesired.keys()).sort(), stableDemand,
+      'A same-view measurement preview cancelled already planned imagery demand')
+    assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv, 1024,
+      'A preview replaced the measurement supporting the retained precision cut')
+    renderer.setImageryPlan(1, {draws: [], levels: new Set(), quality: {
+      planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 0, visible: false, centerDistance: 0}])
+    assert(!Array.from(renderer.textures.targetDesired.values()).some(tile => tile.level > 0),
+      'Retained demand overrode an authoritative invisible-surface result')
+    renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
+      planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 1024, visible: true, centerDistance: 0}])
+    for (let sequence = 2; sequence < 5; ++sequence) {
+      renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true,
+        cameraPosition: [10 + sequence,20,30]}), [target, coverage], resources, indices, state)
+      renderer.render()
+      assert(fine.every(key => renderer.presentedTextures.has(key)),
+        'A pending Worker imagery plan discarded resident fine presentation')
+      assert.strictEqual(renderer.stats().quality.ready, false)
+      assert(canvas.gl.calls.some(call => call.name === 'stencilFunc' && call.args[0] === canvas.gl.EQUAL),
+        'Coarse roots must fill uncovered pixels after fine terrain')
+    }
+    const oldDisplay = renderer.displaySurface
+    const replacement = Object.assign({}, target, {resourceId: 52})
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 5, coverageComplete: true}),
+      [replacement, coverage], new Map([[51, resource], [52, resource]]), indices, {meshRevision: 2})
+    renderer.processUploads(Infinity)
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
+    assert.strictEqual(renderer.displaySurface, oldDisplay)
+    assert(!receipts.includes(5), 'Candidate was acknowledged before reaching the GPU')
+    await waitUntil('Fine partitions did not prepare the new terrain', () => {
+      renderer.render()
+      return renderer.displaySurface.current === renderer.current
+    })
+    assert(receipts.includes(5), 'Submitted terrain did not receive its presentation receipt')
+    assert(fine.every(key => renderer.presentedTextures.has(key)))
+    const stalePlan = {draws: oldDisplay.renderDraws, levels: new Set(),
+      quality: {planningComplete: true, targetPixelError: 1.25}}
+    renderer.setImageryPlan(5, stalePlan, [])
+    assert(renderer.current.imageryPlan.draws.every(item => item.resourceId === 52),
+      'An old imagery snapshot introduced retired terrain resources')
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false)
+    const compatible = {draws: renderer.current.imageryPlan.draws.slice(), levels: new Set(),
+      quality: {planningComplete: true, cameraCurrent: true, coarsening: true, targetPixelError: 1.25}}
+    renderer.setImageryPlan(5, compatible, [])
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, true,
+      'A complete coarse cut covering all current resource IDs was rejected')
+    renderer.setImageryPlan(5, stalePlan, [])
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false,
+      'Coarse compatibility accepted an unmeasured replacement model')
+    renderer.render()
+    assert(fine.every(key => renderer.presentedTextures.has(key)))
+    assert(renderer.stats().quality.geometryCoverageSubmitted > 0,
+      'A partial imagery plan disabled the coarse coverage of newly exposed regions')
+    const currentGeometry = renderer.geometry.get(renderer.renderDraws[0].geometryKey)
+    const obsolete = {key:'obsolete-zoom-cell',bounds:{minimumU:0,maximumU:0.01,minimumV:0,maximumV:0.01}}
+    renderer.requestPartitionSet(currentGeometry,[obsolete])
+    renderer.setImageryPlan(5,{draws:renderer.renderDraws,levels:new Set(),quality:{
+      planningComplete:false,cameraCurrent:true,coarsening:true,targetPixelError:1.25}},
+      [{resourceId:52,pixelsPerUv:1,visible:true,centerDistance:0}])
+    assert(!renderer.partitionQueue.some(job=>job.cells.some(cell=>cell.key===obsolete.key)),
+      'Valid coarse coverage kept preparing obsolete fine partitions')
+    let fadeTime = 0
+    renderer.presentation.duration = 200
+    renderer.options.textureClock = () => fadeTime
+    renderer.render()
+    assert(renderer.presentation.active > 0, 'Coarsening bypassed the display transition')
+    assert(fine.every(key => renderer.presentedTextures.has(key)), 'Transition evicted its fine source')
+    assert.strictEqual(renderer.stats().quality.ready, false)
+    fadeTime = 100
+    renderer.render()
+    assert(Array.from(renderer.presentation.cells.values()).some(s => s.alpha === 0.5),
+      'Coarsening did not sample the intermediate mixture')
+    assert(canvas.gl.calls.some(call => call.name === 'uniform1f' &&
+      call.args[0].name === 'u_texture_mix' && call.args[1] === 0.5), 'Blend weight did not reach the shader')
+    assert(fine.every(key => renderer.textures.protectedKeys.has(key)), 'GPU admission unpinned a blend endpoint')
+    fadeTime = 201
+    renderer.render()
+    assert.strictEqual(renderer.presentation.active, 0)
+    renderer.presentation.duration = 0
+    assert(fine.every(key=>!renderer.presentedTextures.has(key)),
+      'Latest conservative measurement could not release oversampled fine imagery')
+    assert(fine.every(key=>renderer.textures.cache.has(key)),
+      'Coarsening erased reusable fine imagery instead of retiring its demand')
+    assert.strictEqual(renderer.stats().quality.planningComplete, false,
+      'Ready coarse coverage was mistaken for a completed precision plan')
+    assert.strictEqual(renderer.stats().quality.ready, false)
+    assert(fine.every(key=>!renderer.textures.desired.has(key) && !renderer.textures.isWanted(key)),
+      'Retained presentation continued obsolete texture requests after coarse takeover')
+    const {parentTextureTile,textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
+    const parents = new Map()
+    fineTiles.forEach(tile => {
+      const parent=parentTextureTile(tile), key=`${parent.level}/${parent.matrix}/${parent.row}/${parent.column}`
+      parents.set(key,parent)
+      renderer.textures.cache.delete(key)
+    })
+    renderer.presentedTextures = new Map(Array.from(parents.values(),parent =>
+      Array.from(fineTiles).find(([,tile])=>rendererModule.textureTileContains(parent,tile))))
+    renderer.presentation.clear()
+    renderer.presentation.duration = 200
+    renderer.presentation.beginFrame(fadeTime)
+    renderer.presentedTextures.forEach(tile => renderer.presentation.resolve(tile, tile, () => true))
+    renderer.presentation.endFrame()
+    const pressureFineCount = renderer.presentedTextures.size
+    const coarseDraws = Array.from(parents.values(),texture => {
+      const t=textureCellTransform(replacement.texture,texture)
+      return Object.assign({},replacement,{geometryKey:currentGeometry.key,texture,sourceTexture:replacement.texture,
+        imageryCellScale:t.scale,imageryCellOffsetX:t.offsetX,imageryCellOffsetY:t.offsetY,
+        imageryClipCell:true,imageryCapacityCoarsened:true})
+    })
+    renderer.textures.cache.maximumEntries = renderer.textures.requestedMaximumEntries = renderer.textures.cache.entries.size
+    const pendingStart = canvas.images.length
+    renderer.setImageryPlan(5,{draws:coarseDraws,levels:new Set(),quality:{
+      planningComplete:false,cameraCurrent:true,coarsening:true,targetPixelError:1.25,feasiblePixelError:2,limitedByBudget:true}},
+      [{resourceId:52,pixelsPerUv:1024,visible:true,centerDistance:0}])
+    renderer.textures.admissionBlocked.clear()
+    renderer.textures.blockedByCapacity = true
+    renderer.current.imageryPlan.quality.coarsening = false
+    renderer.capacityHandover.clear()
+    renderer.presentationDraws(renderer.renderDraws, false)
+    assert.strictEqual(renderer.capacityHandover.size, 0,
+      'An ordinary refinement frontier triggered the zoom capacity bridge')
+    renderer.current.imageryPlan.quality.coarsening = true
+    const measured = renderer.measureDraw, error = renderer.measureTextureDraw
+    renderer.measureDraw = function(draw) { return draw.resourceId===99 ? {visible:false} : measured.call(this,draw) }
+    renderer.measureTextureDraw = function(draw,level) { return draw.resourceId===99 ? 0 : error.call(this,draw,level) }
+    const hidden = Object.assign({},renderer.renderDraws[0],{resourceId:99,geometryKey:'hidden',texture:coverage.texture})
+    const handover = renderer.presentationDraws([hidden].concat(renderer.renderDraws),false)
+    renderer.measureDraw=measured;renderer.measureTextureDraw=error
+    assert(Array.from(renderer.capacityHandover.values()).every(tile=>tile.level===3),
+      'A hidden root hijacked capacity handover for visible fine imagery')
+    assert(handover.some(draw=>draw.texture.level===3) && handover.some(draw=>draw.texture.level===4),
+      'Capacity handover must free one local cell while retaining other fine regions')
+    await waitUntil('Local ancestor handover did not free presentation slots',()=>{
+      fadeTime += 50
+      renderer.render()
+      assert(renderer.textures.cache.entries.size <= renderer.textures.requestedMaximumEntries,
+        'Pinned transition endpoints exceeded the full cache budget')
+      return fine.filter(key=>renderer.presentedTextures.has(key)).length<pressureFineCount
+    })
+    await loadAllImages(canvas,pendingStart)
+    await waitUntil('New coarse demand remained blocked after local handover',()=>{
+      fadeTime += 50
+      renderer.render()
+      return renderer.stats().textures.targetMissing===0
+    })
+    assert.strictEqual(renderer.stats().textures.missingRatio,0)
+    assert.strictEqual(renderer.current.imageryPlan.quality.targetPixelError,1.25,
+      'A temporary capacity bridge changed the precision demand')
+
+  } finally { renderer.destroy() }
+}
+
+async function testCoarseGeometryAdmission() {
+  const canvas = new FakeCanvas(new FakeGl())
+  canvas.width = canvas.height = 1024
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+      maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+    terrainBoundImagery: false, managedResources: true,
+    maximumTextureEntries: 64, textureCacheBytes: 64 * 611668,
+    maximumTextureRequests: 64, maximumTextureRetries: 0, prefetchTextureAncestors: false
+  })
+  try {
+    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const coverage = Object.assign({}, target, {resourceId: 53, flags: 1,
+      texture: {level: 0, matrix: 1, row: 0, column: 1}})
+    const resource = {positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
+    const indices = new Uint16Array([0,1,2,3])
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      [target, coverage], new Map([[51, resource], [53, resource]]), indices, {meshRevision: 1})
+    renderer.render()
+    await loadAllImages(canvas)
+    await waitUntil('Geometry pressure fixture did not display fine imagery', () => {
+      renderer.render(); return renderer.stats().quality.ready
+    })
+    const fine = Array.from(renderer.presentedTextures.keys())
+    const oldKey = target.geometryKey
+    renderer.geometry.maximumBytes = renderer.options.geometryCacheBytes = renderer.geometry.bytes
+    renderer.options.workerPlanning = true
+    const replacement = Object.assign({}, target, {resourceId: 52})
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
+      [replacement, coverage], new Map([[52, resource], [53, resource]]), indices, {meshRevision: 2})
+    renderer.processUploads(Infinity)
+    assert(renderer.missingCurrentGeometryCount() > 0, 'Old pinned geometry must block replacement admission')
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
+    assert(renderer.geometryPinnedKeys.has(oldKey))
+    const plan = {draws: [renderer.rootImageryDraw(renderer.current.draws[0])], levels: new Set(),
+      quality: {planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}
+    const measurements = [{resourceId: 52, pixelsPerUv: 1, visible: true, centerDistance: 0}]
+    renderer.setImageryPlan(2, plan, measurements)
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'An old camera retired the fine geometry pins')
+    plan.quality.cameraCurrent = true
+    const coverageReady = renderer.textures.coverageReady
+    renderer.textures.coverageReady = () => false
+    renderer.setImageryPlan(2, plan, measurements)
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'Missing GPU roots retired the fine geometry pins')
+    renderer.textures.coverageReady = coverageReady
+    renderer.current.frame.coverageComplete = false
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'Incomplete terrain coverage retired the old cut')
+    renderer.current.frame.coverageComplete = true
+    renderer.setImageryPlan(2, plan, measurements)
+    assert(renderer.displaySurface.useGeometryCoverage)
+    assert.strictEqual(renderer.displaySurface.renderDraws.length, 0,
+      'Coarse admission rebuilt fine partitions before replacement geometry was resident')
+    assert(fine.every(key => renderer.textures.protectedKeys.has(key)), 'Old images were released before submission')
+    renderer.render()
+    assert(renderer.stats().quality.geometryCoverageSubmitted > 0)
+    assert.strictEqual(renderer.stats().textures.missingRatio, 0)
+    renderer.processUploads(Infinity)
+    assert.strictEqual(renderer.missingCurrentGeometryCount(), 0, 'Ready coarse coverage did not unblock geometry admission')
+    assert(!renderer.geometryPinnedKeys.has(oldKey))
+    assert(renderer.geometry.bytes <= renderer.options.geometryCacheBytes)
+    assert.strictEqual(renderer.stats().quality.ready, false)
+  } finally {renderer.destroy()}
+}
+
+async function testSameCameraDemandContinuity() {
+  const canvas = new FakeCanvas(new FakeGl())
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+      maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+    terrainBoundImagery: false, workerPlanning: true, textureRequestGraceMs: 0,
+    maximumTextureRequests: 64, maximumTextureRetries: 0
+  })
+  try {
+    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const coverage = Object.assign({}, target, {flags: 1,
+      texture: {level: 0, matrix: 1, row: 0, column: 1}})
+    const resource = {positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
+    const resources = new Map([[51, resource]])
+    const indices = new Uint16Array([0,1,2,3])
+    const publish = (sequence, generation, targets = [target, coverage]) => {
+      renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true}),
+        targets, resources, indices, {meshRevision: sequence, workerGeneration: generation})
+    }
+    publish(1, 1)
+    renderer.render()
+    await loadAllImages(canvas)
+    const fine = Object.assign({}, target, {
+      texture: {level: 6, matrix: 7, row: 8, column: 16}})
+    const key = '6/7/8/16'
+    const plan = {draws: [fine], levels: new Set(), quality: {
+      cameraCurrent: true, coarsening: true, planningComplete: true, targetPixelError: 1.25}}
+    const measurements = [{resourceId: 51, visible: true, pixelsPerUv: 1024, centerDistance: 0}]
+    const install = () => renderer.setImageryPlan(renderer.current.frame.sequence, plan, measurements)
+    install()
+    await settle()
+    assert(renderer.textures.targetDesired.has(key), 'The fixture must demand a fine target')
+    const requests = new Map(renderer.textures.scheduler.active)
+    assert(requests.size, 'The fixture must have unfinished pyramid downloads')
+    const intact = () => requests.forEach((request, key) =>
+      assert.strictEqual(renderer.textures.scheduler.active.get(key), request,
+        'A same-camera terrain publication cancelled an applicable download'))
+    publish(2, 1)
+    intact()
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, true)
+    assert(renderer.current.workerMeasurements.has(51))
+    const replacement = Object.assign({}, target, {resourceId: 52})
+    resources.set(52, resource)
+    publish(3, 1, [target, replacement, coverage])
+    intact()
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false,
+      'A new unmeasured model incorrectly inherited complete precision')
+    assert(renderer.current.imageryPlan.draws.some(d => d.resourceId === 52 && d.texture.level === 0))
+    publish(4, 1, [replacement, coverage])
+    assert(!renderer.current.imageryPlan.draws.some(d => d.resourceId === 51),
+      'A retired model remained in the demand cut')
+    publish(5, 1)
+    install()
+    renderer.setCameraFrame({cameraPosition: [11,20,30], projectionView: frame().projectionView})
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 6, cameraPosition: [11,20,30]}),
+      [target, coverage], resources, indices, {meshRevision: 6, workerGeneration: 1})
+    assert.strictEqual(renderer.current.imageryPlan, undefined, 'A preview carried old-camera demand')
+    publish(7, 1)
+    install()
+    renderer.options.devicePixelRatio = 2
+    publish(8, 1)
+    assert.strictEqual(renderer.current.imageryPlan, undefined, 'DPR changes reused an obsolete SSE cut')
+    install()
+    renderer.options.textureDescriptor = Object.assign({}, renderer.options.textureDescriptor, {maximum_level: 7})
+    publish(9, 1)
+    assert.strictEqual(renderer.current.imageryPlan, undefined, 'Changed imagery source reused old demand')
+    install()
+    publish(10, 2)
+    assert.strictEqual(renderer.current.imageryPlan, undefined, 'Worker generations shared model measurements')
+  } finally { renderer.destroy() }
+}
+
+async function testPanPartitionCoverage() {
+  const canvas = new FakeCanvas(new FakeGl())
+  canvas.width = canvas.height = 1024
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+      maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+    terrainBoundImagery: false, maximumTextureEntries: 64,
+    textureCacheBytes: 64 * 349524, maximumTextureRequests: 64,
+    maximumTextureRetries: 0, prefetchTextureAncestors: false
+  })
+  try {
+    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const coverage = Object.assign({}, target, {flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
+    const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      [target, coverage], new Map([[51, resource]]), new Uint16Array([0,1,2,3]),
+      {meshRevision: 1, pendingPriorityUpdateCount: 0})
+    renderer.render()
+    await loadAllImages(canvas)
+    await waitUntil('Pan fixture failed to warm fine imagery', () => {
+      renderer.render(); return renderer.stats().quality.ready
+    })
+    const draws = renderer.renderDraws.slice()
+    const geometry = renderer.geometry.get(draws[0].geometryKey)
+    const displayed = geometry.partitionDraws.slice()
+    const pending = displayed[1], key = keyOf(pending.texture)
+    const part = geometry.partitions.get(key)
+    assert(part, 'The fixture requires cached UV partitions')
+    geometry.partitions.delete(key)
+    renderer.partitionBytes -= part.byteSize
+    geometry.partitionBytes -= part.byteSize
+    for (const buffer of [part.positionBuffer, part.uvBuffer, part.indexBuffer]) canvas.gl.deleteBuffer(buffer)
+    geometry.partitionDraws = [displayed[0]]
+    renderer.options.workerPlanning = true
+    renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+      planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
+    renderer.render()
+    assert(renderer.stats().quality.geometryCoverageSubmitted > 0,
+      'A complete plan hid coarse coverage before its newly visible UV cells were ready')
+    assert.strictEqual(renderer.stats().textures.missingRatio, 0)
+    assert(renderer.presentedTextures.has(keyOf(displayed[0].texture)), 'Coarse coverage overwrote retained detail')
+    await waitUntil('Completed UV partitions did not retire temporary coverage', () => {
+      renderer.render(); return renderer.stats().quality.geometryCoverageSubmitted === 0
+    })
+    assert.strictEqual(renderer.stats().quality.renderedDrawCount, draws.length)
+    const fine = Array.from(renderer.presentedTextures.keys())
+    renderer.capacityHandover = new Map([[keyOf(draws[0].texture), draws[0].texture]])
+    renderer.setCameraFrame(Object.assign(frame(), {cameraPosition: [11,20,30]}))
+    let cancelledAsCoarsening = false
+    const sync = renderer.textures.sync
+    renderer.textures.sync = function (wanted, retained, coarsening) {
+      cancelledAsCoarsening = cancelledAsCoarsening || coarsening
+      return sync.call(this, wanted, retained, coarsening)
+    }
+    renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+      planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}, [])
+    renderer.render()
+    assert.notStrictEqual(renderer.plannedCameraVersion, renderer.cameraVersion)
+    assert.strictEqual(renderer.capacityHandover.size, 0, 'Pan kept the previous camera capacity bridge')
+    assert(!cancelledAsCoarsening, 'Pan inherited obsolete zoom cancellation')
+    assert(fine.every(key => renderer.presentedTextures.has(key)))
+    assert(renderer.stats().quality.geometryCoverageSubmitted > 0)
+  } finally { renderer.destroy() }
+  function keyOf(tile) { return `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}` }
+}
+
+async function main() {
+  await testWorkerFinePresentationContinuity()
+  await testWorkerFinePresentationContinuity(true)
+  await testCoarseGeometryAdmission()
+  await testSameCameraDemandContinuity()
+  await testPanPartitionCoverage()
+  assert.strictEqual(rendererModule.isPowerOfTwo(256), true)
+  assert.strictEqual(rendererModule.isPowerOfTwo(255), false)
+  assert.strictEqual(rendererModule.geometryKey(draw(2)),
+    'geometry:0/1/2/3:0')
+  assert.deepStrictEqual(Array.from(rendererModule.invertMatrix4([
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1
+  ])), [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+  assert.deepStrictEqual(rendererModule.ancestorTextureTiles({
+    level: 3, matrix: 4, row: 5, column: 11
+  }), [
+    { level: 2, matrix: 3, row: 2, column: 5 },
+    { level: 1, matrix: 2, row: 1, column: 2 },
+    { level: 0, matrix: 1, row: 0, column: 1 }
+  ])
+  assert.deepStrictEqual(rendererModule.ancestorUvTransform(
+    { level: 3, matrix: 3, row: 7, column: 11 },
+    { level: 2, matrix: 2, row: 3, column: 5 }), {
+    scale: 0.5,
+    offsetX: 0.5,
+    offsetY: 0.5
+  })
+  const coverage = rendererModule.globalCoverageTextureTiles({
+    kind: 'global-geodetic',
+    matrix_level_offset: 1,
+    maximum_level: 17, minimum_level: 0, bounds: [[-180,-90],[180,90]],
+    level_zero_columns: 2,
+    level_zero_rows: 1
+  })
+  assert.strictEqual(coverage.length, 10)
+  assert.deepStrictEqual(coverage[0],
+    { level: 0, matrix: 1, row: 0, column: 0 })
+  assert.deepStrictEqual(coverage[coverage.length - 1],
+    { level: 1, matrix: 2, row: 1, column: 3 })
+  assert.deepStrictEqual(rendererModule.globalCoverageTextureTiles({
+    kind: 'planar-tms'
+  }), [])
+
+  const qualityDraw = draw(4)
+  qualityDraw.origin = [0, 0, 0]
+  qualityDraw.vertexCount = 4
+  const qualityPositions = new Float32Array([
+    -1, -1, 0,
+    1, -1, 0,
+    -1, 1, 0,
+    1, 1, 0
+  ])
+  const qualityUv = new Float32Array([
+    0, 0,
+    1, 0,
+    0, 1,
+    1, 1
+  ])
+  const refined = rendererModule.refineImageryDraws(frame(), [qualityDraw],
+    qualityPositions, qualityUv,
+    { width: 1024, height: 1024, devicePixelRatio: 1 }, {
+      tile_size: 256,
+      maximum_level: 8
+    }, { targetPixelError: 1, maximumDraws: 64 })
+  assert.strictEqual(refined.draws.length, 16)
+  assert.deepStrictEqual(refined.draws[15].texture,
+    { level: 4, matrix: 4, row: 15, column: 19 })
+  assert.strictEqual(refined.quality.measuredMaxPixelError, 1)
+  assert.strictEqual(refined.quality.limitedByBudget, false)
+  assert.strictEqual(refined.coverageDraws.length, 1)
+  assert.deepStrictEqual(refined.coverageDraws[0].texture,
+    { level: 0, matrix: 0, row: 0, column: 1 })
+  assert.strictEqual(refined.coverageDraws[0].imageryClipCell, false)
+  assert.strictEqual(refined.coverageDraws[0].imageryCoverageDraw, true)
+  assert(refined.draws.every((item) => item.imageryClipCell &&
+    !item.imageryCoverageDraw))
+  assert.strictEqual(refined.quality.sourceDrawCount, 1)
+  assert.strictEqual(refined.quality.coverageDrawCount, 1)
+  assert.strictEqual(refined.quality.clippedDrawCount, 16)
+  assert.strictEqual(refined.quality.coverageGuaranteed, true)
+  const edgePositions = new Float32Array([
+    0.75, -1, 0,
+    2.75, -1, 0,
+    0.75, 1, 0,
+    2.75, 1, 0
+  ])
+  const edgeRefined = rendererModule.refineImageryDraws(frame(), [qualityDraw],
+    edgePositions, qualityUv,
+    { width: 1024, height: 1024, devicePixelRatio: 1 }, {
+      tile_size: 256,
+      maximum_level: 8
+    }, { targetPixelError: 1, maximumDraws: 64 })
+  assert.strictEqual(edgeRefined.draws.length, refined.draws.length)
+  assert.strictEqual(edgeRefined.quality.selectedLevelMinimum,
+    refined.quality.selectedLevelMinimum)
+  assert.strictEqual(edgeRefined.quality.selectedLevelMaximum,
+    refined.quality.selectedLevelMaximum)
+  assert.strictEqual(edgeRefined.quality.measuredMaxPixelError,
+    refined.quality.measuredMaxPixelError)
+  const terrainBound = rendererModule.refineImageryDraws(frame(),
+    [qualityDraw], qualityPositions, qualityUv,
+    { width: 1024, height: 1024, devicePixelRatio: 1 }, {
+      tile_size: 256,
+      maximum_level: 8
+    }, {
+      targetPixelError: 1,
+      maximumSubdivisionLevels: 0,
+      maximumDraws: 64
+    })
+  assert.strictEqual(terrainBound.draws.length, 1)
+  assert.deepStrictEqual(terrainBound.draws[0].texture, qualityDraw.texture)
+  assert.strictEqual(terrainBound.coverageDraws.length, 0)
+  assert.strictEqual(terrainBound.quality.limitedByLevel, true)
+  assert(terrainBound.quality.measuredMaxPixelError > 1)
+  const terrainRefinedDraw = Object.assign({}, qualityDraw, {
+    key: Object.assign({}, qualityDraw.key, { level: 8 })
+  })
+  assert.strictEqual(rendererModule.maximumTerrainTextureLevel(
+    terrainRefinedDraw, [terrainRefinedDraw]), 4)
+  const terrainCoarseDraw = Object.assign({}, qualityDraw, {
+    key: Object.assign({}, qualityDraw.key, { level: 0 }),
+    texture: { level: 0, matrix: 0, row: 0, column: 1 }
+  })
+  const terrainDescendantDraw = Object.assign({}, qualityDraw, {
+    key: Object.assign({}, qualityDraw.key, { level: 8 }),
+    texture: { level: 4, matrix: 4, row: 3, column: 19 }
+  })
+  assert.strictEqual(rendererModule.maximumTerrainTextureLevel(
+    terrainCoarseDraw, [terrainCoarseDraw, terrainDescendantDraw]), 4)
+  const terrainRefined = rendererModule.refineImageryDraws(frame(),
+    [terrainRefinedDraw], qualityPositions, qualityUv,
+    { width: 1024, height: 1024, devicePixelRatio: 1 }, {
+      tile_size: 256,
+      maximum_level: 8
+    }, {
+      targetPixelError: 1,
+      maximumDraws: 64,
+      terrainBound: true
+    })
+  assert.strictEqual(terrainRefined.draws.length, 16)
+  assert.strictEqual(terrainRefined.quality.meetsTarget, true)
+  const budgetLimited = rendererModule.refineImageryDraws(frame(),
+    [qualityDraw], qualityPositions, qualityUv,
+    { width: 1024, height: 1024, devicePixelRatio: 1 }, {
+      tile_size: 256,
+      maximum_level: 8
+    }, { targetPixelError: 1, maximumDraws: 4 })
+  assert.strictEqual(budgetLimited.draws.length, 4)
+  assert.strictEqual(budgetLimited.quality.limitedByBudget, true)
+  assert.strictEqual(budgetLimited.coverageDraws.length, 1)
+  assert.strictEqual(budgetLimited.quality.coverageGuaranteed, true)
+  const capacityDraws = Array.from({ length: 8 }, (value, index) => {
+    const item = Object.assign({}, qualityDraw)
+    item.texture = { level: 3, matrix: 4, row: 0, column: index * 2 }
+    return item
+  })
+  const capacityLimited = rendererModule.refineImageryDraws(frame(),
+    capacityDraws, qualityPositions, qualityUv,
+    { width: 1024, height: 1024, devicePixelRatio: 1 }, {
+      tile_size: 256,
+      maximum_level: 8
+    }, {
+      targetPixelError: 1,
+      maximumDraws: 0,
+      maximumTextures: 2
+    })
+  const selectedCapacityKeys = new Set(capacityLimited.draws.map((item) =>
+    `${item.texture.level}/${item.texture.matrix}/` +
+    `${item.texture.row}/${item.texture.column}`))
+  assert(selectedCapacityKeys.size <= 2)
+  assert.strictEqual(capacityLimited.quality.selectedTextureCount,
+    selectedCapacityKeys.size)
+  assert.strictEqual(capacityLimited.quality.maximumTextureCount, 2)
+  assert(capacityLimited.quality.coarsenedDrawCount > 0)
+  assert.strictEqual(capacityLimited.quality.limitedByTextureBudget, true)
+  assert.strictEqual(capacityLimited.draws.length, capacityDraws.length)
+  assert(capacityLimited.draws.every((item) =>
+    item.imageryCellScale > 0 && item.imageryCellScale <= 1))
+  const partialUv = new Float32Array([
+    0.25, 0.25,
+    0.5, 0.25,
+    0.25, 0.5,
+    0.5, 0.5
+  ])
+  const partial = rendererModule.refineImageryDraws(frame(), [qualityDraw],
+    qualityPositions, partialUv,
+    { width: 1024, height: 1024, devicePixelRatio: 1 }, {
+      tile_size: 256,
+      maximum_level: 8
+    }, { targetPixelError: 1, maximumDraws: 64 })
+  assert.strictEqual(partial.draws.length, 16)
+  assert(partial.draws.every((item) => item.texture.level === 6))
+  assert.strictEqual(partial.quality.meetsTarget, true)
+  assert.strictEqual(partial.coverageDraws.length, 1)
+  assert.strictEqual(partial.quality.coverageGuaranteed, true)
+  const distant = rendererModule.refineImageryDraws(frame(), [qualityDraw],
+    qualityPositions, qualityUv,
+    { width: 64, height: 64, devicePixelRatio: 1 }, {
+      tile_size: 256,
+      maximum_level: 8
+    }, { targetPixelError: 1, maximumDraws: 64 })
+  assert.strictEqual(distant.draws.length, 1)
+  assert.deepStrictEqual(distant.draws[0].texture,
+    { level: 0, matrix: 0, row: 0, column: 1 })
+  assert.strictEqual(distant.draws[0].imageryCellScale, 0.25)
+  assert.strictEqual(distant.quality.coarsenedDrawCount, 1)
+  assert.strictEqual(distant.quality.measuredMaxPixelError, 1)
+  assert.strictEqual(distant.quality.meetsTarget, true)
+  assert.strictEqual(distant.coverageDraws.length, 0)
+  assert.strictEqual(distant.draws[0].imageryClipCell, false)
+  assert.strictEqual(distant.quality.coverageGuaranteed, true)
+
+  const gl = new FakeGl()
+  const canvas = new FakeCanvas(gl)
+  const contextEvents = []
+  const diagnostics = []
+  const renderRequests = []
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    directTextureTargets: false,
+      urlForTile: (tile) =>
+      `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+    onContextChange: (event) => contextEvents.push(event),
+    onDiagnostic: (kind, detail) => diagnostics.push({ kind, detail }),
+    requestRender: () => renderRequests.push('requested'),
+    uploadBudgetMs: 20,
+    maximumTextureRetries: 0,
+    textureRetryDelayMs: 0,
+    prefetchTextureAncestors: false
+  })
+  const positions = new Float32Array([
+    0, 0, 0,
+    1, 0, 0,
+    0, 1, 0
+  ])
+  const textureUv = new Float32Array([
+    0, 0,
+    1, 0,
+    0, 1
+  ])
+  const indices = new Uint16Array([0, 1, 2])
+
+  const directGl = new FakeGl(), directCanvas = new FakeCanvas(directGl)
+  const directRenderer = new rendererModule.TerraWebGlRenderer(directCanvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.jpg`,
+    maximumTextureRequests: 8, maximumTextureRetries: 0, terrainBoundImagery: false,
+    textureDescriptor: { tile_size: 256, maximum_level: 12 }
+  })
+  directRenderer.textures.sync([{ texture: { level: 6, matrix: 6, row: 10, column: 20 } }])
+  await loadAllImages(directCanvas)
+  assert.strictEqual(directCanvas.images.length, 2,
+    'Direct scheduling must request only root and terminal target, not six intermediate levels')
+  assert.strictEqual(directRenderer.stats().textures.targetMissing, 0)
+  const siblingTiles = [0,1,2,3].map(index => ({level: 6, matrix: 6,
+    row: 12 + Math.floor(index / 2), column: 24 + index % 2}))
+  directRenderer.textures.sync(siblingTiles.map(texture => ({texture})))
+  await settle()
+  const siblingImages = directCanvas.images.slice(2)
+  assert.strictEqual(siblingImages.length, 4,
+    'A skipped-level sibling group downloaded intermediate images')
+  for(const image of siblingImages.slice(0,3)) image.onload()
+  await settle()
+  assert(siblingTiles.every(tile => directRenderer.textures.presentationTileFor(tile).level === 0),
+    'Partially uploaded siblings exposed inconsistent imagery detail')
+  siblingImages[3].onload()
+  await settle()
+  assert(siblingTiles.every(tile => directRenderer.textures.presentationTileFor(tile).level === 6),
+    'A complete sibling group waited for unnecessary intermediate images')
+  const directStart = directCanvas.images.length
+  const directTargets = Array.from({ length: 40 }, (_, column) => ({
+    texture: { level: 6, matrix: 6, row: 10, column } }))
+  directRenderer.textures.sync(directTargets)
+  await loadAllImages(directCanvas, directStart)
+  assert.strictEqual(directRenderer.stats().textures.targetMissing, 0,
+    'Targets sharing a root must progress when their count exceeds the transition reserve')
+  const directLoaded = directCanvas.images.length
+
+  const visibleDraw = Object.assign(draw(0), { origin: [0, 0, 0],
+    texture: { level: 0, matrix: 0, row: 0, column: 0 } })
+  const rootDraw = Object.assign({}, visibleDraw, { flags: 1,
+    key: { level: 0, i: 9, j: 9, k: 9 } })
+  directRenderer.setFrame(frame(), [visibleDraw, rootDraw], positions, textureUv, indices)
+  directRenderer.render()
+  await loadAllImages(directCanvas, directLoaded)
+  directRenderer.render()
+  const preview = frame()
+  preview.projectionView[3] = 0.25
+  directRenderer.setCameraFrame(preview)
+  directRenderer.render()
+  assert.strictEqual(directRenderer.stats().quality.quiescent, false,
+    'A dirty camera cannot be reported as converged')
+  assert(directGl.calls.some(call => call.name === 'stencilFunc' && call.args[0] === directGl.EQUAL && call.args[1] === 0),
+    'Camera preview coverage must be restricted to pixels not drawn by retained geometry')
+  directRenderer.destroy()
+  await settle()
+
+  const prefetchGl = new FakeGl()
+  const prefetchCanvas = new FakeCanvas(prefetchGl)
+  const pressureGl = new FakeGl()
+  const pressureCanvas = new FakeCanvas(pressureGl)
+  const pressureRenderer = new rendererModule.TerraWebGlRenderer(
+    pressureCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      maximumTextureEntries: 4,
+      textureCacheBytes: 4 * 256 * 256 * 4,
+      maximumTextureRequests: 1,
+      maximumTextureRetries: 0
+    })
+  const pressureDraws = [
+    { texture: { level: 3, matrix: 4, row: 4, column: 8 } },
+    { texture: { level: 3, matrix: 4, row: 6, column: 12 } }
+  ]
+  pressureRenderer.textures.sync(pressureDraws)
+  const pressureStats = pressureRenderer.stats().textures
+  assert.strictEqual(pressureStats.capacity, 3)
+  assert.strictEqual(pressureStats.targetDesired, 2)
+  assert.strictEqual(pressureStats.supportDesired, 5)
+  assert.strictEqual(pressureStats.desired, 7)
+  assert.strictEqual(pressureStats.rootDesired, 1)
+  assert.strictEqual(pressureStats.coverageReady, false)
+  assert.strictEqual(pressureStats.state, 'bootstrapping')
+  assert.strictEqual(pressureStats.frontierTiles, 1)
+  assert.strictEqual(pressureStats.limitedByCapacity, true)
+  pressureRenderer.textures.sync([{
+    texture: { level: 3, matrix: 4, row: 4, column: 8 },
+    imageryCoverageDraw: true
+  }])
+  const coverageSupportStats = pressureRenderer.stats().textures
+  assert.strictEqual(coverageSupportStats.targetDesired, 0)
+  assert.strictEqual(coverageSupportStats.supportDesired, 4)
+  pressureRenderer.destroy()
+  await settle()
+
+  const coverageGl = new FakeGl()
+  const coverageCanvas = new FakeCanvas(coverageGl)
+  const coverageRenderer = new rendererModule.TerraWebGlRenderer(
+    coverageCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      textureDescriptor: {
+        kind: 'global-geodetic',
+        matrix_level_offset: 1,
+        maximum_level: 17,
+        level_zero_columns: 2,
+        level_zero_rows: 1,
+        tile_size: 256
+      },
+      maximumTextureRequests: 1,
+      maximumTextureRetries: 0
+    })
+  const coverageDraw = draw(13)
+  coverageDraw.texture = { level: 3, matrix: 4, row: 5, column: 13 }
+  coverageRenderer.setFrame(frame(), [coverageDraw], positions, textureUv,
+    indices)
+  assert.strictEqual(coverageCanvas.images[0].src,
+    'https://tiles.example/1/0/0.jpg')
+  assert.strictEqual(coverageRenderer.stats().textures.coverageDesired, 10)
+  assert.strictEqual(coverageRenderer.stats().textures.rootDesired, 2)
+  assert.strictEqual(coverageRenderer.stats().textures.cachedCoverage, 0)
+  assert.strictEqual(coverageRenderer.stats().textures.coverageReady, false)
+  assert.strictEqual(coverageCanvas.images.length, 1)
+  coverageCanvas.images[0].onload()
+  await settle()
+  assert.strictEqual(coverageCanvas.images.length, 2)
+  assert.strictEqual(coverageCanvas.images[1].src,
+    'https://tiles.example/1/1/0.jpg')
+  assert.strictEqual(coverageRenderer.stats().textures.coverageReady, false)
+  coverageCanvas.images[1].onload()
+  await settle()
+  assert.strictEqual(coverageRenderer.stats().textures.coverageReady, true)
+  assert.strictEqual(coverageRenderer.stats().textures.cachedRoots, 2)
+  assert.strictEqual(coverageCanvas.images[2].src,
+    'https://tiles.example/2/0/0.jpg')
+  coverageRenderer.destroy()
+
+  const capacityGl = new FakeGl()
+  const capacityCanvas = new FakeCanvas(capacityGl)
+  capacityCanvas.width = 1024
+  capacityCanvas.height = 1024
+  const capacityRenderer = new rendererModule.TerraWebGlRenderer(
+    capacityCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      textureDescriptor: {
+        kind: 'global-geodetic',
+        matrix_level_offset: 1,
+        maximum_level: 17,
+        level_zero_columns: 2,
+        level_zero_rows: 1,
+        tile_size: 256
+      },
+      maximumTextureEntries: 16,
+      textureCacheBytes: 16 * 349524,
+      maximumTextureRequests: 16,
+      maximumTextureRetries: 0
+    })
+  capacityRenderer.setFrame(frame(), [qualityDraw], qualityPositions,
+    qualityUv, indices)
+  capacityRenderer.render()
+  const capacityStats = capacityRenderer.stats()
+  assert.strictEqual(capacityStats.textures.capacity, 16)
+  assert.strictEqual(capacityStats.textures.targetCapacity, 2)
+  assert(capacityStats.textures.targetDesired <=
+    capacityStats.textures.targetCapacity)
+  assert.strictEqual(capacityStats.textures.limitedByCapacity, false)
+  assert.strictEqual(capacityStats.quality.terrainBound, true)
+  assert.strictEqual(capacityStats.quality.limitedByTextureBudget, false)
+  assert.strictEqual(capacityStats.quality.limitedByLevel, true)
+  await loadAllImages(capacityCanvas)
+  capacityRenderer.render()
+  const loadedCapacityStats = capacityRenderer.stats()
+  assert.strictEqual(loadedCapacityStats.textures.targetMissing, 0)
+  assert(loadedCapacityStats.textures.entries <=
+    loadedCapacityStats.textures.capacity)
+  assert.strictEqual(loadedCapacityStats.quality.targetCoverage, 1)
+  assert.strictEqual(loadedCapacityStats.quality.ready, false)
+  assert.strictEqual(loadedCapacityStats.quality.settled, false)
+  assert.strictEqual(loadedCapacityStats.quality.quiescent, true)
+  assert.strictEqual(loadedCapacityStats.quality.targetMet, false)
+  assert.strictEqual(loadedCapacityStats.quality.state, 'limited')
+  assert.strictEqual(loadedCapacityStats.quality.limitedByTextureBudget, false)
+  assert.strictEqual(loadedCapacityStats.quality.limitedByLevel, true)
+  capacityRenderer.destroy()
+  await settle()
+
+  const presentationGl = new FakeGl()
+  const presentationCanvas = new FakeCanvas(presentationGl)
+  presentationCanvas.width = 1024
+  presentationCanvas.height = 1024
+  const presentationRenderer = new rendererModule.TerraWebGlRenderer(
+    presentationCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      textureDescriptor: {
+        kind: 'global-geodetic',
+        matrix_level_offset: 1,
+        maximum_level: 8,
+        level_zero_columns: 2,
+        level_zero_rows: 1,
+        tile_size: 256
+      },
+      terrainBoundImagery: false,
+      maximumTextureEntries: 64,
+      textureCacheBytes: 64 * 349524,
+      maximumTextureRequests: 64,
+      maximumTextureRetries: 0,
+      prefetchTextureAncestors: false
+    })
+  const presentationDraw = Object.assign({}, qualityDraw, { indexCount: 4 })
+  const presentationIndices = new Uint16Array([0, 1, 2, 3])
+  presentationRenderer.setFrame(frame(), [presentationDraw], qualityPositions,
+    qualityUv, presentationIndices)
+  const loadingPresentation = presentationRenderer.render()
+  assert(loadingPresentation.submitted > 0)
+  assert.strictEqual(presentationRenderer.stats().quality.coverageSubmitted, 0)
+  assert(presentationRenderer.stats().quality.missingCount > 0)
+  assert.strictEqual(presentationRenderer.stats().quality.ready, false)
+  await loadAllImages(presentationCanvas)
+  await waitUntil('Presentation partitions did not reach the GPU', () => {
+    presentationRenderer.render()
+    return presentationRenderer.stats().quality.ready
+  })
+  const settledPresentation = presentationRenderer.stats()
+  assert.strictEqual(settledPresentation.textures.targetMissing, 0)
+  assert.strictEqual(settledPresentation.quality.coverageSubmitted, 0)
+  assert.strictEqual(settledPresentation.quality.ready, true, JSON.stringify({
+    quality: settledPresentation.quality, textures: settledPresentation.textures,
+    queuedPartitions: presentationRenderer.partitionQueue.length,
+    stagedPartitions: presentationRenderer.partitionUploads.length,
+    activePartition: !!presentationRenderer.partitionActive
+  }))
+  assert.strictEqual(settledPresentation.quality.settled, true)
+  presentationRenderer.setFrame(Object.assign(frame(), { decisionsComplete: false, requestCount: 1 }),
+    [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  presentationRenderer.render()
+  assert.strictEqual(presentationRenderer.stats().quality.ready, false)
+  assert.strictEqual(presentationRenderer.stats().quality.state, 'refining')
+  presentationRenderer.setFrame(frame(), [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  presentationRenderer.render()
+  const uploaded = settledPresentation.performance.textureUploads
+  const partitions = settledPresentation.performance.partitionBuilds
+  const requests = presentationCanvas.images.length
+  const rotatedFrame = frame()
+  const c = Math.SQRT1_2
+  rotatedFrame.projectionView = new Float64Array([
+    c,-c,0,0,c,c,0,0,0,0,1,0,0,0,0,1])
+  presentationRenderer.setInteractionActive(true)
+  presentationRenderer.setCameraFrame(rotatedFrame)
+  presentationRenderer.render()
+  assert.strictEqual(presentationRenderer.stats().quality.state, 'interacting')
+  assert.strictEqual(presentationRenderer.stats().quality.ready, false)
+  assert.strictEqual(presentationRenderer.stats().performance.textureUploads, uploaded)
+  assert.strictEqual(presentationRenderer.stats().performance.partitionBuilds, partitions)
+  presentationRenderer.setInteractionActive(false)
+  assert.notStrictEqual(presentationRenderer.stats().quality.state, 'ready')
+  presentationRenderer.setFrame(rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  presentationRenderer.render()
+  assert.strictEqual(presentationRenderer.stats().quality.ready, true)
+  assert.strictEqual(presentationCanvas.images.length, requests)
+  assert.strictEqual(presentationRenderer.stats().performance.textureUploads, uploaded)
+  assert.strictEqual(presentationRenderer.stats().performance.partitionBuilds, partitions)
+  // A new, uncached coarser target must not erase the already presented detail.
+  const oldLevel = presentationRenderer.stats().quality.resolvedLevelMinimum
+  presentationRenderer.options.imageryPixelError = 3
+  presentationRenderer.setFrame(rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  presentationRenderer.render()
+  assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel)
+  assert.strictEqual(presentationRenderer.stats().performance.textureUploads, uploaded)
+  assert.strictEqual(presentationRenderer.stats().performance.partitionBuilds, partitions)
+  await loadAllImages(presentationCanvas, requests)
+  presentationRenderer.render()
+  assert.strictEqual(presentationRenderer.stats().quality.ready, true)
+  {
+  // The coarse parent is now resident. A capacity-derived coarse plan still
+  // cannot erase valid fine leaves whose measured error exceeds the goal.
+  const detailedImageStart = presentationCanvas.images.length
+  presentationRenderer.options.imageryPixelError = 1.25
+  presentationRenderer.setFrame(rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
+  await loadAllImages(presentationCanvas, detailedImageStart)
+  await waitUntil('Fine detail was not restored', () => {
+    presentationRenderer.render()
+    return presentationRenderer.stats().quality.ready
+  })
+  const detailed = presentationRenderer.renderDraws.slice()
+  const tileModule = require('../../sdk/js/imagery/terra_texture_tiles')
+  const coarse = new Map()
+  detailed.forEach(item => {
+    const tile = tileModule.parentTextureTile(item.texture), key = require('../../sdk/js/core/terra_globe_common').textureKeyString(tile)
+    const t = tileModule.textureCellTransform(item.sourceTexture, tile)
+    assert(presentationRenderer.textures.cache.has(key), 'Cached-parent regression requires resident parent imagery')
+    coarse.set(key, Object.assign({}, item, { texture: tile, imageryCellScale: t.scale,
+      imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
+      imageryClipCell: tile.level > item.sourceTexture.level, imageryPixelError: item.imageryPixelError*2 }))
+  })
+  const constrained = { draws: Array.from(coarse.values()), levels: new Set(),
+    quality: Object.assign({}, presentationRenderer.pendingQualityStats, { limitedByBudget: true }) }
+  presentationRenderer.current.imageryPlan = constrained
+  presentationRenderer.rebuildImageryDraws()
+  presentationRenderer.render()
+  assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel,
+    'A resident coarse parent erased still-required, GPU-resident fine detail')
+  const oldSurface = presentationRenderer.displaySurface
+  const replacement = Object.assign({}, presentationDraw, { key: Object.assign({}, presentationDraw.key, { k: 999 }) })
+  presentationRenderer.setFrame(rotatedFrame, [replacement], qualityPositions, qualityUv, presentationIndices)
+  presentationRenderer.current.imageryPlan = { draws: constrained.draws.map(item =>
+    Object.assign({}, item, { geometryKey: replacement.geometryKey, key: replacement.key })),
+  levels: new Set(), quality: constrained.quality }
+  presentationRenderer.rebuildImageryDraws()
+  presentationRenderer.processUploads(Infinity)
+  assert.strictEqual(presentationRenderer.promoteCurrentSurfaceIfReady(), false,
+    'New terrain was promoted before its fine imagery partitions were prepared')
+  assert.strictEqual(presentationRenderer.displaySurface, oldSurface)
+  await waitUntil('Compatible fine partitions did not unblock new terrain', () => {
+    presentationRenderer.render()
+    return presentationRenderer.displaySurface.current === presentationRenderer.current
+  })
+  assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel)
+  const displayedTiles = Array.from(presentationRenderer.presentedTextures.keys()).sort()
+  const imageCountBeforeRestore = presentationCanvas.images.length
+  presentationCanvas.emit('webglcontextlost', { preventDefault() {} })
+  presentationCanvas.emit('webglcontextrestored')
+  assert.deepStrictEqual(Array.from(presentationRenderer.presentedTextures.keys()).sort(), displayedTiles,
+    'Context recovery discarded the content ledger of the displayed fine cut')
+  await waitUntil('Context recovery did not restore fine presentation', () => {
+    presentationRenderer.render()
+    return !presentationRenderer.restoringPresentation &&
+      presentationRenderer.stats().textures.fallbackRatio === 0
+  })
+  assert.strictEqual(presentationRenderer.stats().quality.resolvedLevelMinimum, oldLevel)
+  assert.deepStrictEqual(Array.from(presentationRenderer.presentedTextures.keys()).sort(), displayedTiles)
+  assert.strictEqual(presentationCanvas.images.length, imageCountBeforeRestore,
+    'Restoring pinned imagery unnecessarily fetched its content again')
+  presentationRenderer.current.updateState = { limitedByCapacity: true }
+  assert.strictEqual(presentationRenderer.stats().quality.geometryTargetComplete, false)
+  assert.strictEqual(presentationRenderer.stats().quality.resourceStable, true,
+    'A stable capacity-limited cut must not be reported as endless work')
+  assert.strictEqual(presentationRenderer.stats().quality.ready, false)
+  }
+  presentationRenderer.destroy()
+  assert.strictEqual(presentationRenderer.partitionBytes, 0)
+  await settle()
+
+  const prefetchRenderer = new rendererModule.TerraWebGlRenderer(
+    prefetchCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      maximumTextureRequests: 3,
+      maximumTextureRetries: 0
+    })
+  const prefetchDraw = draw(11)
+  prefetchDraw.texture = { level: 3, matrix: 4, row: 5, column: 11 }
+  prefetchRenderer.textures.sync([{ texture: prefetchDraw.texture }])
+  assert.deepStrictEqual(prefetchCanvas.images.map((image) => image.src), [
+    'https://tiles.example/1/1/0.jpg'
+  ])
+  let prefetchStats = prefetchRenderer.stats().textures
+  assert.strictEqual(prefetchStats.desired, 4)
+  assert.strictEqual(prefetchStats.targetDesired, 1)
+  assert.strictEqual(prefetchStats.targetMissing, 1)
+  assert.strictEqual(prefetchStats.supportDesired, 3)
+  assert.strictEqual(prefetchStats.rootDesired, 1)
+  assert.strictEqual(prefetchStats.active, 1)
+  assert.strictEqual(prefetchStats.queued, 0)
+  assert.strictEqual(prefetchStats.state, 'bootstrapping')
+  prefetchCanvas.images[0].onload()
+  await waitForImageCount(prefetchCanvas, 2)
+  assert.strictEqual(prefetchCanvas.images[1].src,
+    'https://tiles.example/2/2/1.jpg')
+  prefetchCanvas.images[1].onload()
+  await waitForImageCount(prefetchCanvas, 3)
+  assert.strictEqual(prefetchCanvas.images[2].src,
+    'https://tiles.example/3/5/2.jpg')
+  prefetchCanvas.images[2].onload()
+  await waitForImageCount(prefetchCanvas, 4)
+  assert.strictEqual(prefetchCanvas.images[3].src,
+    'https://tiles.example/4/11/5.jpg')
+  prefetchCanvas.images[3].onload()
+  await waitUntil('Leaf texture did not commit', () =>
+    prefetchRenderer.stats().textures.state === 'settled')
+  prefetchStats = prefetchRenderer.stats().textures
+  assert.strictEqual(prefetchStats.cachedTarget, 1)
+  assert.strictEqual(prefetchStats.targetMissing, 0)
+  assert.strictEqual(prefetchStats.state, 'settled')
+  prefetchRenderer.destroy()
+  await settle()
+
+  const atomicGl = new FakeGl()
+  const atomicCanvas = new FakeCanvas(atomicGl)
+  const atomicRenderer = new rendererModule.TerraWebGlRenderer(atomicCanvas, {
+    directTextureTargets: false,
+      urlForTile: (tile) =>
+      `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+    maximumTextureRequests: 4,
+    maximumTextureRetries: 0
+  })
+  const atomicDraws = [
+    { texture: { level: 2, matrix: 3, row: 0, column: 0 } },
+    { texture: { level: 2, matrix: 3, row: 0, column: 1 } }
+  ]
+  atomicRenderer.textures.sync(atomicDraws)
+  assert.strictEqual(atomicCanvas.images.length, 1)
+  atomicCanvas.images[0].onload()
+  await waitForImageCount(atomicCanvas, 2)
+  assert.strictEqual(atomicCanvas.images.length, 2)
+  atomicCanvas.images[1].onload()
+  await waitForImageCount(atomicCanvas, 4)
+  assert.strictEqual(atomicCanvas.images.length, 4)
+  atomicCanvas.images[2].onload()
+  await settle()
+  await settle()
+  let atomicStats = atomicRenderer.stats().textures
+  assert.strictEqual(atomicStats.residentTarget, 1)
+  assert.strictEqual(atomicStats.cachedTarget, 0,
+    'One decoded sibling must not replace the parent before the visible group is ready')
+  assert.strictEqual(atomicStats.stagedTiles, 1)
+  assert.strictEqual(atomicStats.state, 'refining')
+  atomicCanvas.images[3].onload()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.strictEqual(atomicRenderer.stats().textures.residentTarget, 2)
+  assert.strictEqual(atomicRenderer.stats().textures.cachedTarget, 0,
+    'Decoded images must not commit before the last sibling reaches the GPU')
+  await waitUntil('Sibling group did not finish refining', () =>
+    atomicRenderer.stats().textures.state === 'settled')
+  atomicStats = atomicRenderer.stats().textures
+  assert.strictEqual(atomicStats.cachedTarget, 2)
+  assert.strictEqual(atomicStats.stagedTiles, 0)
+  assert.strictEqual(atomicStats.state, 'settled')
+  atomicRenderer.textures.sync([{
+    texture: { level: 1, matrix: 2, row: 0, column: 0 }
+  }])
+  atomicStats = atomicRenderer.stats().textures
+  assert.strictEqual(atomicStats.targetDesired, 1)
+  assert.strictEqual(atomicStats.cachedTarget, 1)
+  assert.strictEqual(atomicStats.presentationTiles, 1)
+  assert.strictEqual(atomicRenderer.textures.committedKeys.has('2/3/0/0'),
+    false)
+  assert.strictEqual(atomicRenderer.textures.committedKeys.has('2/3/0/1'),
+    false)
+  atomicRenderer.destroy()
+  await settle()
+
+  const stagedGl = new FakeGl()
+  const stagedCanvas = new FakeCanvas(stagedGl)
+  const stagedRenderer = new rendererModule.TerraWebGlRenderer(
+    stagedCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      maximumTextureEntries: 128,
+      textureCacheBytes: 128 * 349524,
+      maximumTextureRequests: 1,
+      maximumTextureRetries: 0
+    })
+  const stagedDraws = []
+  for (let index = 0; index < 17; ++index) {
+    const parent = {
+      level: 3,
+      matrix: 4,
+      row: Math.floor(index / 16),
+      column: index % 16
+    }
+    const resident = {
+      level: 4,
+      matrix: 5,
+      row: parent.row * 2,
+      column: parent.column * 2
+    }
+    const missing = Object.assign({}, resident, {
+      column: resident.column + 1
+    })
+    rendererModule.ancestorTextureTiles(resident).reverse()
+      .concat([resident]).forEach((tile) => {
+        const key = `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
+        if (!stagedRenderer.textures.cache.has(key)) {
+          stagedRenderer.textures.cache.set(key, {
+            image: null,
+            texture: {},
+            width: 1,
+            height: 1,
+            url: key
+          }, 4)
+        }
+        stagedRenderer.textures.committedKeys.add(key)
+      })
+    stagedDraws.push({ texture: resident }, { texture: missing })
+  }
+  stagedRenderer.textures.sync(stagedDraws)
+  const stagedStats = stagedRenderer.stats().textures
+  assert.strictEqual(stagedStats.transitionCapacity, 16)
+  assert.strictEqual(stagedStats.transitionGroups, 8)
+  assert.strictEqual(stagedStats.transitionReserved, 16)
+  assert.strictEqual(stagedStats.stagedTiles, 8)
+  assert.strictEqual(stagedStats.frontierTiles, 17)
+  assert.strictEqual(stagedStats.blockedGroupCount, 9)
+  assert.strictEqual(stagedStats.blockedTileCount, 9)
+  assert.strictEqual(stagedStats.blockedByCapacity, true)
+  assert.strictEqual(stagedStats.state, 'refining')
+  assert.strictEqual(stagedStats.active, 1)
+  assert.strictEqual(stagedStats.queued, 7)
+  stagedRenderer.destroy()
+  await settle()
+
+  const logicalParentGl = new FakeGl()
+  const logicalParentCanvas = new FakeCanvas(logicalParentGl)
+  const logicalParentRenderer = new rendererModule.TerraWebGlRenderer(
+    logicalParentCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      maximumTextureRequests: 1,
+      maximumTextureRetries: 0
+    })
+  const logicalTarget = { level: 3, matrix: 4, row: 0, column: 0 }
+  const logicalPath = rendererModule.ancestorTextureTiles(logicalTarget)
+    .reverse()
+  logicalPath.forEach((tile, index) => {
+    const key = `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
+    logicalParentRenderer.textures.committedKeys.add(key)
+    if (index < 2) {
+      logicalParentRenderer.textures.cache.set(key, {
+        image: null,
+        texture: {},
+        width: 1,
+        height: 1,
+        url: key
+      }, 4)
+    }
+  })
+  logicalParentRenderer.textures.sync([{ texture: logicalTarget }])
+  const logicalParentStats = logicalParentRenderer.stats().textures
+  assert.strictEqual(logicalParentStats.frontierTiles, 1)
+  assert.strictEqual(logicalParentStats.active, 1)
+  assert.strictEqual(logicalParentCanvas.images[0].src,
+    'https://tiles.example/4/0/0.jpg')
+  logicalParentRenderer.destroy()
+  await settle()
+
+  const failureGl = new FakeGl()
+  const failureCanvas = new FakeCanvas(failureGl)
+  const failureRenderer = new rendererModule.TerraWebGlRenderer(
+    failureCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      maximumTextureRequests: 4,
+      maximumTextureRetries: 0
+    })
+  failureRenderer.textures.sync(atomicDraws)
+  failureCanvas.images[0].onload()
+  await waitForImageCount(failureCanvas, 2)
+  failureCanvas.images[1].onload()
+  await waitForImageCount(failureCanvas, 4)
+  failureCanvas.images[2].onload()
+  failureCanvas.images[3].onerror(new Error('upstream failed'))
+  await waitUntil('Failed sibling did not preserve the complete parent coverage', () => {
+    const stats = failureRenderer.stats().textures
+    return stats.state === 'degraded' && stats.cachedTarget === 0
+  })
+  let failureStats = failureRenderer.stats().textures
+  assert.strictEqual(failureStats.state, 'degraded')
+  assert.strictEqual(failureStats.blockedByFailure, true)
+  assert.strictEqual(failureStats.cachedTarget, 0)
+  failureRenderer.textures.beginFrame()
+  atomicDraws.forEach((item) =>
+    failureRenderer.textures.get(item.texture))
+  failureStats = failureRenderer.stats().textures
+  assert.strictEqual(failureStats.fallbackRatio, 1)
+  assert.strictEqual(failureStats.missingRatio, 0)
+  assert.strictEqual(failureRenderer.retryTextures(), true)
+  await waitForImageCount(failureCanvas, 5)
+  assert.strictEqual(failureCanvas.images.length, 5)
+  failureCanvas.images[4].onload()
+  await waitUntil('Retried sibling group did not commit', () =>
+    failureRenderer.stats().textures.state === 'settled')
+  failureStats = failureRenderer.stats().textures
+  assert.strictEqual(failureStats.cachedTarget, 2)
+  assert.strictEqual(failureStats.state, 'settled')
+  failureRenderer.destroy()
+  await settle()
+  const transitionGl = new FakeGl()
+  const transitionCanvas = new FakeCanvas(transitionGl)
+  const transitionRenderer = new rendererModule.TerraWebGlRenderer(
+    transitionCanvas, {
+      directTextureTargets: false,
+      urlForTile: (tile) =>
+        `https://tiles.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`,
+      maximumTextureRequests: 1,
+      maximumTextureRetries: 0,
+      prefetchTextureAncestors: false,
+      maximumGeometryEntries: 1,
+      uploadBudgetMs: 20
+    })
+  const firstTransitionDraw = draw(20)
+  transitionRenderer.setFrame(frame(), [firstTransitionDraw], positions,
+    textureUv, indices)
+  transitionRenderer.render()
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, false)
+  const drawCallsBeforeEmptyFrame = transitionGl.calls.filter((call) =>
+    call.name === 'drawElements').length
+  transitionRenderer.setFrame(frame(), [], new Float32Array(0),
+    new Float32Array(0), indices)
+  const emptyFrameStats = transitionRenderer.render()
+  assert.strictEqual(emptyFrameStats.submitted, 1)
+  assert.strictEqual(transitionGl.calls.filter((call) =>
+    call.name === 'drawElements').length, drawCallsBeforeEmptyFrame + 1)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, true)
+  const originalProcessUploads = transitionRenderer.processUploads.bind(
+    transitionRenderer)
+  transitionRenderer.processUploads = () => {}
+  const secondTransitionDraw = Object.assign(draw(21), {
+    key: { level: 0, i: 1, j: 2, k: 4 }
+  })
+  const secondTransitionPositions = new Float32Array([
+    0, 0, 0,
+    2, 0, 0,
+    0, 2, 0
+  ])
+  transitionRenderer.setFrame(frame(), [secondTransitionDraw],
+    secondTransitionPositions, textureUv, indices)
+  const drawCallsBeforePendingRender = transitionGl.calls.filter((call) =>
+    call.name === 'drawElements').length
+  const pendingStats = transitionRenderer.render()
+  assert.strictEqual(pendingStats.submitted, 1)
+  assert.strictEqual(transitionGl.calls.filter((call) =>
+    call.name === 'drawElements').length, drawCallsBeforePendingRender + 1)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, true)
+  assert.strictEqual(transitionRenderer.stats().transition.pendingGeometry, 1)
+  transitionRenderer.uploadQueue = []
+  transitionRenderer.processUploads = originalProcessUploads
+  transitionRenderer.render()
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, true)
+  assert.strictEqual(transitionRenderer.stats().transition.pendingGeometry, 1)
+  assert.strictEqual(transitionRenderer.stats().transition.queuedGeometry, 1)
+  transitionRenderer.render()
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, false)
+  assert.strictEqual(transitionRenderer.stats().transition.pendingGeometry, 0)
+  assert.strictEqual(transitionRenderer.stats().transition.queuedGeometry, 0)
+  assert.strictEqual(transitionRenderer.stats().geometry.entries, 1)
+  assert.strictEqual(transitionRenderer.stats().transition.pinnedGeometry, 1)
+  const incompleteGeometryFrame = frame()
+  incompleteGeometryFrame.expectedDrawCount = 2
+  incompleteGeometryFrame.omittedDrawCount = 1
+  transitionRenderer.setFrame(incompleteGeometryFrame,
+    [secondTransitionDraw], secondTransitionPositions, textureUv, indices)
+  transitionRenderer.render()
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, true)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.expectedGeometry, 2)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.omittedGeometry, 1)
+  assert.strictEqual(transitionRenderer.stats().quality.covered, false)
+
+  const coveredGeometryFrame = frame()
+  coveredGeometryFrame.expectedDrawCount = 2
+  coveredGeometryFrame.omittedDrawCount = 1
+  coveredGeometryFrame.coverageDrawCount = 1
+  coveredGeometryFrame.coverageComplete = true
+  const rootCoverageDraw = Object.assign({}, secondTransitionDraw, {
+    flags: 1
+  })
+  const pendingDetailDraw = Object.assign({}, draw(22), {
+    key: { level: 1, i: 4, j: 5, k: 6 },
+    firstVertex: 3
+  })
+  const coveredPositions = new Float32Array([
+    ...secondTransitionPositions,
+    0, 0, 1,
+    2, 0, 1,
+    0, 2, 1
+  ])
+  const coveredUv = new Float32Array([
+    ...textureUv,
+    0, 0,
+    1, 0,
+    0, 1
+  ])
+  transitionRenderer.setFrame(coveredGeometryFrame,
+    [rootCoverageDraw, pendingDetailDraw], coveredPositions,
+    coveredUv, indices)
+  transitionRenderer.processUploads = () => {}
+  transitionRenderer.render()
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, true)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.coverageGeometry, 1)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.pendingCoverageGeometry, 0)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.pendingGeometry, 1)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.queuedGeometry, 1)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.coverageComplete, true)
+  assert.strictEqual(
+    transitionRenderer.stats().quality.geometryCoverageReady, true)
+  assert.strictEqual(
+    transitionRenderer.stats().quality.geometryTargetComplete, false)
+  assert.strictEqual(
+    transitionRenderer.stats().quality.sourceDrawCount, 1)
+  const drawCallsBeforeCoveredRender = transitionGl.calls.filter((call) =>
+    call.name === 'drawElements').length
+  transitionRenderer.setInteractionActive(true)
+  transitionRenderer.setCameraFrame({
+    cameraPosition: [1000, 2000, 3000],
+    projectionView: frame().projectionView
+  })
+  const previousRenderStats = transitionRenderer.render()
+  assert.strictEqual(previousRenderStats.submitted, 1)
+  assert.strictEqual(transitionGl.calls.filter((call) =>
+    call.name === 'drawElements').length, drawCallsBeforeCoveredRender + 1)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, true)
+  transitionRenderer.processUploads = originalProcessUploads
+  const incompleteRenderStats = transitionRenderer.render()
+  assert.strictEqual(incompleteRenderStats.submitted, 1)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, true)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.pendingGeometry, 0)
+  const completeGeometryFrame = Object.assign({}, coveredGeometryFrame, {
+    expectedDrawCount: 1,
+    omittedDrawCount: 0
+  })
+  transitionRenderer.setFrame(completeGeometryFrame,
+    [rootCoverageDraw, pendingDetailDraw], coveredPositions,
+    coveredUv, indices)
+  const promotedRenderStats = transitionRenderer.render()
+  assert.strictEqual(promotedRenderStats.submitted, 1)
+  assert.strictEqual(
+    transitionRenderer.stats().quality.geometryCoverageSubmitted, 0)
+  assert.strictEqual(
+    transitionRenderer.stats().transition.displayingPreviousFrame, false)
+  assert.strictEqual(transitionGl.calls.some((call) =>
+    call.name === 'clear' &&
+    call.args[0] === transitionGl.DEPTH_BUFFER_BIT), false)
+  transitionRenderer.destroy()
+  await settle()
+
+  renderer.textures.sync([{ texture: draw(4).texture }])
+  assert.strictEqual(canvas.images.length, 1)
+  renderer.textures.sync([{ texture: draw(5).texture }])
+  assert.deepStrictEqual(canvas.images[0].sources,
+    ['https://tiles.example/2/4/3.jpg'])
+  await settle()
+  await settle()
+  assert.strictEqual(canvas.images.length, 2)
+  canvas.images[1].onload()
+  await waitUntil('Parent texture did not commit', () =>
+    renderer.stats().textures.state === 'settled')
+
+  const descendant = draw(11)
+  descendant.texture = { level: 3, matrix: 3, row: 7, column: 11 }
+  renderer.options.imageryPixelError = 0.0001
+  renderer.setFrame(frame(), [descendant], positions, textureUv, indices)
+  let interactionRebuilds = 0
+  const rebuildImageryDraws = renderer.rebuildImageryDraws
+  renderer.rebuildImageryDraws = () => { interactionRebuilds += 1 }
+  renderer.setInteractionActive(true)
+  renderer.setInteractionActive(false)
+  assert.strictEqual(interactionRebuilds, 0)
+  renderer.rebuildImageryDraws = rebuildImageryDraws
+  await settle()
+  assert.strictEqual(renderer.stats().quality.terrainBound, true)
+  assert.strictEqual(canvas.images.length, 3)
+  renderer.render()
+  renderer.textures.committedKeys.add('2/2/3/5')
+  renderer.textures.beginFrame()
+  const fallbackBinding = renderer.textures.get(descendant.texture)
+  assert.strictEqual(fallbackBinding.kind, 'fallback')
+  assert.strictEqual(fallbackBinding.scale, 0.5)
+  assert.strictEqual(fallbackBinding.offsetX, 0.5)
+  assert.strictEqual(fallbackBinding.offsetY, 0.5)
+  assert.strictEqual(renderer.stats().textures.fallbackRatio, 1)
+  assert.strictEqual(renderer.stats().textures.missingRatio, 0)
+  assert.strictEqual(renderer.stats().quality.ready, false)
+  canvas.images[2].onload()
+  await waitUntil('Descendant texture did not commit', () =>
+    renderer.stats().textures.state === 'settled')
+  await settle()
+  await settle()
+  renderer.render()
+  assert.strictEqual(renderer.stats().textures.fallbackRatio, 0)
+  assert.strictEqual(renderer.stats().quality.targetMet, true)
+  assert.strictEqual(renderer.stats().quality.state, 'ready')
+  assert.strictEqual(renderer.stats().quality.ready, true)
+  assert.strictEqual(renderer.stats().quality.settled, true)
+  assert.strictEqual(renderer.stats().quality.coverageSubmitted, 0)
+  renderer.setOverlays({
+    points: [{ id: 'beijing', world: [1, 2, 3], priority: 1 }],
+    route: {
+      worlds: [[0, 0, 0], [1, 1, 1]],
+      color: '#2f7de1',
+      opacity: 0.75,
+      widthPixels: 3
+    }
+  })
+  renderer.render()
+  assert.strictEqual(renderer.stats().overlays.points, 1)
+  assert.strictEqual(renderer.stats().overlays.routeVertices, 2)
+  assert(gl.calls.some((call) => call.name === 'drawArrays' &&
+    call.args[0] === gl.POINTS))
+  assert(gl.calls.some((call) => call.name === 'drawArrays' &&
+    call.args[0] === gl.LINE_STRIP))
+  assert(gl.calls.some((call) => call.name === 'blendFunc' &&
+    call.args[0] === gl.SRC_ALPHA &&
+    call.args[1] === gl.ONE_MINUS_SRC_ALPHA))
+
+  const stats = renderer.render()
+  assert.deepStrictEqual(stats, { submitted: 3, queued: 0 })
+  assert(gl.calls.filter((call) => call.name === 'drawElements').length >= 3)
+  assert(gl.calls.some((call) => call.name === 'pixelStorei' &&
+    call.args[1] === false))
+  assert(gl.calls.some((call) => call.name === 'generateMipmap'))
+  assert(renderRequests.length > 0)
+  renderer.setMode('height')
+  renderer.render()
+  assert.strictEqual(renderer.stats().mode, 'height')
+  assert(gl.calls.some((call) => call.name === 'uniform1f' &&
+    call.args[1] === 1))
+  assert(gl.calls.some((call) => call.name === 'uniform1f' &&
+    call.args[0].name === 'u_height_origin' && call.args[1] === 300))
+
+  renderer.textures.sync([{ texture: draw(6).texture }])
+  await settle()
+  assert.strictEqual(canvas.images.length, 4)
+  canvas.images[3].onerror(new Error('https://tiles.example/?tk=secret-token'))
+  await settle()
+  assert.strictEqual(renderer.stats().textures.failed, 1)
+  assert.strictEqual(diagnostics[diagnostics.length - 1].kind,
+    'texture_load_failed')
+  assert.strictEqual(diagnostics[diagnostics.length - 1].detail.message,
+    'Texture image failed')
+  assert.strictEqual(renderer.retryTextures(), true)
+  await settle()
+  await settle()
+  assert.strictEqual(canvas.images.length, 5)
+  canvas.images[4].onload()
+  await settle()
+  assert.strictEqual(renderer.stats().textures.failed, 0)
+
+  const sourceSwitchDraw = draw(7)
+  renderer.textures.sync([{ texture: sourceSwitchDraw.texture }])
+  await settle()
+  assert.strictEqual(canvas.images.length, 6)
+  canvas.images[5].onload()
+  renderer.textures.clear()
+  renderer.textures.sync([{ texture: sourceSwitchDraw.texture }])
+  await settle()
+  assert.strictEqual(canvas.images.length, 7)
+  assert.strictEqual(renderer.textures.cache.has('2/2/3/7'), false)
+  canvas.images[6].onload()
+  await settle()
+  assert.strictEqual(renderer.textures.cache.has('2/2/3/7'), true)
+
+  renderer.textures.prefetchAncestors = true
+  const sourceGeneration = renderer.textures.generation
+  let invalidSourceTiles = 0
+  renderer.current.draws.forEach(draw => { draw.textureNode = {level: draw.texture.level - 1,
+    root: Math.floor(draw.texture.row / 2**(draw.texture.level-1))*4 +
+      Math.floor(draw.texture.column / 2**(draw.texture.level-1)), row: draw.texture.row, column: draw.texture.column} })
+  renderer.setImagerySource({
+    kind: 'global-geodetic',
+    matrix_level_offset: 1,
+    maximum_level: 17, minimum_level: 0, bounds: [[-180,-90],[180,90]],
+    level_zero_columns: 2,
+    level_zero_rows: 1,
+    tile_size: 256
+  }, (tile) => {
+    if (tile.matrix !== tile.level + 1) {
+      invalidSourceTiles += 1
+      throw new Error('New imagery source received an invalid matrix')
+    }
+    return `https://new.example/${tile.matrix}/${tile.column}/${tile.row}.jpg`
+  })
+  assert.strictEqual(renderer.textures.generation, sourceGeneration + 1)
+  assert.strictEqual(renderer.textures.cache.has('2/2/3/7'), false)
+  assert.deepStrictEqual(renderer.textures.configuredRootTiles, [
+    { level: 0, matrix: 1, row: 0, column: 0 },
+    { level: 0, matrix: 1, row: 0, column: 1 }
+  ])
+  await settle()
+  assert.strictEqual(invalidSourceTiles, 0)
+  assert.strictEqual(renderer.stats().textures.rootDesired, 2)
+  assert.strictEqual(renderer.stats().textures.failed, 0)
+  assert(canvas.images.slice(7).some((image) =>
+    image.src === 'https://new.example/1/0/0.jpg'))
+
+  renderer.current.draws.forEach(draw => { draw.textureNode = {level: draw.texture.level - 1,
+    root: Math.floor(draw.texture.row / 2**(draw.texture.level-1))*4 +
+      Math.floor(draw.texture.column / 2**(draw.texture.level-1)), row: draw.texture.row, column: draw.texture.column} })
+  renderer.setImagerySource({
+    kind: 'global-geodetic',
+    matrix_level_offset: 0,
+    maximum_level: 7, minimum_level: 0, bounds: [[-180,-90],[180,90]],
+    level_zero_columns: 2,
+    level_zero_rows: 1,
+    tile_size: 256
+  }, (tile) => {
+    assert.strictEqual(tile.matrix, tile.level)
+    return `https://original.example/${tile.matrix}/` +
+      `${tile.column}/${tile.row}.jpg`
+  })
+  await settle()
+  assert.strictEqual(renderer.stats().textures.rootDesired, 2)
+  assert.strictEqual(renderer.stats().textures.failed, 0)
+  assert(canvas.images.some((image) =>
+    image.src === 'https://original.example/0/0/0.jpg'))
+
+  let prevented = false
+  canvas.emit('webglcontextlost', {
+    preventDefault() {
+      prevented = true
+    }
+  })
+  assert.strictEqual(prevented, true)
+  assert.strictEqual(renderer.contextLost, true)
+  canvas.emit('webglcontextrestored')
+  assert.strictEqual(renderer.contextLost, false)
+  renderer.render()
+  assert.deepStrictEqual(contextEvents, [{ lost: true }, { lost: false }])
+
+  const atmosphereGl = new FakeGl()
+  const atmosphereCanvas = new FakeCanvas(atmosphereGl)
+  const atmosphereRenderer = new rendererModule.TerraWebGlRenderer(
+    atmosphereCanvas, {
+      directTextureTargets: false,
+      urlForTile: () => 'https://tiles.example/0/0/0.jpg',
+      atmosphereCapable: true,
+      atmosphereEnabled: true,
+      planetRadius: 30,
+      maximumTextureRetries: 0
+    })
+  atmosphereRenderer.setAtmosphere({
+    width: 4,
+    height: 2,
+    sunVisible: true,
+    fogEnabled: false,
+    fogDensityMultiplier: 1,
+    sunDirection: [0, 0, 1],
+    ambientColor: [0.2, 0.3, 0.4],
+    diffuseColor: [1, 0.9, 0.7],
+    fogColor: [0.5, 0.6, 0.7],
+    seaLevelFogDensity: 0.00002,
+    rgba: new Uint8Array(4 * 2 * 4).fill(128)
+  })
+  atmosphereRenderer.setFrame(frame(), [draw(0)], positions,
+    textureUv, indices)
+  const geometryEntries = atmosphereRenderer.stats().geometry.entries
+  atmosphereRenderer.setFrame(frame(), [draw(0)], positions,
+    textureUv, indices)
+  assert.strictEqual(atmosphereRenderer.uploadQueue.length, 1)
+  assert.strictEqual(atmosphereRenderer.stats().geometry.entries,
+    geometryEntries)
+  atmosphereRenderer.render()
+  assert(atmosphereGl.calls.some((call) => call.name === 'drawArrays' &&
+    call.args[0] === atmosphereGl.TRIANGLES))
+  assert(atmosphereGl.calls.some((call) => call.name === 'depthMask' &&
+    call.args[0] === false))
+  const noFogCall = atmosphereGl.calls.filter((call) =>
+    call.name === 'uniform1f' &&
+    call.args[0].name === 'u_fog_density').pop()
+  assert.strictEqual(noFogCall.args[1], 0)
+  atmosphereRenderer.setAtmosphere(Object.assign({},
+    atmosphereRenderer.atmosphere, {
+      fogEnabled: true,
+      fogDensityMultiplier: 2
+    }))
+  atmosphereRenderer.render()
+  const fogCall = atmosphereGl.calls.filter((call) =>
+    call.name === 'uniform1f' &&
+    call.args[0].name === 'u_fog_density').pop()
+  assert(fogCall.args[1] > 0)
+  const previousDraws = atmosphereRenderer.current.draws
+  const previousDesired = atmosphereRenderer.stats().textures.targetDesired
+  atmosphereRenderer.setCameraFrame({
+    cameraPosition: [11, 22, 33],
+    projectionView: frame().projectionView
+  })
+  assert.strictEqual(atmosphereRenderer.current.draws, previousDraws)
+  assert.strictEqual(atmosphereRenderer.stats().textures.targetDesired,
+    previousDesired)
+  assert.deepStrictEqual(atmosphereRenderer.stats().atmosphere, {
+    capable: true,
+    enabled: true,
+    sunVisible: true,
+    fogEnabled: true,
+    source: 'terra-core'
+  })
+  assert(atmosphereRenderer.stats().performance.render.count >= 2)
+  assert(atmosphereRenderer.stats().performance.geometryPrepare.count >= 2)
+  assert(atmosphereRenderer.stats().performance.imageryRebuild.count >= 2)
+  atmosphereRenderer.destroy()
+
+  const meshGl = new FakeGl()
+  const meshCanvas = new FakeCanvas(meshGl)
+  const receipts = []
+  const meshRenderer = new rendererModule.TerraWebGlRenderer(meshCanvas, {
+    urlForTile: () => 'https://tiles.example/0.jpg', mode: 'height',
+    onPresented: sequence => receipts.push(sequence)
+  })
+  const meshDraw = Object.assign(draw(0), { resourceId: 51, firstVertex: 999 })
+  const mesh = { resourceId: 51, positions, textureUv }
+  const resources = new Map([[51, mesh]])
+  const meshState = { meshRevision: 1 }
+  meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 1 }), [meshDraw],
+    resources, indices, meshState)
+  assert.deepStrictEqual(receipts, [], 'GPU upload must precede the frame receipt')
+  meshRenderer.render()
+  assert.deepStrictEqual(receipts, [1])
+  assert.strictEqual(meshRenderer.geometry.get('mesh:51').positions, positions,
+    'Resource arrays must be reused without copying concatenated vertex offsets')
+  const geometryUploads = meshGl.calls.filter(call => call.name === 'bufferData').length
+  const rebuilds = meshRenderer.performanceStats.imageryRebuild.count
+  meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 2 }), [meshDraw],
+    resources, indices, meshState)
+  meshRenderer.render()
+  assert.deepStrictEqual(receipts, [1, 2])
+  assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, geometryUploads)
+  assert.strictEqual(meshRenderer.performanceStats.imageryRebuild.count, rebuilds)
+  meshRenderer.setCameraFrame({ cameraPosition: [11, 21, 31], projectionView: frame().projectionView })
+  meshRenderer.render()
+  assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, geometryUploads)
+  meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 3, cameraPosition: [11, 21, 31] }),
+    [meshDraw], resources, indices, meshState)
+  meshRenderer.render()
+  assert.strictEqual(meshRenderer.plannedCameraVersion, meshRenderer.cameraVersion,
+    'A formal frame matching the preview must still replace the previous camera imagery plan')
+  assert.strictEqual(meshRenderer.performanceStats.imageryRebuild.count, rebuilds + 1)
+  assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, geometryUploads)
+  const rootMeshDraw = Object.assign({}, meshDraw, {flags: 1})
+  meshRenderer.setMeshFrame(Object.assign(frame(), {sequence: 31, coverageComplete: true}),
+    [meshDraw, rootMeshDraw], resources, indices, {meshRevision: 31, pendingPriorityUpdateCount: 6})
+  const originalMeasure = meshRenderer.measureDraw
+  meshRenderer.measureDraw = d => ({visible: Boolean(d.flags & 1), pixelError: 0})
+  const waitingRender = meshRenderer.render()
+  assert(waitingRender.submitted > 0, 'a moved camera with an old cut must still render root coverage')
+  assert(meshRenderer.stats().quality.coverageSubmitted > 0,
+    'planning imagery with the new camera must not disable coverage while terrain selection is pending')
+  assert.strictEqual(meshRenderer.stats().quality.terrainSelectionCurrent, false)
+  assert.strictEqual(meshRenderer.stats().quality.geometryTargetComplete, false)
+  assert(receipts.includes(31), 'A safe display receipt must not wait for unfinished terrain priorities')
+  meshRenderer.measureDraw = originalMeasure
+  meshRenderer.setMeshFrame(Object.assign(frame(), {sequence: 3, cameraPosition: [11, 21, 31]}),
+    [meshDraw], resources, indices, meshState)
+  meshRenderer.render()
+  const replacement = Object.assign({}, meshDraw, { resourceId: 52 })
+  meshRenderer.setMeshFrame(Object.assign(frame(), { sequence: 4 }), [replacement],
+    new Map([[52, mesh]]), indices, { meshRevision: 2 })
+  assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 3,
+    'Keep the displayed mesh while the replacement awaits GPU admission')
+  meshRenderer.render()
+  assert.deepStrictEqual(receipts, [1, 2, 3, 31, 3, 4])
+  assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 4)
+  const sameCut = meshRenderer.current
+  const sameCutUploads = meshGl.calls.filter(call => call.name === 'bufferData').length
+  const pendingPlan = {revision: 101, draws: sameCut.draws, levels: new Set(),
+    quality: Object.assign({}, meshRenderer.qualityStats, {planningComplete: false})}
+  meshRenderer.setMeshFrame(Object.assign({}, sameCut.frame, {sequence: 81}), sameCut.draws,
+    sameCut.meshResources, indices, sameCut.updateState, pendingPlan)
+  meshRenderer.render()
+  const completedPlan = Object.assign({}, pendingPlan, {revision: 102,
+    quality: Object.assign({}, pendingPlan.quality, {planningComplete: true})})
+  meshRenderer.setMeshFrame(Object.assign({}, sameCut.frame, {sequence: 82}), sameCut.draws,
+    sameCut.meshResources, indices, sameCut.updateState, completedPlan)
+  meshRenderer.render()
+  assert.strictEqual(meshRenderer.stats().quality.planningComplete, true,
+    'The unchanged-mesh path lost the completed background imagery plan')
+  assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, sameCutUploads,
+    'Independent imagery progress reuploaded immutable terrain')
+  meshRenderer.destroy()
+
+  const previousBitmapDecoder = global.createImageBitmap
+  const previousAbortController = global.AbortController
+  const fetchedCanvas = new FakeCanvas(new FakeGl())
+  fetchedCanvas.ownerDocument = {}
+  let closedImages = 0, fetchedUrl = null, fetchedSignal = null
+  let fetchedRenderer
+  try {
+    if (!global.AbortController) global.AbortController = class {
+      constructor() { this.signal = { aborted: false, addEventListener() {} } }
+      abort() { this.signal.aborted = true }
+    }
+    global.createImageBitmap = async () => ({ width: 256, height: 256,
+      close() { closedImages += 1 } })
+    fetchedRenderer = new rendererModule.TerraWebGlRenderer(fetchedCanvas, {
+      urlForTile: () => 'http://127.0.0.1/terra/v1/imagery/test/0/0/0.jpg',
+      fetchTextures: async (url, options) => {
+        fetchedUrl = url
+        fetchedSignal = options.signal
+        return { ok: true, blob: async () => ({}) }
+      }
+    })
+    fetchedRenderer.textures.sync([{ texture: { level: 0, matrix: 0, row: 0, column: 0 } }])
+    await waitUntil('The host texture fetch adapter did not load', () =>
+      fetchedRenderer.textures.cache.entries.size === 1)
+    assert.strictEqual(fetchedUrl, 'http://127.0.0.1/terra/v1/imagery/test/0/0/0.jpg')
+    assert(fetchedSignal && typeof fetchedSignal.addEventListener === 'function')
+    assert.strictEqual(fetchedCanvas.images.length, 0, 'Fetch must use the supplied host adapter')
+  } finally {
+    if (fetchedRenderer) fetchedRenderer.destroy()
+    if (previousBitmapDecoder === undefined) delete global.createImageBitmap
+    else global.createImageBitmap = previousBitmapDecoder
+    if (previousAbortController === undefined) delete global.AbortController
+    else global.AbortController = previousAbortController
+  }
+  assert.strictEqual(closedImages, 1, 'Destroy must release the decoded bitmap')
+
+  renderer.setBudget({
+    geometryCacheBytes: 1,
+    textureCacheBytes: 1,
+    maximumTextureEntries: 2,
+    uploadBudgetMs: 3,
+    maximumTextureRequests: 1
+  })
+  assert.strictEqual(renderer.geometry.maximumBytes, 1)
+  assert.strictEqual(renderer.textures.cache.maximumBytes, 1)
+  assert.strictEqual(renderer.textures.cache.maximumEntries, 2)
+  assert.strictEqual(renderer.textures.scheduler.maximumConcurrent, 1)
+  renderer.destroy()
+  assert(gl.calls.some((call) => call.name === 'deleteProgram'))
+  console.log('Mini Program WebGL renderer tests passed.')
+}
+
+main().catch((error) => {
+  console.error(error.stack || error.message || String(error))
+  process.exitCode = 1
+}).finally(() => { Array.from(textureUploadRenderers).forEach(renderer => renderer.destroy()) })

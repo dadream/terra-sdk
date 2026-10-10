@@ -1,4 +1,4 @@
-const common = require('./terra_globe_common')
+const common = require('../vendor/terra/sdk/js/core/terra_globe_common')
 
 const PS_1K_BASELINE = {
   datasetId: 'ps-1k',

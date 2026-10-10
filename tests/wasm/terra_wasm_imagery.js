@@ -1,8 +1,8 @@
 const assert = require('assert')
 const fs = require('fs')
-const loader = require('../../apps/miniprogram/utils/terra_wasm')
-const { TerraAbi } = require('../../apps/miniprogram/utils/terra_globe_runtime')
-const { ImageryAdapter } = require('../../apps/miniprogram/utils/terra_imagery_adapter')
+const loader = require('../../adapters/wasm/terra_wasm')
+const { TerraAbi } = require('../../adapters/wasm/terra_globe_runtime')
+const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 
 async function main() {
   assert(process.argv[2], 'A Wasm build path is required')
