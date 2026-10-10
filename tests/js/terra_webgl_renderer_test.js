@@ -796,6 +796,9 @@ async function testPanPartitionCoverage() {
     })
     const draws = renderer.renderDraws.slice()
     const geometry = renderer.geometry.get(draws[0].geometryKey)
+    const projection = renderer.measureDraw(draws[0])
+    assert(!('model' in projection), 'Renderer measurement kept a second owner of the terrain model')
+    assert.strictEqual(projection.hull, geometry.model.hull)
     const displayed = geometry.partitionDraws.slice()
     const pending = displayed[1], key = keyOf(pending.texture)
     const part = geometry.partitions.get(key)
@@ -1079,6 +1082,20 @@ function testStandaloneGeometryAdmission() {
   assert.strictEqual(renderer.resourceLedger.bytes, 0)
 }
 
+function testProjectionEnvelope() {
+  const source = Object.assign(draw(0), {texture: {level: 0, matrix: 0, row: 0, column: 0}})
+  const measured = {visible: true, pixelsPerUv: 1024, centerDistance: 0,
+    bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1},
+    hull: [[0,0], [1,0], [0,1]]}
+  for (const plan of [rendererModule.refineImageryDraws, rendererModule.planImageryFrontier]) {
+    const result = plan(frame(), [source], null, null, {width: 256, height: 256},
+      {tile_size: 256, maximum_level: 4}, {measureDraw: () => measured,
+        maximumTextures: 64, maximumDraws: 64, targetPixelError: 1.25})
+    assert.strictEqual(result.draws.length, 10, 'Model-free UV hull admitted empty triangle corners')
+    assert(result.draws.every(d => d.texture.level === 2), 'Projection metadata changed the SSE target')
+  }
+}
+
 function testAsynchronousUploads() {
   class AsyncGl extends FakeGl {
     constructor() {
@@ -1230,6 +1247,7 @@ function testAsynchronousUploads() {
 }
 
 async function main() {
+  testProjectionEnvelope()
   testStandaloneGeometryAdmission()
   testAsynchronousUploads()
   testGlAllocationAndSubmission()

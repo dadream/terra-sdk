@@ -52,8 +52,8 @@ must contain no `warning:` match.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v1` initialization handshake, including finite
-  partition-output credits. A mismatched or unversioned Worker is rejected;
+  ends require the `terra.worker.v2` initialization handshake, including finite
+  partition-output credits and model-free projection metadata. A mismatched or unversioned Worker is rejected;
   this JavaScript protocol is independent of C ABI 8.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.

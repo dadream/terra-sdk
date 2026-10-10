@@ -41,7 +41,7 @@ async function main() {
           { uv: Object.assign({}, uv, { minimumU: 0.5 }), pixelsPerUv: source.pixels / 8 }
         ] : [{ uv, pixelsPerUv: source.pixels }]
         return [draw, { visible: true, regions, bounds: uv, pixelsPerUv: source.pixels,
-          model: { hull: source.hull, bounds: uv } }]
+          hull: source.hull }]
       }))
       const options = { descriptor, targetPixelError: 1.25, maximumTextures: capacity, maximumDraws: 1024 }
       const measure = draw => measurements.get(draw)

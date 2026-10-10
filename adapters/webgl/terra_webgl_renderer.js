@@ -341,7 +341,7 @@ function candidateTextureTiles(candidate, allocation) {
     for (let column = bounds.minimumColumn;
       column <= bounds.maximumColumn; ++column) {
       const scale = Math.pow(2, allocation)
-      if (candidate.model && !surfacePlan.intersectsCell(candidate.model.hull,
+      if (candidate.hull && !surfacePlan.intersectsCell(candidate.hull,
         column / scale, row / scale, (column + 1) / scale, (row + 1) / scale)) continue
       result.push(descendantTextureTile(candidate.draw.texture, allocation, row, column))
     }
@@ -471,7 +471,7 @@ function refineImageryDraws(frame, draws, positions, textureUv, viewport,
       draw,
       index,
       uv,
-      model: measurement && measurement.model,
+      hull: measurement && measurement.hull,
       pixelError,
       centerDistance: measurement ? measurement.centerDistance : dimensions.centerDistance,
       required,
@@ -1083,10 +1083,15 @@ class TerraWebGlRenderer {
     if (!this.paused) this.requestRender()
   }
 
+  geometryForDraw(draw) {
+    const key = draw.geometryKey || geometryKey(draw)
+    return this.geometry.get(key) || this.uploadQueue.find(item => item.key === key)
+  }
+
   measureDraw(draw) {
     const key = draw.geometryKey || geometryKey(draw)
     if (this.measurements.has(key)) return this.measurements.get(key)
-    const geometry = this.geometry.get(key) || this.uploadQueue.find(item => item.key === key)
+    const geometry = this.geometryForDraw(draw)
     const fromWorker = this.current && this.current.workerMeasurements &&
       this.current.workerMeasurements.get(draw.resourceId)
     const preview = this.plannedCameraVersion !== this.cameraVersion
@@ -1098,7 +1103,7 @@ class TerraWebGlRenderer {
       : { pixelsPerUv: Infinity, visible: true, centerDistance: 0 }
     if (geometry && geometry.model) {
       measured.bounds = geometry.model.bounds
-      measured.model = geometry.model
+      measured.hull = geometry.model.hull
     }
     this.measurements.set(key, measured)
     return measured
@@ -1171,9 +1176,9 @@ class TerraWebGlRenderer {
       const source = draw.sourceTexture || draw.texture
       const visit = tile => {
         if (!textureTileContains(source, tile) && !textureTileContains(tile, source)) return
-        const measured = this.measureDraw(draw), model = measured.model
+        const measured = this.measureDraw(draw)
         const t = textureCellTransform(source, tile)
-        if (model && !surfacePlan.intersectsCell(model.hull, -t.offsetX / t.scale,
+        if (measured.hull && !surfacePlan.intersectsCell(measured.hull, -t.offsetX / t.scale,
           -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
         const loU=-t.offsetX/t.scale,hiU=(1-t.offsetX)/t.scale
         const loV=-t.offsetY/t.scale,hiV=(1-t.offsetY)/t.scale
@@ -1653,7 +1658,7 @@ class TerraWebGlRenderer {
       })
     if (!this.current.imageryPlan && !provisional && !this.terrainBoundImagery && this.options.managedResources) {
       result = surfacePlan.fitImageryPartitionBudget(result, this.imageryPlanningOptions(),
-        draw => this.measureDraw(draw).model)
+        draw => (this.geometryForDraw(draw) || {}).model)
     }
     this.imageryLevels = result.levels
     this.renderDraws = result.draws

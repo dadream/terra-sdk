@@ -22,7 +22,7 @@ function planImageryFrontier(frame, draws, positions, textureUv, viewport, descr
   draws.forEach(draw => {
     const m = value.measureDraw(draw)
     if (!m.visible) return
-    const candidate = { draw, model: m.model, regions: m.regions || [{ uv: m.bounds ||
+    const candidate = { draw, hull: m.hull, regions: m.regions || [{ uv: m.bounds ||
       drawUvBounds(draw, textureUv), pixelsPerUv: m.pixelsPerUv }] }
     candidates.push(candidate)
     const tile = textureTileAtDelta(draw.texture, -draw.texture.level)
@@ -46,7 +46,7 @@ function planImageryFrontier(frame, draws, positions, textureUv, viewport, descr
       const refs = []
       node.refs.forEach(ref => {
         const c = ref.candidate, bounds = cellBounds(c.draw.texture, tile)
-        if (c.model && !surfacePlan.intersectsCell(c.model.hull,
+        if (c.hull && !surfacePlan.intersectsCell(c.hull,
           bounds.minimumU, bounds.minimumV, bounds.maximumU, bounds.maximumV)) return
         const regions = ref.regions.filter(region => intersects(region.uv, bounds))
         if (regions.length) refs.push({ candidate: c, regions })

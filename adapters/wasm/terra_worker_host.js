@@ -4,13 +4,14 @@ const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
+const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
 function exportMeasurements(measured) {
   return Array.from(measured, ([resourceId, m]) => ({resourceId,
     pixelsPerUv: m.pixelsPerUv, visible: m.visible, centerDistance: m.centerDistance,
-    regions: m.regions, bounds: m.bounds}))
+    regions: m.regions, bounds: m.bounds, hull: m.hull}))
 }
 
 function measurementPreview(draws, measured, options) {
@@ -47,7 +48,7 @@ class TerrainWorkerHost {
     this.latestViewRevision = 0
     this.admissionEpoch = 0
     this.imageryPlanRevision = 0
-    this.measurementHistory = new Map()
+    this.measurementHistory = new SurfaceMeasurementCache()
     this.publishedMeasurements = new Map()
     this.partitionJobs = new Map()
   }
@@ -240,6 +241,7 @@ class TerrainWorkerHost {
         if (plan.imageryPlan) plan.imageryPlan.quality.coarsening = job.coarsening
         const m = this.measurementJob, bounds = m && m.boundsIndex < m.draws.length
         return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
+          measurementHistory: this.measurementHistory.stats(),
           cameraPlanAgeMs: Date.now() - job.started,
           meshRevision: job.result.updateState.meshRevision}, plan, plan.pending ? {
           progress: m ? {stage: bounds ? 'coverage' : 'measurement',
@@ -364,7 +366,7 @@ class TerrainWorkerHost {
         if (!this.measurementJob || this.measurementJob.signature !== measurementSignature) {
           if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
           measured = measurementSignature === this.measurementSignature && measured ? measured :
-            new Map(this.measurementHistory.get(measurementSignature) || [])
+            this.measurementHistory.get(measurementSignature) || new Map()
           this.measurementJob = { signature: measurementSignature, index: 0, measured,
             bounds: new Map(measured), boundsIndex: 0,
             context: surfacePlan.projectionContext(frame,
@@ -409,7 +411,7 @@ class TerrainWorkerHost {
           }
           const next = job.boundsWork.next()
           if (next.done) {
-            job.bounds.set(id, Object.assign(next.value, {bounds: model.bounds, model,
+            job.bounds.set(id, Object.assign(next.value, {bounds: model.bounds, hull: model.hull,
               conservative: next.value.visible}))
             job.boundsWork = null; ++job.boundsIndex; job.boundsDirty = true
           }
@@ -442,7 +444,7 @@ class TerrainWorkerHost {
           }
           const next = job.work.next()
           if (next.done) {
-            measured.set(id, Object.assign(next.value, { bounds: model.bounds, model }))
+            measured.set(id, Object.assign(next.value, { bounds: model.bounds, hull: model.hull }))
             job.work = null; ++job.index
           }
           if (expired()) {
@@ -540,17 +542,7 @@ class TerrainWorkerHost {
   }
 
   rememberMeasurements(signature, measured, resources) {
-    // Camera-independent models are already shared by immutable resource ID.
-    // Retain a bounded set of exact view measurements for a zoom reversal too.
-    this.measurementHistory.delete(signature)
-    this.measurementHistory.set(signature,new Map(Array.from(measured).filter(([,m])=>!m.conservative)))
-    let regions=0
-    const snapshots=Array.from(this.measurementHistory.entries()).reverse()
-    snapshots.forEach(([key,values],index) => {
-      for(const id of values.keys()) if(!resources.has(id)) values.delete(id)
-      regions+=Array.from(values.values()).reduce((n,m)=>n+(m.regions || []).length,0)
-      if(index>=3 || regions>32768) this.measurementHistory.delete(key)
-    })
+    this.measurementHistory.remember(signature, measured, resources)
   }
 
   discardFailedStep() {

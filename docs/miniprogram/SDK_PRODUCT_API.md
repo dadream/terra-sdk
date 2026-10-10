@@ -253,3 +253,13 @@ a job retains its charge until it settles. Retired cache entries held by uploads
 remain charged after removal from lookup. Native/Worker/host meshes, derived
 caches, scratch, network/submission copies, auxiliary GL objects and platform
 overhead are outside this ledger; its total is not a whole-SDK memory ceiling.
+
+`viewer.getState().performance.workerMeasurementHistory` reports the latest
+Worker projection-history snapshot, or `null` when unavailable. It contains
+view/entry/region counts and `numericPayloadBytes`, `maximumNumericPayloadBytes`
+and `highWaterNumericPayloadBytes`. The default history holds at most three
+views and 5,505,024 bytes of estimated numeric payload. This excludes JavaScript
+object overhead, active measurement work and transport/native copies; it is not
+part of `resourceMemory`. History eviction affects reuse only, without changing
+the active exact measurements or requested SSE. Projection metadata contains
+UV bounds/hulls/regions and no terrain model or vertex arrays.

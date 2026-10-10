@@ -593,6 +593,10 @@
       memory.bytes === memory.reservedBytes + memory.residentBytes + memory.retiredBytes &&
       memory.bytes <= memory.maximumBytes,
       `${memory.bytes}/${memory.maximumBytes} managed payload bytes; owners sum to ${accounted}`)
+    const history = state.performance.workerMeasurementHistory
+    check(`${name}_measurement_history`, history && history.views <= 3 &&
+      history.numericPayloadBytes <= history.maximumNumericPayloadBytes,
+      history ? `${history.views} views, ${history.numericPayloadBytes} numeric payload bytes` : 'Missing Worker history statistics')
     const expectedDraws = state.renderer && state.renderer.quality
       ? state.renderer.quality.renderedDrawCount : 0
     check(`${name}_draws`, state.frame && state.frame.drawCount >= 1 &&

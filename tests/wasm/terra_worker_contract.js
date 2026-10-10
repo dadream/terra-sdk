@@ -38,7 +38,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v1', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v2', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const verifyRetirement = require('./mesh_retirement_contract')
     await verifyRetirement(oracle, false)
@@ -73,7 +73,7 @@ async function main() {
     const detachedDraw = {resourceId: 0xfffffffe, textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: {level: 0, matrix: 0, row: 0, column: 0}}
     const detachedMeasure = () => ({visible: true, pixelsPerUv: 100,
       bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1},
-      model: {hull: [[0,0], [1,0], [0,1]]}})
+      hull: [[0,0], [1,0], [0,1]]})
     assert.throws(() => oracle.planImagery([detachedDraw], detachedMeasure, imagery), /Terra status 7/,
       'The normal Native path must still reject a missing nonzero mesh resource')
     const detachedPlan = oracle.planImagery([detachedDraw], detachedMeasure,
@@ -118,6 +118,13 @@ async function main() {
     assert(packet.frame.decisionsComplete && packet.frame.coverageComplete)
     assert.strictEqual(packet.imageryPlan, undefined, 'Terrain publication waited for an imagery cut')
     const initialPlan = await planFrame(packet.frame.sequence, imagery)
+    assert(initialPlan.measurementHistory && initialPlan.measurementHistory.views <= 3)
+    assert(initialPlan.measurementHistory.numericPayloadBytes <= initialPlan.measurementHistory.maximumNumericPayloadBytes)
+    assert.deepStrictEqual(client.measurementHistory, initialPlan.measurementHistory)
+    initialPlan.measurements.forEach(value => {
+      assert(!('model' in value) && value.hull && value.bounds,
+        'Worker projection transport lost its model-free coverage envelope')
+    })
     assert(initialPlan.imageryPlan && initialPlan.imageryPlan.quality.spatialCut,
       'The Worker must calculate the imagery cut')
     assert.strictEqual(initialPlan.imageryPlan.quality.planner, 'terra-core')

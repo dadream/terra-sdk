@@ -1971,6 +1971,7 @@ class TerraGlobeRuntime {
 
   performanceSnapshot(exact = false) {
     const result = { frameCoordinator: this.frameClock.snapshot(exact),
+      workerMeasurementHistory: this.abi && this.abi.measurementHistory || null,
       wasmMemoryBytes: this.abi && typeof this.abi.memoryBytes === 'function' ? this.abi.memoryBytes() : 0 }
     const now = monotonicNow()
     for (const [name, series] of Object.entries(this.performanceStats)) result[name] = series.snapshot(now, exact)

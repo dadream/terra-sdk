@@ -64,6 +64,9 @@ class TerrainWorkerClient {
   receive(message) {
     const pending = this.pending.get(message.id)
     if (!pending) return
+    if (pending.type === 'imagery' && message.value && message.value.measurementHistory) {
+      this.measurementHistory = message.value.measurementHistory
+    }
     clearTimeout(pending.timer)
     if (message.progress) {
       pending.timer = setTimeout(pending.timeout, this.options.workerTimeoutMs || 30000)

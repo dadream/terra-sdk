@@ -1021,6 +1021,71 @@ cleanup found no owned browser, automation, profile, container or temporary
 display. The manual user service remains active with linger enabled. No 49-server
 deployment occurred. The remaining upgrade scope below is still open.
 
+## Projection metadata and bounded history ownership
+
+Projection measurements no longer own terrain models. The Worker, renderer and
+imagery planners exchange UV bounds, convex hulls and projective regions directly.
+These consumers need the coverage envelope, not positions, texture coordinates,
+triangle arrays or the model's derived acceleration structures. Partition fitting
+obtains a model from its explicit geometry/frame owner instead of borrowing it
+through a measurement-cache entry. Active immutable measurement and partition
+tasks still own the inputs needed to finish.
+
+`sdk/js/terrain/surface_measurement_cache.js` owns exact-view history. It retains
+at most three views and 5,505,024 bytes of estimated numeric payload, counting
+descriptors, hulls and regions rather than only region count. Views use LRU;
+dead content IDs are pruned when a new history snapshot is recorded. Cache reads
+return separate maps, so retirement cannot mutate an active job. Oversized views
+may be partly cached, and conservative measurements are excluded. Neither case
+changes the active exact result, requested SSE or native imagery coverage.
+
+History stores an explicit projection schema and rejects model-bearing values.
+Temporary diagnostics attached by a caller are not retained. Numeric records may
+share immutable hull/region data; their accounting is a conservative payload
+estimate, not measured JavaScript heap size. The cache does not bound active
+clipping/coalescing scratch, native input copies or transport buffers. Full mesh
+ownership/admission across native, Worker and host remains required before the
+shared ledger can claim whole-SDK coverage.
+
+The Worker protocol is now `terra.worker.v2`; all repository clients and the
+native-imagery bridge use the projection schema directly. C ABI 8 is unchanged.
+`getState().performance.workerMeasurementHistory` exposes the latest Worker cache
+snapshot. It is separate from `resourceMemory`, whose covered owners are unchanged.
+Tests preserve exact-view reuse and triangular UV clipping, check cache overflow,
+retirement with active readers, invalid model ownership and source/distributed
+Worker contracts. Browser captures independently check history capacity through
+navigation, Worker recovery and WebGL context restoration.
+
+This increment passed the complete baseline (reusing the unchanged full native
+build), 27 SDK CTests, viewer/nav3d regression, source and distributed contracts,
+real-Wasm imagery/Worker tests and the complete release gate. All 147 Web checks
+passed in 169.002 seconds. Nine capture checks exercised history capacity, with
+several synthetic views reaching close to the 5.25-MiB numeric limit while the
+existing coverage and precision checks passed. Compiler logs contain no warnings.
+ABI 8 Wasm remains 179,267 bytes with the same reproducible hash; the core is
+521,866 bytes within the unchanged 524,288-byte limit.
+
+The updated local 18766 service matched frozen browser/Worker hashes and the
+verified Wasm. Three eight-second Tianditu runs sampled zero blank/missing states
+and 31/13/18 terrain publications for roam/flight/oblique. All 189 sampled history
+snapshots respected both limits; numeric-payload high water was 1,310,064 bytes.
+All 240 shared-ledger snapshots also reconciled, ending with no partition output,
+upload reservation or retired charge. Removing model references is established
+by the ownership contracts, not a claimed measurement of reclaimed browser heap.
+
+Camera-to-submit P95 was 122.8/107.9/104.5 ms and render P95 8.7/9.6/7.1 ms.
+Flight still reached 891.9 ms for observed GPU completion and 1.723 seconds of
+sampled terrain handoff. Selection caught up in 2.665 seconds and imagery in a
+further 9.289 seconds, reaching 1.2491 px against 1.25 px. Terrain remained budget
+limited. These measurements are an uncontrolled software-GL replay and establish
+neither a speedup over the preceding run nor industrial smoothness. Full mesh
+admission, active measurement bounds and the other remaining scope are open.
+
+Evidence is retained under `viewer_verify_output/measurement_history/`. The
+bounded browser check terminated, and control-plane cleanup found no test-owned
+browser, automation, profile, container or temporary display. The manual service
+remains active with linger enabled. No application or service was deployed to 49.
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking using

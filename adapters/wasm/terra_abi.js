@@ -168,9 +168,9 @@ class TerraAbi {
       const m = measureDraw(draw)
       if (!m.visible) return
       const surface = { draw, index, firstRegion: regions.length, firstHull: hull.length }
-      const items = m.regions || [{ uv: m.bounds || m.model.bounds, pixelsPerUv: m.pixelsPerUv }]
+      const items = m.regions || [{ uv: m.bounds, pixelsPerUv: m.pixelsPerUv }]
       regions.push(...items)
-      hull.push(...(m.model && m.model.hull || []))
+      hull.push(...(m.hull || []))
       surface.regionCount = regions.length - surface.firstRegion
       surface.hullCount = hull.length - surface.firstHull
       surfaces.push(surface)
