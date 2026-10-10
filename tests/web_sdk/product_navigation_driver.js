@@ -42,7 +42,7 @@ void (async function () {
       document.getElementById('scenario-name').value = name
       const report = await demo.runScenario(name)
       reports.push(report)
-      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v1', reports})
+      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v2', reports})
       if (!report || report.blankSamples || report.missingSamples ||
           report.performance.runtime.frameCoordinator.submit.count < 4) throw new Error(name + ': deployed navigation coverage failed')
       if (!report.performance.runtime.fullUpdate.count || !report.terrainPublicationCount || !report.terrainMeshChangeCount) {
@@ -63,7 +63,7 @@ void (async function () {
         settleSamples.push({timeMs: performance.now() - settleStarted, selection,
           handoff: finalState.renderer.transition.handoff,
           partitions: finalState.renderer.transition.partitions,
-          gpuUpload: finalState.renderer.transition.gpuUpload,
+          gpuSubmission: finalState.renderer.transition.gpuSubmission,
           resourceMemory: finalState.resourceMemory,
           textureReservations: finalState.renderer.textures.reservedBytes,
           resources: finalState.resources, error: finalState.error,
@@ -72,7 +72,7 @@ void (async function () {
           workerPending: Array.from(runtime.abi.pending || [], ([id, job]) => ({id, type: job.type}))})
       }
     } while (!selectionCaughtUp && performance.now() < settleDeadline)
-    result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v1', reports,
+    result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v2', reports,
       finalSelection: finalState.terrainSelection, finalQuality: finalState.renderer.quality,
       settleDurationMs: performance.now() - settleStarted, settleSamples, finalState})
     if (!selectionCaughtUp) throw new Error('Stopped camera selection did not catch up')
@@ -95,12 +95,12 @@ void (async function () {
       convergenceSamples.push({timeMs: performance.now() - convergenceStarted, selection, quality,
         textures: renderer.textures, handoff: renderer.transition.handoff,
         partitions: renderer.transition.partitions, resources: finalState.resources,
-        gpuUpload: renderer.transition.gpuUpload,
+        gpuSubmission: renderer.transition.gpuSubmission,
         resourceMemory: finalState.resourceMemory,
         terrain: finalState.terrain, terrainProgress: finalState.terrainProgress,
         refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
         workerPending: Array.from(runtime.abi.pending || [], ([id, job]) => ({id, type: job.type}))})
-      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v1', reports,
+      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v2', reports,
         finalSelection: selection, finalQuality: quality, settleDurationMs: selectionDurationMs, settleSamples,
         convergenceDurationMs: performance.now() - convergenceStarted, convergenceSamples, finalState})
     } while (stableSamples < 2 && performance.now() < convergenceDeadline)

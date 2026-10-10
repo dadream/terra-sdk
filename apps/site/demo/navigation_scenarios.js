@@ -22,7 +22,7 @@
     if (signal && signal.aborted) throw new Error('Navigation scenario cancelled')
     active.add(viewer)
     let frame = null, timeout = null, abort = null
-    const report = { schema: 'terra.navigation-evidence.v1', scenario: name,
+    const report = { schema: 'terra.navigation-evidence.v2', scenario: name,
       datasetId: initial.datasetId, imageryId: initial.imageryId,
       viewport: initial.budget, durationMs: 0, samples: [], blankSamples: 0,
       missingSamples: 0, maximumWasmBytes: 0, maximumTextureBytes: 0,
@@ -66,7 +66,7 @@
         terrainRecords: state.frame && state.frame.loadedRecordCount,
         handoff, partitions: renderer.transition && renderer.transition.partitions,
         localReplacement: renderer.transition && renderer.transition.localReplacement,
-        gpuUpload: renderer.transition && renderer.transition.gpuUpload,
+        gpuSubmission: renderer.transition && renderer.transition.gpuSubmission,
         resourceMemory: state.resourceMemory,
         measurementHistory: state.performance && state.performance.workerMeasurementHistory,
         textureReservedBytes: textures.reservedBytes || 0,

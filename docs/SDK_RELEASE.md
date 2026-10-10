@@ -93,11 +93,15 @@ the checked-in Mini Program adapter. Report issues with SDK version, platform,
 failing command, sanitized log, and generated `summary.json`; never attach
 tokens or signed URLs.
 
-The renderer prefers WebGL2 for asynchronous checked uploads. It permits one
-upload batch in flight and polls its fence with zero timeout on later display
-callbacks, retaining the composed image meanwhile. WebGL1 contexts retain checked
-synchronous uploads and do not promise the same latency. `uploadWait` includes
-host scheduling and preceding GPU work; it is not a GPU execution timer. Initial
+The renderer prefers WebGL2 for asynchronous checked submissions. One frame's
+draws and bounded uploads share a single in-flight submission, including frames
+without uploads. Later display callbacks poll with zero timeout and coalesce
+camera revisions; a completion check alone does not redraw an unchanged view.
+WebGL1 retains checked synchronous uploads without equivalent queue guarantees.
+Diagnostics schema `terra.performance.v2` exposes `submissionWait`, and runtime
+state uses `renderer.transition.gpuSubmission`; the preceding names are removed.
+The wait includes host scheduling and all preceding GPU work, not GPU execution
+time alone. Initial
 shader/resource setup, explicit per-frame GL diagnostics, and individual driver
 allocation calls can still block. Real-device smoothness remains an acceptance
 gate, not a consequence of using WebGL2.

@@ -1,5 +1,5 @@
 const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store')
-const { allocateGl, GlAllocationBatch, UploadBudget } = require('./gl_allocation')
+const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const { createReplacementTask } = require('../../sdk/js/terrain/surface_replacement')
@@ -718,7 +718,7 @@ class TerraWebGlRenderer {
       partitionTask: new TimingSeries(),
       render: new TimingSeries(),
       allocationValidation: new TimingSeries(),
-      uploadWait: new TimingSeries(),
+      submissionWait: new TimingSeries(),
       geometryPrepare: new TimingSeries(),
       imageryRebuild: new TimingSeries(),
       frameIntervalMs: 0,
@@ -792,7 +792,7 @@ class TerraWebGlRenderer {
       throw new Error('WebGL context creation failed')
     }
     this.gl = gl
-    this.asyncUploads = ['fenceSync', 'clientWaitSync', 'deleteSync', 'flush'].every(name => typeof gl[name] === 'function')
+    this.asyncGpu = ['fenceSync', 'clientWaitSync', 'deleteSync', 'flush'].every(name => typeof gl[name] === 'function')
     this.program = createProgram(gl)
     if (this.atmosphereCapable) {
       this.atmosphereProgram = createProgram(gl, ATMOSPHERE_VERTEX_SHADER, ATMOSPHERE_FRAGMENT_SHADER)
@@ -912,7 +912,7 @@ class TerraWebGlRenderer {
       if (!accepted) this.requestRender()
       return accepted
     }
-    const batch = new GlAllocationBatch(this.gl, elapsed =>
+    const batch = new GlSubmission(this.gl, elapsed =>
       recordTiming(this.performanceStats.allocationValidation, elapsed))
     try { batch.stage(label, build, publish, cancel); batch.commit(); return true }
     catch (error) { batch.cancel(); throw error }
@@ -2228,46 +2228,50 @@ class TerraWebGlRenderer {
   }
 
   requestRender() {
+    this.renderRequested = true
     this.requestRenderCallback()
   }
 
-  render() {
-    if (!this.gl || this.checkContextLoss() || !this.current) {
-      return this.drawStats
-    }
+  render(force = true) {
+    if (!this.gl || this.paused || this.checkContextLoss() || !this.current) return null
+    if (force) this.renderRequested = true
     const startedAt = monotonicNow()
     if (this.resourceAdmissionDirty) {
       this.resourceAdmissionDirty = false
       this.textures.advance()
     }
-    if (this.pendingUploadBatch) {
-      const batch = this.pendingUploadBatch
+    if (this.pendingSubmission) {
+      const batch = this.pendingSubmission
+      const uploaded = batch.items.length > 0
       try {
-        if (!batch.poll()) { this.requestRender(); return null }
-        recordTiming(this.performanceStats.uploadWait, monotonicNow() - batch.startedAt)
+        if (!batch.poll()) { this.requestRenderCallback(); return null }
+        recordTiming(this.performanceStats.submissionWait, monotonicNow() - batch.startedAt)
         batch.commit()
       } catch (error) {
         batch.cancel(this.checkContextLoss())
         this.onDiagnostic('webgl_allocation_failed', {message: error.message, error: error.glError})
       }
-      this.pendingUploadBatch = null
-      this.ensureCurrentGeometryQueued()
-      this.textures.advance()
+      this.pendingSubmission = null
+      if (uploaded) {
+        this.ensureCurrentGeometryQueued()
+        this.textures.advance()
+      }
     }
+    if (!this.renderRequested) return null
+    this.renderRequested = false
     try {
-      if (!this.asyncUploads) this.updateGpuResources()
+      if (!this.asyncGpu) this.updateGpuResources()
       const result = this.renderSurface()
-      // Submit new uploads after drawing. While this batch is in flight, keep
-      // the composed image and coalesce camera input instead of queueing draws
-      // behind the fence and making getError wait for them on the next frame.
-      if (this.asyncUploads && !this.contextLost) this.updateGpuResources()
+      // A frame with no uploads still consumes GPU time. Bound both kinds of
+      // work so a later resource fence cannot inherit an unbounded draw queue.
+      if (this.asyncGpu && !this.contextLost) this.updateGpuResources(true)
       return result
     } finally { this.recordRender(startedAt) }
   }
 
-  updateGpuResources() {
+  updateGpuResources(drawn = false) {
     const uploadDeadline = monotonicNow() + (this.options.uploadBudgetMs || 6)
-    const batch = new GlAllocationBatch(this.gl, elapsed =>
+    const batch = new GlSubmission(this.gl, elapsed =>
       recordTiming(this.performanceStats.allocationValidation, elapsed),
       new UploadBudget(this.options.uploadBudgetBytes, this.options.uploadBudgetObjects))
     this.uploadBatch = batch
@@ -2281,11 +2285,11 @@ class TerraWebGlRenderer {
         stages[(first + index) % stages.length]()
       }
       uploaded = batch.items.length > 0
-      if (uploaded) this.lastUploadBudget = Object.assign({}, batch.budget)
-      if (this.asyncUploads && batch.defer()) {
-        this.pendingUploadBatch = batch
+      this.lastUploadBudget = Object.assign({}, batch.budget)
+      if (this.asyncGpu && batch.defer(drawn)) {
+        this.pendingSubmission = batch
         uploaded = false
-        this.requestRender()
+        this.requestRenderCallback()
       } else batch.commit()
     } catch (error) {
       batch.cancel()
@@ -2848,8 +2852,8 @@ class TerraWebGlRenderer {
     if (this.contextLost) return
     this.contextLost = true
     this.submitDraws(null)
-    if (this.pendingUploadBatch) this.pendingUploadBatch.cancel(true)
-    this.pendingUploadBatch = null
+    if (this.pendingSubmission) this.pendingSubmission.cancel(true)
+    this.pendingSubmission = null
     this.preparedIndices = null
     this.clearReplacement()
     this.partitionGeneration += 1
@@ -2905,8 +2909,8 @@ class TerraWebGlRenderer {
   destroy() {
     this.destroyed = true
     if (this.releaseMemoryListener) this.releaseMemoryListener()
-    if (this.pendingUploadBatch) this.pendingUploadBatch.cancel(this.contextLost)
-    this.pendingUploadBatch = null
+    if (this.pendingSubmission) this.pendingSubmission.cancel(this.contextLost)
+    this.pendingSubmission = null
     if (this.preparedIndices && !this.contextLost) this.gl.deleteBuffer(this.preparedIndices.buffer)
     this.preparedIndices = null
     this.clearReplacement()
@@ -3075,7 +3079,7 @@ class TerraWebGlRenderer {
         textureCapacityBytes: this.textures.cache.maximumBytes,
         render: this.performanceStats.render.snapshot(undefined, exactTimings),
         allocationValidation: this.performanceStats.allocationValidation.snapshot(undefined, exactTimings),
-        uploadWait: this.performanceStats.uploadWait.snapshot(undefined, exactTimings),
+        submissionWait: this.performanceStats.submissionWait.snapshot(undefined, exactTimings),
         geometryPrepare: this.performanceStats.geometryPrepare.snapshot(undefined, exactTimings),
         imageryRebuild: this.performanceStats.imageryRebuild.snapshot(undefined, exactTimings),
         frameIntervalMs: this.performanceStats.frameIntervalMs,
@@ -3083,12 +3087,12 @@ class TerraWebGlRenderer {
       },
       transition: {
         memory: this.resourceLedger.stats(),
-        gpuUpload: {
-          asynchronous: this.asyncUploads,
+        gpuSubmission: {
+          asynchronous: this.asyncGpu,
           budget: this.lastUploadBudget || null,
-          pending: Boolean(this.pendingUploadBatch),
-          bytes: this.pendingUploadBatch ? this.pendingUploadBatch.items.reduce((n, item) => n + item.prepared.bytes, 0) : 0,
-          waitMs: this.pendingUploadBatch ? monotonicNow() - this.pendingUploadBatch.startedAt : 0
+          pending: Boolean(this.pendingSubmission),
+          bytes: this.pendingSubmission ? this.pendingSubmission.items.reduce((n, item) => n + item.prepared.bytes, 0) : 0,
+          waitMs: this.pendingSubmission ? monotonicNow() - this.pendingSubmission.startedAt : 0
         },
         handoff: this.handoff.snapshot(),
         localReplacement: this.replacement ? {

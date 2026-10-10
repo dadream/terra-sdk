@@ -186,6 +186,16 @@ percentiles for up to 250ms; `windowEndingCount` identifies their sampled endpoi
 
 `report.renderer.allocationValidation` measures synchronous GL error checks for
 new GPU resources. Failed allocations are not published to rendering caches.
+The diagnostics schema is `terra.performance.v2`; `renderer.submissionWait`
+replaces `uploadWait` and observes completion of bounded draw/upload submissions,
+including host scheduling delay. `getState().renderer.transition.gpuSubmission`
+reports the in-flight submission and its upload-byte/object allowance. A pending
+submission with zero upload bytes still owns GPU draw work. These replace the
+previous names directly; no compatibility aliases are provided.
+WebGL2 permits one submission in flight, including frames with no uploads. Camera
+changes coalesce while it is pending. Completion-only callbacks leave an unchanged
+canvas alone instead of starting an idle redraw loop. WebGL1 does not provide
+the same GPU queue bound.
 Ordinary frames do not wait for a GL error-query round trip. A submission receipt
 means draw commands were issued with an active context, not that the GPU has
 finished rendering. Context loss uses the context event and submission-time loss

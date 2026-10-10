@@ -367,7 +367,7 @@
   }
 
   async function renderForReadback(renderer) {
-    // A pending WebGL2 upload retains the composed canvas but does not issue a
+    // Pending WebGL2 work retains the composed canvas but does not issue a
     // new draw. Yield to the browser until an actual submission before reading
     // the default framebuffer; never force the fence with finish/wait timeouts.
     return waitFor('submitted readback frame', () => renderer.render(), 10000)
@@ -480,13 +480,78 @@
         records.push({targetHeightMeters:height,rangeMeters:2,tiltDegrees:88,pixel:Array.from(pixel)})
       }
       check('near_ground_elevated_pixels_' + contextType, records.length===2 &&
-        renderer.asyncUploads === (contextType === 'webgl2'), JSON.stringify(records))
+        renderer.asyncGpu === (contextType === 'webgl2'), JSON.stringify(records))
     } finally {
       abi.destroy()
       const gl=renderer.gl
       renderer.destroy()
       const lose=gl && gl.getExtension('WEBGL_lose_context')
       if(lose)lose.loseContext()
+      surface.remove()
+    }
+  }
+
+  async function verifyGpuFrameAdmission() {
+    const surface = document.createElement('canvas')
+    surface.width = surface.height = 256
+    const gl = surface.getContext('webgl2', {alpha: false, depth: true, stencil: true})
+    const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {gl, mode: 'height', urlForTile: () => 'unused'})
+    renderer.textures.scheduler.pause()
+    const waitSync = gl.clientWaitSync.bind(gl), drawElements = gl.drawElements.bind(gl), getError = gl.getError.bind(gl)
+    let held = false, draws = 0, checks = 0
+    gl.clientWaitSync = (...args) => held ? gl.TIMEOUT_EXPIRED : waitSync(...args)
+    gl.drawElements = (...args) => { ++draws; return drawElements(...args) }
+    gl.getError = () => { ++checks; return getError() }
+    try {
+      const projectionView = new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1])
+      const cameraPosition = [10,20,30]
+      const target = {resourceId: 1, flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
+        texture: {level: 0, matrix: 0, row: 0, column: 0}, origin: [0,0,0],
+        firstVertex: 0, vertexCount: 4, firstIndex: 0, indexCount: 4}
+      renderer.setMeshFrame({sequence: 1, coverageComplete: true, projectionView, cameraPosition},
+        [target], new Map([[1, {resourceId: 1,
+          positions: new Float32Array([-0.5,-0.5,0, 0.5,-0.5,0, -0.5,0.5,0, 0.5,0.5,0]),
+          textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
+        {meshRevision: 1, pendingPriorityUpdateCount: 0})
+      await waitFor('GPU admission fixture upload', () => {renderer.render(); return renderer.geometry.entries.size === 1}, 10000)
+      await waitFor('GPU admission fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
+      held = true
+      renderer.render()
+      const before = draws, validations = checks, background = new Uint8Array(4)
+      gl.readPixels(16,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,background)
+      for (let i = 1; i <= 25; ++i) {
+        const view = projectionView.slice(); view[3] = i / 50
+        renderer.setCameraFrame({projectionView: view, cameraPosition})
+        renderer.render(false)
+        await new Promise(resolve => setTimeout(resolve, 0))
+      }
+      check('gpu_frame_admission', draws === before && checks === validations &&
+        renderer.pendingSubmission && renderer.pendingSubmission.items.length === 0,
+        '25 camera revisions produced no queued draws or synchronous validation behind a held frame-only fence')
+      held = false
+      await renderForReadback(renderer)
+      const left = new Uint8Array(4), right = new Uint8Array(4)
+      gl.readPixels(96,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,left)
+      gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,right)
+      check('gpu_latest_camera_pixel', draws === before + 1 &&
+        Array.from(left).every((value, i) => value === background[i]) &&
+        Array.from(right).some((value, i) => Math.abs(value - background[i]) > 3),
+        JSON.stringify({left: Array.from(left), right: Array.from(right), background: Array.from(background)}))
+      await waitFor('GPU completion without redraw', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
+      const idleDraws = draws
+      for (let i = 0; i < 5; ++i) {
+        renderer.render(false)
+        await new Promise(resolve => setTimeout(resolve, 16))
+      }
+      check('gpu_idle_no_draws', draws === idleDraws && checks === validations && !renderer.pendingSubmission,
+        'Completion checks stop without extra draws or GL error queries when the view is unchanged')
+    } finally {
+      gl.clientWaitSync = waitSync; gl.drawElements = drawElements; gl.getError = getError
+      renderer.destroy()
+      check('gpu_frame_cleanup', !renderer.pendingSubmission && renderer.resourceLedger.stats().bytes === 0,
+        'Submission handles and managed resources released')
+      const lose = gl.getExtension('WEBGL_lose_context')
+      if (lose) lose.loseContext()
       surface.remove()
     }
   }
@@ -692,7 +757,7 @@
     check(`${name}_measurement_history`, history && history.views <= 3 &&
       history.numericPayloadBytes <= history.maximumNumericPayloadBytes,
       history ? `${history.views} views, ${history.numericPayloadBytes} numeric payload bytes` : 'Missing Worker history statistics')
-    const upload = resources.transition.gpuUpload, work = upload.budget
+    const upload = resources.transition.gpuSubmission, work = upload.budget
     check(`${name}_upload_admission`, work && work.maximumBytes === 524288 && work.maximumObjects === 8 &&
       [work.bytes, work.objects, work.largestBytes, work.largestObjects, work.deferred]
         .every(value => Number.isSafeInteger(value) && value >= 0) &&
@@ -851,9 +916,10 @@
       'Terrain selection and imagery planning execute in the Worker')
 
     await waitForRenderedFrame(undefined, 4)
-    check('asynchronous_gpu_uploads', runtime.renderer.stats().transition.gpuUpload.asynchronous &&
-      runtime.renderer.stats().performance.uploadWait.count > 0,
-      'The real WebGL2 context publishes checked uploads after nonblocking fence completion')
+    check('asynchronous_gpu_submission', runtime.renderer.stats().transition.gpuSubmission.asynchronous &&
+      runtime.renderer.stats().performance.submissionWait.count > 0 &&
+      viewer.diagnostics.snapshot().schema === 'terra.performance.v2',
+      'The real WebGL2 context bounds draw/upload submissions and exposes completion observation in diagnostics v2')
     const terrainSample = await viewer.sampleTerrain([116.4074, 39.9042])
     check('resident_terrain_query', terrainSample.status === 'available' &&
       terrainSample.source === 'cbdam-cache' && Number.isFinite(terrainSample.heightMeters) &&
@@ -867,6 +933,7 @@
       'Transient root record failure recovered')
     await verifyNearCameraPixels(wasm.module)
     await verifyNearCameraPixels(wasm.module, 'webgl')
+    await verifyGpuFrameAdmission()
     await verifyIndependentImageryRoots('webgl2')
     await verifyIndependentImageryRoots('webgl')
     await verifyPanPixels()

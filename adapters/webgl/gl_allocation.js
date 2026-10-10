@@ -65,7 +65,9 @@ function prepareGl(gl, label, build) {
   }
 }
 
-class GlAllocationBatch {
+// One frame's commands and staged allocations share a completion boundary.
+// A frame-only submission never performs an allocation error-query round trip.
+class GlSubmission {
   constructor(gl, onValidation, budget) {
     this.gl = gl
     this.onValidation = onValidation
@@ -73,10 +75,10 @@ class GlAllocationBatch {
     this.budget = budget
   }
 
-  defer() {
-    if (!this.items.length) return false
+  defer(drawn = false) {
+    if (!drawn && !this.items.length) return false
     this.sync = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
-    if (!this.sync) throw new Error('WebGL upload fence allocation failed')
+    if (!this.sync) throw new Error('WebGL submission fence allocation failed')
     this.startedAt = monotonicNow()
     this.gl.flush()
     return true
@@ -87,7 +89,7 @@ class GlAllocationBatch {
     const gl = this.gl, status = gl.clientWaitSync(this.sync, 0, 0)
     if (status === gl.TIMEOUT_EXPIRED) return false
     if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED) {
-      throw new Error('WebGL upload fence wait failed')
+      throw new Error('WebGL submission fence wait failed')
     }
     gl.deleteSync(this.sync); this.sync = null
     return true
@@ -129,7 +131,7 @@ class GlAllocationBatch {
 }
 
 function allocateGl(gl, label, build, onValidation) {
-  const batch = new GlAllocationBatch(gl, onValidation)
+  const batch = new GlSubmission(gl, onValidation)
   let value
   try {
     batch.stage(label, build, result => { value = result }, () => {})
@@ -138,4 +140,4 @@ function allocateGl(gl, label, build, onValidation) {
   } catch (error) { batch.cancel(); throw error }
 }
 
-module.exports = { allocateGl, GlAllocationBatch, UploadBudget }
+module.exports = { allocateGl, GlSubmission, UploadBudget }

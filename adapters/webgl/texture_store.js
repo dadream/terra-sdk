@@ -168,10 +168,8 @@ class TextureStore {
       ? coverageTiles.slice() : []
     this.coverageKeys = new Set(this.coverageTiles.map((tile) =>
       common.textureKeyString(tile)))
-    const rootLevel = this.coverageTiles.reduce((result, tile) =>
+    this.coverageLevel = this.coverageTiles.reduce((result, tile) =>
       Math.min(result, tile.level), Number.POSITIVE_INFINITY)
-    this.configuredRootTiles = this.coverageTiles.filter((tile) =>
-      tile.level === rootLevel)
   }
 
   setSource(urlForTile, coverageTiles) {
@@ -225,7 +223,7 @@ class TextureStore {
     this.retainedTargets.clear()
 
     this.coverageTiles.forEach((tile) =>
-      this.addRequiredPath(tile, 100000 - tile.level * 1000))
+      this.addRequiredPath(tile, tile.level === this.coverageLevel ? 200000 : 100000 - tile.level * 1000))
     draws.forEach((draw) => {
       const tile = draw.texture
       const key = common.textureKeyString(tile)
@@ -247,8 +245,6 @@ class TextureStore {
         this.retainedTargets.set(key, tile)
       }
     })
-    this.configuredRootTiles.forEach((tile) =>
-      this.addRequiredPath(tile, 200000))
     this.pyramid.finish()
   }
 
@@ -813,12 +809,8 @@ class TextureStore {
     }
     this.retryTimers.forEach((timer) => clearTimeout(timer))
     this.retryTimers.clear()
-    this.desired.clear()
     this.targetDesired.clear()
     this.retainedTargets.clear()
-    this.requiredChildren.clear()
-    this.requiredPriorities.clear()
-    this.currentRoots.clear()
     this.availableKeys.clear()
     this.presentationKeys.clear()
     this.frontierKeys.clear()

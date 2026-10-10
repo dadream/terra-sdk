@@ -844,6 +844,10 @@ remains running with linger enabled. No 49-server deployment occurred.
 
 ## Asynchronous checked WebGL uploads
 
+This section records the earlier upload-only submission boundary. Its unbounded
+draw-only path is superseded by **Bounded GPU submissions** below; the resource
+validation and ownership contracts remain in force.
+
 The next P1/P2 increment addresses the synchronous allocation query observed in
 the preceding software-GL replays. The adapter prefers WebGL2 and stages new
 geometry, UV partitions, indices, imagery, atmosphere and overlay resources
@@ -1398,3 +1402,96 @@ Test-owned browsers, containers, profiles and the temporary display were removed
 The manual systemd service remains active on port 18766 with linger enabled;
 served browser/Worker/Wasm artifacts match the checked sources. No update was
 deployed to the 49 server. The P0–P4 upgrade remains in progress.
+
+## Bounded GPU submissions
+
+The upload-only fence did not bound the command queue: when a camera frame used
+only resident assets, the renderer could issue another frame on every callback
+without observing GPU progress. A later upload fence then inherited all preceding
+draw work. Consequently the former `uploadWait` statistic could include queued
+camera frames as well as uploads and host scheduling delay.
+
+The desktop `qgl_scene_view` uses a 25 Hz Qt timer and reads the current camera
+controller/animation state in `paintGL`. The useful reference is consuming the
+latest state independently of model preparation. Its Qt presentation loop does
+not supply a WebGL command-queue bound; copying its fixed timer would neither
+prove browser GPU progress nor satisfy the SDK's device-level frame-rate target.
+
+The WebGL adapter now gives a frame's draws and bounded resource uploads one
+`GlSubmission` completion boundary, even when no resources were allocated. Only
+one such submission can be in flight. Later callbacks poll with zero timeout;
+camera changes update the retained latest view without adding draws behind it.
+The next admitted frame renders that latest view, with the existing complete
+display cut and checked resident resources. Frame-only completion does not call
+`getError`; allocation-containing submissions still validate before publishing
+their new resources. This bounds the SDK's draw/upload queue, not driver execution
+time, other application GL calls, or browser/OS compositing latency.
+
+An actual render request is separate from a completion wake. Runtime callbacks
+call `render(false)` to poll/admit only requested work; explicit adapter `render()`
+still requests a draw through the same queue. Completing a frame with no changed
+camera/resources does not start another draw or another completion wake. Model,
+texture and camera mutations retain their render requests while the GPU is busy.
+Pause retains the bounded pending submission; resume wakes it, while context loss
+and destroy release completion handles and pending allocation ownership through
+the existing cancellation path.
+
+The [WebGL2 sync specification](https://registry.khronos.org/webgl/specs/latest/2.0/)
+requires returning to the browser event loop before a new fence can signal. The
+existing FrameCoordinator owns these callbacks; no spin loop, blocking wait or
+second polling timer is introduced. WebGL1 remains a synchronous-upload fallback
+without the WebGL2 queue guarantee. Initial resource setup, explicit debug error
+queries, single driver operations and a slow individual frame can still stall.
+
+Public diagnostics are `terra.performance.v2`, with `submissionWait` replacing
+`uploadWait`; runtime state uses `transition.gpuSubmission`. Zero upload bytes
+distinguish a frame-only submission. Web demo navigation reports and deployed
+trajectory evidence advance to schema v2 and consume these fields directly.
+No old-field aliases are retained. Wait statistics include host observation delay
+and cannot be used as GPU execution timers or directly compared with the former
+upload-only sampling population.
+
+Texture support paths are also inserted once at their existing priority; the
+pyramid owns clearing its maps. This removes a duplicate root collection/path
+insertion and redundant adapter clears without changing source coverage or the
+new per-region failure isolation. Package and upload allowances remain unchanged.
+
+The controlled unit fixture holds a frame-only completion boundary through 25
+camera revisions, verifies a single admitted draw, then verifies the latest camera
+matrix and idle shutdown. The preceding committed renderer instead issues 26
+draws. Existing OOM, stale partition/source, overlay-origin and context-lifetime
+contracts remain active. The real WebGL fixture holds completion observation,
+checks that no further draws/error queries occur, then releases it and reads
+pixels at positions distinguishing the latest camera from the earlier view.
+Its injected delay is a deterministic protocol test, not a slow-hardware benchmark.
+
+The final sources passed the full baseline (unchanged full native build reused),
+native/Wasm and source/distributed JavaScript contracts, desktop viewer/nav3d,
+and release/package gates with zero compiler warnings. Real WebGL passed 173
+checks in 190.200 seconds. After releasing the held fence, the latest-camera
+fixture reads background `[6,11,18,255]` at the old rectangle position and terrain
+`[38,93,99,255]` at the new position. Core size is 524,163 bytes under the unchanged
+524,288-byte cap. Wasm remains 179,267 bytes, ABI 8, with the preceding SHA-256.
+
+After the local service update, three eight-second trajectories reported zero
+blank/missing samples and 24/2/12 terrain publications for roam/flight/oblique.
+There were 54 sampled pending submissions with zero upload bytes. Selection
+caught up in 2.239 seconds and imagery converged in a further 15.752 seconds to
+1.2491 px against the unchanged 1.25-px target, with terrain still budget limited.
+Camera-to-submit P95 was 67.2/242.4/59.5 ms, with maxima 197.8/261.4/64.6 ms.
+The flight P95 is worse than the preceding uncontrolled replay's 56.4 ms even
+though its maximum is lower than that replay's 849.2 ms. Different cache/model
+evolution and software-GL scheduling prevent a statistical performance claim;
+this result does **not** prove industrial smoothness or a general latency gain.
+Submission completion observation reached 256 ms and sampled terrain handoff
+wait reached 3.112 seconds. The next work must address single-frame cost and
+complete-candidate handoff, rather than treating queue admission as sufficient.
+
+Managed payload high-water was 145,806,342 bytes; it is not total process memory.
+All sampled ownership and upload allowances passed. Six retained terrain HTTP
+404 diagnostics remain a data/service concern; no retained rendering, allocation,
+retirement or receipt failure appeared. Evidence is under
+`viewer_verify_output/gpu_submission/`. The local service remains active on port
+18766 with linger enabled; browsers, test containers, profiles and the temporary
+display were removed. No application/service update was deployed to 49. The full
+P0–P4 upgrade remains in progress.

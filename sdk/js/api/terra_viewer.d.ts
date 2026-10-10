@@ -218,7 +218,7 @@ export interface FrameStatistics {
 }
 
 export interface PerformanceSnapshot {
-  schema: 'terra.performance.v1'
+  schema: 'terra.performance.v2'
   runtime: {
     frameCoordinator: FrameStatistics
     wasmMemoryBytes: number
@@ -232,8 +232,8 @@ export interface PerformanceSnapshot {
   renderer: null | {
     render: TimingStatistics
     allocationValidation: TimingStatistics
-    /** Observed fence completion delay, including host scheduling; not GPU execution time. */
-    uploadWait: TimingStatistics
+    /** Draw/upload completion observation, including host scheduling; not GPU execution time. */
+    submissionWait: TimingStatistics
     geometryPrepare: TimingStatistics
     imageryRebuild: TimingStatistics
     partitionQueueWait: TimingStatistics
