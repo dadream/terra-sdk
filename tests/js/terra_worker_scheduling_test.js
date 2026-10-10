@@ -67,7 +67,7 @@ async function main() {
     advanceTerrain() { events.push('advance'); return {pendingPriorityUpdateCount: 0} },
     getMeshResources: () => [{ resourceId: 1, flags: 0, firstIndex: 0, indexCount: 3,
       origin: [0,0,0], textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: { level: 0, matrix: 0, row: 0, column: 0 } }],
-    copyMeshResource: () => ({ resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
+    copyMeshResource: draw => ({ resourceId: draw.resourceId, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
       textureUv: new Float32Array([0,0,1,0,0,1]) }),
     getIndices: () => new Uint16Array([0,1,2]), getRequests: () => [], memoryBytes: () => 0,
     presentFrame() { events.push('receipt') },

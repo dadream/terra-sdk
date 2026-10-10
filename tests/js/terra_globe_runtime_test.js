@@ -98,7 +98,7 @@ class FakeAbi {
     }
   }
 
-  update() {
+  updateStep() {
     this.updateCount += 1
     return {
       sequence: this.updateCount,
@@ -118,17 +118,12 @@ class FakeAbi {
     return this.submissions.length ? [] : [recordRequest]
   }
 
-  getDrawRanges() {
-    return []
-  }
-
-  getPositions() {
-    return new Float32Array(0)
-  }
-
-  getTextureUv() {
-    return new Float32Array(0)
-  }
+  getUpdateState() { return {meshRevision: 1, pendingPriorityUpdateCount: 0, budgetExhausted: false} }
+  advanceTerrain() { return this.getUpdateState() }
+  getMeshResources() { return [] }
+  copyMeshResource() { throw new Error('No mesh resources in this fixture') }
+  presentFrame() {}
+  retireMeshes() {}
 
   getIndices() {
     return new Uint16Array(0)
@@ -176,8 +171,8 @@ class FakeRenderer {
     this.resizes.push({ width, height })
   }
 
-  setFrame(frame, draws, positions, textureUv, indices) {
-    this.frames.push({ frame, draws, positions, textureUv, indices })
+  setMeshFrame(frame, draws, resources, indices) {
+    this.frames.push({ frame, draws, resources, indices })
   }
 
   setCameraFrame(snapshot) {
@@ -344,6 +339,7 @@ async function testSuccessfulLoadAndControls() {
   })
   const previewUpdateCount = abi.updateCount
   const previewFrameCount = result.renderer.frames.length
+  const previewSnapshotCount = abi.cameraSnapshotCount
   result.runtime.setInteractionActive(true)
   result.runtime.applyInteraction({
     headingDegrees: 2,
@@ -355,7 +351,7 @@ async function testSuccessfulLoadAndControls() {
 
   assert.strictEqual(abi.updateCount, previewUpdateCount)
   assert.strictEqual(result.renderer.frames.length, previewFrameCount)
-  assert.strictEqual(abi.cameraSnapshotCount, 2)
+  assert.strictEqual(abi.cameraSnapshotCount, previewSnapshotCount + 2)
   assert.strictEqual(result.renderer.cameraFrames.length, 2)
   assert.deepStrictEqual(result.renderer.interactionStates, [true])
   assert.strictEqual(
@@ -542,10 +538,54 @@ async function testCloseRangePanUsesSurfaceScale() {
   result.runtime.destroy()
 }
 
+async function testFailedWorkerAdoption() {
+  const abi = new FakeAbi(), discarded = []
+  abi.isWorker = true
+  abi.getRequests = () => []
+  abi.discardFrame = async sequence => { discarded.push(sequence) }
+  abi.step = async () => {
+    const frame = abi.updateStep()
+    return {frame, draws: frame.sequence === 1 ? [{resourceId: 1}, {resourceId: 2}] : [],
+      indices: new Uint16Array([0, 1, 2]), requests: [], updateState: abi.getUpdateState(),
+      additions: frame.sequence === 1 ? [{resourceId: 1, positions: new Float32Array(9),
+        textureUv: new Float32Array(6)}] : []}
+  }
+  const result = await createRuntime({abi})
+  try {
+    await settle(8)
+    assert.deepStrictEqual(discarded, [1])
+    assert.strictEqual(result.runtime.meshFrames.resources.size, 0)
+    assert.strictEqual(result.runtime.meshFrames.copiedBytes, 0)
+    assert.strictEqual(result.runtime.meshFrames.presented.frame.sequence, 2,
+      'Rejected transfer blocked subsequent candidate publication')
+  } finally { result.runtime.destroy() }
+}
+
+async function testResourceContract() {
+  for (const name of ['updateStep', 'getUpdateState', 'getMeshResources', 'copyMeshResource',
+    'advanceTerrain', 'retireMeshes', 'presentFrame']) {
+    const abi = new FakeAbi()
+    abi[name] = undefined
+    let renderer
+    await assert.rejects(createRuntime({abi, rendererFactory(node, options) {
+      renderer = new FakeRenderer(options); return renderer
+    }}), new RegExp('Terra ABI is missing ' + name))
+    assert(abi.destroyed && renderer.destroyed, 'Rejected resource adapter leaked runtime owners')
+    assert.strictEqual(abi.loadedManifest, null, 'Incomplete adapter was started')
+  }
+  for (const name of ['setMeshFrame', 'setCameraFrame']) {
+    let renderer
+    await assert.rejects(createRuntime({abi: new FakeAbi(), rendererFactory(node, options) {
+      renderer = new FakeRenderer(options); renderer[name] = undefined; return renderer
+    }}), new RegExp('Terra renderer is missing ' + name))
+    assert(renderer.destroyed)
+  }
+}
+
 async function testIncrementalConvergence() {
   class IncrementalAbi extends FakeAbi {
-    update() {
-      const frame = super.update()
+    updateStep() {
+      const frame = super.updateStep()
       frame.decisionsComplete = this.updateCount >= 2
       return frame
     }
@@ -569,8 +609,8 @@ async function testIncrementalConvergence() {
 
 async function testNetworkWaitDoesNotSpin() {
   class WaitingAbi extends FakeAbi {
-    update() {
-      const frame = super.update()
+    updateStep() {
+      const frame = super.updateStep()
       frame.decisionsComplete = false
       return frame
     }
@@ -662,12 +702,12 @@ async function testStaleTerrainResponseUsesCurrentGeneration() {
 
 async function testRefreshFailureKeepsCommittedFrame() {
   class RecoveringAbi extends FakeAbi {
-    update() {
+    updateStep() {
       if (this.updateCount === 1) {
         this.updateCount += 1
         throw new Error('transient frame failure')
       }
-      return super.update()
+      return super.updateStep()
     }
 
     getRequests() {
@@ -1059,6 +1099,8 @@ async function main() {
   testGeographicCamera()
   await testSuccessfulLoadAndControls()
   await testCloseRangePanUsesSurfaceScale()
+  await testFailedWorkerAdoption()
+  await testResourceContract()
   await testIncrementalConvergence()
   await testNetworkWaitDoesNotSpin()
   await testTerrainResponsesAreBatched()

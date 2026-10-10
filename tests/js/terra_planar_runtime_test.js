@@ -55,7 +55,7 @@ class FakeAbi {
   setPlanarTarget(x, y) { this.targets.push({ x, y }) }
   setPlanarLevel(value) { this.levels.push(value) }
 
-  update() {
+  updateStep() {
     return {
       sequence: this.cameras.length,
       patchCount: 4,
@@ -83,9 +83,13 @@ class FakeAbi {
     }]
   }
 
-  getDrawRanges() { return [] }
-  getPositions() { return new Float32Array(0) }
-  getTextureUv() { return new Float32Array(0) }
+  getUpdateState() { return {meshRevision: 1, pendingPriorityUpdateCount: 0, budgetExhausted: false} }
+  advanceTerrain() { return this.getUpdateState() }
+  getMeshResources() { return [] }
+  copyMeshResource() { throw new Error('No mesh resources in this fixture') }
+  presentFrame() {}
+  retireMeshes() {}
+
   getIndices() { return new Uint16Array(0) }
   submitRecord() { this.submitted = true }
   failRecord() {}
@@ -106,7 +110,8 @@ class FakeRenderer {
   }
   setBudget() {}
   resize() {}
-  setFrame() {}
+  setMeshFrame() {}
+  setCameraFrame(snapshot) { this.cameraFrame = snapshot }
   render() { return { submitted: 0, queued: 0 } }
   setMode(mode) { this.mode = mode }
   destroy() { this.destroyed = true }

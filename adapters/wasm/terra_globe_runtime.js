@@ -447,7 +447,7 @@ class TerraGlobeRuntime {
     const rendererFactory = this.options.rendererFactory ||
       ((canvas, options) => new TerraWebGlRenderer(canvas, options))
     this.renderer = rendererFactory(this.canvas, rendererOptions)
-    const rendererMethods = ['capabilities', 'resize', 'setFrame', 'render',
+    const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render',
       'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
@@ -594,11 +594,10 @@ class TerraGlobeRuntime {
         'advanceTerrain', 'submitRecord', 'failRecord', 'retryRecord', 'destroy',
         'retireMeshes', 'presentFrame', 'discardFrame']
     }
-    const methods = ['loadManifest', 'setViewport', 'setCamera', 'update',
-      'getRequests', 'getDrawRanges', 'getPositions', 'getTextureUv',
+    const methods = ['loadManifest', 'setViewport', 'setCamera', 'updateStep',
+      'getUpdateState', 'getMeshResources', 'copyMeshResource', 'getRequests',
       'getIndices', 'getCameraSnapshot', 'submitRecord', 'failRecord',
-      'retryRecord', 'destroy']
-    if (this.abi && this.abi.incrementalLayout) methods.push('advanceTerrain', 'retireMeshes', 'presentFrame')
+      'retryRecord', 'advanceTerrain', 'retireMeshes', 'presentFrame', 'destroy']
     if (this.manifest && this.manifest.transform === 'cylindrical') {
       methods.splice(3, 0, 'setGlobeTarget')
     }
@@ -1454,7 +1453,7 @@ class TerraGlobeRuntime {
     if (candidate && (candidate.frame.coverageComplete !== false ||
         this.presentingSequence === candidate.frame.sequence)) {
       this.refreshPending = true
-      if (this.presentingSequence !== candidate.frame.sequence && this.abi.incrementalLayout) {
+      if (this.presentingSequence !== candidate.frame.sequence) {
         await this.advanceTerrain()
       }
       return
@@ -1473,8 +1472,6 @@ class TerraGlobeRuntime {
       }
       this.applyNativeCamera()
       let phaseStartedAt = monotonicNow()
-      const incremental = this.abi.incrementalLayout &&
-        typeof this.renderer.setMeshFrame === 'function'
       const revision = this.cameraRevision
       let meshFrame
       const updateBudget = common.terrainResourceBudget(this.manifest.patchDimension,
@@ -1490,11 +1487,15 @@ class TerraGlobeRuntime {
           this.refreshPending = true
           return
         }
-        meshFrame = this.meshFrames.adopt(packet)
+        try { meshFrame = this.meshFrames.adopt(packet) }
+        catch (error) {
+          await this.abi.discardFrame(packet.frame.sequence)
+          throw error
+        }
         // Selection and presentation have separate cameras. A late immutable
         // model still advances terrain and I/O; it never moves the live camera.
         if (packet.selectionViewRevision !== this.abi.viewRevision) this.refreshPending = true
-      } else if (incremental) {
+      } else {
         const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
           fovRadians: this.fovRadians}
         const selection = this.terrainEpoch.begin({camera: this.camera, viewport,
@@ -1509,44 +1510,36 @@ class TerraGlobeRuntime {
         }
         if (meshFrame.selectionViewRevision !== revision) this.refreshPending = true
       }
-      const frame = meshFrame ? meshFrame.frame : this.abi.update(this.budget.lodThreshold)
+      const frame = meshFrame.frame
       recordTiming(this.performanceStats.lodUpdate,
         monotonicNow() - phaseStartedAt)
       phaseStartedAt = monotonicNow()
-      const requests = meshFrame && meshFrame.requests || this.abi.getRequests()
-      const draws = meshFrame ? meshFrame.draws : this.abi.getDrawRanges()
-      const positions = meshFrame ? null : this.abi.getPositions(frame.positionFloatCount)
-      const textureUv = meshFrame ? null : this.abi.getTextureUv(frame.textureFloatCount)
-      const indices = meshFrame ? meshFrame.indices : this.abi.getIndices()
+      const requests = meshFrame.requests || this.abi.getRequests()
+      const { draws, indices } = meshFrame
       recordTiming(this.performanceStats.frameRead,
         monotonicNow() - phaseStartedAt)
       this.lastFrame = frame
-      this.lastSurface = meshFrame || { draws, positions, textureUv, indices }
+      this.lastSurface = meshFrame
       phaseStartedAt = monotonicNow()
-      if (meshFrame) {
-        const presentation = {
-          camera: this.abi.getCameraSnapshot(),
-          selectionCurrent: meshFrame.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : revision)
-        }
-        this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
-          meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements, presentation)
-        this.lastFrame = Object.assign({}, frame, presentation.camera)
-        if (draws.length === 0) this.presentMeshFrame(frame.sequence)
-        if (this.abi.isWorker && this.renderer.setImageryPlan) this.imageryRefreshPending = true
-      } else {
-        this.renderer.setFrame(frame, draws, positions, textureUv, indices)
+      const presentation = {
+        camera: this.abi.getCameraSnapshot(),
+        selectionCurrent: meshFrame.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : revision)
       }
+      this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
+        meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements, presentation)
+      this.lastFrame = Object.assign({}, frame, presentation.camera)
+      if (draws.length === 0) this.presentMeshFrame(frame.sequence)
+      if (this.abi.isWorker && this.renderer.setImageryPlan) this.imageryRefreshPending = true
       recordTiming(this.performanceStats.rendererSetFrame,
         monotonicNow() - phaseStartedAt)
-      this.cameraPreviewDirty = Boolean(meshFrame &&
-        meshFrame.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : revision))
+      this.cameraPreviewDirty = meshFrame.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : revision)
       this.syncTerrainRequests(requests)
       this.lastError = ''
       this.consecutiveRefreshFailures = 0
       recordTiming(this.performanceStats.fullUpdate,
         monotonicNow() - startedAt)
       this.scheduleRender()
-      if (frame.decisionsComplete === false && (requests.length === 0 || meshFrame &&
+      if (frame.decisionsComplete === false && (requests.length === 0 ||
         (meshFrame.updateState.pendingPriorityUpdateCount > 0 || meshFrame.updateState.budgetExhausted))) {
         this.scheduleRefresh()
       }

@@ -232,7 +232,7 @@ async function main() {
       }), options.url.includes('/root/') && ++rootRequestCount >= 7 ? 350 : 0)), abort() {} }),
       rendererFactory: (canvas, options) => {
         renderer = { frames: [], previews: [], capabilities: () => ({}),
-          resize() {}, setBudget() {}, setFrame() { throw new Error('Worker fell back to full frame copies') },
+          resize() {}, setBudget() {},
           setMeshFrame(frame, draws, resources, indices, updateState, imageryPlan, measurements, presentation) {
             this.current = Object.assign({}, frame, presentation && presentation.camera)
             this.frames.push({ frame: this.current, selectionFrame: frame, draws, resources, presentation, updateState })

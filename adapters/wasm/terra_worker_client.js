@@ -176,11 +176,16 @@ class TerrainWorkerClient {
       residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
     if (result.superseded) return result
     const indices = result.indices || frames.indices
-    result.additions.forEach(resource => {
-      const draw = result.draws.find(draw => draw.resourceId === resource.resourceId)
-      resource.model = surfacePlan.attachSurface(resource.model, resource.positions,
-        resource.textureUv, indices, draw.firstIndex, draw.indexCount)
-    })
+    try {
+      result.additions.forEach(resource => {
+        const draw = result.draws.find(draw => draw.resourceId === resource.resourceId)
+        resource.model = surfacePlan.attachSurface(resource.model, resource.positions,
+          resource.textureUv, indices, draw.firstIndex, draw.indexCount)
+      })
+    } catch (error) {
+      await this.discardFrame(result.frame.sequence)
+      throw error
+    }
     this.lastMemoryBytes = result.memoryBytes
     result.updateState.workerGeneration = this.generation
     return result

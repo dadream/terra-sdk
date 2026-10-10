@@ -1109,3 +1109,66 @@ CBDAM, the eight-root internal imagery model, deterministic terrain anchors,
 source adapters, data formats and desktop regression oracles remain the basis.
 Development interfaces are replaced directly; no legacy compatibility branch is
 introduced. No cloud data/service deployment is required during local development.
+
+## Incremental runtime contract and atomic mesh admission
+
+The globe and planar runtimes now require the incremental mesh-resource
+interface for both direct Wasm and Worker execution. Injected renderers must
+implement `setMeshFrame` and `setCameraFrame`; injected direct adapters must
+provide bounded updates, resource descriptors/copies and presentation/retirement
+receipts. Missing methods fail initialization and destroy the initialized owners.
+Runtime dispatch no longer tests an optional layout flag or falls back to
+concatenated position/UV arrays. Native full-frame C APIs and low-level renderer
+fixtures remain available for their independent consumers and parity oracles.
+
+`MeshFrames.read` stages new content without mutating owned resources, then uses
+the same admission transaction as received Worker packets. Admission rejects
+duplicate additions, attempts to overwrite an owned content ID, unreferenced
+additions, missing resources and invalid position/UV array shapes. Repeated draw
+references copy each new content ID once. Indices, resource maps, copied-byte
+accounting and the candidate change only after validation succeeds. Existing
+display snapshots keep their resource identities after a failed copy or transfer.
+
+If Worker-side content reaches the client but preparation or runtime admission
+fails, the receiver discards the producer's candidate before retrying. A failed
+delivery must not leave the producer waiting for a presentation receipt that the
+receiver cannot issue. Ordered successful submission/retirement receipts retain
+their existing semantics; the Worker protocol and C ABI are unchanged.
+
+The previous revision was reproduced overwriting an owned mesh ID and retaining
+a partial addition after rejecting a packet with a missing resource. New
+contracts exercise both cases, a failed second native copy, repeated draw IDs,
+client preparation failure, producer discard, subsequent publication and rejected
+runtime adapters. Globe/planar runtime fixtures now exercise incremental
+ownership instead of a separate full-buffer path. The real-Wasm Worker contract
+also uses a renderer with no full-buffer method.
+
+This is a prerequisite for complete mesh budgeting, not its implementation.
+Allocation credits before native/Worker/host mesh production, active task holds,
+the full-candidate publication barrier and GPU submission latency remain open.
+
+The complete baseline passed with the unchanged full native build reused,
+including 27 SDK CTests, viewer/nav3d regression, real-Wasm Worker/direct
+contracts and exact distributed-module contracts. The complete release gate
+passed all 147 Web checks in 172.587 seconds. Compiler logs contain no warnings.
+ABI 8 Wasm remains 179,267 bytes with its previous reproducible hash; the
+compressed core is 521,869 bytes within the unchanged 524,288-byte limit.
+
+The rebuilt local 18766 service matched frozen browser/Worker source hashes and
+the verified Wasm. Three eight-second Tianditu trajectories sampled zero
+blank/missing states and 38/12/17 terrain publications for roam/flight/oblique.
+Shared-ledger and measurement-history samples reconciled and remained within
+their existing scopes and limits. Retained diagnostics contain six upstream
+terrain HTTP 404s and no refresh, receipt, retirement or GL-allocation failure.
+
+Camera-to-submit P95 was 124.1/327.4/113.6 ms, while render P95 was
+6.4/14.9/6.6 ms. Flight's observed GPU completion reached 628.1 ms and sampled
+terrain handoff reached 1.231 seconds. Selection caught up in 2.661 seconds and
+imagery in a further 9.050 seconds, reaching 1.2491 px against 1.25 px; terrain
+remained budget limited. This uncontrolled software-GL replay demonstrates
+continued navigation and convergence, not a speedup or industrial smoothness.
+
+Evidence is retained under `viewer_verify_output/mesh_admission/`. Control-plane
+cleanup found no test-owned browser, automation, profile, container or temporary
+display. The manual service remains active with linger enabled. No 49-server
+deployment occurred; the full P0–P4 upgrade remains in progress.

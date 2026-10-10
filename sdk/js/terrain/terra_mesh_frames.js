@@ -18,19 +18,14 @@ class MeshFrames {
     const frame = abi.updateStep(threshold, budget)
     const updateState = abi.getUpdateState()
     const draws = abi.getMeshResources()
-    const additions = []
+    const additions = new Map()
     draws.forEach(draw => {
-      if (this.resources.has(draw.resourceId)) return
-      const resource = abi.copyMeshResource(draw)
-      this.copiedBytes += resource.positions.byteLength + resource.textureUv.byteLength
-      this.resources.set(draw.resourceId, resource)
-      additions.push(resource)
+      if (!this.resources.has(draw.resourceId) && !additions.has(draw.resourceId)) {
+        additions.set(draw.resourceId, abi.copyMeshResource(draw))
+      }
     })
-    if (!this.indices) this.indices = abi.getIndices()
-    const resources = new Map(draws.map(draw =>
-      [draw.resourceId, this.resources.get(draw.resourceId)]))
-    this.candidate = { frame, draws, resources, indices: this.indices, updateState, additions }
-    return this.candidate
+    return this.adopt({frame, draws, indices: this.indices || abi.getIndices(),
+      updateState, additions: Array.from(additions.values())})
   }
 
   present(sequence) {
@@ -70,18 +65,34 @@ class MeshFrames {
 
   adopt(packet) {
     common.invariant(!this.candidate, 'A mesh frame is awaiting presentation')
+    const indices = this.indices || packet.indices
+    common.invariant(indices, 'Mesh frame indices are unavailable')
+    const required = new Set(packet.draws.map(draw => draw.resourceId)), additions = new Map()
+    let bytes = 0
     packet.additions.forEach(resource => {
-      this.resources.set(resource.resourceId, resource)
-      this.copiedBytes += resource.positions.byteLength + resource.textureUv.byteLength
+      const id = resource.resourceId
+      common.invariant(Number.isInteger(id) && id > 0 && id <= 0xffffffff &&
+        required.has(id) && !this.resources.has(id) && !additions.has(id),
+      'Mesh additions must be new resources required by the candidate')
+      common.invariant(resource.positions instanceof Float32Array &&
+        resource.textureUv instanceof Float32Array && resource.positions.length > 0 &&
+        resource.positions.length % 3 === 0 && resource.textureUv.length * 3 === resource.positions.length * 2,
+      'Mesh resource arrays are invalid')
+      additions.set(id, resource)
+      bytes += resource.positions.byteLength + resource.textureUv.byteLength
     })
-    if (packet.indices) this.indices = packet.indices
-    common.invariant(this.indices, 'Mesh frame indices are unavailable')
     const resources = new Map(packet.draws.map(draw => {
-      const resource = this.resources.get(draw.resourceId)
+      const resource = this.resources.get(draw.resourceId) || additions.get(draw.resourceId)
       common.invariant(resource, 'Mesh frame resource is unavailable')
       return [draw.resourceId, resource]
     }))
-    this.candidate = Object.assign({}, packet, { resources, indices: this.indices })
+    // Validation and copying must finish before any owner changes. A failed
+    // read/transfer cannot replace displayed content or retain partial additions.
+    const candidate = Object.assign({}, packet, { resources, indices })
+    additions.forEach((resource, id) => this.resources.set(id, resource))
+    this.copiedBytes += bytes
+    this.indices = indices
+    this.candidate = candidate
     return this.candidate
   }
 

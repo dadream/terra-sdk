@@ -4,15 +4,15 @@ const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
 const {TerrainWorkerHost, install} = require('../../adapters/wasm/terra_worker_host')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 
-function packet(sequence, ids) {
+function packet(sequence, ids, added = ids) {
   return {frame: {sequence}, draws: ids.map(resourceId => ({resourceId})),
-    indices: new Uint16Array([0, 1, 2]), additions: ids.map(resourceId => ({resourceId,
+    indices: new Uint16Array([0, 1, 2]), additions: added.map(resourceId => ({resourceId,
       positions: new Float32Array(9), textureUv: new Float32Array(6)}))}
 }
 function fixture() {
   const frames = new MeshFrames()
   frames.adopt(packet(1, [1, 2, 3, 4])); frames.present(1)
-  frames.adopt(packet(2, [4, 5, 6]))
+  frames.adopt(packet(2, [4, 5, 6], [5, 6]))
   return frames
 }
 const ids = map => Array.from(map.keys()).sort((a, b) => a - b)
@@ -23,7 +23,51 @@ const deferred = () => {
   return {promise, resolve, reject}
 }
 
+function testAdmission() {
+  const frames = new MeshFrames()
+  frames.adopt(packet(1, [1])); frames.present(1)
+  const displayed = frames.presented, mesh = frames.resources.get(1), indices = frames.indices
+  const copied = frames.copiedBytes
+  const unchanged = () => {
+    assert.strictEqual(frames.presented, displayed)
+    assert.strictEqual(frames.candidate, null)
+    assert.strictEqual(frames.resources.get(1), mesh)
+    assert.deepStrictEqual(ids(frames.resources), [1])
+    assert.strictEqual(frames.indices, indices)
+    assert.strictEqual(frames.copiedBytes, copied)
+  }
+  const invalid = [packet(2, [1, 2]), packet(2, [2], [2, 2]),
+    packet(2, [2], [2, 3]), packet(2, [2, 3], [2])]
+  const malformed = packet(2, [2])
+  malformed.additions[0].textureUv = new Float32Array(4)
+  invalid.push(malformed)
+  for (const value of invalid) { assert.throws(() => frames.adopt(value)); unchanged() }
+  const next = packet(2, [1, 2, 3], [2, 3])
+  const abi = {
+    updateStep: () => next.frame, getUpdateState: () => ({}),
+    getMeshResources: () => next.draws,
+    copyMeshResource(draw) {
+      if (draw.resourceId === 3) throw new Error('mesh copy failed')
+      return next.additions.find(value => value.resourceId === draw.resourceId)
+    },
+    getIndices() { throw new Error('Existing indices should be reused') }
+  }
+  assert.throws(() => frames.read(abi, 1, {}), /mesh copy failed/)
+  unchanged()
+  let copies = 0
+  abi.copyMeshResource = draw => { ++copies; return next.additions.find(value => value.resourceId === draw.resourceId) }
+  next.draws.push({resourceId: 2})
+  const accepted = frames.read(abi, 1, {})
+  assert.strictEqual(copies, 2, 'Repeated draws copied the same resource again')
+  assert.strictEqual(accepted.resources.get(1), mesh)
+  assert.strictEqual(accepted.indices, indices)
+  assert.strictEqual(frames.copiedBytes, copied + 120)
+  assert.deepStrictEqual(ids(frames.resources), [1, 2, 3])
+  assert(frames.present(2))
+}
+
 async function main() {
+  testAdmission()
   const frames = fixture(), candidate = frames.candidate
   const snapshot = Object.assign({}, frames.presented)
   for (const [sequence, resources] of [[1, [1]], [2, [1, 4]], [2, [1, 99]],

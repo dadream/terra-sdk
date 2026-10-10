@@ -13,6 +13,18 @@ async function main() {
   atomic.setGlobeTarget(120, 40)
   assert.strictEqual(views.length, 2, 'An unchanged target created a redundant view revision')
   atomic.destroy()
+  const failedMessages = []
+  const receiver = new TerrainWorkerClient({terminate() {}, postMessage(message) {
+    failedMessages.push(message)
+    Promise.resolve().then(() => receiver.receive({id: message.id, value: message.type === 'step'
+      ? {frame: {sequence: 7}, draws: [], additions: [{resourceId: 1}], indices: new Uint16Array(3)} : true}))
+  }})
+  try {
+    await assert.rejects(receiver.step(1, {}, {resources: new Map(), indices: null}))
+    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'discard'])
+    assert.strictEqual(failedMessages[1].sequence, 7, 'Failed preparation left the producer candidate held')
+    assert.strictEqual(receiver.pending.size, 0)
+  } finally { receiver.destroy() }
   const sent = []
   const partitionClient = new TerrainWorkerClient({postMessage: message => sent.push(message), terminate() {}})
   assert.throws(() => partitionClient.createPartitionTask(1, []), /credit is required/)
