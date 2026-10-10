@@ -135,6 +135,22 @@ for (const [surface, matrix] of [[model,identity],[huge,identity],[stretched,per
 }
 assert.strictEqual(bounded(model,hidden).visible,false)
 assert.strictEqual(bounded(model,identity).pixelsPerUv,1024)
+for (const [surface,matrix] of [[model,identity],[model,hidden],[huge,identity],
+  [stretched,perspective],[correlated,oblique]]) {
+  const preview=plan.previewSurface(surface,[0,0,0],plan.projectionContext({projectionView:matrix},{width:1024,height:1024}))
+  if ((surface===stretched?bound:measure(surface,matrix)).visible) assert(preview.visible, 'Live bounds rejected visible terrain')
+  if (preview.visible) assert.strictEqual(preview.pixelsPerUv,Infinity,
+    'Visibility preview silently accepted an unmeasured texture error')
+}
+assert.strictEqual(plan.previewSurface(model,[0,0,0],plan.projectionContext(
+  {projectionView:hidden},{width:1024,height:1024})).visible,false)
+const unknownBlocks=Object.assign({},model,{blocks:[]})
+assert(plan.previewSurface(unknownBlocks,[0,0,0],plan.projectionContext(
+  {projectionView:hidden},{width:1024,height:1024})).visible,'Missing bounds must remain conservative')
+const metadataOnly={blocks:model.blocks,faces:{length:model.faces.length}}
+Object.defineProperty(metadataOnly,'positions',{get(){throw new Error('Preview touched vertex data')}})
+assert(plan.previewSurface(metadataOnly,[0,0,0],plan.projectionContext(
+  {projectionView:identity},{width:1024,height:1024})).visible)
 const densePositions = new Float32Array(3000 * 9), denseUv = new Float32Array(3000 * 6)
 for (let i = 0; i < 3000; ++i) {
   densePositions.set([0,0,10,100,0,110,0,100,10], i*9)
@@ -158,8 +174,14 @@ plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
   const big = { positions: repeatedPositions, uv: repeatedUv,
     faces: Array.from({length:9000},(_,i)=>i) }
   const bigCells=[{key:'left',bounds:{minimumU:0,maximumU:0.5,minimumV:0,maximumV:1}}]
+  const cancelled = plan.createPartitionTask(big, bigCells)
+  assert.strictEqual(cancelled.step().done, false, 'A dense partition did not return to its scheduler')
+  cancelled.cancel()
+  assert.strictEqual(await cancelled.run(), null, 'Cancelled partition work published a partial or empty cell')
   const first=await plan.partitionSurfaceAsync(big,bigCells,async()=>{++yields})
   assert(yields>0,'Partition preparation must admit checkpoints between triangle batches')
+  assert.deepStrictEqual(await plan.createPartitionTask(big, bigCells).run(), first,
+    'Resuming partition work changed its final topology')
   const before=plan.partitionCacheStats()
   const again=await plan.partitionSurfaceAsync(big,bigCells)
   assert.deepStrictEqual(again,first,'Cached UV topology changed the geometry')

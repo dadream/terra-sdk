@@ -2,6 +2,7 @@ const assert = require('assert')
 const { install, TerrainWorkerHost } = require('../../adapters/wasm/terra_worker_host')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
+const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
 
 async function main() {
   const epoch = new TerrainEpoch()
@@ -46,7 +47,9 @@ async function main() {
       return { draws, levels: new Set(), quality: { planningComplete: true } }
     }
   }
+  let onProgress
   const scope = { postMessage(message) {
+    if (message.progress) { if (onProgress) onProgress(message); return }
     const response = responses.get(message.id)
     responses.delete(message.id)
     if (message.error) response.reject(new Error(message.error))
@@ -105,6 +108,41 @@ async function main() {
     'Queued terrain work must start from the latest camera instead of being discarded')
   await send({type: 'present', sequence: latestTerrain.frame.sequence})
   assert.strictEqual(responses.size, 0)
+  const createPartitionTask = surfacePlan.createPartitionTask
+  let closed = 0
+  surfacePlan.createPartitionTask = () => new CooperativeTask((function* () {
+    try { for (let i = 0; i < 256; ++i) yield; return ['complete'] }
+    finally { ++closed }
+  })())
+  try {
+    const order = []
+    const longPartition = send({type: 'partition', resourceId: 1, cells: []})
+      .then(result => { order.push('partition'); assert.deepStrictEqual(result, ['complete']) })
+    const terrain = send(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
+      .then(() => order.push('terrain'))
+    const images = planUntilDone(Object.assign({type: 'imagery', sequence: 1,
+      imagery: Object.assign({}, imagery, {maximumTextures: 256})}, view, {viewRevision: 2}))
+      .then(result => { assert(!result.superseded); order.push('imagery') })
+    await Promise.all([longPartition, terrain, images])
+    assert(order.indexOf('terrain') < order.indexOf('partition'), 'Terrain waited for a whole partition task')
+    assert(order.indexOf('imagery') < order.indexOf('partition'), 'Imagery waited for a whole partition task')
+    onProgress = message => {
+      scope.onmessage({data: {type: 'cancel-partition', id: message.id}})
+    }
+    const cancelled = await send({type: 'partition', resourceId: 1, cells: []})
+    assert.strictEqual(cancelled.superseded, true, 'Cancellation published an empty partition as ready')
+    assert.strictEqual(closed, 2, 'Cancellation retained a suspended partition iterator')
+    let manifestReload
+    onProgress = () => {
+      onProgress = null
+      manifestReload = send({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
+    }
+    const obsolete = await send({type: 'partition', resourceId: 1, cells: []})
+    await manifestReload
+    assert.strictEqual(obsolete.superseded, true, 'A dataset replacement resumed old partition work')
+    assert.strictEqual(closed, 3)
+    assert.strictEqual(responses.size, 0)
+  } finally { surfacePlan.createPartitionTask = createPartitionTask; onProgress = null }
   planning = 0
   const host = new TerrainWorkerHost({ abi })
   async function planHost(message) {

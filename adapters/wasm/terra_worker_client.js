@@ -138,9 +138,15 @@ class TerrainWorkerClient {
   memoryBytes() { return this.lastMemoryBytes }
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
-  async partitionSurface(resourceId, cells) {
-    const result = await this.send({ type: 'partition', resourceId, cells })
-    return result && result.superseded ? [] : result
+  createPartitionTask(resourceId, cells) {
+    const id = this.nextId
+    let cancelled = false
+    const promise = this.send({ type: 'partition', resourceId, cells })
+      .then(result => cancelled || result && result.superseded ? null : result)
+    return {promise, cancel: () => {
+      cancelled = true
+      if (!this.destroyed && this.pending.has(id)) this.worker.postMessage({type: 'cancel-partition', id})
+    }}
   }
 
   planImagery(sequence, imagery, onProgress) {

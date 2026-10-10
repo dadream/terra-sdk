@@ -13,6 +13,18 @@ async function main() {
   atomic.setGlobeTarget(120, 40)
   assert.strictEqual(views.length, 2, 'An unchanged target created a redundant view revision')
   atomic.destroy()
+  const sent = []
+  const partitionClient = new TerrainWorkerClient({postMessage: message => sent.push(message), terminate() {}})
+  const partition = partitionClient.createPartitionTask(1, [])
+  const partitionId = sent[0].id
+  partitionClient.receive({id: partitionId, progress: true, value: {pending: true}})
+  assert(partitionClient.pending.has(partitionId), 'A continuation closed the partition request')
+  partition.cancel()
+  assert.deepStrictEqual(sent[1], {type: 'cancel-partition', id: partitionId})
+  partitionClient.receive({id: partitionId, value: []})
+  assert.strictEqual(await partition.promise, null, 'A late completion overrode explicit cancellation')
+  assert.strictEqual(partitionClient.pending.size, 0)
+  partitionClient.destroy()
   for (const failure of ['timeout', 'error', 'post']) {
     let terminated = 0, failures = 0
     const worker = { postMessage() { if (failure === 'post') throw new Error('post failed') },

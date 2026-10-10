@@ -178,6 +178,14 @@ and time waiting in the current phase. `geometry-capacity`, `partition-capacity`
 `gpu-submit` means eligible for submission, and `presented` requires a successful
 GPU submission. It does not imply that terrain or imagery has met its SSE target.
 
+`renderer.transition.partitions` exposes queued cell count, oldest queued age,
+active task age and completed batches awaiting upload. The renderer performance
+snapshot includes `partitionQueueWait` (renderer enqueue to dispatch) and
+`partitionTask` (dispatch to completion/cancellation). Task time includes Worker
+queueing, cooperative yields and message transfer; it is not CPU time. Both use
+the same bounded percentile window as the other timing series. Navigation reports
+sample these queues alongside the handoff phase.
+
 Cache statistics distinguish resident `bytes` from `reservedBytes`/
 `reservedEntries` owned by work in flight. `highWaterBytes` includes both and is
 a cache-lifetime high-water mark. Navigation reports sample texture reservations,

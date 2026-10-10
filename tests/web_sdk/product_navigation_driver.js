@@ -39,6 +39,7 @@ void (async function () {
         const runtime = demo.viewer.runtime
         settleSamples.push({timeMs: performance.now() - settleStarted, selection,
           handoff: finalState.renderer.transition.handoff,
+          partitions: finalState.renderer.transition.partitions,
           textureReservations: finalState.renderer.textures.reservedBytes,
           resources: finalState.resources, error: finalState.error,
           refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,

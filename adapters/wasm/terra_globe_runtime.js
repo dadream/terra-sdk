@@ -366,17 +366,23 @@ class TerraGlobeRuntime {
       onDiagnostic: (kind, detail) => this.diagnostic(kind, detail),
       onContextChange: (event) => this.contextChanged(event),
       onPresented: (sequence) => this.presentMeshFrame(sequence),
-      partitionSurface: (this.options.workerUrl &&
+      createPartitionTask: (this.options.workerUrl &&
         (this.options.workerFactory || typeof Worker !== 'undefined')) ||
         (this.options.abi && this.options.abi.isWorker)
-        ? async (resourceId, cells, geometry) => {
-          if (geometry && this.abi.generation !== undefined &&
-              (geometry.key !== `mesh:${this.abi.generation}:${resourceId}` ||
-                !this.meshFrames.resources.has(resourceId))) {
-            return surfacePlan.partitionSurfaceAsync(geometry.model, cells)
+        ? (resourceId, cells, geometry) => {
+          let task, cancelled = false
+          const local = () => {
+            task = surfacePlan.createPartitionTask(geometry.model, cells)
+            return task.run()
           }
-          const parts = await this.abi.partitionSurface(resourceId, cells)
-          return parts || surfacePlan.partitionSurfaceAsync(geometry.model, cells)
+          const retired = this.abi.generation !== undefined &&
+            (geometry.key !== `mesh:${this.abi.generation}:${resourceId}` ||
+              !this.meshFrames.resources.has(resourceId))
+          const promise = retired ? local() : (() => {
+            task = this.abi.createPartitionTask(resourceId, cells)
+            return task.promise.then(parts => cancelled ? null : parts || local())
+          })()
+          return {promise, cancel: () => { cancelled = true; task.cancel() }}
         } : null,
       planImagery: (draws, measure, options) => this.abi && this.abi.imageryLayout && !this.abi.isWorker
         ? this.abi.planImagery(draws, measure, options) : null,

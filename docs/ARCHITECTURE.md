@@ -243,6 +243,62 @@ and the whole-cut dependency instead of increasing timeouts. Evidence and the
 deployed bundle hashes are retained in `viewer_verify_output/resource_handoff/`.
 The test browser/containers exited and the user service remains on port 18766.
 
+Partition preparation now has an explicit resumable task owner. A cooperative
+slice returns to the Worker scheduler after eight checkpoints or a four-ms soft
+budget; the scheduler can advance terrain and imagery before continuing it.
+Previously yielding admitted only controls while the entire partition request
+still owned the work queue. Direct-Wasm preparation uses the same resumable task
+instead of draining it synchronously on the render thread. The budget is checked
+between generator checkpoints, not a preemptive bound on every JavaScript call.
+
+The renderer prioritizes individual handoff cells, then display cells, then
+ordinary refinement, with age ordering within each priority and at most eight
+same-priority cells per active request. Re-demanding a queued cell raises its
+priority without duplicating it. Source/context/Worker replacement, pause and
+geometry retirement cancel active work; ordinary camera movement keeps useful
+immutable partitions. A cancelled completion cannot create an empty ready cell.
+The first live replay of task scheduling alone still recorded a 3.34-second
+flight partition wait (3.28-second oldest dispatch wait versus 0.43-second
+maximum individual task time). Coverage and stopped-camera catch-up passed,
+but this was **not** a latency improvement. Its evidence is preserved under
+`viewer_verify_output/partition_scheduling/initial_*`.
+
+Live camera previews now reject provably invisible UV blocks using their
+precomputed spatial boxes and the six current frustum planes. They do not walk
+triangles or calculate texture SSE on the render thread. Unknown/intersecting
+blocks retain infinite error; a visibility preview never authorizes coarsening.
+Both presentation compatibility and queued work use those bounds, preventing
+offscreen old-image partitions from holding the whole-cut barrier. A wholly
+invisible active batch can be cancelled, and returning to the region recomputes
+visibility and reuses completed immutable partitions. Missing/incomplete bounds
+remain conservative. Queue/CPU ownership is also released on geometry eviction.
+
+This borrows the desktop model's bounded background turns and view-dependent
+admission, rather than transplanting its Qt threads or terrain-bound texture
+error metric. It does **not** remove the whole-cut terrain submission barrier,
+bound partition scratch memory across all owners, or implement the remaining
+persistent native-priority redesign. Queue ages and task elapsed time accompany
+handoff waits so those remaining costs can be distinguished in navigation runs.
+
+The completed partition/visibility increment passed the full baseline and release
+gate (125 Web checks, zero compiler warnings, 512,809 core bytes). After adding
+the preview bound, the baseline reused this increment's unchanged successful
+native build and reran its remaining gates. Both source and distributed modules
+verify scheduling fairness, cancellation, priority promotion, conservative
+visibility and re-entry after a camera reversal.
+
+The final local Tianditu replay reported 56/10/17 sampled publications for
+roam/flight/oblique, with no reported blank/missing samples. The maximum sampled
+flight partition wait was 1.65 seconds, and post-motion selection caught up in
+5.17 seconds within the unchanged ten-second check. This is one network/software
+GL replay, not a demonstrated latency bound or statistical performance gain.
+Final imagery was still refining with fallback cells, and terrain quality was
+not yet converged; the screenshot is not a final-quality acceptance image. The
+second-scale wait and whole-cut dependency remain open engineering work.
+Final evidence, the initial unsuccessful latency result and deployed hashes are
+retained in `viewer_verify_output/partition_scheduling/`. The local user service
+remains on port 18766; the test-owned browsers and containers have exited.
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking after

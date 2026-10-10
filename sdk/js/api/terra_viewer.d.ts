@@ -220,6 +220,8 @@ export interface PerformanceSnapshot {
     render: TimingStatistics
     geometryPrepare: TimingStatistics
     imageryRebuild: TimingStatistics
+    partitionQueueWait: TimingStatistics
+    partitionTask: TimingStatistics
     geometryCapacityBytes: number
     textureCapacityBytes: number
     partitionCapacityBytes: number

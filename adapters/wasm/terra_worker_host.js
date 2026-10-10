@@ -48,6 +48,7 @@ class TerrainWorkerHost {
     this.imageryPlanRevision = 0
     this.measurementHistory = new Map()
     this.publishedMeasurements = new Map()
+    this.partitionJobs = new Map()
   }
 
   async handle(message) {
@@ -239,13 +240,21 @@ class TerrainWorkerHost {
       return true
     }
     if (message.type === 'partition') {
-      const resource = this.frames.resources.get(message.resourceId)
-      // A receipt may retire this CPU resource before its queued partition
-      // request arrives. The renderer still owns the immutable display model.
-      if (!resource || !resource.model) return null
-      return surfacePlan.partitionSurfaceAsync(resource.model, message.cells, async () => {
-        if (this.yieldWork) await this.yieldWork()
-      })
+      let job = this.partitionJobs.get(message.id)
+      if (!job) {
+        const resource = this.frames.resources.get(message.resourceId)
+        // A started job owns its immutable model across terrain publications.
+        // A not-yet-started retired model can be prepared by its renderer owner.
+        if (!resource || !resource.model) return null
+        job = surfacePlan.createPartitionTask(resource.model, message.cells)
+        this.partitionJobs.set(message.id, job)
+      }
+      try {
+        const result = job.step()
+        if (!result.done) return {pending: true}
+        this.partitionJobs.delete(message.id)
+        return result.value
+      } catch (error) { this.cancelPartition(message.id); throw error }
     }
     if (message.type === 'discard') {
       if (this.planSequence === message.sequence && !this.imageryJob) this.clearPlanning()
@@ -256,6 +265,7 @@ class TerrainWorkerHost {
         'noDataRecord', 'retryRecord', 'computeAtmosphere']
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
+        this.clearPartitions()
         this.terrainEpoch.clear()
         this.manifest = message.args[0]
         this.imageryScale = null
@@ -267,6 +277,7 @@ class TerrainWorkerHost {
       return this.abi[message.method](...message.args)
     }
     if (message.type === 'destroy') {
+      this.clearPartitions()
       this.terrainEpoch.clear()
       this.frames.clear()
       this.clearPlanning()
@@ -284,6 +295,16 @@ class TerrainWorkerHost {
       error.superseded = true
       throw error
     }
+  }
+
+  cancelPartition(id) {
+    const job = this.partitionJobs.get(id)
+    if (job) job.cancel()
+    this.partitionJobs.delete(id)
+  }
+
+  clearPartitions() {
+    for (const id of this.partitionJobs.keys()) this.cancelPartition(id)
   }
 
   async planImagery(result, message) {
@@ -549,24 +570,33 @@ function transferList(value) {
 function install(scope, options) {
   const host = new TerrainWorkerHost(options), controls = [], work = []
   let running = false, draining = false
-  const streams = new Map()
+  const streams = new Map(), partitions = new Map()
   const respond = async message => {
     const previousCandidate = host.frames.candidate
     try {
+      if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
+        partitions.forEach(job => { job.cancelled = true })
+      }
       if (message.stream && message.type === 'imagery') {
         const surface = host.frames.candidate || host.frames.presented
         if (surface) message.sequence = surface.frame.sequence
       }
       let value
       if (!message.cancelled) value = await host.handle(message)
-      if (message.cancelled) { host.clearPlanning(); value = {superseded: true} }
-      const progress = Boolean(message.stream && (value.pending || value.continuation))
+      if (message.cancelled) {
+        if (message.type === 'partition') host.cancelPartition(message.id)
+        else host.clearPlanning()
+        value = {superseded: true}
+      }
+      const progress = Boolean(!message.cancelled && value &&
+        (message.type === 'partition' ? value.pending : message.stream && (value.pending || value.continuation)))
       scope.postMessage({ id: message.id, value, progress }, transferList(value))
       if (progress) work.push(message)
-      else streams.delete(message.id)
+      else { streams.delete(message.id); partitions.delete(message.id) }
     } catch (error) {
       if (message.type === 'step' && !previousCandidate) host.discardFailedStep()
       streams.delete(message.id)
+      partitions.delete(message.id)
       scope.postMessage(error.superseded
         ? { id: message.id, value: { superseded: true } }
         : { id: message.id, error: common.redactSensitiveText(error.message || String(error)) })
@@ -618,6 +648,12 @@ function install(scope, options) {
       if (stream) stream.cancelled = true
       return
     }
+    if (message.type === 'cancel-partition') {
+      const job = partitions.get(message.id)
+      if (job) { job.cancelled = true; host.cancelPartition(message.id) }
+      return
+    }
+    if (message.type === 'partition') partitions.set(message.id, message)
     if (message.stream) streams.set(message.id, message)
     if (message.type === 'view') {
       host.latestViewRevision = Math.max(host.latestViewRevision, message.revision)

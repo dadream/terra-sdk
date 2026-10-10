@@ -1,5 +1,6 @@
 // Camera-independent surface derivatives and UV partitions.
 const { textureCellTransform, parentTextureTile } = require('../imagery/terra_texture_tiles')
+const { CooperativeTask } = require('../runtime/cooperative_task')
 const EDGES = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]]
 const PLANES = [p => p[3]+p[0], p => p[3]-p[0], p => p[3]+p[1],
   p => p[3]-p[1], p => p[3]+p[2], p => p[3]-p[2]]
@@ -32,8 +33,36 @@ function projectionContext(frame,viewport,inverse) {
     const q=transform(inverse,p)
     return q.slice(0,3).map(v=>v/q[3])
   }):[]
-  return {matrix:frame.projectionView,world,
+  const m=frame.projectionView,planes=[]
+  for(let axis=0;axis<3;++axis) for(const sign of [-1,1]) {
+    planes.push([0,1,2,3].map(i=>m[12+i]+sign*m[axis*4+i]))
+  }
+  return {matrix:m,world,planes,
     sx:Math.max(1,viewport.width||1)/dpr/2,sy:Math.max(1,viewport.height||1)/dpr/2}
+}
+
+// Live-camera visibility needs no triangle walk or SSE solve. Each immutable
+// UV block contains all of its triangles, so a separating frustum plane can
+// safely reject it. Intersections remain unknown; they never accept a texel
+// error or authorize coarsening. Tolerance retains near-plane boundary cases.
+function previewSurface(surface,origin,context) {
+  const unknown={pixelsPerUv:Infinity,visible:true,centerDistance:0}
+  if(!surface || !surface.blocks || !surface.blocks.length || !context || !context.planes) return unknown
+  if(surface.blocks.reduce((n,b)=>n+(b.faces ? b.faces.length*3 : 0),0)!==surface.faces.length) return unknown
+  origin=origin || [0,0,0]
+  const regions=[]
+  for(const block of surface.blocks) {
+    const outside=context.planes.some(plane=>{
+      let maximum=plane[3],magnitude=Math.abs(maximum)+1
+      for(let i=0;i<3;++i) {
+        const value=plane[i]*((plane[i]>=0?block.maximum[i]:block.minimum[i])+origin[i])
+        maximum+=value; magnitude+=Math.abs(value)
+      }
+      return Number.isFinite(maximum) && maximum < -magnitude*1e-12
+    })
+    if(!outside) regions.push({uv:block.uv,pixelsPerUv:Infinity})
+  }
+  return {pixelsPerUv:regions.length?Infinity:0,visible:regions.length>0,centerDistance:0,regions}
 }
 
 // This is a scheduling hint, never an SSE acceptance test. Use actual terrain
@@ -522,18 +551,7 @@ function drain(work) {
   do { result = work.next() } while (!result.done)
   return result.value
 }
-async function runAsync(work, yieldWork) {
-  try {
-    for (;;) {
-      const started = Date.now()
-      let result, steps = 0
-      do { result = work.next(); ++steps } while (!result.done && steps < 8 && Date.now() - started < 4)
-      if (result.done) return result.value
-      if (yieldWork) await yieldWork()
-      else await new Promise(resolve => setTimeout(resolve, 0))
-    }
-  } finally { work.return() }
-}
+function runAsync(work, yieldWork) { return new CooperativeTask(work).run(yieldWork) }
 async function measureSurfaceAsync(surface, origin, context, yieldWork) {
   return runAsync(surfaceMeasurements(surface, origin, context), yieldWork)
 }
@@ -669,6 +687,7 @@ function* partitionSteps(surface, cells) {
   return output
 }
 function partitionSurface(surface, cells) { return drain(partitionSteps(surface, cells)) }
+function createPartitionTask(surface, cells) { return new CooperativeTask(partitionSteps(surface, cells)) }
 async function partitionSurfaceAsync(surface, cells, yieldWork) { return runAsync(partitionSteps(surface, cells), yieldWork) }
 function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) {
   return Object.assign({}, summary, { positions, uv,
@@ -804,4 +823,4 @@ async function fitImageryPartitionBudgetAsync(initial, options, modelFor, yieldW
   return runAsync(fitPartitionSteps(initial, options, modelFor), yieldWork)
 }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { projectedViewChange, regionError, prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }
+module.exports = { projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, createPartitionTask, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }

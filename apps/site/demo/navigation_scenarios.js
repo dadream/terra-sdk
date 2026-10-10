@@ -63,7 +63,8 @@
         errorPx: Number.isFinite(quality.resolvedMaxPixelError) ? quality.resolvedMaxPixelError : null,
         state: quality.state, active: textures.active, queued: textures.queued,
         terrainSelection: selection, terrainRecords: state.frame && state.frame.loadedRecordCount,
-        handoff, textureReservedBytes: textures.reservedBytes || 0,
+        handoff, partitions: renderer.transition && renderer.transition.partitions,
+        textureReservedBytes: textures.reservedBytes || 0,
         missing: quality.missingCount, transitioning: quality.transitioningCells,
         eyeHeightMeters: state.cameraGround && state.cameraGround.eyeHeightMeters })
     }

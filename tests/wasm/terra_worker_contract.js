@@ -158,7 +158,7 @@ async function main() {
       { key: 'left', bounds: { minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 1 } },
       { key: 'right', bounds: { minimumU: 0.5, maximumU: 1, minimumV: 0, maximumV: 1 } }
     ]
-    const parts = await client.partitionSurface(resource.resourceId, cells)
+    const parts = await client.createPartitionTask(resource.resourceId, cells).promise
     const expectedParts = surfacePlan.partitionSurface(resource.model, cells)
     assert.deepStrictEqual(parts, expectedParts, 'Worker partitions differ from the surface oracle')
     assert(parts.length > 0 && parts.some(part => part.indices.length > 0 || part.positions.length > 0))

@@ -339,6 +339,8 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false) {
       [{resourceId: 51, pixelsPerUv: 0, visible: false, centerDistance: 0}])
     assert(!Array.from(renderer.textures.targetDesired.values()).some(tile => tile.level > 0),
       'Retained demand overrode an authoritative invisible-surface result')
+    assert.strictEqual(renderer.presentationDraws(renderer.renderDraws, false).length, 0,
+      'Invisible geometry retained a partition barrier for the displayed fine imagery')
     renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
       planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
       [{resourceId: 51, pixelsPerUv: 1024, visible: true, centerDistance: 0}])
@@ -392,6 +394,21 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false) {
       [{resourceId:52,pixelsPerUv:1,visible:true,centerDistance:0}])
     assert(!renderer.partitionQueue.some(job=>job.cells.some(cell=>cell.key===obsolete.key)),
       'Valid coarse coverage kept preparing obsolete fine partitions')
+    renderer.requestPartitionSet(currentGeometry, [obsolete])
+    const visibleFrame = renderer.current.frame
+    const outsideFrame = Object.assign({}, visibleFrame, {projectionView: visibleFrame.projectionView.slice()})
+    outsideFrame.projectionView[3] = 20
+    renderer.setCameraFrame(outsideFrame)
+    assert.strictEqual(renderer.presentationDraws(renderer.renderDraws, false).length, 0,
+      'Camera preview retained an offscreen terrain barrier while waiting for Worker measurement')
+    assert(!renderer.partitionQueue.some(job => job.geometry === currentGeometry),
+      'Camera movement kept preparing offscreen partition cells')
+    renderer.setCameraFrame(visibleFrame)
+    assert(renderer.presentationDraws(renderer.renderDraws, false).length > 0,
+      'Returning to the view reused stale invisible bounds')
+    renderer.setImageryPlan(5,{draws:renderer.renderDraws,levels:new Set(),quality:{
+      planningComplete:false,cameraCurrent:true,coarsening:true,targetPixelError:1.25}},
+      [{resourceId:52,pixelsPerUv:1,visible:true,centerDistance:0}])
     let fadeTime = 0
     renderer.presentation.duration = 200
     renderer.options.textureClock = () => fadeTime
@@ -697,7 +714,53 @@ async function testPanPartitionCoverage() {
   function keyOf(tile) { return `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}` }
 }
 
+async function testPartitionPriorityAndCancellation() {
+  const canvas = new FakeCanvas(new FakeGl()), tasks = []
+  const renderer = new Renderer(canvas, {fetchTextures: false, urlForTile: () => '',
+    createPartitionTask(resourceId, cells) {
+      const task = {resourceId, cells, cancelled: false}
+      task.promise = new Promise(resolve => { task.finish = resolve })
+      task.cancel = () => { task.cancelled = true }
+      tasks.push(task)
+      return task
+    }})
+  const a = {key: 'a', resourceId: 1, partitions: new Map()}
+  const b = {key: 'b', resourceId: 2, partitions: new Map()}
+  const cell = key => ({key, bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}})
+  try {
+    renderer.geometry.set(a.key, a, 0); renderer.geometry.set(b.key, b, 0)
+    renderer.geometryPinnedKeys = new Set([a.key, b.key])
+    renderer.requestPartitionSet(a, [cell('background')])
+    renderer.requestPartitionSet(b, [cell('ordinary'), cell('handoff')])
+    renderer.requestPartitionSet(b, [cell('handoff')], 3)
+    renderer.pumpPartitionRequests()
+    await Promise.resolve()
+    assert.deepStrictEqual(tasks[0].cells.map(value => value.key), ['handoff'],
+      'Handoff priority did not overtake older work, or promoted unrelated cells')
+    renderer.setPaused(true)
+    assert(tasks[0].cancelled, 'Pausing retained partition CPU work')
+    assert(!b.partitionPending.has('handoff'))
+    tasks[0].finish([])
+    await settle()
+    assert(!renderer.partitionActive && !renderer.partitionUploads.length)
+    assert(!b.partitions.has('handoff'), 'Cancelled completion cached an empty ready cell')
+    renderer.setPaused(false)
+    renderer.requestPartitionSet(b, [cell('handoff')], 3)
+    renderer.pumpPartitionRequests()
+    await Promise.resolve()
+    assert.strictEqual(tasks[1].cells[0].key, 'handoff', 'Cancelled work could not be requested again')
+    renderer.resetWorker()
+    assert(tasks[1].cancelled)
+    assert.strictEqual(a.partitionPending.size + b.partitionPending.size, 0,
+      'Worker replacement left unscheduled partition ownership behind')
+    tasks[1].finish([])
+    await settle()
+    assert.strictEqual(renderer.partitionUploads.length, 0)
+  } finally { renderer.destroy() }
+}
+
 async function main() {
+  await testPartitionPriorityAndCancellation()
   await testWorkerFinePresentationContinuity()
   await testWorkerFinePresentationContinuity(true)
   await testCoarseGeometryAdmission()
