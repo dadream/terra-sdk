@@ -219,6 +219,7 @@ export interface PerformanceSnapshot {
   }
   renderer: null | {
     render: TimingStatistics
+    allocationValidation: TimingStatistics
     geometryPrepare: TimingStatistics
     imageryRebuild: TimingStatistics
     partitionQueueWait: TimingStatistics
@@ -234,6 +235,10 @@ export class TerraViewer {
   readonly diagnostics: {
     snapshot(): PerformanceSnapshot
     reset(): void
+  }
+  readonly debug: {
+    /** Synchronous per-frame WebGL validation is diagnostic-only; default false. */
+    setRendering(options: {textureState?: boolean; webglErrors?: boolean}): void
   }
   readonly camera: CameraApi
   readonly interaction: InteractionApi

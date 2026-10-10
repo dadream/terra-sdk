@@ -711,10 +711,10 @@ class TextureStore {
       if (!entry || entry.value.texture) continue
       if (monotonicNow() >= deadline) { pending = true; continue }
       const asset = entry.value
-      asset.texture = this.renderer.uploadTexture(asset.image, asset.width, asset.height)
+      this.renderer.uploadTexture(asset.image, asset.width, asset.height, texture => { asset.texture = texture })
       uploaded = true
     }
-    if (uploaded) this.advance()
+    if (uploaded && !this.renderer.uploadBatch) this.advance()
     if (pending) this.renderer.requestRender()
   }
 

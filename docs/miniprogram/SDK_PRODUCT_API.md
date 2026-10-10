@@ -130,7 +130,7 @@ WMTS 的 `matrix_ids` 可指定外部字符串矩阵标识，缺省使用层级�
 默认全球图源为 2×1 根、256 像素瓦片。内部深度 d 对应此图源层级 d+1；源层级0
 的两张图片可共享覆盖八个内部根。当粗图满足 SSE 时直接使用粗图，无需请求完整祖先链。
 
-SDK C ABI 当前为4。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。
+SDK C ABI 当前为5。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。
 
 ## Performance observation
 
@@ -151,6 +151,15 @@ frame, including long stalls; idle periods and suspension are excluded.
 Renderer submission is CPU/GL-call duration, not a GPU timer query. Native/Worker
 update latency may contain asynchronous waits. Ordinary state snapshots cache
 percentiles for up to 250ms; `windowEndingCount` identifies their sampled endpoint.
+
+`report.renderer.allocationValidation` measures synchronous GL error checks for
+new GPU resources. Failed allocations are not published to rendering caches.
+Ordinary frames do not wait for a GL error-query round trip. A submission receipt
+means draw commands were issued with an active context, not that the GPU has
+finished rendering. Context loss uses the context event and submission-time loss
+checks. For explicit debugging, `viewer.debug.setRendering({webglErrors: true})`
+enables a synchronous check after every frame; disable it before measuring
+interactive performance. Texture-state visualization alone does not enable it.
 
 On the globe Web demo, enable Debug to select a fixed flight, oblique-orbit or
 zoom/roam test. Each manual run lasts eight seconds and can be cancelled; its JSON

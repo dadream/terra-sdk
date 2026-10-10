@@ -1,4 +1,5 @@
 const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store')
+const { allocateGl, GlAllocationBatch } = require('./gl_allocation')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
@@ -661,6 +662,7 @@ class TerraWebGlRenderer {
     this.atmosphereUniforms = null
     this.overlayProgram = null
     this.overlayBuffer = null
+    this.overlayData = null
     this.overlayAttributes = null
     this.overlayUniforms = null
     this.overlays = { points: [], route: null }
@@ -687,7 +689,7 @@ class TerraWebGlRenderer {
     this.partitionActive = null
     this.partitionGeneration = 0
     this.interactionActive = false
-    this.debugOptions = { textureState: false }
+    this.debugOptions = { textureState: false, webglErrors: false }
     this.geometryPinnedKeys = new Set()
     this.qualityStats = {
       targetPixelError: this.options.imageryPixelError || 1.25,
@@ -704,6 +706,7 @@ class TerraWebGlRenderer {
       partitionQueueWait: new TimingSeries(),
       partitionTask: new TimingSeries(),
       render: new TimingSeries(),
+      allocationValidation: new TimingSeries(),
       geometryPrepare: new TimingSeries(),
       imageryRebuild: new TimingSeries(),
       frameIntervalMs: 0,
@@ -745,7 +748,8 @@ class TerraWebGlRenderer {
       canvas.addEventListener('webglcontextlost', this.handleContextLost)
       canvas.addEventListener('webglcontextrestored', this.handleContextRestored)
     }
-    this.initialize(this.options.gl)
+    try { this.initialize(this.options.gl) }
+    catch (error) { this.destroy(); throw error }
   }
 
   initialize(providedGl) {
@@ -838,16 +842,16 @@ class TerraWebGlRenderer {
       this.uniforms.renderMode && this.uniforms.heightRange &&
       this.uniforms.fogDensity && this.uniforms.fogColor,
     'WebGL terrain shader locations are incomplete')
-    this.indexBuffer = gl.createBuffer()
+    this.indexBuffer = null
     this.uploadedIndices = null
-    this.overlayBuffer = gl.createBuffer()
+    this.overlayBuffer = null
+    this.overlayData = null
     this.fallbackTexture = this.createFallbackTexture()
     if (this.atmosphereProgram) {
-      this.atmosphereBuffer = gl.createBuffer()
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.atmosphereBuffer)
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-        -1, -1, 3, -1, -1, 3
-      ]), gl.STATIC_DRAW)
+      this.atmosphereBuffer = this.allocateResources('atmosphere', resources =>
+        resources.buffer(gl.ARRAY_BUFFER, new Float32Array([
+          -1, -1, 3, -1, -1, 3
+        ])))
       this.atmosphereTexture = this.createAtmosphereTexture()
     }
     gl.enable(gl.DEPTH_TEST)
@@ -863,6 +867,24 @@ class TerraWebGlRenderer {
       maxVertexAttribs: gl.getParameter(gl.MAX_VERTEX_ATTRIBS),
       version: gl.getParameter(gl.VERSION)
     }
+  }
+
+  allocateResources(label, build) {
+    return allocateGl(this.gl, label, build, elapsed =>
+      recordTiming(this.performanceStats.allocationValidation, elapsed))
+  }
+
+  stageResources(label, build, publish, cancel = () => {}) {
+    if (this.uploadBatch) return this.uploadBatch.stage(label, build, publish, cancel)
+    const batch = new GlAllocationBatch(this.gl, elapsed =>
+      recordTiming(this.performanceStats.allocationValidation, elapsed))
+    try { batch.stage(label, build, publish, cancel); batch.commit() }
+    catch (error) { batch.cancel(); throw error }
+  }
+
+  checkContextLoss() {
+    if (!this.contextLost && this.gl.isContextLost()) this.contextWasLost()
+    return this.contextLost
   }
 
   resize(width, height) {
@@ -938,7 +960,7 @@ class TerraWebGlRenderer {
       value.width > 0 && Number.isInteger(value.height) && value.height > 0 &&
       value.rgba && value.rgba.length === value.width * value.height * 4,
     'Atmosphere lookup texture is invalid')
-    this.atmosphere = {
+    const atmosphere = {
       width: value.width,
       height: value.height,
       sunVisible: Boolean(value.sunVisible),
@@ -953,9 +975,11 @@ class TerraWebGlRenderer {
       rgba: value.rgba
     }
     if (this.gl && this.atmosphereProgram) {
+      const next = this.createAtmosphereTexture(atmosphere)
       if (this.atmosphereTexture) this.gl.deleteTexture(this.atmosphereTexture)
-      this.atmosphereTexture = this.createAtmosphereTexture()
+      this.atmosphereTexture = next
     }
+    this.atmosphere = atmosphere
     this.requestRender()
   }
 
@@ -1314,7 +1338,6 @@ class TerraWebGlRenderer {
   }
 
   processPartitionUploads(deadline) {
-    let changed = false
     while (this.partitionUploads.length && monotonicNow() < deadline) {
       const job = this.partitionUploads.shift()
       if (job.generation !== this.partitionGeneration ||
@@ -1335,42 +1358,45 @@ class TerraWebGlRenderer {
         continue
       }
       const gl = this.gl
-      const remaining = []
-      job.parts.forEach(part => {
-        if (monotonicNow() >= deadline) { remaining.push(part); return }
-        const positionBuffer = gl.createBuffer(), uvBuffer = gl.createBuffer(), indexBuffer = gl.createBuffer()
-        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer)
-        gl.bufferData(gl.ARRAY_BUFFER, part.positions, gl.STATIC_DRAW)
-        gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer)
-        gl.bufferData(gl.ARRAY_BUFFER, part.uv, gl.STATIC_DRAW)
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, part.indices, gl.STATIC_DRAW)
-        geometry.partitions.set(part.cell.key, { positionBuffer, uvBuffer, indexBuffer,
-          indexCount: part.indices.length, vertexCount: part.positions.length / 3,
-          byteSize: part.positions.byteLength + part.uv.byteLength + part.indices.byteLength,
-          lastUsed: monotonicNow() })
-      })
-      const uploadedBytes = bytes - remaining.reduce((n, p) => n + p.positions.byteLength + p.uv.byteLength + p.indices.byteLength, 0)
-      geometry.partitionBytes = (geometry.partitionBytes || 0) + uploadedBytes
-      this.partitionBytes += uploadedBytes
-      if (remaining.length) {
-        this.partitionUploads.unshift(Object.assign(job, { parts: remaining }))
-        changed = changed || uploadedBytes > 0
-        break
-      }
-      job.cells.forEach(cell => {
-        if (!geometry.partitions.has(cell.key)) geometry.partitions.set(cell.key,
-          { vertexCount: 0, indexCount: 0, byteSize: 0 })
-        geometry.partitionPending.delete(cell.key)
-      })
-      this.performanceStats.partitionBuilds += job.parts.length ? 1 : 0
-      changed = true
+      this.stageResources('partition', resources => {
+        const uploaded = []
+        for (const part of job.parts) {
+          if (monotonicNow() >= deadline) break
+          const byteSize = part.positions.byteLength + part.uv.byteLength + part.indices.byteLength
+          const buffers = byteSize ? {
+            positionBuffer: resources.buffer(gl.ARRAY_BUFFER, part.positions),
+            uvBuffer: resources.buffer(gl.ARRAY_BUFFER, part.uv),
+            indexBuffer: resources.buffer(gl.ELEMENT_ARRAY_BUFFER, part.indices)
+          } : {}
+          uploaded.push({key: part.cell.key, asset: Object.assign(buffers, {
+            indexCount: part.indices.length, vertexCount: part.positions.length / 3,
+            byteSize, lastUsed: monotonicNow() })})
+        }
+        return uploaded
+      }, uploaded => {
+        uploaded.forEach(({key, asset}) => {
+          geometry.partitions.set(key, asset)
+          geometry.partitionBytes = (geometry.partitionBytes || 0) + asset.byteSize
+          this.partitionBytes += asset.byteSize
+        })
+        job.parts = job.parts.slice(uploaded.length)
+        if (job.parts.length) this.partitionUploads.unshift(job)
+        else {
+          job.cells.forEach(cell => {
+            if (!geometry.partitions.has(cell.key)) geometry.partitions.set(cell.key,
+              {vertexCount: 0, indexCount: 0, byteSize: 0})
+            geometry.partitionPending.delete(cell.key)
+          })
+          this.performanceStats.partitionBuilds += uploaded.length ? 1 : 0
+        }
+      }, () => this.partitionUploads.unshift(job))
+      // Keep one partition job admitted at a time until its byte charge commits.
+      break
     }
     this.partitionBudgetLimited = this.geometry.values().some(geometry =>
       this.geometryPinnedKeys.has(geometry.key) && geometry.partitionBlocked && geometry.partitionBlocked.size > 0)
     this.pumpPartitionRequests()
-    if (changed) this.textures.advance()
-    if (this.partitionUploads.length || this.partitionQueue.length) this.requestRender()
+    if (!this.uploadBatch) this.textures.advance()
   }
 
   prunePartitions(incoming, capacity, job) {
@@ -1438,9 +1464,11 @@ class TerraWebGlRenderer {
     this.partitionQueue = this.partitionQueue.filter(job => job.geometry !== geometry)
     this.partitionUploads = this.partitionUploads.filter(job => job.geometry !== geometry)
     if (geometry.partitions) geometry.partitions.forEach(part => {
-      if (part.positionBuffer) this.gl.deleteBuffer(part.positionBuffer)
-      if (part.uvBuffer) this.gl.deleteBuffer(part.uvBuffer)
-      if (part.indexBuffer) this.gl.deleteBuffer(part.indexBuffer)
+      if (!this.contextLost) {
+        if (part.positionBuffer) this.gl.deleteBuffer(part.positionBuffer)
+        if (part.uvBuffer) this.gl.deleteBuffer(part.uvBuffer)
+        if (part.indexBuffer) this.gl.deleteBuffer(part.indexBuffer)
+      }
     })
     geometry.partitions = new Map()
     geometry.partitionPending = new Set()
@@ -1981,14 +2009,33 @@ class TerraWebGlRenderer {
   }
 
   render() {
-    if (!this.gl || this.contextLost || !this.current) {
+    if (!this.gl || this.checkContextLoss() || !this.current) {
       return this.drawStats
     }
     const startedAt = monotonicNow()
     const uploadDeadline = monotonicNow() + (this.options.uploadBudgetMs || 6)
-    this.processUploads(uploadDeadline)
-    this.processPartitionUploads(uploadDeadline)
-    this.textures.processUploads(uploadDeadline)
+    const batch = new GlAllocationBatch(this.gl, elapsed =>
+      recordTiming(this.performanceStats.allocationValidation, elapsed))
+    this.uploadBatch = batch
+    let uploaded = false
+    try {
+      const stages = [() => this.processUploads(uploadDeadline),
+        () => this.processPartitionUploads(uploadDeadline), () => this.textures.processUploads(uploadDeadline)]
+      const first = this.uploadPhase || 0
+      this.uploadPhase = (first + 1) % stages.length
+      for (let index = 0; index < stages.length; ++index) stages[(first + index) % stages.length]()
+      uploaded = batch.items.length > 0
+      batch.commit()
+    } catch (error) {
+      batch.cancel()
+      uploaded = false
+      // Failed allocations remain queued, never resident. Retain the display
+      // cut; later resource/budget changes may retry the pending candidate.
+      this.onDiagnostic('webgl_allocation_failed', {message: error.message, error: error.glError})
+    } finally { this.uploadBatch = null }
+    this.ensureCurrentGeometryQueued()
+    if (uploaded) this.textures.advance()
+    if (this.checkContextLoss()) return this.drawStats
     const gl = this.gl
     const current = this.current
     this.promoteCurrentSurfaceIfReady()
@@ -2162,6 +2209,19 @@ class TerraWebGlRenderer {
       if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
     }
     if (previewCoverage && stencil) gl.disable(gl.STENCIL_TEST)
+    const terrainSubmitted = submitted
+    submitted += this.renderOverlays(relative, viewFrame.cameraPosition)
+    // A submission receipt records issued commands, not GPU completion. WebGL
+    // retains resources referenced by queued commands after delete*. Context
+    // loss and explicit debug validation must not publish the proposed cut.
+    const lost = this.checkContextLoss()
+    const error = !lost && this.debugOptions.webglErrors ? gl.getError() : gl.NO_ERROR
+    if (lost || error !== gl.NO_ERROR) {
+      if (!lost) this.onDiagnostic('webgl_error', { error })
+      this.drawStats = { submitted: 0, queued: this.uploadQueue.length }
+      this.recordRender(startedAt)
+      return this.drawStats
+    }
     this.presentedCameraVersion = this.cameraVersion
     const changedPresentation = nextPresentedTextures.size !== this.presentedTextures.size ||
       Array.from(nextPresentedTextures.keys()).some(key => !this.presentedTextures.has(key))
@@ -2184,12 +2244,6 @@ class TerraWebGlRenderer {
     if (coverageSubmitted > 0) {
       maximumResolvedError = Number.POSITIVE_INFINITY
     }
-    const terrainSubmitted = submitted
-    submitted += this.renderOverlays(relative, viewFrame.cameraPosition)
-    const error = gl.getError()
-    if (error !== gl.NO_ERROR) {
-      this.onDiagnostic('webgl_error', { error })
-    }
     this.drawStats = { submitted, queued: this.uploadQueue.length }
     this.qualityStats = Object.assign({}, surface.quality, {
       transitioningCells: this.presentation.active,
@@ -2208,7 +2262,7 @@ class TerraWebGlRenderer {
       resolvedLevelMaximum: Number.isFinite(maximumResolvedLevel)
         ? maximumResolvedLevel : null
     })
-    if (error === gl.NO_ERROR && terrainSubmitted > 0) {
+    if (terrainSubmitted > 0) {
       this.submittedSequence = surface.current.frame.sequence
       this.notifyPresented()
     }
@@ -2284,6 +2338,26 @@ class TerraWebGlRenderer {
       !(this.overlays.route && this.overlays.route.worlds.length))) {
       return 0
     }
+    const route = this.overlays.route
+    const routeCount = route && route.worlds.length >= 2 ? route.worlds.length : 0
+    if (!this.overlayData || this.overlayData.source !== this.overlays ||
+        cameraPosition.some((value, i) => value !== this.overlayData.camera[i])) {
+      const worlds = (routeCount ? route.worlds : []).concat(this.overlays.points.map(point => point.world))
+      const values = new Float32Array(worlds.length * 3)
+      worlds.forEach((world, index) => {
+        for (let axis = 0; axis < 3; ++axis) values[index * 3 + axis] = world[axis] - cameraPosition[axis]
+      })
+      let next
+      try {
+        next = this.allocateResources('overlays', resources => resources.buffer(gl.ARRAY_BUFFER, values))
+      } catch (error) {
+        this.onDiagnostic('webgl_allocation_failed', {message: error.message, error: error.glError})
+        return 0
+      }
+      if (this.overlayBuffer) gl.deleteBuffer(this.overlayBuffer)
+      this.overlayBuffer = next
+      this.overlayData = {source: this.overlays, camera: Array.from(cameraPosition)}
+    }
     gl.useProgram(this.overlayProgram)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
@@ -2294,20 +2368,8 @@ class TerraWebGlRenderer {
     gl.vertexAttribPointer(this.overlayAttributes.position, 3, gl.FLOAT,
       false, 0, 0)
     let submitted = 0
-    const relativeValues = (worlds) => {
-      const values = new Float32Array(worlds.length * 3)
-      worlds.forEach((world, index) => {
-        values[index * 3] = world[0] - cameraPosition[0]
-        values[index * 3 + 1] = world[1] - cameraPosition[1]
-        values[index * 3 + 2] = world[2] - cameraPosition[2]
-      })
-      return values
-    }
-    const route = this.overlays.route
-    if (route && route.worlds.length >= 2) {
-      const values = relativeValues(route.worlds)
+    if (routeCount) {
       const color = colorComponents(route.color, route.opacity)
-      gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW)
       gl.uniform1f(this.overlayUniforms.pointSize, 1)
       gl.uniform4f(this.overlayUniforms.color,
         color[0], color[1], color[2], color[3])
@@ -2316,12 +2378,9 @@ class TerraWebGlRenderer {
       submitted += 1
     }
     if (this.overlays.points.length) {
-      const values = relativeValues(this.overlays.points.map(
-        (point) => point.world))
-      gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW)
       gl.uniform1f(this.overlayUniforms.pointSize, 12)
       gl.uniform4f(this.overlayUniforms.color, 0.1, 0.85, 0.95, 1)
-      gl.drawArrays(gl.POINTS, 0, this.overlays.points.length)
+      gl.drawArrays(gl.POINTS, routeCount, this.overlays.points.length)
       submitted += 1
     }
     gl.disable(gl.BLEND)
@@ -2386,91 +2445,86 @@ class TerraWebGlRenderer {
         resourceId: item.resourceId || null,
         partitions: new Map()
       }
-      try {
-        asset.positionBuffer = gl.createBuffer()
-        asset.uvBuffer = gl.createBuffer()
-        common.invariant(asset.positionBuffer && asset.uvBuffer, 'Geometry GPU allocation failed')
-        gl.bindBuffer(gl.ARRAY_BUFFER, asset.positionBuffer)
-        gl.bufferData(gl.ARRAY_BUFFER, item.positions, gl.STATIC_DRAW)
-        gl.bindBuffer(gl.ARRAY_BUFFER, asset.uvBuffer)
-        gl.bufferData(gl.ARRAY_BUFFER, item.uv, gl.STATIC_DRAW)
+      this.stageResources('geometry', resources => ({
+          positionBuffer: resources.buffer(gl.ARRAY_BUFFER, item.positions),
+          uvBuffer: resources.buffer(gl.ARRAY_BUFFER, item.uv)
+        }), buffers => {
+        Object.assign(asset, buffers)
         if (reservation) common.invariant(reservation.commit(asset), 'Geometry reservation expired')
         else this.geometry.set(item.key, asset, bytes)
-      } catch (error) {
+      }, () => {
         if (reservation) reservation.cancel()
-        this.disposeGeometry(asset)
         this.uploadQueue.unshift(item)
-        throw error
-      }
+      })
     }
-    this.ensureCurrentGeometryQueued()
+    if (!this.uploadBatch) this.ensureCurrentGeometryQueued()
     if (this.uploadQueue.length && !this.geometryBudgetLimited) {
       this.requestRender()
     }
   }
 
   uploadIndexBuffer(indices) {
-    if (!this.gl || !this.indexBuffer) {
+    if (!this.gl) {
       return
     }
     if (indices === this.uploadedIndices) return
-    this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer)
-    this.gl.bufferData(this.gl.ELEMENT_ARRAY_BUFFER, indices, this.gl.STATIC_DRAW)
+    const next = this.allocateResources('indices', resources =>
+      resources.buffer(this.gl.ELEMENT_ARRAY_BUFFER, indices))
+    if (this.indexBuffer) this.gl.deleteBuffer(this.indexBuffer)
+    this.indexBuffer = next
     this.uploadedIndices = indices
   }
 
   createFallbackTexture() {
     const gl = this.gl
-    const texture = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA,
-      gl.UNSIGNED_BYTE, new Uint8Array([25, 68, 98, 255]))
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    return texture
+    return this.allocateResources('fallback texture', resources => resources.texture(() => {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA,
+        gl.UNSIGNED_BYTE, new Uint8Array([25, 68, 98, 255]))
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    }))
   }
 
-  createAtmosphereTexture() {
+  createAtmosphereTexture(atmosphere = this.atmosphere) {
     const gl = this.gl
-    const texture = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA,
-      this.atmosphere.width, this.atmosphere.height, 0, gl.RGBA,
-      gl.UNSIGNED_BYTE, this.atmosphere.rgba)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    return texture
+    return this.allocateResources('atmosphere texture', resources => resources.texture(() => {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA,
+        atmosphere.width, atmosphere.height, 0, gl.RGBA,
+        gl.UNSIGNED_BYTE, atmosphere.rgba)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    }))
   }
 
-  uploadTexture(image, width, height) {
+  uploadTexture(image, width, height, publish) {
     this.performanceStats.textureUploads += 1
     const gl = this.gl
-    const texture = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    // Surface-mesh V=0 is north; preserving the source's top row keeps rows aligned.
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image)
-    const mipmapped = isPowerOfTwo(width) && isPowerOfTwo(height)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
-      mipmapped ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    if (mipmapped) {
-      gl.generateMipmap(gl.TEXTURE_2D)
-    }
-    return texture
+    this.stageResources('imagery texture', resources => resources.texture(() => {
+      // Surface-mesh V=0 is north; preserving the source's top row keeps rows aligned.
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image)
+      const mipmapped = isPowerOfTwo(width) && isPowerOfTwo(height)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
+        mipmapped ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      if (mipmapped) {
+        gl.generateMipmap(gl.TEXTURE_2D)
+      }
+    }), publish)
   }
 
   contextWasLost(event) {
     if (event && typeof event.preventDefault === 'function') {
       event.preventDefault()
     }
+    if (this.contextLost) return
     this.contextLost = true
     this.partitionGeneration += 1
     this.clearPartitionWork()
@@ -2479,8 +2533,10 @@ class TerraWebGlRenderer {
 
   contextWasRestored() {
     try {
-      this.contextLost = false
+      // The browser already destroyed these handles. Clearing CPU ownership
+      // must not pass handles from the lost generation into the new context.
       this.geometry.clear()
+      this.contextLost = false
       this.partitionBudgetLimited = false
       this.geometryBudgetLimited = false
       this.uploadQueue = []
@@ -2512,10 +2568,10 @@ class TerraWebGlRenderer {
       return
     }
     this.releasePartitions(value)
-    if (value.positionBuffer) {
+    if (value.positionBuffer && !this.contextLost) {
       this.gl.deleteBuffer(value.positionBuffer)
     }
-    if (value.uvBuffer) {
+    if (value.uvBuffer && !this.contextLost) {
       this.gl.deleteBuffer(value.uvBuffer)
     }
   }
@@ -2682,6 +2738,7 @@ class TerraWebGlRenderer {
         geometryCapacityBytes: this.geometry.maximumBytes,
         textureCapacityBytes: this.textures.cache.maximumBytes,
         render: this.performanceStats.render.snapshot(undefined, exactTimings),
+        allocationValidation: this.performanceStats.allocationValidation.snapshot(undefined, exactTimings),
         geometryPrepare: this.performanceStats.geometryPrepare.snapshot(undefined, exactTimings),
         imageryRebuild: this.performanceStats.imageryRebuild.snapshot(undefined, exactTimings),
         frameIntervalMs: this.performanceStats.frameIntervalMs,

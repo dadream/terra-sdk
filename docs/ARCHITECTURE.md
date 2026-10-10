@@ -431,6 +431,89 @@ evidence is retained in `viewer_verify_output/local_handoff/`; the final image i
 not accepted as converged. The browser's synchronous-query behavior is described
 in [MDN's WebGL guidance](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/WebGL_best_practices#avoid_blocking_api_calls_in_production).
 
+The WebGL adapter now distinguishes command submission from GPU completion.
+Ordinary frames do not call `getError`; the receipt follows issued draw commands
+and a context-loss check, before presentation history or image pins are changed.
+This is not a GPU fence. WebGL owns the lifetime of objects referenced by queued
+commands after `deleteBuffer`/`deleteTexture`. The CPU/native receipt still cannot
+be issued for an unprepared candidate or a frame lost during submission.
+`viewer.debug.setRendering({webglErrors: true})` explicitly enables synchronous
+per-frame diagnostic validation; it is disabled by default.
+
+`adapters/webgl/gl_allocation.js` owns checked GPU allocation transactions.
+Geometry buffers, partition buffers, index buffers, imagery and atmosphere
+textures, and overlay buffers are validated before publication. A failed batch
+deletes its newly created handles; cache reservations are released and geometry
+or partition inputs remain available for retry. Index and atmosphere replacement
+retain the predecessor until the new allocation succeeds. Overlay positions are
+reused when the camera and overlay data are unchanged. Initialization failure
+also closes the partially constructed renderer.
+
+Allocation validation still uses a synchronous WebGL query and can wait for
+earlier GPU work. Its cost is reported separately as `allocationValidation`;
+the upload deadline remains a soft bound between allocation commands. This change
+does not establish a hard frame-time bound, asynchronous GPU allocation, an
+aggregate memory ledger or a complete device-out-of-memory recovery policy.
+Context loss is detected both during drawing and by the browser event; the two
+paths share one recovery transition. Failed/debug-rejected frames retain the
+previous submitted imagery history and do not send a native receipt.
+
+The first browser run caught a context-generation bug: recovery deleted stale
+buffer handles through the restored context, leaving `INVALID_OPERATION` for
+the first checked allocation. Recovery now clears old CPU ownership while those
+handles are still marked lost, without issuing deletes against the new context.
+The failure is preserved under `viewer_verify_output/gl_submission/`. The unit
+contract rejects deletes of any buffer from the lost generation. The browser
+wait loop also now requests a frame through the SDK clock instead of calling
+`render()` independently on every poll. In the failed run, 4,103 renderer calls
+versus 2,372 coordinator submissions exposed this extra workload. Immediate
+pixel capture still draws before readback; image assertions, quality checks and
+timeouts have not been relaxed.
+
+The first live variant checked each resource separately. It passed the fixture
+gate but **regressed** the real-data replay: selection catch-up took 7.95 seconds,
+and after the twenty-second convergence window only one of 88 target textures
+was available. Twenty decoded images occupied staging slots while 91 geometry
+uploads held the candidate. Checking the first geometry allocation consumed the
+shared deadline, repeatedly starving imagery. That variant is not the final
+upload design; its evidence is retained as `per_resource_*`.
+
+Uploads now stage geometry, a bounded partition job, and imagery into one
+`GlAllocationBatch`. New handles remain private until one GL validation query
+succeeds. Cache publication and reservation commits happen after validation;
+failure deletes all staged handles, cancels reservations and restores inputs.
+The three upload owners rotate first access to the time budget across frames,
+so a slow geometry producer cannot indefinitely deny image upload. A test makes
+each producer consume the entire deadline and verifies progress for all three
+within three frames. Separate tests verify one query for multiple resources,
+no publication before validation, and rollback of the complete failed batch.
+
+The final batch implementation passed baseline and SDK release verification
+(125 Web checks, zero compiler warnings, 518,146 core bytes). Baseline reused
+the unchanged native build and reran its other gates; Wasm and distribution
+artifacts were rebuilt and verified. ABI 5 Wasm remains 174,170 bytes. The local
+18766 service was rebuilt and its browser, Worker and Wasm hashes verified.
+
+The final live replay passed the unchanged selection/convergence checks. It
+reported no blank/missing samples and 37/6/12 sampled terrain publications for
+roam/flight/oblique. Selection caught up in 1.44 seconds; imagery converged in
+the following 14.13 seconds with all 88 target textures available, no active or
+queued imagery requests, no staged tiles, and 1.1603-px resolved error against
+the 1.25-px target. The final camera is the demo's restored global view; this is
+not a separate stopped-camera acceptance at the hiking endpoint. Final state is
+explicitly **limited by terrain budget**, not fully terrain-ready. The image
+target is met, but the larger P0–P4 product acceptance remains incomplete.
+
+The maximum sampled flight handoff wait was 1.02 seconds. Rendering had a 2.9-ms
+median but a 292.8-ms P95 and a 645.4-ms maximum; batch allocation validation
+still reached 631.6 ms in software GL. Thus this result proves progress and final
+imagery convergence for one bounded replay, not smooth hardware performance or
+a frame-time bound. Remaining work includes the allocation wait itself, local
+terrain handoff, persistent planning and total resource admission. Final and
+failed evidence, screenshots and deployment hashes remain under
+`viewer_verify_output/gl_submission/`. Test-owned browser traffic is stopped;
+the user service remains running. No 49-server deployment was performed.
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking after

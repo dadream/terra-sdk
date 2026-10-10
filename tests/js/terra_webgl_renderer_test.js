@@ -132,6 +132,7 @@ class FakeGl {
   drawArrays() { this.record('drawArrays', arguments) }
   drawElements() { this.record('drawElements', arguments) }
   getError() { return this.NO_ERROR }
+  isContextLost() { return false }
   deleteBuffer() { this.record('deleteBuffer', arguments) }
   deleteTexture() { this.record('deleteTexture', arguments) }
 }
@@ -773,7 +774,136 @@ async function testPartitionPriorityAndCancellation() {
   } finally { renderer.destroy() }
 }
 
+function testGlAllocationAndSubmission() {
+  const gl = new FakeGl(), canvas = new FakeCanvas(gl), receipts = [], losses = []
+  let checks = 0, nextError = 0, lost = false
+  gl.getError = () => { ++checks; const error = nextError; nextError = 0; return error }
+  gl.isContextLost = () => lost
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    mode: 'height', managedResources: true, urlForTile: () => 'unused',
+    onPresented: sequence => receipts.push(sequence), onContextChange: event => losses.push(event)
+  })
+  const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0])
+  const textureUv = new Float32Array([0,0, 1,0, 0,1])
+  const indices = new Uint16Array([0,1,2])
+  const resource = {positions, textureUv}, meshDraw = Object.assign(draw(0), {resourceId: 51})
+  const publish = sequence => renderer.setMeshFrame(Object.assign(frame(), {sequence}),
+    [meshDraw], new Map([[51, resource]]), indices, {meshRevision: 1})
+  try {
+    const {GlAllocationBatch} = require('../../adapters/webgl/gl_allocation')
+    const batch = new GlAllocationBatch(gl), published = [], cancelled = []
+    batch.stage('first', resources => resources.buffer(gl.ARRAY_BUFFER, positions),
+      value => published.push(value), () => cancelled.push('first'))
+    batch.stage('second', resources => resources.buffer(gl.ARRAY_BUFFER, textureUv),
+      value => published.push(value), () => cancelled.push('second'))
+    assert.strictEqual(published.length, 0, 'Unvalidated GPU objects escaped the upload transaction')
+    const beforeBatch = checks
+    const releasedBeforeBatch = gl.calls.filter(call => call.name === 'deleteBuffer').length
+    nextError = 0x0505
+    assert.throws(() => batch.commit(), /allocation failed/)
+    batch.cancel()
+    assert.strictEqual(checks, beforeBatch + 1, 'A batch queried GL once per resource')
+    assert.strictEqual(published.length, 0)
+    assert.deepStrictEqual(cancelled, ['second','first'])
+    assert.strictEqual(gl.calls.filter(call => call.name === 'deleteBuffer').length - releasedBeforeBatch, 2)
+    batch.cancel()
+    assert.deepStrictEqual(cancelled, ['second','first'], 'Cancelled batch released ownership twice')
+    publish(1)
+    nextError = 0x0505 // OUT_OF_MEMORY is returned by GL, not thrown by bufferData.
+    const deleted = gl.calls.filter(call => call.name === 'deleteBuffer').length
+    assert.throws(() => renderer.processUploads(Infinity), /allocation failed/)
+    assert(!renderer.geometry.has('mesh:51'))
+    assert.strictEqual(renderer.geometry.stats().reservedBytes, 0)
+    assert.strictEqual(renderer.uploadQueue.length, 1)
+    assert.strictEqual(gl.calls.filter(call => call.name === 'deleteBuffer').length - deleted, 2)
+    assert.deepStrictEqual(receipts, [], 'Failed geometry allocation issued a receipt')
+    renderer.render()
+    assert.deepStrictEqual(receipts, [1])
+    const steadyChecks = checks
+    renderer.render(); renderer.render()
+    assert.strictEqual(checks, steadyChecks, 'An unchanged frame synchronously queried GL errors')
+    renderer.setOverlays({points: [{world: [1,2,3]}]})
+    renderer.render()
+    const overlayChecks = checks
+    renderer.render()
+    assert.strictEqual(checks, overlayChecks, 'Unchanged overlays reallocated and synchronized every frame')
+    renderer.setOverlays({})
+
+    const performance = global.performance, advanced = [], methods =
+      [renderer.processUploads, renderer.processPartitionUploads, renderer.textures.processUploads]
+    let clock = 1000
+    global.performance = {now: () => clock}
+    const stage = name => deadline => { if (clock < deadline) { advanced.push(name); clock += 20 } }
+    try {
+      renderer.processUploads = stage('geometry')
+      renderer.processPartitionUploads = stage('partition')
+      renderer.textures.processUploads = stage('imagery')
+      renderer.render(); renderer.render(); renderer.render()
+      assert.deepStrictEqual(advanced.slice().sort(), ['geometry','imagery','partition'],
+        'A stage consuming the upload deadline starved another owner across frames')
+    } finally {
+      global.performance = performance
+      ;[renderer.processUploads, renderer.processPartitionUploads, renderer.textures.processUploads] = methods
+    }
+
+    const oldIndices = renderer.indexBuffer
+    nextError = 0x0505
+    assert.throws(() => renderer.uploadIndexBuffer(new Uint16Array([2,1,0])), /allocation failed/)
+    assert.strictEqual(renderer.indexBuffer, oldIndices, 'Failed index replacement retired the displayed buffer')
+    assert.strictEqual(renderer.uploadedIndices, indices)
+    assert(!gl.calls.some(call => call.name === 'deleteBuffer' && call.args[0] === oldIndices))
+
+    const geometry = renderer.geometry.get('mesh:51'), cell = {key: '2/2/0/0'}
+    geometry.partitionPending = new Set([cell.key])
+    renderer.partitionUploads.push({geometry, generation: renderer.partitionGeneration,
+      cells: [cell], parts: [{cell, positions, uv: textureUv, indices}]})
+    nextError = 0x0505
+    assert.throws(() => renderer.processPartitionUploads(Infinity), /allocation failed/)
+    assert(!geometry.partitions.has(cell.key))
+    assert.strictEqual(renderer.partitionBytes, 0)
+    assert.strictEqual(renderer.partitionUploads.length, 1, 'Failed partition lost its retry input')
+    renderer.processPartitionUploads(Infinity)
+    assert(geometry.partitions.has(cell.key))
+
+    const deletedTextures = gl.calls.filter(call => call.name === 'deleteTexture').length
+    nextError = 0x0505
+    assert.throws(() => renderer.uploadTexture({}, 256, 256, () => {}), /allocation failed/)
+    assert.strictEqual(gl.calls.filter(call => call.name === 'deleteTexture').length - deletedTextures, 1)
+
+    publish(2)
+    renderer.setDebugOptions({webglErrors: true})
+    nextError = 0x0502
+    const displayedImages = renderer.presentedTextures, displayedCells = renderer.presentation.cells
+    renderer.render()
+    assert.deepStrictEqual(receipts, [1], 'Rejected diagnostic frame issued a receipt')
+    assert.strictEqual(renderer.presentedTextures, displayedImages)
+    assert.strictEqual(renderer.presentation.cells, displayedCells)
+    renderer.setDebugOptions({webglErrors: false})
+    renderer.render()
+    assert.deepStrictEqual(receipts, [1,2])
+
+    publish(3)
+    const drawElements = gl.drawElements
+    gl.drawElements = function () { drawElements.apply(this, arguments); lost = true }
+    renderer.render()
+    assert.deepStrictEqual(receipts, [1,2], 'Context loss during drawing issued a receipt')
+    canvas.emit('webglcontextlost', {preventDefault() {}})
+    assert.strictEqual(losses.length, 1, 'Polled loss and event duplicated recovery ownership')
+    gl.drawElements = drawElements; lost = false
+    const restoredGeneration = gl.nextId, deleteBuffer = gl.deleteBuffer
+    gl.deleteBuffer = function (buffer) {
+      assert(buffer.id >= restoredGeneration, 'Old context buffer was deleted through the restored context')
+      deleteBuffer.call(this, buffer)
+    }
+    canvas.emit('webglcontextrestored')
+    renderer.render()
+    assert.deepStrictEqual(receipts, [1,2,3])
+    assert(renderer.stats().performance.allocationValidation.count > 0)
+  } finally { renderer.destroy() }
+}
+
 async function main() {
+  testGlAllocationAndSubmission()
   await testPartitionPriorityAndCancellation()
   await testWorkerFinePresentationContinuity()
   await testWorkerFinePresentationContinuity(true)

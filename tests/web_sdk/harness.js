@@ -257,7 +257,10 @@
       options.allowProgressiveImagery)
     let progressSignature = '', lastProgressAt = performance.now()
     return waitFor('loaded globe frame', () => {
-      runtime.renderer.render()
+      // The runtime owns the display clock. Polling must not enqueue an extra
+      // synchronous frame beside RAF; that hides/creates scheduling stalls.
+      // Pixel capture below still explicitly draws immediately before readback.
+      runtime.renderer.requestRender()
       const state = runtime.state()
       const frame = state.frame
       const renderer = state.renderer
