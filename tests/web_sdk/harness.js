@@ -597,6 +597,15 @@
     check(`${name}_measurement_history`, history && history.views <= 3 &&
       history.numericPayloadBytes <= history.maximumNumericPayloadBytes,
       history ? `${history.views} views, ${history.numericPayloadBytes} numeric payload bytes` : 'Missing Worker history statistics')
+    const upload = resources.transition.gpuUpload, work = upload.budget
+    check(`${name}_upload_admission`, work && work.maximumBytes === 524288 && work.maximumObjects === 8 &&
+      [work.bytes, work.objects, work.largestBytes, work.largestObjects, work.deferred]
+        .every(value => Number.isSafeInteger(value) && value >= 0) &&
+      work.bytes <= Math.max(work.maximumBytes, work.largestBytes) &&
+      work.objects <= Math.max(work.maximumObjects, work.largestObjects) &&
+      work.largestBytes <= work.bytes && work.largestObjects <= work.objects &&
+      (!upload.pending || upload.bytes === work.bytes),
+      work ? `${work.bytes} bytes, ${work.objects} objects in the last upload batch` : 'Missing upload admission statistics')
     const expectedDraws = state.renderer && state.renderer.quality
       ? state.renderer.quality.renderedDrawCount : 0
     check(`${name}_draws`, state.frame && state.frame.drawCount >= 1 &&

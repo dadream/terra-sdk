@@ -529,14 +529,14 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
   } finally { renderer.destroy() }
 }
 
-async function testCoarseGeometryAdmission() {
+async function testCoarseGeometryAdmission(workLimited = false) {
   const canvas = new FakeCanvas(new FakeGl())
   canvas.width = canvas.height = 1024
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
     urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
     textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
       maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
-    terrainBoundImagery: false, managedResources: true,
+    terrainBoundImagery: false, managedResources: true, geometryCacheBytes: 1024 * 1024,
     maximumTextureEntries: 64, textureCacheBytes: 64 * 611668,
     maximumTextureRequests: 64, maximumTextureRetries: 0, prefetchTextureAncestors: false
   })
@@ -556,19 +556,29 @@ async function testCoarseGeometryAdmission() {
     })
     const fine = Array.from(renderer.presentedTextures.keys())
     const oldKey = target.geometryKey
-    renderer.geometry.maximumBytes = renderer.options.geometryCacheBytes = renderer.geometry.bytes
+    if (!workLimited) renderer.geometry.maximumBytes = renderer.options.geometryCacheBytes = renderer.geometry.bytes
     renderer.options.workerPlanning = true
     const replacement = Object.assign({}, target, {resourceId: 52})
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
       [replacement, coverage], new Map([[52, resource], [53, resource]]), indices, {meshRevision: 2})
     const allocated = renderer.gl.calls.filter(call => call.name === 'bufferData').length
+    if (workLimited) {
+      const {GlAllocationBatch, UploadBudget} = require('../../adapters/webgl/gl_allocation')
+      const budget = new UploadBudget(1, 1)
+      budget.take(1, 1)
+      renderer.uploadBatch = new GlAllocationBatch(renderer.gl, null, budget)
+    }
+    const admissionRevision = renderer.resourceLedger.revision
     renderer.processUploads(Infinity)
-    assert(renderer.missingCurrentGeometryCount() > 0, 'Old pinned geometry must block replacement admission')
+    if (workLimited) assert.strictEqual(renderer.resourceLedger.revision, admissionRevision,
+      'Exhausted upload work credit mutated resident capacity')
+    renderer.uploadBatch = null
+    assert(renderer.missingCurrentGeometryCount() > 0, 'Unadmitted geometry reached the display cut')
     assert.strictEqual(renderer.gl.calls.filter(call => call.name === 'bufferData').length, allocated,
       'Rejected GPU admission allocated a buffer before checking capacity')
     assert.strictEqual(renderer.geometry.stats().reservedBytes, 0)
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
-    assert.strictEqual(renderer.stats().transition.handoff.phase, 'geometry-capacity')
+    assert.strictEqual(renderer.stats().transition.handoff.phase, workLimited ? 'geometry-upload' : 'geometry-capacity')
     assert(renderer.geometryPinnedKeys.has(oldKey))
     const plan = {draws: [renderer.rootImageryDraw(renderer.current.draws[0])], levels: new Set(),
       quality: {planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}
@@ -585,7 +595,7 @@ async function testCoarseGeometryAdmission() {
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'Incomplete terrain coverage retired the old cut')
     renderer.current.frame.coverageComplete = true
     renderer.setImageryPlan(2, plan, measurements)
-    assert(renderer.displaySurface.useGeometryCoverage)
+    assert(renderer.displaySurface.useGeometryCoverage, 'Ready coarse coverage waited for unrelated detail uploads')
     assert.strictEqual(renderer.displaySurface.renderDraws.length, 0,
       'Coarse admission rebuilt fine partitions before replacement geometry was resident')
     assert(fine.every(key => renderer.textures.protectedKeys.has(key)), 'Old images were released before submission')
@@ -977,20 +987,21 @@ function testGlAllocationAndSubmission() {
     renderer.setOverlays({})
 
     const performance = global.performance, advanced = [], methods =
-      [renderer.processUploads, renderer.processPartitionUploads, renderer.textures.processUploads]
+      [renderer.stageAuxiliaryResources, renderer.processUploads, renderer.processPartitionUploads, renderer.textures.processUploads]
     let clock = 1000
     global.performance = {now: () => clock}
     const stage = name => deadline => { if (clock < deadline) { advanced.push(name); clock += 20 } }
     try {
+      renderer.stageAuxiliaryResources = () => { advanced.push('auxiliary'); clock += 20 }
       renderer.processUploads = stage('geometry')
       renderer.processPartitionUploads = stage('partition')
       renderer.textures.processUploads = stage('imagery')
-      renderer.render(); renderer.render(); renderer.render()
-      assert.deepStrictEqual(advanced.slice().sort(), ['geometry','imagery','partition'],
+      renderer.render(); renderer.render(); renderer.render(); renderer.render()
+      assert.deepStrictEqual(advanced.slice().sort(), ['auxiliary','geometry','imagery','partition'],
         'A stage consuming the upload deadline starved another owner across frames')
     } finally {
       global.performance = performance
-      ;[renderer.processUploads, renderer.processPartitionUploads, renderer.textures.processUploads] = methods
+      ;[renderer.stageAuxiliaryResources, renderer.processUploads, renderer.processPartitionUploads, renderer.textures.processUploads] = methods
     }
 
     const oldIndices = renderer.indexBuffer
@@ -1094,6 +1105,94 @@ function testProjectionEnvelope() {
     assert.strictEqual(result.draws.length, 10, 'Model-free UV hull admitted empty triangle corners')
     assert(result.draws.every(d => d.texture.level === 2), 'Projection metadata changed the SSE target')
   }
+}
+
+function testUploadBudget() {
+  const {UploadBudget, GlAllocationBatch} = require('../../adapters/webgl/gl_allocation')
+  for (const limits of [[0, 8], [128, 0], [Infinity, 8], [128, 1.5]]) {
+    assert.throws(() => new UploadBudget(...limits), /positive integers/)
+  }
+  const budget = new UploadBudget(100, 2), gl = new FakeGl()
+  const batch = new GlAllocationBatch(gl, null, budget)
+  let denied = 0
+  assert(batch.stage('first', resources => resources.buffer(gl.ARRAY_BUFFER, new Float32Array(15)),
+    () => {}, () => {}, {bytes: 60, objects: 1}))
+  const allocations = gl.calls.filter(c => c.name === 'bufferData').length
+  assert.strictEqual(batch.stage('second', () => assert.fail('Denied upload reached GL'),
+    () => assert.fail('Denied upload published'), () => { ++denied }, {bytes: 60, objects: 1}), false)
+  assert.strictEqual(denied, 1)
+  assert.strictEqual(gl.calls.filter(c => c.name === 'bufferData').length, allocations)
+  assert.strictEqual(budget.bytes, 60)
+  assert(budget.take(1, 1))
+  assert.strictEqual(budget.take(1, 1), false, 'Object limit was ignored')
+  batch.cancel()
+  const oversized = new UploadBudget(100, 2)
+  assert(oversized.take(200, 3), 'A legal indivisible asset was permanently starved')
+  assert.strictEqual(oversized.take(1, 1), false, 'Oversized assets must run alone')
+
+  const renderer = new Renderer(new FakeCanvas(new FakeGl()), {
+    mode: 'height', urlForTile: () => 'unused', uploadBudgetBytes: 70,
+    uploadBudgetObjects: 3, partitionCacheBytes: 600, textureCacheBytes: 4 * 611668
+  })
+  renderer.textures.scheduler.pause() // This fixture supplies already decoded images.
+  const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0]), uv = new Float32Array([0,0,1,0,0,1])
+  const indices = new Uint16Array([0,1,2]), resources = new Map()
+  const draws = Array.from({length: 6}, (_, i) => {
+    resources.set(i + 1, {positions, textureUv: uv})
+    return Object.assign(draw(i), {resourceId: i + 1})
+  })
+  const performance = global.performance
+  global.performance = {now: () => 1000} // Cheap GL calls must still consume work credit.
+  try {
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1}), draws, resources, indices, {meshRevision: 1})
+    renderer.setOverlays({points: [{world: [1,2,3]}]})
+    for (let i = 0; i < 10; ++i) {
+      const before = renderer.gl.calls.length
+      renderer.render()
+      const uploads = renderer.gl.calls.slice(before).filter(c => c.name === 'bufferData')
+      assert(uploads.reduce((n,c) => n + c.args[1].byteLength, 0) <= 70,
+        'A frame submitted unbounded buffer bytes despite cheap GL calls')
+      assert(uploads.length <= 3, 'A frame exceeded its GPU object allowance')
+    }
+    assert.strictEqual(renderer.geometry.entries.size, 6, 'Finite upload credit starved geometry')
+    assert(renderer.overlayBuffer && renderer.uploadedIndices === indices)
+
+    const geometry = renderer.geometry.get(draws[0].geometryKey)
+    const cells = Array.from({length: 8}, (_, i) => ({key: 'part-' + i}))
+    const cpuLease = renderer.resourceLedger.reserve('partition-output', 528)
+    cpuLease.mark('resident'); renderer.partitionCpuBytes += 528
+    geometry.partitionPending = new Set(cells.map(cell => cell.key))
+    renderer.partitionUploads.push({geometry, cells, cpuLease, cpuBytes: 528,
+      generation: renderer.partitionGeneration, parts: cells.map(cell => ({cell, positions, uv, indices}))})
+    for (let i = 0; i < 12; ++i) {
+      renderer.render()
+      assert(renderer.partitionBytes + renderer.partitionCpuBytes <= 600)
+    }
+    assert.strictEqual(geometry.partitions.size, 8,
+      'A partition prefix that fits was rejected because the whole GPU output did not fit')
+    assert.strictEqual(renderer.partitionCpuBytes, 0)
+    assert.strictEqual(renderer.partitionUploads.length, 0)
+    assert.strictEqual(renderer.partitionReservedBytes, 0)
+
+    const assets = []
+    for (let i = 0; i < 2; ++i) {
+      const tile = {level: 1, matrix: 1, row: 0, column: i}, key = '1/1/0/' + i
+      const asset = {image: {}, width: 256, height: 256, texture: null}
+      assets.push(asset)
+      renderer.textures.currentRoots.set(key, tile)
+      renderer.textures.cache.set(key, asset, 611668)
+    }
+    for (let i = 0; i < 3; ++i) {
+      const before = renderer.gl.calls.length
+      renderer.render()
+      assert(renderer.gl.calls.slice(before).filter(c => c.name === 'texImage2D').length <= 1,
+        'Multiple oversized images shared an upload batch')
+    }
+    assert(assets.every(asset => asset.texture), 'Deferred decoded images failed to resume')
+    assert.strictEqual(renderer.textures.cache.stats().retainedEntries, 0)
+    assert.strictEqual(renderer.lastUploadBudget.bytes, 349524, 'Mip levels were not charged')
+  } finally { global.performance = performance; renderer.destroy() }
+  assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
 }
 
 function testAsynchronousUploads() {
@@ -1249,6 +1348,7 @@ function testAsynchronousUploads() {
 async function main() {
   testProjectionEnvelope()
   testStandaloneGeometryAdmission()
+  testUploadBudget()
   testAsynchronousUploads()
   testGlAllocationAndSubmission()
   await testPartitionPriorityAndCancellation()
@@ -1256,6 +1356,7 @@ async function main() {
   await testWorkerFinePresentationContinuity(true)
   await testWorkerFinePresentationContinuity(true, true)
   await testCoarseGeometryAdmission()
+  await testCoarseGeometryAdmission(true)
   testLocalGeometryReplacement()
   testLocalGeometryReplacement(true)
   testLocalGeometryReplacement(false, true)

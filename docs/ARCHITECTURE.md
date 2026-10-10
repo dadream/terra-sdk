@@ -1172,3 +1172,85 @@ Evidence is retained under `viewer_verify_output/mesh_admission/`. Control-plane
 cleanup found no test-owned browser, automation, profile, container or temporary
 display. The manual service remains active with linger enabled. No 49-server
 deployment occurred; the full P0–P4 upgrade remains in progress.
+
+
+## GPU upload work admission
+
+Every normal frame upload batch now shares a byte and allocation-object budget
+across geometry, UV partitions, images, indices, overlays and atmosphere updates.
+The default allowance is 512 KiB and eight objects, in addition to the existing
+CPU deadline. Four rotating stages prevent a busy owner from always consuming
+the turn before another owner. WebGL1 uses the same admission path, while retaining
+its synchronous checked submission. Initialization and explicit standalone
+allocation helpers are outside this frame-work allowance.
+
+This is submission work credit, separate from resident-memory admission. A single
+indivisible asset larger than an allowance may run alone; it is still subject to
+the existing memory limits. Consequently the batch invariant is
+`bytes <= max(maximumBytes, largestBytes)` and likewise for object count, not an
+absolute 512-KiB cap or a hard driver-call duration bound. Image cost includes
+mipmap storage. Object count measures allocations, not every GL command or the
+cost of generating mipmaps. `transition.gpuUpload.budget` describes the last
+staged allocation batch; it is not GPU execution timing.
+
+Partition uploads choose a prefix within the shared work credit before reserving
+GPU space. If the selected prefix does not fit resident capacity, they try a
+smaller prefix instead of rejecting the entire output. Each completed part
+transfers its GPU lease and releases the corresponding CPU output charge. A
+work-credit deferral preserves the decoded image or partition for a later turn;
+it does not report permanent capacity limitation or publish an unprepared item.
+
+Tests exercise cheap GL calls, all upload owners, fairness under an exhausted
+CPU deadline, individually oversized images, and a partition output that fits
+only when admitted a part at a time. The prior renderer fails the byte-budget
+fixture. Browser captures also check the shared batch invariant and the exact
+pending allocation charge.
+
+The WebGL2 single-batch wait remains: no new draw is submitted until the pending
+upload fence has completed and the batch has passed allocation validation.
+Bounding work does not eliminate that presentation barrier. Resource reuse,
+chunking large assets and the remaining local presentation/ownership redesign
+must be evaluated against camera-to-submit latency, not render CPU time alone.
+
+
+The initial online replay of work admission alone failed the existing ten-second
+selection catch-up check: a latest-view candidate still had 243 fine meshes in
+the upload queue although coarse coverage was ready. The old promotion guard
+waited for that queue whenever memory admission was not blocked. With bounded
+uploads this redundant dependency delayed complete coarse presentation. A
+regression now reproduces it with exhausted work credit independently of memory
+pressure. After the existing current-view coarsening, complete terrain coverage,
+resident imagery and transition checks succeed, coarse presentation no longer
+waits for unrelated fine uploads. Stale views, missing images and incomplete
+coverage still cannot retire the old cut. Work-credit denial also precedes
+geometry capacity reservation, avoiding pointless eviction or admission wake-ups.
+The failing online evidence and deterministic counterexample are retained in
+`viewer_verify_output/gpu_work_budget/initial/`; no test deadline was increased.
+
+
+The corrected local Tianditu replay completed all three eight-second trajectories
+with zero reported blank/missing samples and 28/8/11 sampled terrain publications
+for roam/flight/oblique. Selection caught up in 1.355 seconds and imagery reached
+1.1465 px against the unchanged 1.25-px target in a further 16.413 seconds. Terrain
+remained budget limited. All 280 sampled upload states obeyed the allowance;
+the largest sampled batch was 478,224 bytes and eight objects. No rendering,
+allocation, retirement or receipt failure appeared in the retained diagnostics;
+five retained terrain HTTP 404 diagnostics require separate source/data handling.
+
+Camera-to-submit P95 was 82.9/34.5/71.2 ms. This uncontrolled software-GL replay
+is not a statistical performance comparison: the largest observed flight fence
+wait still reached 762.3 ms, and sampled handoff waits approached two seconds.
+The result proves the tested work-admission and coarse-handover contracts, not
+industrial smoothness or all-frame visual continuity. Test-owned clients exited;
+the local manual service remains active on port 18766 with linger enabled.
+
+
+The final sources passed the full baseline (reusing the unchanged full native
+build), native/Wasm parity and lifetime checks, desktop viewer/nav3d, source and
+distributed JavaScript contracts, and the release/package gates. The final Web
+run passed 156 checks in 222.926 seconds. Compiler logs had no warnings; the
+core package is 522,943 bytes under the unchanged 524,288-byte gate. Wasm remains
+179,267 bytes, ABI 8, with SHA-256
+`86473bcdee30a819b54e2e6b1161d4e8afe503add0528bd3d957b5bc354b60d3`.
+Evidence is under `viewer_verify_output/gpu_work_budget/`. The overall P0–P4
+upgrade remains in progress; no remote application or data service was deployed.

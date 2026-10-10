@@ -1,5 +1,5 @@
 const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store')
-const { allocateGl, GlAllocationBatch } = require('./gl_allocation')
+const { allocateGl, GlAllocationBatch, UploadBudget } = require('./gl_allocation')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const { createReplacementTask } = require('../../sdk/js/terrain/surface_replacement')
@@ -248,6 +248,10 @@ function geometryKey(draw) {
   // Submitted terrain records are immutable within a runtime, so the CBDAM
   // patch and fragment identity is also the stable GPU mesh identity.
   return `${common.patchKeyString('geometry', draw.key)}:${draw.fragment}`
+}
+
+function partitionByteSize(part) {
+  return part.positions.byteLength + part.uv.byteLength + part.indices.byteLength
 }
 
 function projectedDrawDimensions(frame, draw, positions, viewport) {
@@ -900,11 +904,15 @@ class TerraWebGlRenderer {
       recordTiming(this.performanceStats.allocationValidation, elapsed))
   }
 
-  stageResources(label, build, publish, cancel = () => {}) {
-    if (this.uploadBatch) return this.uploadBatch.stage(label, build, publish, cancel)
+  stageResources(label, cost, build, publish, cancel = () => {}) {
+    if (this.uploadBatch) {
+      const accepted = this.uploadBatch.stage(label, build, publish, cancel, cost)
+      if (!accepted) this.requestRender()
+      return accepted
+    }
     const batch = new GlAllocationBatch(this.gl, elapsed =>
       recordTiming(this.performanceStats.allocationValidation, elapsed))
-    try { batch.stage(label, build, publish, cancel); batch.commit() }
+    try { batch.stage(label, build, publish, cancel); batch.commit(); return true }
     catch (error) { batch.cancel(); throw error }
   }
 
@@ -1011,11 +1019,6 @@ class TerraWebGlRenderer {
       fogColor: value.fogColor.slice(0, 3),
       seaLevelFogDensity: value.seaLevelFogDensity,
       rgba: value.rgba
-    }
-    if (this.gl && this.atmosphereProgram && !this.asyncUploads) {
-      const next = this.createAtmosphereTexture(atmosphere)
-      if (this.atmosphereTexture) this.gl.deleteTexture(this.atmosphereTexture)
-      this.atmosphereTexture = next
     }
     this.atmosphere = atmosphere
     this.requestRender()
@@ -1435,12 +1438,26 @@ class TerraWebGlRenderer {
       if (job.generation !== this.partitionGeneration ||
           !this.geometry.values().includes(job.geometry)) { this.releasePartitionInput(job); continue }
       const geometry = job.geometry
-      const bytes = job.parts.reduce((n, p) => n + p.positions.byteLength +
-        p.uv.byteLength + p.indices.byteLength, 0)
+      const parts = [], work = this.uploadBatch && this.uploadBatch.budget
+      let bytes = 0, objects = 0
+      for (const part of job.parts) {
+        const size = partitionByteSize(part), count = size ? 3 : 0
+        if (work && !work.fits(bytes + size, objects + count, parts.length === 0)) break
+        parts.push(part); bytes += size; objects += count
+      }
+      if (!parts.length) {
+        this.partitionUploads.unshift(job); this.requestRender(); break
+      }
       const budget = this.partitionCapacityBytes
-      this.prunePartitions(bytes, budget, job)
-      const allocation = this.partitionBytes + this.partitionReservedBytes + this.partitionCpuBytes + bytes <= budget &&
-        this.resourceLedger.reserve('partition-gpu', bytes)
+      let allocation
+      while (parts.length) {
+        this.prunePartitions(bytes, budget, job)
+        allocation = this.partitionBytes + this.partitionReservedBytes + this.partitionCpuBytes + bytes <= budget &&
+          this.resourceLedger.reserve('partition-gpu', bytes)
+        if (allocation) break
+        const size = partitionByteSize(parts.pop())
+        bytes -= size; objects -= size ? 3 : 0
+      }
       if (!allocation) {
         this.releasePartitionInput(job)
         this.blockPartitionJob(job)
@@ -1456,11 +1473,10 @@ class TerraWebGlRenderer {
       const release = () => {
         if (reserved) { reserved = false; this.partitionReservedBytes -= bytes; allocation.release() }
       }
-      this.stageResources('partition', resources => {
+      this.stageResources('partition', {bytes, objects}, resources => {
         const uploaded = []
-        for (const part of job.parts) {
-          if (monotonicNow() >= deadline) break
-          const byteSize = part.positions.byteLength + part.uv.byteLength + part.indices.byteLength
+        for (const part of parts) {
+          const byteSize = partitionByteSize(part)
           const buffers = byteSize ? {
             positionBuffer: resources.buffer(gl.ARRAY_BUFFER, part.positions),
             uvBuffer: resources.buffer(gl.ARRAY_BUFFER, part.uv),
@@ -1492,7 +1508,7 @@ class TerraWebGlRenderer {
         })
         release()
         job.parts = job.parts.slice(uploaded.length)
-        this.resizePartitionInput(job, job.parts.reduce((n, part) => n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0))
+        this.resizePartitionInput(job, job.parts.reduce((n, part) => n + partitionByteSize(part), 0))
         if (job.parts.length) this.partitionUploads.unshift(job)
         else {
           this.releasePartitionInput(job)
@@ -1851,7 +1867,7 @@ class TerraWebGlRenderer {
   }
 
   promoteCurrentSurfaceIfReady() {
-    if (this.asyncUploads && this.current && this.current.indices !== this.uploadedIndices &&
+    if (this.current && this.current.indices !== this.uploadedIndices &&
         (!this.preparedIndices || this.preparedIndices.source !== this.current.indices)) {
       return this.handoff.wait('index-upload')
     }
@@ -1867,12 +1883,9 @@ class TerraWebGlRenderer {
       return this.handoff.wait('imagery-transition', {cells: this.presentationBridges.length})
     }
     const useGeometryCoverage = !this.currentTargetGeometryReady()
-    if (useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
-        this.uploadQueue.length && !this.geometryBudgetLimited) {
-      return this.handoff.wait('geometry-upload', {missing: this.uploadQueue.length})
-    }
     // A complete GPU coarse cover can retire the old fine geometry pins. Do
-    // not rebuild its fine partitions while replacement geometry is admitted.
+    // not wait for fine uploads or rebuild their partitions once the current
+    // measured coarsening view and its resident cover have passed the gates above.
     const renderDraws = useGeometryCoverage && this.pendingQualityStats.coarsening &&
       this.missingCurrentGeometryCount() > 0 ? this.coverageDraws : this.renderDraws
     if (!useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
@@ -2252,17 +2265,20 @@ class TerraWebGlRenderer {
   updateGpuResources() {
     const uploadDeadline = monotonicNow() + (this.options.uploadBudgetMs || 6)
     const batch = new GlAllocationBatch(this.gl, elapsed =>
-      recordTiming(this.performanceStats.allocationValidation, elapsed))
+      recordTiming(this.performanceStats.allocationValidation, elapsed),
+      new UploadBudget(this.options.uploadBudgetBytes, this.options.uploadBudgetObjects))
     this.uploadBatch = batch
     let uploaded = false
     try {
-      if (this.asyncUploads) this.stageAuxiliaryResources()
-      const stages = [() => this.processUploads(uploadDeadline),
+      const stages = [() => this.stageAuxiliaryResources(), () => this.processUploads(uploadDeadline),
         () => this.processPartitionUploads(uploadDeadline), () => this.textures.processUploads(uploadDeadline)]
       const first = this.uploadPhase || 0
       this.uploadPhase = (first + 1) % stages.length
-      for (let index = 0; index < stages.length; ++index) stages[(first + index) % stages.length]()
+      for (let index = 0; index < stages.length && monotonicNow() < uploadDeadline; ++index) {
+        stages[(first + index) % stages.length]()
+      }
       uploaded = batch.items.length > 0
+      if (uploaded) this.lastUploadBudget = Object.assign({}, batch.budget)
       if (this.asyncUploads && batch.defer()) {
         this.pendingUploadBatch = batch
         uploaded = false
@@ -2282,7 +2298,7 @@ class TerraWebGlRenderer {
   stageAuxiliaryResources() {
     const gl = this.gl, indices = this.current.indices
     if (indices !== this.uploadedIndices && (!this.preparedIndices || this.preparedIndices.source !== indices)) {
-      this.stageResources('indices', resources => resources.buffer(gl.ELEMENT_ARRAY_BUFFER, indices), buffer => {
+      this.stageResources('indices', {bytes: indices.byteLength, objects: 1}, resources => resources.buffer(gl.ELEMENT_ARRAY_BUFFER, indices), buffer => {
         if (!this.current || this.current.indices !== indices) return false
         if (this.preparedIndices) gl.deleteBuffer(this.preparedIndices.buffer)
         this.preparedIndices = {source: indices, buffer}
@@ -2625,7 +2641,7 @@ class TerraWebGlRenderer {
       })
       const source = this.overlays, camera = Array.from(cameraPosition)
       try {
-        this.stageResources('overlays', resources => resources.buffer(gl.ARRAY_BUFFER, values), next => {
+        this.stageResources('overlays', {bytes: values.byteLength, objects: 1}, resources => resources.buffer(gl.ARRAY_BUFFER, values), next => {
           if (this.overlays !== source) return false
           if (this.overlayBuffer) gl.deleteBuffer(this.overlayBuffer)
           this.overlayBuffer = next
@@ -2638,7 +2654,6 @@ class TerraWebGlRenderer {
   }
 
   renderOverlays(projectionView, cameraPosition) {
-    if (!this.asyncUploads) this.prepareOverlays(cameraPosition)
     if (!this.overlayData || this.overlayData.source !== this.overlays) return 0
     const gl = this.gl, route = this.overlays.route
     const routeCount = route && route.worlds.length >= 2 ? route.worlds.length : 0
@@ -2713,6 +2728,12 @@ class TerraWebGlRenderer {
         continue
       }
       const bytes = item.positions.byteLength + item.uv.byteLength
+      const work = this.uploadBatch && this.uploadBatch.budget
+      if (work && !work.fits(bytes, 2)) {
+        ++work.deferred
+        this.uploadQueue.unshift(item)
+        break
+      }
       const reservation = this.geometry.reserve(item.key, bytes)
       if (!reservation) {
         this.uploadQueue.unshift(item)
@@ -2730,7 +2751,7 @@ class TerraWebGlRenderer {
         resourceId: item.resourceId || null,
         partitions: new Map()
       }
-      this.stageResources('geometry', resources => ({
+      const accepted = this.stageResources('geometry', {bytes, objects: 2}, resources => ({
           positionBuffer: resources.buffer(gl.ARRAY_BUFFER, item.positions),
           uvBuffer: resources.buffer(gl.ARRAY_BUFFER, item.uv)
         }), buffers => {
@@ -2740,6 +2761,7 @@ class TerraWebGlRenderer {
         reservation.cancel()
         if (!this.contextLost && !this.destroyed) this.uploadQueue.unshift(item)
       })
+      if (!accepted) break
     }
     if (!this.uploadBatch) this.ensureCurrentGeometryQueued()
     if (this.uploadQueue.length && !this.geometryBudgetLimited) {
@@ -2752,7 +2774,7 @@ class TerraWebGlRenderer {
       return
     }
     if (indices === this.uploadedIndices) return
-    const next = this.asyncUploads ? this.preparedIndices.buffer :
+    const next = this.preparedIndices && this.preparedIndices.source === indices ? this.preparedIndices.buffer :
       this.allocateResources('indices', resources => resources.buffer(this.gl.ELEMENT_ARRAY_BUFFER, indices))
     this.preparedIndices = null
     if (this.indexBuffer) this.gl.deleteBuffer(this.indexBuffer)
@@ -2784,14 +2806,14 @@ class TerraWebGlRenderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     }, atmosphere.rgba.byteLength)
-    return publish ? this.stageResources('atmosphere texture', build, publish) :
+    return publish ? this.stageResources('atmosphere texture', {bytes: atmosphere.rgba.byteLength, objects: 1}, build, publish) :
       this.allocateResources('atmosphere texture', build)
   }
 
   uploadTexture(image, width, height, publish, cancel) {
-    this.performanceStats.textureUploads += 1
     const gl = this.gl
-    this.stageResources('imagery texture', resources => resources.texture(() => {
+    return this.stageResources('imagery texture', {bytes: textureByteSize(width, height), objects: 1}, resources => resources.texture(() => {
+      this.performanceStats.textureUploads += 1
       // Surface-mesh V=0 is north; preserving the source's top row keeps rows aligned.
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image)
@@ -3049,6 +3071,7 @@ class TerraWebGlRenderer {
         memory: this.resourceLedger.stats(),
         gpuUpload: {
           asynchronous: this.asyncUploads,
+          budget: this.lastUploadBudget || null,
           pending: Boolean(this.pendingUploadBatch),
           bytes: this.pendingUploadBatch ? this.pendingUploadBatch.items.reduce((n, item) => n + item.prepared.bytes, 0) : 0,
           waitMs: this.pendingUploadBatch ? monotonicNow() - this.pendingUploadBatch.startedAt : 0

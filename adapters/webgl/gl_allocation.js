@@ -1,5 +1,34 @@
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 
+// Submission work, separate from resident-memory admission. A single larger
+// asset may run alone so a legal source tile/mesh cannot be starved forever.
+class UploadBudget {
+  constructor(maximumBytes = 512 * 1024, maximumObjects = 8) {
+    if (![maximumBytes, maximumObjects].every(value => Number.isSafeInteger(value) && value > 0)) {
+      throw new Error('GPU upload limits must be positive integers')
+    }
+    this.maximumBytes = maximumBytes
+    this.maximumObjects = maximumObjects
+    this.bytes = this.objects = this.largestBytes = this.largestObjects = this.deferred = 0
+  }
+
+  fits(bytes, objects, single = true) {
+    return this.bytes + bytes <= this.maximumBytes && this.objects + objects <= this.maximumObjects ||
+      single && this.bytes === 0 && this.objects === 0
+  }
+
+  take(bytes, objects) {
+    if (![bytes, objects].every(value => Number.isSafeInteger(value) && value >= 0)) {
+      throw new Error('GPU upload cost is invalid')
+    }
+    if (!this.fits(bytes, objects)) { ++this.deferred; return false }
+    this.bytes += bytes; this.objects += objects
+    this.largestBytes = Math.max(this.largestBytes, bytes)
+    this.largestObjects = Math.max(this.largestObjects, objects)
+    return true
+  }
+}
+
 // WebGL allocation failures do not throw. Validate new objects before publishing
 // them to a cache; a failed batch owns and deletes every object it created.
 // WebGL2 batches can wait for a fence across display callbacks before validation.
@@ -37,10 +66,11 @@ function prepareGl(gl, label, build) {
 }
 
 class GlAllocationBatch {
-  constructor(gl, onValidation) {
+  constructor(gl, onValidation, budget) {
     this.gl = gl
     this.onValidation = onValidation
     this.items = []
+    this.budget = budget
   }
 
   defer() {
@@ -63,11 +93,13 @@ class GlAllocationBatch {
     return true
   }
 
-  stage(label, build, publish, cancel) {
+  stage(label, build, publish, cancel, cost) {
+    if (this.budget && !this.budget.take(cost.bytes, cost.objects)) { cancel(); return false }
     let prepared
     try { prepared = prepareGl(this.gl, label, build) }
     catch (error) { cancel(); throw error }
     this.items.push({label, prepared, publish, cancel})
+    return true
   }
 
   commit() {
@@ -106,4 +138,4 @@ function allocateGl(gl, label, build, onValidation) {
   } catch (error) { batch.cancel(); throw error }
 }
 
-module.exports = { allocateGl, GlAllocationBatch }
+module.exports = { allocateGl, GlAllocationBatch, UploadBudget }
