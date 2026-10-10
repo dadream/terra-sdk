@@ -326,7 +326,7 @@ class TerraGlobeRuntime {
     this.lastSurface = null
     this.meshFrames = new MeshFrames()
     this.meshReceipts = new MeshReceipts(this.meshFrames, () => this.abi,
-      error => this.diagnostic('mesh_retirement_failed', {message: error.message}))
+      error => this.diagnostic('mesh_retention_failed', {message: error.message}))
     this.terrainEpoch = new TerrainEpoch()
     this.presentedFrame = null
     this.presentedSurface = null
@@ -397,7 +397,7 @@ class TerraGlobeRuntime {
         })
       },
       onSurfaceSubmitted: (surface, partial) => {
-        if (partial) this.meshReceipts.retire(surface.frame.sequence, surface.meshResources)
+        if (partial) this.meshReceipts.retain(surface.frame.sequence, surface.draws)
       },
       createPartitionTask: (this.options.workerUrl &&
         (this.options.workerFactory || typeof Worker !== 'undefined')) ||
@@ -597,12 +597,12 @@ class TerraGlobeRuntime {
     if (this.abi && this.abi.isWorker) {
       return ['loadManifest', 'setViewport', 'setCamera', 'step', 'getCameraSnapshot',
         'advanceTerrain', 'submitRecord', 'failRecord', 'retryRecord', 'destroy',
-        'retireMeshes', 'presentFrame', 'discardFrame']
+        'retainMeshes', 'presentFrame', 'discardFrame']
     }
     const methods = ['loadManifest', 'setViewport', 'setCamera', 'updateStep',
       'getUpdateState', 'getMeshResources', 'copyMeshResource', 'getRequests',
       'getIndices', 'getCameraSnapshot', 'submitRecord', 'failRecord',
-      'retryRecord', 'advanceTerrain', 'retireMeshes', 'presentFrame', 'destroy']
+      'retryRecord', 'advanceTerrain', 'retainMeshes', 'presentFrame', 'destroy']
     if (this.manifest && this.manifest.transform === 'cylindrical') {
       methods.splice(3, 0, 'setGlobeTarget')
     }
@@ -1524,7 +1524,7 @@ class TerraGlobeRuntime {
       recordTiming(this.performanceStats.frameRead,
         monotonicNow() - phaseStartedAt)
       this.lastFrame = frame
-      this.lastSurface = meshFrame
+      this.lastSurface = {selectionViewRevision: meshFrame.selectionViewRevision, updateState: meshFrame.updateState}
       phaseStartedAt = monotonicNow()
       const presentation = {
         camera: this.abi.getCameraSnapshot(),
@@ -1633,7 +1633,8 @@ class TerraGlobeRuntime {
       this.presentedFrame = this.meshFrames.presented.frame
       if (this.cameraPreviewDirty) this.presentedFrame = Object.assign({},
         this.presentedFrame, this.abi.getCameraSnapshot())
-      this.presentedSurface = this.meshFrames.presented
+      this.presentedSurface = {selectionViewRevision: this.meshFrames.presented.selectionViewRevision,
+        updateState: this.meshFrames.presented.updateState}
       if (this.refreshPending) {
         this.refreshPending = false
         this.scheduleRefresh()

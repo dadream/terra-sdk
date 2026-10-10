@@ -294,9 +294,9 @@ int main(int argc, char** argv) {
                             }),
             "planar level two dependency requests changed");
 
-    require_ok(terra_set_planar_level(context.get(), 1U), "return to fine retirement fixture");
-    require_ok(terra_update(context.get(), 0.005F), "publish fine retirement fixture");
-    require_ok(terra_get_frame(context.get(), &tilted), "read fine retirement fixture");
+    require_ok(terra_set_planar_level(context.get(), 1U), "return to fine retention fixture");
+    require_ok(terra_update(context.get(), 0.005F), "publish fine retention fixture");
+    require_ok(terra_get_frame(context.get(), &tilted), "read fine retention fixture");
     const auto previous_meshes = copy_vector(context.get(), terra_get_mesh_resources,
                                              "old planar mesh resources");
     terra_frame_receipt_v2 receipt{};
@@ -309,42 +309,59 @@ int main(int argc, char** argv) {
     const auto candidate_meshes = copy_vector(context.get(), terra_get_mesh_resources,
                                               "candidate planar mesh resources");
     require(candidate_meshes.size() == 2U && previous_meshes.size() == 4U,
-            "retirement fixture did not coarsen topology");
+            "retention fixture did not coarsen topology");
     const std::uint32_t old_id = previous_meshes.front().resource_id;
     const std::uint32_t candidate_id = candidate_meshes.front().resource_id;
-    require(terra_retire_meshes(context.get(), &receipt, &old_id, 1U) == TERRA_STATUS_INVALID_STATE,
-            "retirement accepted a stale sequence");
+    require(terra_retain_meshes(context.get(), &receipt, &old_id, 1U) == TERRA_STATUS_INVALID_STATE,
+            "retention accepted a stale sequence");
     terra_frame_v1 coarse{};
     coarse.struct_size = sizeof(coarse);
     require_ok(terra_get_frame(context.get(), &coarse), "read coarse candidate");
     receipt.sequence = coarse.sequence;
-    require(terra_retire_meshes(context.get(), nullptr, &old_id, 1U) == TERRA_STATUS_INVALID_ARGUMENT &&
-            terra_retire_meshes(nullptr, &receipt, &old_id, 1U) == TERRA_STATUS_INVALID_ARGUMENT &&
-            terra_retire_meshes(context.get(), &receipt, nullptr, 1U) == TERRA_STATUS_INVALID_ARGUMENT,
-            "retirement accepted invalid pointers");
+    require(terra_retain_meshes(context.get(), nullptr, &old_id, 1U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_retain_meshes(nullptr, &receipt, &old_id, 1U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_retain_meshes(context.get(), &receipt, nullptr, 1U) == TERRA_STATUS_INVALID_ARGUMENT,
+            "retention accepted invalid pointers");
     const std::uint32_t duplicate[] = {old_id, old_id};
-    const std::uint32_t mixed[] = {old_id, candidate_id};
+    const std::uint32_t mixed[] = {std::min(old_id, candidate_id), std::max(old_id, candidate_id)};
     const std::uint32_t unknown[] = {old_id, 0xffffffffU};
-    const std::uint32_t reversed[] = {previous_meshes[1].resource_id, old_id};
-    require(terra_retire_meshes(context.get(), &receipt, duplicate, 2U) == TERRA_STATUS_INVALID_ARGUMENT &&
-            terra_retire_meshes(context.get(), &receipt, reversed, 2U) == TERRA_STATUS_INVALID_ARGUMENT &&
-            terra_retire_meshes(context.get(), &receipt, mixed, 2U) == TERRA_STATUS_INVALID_STATE &&
-            terra_retire_meshes(context.get(), &receipt, unknown, 2U) == TERRA_STATUS_INVALID_STATE,
-            "retirement accepted duplicate, candidate or unknown IDs");
-    require_ok(terra_retire_meshes(context.get(), &receipt, nullptr, 0U), "empty retirement");
-    require_ok(terra_retire_meshes(context.get(), &receipt, &old_id, 1U),
-               "valid local retirement after invalid atomic batches");
-    require(terra_retire_meshes(context.get(), &receipt, &old_id, 1U) == TERRA_STATUS_INVALID_STATE,
-            "locally retired mesh still belongs to the display owner");
-    require(terra_get_mesh_position_view(context.get(), previous_meshes[1].resource_id) != nullptr &&
+    const std::uint32_t reversed[] = {mixed[1], mixed[0]};
+    require(terra_retain_meshes(context.get(), &receipt, duplicate, 2U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_retain_meshes(context.get(), &receipt, reversed, 2U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_retain_meshes(context.get(), &receipt, unknown, 2U) == TERRA_STATUS_INVALID_STATE,
+            "retention accepted duplicate, unordered or unknown IDs");
+    require_ok(terra_retain_meshes(context.get(), &receipt, mixed, 2U),
+               "retain old and newly submitted meshes after invalid atomic batches");
+    terra_frame_v1 after_retention{};
+    after_retention.struct_size = sizeof(after_retention);
+    require_ok(terra_get_frame(context.get(), &after_retention), "candidate after local retention");
+    require(after_retention.sequence == coarse.sequence && after_retention.draw_count == coarse.draw_count,
+            "mixed display ownership acknowledged or changed the complete candidate");
+
+    // Replace the unacknowledged candidate. Neither mixed display resource is
+    // in this unavailable level-two cut; both must have independent ownership.
+    require_ok(terra_set_planar_level(context.get(), 2U), "advance beyond mixed display");
+    require_ok(terra_update(context.get(), 0.005F), "replace unsubmitted candidate");
+    terra_frame_v1 successor{};
+    successor.struct_size = sizeof(successor);
+    require_ok(terra_get_frame(context.get(), &successor), "read successor");
+    std::size_t successor_count = 1U;
+    require_ok(terra_get_mesh_resources(context.get(), nullptr, 0U, &successor_count),
+               "read empty successor resources");
+    require(successor_count == 0U, "retention fixture unexpectedly loaded level two");
+    receipt.sequence = successor.sequence;
+    require_ok(terra_retain_meshes(context.get(), &receipt, mixed, 2U),
+               "a mixed display must survive candidate replacement");
+    require(terra_get_mesh_position_view(context.get(), old_id) != nullptr &&
             terra_get_mesh_position_view(context.get(), candidate_id) != nullptr,
-            "local retirement released an unsubmitted neighbour or candidate");
-    terra_frame_v1 after_retirement{};
-    after_retirement.struct_size = sizeof(after_retirement);
-    require_ok(terra_get_frame(context.get(), &after_retirement), "candidate after local retirement");
-    require(after_retirement.sequence == coarse.sequence && after_retirement.draw_count == coarse.draw_count,
-            "local retirement published a different frame");
-    require_ok(terra_present_frame(context.get(), &receipt), "complete coarse frame receipt");
+            "mixed ownership lost old or new geometry");
+    const auto dropped = previous_meshes[1].resource_id;
+    require(terra_retain_meshes(context.get(), &receipt, &dropped, 1U) == TERRA_STATUS_INVALID_STATE,
+            "an idle cached resource was mistaken for a display-owned mesh");
+    require_ok(terra_retain_meshes(context.get(), &receipt, nullptr, 0U), "release mixed display");
+    require(terra_retain_meshes(context.get(), &receipt, &old_id, 1U) != TERRA_STATUS_OK,
+            "released display ownership was resurrected");
+    require_ok(terra_present_frame(context.get(), &receipt), "complete successor frame receipt");
 
     std::cout << "schema=terra.c_api.planar.v1\n";
     std::cout << "draw_count=" << draws.size() << '\n';

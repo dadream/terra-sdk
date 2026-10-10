@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 8U
+#define TERRA_C_API_VERSION 9U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -169,7 +169,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 8. */
+/* Incremental update record layout; independently versioned within ABI 9. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -394,12 +394,12 @@ const float* terra_get_mesh_texture_view(const terra_context* context,
                                         uint32_t resource_id);
 terra_status terra_present_frame(terra_context* context,
                                  const terra_frame_receipt_v2* receipt);
-/* After a successful local replacement submission, release these IDs from
- * the previous display owner. The receipt names the current candidate; IDs
- * must be positive, strictly increasing, previously presented and absent from
- * the candidate. Invalid batches change no ownership. Idle cache residency is independent of display
- * ownership. This does not acknowledge the complete candidate frame. */
-terra_status terra_retire_meshes(terra_context* context,
+/* Replace display ownership with exactly these submitted mesh IDs, drawn from
+ * the current candidate and/or previous display owner. IDs must be positive and
+ * strictly increasing. Validate the complete set before changing ownership.
+ * This can retain a mixed cut independently of future candidate publication;
+ * it does not acknowledge the complete candidate frame. Empty releases display. */
+terra_status terra_retain_meshes(terra_context* context,
                                  const terra_frame_receipt_v2* receipt,
                                  const uint32_t* resource_ids, size_t count);
 size_t terra_sizeof_imagery_options_v4(void);

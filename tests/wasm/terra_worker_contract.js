@@ -38,11 +38,11 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v2', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v3', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
-    const verifyRetirement = require('./mesh_retirement_contract')
-    await verifyRetirement(oracle, false)
-    await verifyRetirement(client, true)
+    const verifyRetention = require('./mesh_retention_contract')
+    await verifyRetention(oracle, false)
+    await verifyRetention(client, true)
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
     client.setViewport(1280, 720, Math.PI / 6)
@@ -252,7 +252,7 @@ async function main() {
     await waitFor('Runtime did not settle its initial Worker cut', () =>
       runtime.lastFrame && runtime.lastFrame.decisionsComplete && runtime.presentedSurface &&
       !runtime.refreshing && !runtime.meshFrames.candidate)
-    assert(runtime.presentedSurface.resources.size > 0)
+    assert(runtime.meshFrames.presented.resources.size > 0)
     assert(renderer.frames.some(entry => entry.frame.drawCount > 0 && !entry.frame.coverageComplete),
       'The delayed root fixture must exercise a populated incomplete coverage candidate')
     assert.strictEqual(runtime.meshFrames.presented.updateState.legacyBufferBytes, 0)
@@ -285,7 +285,7 @@ async function main() {
     renderer.hold = false
     runtime.resume()
     await waitFor('Real submission did not release the candidate after model advancement', () =>
-      runtime.presentedSurface && runtime.presentedSurface.frame.sequence >= heldSequence &&
+      runtime.presentedFrame && runtime.presentedFrame.sequence >= heldSequence &&
       !runtime.refreshing && !runtime.meshFrames.candidate)
     runtime.setInteractionActive(true)
     const beforeStale = renderer.frames.length

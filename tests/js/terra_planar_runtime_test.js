@@ -88,7 +88,7 @@ class FakeAbi {
   getMeshResources() { return [] }
   copyMeshResource() { throw new Error('No mesh resources in this fixture') }
   presentFrame() {}
-  retireMeshes() {}
+  retainMeshes() {}
 
   getIndices() { return new Uint16Array(0) }
   submitRecord() { this.submitted = true }

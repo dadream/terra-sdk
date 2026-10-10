@@ -1,5 +1,5 @@
 // Ordered receipts keep native, Worker and host ownership in step. At most one
-// retirement is in flight and one newer display snapshot is pending. Full frame
+// retention is in flight and one newer display snapshot is pending. Full frame
 // acknowledgement follows them; a reset invalidates all completions in flight.
 class MeshReceipts {
   constructor(frames, owner, onError) {
@@ -26,24 +26,20 @@ class MeshReceipts {
     return result
   }
 
-  retire(sequence, resources) {
-    this.pending = {sequence, retained: new Set(resources.keys())}
+  retain(sequence, draws) {
+    this.pending = {sequence, draws: draws.slice()}
     if (this.flushing) return this.flushing
     const generation = this.generation
     const result = this.enqueue(async (owner, valid) => {
       try {
         while (this.pending && valid()) {
-          const {sequence, retained} = this.pending
+          const {sequence, draws} = this.pending
           this.pending = null
-          const candidate = this.frames.candidate, displayed = this.frames.presented
-          if (!candidate || candidate.frame.sequence !== sequence || !displayed) continue
-          const ids = Array.from(displayed.resources.keys()).filter(id =>
-            !retained.has(id) && !candidate.resources.has(id))
-          if (!ids.length) continue
-          this.frames.validateRetirement(sequence, ids)
-          await owner.retireMeshes(sequence, ids)
+          if (!this.frames.candidate || this.frames.candidate.frame.sequence !== sequence) continue
+          const prepared = this.frames.prepareRetention(sequence, draws)
+          await owner.retainMeshes(sequence, draws)
           if (!valid()) return false
-          this.frames.retire(sequence, ids)
+          this.frames.commitRetention(prepared)
         }
         return true
       } finally {

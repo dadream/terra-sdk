@@ -327,7 +327,7 @@ class TerraAbi {
     }
     const functions = ['terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
-      'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retire_meshes']
+      'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retain_meshes']
       .concat(Object.values(sizes).map(value => value[0]))
     functions.forEach(name => common.invariant(typeof this.exports[name] === 'function',
       `Missing Terra incremental ABI function: ${name}`))
@@ -643,11 +643,12 @@ class TerraAbi {
     this.meshReceipt('terra_present_frame', sequence)
   }
 
-  retireMeshes(sequence, ids) {
-    common.invariant(Array.isArray(ids) && new Set(ids).size === ids.length &&
+  retainMeshes(sequence, draws) {
+    const ids = Array.from(new Set(draws.map(draw => draw.resourceId)))
+    common.invariant(
       ids.every(id => Number.isInteger(id) && id > 0 && id <= 0xffffffff),
-    'Mesh retirement IDs are invalid')
-    this.meshReceipt('terra_retire_meshes', sequence, ids.slice().sort((a, b) => a - b))
+    'Mesh retention IDs are invalid')
+    this.meshReceipt('terra_retain_meshes', sequence, ids.slice().sort((a, b) => a - b))
   }
 
   meshReceipt(name, sequence, ids = []) {

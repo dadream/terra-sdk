@@ -5,7 +5,7 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
 
 // The same real mesh lifetime contract runs directly in Wasm and over a Worker.
-module.exports = async function verifyRetirement(abi, worker) {
+module.exports = async function verifyRetention(abi, worker) {
   const frames = new MeshFrames(), errors = []
   const receipts = new MeshReceipts(frames, () => abi, e => errors.push(e))
   const manifest = {formatVersion: 1, patchDimension: 64, transform: 'planar',
@@ -36,30 +36,38 @@ module.exports = async function verifyRetirement(abi, worker) {
   const cut = await read(), sequence = cut.frame.sequence
   assert.strictEqual(cut.draws.length, 2)
   assert(previous.every(id => !cut.resources.has(id)), 'Fixture did not replace the old topology')
-  await assert.rejects(async () => abi.retireMeshes(sequence, [previous[0], cut.draws[0].resourceId]))
-  await assert.rejects(async () => abi.retireMeshes(sequence - 1, [previous[0]]))
-  const displayed = new Map([...frames.presented.resources, ...cut.resources])
-  displayed.delete(previous[0])
-  assert(await receipts.retire(sequence, displayed))
+  const displayed = frames.presented.draws.slice(1).concat(cut.draws.slice(0,1))
+  await assert.rejects(async () => abi.retainMeshes(sequence, [{resourceId:0xffffffff}]))
+  await assert.rejects(async () => abi.retainMeshes(sequence - 1, displayed))
+  assert(await receipts.retain(sequence, displayed))
   assert.strictEqual(errors.length, 0)
   assert(!frames.resources.has(previous[0]) && frames.resources.has(previous[1]))
-  assert(frames.candidate === cut && frames.presented.frame.sequence < sequence)
-  await assert.rejects(async () => abi.retireMeshes(sequence, [previous[0]]),
-    worker ? /previously presented/ : /Terra status 2/)
-  if (worker) {
-    const cells = [{key: 'whole', bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}}]
-    assert.strictEqual(await abi.createPartitionTask(previous[0], cells, 8 * 1024 * 1024).promise, null,
-      'Worker retained a released CPU mesh')
-    assert((await abi.createPartitionTask(previous[1], cells, 8 * 1024 * 1024).promise).length > 0,
-      'Worker released an unsubmitted neighbour')
-  } else {
-    assert.deepStrictEqual(abi.getMeshResources(), cut.draws, 'Local receipt mutated the candidate')
-  }
-  assert(await receipts.present(sequence))
-  assert.strictEqual(frames.resources.size, 2)
+  assert(frames.candidate === cut && frames.presented.partial)
+  await assert.rejects(async () => abi.retainMeshes(sequence, [{resourceId:previous[0]}]),
+    worker ? /presentation owner/ : /Terra status 2/)
+  if (worker) await abi.discardFrame(sequence)
+  frames.discard(sequence)
+  const mixed = Array.from(frames.resources.keys()).sort((a,b)=>a-b)
+  assert.deepStrictEqual(mixed, displayed.map(d=>d.resourceId).sort((a,b)=>a-b))
+
   await abi.setPlanarLevel(1)
   const returned = await read()
   assert.strictEqual(returned.draws.length, 4)
-  assert.strictEqual(returned.additions.length, 4, 'Returning to an evicted host cut skipped its transfer')
+  assert.strictEqual(returned.additions.length, 1, 'Mixed presentation lost its retained CPU resources')
+  assert(await receipts.retain(returned.frame.sequence, displayed),
+    'A candidate replacement lost the previously submitted new mesh')
+  const newId = cut.draws[0].resourceId
+  assert(!returned.resources.has(newId) && frames.presented.resources.has(newId))
+  if (worker) {
+    const cells = [{key:'whole',bounds:{minimumU:0,maximumU:1,minimumV:0,maximumV:1}}]
+    assert((await abi.createPartitionTask(newId,cells,8*1024*1024).promise).length>0,
+      'Worker released a displayed mesh with its discarded candidate')
+  } else {
+    assert(abi.copyMeshResource(cut.draws[0]).positions.length>0,
+      'Native owner released a displayed mesh with its discarded candidate')
+  }
   assert(await receipts.present(returned.frame.sequence))
+  assert.strictEqual(frames.resources.size, 4)
+  await assert.rejects(async()=>abi.retainMeshes(returned.frame.sequence,displayed),
+    worker ? /Stale mesh retention/ : /Terra status 2/)
 }

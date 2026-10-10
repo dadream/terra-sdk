@@ -123,7 +123,7 @@ class FakeAbi {
   getMeshResources() { return [] }
   copyMeshResource() { throw new Error('No mesh resources in this fixture') }
   presentFrame() {}
-  retireMeshes() {}
+  retainMeshes() {}
 
   getIndices() {
     return new Uint16Array(0)
@@ -577,7 +577,7 @@ async function testFailedWorkerAdoption() {
 
 async function testResourceContract() {
   for (const name of ['updateStep', 'getUpdateState', 'getMeshResources', 'copyMeshResource',
-    'advanceTerrain', 'retireMeshes', 'presentFrame']) {
+    'advanceTerrain', 'retainMeshes', 'presentFrame']) {
     const abi = new FakeAbi()
     abi[name] = undefined
     let renderer

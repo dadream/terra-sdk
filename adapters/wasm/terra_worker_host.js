@@ -108,7 +108,7 @@ class TerrainWorkerHost {
         // Priority-only work can continue in the background without another GPU
         // receipt for the same content and camera. Keep each native batch bounded
         // and stop as soon as a new mesh, view, or request needs publication.
-        for (let round = 1; round < 8 && Date.now() - batchStarted < 4 && displayed && result.updateState.budgetExhausted &&
+        for (let round = 1; round < 8 && Date.now() - batchStarted < 4 && displayed && !displayed.partial && result.updateState.budgetExhausted &&
           !result.frame.requestCount && result.updateState.meshRevision === displayed.updateState.meshRevision &&
           result.frame.projectionView.every((v, i) => v === displayed.frame.projectionView[i]) &&
           result.frame.cameraPosition.every((v, i) => v === displayed.frame.cameraPosition[i]); ++round) {
@@ -249,10 +249,10 @@ class TerrainWorkerHost {
         } : null)
       } catch (error) { this.imageryJob = null; throw error }
     }
-    if (message.type === 'retire') {
-      this.frames.validateRetirement(message.sequence, message.ids)
-      this.abi.retireMeshes(message.sequence, message.ids)
-      this.frames.retire(message.sequence, message.ids)
+    if (message.type === 'retain') {
+      const prepared = this.frames.prepareRetention(message.sequence, message.draws)
+      this.abi.retainMeshes(message.sequence, message.draws)
+      this.frames.commitRetention(prepared)
       return true
     }
     if (message.type === 'present') {
@@ -623,7 +623,7 @@ function install(scope, options) {
     try {
       const started = Date.now()
       while (controls.length) {
-        const urgent = controls.findIndex(m => ['retire', 'present', 'discard'].includes(m.type))
+        const urgent = controls.findIndex(m => ['retain', 'present', 'discard'].includes(m.type))
         await respond(controls.splice(urgent < 0 ? 0 : urgent, 1)[0])
         if (Date.now() - started >= 4) break
       }
@@ -676,7 +676,7 @@ function install(scope, options) {
       if (message.revision === host.latestViewRevision) host.latestView = message
       return
     }
-    const control = ['retire', 'present', 'discard'].includes(message.type) ||
+    const control = ['retain', 'present', 'discard'].includes(message.type) ||
       message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere'].includes(message.method)
     ;(control ? controls : work).push(message)
     pump()

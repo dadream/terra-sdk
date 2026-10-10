@@ -46,15 +46,16 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 8 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 9 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v2` initialization handshake, including finite
-  partition-output credits and model-free projection metadata. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 8.
+  ends require the `terra.worker.v3` initialization handshake, including finite
+  partition-output credits, model-free projection metadata and exact mixed-cut
+  retention receipts. A mismatched or unversioned Worker is rejected;
+  this JavaScript protocol is independent of C ABI 9.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -66,6 +67,16 @@ by `terra_alloc` must be released with `terra_free`. The application owns input
 buffers, network cancellation, WebGL objects, credentials, and retry policy.
 Context methods are not documented as thread-safe; serialize access per
 `terra_context`.
+
+`terra_retain_meshes` atomically replaces the display owner's mesh set with the
+IDs actually submitted, drawn from the current candidate and previous display.
+It can hold a mixed old/new cut across candidate replacement. It does not
+acknowledge the whole candidate; `terra_present_frame` does that separately.
+Invalid or stale retention batches leave ownership intact, and an empty batch
+releases the display owner. Cached resources without either owner cannot be
+re-admitted by a retention receipt. JavaScript `retainMeshes` carries the actual
+draw descriptors; the Wasm adapter deduplicates and sorts their resource IDs.
+The preceding retirement API and Worker protocol are removed, without aliases.
 
 ## Cache And Network Policy
 

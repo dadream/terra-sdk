@@ -36,30 +36,33 @@ class MeshFrames {
     return true
   }
 
-  validateRetirement(sequence, ids) {
-    common.invariant(this.candidate && this.candidate.frame.sequence === sequence,
-      'Stale mesh retirement')
-    common.invariant(Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(id =>
-      Number.isInteger(id) && id > 0 && id <= 0xffffffff && this.presented &&
-      this.presented.resources.has(id) && !this.candidate.resources.has(id)),
-    'Retirement must name only previously presented meshes outside the candidate')
+  prepareRetention(sequence, draws) {
+    const candidate = this.candidate, previous = this.presented
+    common.invariant(candidate && candidate.frame.sequence === sequence && Array.isArray(draws),
+      'Stale mesh retention')
+    const resources = new Map()
+    draws.forEach(draw => {
+      const id = draw.resourceId
+      const resource = candidate.resources.get(id) || previous && previous.resources.get(id)
+      common.invariant(resource, 'Retained mesh has no presentation owner')
+      resources.set(id, resource)
+    })
+    return {candidate, surface: Object.assign({}, candidate, {
+      draws: draws.slice(), resources, additions: [], partial: true})}
   }
 
-  retire(sequence, ids) {
-    this.validateRetirement(sequence, ids)
-    if (!ids.length) return
-    const retired = new Set(ids), presented = this.presented
-    // Existing immutable work snapshots keep their map until they finish.
-    // Replacing this owner's map must not invalidate an imagery/partition job.
-    presented.resources = new Map(presented.resources)
-    ids.forEach(id => {
-      const resource = presented.resources.get(id)
-      this.retiredBytes += resource.positions.byteLength + resource.textureUv.byteLength
-      ++this.retiredCount
-      presented.resources.delete(id)
+  commitRetention(prepared) {
+    common.invariant(this.candidate === prepared.candidate, 'Stale mesh retention')
+    const surface = prepared.surface
+    if (this.presented) this.presented.resources.forEach((resource, id) => {
+      if (!surface.resources.has(id)) {
+        this.retiredBytes += resource.positions.byteLength + resource.textureUv.byteLength
+        ++this.retiredCount
+      }
     })
-    presented.draws = presented.draws.filter(draw => !retired.has(draw.resourceId))
-    presented.additions = presented.additions.filter(resource => !retired.has(resource.resourceId))
+    // The exact mixed cut owns old and new resources. Keep immutable jobs' maps
+    // intact; a later candidate can be discarded without losing this display.
+    this.presented = surface
     this.prune()
   }
 

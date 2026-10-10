@@ -1599,3 +1599,102 @@ Worker and Wasm artifacts match the checked worktree. Test-owned browsers,
 containers, profiles and the temporary display were removed. No application or
 service deployment to 49 occurred. Evidence is under
 `viewer_verify_output/handoff_preparation/`.
+
+
+## Exact ownership of a mixed terrain display
+
+The next publication step needs to supersede obsolete preparation without losing
+already displayed local replacements. The previous partial receipt could only
+remove old resources from the prior display owner. Newly submitted candidate
+resources still belonged only to that candidate. Discarding it would therefore
+lose independent ownership of part of the actual mixed display in native,
+Worker and host registries. Holding the entire old candidate indefinitely hid
+this missing lifetime contract behind the complete-frame barrier.
+
+ABI 9 replaces `terra_retire_meshes` with `terra_retain_meshes`. A receipt names
+the current candidate and the exact set of submitted resource IDs. The set may
+combine previous display resources with candidate resources. Native validates
+positive sorted unique IDs and selects shared resources into a temporary vector;
+it swaps display ownership only after the complete set is valid. Cached but
+unowned resources cannot be resurrected through a receipt. Empty retention
+releases display ownership. Full `terra_present_frame` remains a distinct
+acknowledgement. This changes semantics and removes the old API rather than
+adding compatibility wrappers.
+
+The Worker protocol is `terra.worker.v3`. Host/Worker `MeshFrames` prepare a new
+immutable mixed display snapshot before changing the native owner, then commit
+it after acknowledgement. Actual draw descriptors preserve coverage roles;
+the Wasm adapter deduplicates and sorts only the native resource IDs. Ongoing
+imagery and partition jobs keep their previous snapshots. Ordered `MeshReceipts`
+still allows one local RPC and one coalesced newer set, ahead of a complete
+receipt. Reset invalidates late completions. Statistics no longer retain the
+full last/prepared and presented mesh packets. A partial display is explicitly
+marked so the Worker's priority-only publication shortcut cannot mistake it for
+a fully acknowledged candidate.
+
+Native, direct Wasm and real Worker contracts replace a fine planar cut with a
+mixed fine/coarse display, discard or replace the unacknowledged candidate, and
+then prove that both kinds of displayed mesh remain owned. They reject stale,
+unknown, duplicate/unordered native IDs and cached-but-unowned IDs atomically.
+The Worker path requests a partition from a retained coarse mesh absent from the
+successor candidate; the direct path reads that native mesh. The successor only
+transfers the one fine resource not already held by the mixed display. Final
+acknowledgement releases the remaining old ownership. Host contracts additionally
+cover immutable jobs, coalescing, ordering, RPC failure and Worker generation reset.
+
+A separate offline audit corrects the preceding coarse-admission proposal.
+Desktop `grid_diamond_graph_incore::diamond_projected_error` and SDK `lod.cpp`
+both estimate projected sampling spacing from bounding-box area, patch dimension
+and distance; this is not a height residual. The existing root-only Wasm fixture
+at camera distance 19,509,657 m gives priority 0.00750045 against threshold
+0.00103553, about 7.2 times larger. Even at 50,000,000 m the priority is 0.00276716.
+A strict root-error check therefore cannot by itself admit normal global-view
+fallback promptly, while relaxing it does not prove adequate terrain height.
+Root coverage must remain a hole-filling fallback, without blindly replacing
+already displayed fine geometry. The audit does not change LOD thresholds.
+
+This increment establishes ownership across candidate replacement; it does
+**not** yet enable that replacement in the running Web refresh loop. The next
+step must coordinate pending receipts, renderer preparation, shared boundaries,
+imagery jobs and production budgets before allowing a bounded successor.
+Single-candidate handoff and coarse admission's dependence on imagery remain
+open. Managed payload counters still exclude native/Worker/host mesh ownership;
+retired array counters describe released owners, not total memory freed.
+
+
+The final frozen sources passed the full native build and 16 baseline CTests,
+the full integration baseline including 27 SDK tests and viewer/nav3d checks,
+source/distributed JavaScript and real Wasm/Worker contracts, reproducible Wasm,
+installed package consumers and the automated release gate. Compiler logs have
+zero warnings. Real WebGL passed 178 checks in 189.233 seconds. The first two
+baseline attempts exposed test-only assumptions (a helper requiring a nonempty
+resource list, and an old ABI constant); both were corrected before the final
+full pass. Core size is 523,947 bytes under the unchanged 524,288-byte cap;
+Wasm is 178,941 bytes, ABI 9, SHA-256
+`eea4e079ac47616c4148bde8f3590b3a60f89b834186dff7bd4a82c5f119ef5c`.
+
+The local service was rebuilt with matching browser, Worker and Wasm artifacts.
+The bounded roam/flight/oblique replay reported zero blank/missing samples and
+21/4/13 terrain publications. The host recorded 16 successful mixed-owner
+commits with 60 resource additions relative to each immediately previous owner;
+these are summed additions, not unique scene regions or independent replacements.
+The local owner released 24 mesh references (1,029,600 position/UV array bytes).
+No retained allocation, rendering or receipt failure appeared. Four retained
+terrain HTTP 404 diagnostics remain a data/service concern.
+
+Camera-to-submit P95 was 81.6/398.9/56.8 ms. Sampled maximum handoff wait was
+2.454/4.257/1.087 seconds. Selection caught up in 1.152 seconds; imagery needed
+a further 18.095 seconds to reach 1.1603 px against the 1.25-px target. Terrain
+remained budget limited. Managed payload high-water was 146,095,333 bytes, not
+total process memory. Ownership/upload allowance checks passed. These software
+GL replays are regression evidence with uncontrolled cache and scheduling
+variation; they prove neither a general performance gain nor industrial
+smoothness. State coverage and a final screenshot also cannot establish absence
+of every transient pixel artifact.
+
+The manual systemd service remains active on port 18766 with linger enabled.
+All test-owned browser processes, containers, profiles and the temporary display
+were removed, verified through local control-plane state. No deployment to 49
+occurred. Evidence is under `viewer_verify_output/mixed_presentation/`; the
+root-admission audit is under `viewer_verify_output/terrain_admission_audit/`.
+The P0–P4 upgrade remains in progress.

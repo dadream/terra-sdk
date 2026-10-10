@@ -16,7 +16,7 @@ function fixture() {
   return frames
 }
 const ids = map => Array.from(map.keys()).sort((a, b) => a - b)
-const retained = values => new Map(values.map(id => [id, true]))
+const retained = values => values.map(resourceId => ({resourceId}))
 const deferred = () => {
   let resolve, reject
   const promise = new Promise((a, b) => {resolve = a; reject = b})
@@ -69,35 +69,44 @@ function testAdmission() {
 async function main() {
   testAdmission()
   const frames = fixture(), candidate = frames.candidate
-  const snapshot = Object.assign({}, frames.presented)
-  for (const [sequence, resources] of [[1, [1]], [2, [1, 4]], [2, [1, 99]],
-    [2, [1, 1]], [2, [0]], [2, [-1]], [2, [1.5]], [2, [0x100000000]]]) {
-    assert.throws(() => frames.retire(sequence, resources))
-    assert.deepStrictEqual(ids(frames.resources), [1, 2, 3, 4, 5, 6], 'Invalid retirement mutated ownership')
+  const snapshot = frames.presented
+  for (const [sequence, resources] of [[1, [1]], [2, [1, 99]],
+    [2, [0]], [2, [-1]], [2, [1.5]], [2, [0x100000000]]]) {
+    assert.throws(() => frames.prepareRetention(sequence, retained(resources)))
+    assert.deepStrictEqual(ids(frames.resources), [1, 2, 3, 4, 5, 6], 'Invalid retention mutated ownership')
   }
-  frames.retire(2, [1])
-  assert.deepStrictEqual(ids(frames.presented.resources), [2, 3, 4])
-  assert.deepStrictEqual(frames.presented.additions.map(r => r.resourceId), [2, 3, 4])
-  assert.deepStrictEqual(frames.presented.draws.map(r => r.resourceId), [2, 3, 4])
+  const prepared = frames.prepareRetention(2, retained([2,3,4,5]))
+  assert.strictEqual(frames.presented, snapshot, 'Preparation changed display ownership')
+  frames.commitRetention(prepared)
+  assert.deepStrictEqual(ids(frames.presented.resources), [2,3,4,5])
+  assert.deepStrictEqual(frames.presented.draws.map(r => r.resourceId), [2,3,4,5])
   assert(!frames.resources.has(1) && frames.candidate === candidate)
   assert.strictEqual(frames.retiredBytes, 60)
   assert.strictEqual(frames.retiredCount, 1)
-  assert.deepStrictEqual(ids(snapshot.resources), [1, 2, 3, 4], 'Display retirement invalidated an active immutable job')
+  assert.deepStrictEqual(ids(snapshot.resources), [1,2,3,4], 'Mixed presentation invalidated an active immutable job')
   assert.strictEqual(snapshot.draws.length, 4)
-  assert.throws(() => frames.retire(2, [1]), /previously presented/)
-  assert.strictEqual(frames.presented.frame.sequence, 1, 'Local receipt acknowledged the complete candidate')
+  assert.throws(() => frames.prepareRetention(2, retained([1])), /presentation owner/)
+  assert(frames.presented.partial, 'Local receipt acknowledged the complete candidate')
+  frames.discard(2)
+  assert.deepStrictEqual(ids(frames.resources), [2,3,4,5], 'Discarding a candidate lost its already displayed mesh')
+  assert.throws(() => frames.commitRetention(prepared), /Stale/)
+  frames.adopt(packet(3, [5,7], [7]))
+  frames.commitRetention(frames.prepareRetention(3, retained([2,3,5,7])))
+  assert.deepStrictEqual(ids(frames.resources), [2,3,5,7], 'A second mixed version lost its predecessor')
+  assert(frames.present(3))
+  assert.deepStrictEqual(ids(frames.resources), [5,7])
 
   const events = [], wait = deferred(), entered = deferred(), errors = []
   const queued = fixture()
-  let owner = {async retireMeshes(sequence, values) {
-    events.push(['retire', sequence, values])
+  let owner = {async retainMeshes(sequence, values) {
+    events.push(['retain', sequence, values])
     if (events.length === 1) {entered.resolve(); await wait.promise}
   }, async presentFrame(sequence) { events.push(['present', sequence]) }}
   const receipts = new MeshReceipts(queued, () => owner, error => errors.push(error))
-  const first = receipts.retire(2, retained([2, 3, 4, 5]))
+  const first = receipts.retain(2, retained([2, 3, 4, 5]))
   await entered.promise
-  const second = receipts.retire(2, retained([3, 4, 5]))
-  receipts.retire(2, retained([4, 5, 6]))
+  const second = receipts.retain(2, retained([3, 4, 5]))
+  receipts.retain(2, retained([4, 5, 6]))
   assert.strictEqual(first, second, 'An unbounded RPC queue grew behind retirement')
   const full = receipts.present(2)
   await Promise.resolve()
@@ -106,45 +115,45 @@ async function main() {
   wait.resolve()
   assert(await full)
   await first
-  assert.deepStrictEqual(events, [['retire', 2, [1]], ['retire', 2, [2, 3]], ['present', 2]])
+  assert.deepStrictEqual(events, [['retain', 2, retained([2,3,4,5])], ['retain', 2, retained([4,5,6])], ['present', 2]])
   assert.deepStrictEqual(ids(queued.resources), [4, 5, 6])
   assert.strictEqual(queued.retiredBytes, 180)
   assert.strictEqual(errors.length, 0)
 
   const failed = fixture()
-  owner = {async retireMeshes() {throw new Error('owner failed')}, async presentFrame() {}}
+  owner = {async retainMeshes() {throw new Error('owner failed')}, async presentFrame() {}}
   const retry = new MeshReceipts(failed, () => owner, error => errors.push(error))
-  assert.strictEqual(await retry.retire(2, retained([2, 3, 4, 5])), false)
+  assert.strictEqual(await retry.retain(2, retained([2, 3, 4, 5])), false)
   assert(failed.resources.has(1), 'Failed RPC released CPU ownership')
   assert.strictEqual(errors.length, 1)
   assert(await retry.present(2), 'Full receipt could not recover from local failure')
   assert.deepStrictEqual(ids(failed.resources), [4, 5, 6])
 
   const reset = fixture(), oldWait = deferred(), oldEntered = deferred()
-  owner = {async retireMeshes() {oldEntered.resolve(); await oldWait.promise}, presentFrame() {}}
+  owner = {async retainMeshes() {oldEntered.resolve(); await oldWait.promise}, presentFrame() {}}
   const generations = new MeshReceipts(reset, () => owner, error => errors.push(error))
-  const old = generations.retire(2, retained([2, 3, 4, 5]))
+  const old = generations.retain(2, retained([2, 3, 4, 5]))
   await oldEntered.promise
   generations.clear(); reset.clear()
   // Reuse the numeric IDs/sequence in a new Worker; old completion must do nothing.
   Object.assign(reset, fixture())
-  owner = {async retireMeshes() {}, async presentFrame() {}}
+  owner = {async retainMeshes() {}, async presentFrame() {}}
   oldWait.resolve()
   assert.strictEqual(await old, false)
   assert(reset.resources.has(1))
-  assert(await generations.retire(2, retained([2, 3, 4, 5])))
+  assert(await generations.retain(2, retained([2, 3, 4, 5])))
   assert(!reset.resources.has(1))
   assert(await generations.present(2))
 
   let nativeRetired = 0
   const host = new TerrainWorkerHost()
   host.frames = fixture()
-  host.abi = {retireMeshes(sequence, values) {nativeRetired += values.length}, presentFrame() {}}
+  host.abi = {retainMeshes(sequence, values) {nativeRetired += values.length}, presentFrame() {}}
   const active = Object.assign({}, host.frames.presented)
-  await assert.rejects(host.handle({type: 'retire', sequence: 2, ids: [1, 5]}))
+  await assert.rejects(host.handle({type: 'retain', sequence: 2, draws: retained([1,99])}))
   assert.strictEqual(nativeRetired, 0, 'Worker validated after mutating the native owner')
-  await host.handle({type: 'retire', sequence: 2, ids: [1]})
-  assert.strictEqual(nativeRetired, 1)
+  await host.handle({type: 'retain', sequence: 2, draws: retained([2,3,4,5])})
+  assert.strictEqual(nativeRetired, 4)
   assert(!host.frames.resources.has(1) && active.resources.has(1))
   await host.handle({type: 'present', sequence: 2})
   assert.deepStrictEqual(ids(host.frames.resources), [4, 5, 6])
@@ -166,11 +175,11 @@ async function main() {
     const busy = client.send({type: 'busy'})
     await inWork.promise
     const background = client.send({type: 'background'})
-    const local = client.retireMeshes(2, [1])
+    const local = client.retainMeshes(2, retained([2,3,4,5]))
     const complete = client.presentFrame(2)
     gate.resolve()
     await Promise.all([busy, background, local, complete])
-    assert.deepStrictEqual(order, ['retire', 'present', 'busy', 'background'])
+    assert.deepStrictEqual(order, ['retain', 'present', 'busy', 'background'])
   } finally {
     if (client) client.destroy()
     TerrainWorkerHost.prototype.handle = original

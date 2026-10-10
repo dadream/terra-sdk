@@ -143,7 +143,7 @@ class TerrainWorkerClient {
   }
   memoryBytes() { return this.lastMemoryBytes }
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
-  retireMeshes(sequence, ids) { return this.send({ type: 'retire', sequence, ids }) }
+  retainMeshes(sequence, draws) { return this.send({ type: 'retain', sequence, draws }) }
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
   createPartitionTask(resourceId, cells, maximumBytes) {
     common.invariant(Number.isSafeInteger(maximumBytes) && maximumBytes >= 0, 'Partition output credit is required')
