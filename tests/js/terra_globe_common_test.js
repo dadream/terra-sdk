@@ -208,7 +208,7 @@ async function main() {
   cache.set('c', 'c', 2)
   assert.deepStrictEqual(disposed, ['b'])
   assert.deepStrictEqual(cache.stats(), { entries: 2, bytes: 4,
-    reservedEntries: 0, reservedBytes: 0, highWaterBytes: 6 })
+    retainedEntries: 0, reservedEntries: 0, reservedBytes: 0, highWaterBytes: 6 })
 
   const protectedKeys = new Set(['a'])
   const protectedDisposed = []
@@ -239,11 +239,11 @@ async function main() {
   protectedCache.maximumEntries = 1
   protectedCache.evict()
   assert.deepStrictEqual(protectedCache.stats(), { entries: 2, bytes: 2,
-    reservedEntries: 0, reservedBytes: 0, highWaterBytes: 3 })
+    retainedEntries: 0, reservedEntries: 0, reservedBytes: 0, highWaterBytes: 3 })
   protectedKeys.delete('a')
   protectedCache.evict()
   assert.deepStrictEqual(protectedCache.stats(), { entries: 1, bytes: 1,
-    reservedEntries: 0, reservedBytes: 0, highWaterBytes: 3 })
+    retainedEntries: 0, reservedEntries: 0, reservedBytes: 0, highWaterBytes: 3 })
   assert.strictEqual(protectedCache.has('c'), true)
 
   const budget = common.deriveFrameBudget({

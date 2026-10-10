@@ -842,6 +842,99 @@ pixel-level transition quality. Evidence is retained under
 owned browser, automation, profile or temporary display; the user service
 remains running with linger enabled. No 49-server deployment occurred.
 
+## Asynchronous checked WebGL uploads
+
+The next P1/P2 increment addresses the synchronous allocation query observed in
+the preceding software-GL replays. The adapter prefers WebGL2 and stages new
+geometry, UV partitions, indices, imagery, atmosphere and overlay resources
+after drawing the available surface. One batch may be in flight. A fence and
+flush end that batch; later display callbacks poll with zero timeout. Until it
+signals, the renderer issues no further uploads or draws, retains its composed
+image/submitted state, and coalesces camera input. This prevents new draws from
+accumulating behind the fence and blocking the subsequent allocation check.
+
+Only after completion does one `getError` validate the batch and permit resource
+publication. Failed allocations, failed fences, obsolete source/partition owners
+and context loss publish no resource or terrain receipt. An earlier accepted
+item remains owned by its cache if a later publication callback fails. GPU
+command-submission receipts remain distinct from GPU completion; this is not a
+fence after every ordinary frame. Initialization and explicit debug error checks
+still use synchronous queries. WebGL1 platforms retain checked synchronous
+uploads; no guarantee of equivalent latency is made.
+
+The [WebGL2 specification](https://registry.khronos.org/webgl/specs/2.0.0/)
+defines the zero-timeout fence poll and supports the existing GLSL ES 1.00
+shaders. Completion must be checked after yielding to the browser, rather than
+spinning inside one JavaScript task. The adapter introduces no polling timer
+outside the existing frame coordinator, so pause/destroy retain their ownership
+of callbacks. A single driver upload call or initialization may still stall;
+these APIs are not hard realtime. Waiting also delays visible camera submission
+on a slow GPU, even though the UI thread remains available between callbacks.
+
+Geometry uses its existing admission reservations. UV partition uploads reserve
+their bytes before allocation and keep that charge until completion/cancellation,
+including invalidated partition generations. `ResourceCache.retain` keeps an
+upload's decoded/GPU charge alive after its key is removed or a source changes.
+Retired content is unavailable by key, remains within byte/entry admission limits,
+and is disposed once the final holder releases it. Releasing a resident holder
+changes admission revision because it can become evictable. This is explicit
+ownership for these stages, not a complete SDK/process memory ledger.
+
+Delayed overlays retain their camera origin; drawing applies the difference to
+the current eye, preventing asynchronous preparation from moving the feature.
+Index and atmosphere replacements keep their existing buffers/textures until
+validated replacements are ready. Context loss drops pending handles without
+deleting them through a restored context. Stale callbacks cannot resurrect old
+partitions or attach an uploaded texture to a removed source.
+
+Diagnostics distinguish `allocationValidation` from `uploadWait`, with pending
+batch bytes/wait and partition reservations exposed separately. `uploadWait`
+includes preceding GPU work and host callback scheduling; it is not GPU execution
+time. Navigation evidence records pending batches. Pixel tests wait for an actual
+draw before default-framebuffer readback; their readback synchronization is test
+instrumentation, not a new runtime wait. Tests cover unsignaled, failed and OOM
+batches, retained display state, cancellation, retired-source accounting,
+partition generations, overlay origin, context restoration and destruction.
+
+The package compressor now renames module-local bindings/functions, retaining
+public property names, class names and explicit error identities. Safe transforms
+remain enabled and unsafe transforms remain disabled. Exact distributed modules
+run the source contracts; the existing 524,288-byte limit is not increased.
+
+This increment passed the complete baseline (reusing the unchanged native build),
+27 SDK tests, desktop viewer/nav3d regression, real-Wasm contracts and the complete
+release gate. All 129 Web checks passed in 172.4 seconds, including actual
+WebGL2 asynchronous publication, WebGL1/WebGL2 elevated near-ground fixture pixels,
+texture blend/reversal, panning and context restoration. These fixture pixels do
+not establish real mountain hiking support. Compiler logs contain zero warnings.
+ABI 8 Wasm remains 179,267 bytes; the compressed core is 512,370 bytes. The first
+attempt exposed missing expected fields in cache-stat assertions; the next size
+check rejected 528,906 bytes. Both were corrected without relaxing checks or the
+size limit. Renaming CommonJS module-local bindings supplied the size reduction.
+
+The local 18766 service was rebuilt and browser/Worker/Wasm hashes matched the
+active worktree. Three eight-second Tianditu runs reported zero blank/missing
+samples and 29/13/15 terrain publications for roam/flight/oblique. Main-thread
+render P95 was 6.8/11.7/7.2 ms, with maxima 23.1/17.9/11.4 ms. Allocation validation
+maxima were 19.6/5.3/5.6 ms. Pending batches were observed in all three scenarios.
+These are measurements of this replay, not a controlled speedup comparison with
+the preceding run or hardware performance acceptance.
+
+GPU-completion observation still reached 557.5 ms in flight, and flight's maximum
+sampled terrain handoff wait was 1.147 seconds. Camera-to-submit P95 remained
+103.5/178.7/129.4 ms: main-thread responsiveness alone does not prove smooth visual
+motion. Selection caught up in 2.246 seconds and imagery converged in a further
+4.914 seconds to 1.2491 px against the 1.25-px goal. Terrain still reported budget
+limitation, and retained diagnostics included upstream terrain HTTP 404s. The
+final diagnostic window contained no GL allocation, context-restore or retirement
+failure; it is not an exhaustive error history or a long-run stability claim.
+
+Evidence is retained under `viewer_verify_output/gpu_upload/`. Final control-plane
+checks found no owned browser, automation, profile, container or temporary
+display remaining. The manual service is active with linger enabled; no 49-server
+deployment occurred. The current upgrade plan and module responsibilities are
+summarized in `SDK_PRODUCTIZATION_PLAN.md`; the larger work below remains open.
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking using

@@ -232,6 +232,8 @@ export interface PerformanceSnapshot {
   renderer: null | {
     render: TimingStatistics
     allocationValidation: TimingStatistics
+    /** Observed fence completion delay, including host scheduling; not GPU execution time. */
+    uploadWait: TimingStatistics
     geometryPrepare: TimingStatistics
     imageryRebuild: TimingStatistics
     partitionQueueWait: TimingStatistics

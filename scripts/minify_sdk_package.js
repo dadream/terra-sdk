@@ -14,11 +14,12 @@ async function main() {
     }, [])
   }
   for (const file of files(directory)) {
-    // Keep public properties and diagnostic names. Use the compressor's safe
+    // Keep public properties, class names and explicit error identities. Local
+    // function names are not an API contract. Use the compressor's safe
     // transforms; exact distributed modules also run the source contracts.
     const result = await terser.minify(fs.readFileSync(file, 'utf8'), {
-      compress: {passes: 2, unsafe: false}, mangle: true,
-      keep_fnames: true, keep_classnames: true, ecma: 2018,
+      compress: {passes: 2, unsafe: false}, mangle: {toplevel: true},
+      keep_fnames: false, keep_classnames: true, ecma: 2018,
       output: { comments: /^!|@preserve|@license|@cc_on/ }
     })
     if (result.error) throw result.error

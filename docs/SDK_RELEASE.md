@@ -15,6 +15,12 @@ must initialize every versioned structure's `struct_size` and `api_version`
 where present. Wasm exports the same ABI. JavaScript and Mini Program modules
 are CommonJS and require the checked-in loader.
 
+Distribution minification may rename module-local functions and bindings;
+`Function.name` and stack-frame spelling are not API contracts. Public property
+names, class names and explicit error identities are retained, with unsafe
+transforms disabled. The gate runs source contracts against the exact compressed
+modules. The 524,288-byte core limit is unchanged.
+
 ## Build And Verify
 
 From a clean checkout with Docker, Node.js 20 or newer, a
@@ -38,11 +44,11 @@ must contain no `warning:` match.
 
 ## Compatibility Policy
 
-- C++ requires C++14. Patch releases keep installed target names and documented
-  API behavior source-compatible when practical.
-- C ABI version 1 uses caller-owned buffers and size-tagged structures. New
-  fields may be appended without changing the ABI version; incompatible layout
-  or semantic changes require a new ABI version.
+- C++ requires C++14. During development, replaced APIs are updated directly in
+  every repository consumer; legacy compatibility wrappers are not maintained.
+- The current C ABI is version 8 and uses caller-owned buffers and size-tagged
+  structures. Incompatible layout or semantic changes require a new ABI version;
+  mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
@@ -70,10 +76,19 @@ deterministic automated path.
 ## Support Boundary
 
 Supported engineering evidence covers the pinned Docker toolchains, Linux
-native package, Wasm, WebGL 1 browser harness, terrain service contract, and
+native package, Wasm, WebGL browser harness, terrain service contract, and
 the checked-in Mini Program adapter. Report issues with SDK version, platform,
 failing command, sanitized log, and generated `summary.json`; never attach
 tokens or signed URLs.
+
+The renderer prefers WebGL2 for asynchronous checked uploads. It permits one
+upload batch in flight and polls its fence with zero timeout on later display
+callbacks, retaining the composed image meanwhile. WebGL1 contexts retain checked
+synchronous uploads and do not promise the same latency. `uploadWait` includes
+host scheduling and preceding GPU work; it is not a GPU execution timer. Initial
+shader/resource setup, explicit per-frame GL diagnostics, and individual driver
+allocation calls can still block. Real-device smoothness remains an acceptance
+gate, not a consequence of using WebGL2.
 
 ## Final User Acceptance
 

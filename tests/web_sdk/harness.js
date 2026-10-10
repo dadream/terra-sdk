@@ -366,7 +366,14 @@
     }
   }
 
-  function verifyTextureBlend(renderer, surface, fineDraws) {
+  async function renderForReadback(renderer) {
+    // A pending WebGL2 upload retains the composed canvas but does not issue a
+    // new draw. Yield to the browser until an actual submission before reading
+    // the default framebuffer; never force the fence with finish/wait timeouts.
+    return waitFor('submitted readback frame', () => renderer.render(), 10000)
+  }
+
+  async function verifyTextureBlend(renderer, surface, fineDraws) {
     const gl = renderer.gl, pixel = new Uint8Array(4)
     const root = {level: 0, matrix: 1, row: 0, column: 1}
     const red = [240, 20, 0, 255], blue = [0, 40, 220, 255]
@@ -381,13 +388,13 @@
         gl.RGBA, gl.UNSIGNED_BYTE, rgba)
       gl.generateMipmap(gl.TEXTURE_2D)
     })
-    const sample = () => {
-      renderer.render()
+    const sample = async () => {
+      await renderForReadback(renderer)
       gl.readPixels(surface.width / 2, surface.height / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
       return Array.from(pixel)
     }
     const close = (actual, expected) => actual.every((v, i) => Math.abs(v - expected[i]) <= 2)
-    const original = sample()
+    const original = await sample()
     check('transition_fine_pixel', close(original, red), original)
     const source = fineDraws[0].sourceTexture, divisor = Math.pow(2, source.level)
     const coarse = Object.assign({}, fineDraws[0], {texture: root,
@@ -400,40 +407,40 @@
     renderer.options.textureClock = () => now
     renderer.options.workerPlanning = true
     select([coarse], true)
-    const first = sample()
+    const first = await sample()
     now = 100
-    const middle = sample()
+    const middle = await sample()
     const fading = renderer.stats().quality
     check('transition_coarse_pixels', close(first, red) && close(middle, [120, 30, 110, 255]) &&
       fading.transitioningCells > 0 && !fading.ready,
       JSON.stringify({first, middle, transitioning: fading.transitioningCells}))
     select(fineDraws, false)
-    const reversed = sample()
+    const reversed = await sample()
     now = 150
-    const reverseMiddle = sample()
+    const reverseMiddle = await sample()
     now = 201
-    const fine = sample()
+    const fine = await sample()
     check('transition_reverse_pixels', close(reversed, middle) &&
       close(reverseMiddle, [180, 25, 55, 255]) && close(fine, red),
       JSON.stringify({reversed, reverseMiddle, fine}))
     select([coarse], true)
-    sample()
+    await sample()
     now = 402
-    const done = sample()
+    const done = await sample()
     now = 403
-    sample()
+    await sample()
     check('transition_release_after_submit', close(done, blue) && !renderer.presentation.active &&
       Array.from(renderer.presentedTextures.values()).every(tile => tile.level <= 1) &&
       renderer.stats().textures.entries <= renderer.textures.requestedMaximumEntries,
       JSON.stringify({done, cells: renderer.presentation.cells.size}))
     select(fineDraws, false)
-    sample()
+    await sample()
     now = 604
-    sample()
+    await sample()
     delete renderer.options.textureClock
   }
 
-  async function verifyNearCameraPixels(module) {
+  async function verifyNearCameraPixels(module, contextType = 'webgl2') {
     const surface = document.createElement('canvas')
     surface.width = surface.height = 128
     surface.createImage = canvas.createImage
@@ -441,6 +448,7 @@
     const descriptor = {kind:'global-geodetic', matrix_level_offset:1, maximum_level:1,
       level_zero_columns:2, level_zero_rows:1, tile_size:256}
     const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {
+      gl: surface.getContext(contextType, {alpha: false, depth: true, stencil: true}),
       urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.png`,
       textureDescriptor:descriptor, terrainBoundImagery:false, maximumTextureEntries:16,
       textureCacheBytes:16*349524, maximumTextureRetries:0
@@ -463,7 +471,7 @@
             textureUv:new Float32Array([0,0,1,0,0,1,1,1])}]]), new Uint16Array([0,1,2,3]),
           {meshRevision:sequence,pendingPriorityUpdateCount:0})
         await waitFor('near-ground target pixel', () => {
-          renderer.render()
+          if (!renderer.render()) return false
           const gl=renderer.gl
           gl.readPixels(64,64,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
           return renderer.textures.availableKeys.size > 0 &&
@@ -471,7 +479,8 @@
         },10000)
         records.push({targetHeightMeters:height,rangeMeters:2,tiltDegrees:88,pixel:Array.from(pixel)})
       }
-      check('near_ground_elevated_pixels', records.length===2, JSON.stringify(records))
+      check('near_ground_elevated_pixels_' + contextType, records.length===2 &&
+        renderer.asyncUploads === (contextType === 'webgl2'), JSON.stringify(records))
     } finally {
       abi.destroy()
       const gl=renderer.gl
@@ -507,7 +516,7 @@
         {meshRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('pixel pan fixture', () => {renderer.render(); return renderer.stats().quality.ready}, 10000)
       const draws = renderer.renderDraws.slice(), geometry = renderer.geometry.get(draws[0].geometryKey)
-      verifyTextureBlend(renderer, surface, draws)
+      await verifyTextureBlend(renderer, surface, draws)
       const old = geometry.partitionDraws.slice(), cell = renderer.partitionCell(old[0])
       const pixel = new Uint8Array(4), retained = new Uint8Array(4)
       const x = Math.floor((cell.bounds.minimumU + cell.bounds.maximumU) * surface.width / 2)
@@ -522,7 +531,7 @@
       renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
         planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
         [{resourceId: 1, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
-      renderer.render()
+      await renderForReadback(renderer)
       renderer.gl.readPixels(x,y,1,1,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,pixel)
       check('pan_retained_pixel', Array.from(pixel).every((v,i) => v === retained[i]),
         'Stencil fallback preserves the actual retained fine pixel')
@@ -533,7 +542,7 @@
         renderer.setCameraFrame({projectionView: moved, cameraPosition: [11,20,30]})
         renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
           planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}, [])
-        renderer.render()
+        await renderForReadback(renderer)
         renderer.gl.readPixels(0,0,surface.width,surface.height,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,pixels)
         let covered = 0
         for (let j=0;j<pixels.length;j+=4) if (Math.abs(pixels[j]-6)>3 ||
@@ -546,7 +555,7 @@
       renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
         planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
         [{resourceId: 1, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
-      renderer.render()
+      await renderForReadback(renderer)
       check('pan_waits_for_terrain_selection', !renderer.stats().quality.terrainSelectionCurrent &&
         renderer.stats().quality.geometryCoverageSubmitted > 0,
         'A current imagery plan cannot retire terrain coverage for a stale model selection')
@@ -569,7 +578,7 @@
   }
 
   async function capture(name) {
-    runtime.renderer.render()
+    await renderForReadback(runtime.renderer)
     const gl = runtime.renderer.gl
     const framebuffer = framebufferStats(gl)
     const state = runtime.state()
@@ -723,6 +732,9 @@
       'Terrain selection and imagery planning execute in the Worker')
 
     await waitForRenderedFrame(undefined, 4)
+    check('asynchronous_gpu_uploads', runtime.renderer.stats().transition.gpuUpload.asynchronous &&
+      runtime.renderer.stats().performance.uploadWait.count > 0,
+      'The real WebGL2 context publishes checked uploads after nonblocking fence completion')
     const terrainSample = await viewer.sampleTerrain([116.4074, 39.9042])
     check('resident_terrain_query', terrainSample.status === 'available' &&
       terrainSample.source === 'cbdam-cache' && Number.isFinite(terrainSample.heightMeters) &&
@@ -735,6 +747,7 @@
     check('terrain_retry_recovered', simulatedRetryRecovered,
       'Transient root record failure recovered')
     await verifyNearCameraPixels(wasm.module)
+    await verifyNearCameraPixels(wasm.module, 'webgl')
     await verifyPanPixels()
     const initial = await capture('initial_world')
     check('initial_target',
@@ -772,7 +785,10 @@
       color: '#2f7de1',
       widthPixels: 3
     })
-    runtime.renderer.render()
+    await waitFor('route overlay submission', () => {
+      runtime.renderer.requestRender()
+      return runtime.renderer.stats().overlays.routeVertices >= 2
+    }, 10000)
     check('viewer_route_overlay',
       runtime.renderer.stats().overlays.routeVertices >= 2,
       `${runtime.renderer.stats().overlays.routeVertices} vertices`)

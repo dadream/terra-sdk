@@ -17,9 +17,9 @@
 - `SDK_PRODUCT_DEFINITION.md`: developer product positioning, SDK/service
   boundary, default-provider offer, reference applications, licensing, and
   product-release criteria.
-- `SDK_PRODUCTIZATION_PLAN.md`: lightweight SDK scope, budgets, camera
-  interaction, ancestor imagery fallback, basic POI/single-route support, and
-  Mini Program business UI boundaries.
+- `SDK_PRODUCTIZATION_PLAN.md`: current architecture upgrade for flight,
+  hiking and roaming, desktop comparison, ownership/module boundaries and
+  P0–P4 acceptance; the original lightweight V1 plan is retained as history.
 - `miniprogram/WASM_SDK_V1.md`: C ABI, Emscripten package, memory, and parity contract.
 - `miniprogram/SDK_PRODUCT_API.md`: TerraViewer V1 API, lifecycle, POI,
   route, surface status, interaction, and application UI boundary.

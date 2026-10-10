@@ -63,6 +63,7 @@ void (async function () {
         settleSamples.push({timeMs: performance.now() - settleStarted, selection,
           handoff: finalState.renderer.transition.handoff,
           partitions: finalState.renderer.transition.partitions,
+          gpuUpload: finalState.renderer.transition.gpuUpload,
           textureReservations: finalState.renderer.textures.reservedBytes,
           resources: finalState.resources, error: finalState.error,
           refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
@@ -93,6 +94,7 @@ void (async function () {
       convergenceSamples.push({timeMs: performance.now() - convergenceStarted, selection, quality,
         textures: renderer.textures, handoff: renderer.transition.handoff,
         partitions: renderer.transition.partitions, resources: finalState.resources,
+        gpuUpload: renderer.transition.gpuUpload,
         terrain: finalState.terrain, terrainProgress: finalState.terrainProgress,
         refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
         workerPending: Array.from(runtime.abi.pending || [], ([id, job]) => ({id, type: job.type}))})

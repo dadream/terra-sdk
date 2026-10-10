@@ -9,6 +9,7 @@ class ResourceCache {
     this.canEvict = options.canEvict || (() => true)
     this.entries = new Map()
     this.reservations = new Map()
+    this.retained = new Set()
     this.bytes = 0
     this.reservedBytes = 0
     this.revision = 0
@@ -41,7 +42,7 @@ class ResourceCache {
     const victims = []
     for (const [candidate, entry] of this.entries) {
       if (this.within(bytes, entries)) break
-      if (candidate === key || !this.canEvict(candidate, entry.value)) continue
+      if (candidate === key || entry.holds || !this.canEvict(candidate, entry.value)) continue
       victims.push(candidate); bytes -= entry.byteSize; --entries
     }
     if (!this.within(bytes, entries)) return false
@@ -58,7 +59,7 @@ class ResourceCache {
     const size = this.size(byteSize)
     if (this.reservations.has(key)) return null
     if (!this.makeRoom(key, this.bytes + this.reservedBytes + size,
-      this.entries.size + this.reservations.size + 1)) return null
+      this.entries.size + this.retained.size + this.reservations.size + 1)) return null
     const reservation = {byteSize: size}
     this.reservations.set(key, reservation)
     this.reservedBytes += size
@@ -77,7 +78,7 @@ class ResourceCache {
         if (!current()) return false
         if (next > reservation.byteSize && !this.makeRoom(key,
           this.bytes + this.reservedBytes - reservation.byteSize + next,
-          this.entries.size + this.reservations.size)) return false
+          this.entries.size + this.retained.size + this.reservations.size)) return false
         this.reservedBytes += next - reservation.byteSize
         reservation.byteSize = next
         this.changed()
@@ -118,10 +119,31 @@ class ResourceCache {
     const entry = this.entries.get(key)
     if (!entry) return false
     this.entries.delete(key)
-    this.bytes -= entry.byteSize
+    if (entry.holds) this.retained.add(entry)
+    else { this.bytes -= entry.byteSize; this.dispose(entry.value) }
     this.changed()
-    this.dispose(entry.value)
     return true
+  }
+
+  // Work already using an entry owns its bytes even after a source/reset
+  // removes the key. Release disposes retired content exactly once.
+  retain(key) {
+    const entry = this.entries.get(key)
+    if (!entry) return null
+    entry.holds = (entry.holds || 0) + 1
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      if (--entry.holds === 0) {
+        if (this.retained.delete(entry)) {
+          this.bytes -= entry.byteSize
+          this.dispose(entry.value)
+        }
+        // Releasing the last live upload also changes eviction eligibility.
+        this.changed()
+      }
+    }
   }
 
   clear(options = {}) {
@@ -136,15 +158,15 @@ class ResourceCache {
   values() { return Array.from(this.entries.values(), entry => entry.value) }
 
   stats() {
-    return {entries: this.entries.size, bytes: this.bytes,
+    return {entries: this.entries.size, retainedEntries: this.retained.size, bytes: this.bytes,
       reservedEntries: this.reservations.size, reservedBytes: this.reservedBytes,
       highWaterBytes: this.highWaterBytes}
   }
 
   evict() {
     for (const [key, entry] of this.entries) {
-      if (this.within(this.bytes + this.reservedBytes, this.entries.size + this.reservations.size)) break
-      if (this.canEvict(key, entry.value)) this.delete(key)
+      if (this.within(this.bytes + this.reservedBytes, this.entries.size + this.retained.size + this.reservations.size)) break
+      if (!entry.holds && this.canEvict(key, entry.value)) this.delete(key)
     }
   }
 }

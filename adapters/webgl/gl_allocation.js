@@ -2,9 +2,10 @@ const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 
 // WebGL allocation failures do not throw. Validate new objects before publishing
 // them to a cache; a failed batch owns and deletes every object it created.
-// This synchronous query belongs to allocation, never ordinary frame submission.
+// WebGL2 batches can wait for a fence across display callbacks before validation.
 function prepareGl(gl, label, build) {
   const releases = []
+  let bytes = 0
   const object = (create, destroy) => {
     const value = create()
     if (!value) throw new Error('WebGL ' + label + ' object allocation failed')
@@ -14,19 +15,21 @@ function prepareGl(gl, label, build) {
   try {
     const value = build({
       buffer(target, data) {
+        bytes += data.byteLength
         const buffer = object(() => gl.createBuffer(), value => gl.deleteBuffer(value))
         gl.bindBuffer(target, buffer)
         gl.bufferData(target, data, gl.STATIC_DRAW)
         return buffer
       },
-      texture(upload) {
+      texture(upload, byteSize = 0) {
+        bytes += byteSize
         const texture = object(() => gl.createTexture(), value => gl.deleteTexture(value))
         gl.bindTexture(gl.TEXTURE_2D, texture)
         upload()
         return texture
       }
     })
-    return {value, release: () => releases.reverse().forEach(release => release())}
+    return {value, bytes, release: () => releases.reverse().forEach(release => release())}
   } catch (error) {
     releases.reverse().forEach(release => release())
     throw error
@@ -38,6 +41,26 @@ class GlAllocationBatch {
     this.gl = gl
     this.onValidation = onValidation
     this.items = []
+  }
+
+  defer() {
+    if (!this.items.length) return false
+    this.sync = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+    if (!this.sync) throw new Error('WebGL upload fence allocation failed')
+    this.startedAt = monotonicNow()
+    this.gl.flush()
+    return true
+  }
+
+  poll() {
+    if (!this.sync) return true
+    const gl = this.gl, status = gl.clientWaitSync(this.sync, 0, 0)
+    if (status === gl.TIMEOUT_EXPIRED) return false
+    if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED) {
+      throw new Error('WebGL upload fence wait failed')
+    }
+    gl.deleteSync(this.sync); this.sync = null
+    return true
   }
 
   stage(label, build, publish, cancel) {
@@ -56,12 +79,19 @@ class GlAllocationBatch {
       failure.glError = error
       throw failure
     }
-    this.items.forEach(item => item.publish(item.prepared.value))
-    this.items = []
+    // A stale owner may reject publication. Earlier committed items are no
+    // longer batch-owned, even if a later callback fails.
+    while (this.items.length) {
+      const item = this.items.shift()
+      try { if (item.publish(item.prepared.value) === false) item.prepared.release() }
+      catch (error) { item.prepared.release(); item.cancel(); throw error }
+    }
   }
 
-  cancel() {
-    this.items.reverse().forEach(item => { item.prepared.release(); item.cancel() })
+  cancel(lost = false) {
+    if (this.sync && !lost) this.gl.deleteSync(this.sync)
+    this.sync = null
+    this.items.reverse().forEach(item => { if (!lost) item.prepared.release(); item.cancel() })
     this.items = []
   }
 }

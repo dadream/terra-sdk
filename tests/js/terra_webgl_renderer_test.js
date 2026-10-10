@@ -918,6 +918,19 @@ function testGlAllocationAndSubmission() {
     assert.strictEqual(gl.calls.filter(call => call.name === 'deleteBuffer').length - releasedBeforeBatch, 2)
     batch.cancel()
     assert.deepStrictEqual(cancelled, ['second','first'], 'Cancelled batch released ownership twice')
+    const partial = new GlAllocationBatch(gl), kept = [], released = []
+    partial.stage('accepted', resources => resources.buffer(gl.ARRAY_BUFFER, positions),
+      value => kept.push(value), () => released.push('accepted'))
+    partial.stage('rejected', resources => resources.buffer(gl.ARRAY_BUFFER, positions),
+      () => { throw new Error('owner failed') }, () => released.push('rejected'))
+    partial.stage('pending', resources => resources.buffer(gl.ARRAY_BUFFER, positions),
+      () => assert.fail('Publication continued after a failed owner'), () => released.push('pending'))
+    assert.throws(() => partial.commit(), /owner failed/)
+    partial.cancel()
+    assert.deepStrictEqual(released, ['rejected', 'pending'])
+    assert(!gl.calls.some(call => call.name === 'deleteBuffer' && call.args[0] === kept[0]),
+      'Later publication failure deleted an already accepted GPU resource')
+    gl.deleteBuffer(kept[0])
     publish(1)
     nextError = 0x0505 // OUT_OF_MEMORY is returned by GL, not thrown by bufferData.
     const deleted = gl.calls.filter(call => call.name === 'deleteBuffer').length
@@ -1012,7 +1025,152 @@ function testGlAllocationAndSubmission() {
   } finally { renderer.destroy() }
 }
 
+function testAsynchronousUploads() {
+  class AsyncGl extends FakeGl {
+    constructor() {
+      super()
+      this.SYNC_GPU_COMMANDS_COMPLETE = 0x9117; this.TIMEOUT_EXPIRED = 0x911b
+      this.ALREADY_SIGNALED = 0x911a; this.CONDITION_SATISFIED = 0x911c
+      this.syncs = new Set(); this.checks = 0; this.error = 0
+    }
+    fenceSync() { const sync = {ready: false}; this.syncs.add(sync); return sync }
+    flush() { this.record('flush') }
+    clientWaitSync(sync, flags, timeout) {
+      assert.strictEqual(flags, 0); assert.strictEqual(timeout, 0)
+      return sync.ready ? this.ALREADY_SIGNALED : this.TIMEOUT_EXPIRED
+    }
+    deleteSync(sync) { this.syncs.delete(sync); this.record('deleteSync') }
+    getError() {
+      assert(Array.from(this.syncs).every(sync => sync.ready), 'Validation blocked on unfinished GPU work')
+      ++this.checks; const error = this.error; this.error = 0; return error
+    }
+    complete() { this.syncs.forEach(sync => {sync.ready = true}) }
+  }
+  const gl = new AsyncGl(), canvas = new FakeCanvas(gl), receipts = []
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    mode: 'height', managedResources: true, geometryCacheBytes: 120,
+    urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence)
+  })
+  const indices = new Uint16Array([0, 1, 2])
+  const publish = id => renderer.setMeshFrame(Object.assign(frame(), {sequence: id}),
+    [Object.assign(draw(0), {resourceId: id})], new Map([[id, {
+      positions: new Float32Array([0,0,0, 1,0,0, 0,1,0]), textureUv: new Float32Array([0,0, 1,0, 0,1])
+    }]]), indices, {meshRevision: id})
+  try {
+    publish(1)
+    const checks = gl.checks
+    renderer.render()
+    assert(renderer.pendingUploadBatch && renderer.geometry.reservedBytes === 60)
+    assert.strictEqual(renderer.geometry.bytes, 0, 'Unfinished geometry was marked resident')
+    const allocated = gl.calls.filter(c => c.name === 'bufferData').length
+    for (let i = 0; i < 5; ++i) assert.strictEqual(renderer.render(), null)
+    assert.strictEqual(gl.checks, checks)
+    assert.strictEqual(gl.calls.filter(c => c.name === 'bufferData').length, allocated,
+      'Pending GPU work accumulated duplicate uploads')
+    assert.deepStrictEqual(receipts, [])
+    gl.complete(); renderer.render()
+    assert.deepStrictEqual(receipts, [1])
+    assert.strictEqual(renderer.geometry.reservedBytes, 0)
+    assert(renderer.geometry.has('mesh:1'))
+    const geometry = renderer.geometry.get('mesh:1'), cell = {key: 'retired-cell'}
+    geometry.partitionPending = new Set([cell.key])
+    renderer.partitionUploads.push({geometry, cells: [cell], generation: renderer.partitionGeneration,
+      parts: [{cell, positions: new Float32Array(9), uv: new Float32Array(6), indices: new Uint16Array([0,1,2])}]})
+    renderer.render()
+    assert.strictEqual(renderer.partitionReservedBytes, 66)
+    assert.strictEqual(renderer.partitionBytes, 0)
+    renderer.releasePartitions(geometry)
+    assert.strictEqual(renderer.partitionReservedBytes, 66, 'In-flight GPU objects lost their byte reservation')
+    gl.complete(); renderer.render()
+    assert.strictEqual(renderer.partitionReservedBytes, 0)
+    assert.strictEqual(geometry.partitions.size, 0, 'A retired partition generation was resurrected')
+    publish(2); renderer.render()
+    const displayed = renderer.displaySurface, submitted = renderer.drawStats
+    assert(renderer.pendingUploadBatch)
+    assert.strictEqual(renderer.render(), null)
+    assert.strictEqual(renderer.displaySurface, displayed)
+    assert.strictEqual(renderer.drawStats, submitted, 'GPU backpressure erased the composed image state')
+    gl.error = 0x0505; gl.complete(); renderer.render()
+    assert(!renderer.geometry.has('mesh:2'), 'OOM batch published replacement geometry')
+    assert.deepStrictEqual(receipts, [1])
+    gl.complete(); renderer.render()
+    assert.deepStrictEqual(receipts, [1, 2])
+
+    // The async overlay keeps its coordinate origin while a newer camera is
+    // rendered; its data must not be silently interpreted relative to that eye.
+    renderer.setOverlays({points: [{world: [1,2,3]}]})
+    renderer.render(); gl.complete(); renderer.render()
+    const origin = renderer.overlayData.camera.slice()
+    renderer.current.frame = Object.assign({}, renderer.current.frame, {cameraPosition: [10, 20, 30]})
+    renderer.render()
+    const offset = gl.calls.filter(c => c.name === 'uniform3f' && c.args[0].name === 'u_origin').pop().args.slice(1)
+    assert.deepStrictEqual(offset, origin.map((v, i) => v - [10,20,30][i]))
+    renderer.setOverlays({})
+    gl.complete(); renderer.render()
+    assert.strictEqual(renderer.pendingUploadBatch, null, 'Rejected stale overlay kept allocating')
+
+    // A source removal must not let a delayed texture attach to an evicted asset.
+    const store = renderer.textures, tile = {level: 1, matrix: 1, row: 0, column: 1}
+    const key = require('../../sdk/js/core/terra_globe_common').textureKeyString(tile)
+    let closed = 0
+    const asset = {image: {close() { ++closed }}, width: 256, height: 256, texture: null}
+    store.currentRoots.set(key, tile); store.cache.set(key, asset, 400000)
+    renderer.render()
+    assert(renderer.pendingUploadBatch && !asset.texture)
+    const charged = store.cache.bytes
+    store.cache.delete(key)
+    assert.strictEqual(store.cache.bytes, charged, 'Pending texture lost its memory charge')
+    assert.strictEqual(closed, 0, 'An image was disposed before its upload completed')
+    const deleted = gl.calls.filter(c => c.name === 'deleteTexture').length
+    gl.complete(); renderer.render()
+    assert.strictEqual(asset.texture, null)
+    assert.strictEqual(closed, 1)
+    assert.strictEqual(store.cache.stats().retainedEntries, 0)
+    assert.strictEqual(store.cache.bytes, charged - 400000)
+    assert(gl.calls.filter(c => c.name === 'deleteTexture').length > deleted, 'Retired source leaked an uploaded texture')
+
+    publish(3); renderer.render()
+    assert(renderer.pendingUploadBatch)
+    const beforeLoss = gl.calls.filter(c => c.name === 'deleteBuffer' || c.name === 'deleteSync').length
+    renderer.contextWasLost()
+    assert.strictEqual(renderer.pendingUploadBatch, null)
+    assert.strictEqual(renderer.geometry.reservedBytes, 0)
+    assert.strictEqual(gl.calls.filter(c => c.name === 'deleteBuffer' || c.name === 'deleteSync').length, beforeLoss,
+      'Lost-context handles were passed to GL during reclamation')
+    gl.syncs.clear() // The browser invalidates these on context loss.
+    renderer.contextWasRestored(); renderer.render(); gl.complete(); renderer.render()
+    assert(receipts.includes(3))
+    publish(4); renderer.render()
+    assert(renderer.pendingUploadBatch)
+  } finally { renderer.destroy() }
+  assert.strictEqual(gl.syncs.size, 0)
+  assert.strictEqual(renderer.geometry.reservedBytes, 0)
+  assert.strictEqual(renderer.pendingUploadBatch, null)
+
+  // Missing/failed fences must cancel ownership, never publish unchecked data.
+  const {GlAllocationBatch} = require('../../adapters/webgl/gl_allocation')
+  for (const failure of ['create', 'wait']) {
+    const failing = new AsyncGl(), batch = new GlAllocationBatch(failing)
+    let cancelled = 0
+    batch.stage('failed fence', resources => resources.buffer(failing.ARRAY_BUFFER, new Float32Array(3)),
+      () => assert.fail('Failed fence published data'), () => { ++cancelled })
+    if (failure === 'create') {
+      failing.fenceSync = () => null
+      assert.throws(() => batch.defer(), /fence allocation failed/)
+    } else {
+      batch.defer(); failing.clientWaitSync = () => 0x911d
+      assert.throws(() => batch.poll(), /fence wait failed/)
+    }
+    batch.cancel(); batch.cancel()
+    assert.strictEqual(cancelled, 1)
+    assert.strictEqual(failing.syncs.size, 0)
+    assert.strictEqual(failing.checks, 0)
+    assert.strictEqual(failing.calls.filter(c => c.name === 'deleteBuffer').length, 1)
+  }
+}
+
 async function main() {
+  testAsynchronousUploads()
   testGlAllocationAndSubmission()
   await testPartitionPriorityAndCancellation()
   await testWorkerFinePresentationContinuity()

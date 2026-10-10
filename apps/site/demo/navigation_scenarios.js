@@ -66,6 +66,7 @@
         terrainRecords: state.frame && state.frame.loadedRecordCount,
         handoff, partitions: renderer.transition && renderer.transition.partitions,
         localReplacement: renderer.transition && renderer.transition.localReplacement,
+        gpuUpload: renderer.transition && renderer.transition.gpuUpload,
         textureReservedBytes: textures.reservedBytes || 0,
         missing: quality.missingCount, transitioning: quality.transitioningCells,
         eyeHeightMeters: state.cameraGround && state.cameraGround.eyeHeightMeters })
