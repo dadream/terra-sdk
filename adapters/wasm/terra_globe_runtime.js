@@ -331,6 +331,7 @@ class TerraGlobeRuntime {
     this.presentedFrame = null
     this.presentedSurface = null
     this.supersededCandidateCount = 0
+    this.nativeMeshCapacityBlocked = false
     this.renderedSurface = null
     this.renderedSurfaceRevision = 0
     this.lastError = ''
@@ -1457,6 +1458,7 @@ class TerraGlobeRuntime {
     }
     const candidate = this.meshFrames.candidate
     let held = null
+    let discarded = false
     if (candidate && (candidate.frame.coverageComplete !== false ||
         this.presentingSequence === candidate.frame.sequence)) {
       this.refreshPending = true
@@ -1487,6 +1489,7 @@ class TerraGlobeRuntime {
         if (this.abi.isWorker) await this.abi.discardFrame(candidate.frame.sequence)
         if (this.destroyed || owner !== this.abi) return
         this.meshFrames.discard(candidate.frame.sequence)
+        discarded = true
         if (held) ++this.supersededCandidateCount
         if (this.destroyed) return
         if (this.paused) { this.refreshPending = true; return }
@@ -1555,6 +1558,7 @@ class TerraGlobeRuntime {
         monotonicNow() - phaseStartedAt)
       this.cameraPreviewDirty = meshFrame.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : revision)
       this.syncTerrainRequests(requests)
+      this.nativeMeshCapacityBlocked = false
       this.lastError = ''
       this.consecutiveRefreshFailures = 0
       recordTiming(this.performanceStats.fullUpdate,
@@ -1569,6 +1573,14 @@ class TerraGlobeRuntime {
       recordTiming(this.performanceStats.fullUpdate,
         monotonicNow() - startedAt)
       this.terrainEpoch.clear()
+      if (error.status === 9) {
+        this.nativeMeshCapacityBlocked = true
+        this.lastError = ''
+        this.syncTerrainRequests(error.requests || [])
+        this.diagnostic('terrain_mesh_capacity_pending', {})
+        this.publishState()
+        return
+      }
       this.lastError = common.redactSensitiveText(error.message || String(error))
       this.diagnostic('runtime_refresh_failed', { message: this.lastError })
       this.consecutiveRefreshFailures += 1
@@ -1577,7 +1589,7 @@ class TerraGlobeRuntime {
       }
       this.publishState()
     } finally {
-      if (held) this.renderer.releaseCandidate(held)
+      if (held) this.renderer.releaseCandidate(held, discarded)
       this.refreshing = false
       if (this.imageryRefreshPending) this.refreshImagery()
       if (this.refreshPending) {
@@ -1940,6 +1952,10 @@ class TerraGlobeRuntime {
 
   state() {
     const renderer = this.renderer ? this.renderer.stats() : null
+    if (this.nativeMeshCapacityBlocked && renderer && renderer.quality) {
+      renderer.quality = Object.assign({}, renderer.quality, {state: 'limited', ready: false,
+        settled: false, limitationReasons: (renderer.quality.limitationReasons || []).concat('terrain-memory')})
+    }
     return {
       schema: 'terra.miniprogram.globe-runtime.v1',
       datasetId: this.manifest && this.manifest.datasetId,
@@ -1963,6 +1979,7 @@ class TerraGlobeRuntime {
       resources: this.lastSurface && this.lastSurface.updateState || null,
       resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
+        nativeMeshCapacityBlocked: this.nativeMeshCapacityBlocked,
         supersededCandidateCount: this.supersededCandidateCount,
         retiredMeshCount: this.meshFrames.retiredCount,
         retiredMeshArrayBytes: this.meshFrames.retiredBytes,

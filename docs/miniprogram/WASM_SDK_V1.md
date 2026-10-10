@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 10 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 11 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -63,7 +63,8 @@ terra_load_terrain_manifest
 terra_set_viewport / terra_set_globe_target / terra_set_camera
 terra_update
 terra_get_requests / terra_get_frame / terra_get_frame_patches
-terra_get_index_buffer / terra_get_draw_ranges
+terra_get_index_buffer / terra_get_mesh_resources
+terra_get_mesh_position_view / terra_get_mesh_texture_view
 terra_submit_record / terra_fail_record / terra_retry_record
 terra_get_stats / terra_get_last_error
 terra_destroy
@@ -92,7 +93,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 10; older binaries are rejected.
+This development release requires ABI 11; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -101,7 +102,7 @@ prepared model revision; memory counters are not populated. `terra_get_update_st
 describes the published candidate (with current owned-memory accounting). Model
 progress is not a presentation receipt. The candidate's mesh IDs, positions, UVs,
 frame and receipt sequence remain valid while the model advances. Only
-`terra_update_step` publishes another frame. ABI 10 replaces `mesh_revision` with
+`terra_update_step` publishes another frame. ABI 11 replaces `mesh_revision` with
 `model_revision` at the same offset: visible topology, fragment height content
 and coverage dependencies change it, without constructing mesh buffers. The
 published state retains the revision used to generate its candidate. Repeated
@@ -113,19 +114,28 @@ both the Worker and direct Wasm paths.
 ### Incremental extension (API version 2)
 
 The terrain scheduler uses `terra_update_step` with
-count/time limits and a topology capacity. Its budget/state layouts are 32/104
+count/time limits, topology capacity and native mesh capacity. Its budget/state layouts are 32/104
 bytes; query their sizes before use. Persistent refinement and coarsening sets
 retain unfinished work. A capacity prediction chooses one feasible LOD threshold
 for the whole view, including coarsening hysteresis. State reports requested and
 feasible thresholds, topology count, decoded/height/mesh bytes, and work remaining.
+ABI 11's budget field at offset 28 is `maximum_mesh_bytes`; zero selects 64 MiB.
+State offset 40 reports the limit used for that publication/model. Admission
+counts unique native position/UV allocations across cache, current candidate,
+mixed display and construction. On status 9 (`TERRA_STATUS_CAPACITY_PENDING`),
+published arrays, descriptors and receipt sequence stay valid. The request
+frontier may advance. Retry after demand, ownership or capacity changes; the
+Web runtime reports `terrain-memory` and parks rather than spinning.
 
 `terra_get_mesh_resources` returns 104-byte descriptors with immutable content
-IDs. Position/UV views are local to each resource; the descriptor's v1 vertex
-offset applies only to legacy concatenated buffers. Copy a new resource once.
+IDs. Position/UV views are local to each resource; `first_vertex` gives the
+cumulative logical offset for statistics and consumer-side reconstruction, not
+an offset into those local views. Copy a new resource once. The former native
+concatenated position/UV buffers and separate draw query are removed in ABI 11.
 After its complete cut reaches the GPU, acknowledge the current sequence with
 `terra_present_frame` (16-byte receipt). The previous presented cut remains
 referenced until then, except when a local retention receipt replaces that owner
-with the exact mixed display under ABI 10. Borrowed views require a live current/presented resource;
+with the exact mixed display under ABI 11. Borrowed views require a live current/presented resource;
 hosts must not retain views into freed or grown Wasm memory. The Web host allows
 one candidate and discards obsolete camera/source results before adoption.
 

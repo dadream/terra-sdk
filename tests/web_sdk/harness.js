@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 10,
+    check('wasm_abi', module.exports.terra_abi_version() === 11,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -620,6 +620,13 @@
       check('candidate_hold_pixels',token && renderer.displaySurface===mixed && !receipts.includes(3) &&
         pixel(96,96).every((v,i)=>v===frozenLower[i]) && pixel(160,160).every((v,i)=>v===frozenUpper[i]),
         'Holding preparation preserved the actually submitted mixed display')
+      renderer.releaseCandidate(token, true)
+      await renderForReadback(renderer)
+      check('candidate_refusal_pixels',!renderer.heldCandidate && !receipts.includes(3) &&
+        renderer.current.meshResources.has(5) && renderer.current.meshResources.has(4) &&
+        !renderer.current.meshResources.has(6) && !renderer.geometryPinnedKeys.has('mesh:6') &&
+        pixel(96,96).every((v,i)=>v===frozenLower[i]) && pixel(160,160).every((v,i)=>v===frozenUpper[i]),
+        'Failed successor publication retained only the acknowledged mixed cut without changing pixels')
       publish(4,[patch(5,false,0.45),patch(7,true,0.15)])
       renderer.releaseCandidate(token)
       await waitFor('successor of mixed display',()=>{renderer.render();return receipts.includes(4)},10000)

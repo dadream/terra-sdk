@@ -99,8 +99,8 @@ async function main() {
       positions.set(resource.positions, draw.firstVertex * 3)
       textureUv.set(resource.textureUv, draw.firstVertex * 2)
     })
-    invariant(abi.getUpdateState().legacyBufferBytes === 0,
-      'Planar resource reads unexpectedly assembled legacy frame arrays')
+    invariant(abi.getUpdateState().meshBytes <= abi.getUpdateState().maximumMeshBytes,
+      'Planar resource payload exceeded admission')
     invariant(frame.drawCount === 4 && frame.vertexCount === 8580 &&
       draws.length === 4 && positions.length === 25740 &&
       textureUv.length === 17160, 'Wasm planar draw buffers changed')

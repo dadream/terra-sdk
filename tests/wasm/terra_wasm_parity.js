@@ -6,7 +6,7 @@ const loader = require('../../adapters/wasm/terra_wasm')
 const STATUS_OK = 0
 const STATUS_INVALID_ARGUMENT = 1
 const STATUS_BUFFER_TOO_SMALL = 6
-const API_VERSION = 10
+const API_VERSION = 11
 const INITIAL_MEMORY_BYTES = 16 * 1024 * 1024
 const MAXIMUM_MEMORY_BYTES = 256 * 1024 * 1024
 
@@ -543,25 +543,16 @@ async function main() {
     }
 
     view.setUint32(countPointer, 0, true)
-    requireStatus(
-      exports.terra_get_draw_ranges(context, 0, 0, countPointer),
-      STATUS_BUFFER_TOO_SMALL,
-      'terra_get_draw_ranges sizing'
-    )
+    requireStatus(exports.terra_get_mesh_resources(context, 0, 0, countPointer),
+      STATUS_BUFFER_TOO_SMALL, 'mesh resource sizing')
+    const drawCount = access.refresh().view.getUint32(countPointer, true)
+    const meshSize = exports.terra_sizeof_mesh_resource_v2()
+    requireCondition(meshSize === 104, 'mesh resource layout changed')
+    const resourcesPointer = alloc(drawCount * meshSize)
+    requireStatus(exports.terra_get_mesh_resources(context, resourcesPointer, drawCount, countPointer),
+      STATUS_OK, 'read immutable mesh resources')
     view = access.refresh().view
-    const drawCount = view.getUint32(countPointer, true)
-    const drawsPointer = alloc(drawCount * layout.draw)
-    requireStatus(
-      exports.terra_get_draw_ranges(
-        context,
-        drawsPointer,
-        drawCount,
-        countPointer
-      ),
-      STATUS_OK,
-      'terra_get_draw_ranges'
-    )
-    view = access.refresh().view
+    const drawsPointer = resourcesPointer + 16
     const firstDraw = {
       key: readKey(view, drawsPointer + 8),
       fragment: view.getUint32(drawsPointer + 4, true),
@@ -572,69 +563,27 @@ async function main() {
         column: view.getInt32(drawsPointer + 36, true)
       }
     }
-
-    view.setUint32(countPointer, 0, true)
-    requireStatus(
-      exports.terra_get_position_buffer(context, 0, 0, countPointer),
-      STATUS_BUFFER_TOO_SMALL,
-      'terra_get_position_buffer sizing'
-    )
-    view = access.refresh().view
-    const positionCount = view.getUint32(countPointer, true)
-    const positionsPointer = alloc(positionCount * 4)
-    requireStatus(
-      exports.terra_get_position_buffer(
-        context,
-        positionsPointer,
-        positionCount,
-        countPointer
-      ),
-      STATUS_OK,
-      'terra_get_position_buffer'
-    )
-    const positionHash = bytesFnv1a32(
-      access.refresh().bytes,
-      positionsPointer,
-      positionCount * 4
-    )
-    const positionViewPointer =
-      exports.terra_get_position_buffer_view(context)
-    requireCondition(positionViewPointer !== 0, 'position view is null')
-    requireCondition(bytesFnv1a32(
-      access.refresh().bytes, positionViewPointer, positionCount * 4
-    ) === positionHash, 'position view differs from copied positions')
-
-    view = access.refresh().view
-    view.setUint32(countPointer, 0, true)
-    requireStatus(
-      exports.terra_get_texture_uv_buffer(context, 0, 0, countPointer),
-      STATUS_BUFFER_TOO_SMALL,
-      'terra_get_texture_uv_buffer sizing'
-    )
-    view = access.refresh().view
-    const textureCount = view.getUint32(countPointer, true)
-    const texturePointer = alloc(textureCount * 4)
-    requireStatus(
-      exports.terra_get_texture_uv_buffer(
-        context,
-        texturePointer,
-        textureCount,
-        countPointer
-      ),
-      STATUS_OK,
-      'terra_get_texture_uv_buffer'
-    )
-    const textureHash = bytesFnv1a32(
-      access.refresh().bytes,
-      texturePointer,
-      textureCount * 4
-    )
-    const textureViewPointer =
-      exports.terra_get_texture_uv_buffer_view(context)
-    requireCondition(textureViewPointer !== 0, 'texture view is null')
-    requireCondition(bytesFnv1a32(
-      access.refresh().bytes, textureViewPointer, textureCount * 4
-    ) === textureHash, 'texture view differs from copied coordinates')
+    // Reconstruct solely in this verifier to compare the unchanged native
+    // golden hashes. Production consumes local resource views directly.
+    const positionCount = after.vertexCount * 3, textureCount = after.vertexCount * 2
+    const positions = new Uint8Array(positionCount * 4), texture = new Uint8Array(textureCount * 4)
+    for (let i = 0; i < drawCount; ++i) {
+      const offset = resourcesPointer + i * meshSize
+      const id = view.getUint32(offset + 4, true)
+      const pc = view.getUint32(offset + 8, true), tc = view.getUint32(offset + 12, true)
+      const firstVertex = view.getUint32(offset + 56, true)
+      const p = exports.terra_get_mesh_position_view(context, id)
+      const t = exports.terra_get_mesh_texture_view(context, id)
+      requireCondition(p && t && pc * 2 === tc * 3, 'immutable mesh views are incomplete')
+      positions.set(access.refresh().bytes.subarray(p, p + pc * 4), firstVertex * 12)
+      texture.set(access.refresh().bytes.subarray(t, t + tc * 4), firstVertex * 8)
+    }
+    const positionHash = bytesFnv1a32(positions, 0, positions.length)
+    const textureHash = bytesFnv1a32(texture, 0, texture.length)
+    for (const removed of ['terra_get_draw_ranges', 'terra_get_position_buffer',
+      'terra_get_position_buffer_view', 'terra_get_texture_uv_buffer', 'terra_get_texture_uv_buffer_view']) {
+      requireCondition(exports[removed] === undefined, 'Removed concatenated API is still exported')
+    }
 
     const statsPointer = alloc(layout.stats)
     access.refresh().view.setUint32(statsPointer, layout.stats, true)

@@ -27,8 +27,8 @@ const ABI_LAYOUT = {
 
 function statusError(operation, status, detail) {
   const suffix = detail ? `: ${detail}` : ''
-  return new Error(
-    `${operation} failed with Terra status ${status}${suffix}`)
+  return Object.assign(new Error(
+    `${operation} failed with Terra status ${status}${suffix}`), {status})
 }
 
 function requireStatus(status, operation, allowed) {
@@ -537,10 +537,12 @@ class TerraAbi {
       ? 256 : value.maximumPriorityUpdateCount
     const milliseconds = value.maximumElapsedMs === undefined ? 4 : value.maximumElapsedMs
     const nodes = value.maximumNodeCount === undefined ? 0 : value.maximumNodeCount
+    const meshBytes = value.maximumMeshBytes === undefined ? 0 : value.maximumMeshBytes
     common.invariant(Number.isInteger(changes) && changes >= 0 && changes <= 0xffffffff &&
       Number.isInteger(priorities) && priorities >= 0 && priorities <= 0xffffffff &&
       Number.isFinite(milliseconds) && milliseconds >= 0 &&
-      Number.isInteger(nodes) && nodes >= 0 && nodes <= 65536,
+      Number.isInteger(nodes) && nodes >= 0 && nodes <= 65536 &&
+      Number.isInteger(meshBytes) && meshBytes >= 0 && meshBytes <= 0xffffffff,
     'Incremental update budget is invalid')
     const pointer = this.alloc(this.incrementalLayout.budget)
     try {
@@ -551,10 +553,12 @@ class TerraAbi {
       view.setUint32(pointer + 12, priorities, true)
       view.setFloat64(pointer + 16, milliseconds, true)
       view.setUint32(pointer + 24, nodes, true)
-      view.setUint32(pointer + 28, 0, true)
+      view.setUint32(pointer + 28, meshBytes, true)
       const status = this.module.call(method, this.context, lodThreshold, pointer, progress)
       if (status !== STATUS_OK) {
-        throw statusError(method, status, this.lastError())
+        const error = statusError(method, status, this.lastError())
+        if (status === 9) error.requests = this.getRequests()
+        throw error
       }
     } finally {
       this.free(pointer)
@@ -582,7 +586,7 @@ class TerraAbi {
       modelRevision: readU64(view, pointer + 16),
       meshBytes: readU64(view, pointer + 24),
       decodedRecordBytes: readU64(view, pointer + 32),
-      legacyBufferBytes: readU64(view, pointer + 40),
+      maximumMeshBytes: readU64(view, pointer + 40),
       priorityUpdateCount: view.getUint32(pointer + 48, true),
       pendingPriorityUpdateCount: view.getUint32(pointer + 52, true),
       budgetExhausted: view.getUint32(pointer + 56, true) !== 0,

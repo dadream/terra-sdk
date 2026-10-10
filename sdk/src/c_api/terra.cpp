@@ -102,6 +102,13 @@ struct terra_height : terra::codec::height_diamond {
 };
 using height_map = std::map<terra_patch_key_v1, terra_height, patch_key_less>;
 
+struct terra_mesh_output {
+  std::size_t position_float_count = 0U;
+  std::size_t texture_float_count = 0U;
+  std::vector<std::shared_ptr<terra_mesh_resource>> frame_surfaces;
+  std::vector<terra_mesh_resource_v2> mesh_resources;
+};
+
 struct terra_context {
   terra_terrain_manifest_v3 manifest{};
   terra_viewport_v1 viewport{};
@@ -123,17 +130,11 @@ struct terra_context {
   std::vector<terra_request_v1> recent_requests;
   std::vector<terra_request_v1> record_references;
   std::vector<terra_patch_decision_v1> patches;
-  std::vector<terra_draw_range_v1> draw_ranges;
-  mutable std::vector<float> positions;
-  mutable std::vector<float> texture_uv;
-  std::size_t position_float_count = 0U;
-  std::size_t texture_float_count = 0U;
-  std::vector<std::shared_ptr<terra_mesh_resource>> frame_surfaces;
+  terra_mesh_output output;
   std::vector<std::shared_ptr<terra_mesh_resource>> presented_surfaces;
   std::map<std::uint32_t, std::weak_ptr<terra_mesh_resource>> mesh_registry;
   std::map<terra_surface_key, std::weak_ptr<terra_mesh_resource>,
            terra_surface_key_less> live_surfaces;
-  std::vector<terra_mesh_resource_v2> mesh_resources;
   std::uint32_t next_mesh_id = 1U;
   std::uint64_t model_revision = 0U;
   terra_update_state_v2 update_state{};
@@ -825,13 +826,64 @@ void update_model_revision(terra_context& context, const terra::frame::lod_cut& 
   }
 }
 
+// Admit the complete publication before creating any position/UV arrays. Cache,
+// current candidate, mixed display and the transaction share resource IDs; each
+// live allocation is charged once. Borrowed views add no allocation here.
+terra_status admit_mesh_publication(terra_context& context,
+    const terra::frame::lod_cut& cut, std::size_t maximum_bytes) {
+  std::set<terra_surface_key, terra_surface_key_less> required;
+  const auto include = [&](const terra::frame::lod_patch& patch) {
+    const auto height = context.heights.find(to_key(patch));
+    if (height == context.heights.end()) return;
+    for (std::uint8_t f = 0U; f < 2U; ++f) {
+      if (patch.has_fragment(f) && height->second.has_fragment(f))
+        required.insert({to_key(patch), f});
+    }
+  };
+  if (context.manifest.transform == TERRA_TRANSFORM_CYLINDRICAL)
+    for (const auto& request : cut.record_requests)
+      if (request.kind == terra::frame::lod_record_kind::root) include(request.patch);
+  for (const auto& patch : cut.patches) if (patch.visible) include(patch);
+  const std::size_t dimension = context.manifest.patch_dimension;
+  const std::size_t fragment_bytes = (dimension + 1U) * (dimension + 2U) / 2U * 5U * sizeof(float);
+  std::uint64_t bytes = 0U;
+  for (const auto& key : required) {
+    const auto live = context.live_surfaces.find(key);
+    if (live == context.live_surfaces.end() || live->second.expired()) bytes += fragment_bytes;
+  }
+  for (const auto& entry : context.mesh_registry) {
+    const auto resource = entry.second.lock();
+    if (resource) bytes += surface_mesh_bytes(resource->mesh);
+  }
+  // Decide admission before evicting: refusal changes neither publication nor
+  // the idle cache. Never reclaim submitted or reusable next-cut resources.
+  std::vector<terra_surface_key> victims;
+  for (const auto& entry : context.surface_cache) {
+    if (bytes <= maximum_bytes) break;
+    if (entry.second.resource.use_count() == 1 && !required.count(entry.first)) {
+      victims.push_back(entry.first);
+      bytes -= entry.second.byte_size;
+    }
+  }
+  if (bytes > maximum_bytes)
+    return fail(&context, TERRA_STATUS_CAPACITY_PENDING, "native mesh publication capacity is occupied");
+  for (const auto& key : victims) {
+    const auto found = context.surface_cache.find(key);
+    context.surface_cache_bytes -= found->second.byte_size;
+    context.surface_cache.erase(found);
+  }
+  return TERRA_STATUS_OK;
+}
+
 terra_status build_render_buffers(
     terra_context& context, const terra::frame::lod_cut& cut,
     std::uint32_t& expected_draw_count,
     std::uint32_t& omitted_draw_count,
     std::uint32_t& coverage_draw_count,
-    std::uint32_t& coverage_complete) {
+    std::uint32_t& coverage_complete, std::size_t maximum_mesh_bytes) {
   height_map& heights = context.heights;
+  const auto admission = admit_mesh_publication(context, cut, maximum_mesh_bytes);
+  if (admission != TERRA_STATUS_OK) return admission;
   if (context.model_revision == context.update_state.model_revision) {
     expected_draw_count = context.frame.expected_draw_count;
     omitted_draw_count = context.frame.omitted_draw_count;
@@ -853,16 +905,7 @@ terra_status build_render_buffers(
     if (request.kind == terra::frame::lod_record_kind::root) protect(request.patch);
   }
   for (const auto& patch : cut.patches) if (patch.visible) protect(patch);
-  context.draw_ranges.clear();
-  context.positions.clear();
-  context.texture_uv.clear();
-  context.position_float_count = 0U;
-  context.texture_float_count = 0U;
-  // Keep the previous working set alive during construction, including meshes
-  // outside the idle cache. Unchanged surfaces retain their content IDs.
-  std::vector<std::shared_ptr<terra_mesh_resource>> previous_surfaces;
-  previous_surfaces.swap(context.frame_surfaces);
-  context.mesh_resources.clear();
+  terra_mesh_output output;
   expected_draw_count = 0U;
   omitted_draw_count = 0U;
   coverage_draw_count = 0U;
@@ -914,7 +957,7 @@ terra_status build_render_buffers(
     return fail(&context, TERRA_STATUS_RESOURCE_LIMIT,
                 "frame buffer exceeds the C ABI range");
   }
-  reserve_frame_output(context.draw_ranges, render_surface_count);
+  reserve_frame_output(output.mesh_resources, render_surface_count);
 
   const auto append_surface =
       [&](const terra::frame::lod_patch& patch, std::uint8_t fragment,
@@ -983,7 +1026,7 @@ terra_status build_render_buffers(
     }
     const terra::frame::patch_surface_mesh& mesh = resource->mesh;
 
-    const std::size_t first_vertex = context.position_float_count / 3U;
+    const std::size_t first_vertex = output.position_float_count / 3U;
     const std::size_t vertex_count = mesh.positions_xyz.size() / 3U;
     if (first_vertex > UINT32_MAX || vertex_count > UINT32_MAX ||
         context.index_buffer.size() > UINT32_MAX) {
@@ -1006,17 +1049,16 @@ terra_status build_render_buffers(
         static_cast<std::uint32_t>(context.index_buffer.size());
     std::copy(mesh.origin.begin(), mesh.origin.end(), range.origin);
     range.flags = flags;
-    context.draw_ranges.push_back(range);
-    context.position_float_count += mesh.positions_xyz.size();
-    context.texture_float_count += mesh.texture_uv.size();
-    context.frame_surfaces.push_back(resource);
+    output.position_float_count += mesh.positions_xyz.size();
+    output.texture_float_count += mesh.texture_uv.size();
+    output.frame_surfaces.push_back(resource);
     terra_mesh_resource_v2 description{};
     description.struct_size = sizeof(description);
     description.resource_id = resource->id;
     description.position_float_count = mesh.positions_xyz.size();
     description.texture_float_count = mesh.texture_uv.size();
     description.draw = range;
-    context.mesh_resources.push_back(description);
+    output.mesh_resources.push_back(description);
     return TERRA_STATUS_OK;
   };
 
@@ -1085,13 +1127,10 @@ terra_status build_render_buffers(
     coverage_complete =
         expected_draw_count > 0U && omitted_draw_count == 0U ? 1U : 0U;
   }
-  if (context.draw_ranges.size() > UINT32_MAX ||
-      context.position_float_count > UINT32_MAX ||
-      context.texture_float_count > UINT32_MAX ||
-      context.position_float_count / 3U > UINT32_MAX) {
-    context.draw_ranges.clear();
-    context.positions.clear();
-    context.texture_uv.clear();
+  if (output.mesh_resources.size() > UINT32_MAX ||
+      output.position_float_count > UINT32_MAX ||
+      output.texture_float_count > UINT32_MAX ||
+      output.position_float_count / 3U > UINT32_MAX) {
     return fail(&context, TERRA_STATUS_RESOURCE_LIMIT,
                 "frame buffers exceed the C ABI range");
   }
@@ -1111,47 +1150,8 @@ terra_status build_render_buffers(
       ++iterator;
     }
   }
+  context.output = std::move(output);
   return TERRA_STATUS_OK;
-}
-
-bool materialize_positions(const terra_context& context) {
-#ifndef TERRA_SDK_NO_EXCEPTIONS
-  try {
-#endif
-  if (context.positions.size() == context.position_float_count) return true;
-  context.positions.clear();
-  reserve_frame_output(context.positions, context.position_float_count);
-  for (const auto& resource : context.frame_surfaces) {
-    const auto& values = resource->mesh.positions_xyz;
-    context.positions.insert(context.positions.end(), values.begin(), values.end());
-  }
-  return true;
-#ifndef TERRA_SDK_NO_EXCEPTIONS
-  } catch (const std::exception& error) {
-    fail(&context, TERRA_STATUS_RESOURCE_LIMIT, error.what());
-    return false;
-  }
-#endif
-}
-
-bool materialize_texture_uv(const terra_context& context) {
-#ifndef TERRA_SDK_NO_EXCEPTIONS
-  try {
-#endif
-  if (context.texture_uv.size() == context.texture_float_count) return true;
-  context.texture_uv.clear();
-  reserve_frame_output(context.texture_uv, context.texture_float_count);
-  for (const auto& resource : context.frame_surfaces) {
-    const auto& values = resource->mesh.texture_uv;
-    context.texture_uv.insert(context.texture_uv.end(), values.begin(), values.end());
-  }
-  return true;
-#ifndef TERRA_SDK_NO_EXCEPTIONS
-  } catch (const std::exception& error) {
-    fail(&context, TERRA_STATUS_RESOURCE_LIMIT, error.what());
-    return false;
-  }
-#endif
 }
 
 terra_status make_camera_snapshot(
@@ -1244,19 +1244,16 @@ void reset_runtime_state(terra_context& context) {
   context.recent_requests.clear();
   context.record_references.clear();
   context.patches.clear();
-  context.draw_ranges.clear();
-  context.positions.clear();
-  context.texture_uv.clear();
   context.index_buffer.clear();
   context.surface_cache.clear();
   context.surface_cache_bytes = 0U;
-  context.position_float_count = 0U;
-  context.texture_float_count = 0U;
-  context.frame_surfaces.clear();
+  context.output.position_float_count = 0U;
+  context.output.texture_float_count = 0U;
+  context.output.frame_surfaces.clear();
   context.presented_surfaces.clear();
   context.mesh_registry.clear();
   context.live_surfaces.clear();
-  context.mesh_resources.clear();
+  context.output.mesh_resources.clear();
   context.model_revision = 0U;
   context.update_state = terra_update_state_v2{};
   context.terrain_resources = terra::frame::lod_resource_state();
@@ -1317,6 +1314,9 @@ terra_status copy_vector(const terra_context* context,
 #else
 #define TERRA_C_API_TRY try
 #define TERRA_C_API_CATCH(context, fallback_message)                    \
+  catch (const std::bad_alloc& error) {                                 \
+    return fail(context, TERRA_STATUS_RESOURCE_LIMIT, error.what());     \
+  }                                                                     \
   catch (const std::exception& error) {                                 \
     return fail(context, TERRA_STATUS_INTERNAL_ERROR, error.what());     \
   }                                                                     \
@@ -1738,7 +1738,8 @@ bool detail_height_ready(const terra_context& context, const terra_patch_key_v1&
 
 static terra_status update_frame(terra_context* context, float lod_threshold,
                                  const terra::frame::lod_update_budget* budget,
-                                 terra_update_state_v2* progress = nullptr) {
+                                 terra_update_state_v2* progress = nullptr,
+                                 std::size_t maximum_mesh_bytes = 64U * 1024U * 1024U) {
   if (context == nullptr || !std::isfinite(lod_threshold) ||
       lod_threshold <= 0.0F) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
@@ -1922,6 +1923,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     model_state.api_version = TERRA_UPDATE_API_VERSION;
     model_state.sequence = context->sequence;
     model_state.model_revision = context->model_revision;
+    model_state.maximum_mesh_bytes = maximum_mesh_bytes;
     model_state.height_build_count = context->height_build_count;
     model_state.requested_lod_threshold = lod_threshold;
     model_state.feasible_lod_threshold = cut.feasible_threshold > 0.0F
@@ -1943,24 +1945,25 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     }
     const terra::frame::frame_packet packet = terra::frame::make_frame_packet(
         context->sequence + 1U, snapshot, cut);
-    context->patches.clear();
-    context->patches.reserve(packet.patch_decisions.size());
+    std::vector<terra_patch_decision_v1> decisions;
+    decisions.reserve(packet.patch_decisions.size());
     for (const terra::frame::lod_patch& patch : packet.patch_decisions) {
       terra_patch_decision_v1 decision{};
       decision.struct_size = sizeof(terra_patch_decision_v1);
       decision.visible = patch.visible ? 1U : 0U;
       decision.key = to_key(patch);
       decision.priority = patch.priority;
-      context->patches.push_back(decision);
-    }
-    const terra_status render_status = build_render_buffers(
-        *context, cut, expected_draw_count, omitted_draw_count,
-        coverage_draw_count, coverage_complete);
-    if (render_status != TERRA_STATUS_OK) {
-      return render_status;
+      decisions.push_back(decision);
     }
     prune_inactive_records(*context, cut);
     prune_height_cache(*context, cut);
+    const terra_status render_status = build_render_buffers(
+        *context, cut, expected_draw_count, omitted_draw_count,
+        coverage_draw_count, coverage_complete, maximum_mesh_bytes);
+    if (render_status != TERRA_STATUS_OK) {
+      return render_status;
+    }
+    context->patches.swap(decisions);
     context->sequence = packet.sequence;
 
     context->frame = terra_frame_v1{};
@@ -1982,13 +1985,13 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
               packet.camera.projection_view.end(),
               context->frame.projection_view);
     context->frame.draw_count =
-        static_cast<std::uint32_t>(context->draw_ranges.size());
+        static_cast<std::uint32_t>(context->output.mesh_resources.size());
     context->frame.vertex_count =
-        static_cast<std::uint32_t>(context->position_float_count / 3U);
+        static_cast<std::uint32_t>(context->output.position_float_count / 3U);
     context->frame.position_float_count =
-        static_cast<std::uint32_t>(context->position_float_count);
+        static_cast<std::uint32_t>(context->output.position_float_count);
     context->frame.texture_float_count =
-        static_cast<std::uint32_t>(context->texture_float_count);
+        static_cast<std::uint32_t>(context->output.texture_float_count);
     context->frame.expected_draw_count = expected_draw_count;
     context->frame.omitted_draw_count = omitted_draw_count;
     context->frame.coverage_draw_count = coverage_draw_count;
@@ -2297,7 +2300,8 @@ static terra_status step_terrain(terra_context* context, float lod_threshold,
     value.maximum_node_count = value.maximum_node_count == 0U ? capacity
         : std::min(capacity, value.maximum_node_count);
   }
-  return update_frame(context, lod_threshold, &value, progress);
+  return update_frame(context, lod_threshold, &value, progress,
+      budget->maximum_mesh_bytes ? budget->maximum_mesh_bytes : 64U * 1024U * 1024U);
 }
 
 terra_status terra_update_step(terra_context* context, float lod_threshold,
@@ -2385,9 +2389,6 @@ terra_status terra_get_update_state(const terra_context* context,
     state->decoded_record_bytes += record.values.values.capacity() *
         sizeof(record.values.values[0]);
   }
-  state->legacy_buffer_bytes =
-      (context->positions.capacity() + context->texture_uv.capacity()) *
-      sizeof(float);
   for (const auto& height : context->heights) {
     for (const auto& fragment : height.second.fragments) {
       state->height_bytes += fragment.values.capacity() * sizeof(std::int32_t);
@@ -2401,7 +2402,7 @@ terra_status terra_get_mesh_resources(const terra_context* context,
                                       std::size_t capacity,
                                       std::size_t* count) {
   return copy_vector(context, context == nullptr
-      ? std::vector<terra_mesh_resource_v2>() : context->mesh_resources,
+      ? std::vector<terra_mesh_resource_v2>() : context->output.mesh_resources,
       resources, capacity, count);
 }
 
@@ -2435,7 +2436,7 @@ terra_status terra_present_frame(terra_context* context,
     return fail(context, TERRA_STATUS_INVALID_STATE,
                 "only the current candidate can be presented");
   }
-  context->presented_surfaces = context->frame_surfaces;
+  context->presented_surfaces = context->output.frame_surfaces;
   return succeed(context);
 }
 
@@ -2451,7 +2452,7 @@ terra_status terra_retain_meshes(terra_context* context,
   if (context->sequence == 0U || receipt->sequence != context->sequence) {
     return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh retention");
   }
-  if (count > context->presented_surfaces.size() + context->frame_surfaces.size()) {
+  if (count > context->presented_surfaces.size() + context->output.frame_surfaces.size()) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid retention count");
   }
   for (std::size_t i = 0U; i < count; ++i) {
@@ -2469,7 +2470,7 @@ terra_status terra_retain_meshes(terra_context* context,
         }
       };
       for (const auto& mesh : context->presented_surfaces) select(mesh);
-      for (const auto& mesh : context->frame_surfaces) select(mesh);
+      for (const auto& mesh : context->output.frame_surfaces) select(mesh);
     }
     if (std::any_of(retained.begin(), retained.end(),
         [](const std::shared_ptr<terra_mesh_resource>& mesh) { return !mesh; })) {
@@ -2536,56 +2537,6 @@ terra_status terra_get_frame_patches(const terra_context* context,
                                   ? std::vector<terra_patch_decision_v1>()
                                   : context->patches,
                      patches, capacity, count);
-}
-
-terra_status terra_get_draw_ranges(const terra_context* context,
-                                   terra_draw_range_v1* ranges,
-                                   std::size_t capacity,
-                                   std::size_t* count) {
-  return copy_vector(context, context == nullptr
-                                  ? std::vector<terra_draw_range_v1>()
-                                  : context->draw_ranges,
-                     ranges, capacity, count);
-}
-
-terra_status terra_get_position_buffer(const terra_context* context,
-                                       float* positions,
-                                       std::size_t capacity,
-                                       std::size_t* count) {
-  if (context != nullptr && !materialize_positions(*context)) {
-    return TERRA_STATUS_RESOURCE_LIMIT;
-  }
-  return copy_vector(context, context == nullptr
-                                  ? std::vector<float>()
-                                  : context->positions,
-                     positions, capacity, count);
-}
-
-const float* terra_get_position_buffer_view(const terra_context* context) {
-  if (context != nullptr && !materialize_positions(*context)) return nullptr;
-  return context == nullptr || context->positions.empty()
-      ? nullptr
-      : context->positions.data();
-}
-
-terra_status terra_get_texture_uv_buffer(const terra_context* context,
-                                         float* texture_uv,
-                                         std::size_t capacity,
-                                         std::size_t* count) {
-  if (context != nullptr && !materialize_texture_uv(*context)) {
-    return TERRA_STATUS_RESOURCE_LIMIT;
-  }
-  return copy_vector(context, context == nullptr
-                                  ? std::vector<float>()
-                                  : context->texture_uv,
-                     texture_uv, capacity, count);
-}
-
-const float* terra_get_texture_uv_buffer_view(const terra_context* context) {
-  if (context != nullptr && !materialize_texture_uv(*context)) return nullptr;
-  return context == nullptr || context->texture_uv.empty()
-      ? nullptr
-      : context->texture_uv.data();
 }
 
 terra_status terra_get_index_buffer(const terra_context* context,

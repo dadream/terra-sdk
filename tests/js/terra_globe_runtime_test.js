@@ -601,7 +601,11 @@ async function testCandidateReplacement() {
     renderer.held = {draws: runtime.meshFrames.presented.draws.concat(runtime.meshFrames.candidate.draws)}
     return renderer.held
   }
-  renderer.releaseCandidate = token => { if (renderer.held === token) renderer.held = null }
+  const releases = []
+  renderer.releaseCandidate = (token, discarded) => {
+    releases.push(discarded)
+    if (renderer.held === token) renderer.held = null
+  }
   try {
     await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
     abi.nextModel = 2; await runtime.refresh()
@@ -628,6 +632,7 @@ async function testCandidateReplacement() {
     assert.strictEqual(abi.updateCount, publications, 'Failed retention discarded the pending candidate')
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 4)
     assert(!renderer.held)
+    assert.strictEqual(releases[releases.length - 1], false, 'Failed retention abandoned a still-owned candidate')
     assert.strictEqual(runtime.refreshPending, false, 'Failed retention bypassed the retry limit')
     entered = beginReceipt(); replacing = runtime.refresh(); await entered
     runtime.pause(); release.resolve(); await replacing
@@ -638,6 +643,17 @@ async function testCandidateReplacement() {
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 5)
     assert.strictEqual(runtime.state().terrainSelection.supersededCandidateCount, 2)
     abi.nextModel = 6
+    const update = abi.updateStep
+    abi.updateStep = () => { throw Object.assign(new Error('capacity fixture'), {status: 9, requests: []}) }
+    await runtime.refresh()
+    assert.strictEqual(runtime.meshFrames.candidate, null)
+    assert(runtime.meshFrames.presented.resources.has(5), 'Refusal lost acknowledged mixed display')
+    assert.strictEqual(releases[releases.length - 1], true, 'Refusal resumed the discarded renderer candidate')
+    assert(runtime.nativeMeshCapacityBlocked && !renderer.held)
+    abi.updateStep = update
+    await runtime.refresh()
+    assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 6)
+    abi.nextModel = 7
     entered = beginReceipt(); replacing = runtime.refresh(); await entered
     runtime.destroy(); release.resolve(); await replacing
     assert.strictEqual(runtime.meshFrames.resources.size, 0, 'Late retention resurrected destroyed resources')
@@ -663,6 +679,37 @@ async function testResourceContract() {
     }}), new RegExp('Terra renderer is missing ' + name))
     assert(renderer.destroyed)
   }
+}
+
+async function testMeshCapacityBackpressure() {
+  const abi = new FakeAbi()
+  abi.getRequests = () => []
+  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  const update = abi.updateStep.bind(abi), displayed = runtime.meshFrames.presented
+  const quality = {state: 'ready', ready: true, settled: true, limitationReasons: []}
+  renderer.stats = () => ({quality})
+  let attempts = 0
+  abi.updateStep = () => {
+    ++attempts
+    throw Object.assign(new Error('capacity fixture'), {status: 9, requests: []})
+  }
+  try {
+    await runtime.refresh(); await settle(5)
+    assert.strictEqual(attempts, 1, 'Capacity refusal entered the ordinary retry loop')
+    assert.strictEqual(runtime.meshFrames.presented, displayed, 'Refusal lost the displayed owner')
+    assert.strictEqual(runtime.refreshPending, false)
+    assert.strictEqual(runtime.state().error, '')
+    assert.strictEqual(runtime.state().terrainSelection.nativeMeshCapacityBlocked, true)
+    assert.strictEqual(runtime.state().renderer.quality.ready, false)
+    assert(runtime.state().renderer.quality.limitationReasons.includes('terrain-memory'))
+    assert.strictEqual(quality.ready, true, 'State reporting mutated renderer quality')
+    assert(!runtime.state().diagnostics.some(d => d.kind === 'runtime_refresh_failed'))
+    abi.updateStep = update
+    await runtime.refresh(); await settle(3)
+    assert.strictEqual(runtime.state().terrainSelection.nativeMeshCapacityBlocked, false)
+    assert.strictEqual(runtime.state().renderer.quality.state, 'ready')
+  } finally {runtime.destroy()}
 }
 
 async function testIncrementalConvergence() {
@@ -1211,6 +1258,7 @@ async function main() {
   await testCloseRangePanUsesSurfaceScale()
   await testFailedWorkerAdoption()
   await testResourceContract()
+  await testMeshCapacityBackpressure()
   await testCandidateReplacement()
   await testIncrementalConvergence()
   await testNetworkWaitDoesNotSpin()

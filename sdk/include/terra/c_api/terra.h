@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 10U
+#define TERRA_C_API_VERSION 11U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -22,7 +22,9 @@ enum {
   TERRA_STATUS_RESOURCE_LIMIT = 5,
   TERRA_STATUS_BUFFER_TOO_SMALL = 6,
   TERRA_STATUS_NOT_FOUND = 7,
-  TERRA_STATUS_INTERNAL_ERROR = 8
+  TERRA_STATUS_INTERNAL_ERROR = 8,
+  /* Publication retained: retry only after demand, ownership or capacity changes. */
+  TERRA_STATUS_CAPACITY_PENDING = 9
 };
 
 enum {
@@ -169,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 10. */
+/* Incremental update record layout; independently versioned within ABI 11. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -179,7 +181,9 @@ typedef struct terra_update_budget_v2 {
   uint32_t maximum_priority_update_count;
   double maximum_elapsed_milliseconds;
   uint32_t maximum_node_count;
-  uint32_t reserved;
+  /* Unique native position/UV payload, including display, candidate, cache and
+   * construction. Zero selects 64 MiB. This is not total SDK memory. */
+  uint32_t maximum_mesh_bytes;
 } terra_update_budget_v2;
 
 typedef struct terra_update_state_v2 {
@@ -191,7 +195,7 @@ typedef struct terra_update_state_v2 {
   uint64_t model_revision;
   uint64_t mesh_bytes;
   uint64_t decoded_record_bytes;
-  uint64_t legacy_buffer_bytes;
+  uint64_t maximum_mesh_bytes; /* limit used to prepare this candidate/model */
   uint32_t priority_update_count;
   uint32_t pending_priority_update_count;
   uint32_t budget_exhausted;
@@ -450,21 +454,6 @@ terra_status terra_get_frame_patches(const terra_context* context,
                                      terra_patch_decision_v1* patches,
                                      size_t capacity,
                                      size_t* count);
-terra_status terra_get_draw_ranges(const terra_context* context,
-                                   terra_draw_range_v1* ranges,
-                                   size_t capacity,
-                                   size_t* count);
-terra_status terra_get_position_buffer(const terra_context* context,
-                                       float* positions,
-                                       size_t capacity,
-                                       size_t* count);
-/* Views remain valid until the next non-const operation on context. */
-const float* terra_get_position_buffer_view(const terra_context* context);
-terra_status terra_get_texture_uv_buffer(const terra_context* context,
-                                         float* texture_uv,
-                                         size_t capacity,
-                                         size_t* count);
-const float* terra_get_texture_uv_buffer_view(const terra_context* context);
 terra_status terra_get_index_buffer(const terra_context* context,
                                     uint16_t* indices,
                                     size_t capacity,

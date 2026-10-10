@@ -1,16 +1,39 @@
 #include <terra/c_api/terra.h>
 
+#include "mesh_output.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+// Fail one allocation at a time inside a C API publication. Disable the fault
+// before throwing so error reporting and the verification reads can allocate.
+static std::ptrdiff_t allocation_fail_after = -1;
+static std::size_t allocation_failure_size = 0U;
+void* operator new(std::size_t size) {
+  if ((!allocation_failure_size || size == allocation_failure_size) &&
+      allocation_fail_after >= 0 && allocation_fail_after-- == 0) {
+    allocation_fail_after = -1;
+    throw std::bad_alloc();
+  }
+  if (void* value = std::malloc(size ? size : 1U)) return value;
+  throw std::bad_alloc();
+}
+void operator delete(void* value) noexcept { std::free(value); }
+void operator delete(void* value, std::size_t) noexcept { std::free(value); }
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete[](void* value) noexcept { std::free(value); }
+void operator delete[](void* value, std::size_t) noexcept { std::free(value); }
 
 namespace {
 
@@ -194,15 +217,10 @@ int main(int argc, char** argv) {
                 frame.vertex_count == 8580U,
             "drawable planar frame counts changed");
 
-    const std::vector<terra_draw_range_v1> draws = copy_vector(
-        context.get(), terra_get_draw_ranges,
-        "terra_get_draw_ranges planar");
-    const std::vector<float> positions = copy_vector(
-        context.get(), terra_get_position_buffer,
-        "terra_get_position_buffer planar");
-    const std::vector<float> texture_uv = copy_vector(
-        context.get(), terra_get_texture_uv_buffer,
-        "terra_get_texture_uv_buffer planar");
+    const auto output = read_mesh_output(context.get());
+    const auto& draws = output.draws;
+    const auto& positions = output.positions;
+    const auto& texture_uv = output.texture_uv;
     const std::vector<std::uint16_t> indices = copy_vector(
         context.get(), terra_get_index_buffer,
         "terra_get_index_buffer planar");
@@ -304,6 +322,15 @@ int main(int argc, char** argv) {
     receipt.api_version = TERRA_UPDATE_API_VERSION;
     receipt.sequence = tilted.sequence;
     require_ok(terra_present_frame(context.get(), &receipt), "present fine planar cut");
+    terra_update_budget_v2 compact{};
+    compact.struct_size = sizeof(compact);
+    compact.api_version = TERRA_UPDATE_API_VERSION;
+    for (const auto& mesh : previous_meshes)
+      compact.maximum_mesh_bytes += (mesh.position_float_count + mesh.texture_float_count) * sizeof(float);
+    require_ok(terra_update_step(context.get(), 0.005F, &compact), "evict unused coarse fixture meshes");
+    require_ok(terra_get_frame(context.get(), &tilted), "read compacted fine candidate");
+    receipt.sequence = tilted.sequence;
+    require_ok(terra_present_frame(context.get(), &receipt), "present compacted fine candidate");
     require_ok(terra_set_planar_level(context.get(), 0U), "prepare coarser planar cut");
     terra_update_state_v2 published{}, prepared{};
     published.struct_size = sizeof(published);
@@ -323,7 +350,48 @@ int main(int argc, char** argv) {
     require_ok(terra_get_update_state(context.get(), &prepared), "read retained publication version");
     require(prepared.model_revision == published.model_revision,
             "background preparation changed the published candidate version");
-    require_ok(terra_update(context.get(), 0.005F), "publish coarse candidate");
+    const auto before_meshes = copy_vector(context.get(), terra_get_mesh_resources, "capture owned meshes");
+    const auto before_positions = read_mesh_output(context.get()).positions;
+    budget.maximum_mesh_bytes = 1U;
+    require(terra_update_step(context.get(), 0.005F, &budget) == TERRA_STATUS_CAPACITY_PENDING,
+            "native publication ignored its allocation limit");
+    terra_frame_v1 retained_frame{};
+    retained_frame.struct_size = sizeof(retained_frame);
+    require_ok(terra_get_frame(context.get(), &retained_frame), "read refused publication");
+    require(retained_frame.sequence == tilted.sequence && retained_frame.draw_count == tilted.draw_count,
+            "capacity refusal changed the published frame");
+    const auto retained_meshes = copy_vector(context.get(), terra_get_mesh_resources, "read retained meshes");
+    require(retained_meshes.size() == before_meshes.size(), "capacity refusal truncated the candidate");
+    for (std::size_t i = 0U; i < before_meshes.size(); ++i)
+      require(retained_meshes[i].resource_id == before_meshes[i].resource_id, "capacity refusal changed mesh identity");
+    require(read_mesh_output(context.get()).positions == before_positions,
+            "capacity refusal changed published arrays");
+    require_ok(terra_present_frame(context.get(), &receipt), "retained receipt after admission refusal");
+    require_ok(terra_get_update_state(context.get(), &prepared), "read refused allocation state");
+    require(prepared.mesh_bytes == published.mesh_bytes && prepared.model_revision == published.model_revision,
+            "refused admission allocated a partial mesh or changed publication version");
+    bool partial_construction = false;
+    // First fail metadata preparation; then fail the second position array,
+    // after a complete first mesh exists. Select by allocation size so prior
+    // cache warming does not change which construction boundary is exercised.
+    for (std::ptrdiff_t failure = 0; failure < 2; ++failure) {
+      allocation_failure_size = failure ? before_meshes.front().position_float_count * sizeof(float) : 0U;
+      allocation_fail_after = failure;
+      const auto status = terra_update(context.get(), 0.005F);
+      const bool injected = allocation_fail_after == -1;
+      allocation_fail_after = -1;
+      allocation_failure_size = 0U;
+      require(injected && status == TERRA_STATUS_RESOURCE_LIMIT, "allocation fault did not return a resource error");
+      require_ok(terra_get_frame(context.get(), &retained_frame), "read failed allocation frame");
+      require(retained_frame.sequence == tilted.sequence, "allocation failure published an incomplete frame");
+      require(read_mesh_output(context.get()).positions == before_positions,
+              "allocation failure mutated the published mesh output");
+      require_ok(terra_get_update_state(context.get(), &prepared), "read partial allocation state");
+      partial_construction = partial_construction || prepared.mesh_bytes > published.mesh_bytes;
+      require_ok(terra_present_frame(context.get(), &receipt), "receipt survived allocation failure");
+    }
+    require(partial_construction, "allocation fault did not reach new mesh construction");
+    require_ok(terra_update(context.get(), 0.005F), "recover coarse publication after allocation failure");
     const auto candidate_meshes = copy_vector(context.get(), terra_get_mesh_resources,
                                               "candidate planar mesh resources");
     require(candidate_meshes.size() == 2U && previous_meshes.size() == 4U,

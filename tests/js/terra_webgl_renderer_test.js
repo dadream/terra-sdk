@@ -1408,7 +1408,7 @@ function testBoundedGpuFrames() {
 async function testReplacementPreparation() {
   const {patch, surface} = require('./terrain_surface_fixture')
   const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
-  for (const cancel of [null, 'supersede', 'pause', 'reset', 'loss', 'destroy']) {
+  for (const cancel of [null, 'supersede', 'refused', 'refused-loss', 'pause', 'reset', 'loss', 'destroy']) {
     const old = surface([patch(51, lower, undefined, 4), patch(52, upper, undefined, 4)])
     const next = surface([patch(53, lower, undefined, 4), patch(54, upper, undefined, 4)])
     const gl = new AsyncGl(), receipts = [], local = []
@@ -1429,7 +1429,8 @@ async function testReplacementPreparation() {
       publish(2, next); gl.complete(); renderer.render(false)
       const plan = renderer.replacement, task = plan && plan.task, commands = gl.calls.length
       assert(task && renderer.pendingSubmission)
-      if (cancel && cancel !== 'supersede') {
+      const replace = ['supersede', 'refused', 'refused-loss'].includes(cancel)
+      if (cancel && !replace) {
         // A cooperative continuation must not resurrect a cancelled plan.
         if (cancel === 'pause') renderer.setPaused(true)
         else if (cancel === 'reset') renderer.resetWorker()
@@ -1449,7 +1450,7 @@ async function testReplacementPreparation() {
         assert(local.some(value => value.meshResources.has(53) && value.meshResources.has(52)),
           'A prepared independent group did not publish after GPU admission')
         assert.deepStrictEqual(receipts, [1])
-        if (cancel === 'supersede') {
+        if (replace) {
           const held = renderer.holdCandidate(2), submitted = renderer.displaySurface
           assert(held && held.draws.some(draw => draw.resourceId === 53))
           assert(held.draws.some(draw => draw.resourceId === 52))
@@ -1457,15 +1458,35 @@ async function testReplacementPreparation() {
           gl.complete(); renderer.render()
           assert.strictEqual(renderer.displaySurface, submitted, 'Held candidate continued promoting geometry')
           assert.deepStrictEqual(receipts, [1], 'Frozen preparation acknowledged the obsolete candidate')
+          if (cancel !== 'supersede') {
+            if (cancel === 'refused-loss') {
+              renderer.contextWasLost(); gl.syncs.clear()
+              renderer.contextWasRestored()
+            }
+            renderer.releaseCandidate(held, true)
+            assert(!renderer.heldCandidate)
+            await waitUntil('Refused publication did not restore its retained display', () => {
+              gl.complete(); renderer.render()
+              return renderer.drawStats.submitted > 0 &&
+                !(renderer.pendingSubmission && renderer.pendingSubmission.items.length)
+            })
+            const ids = Array.from(renderer.current.meshResources.keys()).sort()
+            assert.deepStrictEqual(ids, [52,53], 'An unretained candidate mesh survived refusal')
+            assert.deepStrictEqual(receipts, [1], 'Refusal falsely presented the discarded candidate')
+            assert(!renderer.geometryPinnedKeys.has('mesh:54'))
+            renderer.setCameraFrame(Object.assign(frame(), {cameraPosition: [1,2,3]}))
+            gl.complete(); renderer.render()
+            assert.deepStrictEqual(Array.from(renderer.displaySurface.current.meshResources.keys()).sort(), ids)
+          }
           const successor = surface([patch(53, lower, undefined, 4), patch(55, upper, undefined, 4)])
           publish(3, successor)
           renderer.releaseCandidate(held)
         }
         await waitUntil('Remaining group failed to use released capacity', () => {
           gl.complete(); renderer.render(false)
-          return receipts.includes(cancel === 'supersede' ? 3 : 2)
+          return receipts.includes(replace ? 3 : 2)
         })
-        assert.deepStrictEqual(receipts, cancel === 'supersede' ? [1,3] : [1,2])
+        assert.deepStrictEqual(receipts, replace ? [1,3] : [1,2])
       }
     } finally { renderer.destroy() }
     await settle()

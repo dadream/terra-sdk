@@ -1,5 +1,7 @@
 #include <terra/c_api/terra.h>
 
+#include "mesh_output.hpp"
+
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
@@ -200,35 +202,10 @@ int main(int argc, char** argv) {
     require_ok(terra_get_frame(context.get(), &after),
                "terra_get_frame after records");
 
-    std::size_t draw_count = 0U;
-    require(terra_get_draw_ranges(context.get(), nullptr, 0U, &draw_count) ==
-                TERRA_STATUS_BUFFER_TOO_SMALL,
-            "draw sizing failed");
-    std::vector<terra_draw_range_v1> draws(draw_count);
-    require_ok(terra_get_draw_ranges(context.get(), draws.data(),
-                                     draws.size(), &draw_count),
-               "terra_get_draw_ranges");
-
-    std::size_t position_count = 0U;
-    require(terra_get_position_buffer(context.get(), nullptr, 0U,
-                                      &position_count) ==
-                TERRA_STATUS_BUFFER_TOO_SMALL,
-            "position sizing failed");
-    std::vector<float> positions(position_count);
-    require_ok(terra_get_position_buffer(context.get(), positions.data(),
-                                         positions.size(), &position_count),
-               "terra_get_position_buffer");
-
-    std::size_t texture_count = 0U;
-    require(terra_get_texture_uv_buffer(context.get(), nullptr, 0U,
-                                        &texture_count) ==
-                TERRA_STATUS_BUFFER_TOO_SMALL,
-            "texture sizing failed");
-    std::vector<float> texture_uv(texture_count);
-    require_ok(terra_get_texture_uv_buffer(
-                   context.get(), texture_uv.data(), texture_uv.size(),
-                   &texture_count),
-               "terra_get_texture_uv_buffer");
+    const auto output = read_mesh_output(context.get());
+    const auto& draws = output.draws;
+    const auto& positions = output.positions;
+    const auto& texture_uv = output.texture_uv;
     require(!draws.empty() && !positions.empty() && !texture_uv.empty(),
             "record chain produced no render buffers");
 

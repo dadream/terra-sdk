@@ -1788,3 +1788,100 @@ active with linger enabled; test browser processes, containers, profiles and
 temporary display were removed and verified through local control-plane state.
 No deployment to 49 occurred. Evidence is in
 `viewer_verify_output/candidate_publication/`.
+
+### Native mesh admission and atomic publication
+
+The former 16-MiB native surface-cache cap did not cover unique arrays held by
+the current candidate, mixed display, or construction outside that cache. The
+builder also cleared published draw/array metadata before constructing its
+successor. Host-only admission could therefore neither bound native production
+nor preserve the published snapshot when construction failed.
+
+ABI 11 uses `terra_update_budget_v2.maximum_mesh_bytes` at offset 28 for unique
+native position/UV payload, with a 64-MiB default when zero. Before allocating
+mesh arrays, admission computes the successor's ready surface keys, reuses live
+identities and adds only missing payload. It counts each current, displayed and
+cached allocation once. It plans eviction of idle cache entries that neither
+an owner nor the successor needs; refusal performs no partial eviction. A root
+used for both global coverage and a visible draw is still one allocation.
+
+`terra_mesh_output` collects candidate descriptors, immutable resource owners
+and logical counts. Construction prepares a temporary output while preserving
+the previous publication, then moves it into place only after fallible work
+finishes. Patch decisions are likewise committed after construction. Model
+progress and request discovery remain independent and may advance on refusal.
+Native `bad_alloc` maps to `TERRA_STATUS_RESOURCE_LIMIT`; capacity admission
+uses the distinct `TERRA_STATUS_CAPACITY_PENDING` (9). Worker protocol v5 carries
+the numeric status and request frontier. Runtime synchronizes those requests,
+marks `terrainSelection.nativeMeshCapacityBlocked`, reports quality reason
+`terrain-memory`, and does not schedule the ordinary failure retry loop. A later
+demand/data/ownership change can retry; successful publication clears the flag.
+
+All SDK consumers now use immutable mesh descriptors and local position/UV
+views. The five C queries for concatenated positions/UVs and separate draw
+arrays are removed, including Wasm exports and the redundant native draw list.
+Update-state offset 40 reports `maximum_mesh_bytes` in place of the removed
+concatenated-buffer statistic. Native/Wasm parity tests reconstruct the same
+logical arrays outside the SDK and keep the existing geometry hash comparisons.
+No compatibility aliases or larger package allowance were introduced.
+
+Native and real Wasm/Worker tests refuse publication at a one-byte limit without
+changing the previous sequence, resource IDs, positions or receipt. Exact-size
+budgets prove that overlapping owners and duplicate root draws are not counted
+twice, and idle coarse meshes yield capacity to the working set. The native
+planar fixture injects `bad_alloc` first into metadata preparation and then into
+the second new position array, after the first mesh has been created. Both
+failure points retain the old publication; the next normal call recovers.
+Runtime tests verify parking, limited quality reporting and recovery without
+mutating renderer statistics.
+
+A failed successor also ends the renderer's supersession transaction. Once CPU
+owners discard a candidate, the renderer keeps only the acknowledged mixed
+display and its image plan; it cannot resume the discarded remainder. This
+snapshot survives context loss, remains movable, and accepts a later successor
+without issuing a full-frame receipt for the abandoned candidate. Unit tests
+cover refusal, camera motion and context restoration; the browser fixture
+checks unchanged pixels and resource pins across refusal and later replacement.
+
+This is a native payload bound, not yet the shared all-owner memory envelope.
+Metadata, decoded heights/records, Worker/host copies, derived models, active
+jobs and network copies still need their own production reservations and
+ownership transfer. The no-exception Wasm build supports recoverable admission
+refusal, not recovery from actual Wasm heap exhaustion. A cap below the retained
+display plus successor can remain
+limited: this increment does not claim local progress under every tight budget,
+change terrain precision targets, or fix the remaining imagery settle time.
+
+The final sources passed the full baseline, 16 core CTests, 27 SDK tests,
+native/Wasm golden parity, desktop smoke/interaction and all 181 Web SDK checks
+(183.574 seconds), with zero compiler warnings. Release examples and the product
+site passed. Core payload is 524,108 bytes within the existing 524,288-byte gate;
+only 180 bytes remain, so subsequent module work must also address platform
+packaging. Wasm is 177,849 bytes, SHA-256
+`b8c7d993f76df491c4d95e0184bff7081870bd3708b05c85c5a3c94ebbebea5a`.
+
+Local port 18766 served the matching browser, Worker and Wasm artifacts. Bounded
+real-Tianditu roam/flight/oblique replays published 21/7/11 terrain candidates,
+with no blank or missing state samples. Ten candidate supersessions occurred
+over the complete replay and settle period. After normal convergence, a
+one-byte native budget produced one refused attempt, preserved the display and
+sequence, and reported `terrain-memory`; restoring the normal budget resumed
+publication. No renderer allocation, retention, frame-receipt or refresh errors
+were recorded. The final native mesh payload was 17,975,100 of 67,108,864 bytes.
+
+Remaining latency is explicit: selection caught up in 4.171 seconds, followed
+by 16.442 seconds to reach 1.2491px imagery error against 1.25px. Terrain remained
+budget-limited. Camera-to-submit P95 was 74.1/37.0/55.1ms, with a 768.6ms flight
+maximum and 765.4ms GPU-submission wait maximum. Handoff maxima were
+1.507/1.726/1.294 seconds. Managed payload high-water was 146,121,220 bytes;
+it excludes the native and other unaccounted domains described above. This
+software-GL run and varying upstream/cache conditions do not establish a
+performance gain or industrial readiness. The browser observed 46 HTTP errors
+among 721 terrain resource timings (six statuses unavailable); the short
+diagnostic buffer retained three terrain 404 entries. Among 389 imagery timings,
+no known HTTP errors were recorded and nineteen statuses were unavailable.
+
+All test browsers, processes, containers, profiles and temporary display were
+removed and checked through local control-plane state. The manual systemd user
+service remains active with linger enabled; no deployment to 49 occurred.
+Evidence: `viewer_verify_output/native_mesh_20261011_0615/`. P0–P4 remain open.

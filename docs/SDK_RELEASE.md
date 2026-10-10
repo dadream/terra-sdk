@@ -46,16 +46,16 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 10 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 11 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v4` initialization handshake, including finite
+  ends require the `terra.worker.v5` initialization handshake, including finite
   partition-output credits, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 10.
+  this JavaScript protocol is independent of C ABI 11.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -78,13 +78,27 @@ re-admitted by a retention receipt. JavaScript `retainMeshes` carries the actual
 draw descriptors; the Wasm adapter deduplicates and sorts their resource IDs.
 The preceding retirement API and Worker protocol are removed, without aliases.
 
-ABI 10's `model_revision` identifies prepared model content independently of
+ABI 11's `model_revision` identifies prepared model content independently of
 publication. JavaScript uses `modelRevision`; the preceding mesh revision name
 is removed. Runtime state exposes `terrainSelection.presentedModelRevision`.
 The renderer accepts immutable mesh resources through `setMeshFrame` only;
 the former concatenated-array `setFrame` entry point and corresponding
-`TerraAbi` array convenience methods are removed. Native C array queries remain
-available for standalone consumers and parity verification.
+`TerraAbi` array convenience methods are removed. Native C also exposes only
+per-resource position/UV views; the concatenated position/UV and separate draw
+queries are removed. Test-only reconstruction keeps existing parity hashes.
+
+ABI 11 uses the last 32-bit budget field for `maximum_mesh_bytes` (JavaScript
+`maximumMeshBytes`); zero selects 64 MiB. It admits unique native position/UV
+payload before construction, including cache, candidate and mixed display.
+State offset 40 now reports that publication's `maximum_mesh_bytes`, replacing
+the removed concatenated-buffer statistic. This is a native payload bound,
+separate from the managed JS/GPU ledger and from total process memory.
+`TERRA_STATUS_CAPACITY_PENDING` (9) retains the published output and its receipt.
+The Worker preserves this typed status and the new request frontier; runtime
+parks instead of treating capacity pressure as an ordinary retryable failure.
+`terrainSelection.nativeMeshCapacityBlocked` and quality reason `terrain-memory`
+expose the condition. Demand/data/ownership changes can wake work; a budget too
+small for the retained display and a successor can remain limited.
 
 ## Cache And Network Policy
 

@@ -38,7 +38,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v4', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v5', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const verifyRetention = require('./mesh_retention_contract')
     await verifyRetention(oracle, false)
@@ -105,7 +105,7 @@ async function main() {
     for (let step = 0; step < 16; ++step) {
       packet = await stepFrame()
       const candidate = frames.adopt(packet)
-      assert.strictEqual(candidate.updateState.legacyBufferBytes, 0)
+      assert(candidate.updateState.meshBytes <= candidate.updateState.maximumMeshBytes)
       assert(candidate.updateState.priorityUpdateCount <= 2)
       candidate.resources.forEach(resource => {
         assert(resource.positions.length > 0)
@@ -256,7 +256,7 @@ async function main() {
     assert(runtime.meshFrames.presented.resources.size > 0)
     assert(renderer.frames.some(entry => entry.frame.drawCount > 0 && !entry.frame.coverageComplete),
       'The delayed root fixture must exercise a populated incomplete coverage candidate')
-    assert.strictEqual(runtime.meshFrames.presented.updateState.legacyBufferBytes, 0)
+    assert(runtime.meshFrames.presented.updateState.meshBytes <= runtime.meshFrames.presented.updateState.maximumMeshBytes)
     renderer.hold = true
     runtime.applyInteraction({headingDegrees: 30})
     await waitFor('Runtime did not prepare a held candidate', () => runtime.meshFrames.candidate && !runtime.refreshing)

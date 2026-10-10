@@ -30,7 +30,7 @@ async function main() {
     assert.strictEqual(initial.priorityUpdateCount, 2)
     assert.strictEqual(initial.pendingPriorityUpdateCount, 6)
     assert(initial.budgetExhausted && !first.decisionsComplete)
-    assert.strictEqual(initial.legacyBufferBytes, 0)
+    assert(initial.meshBytes <= initial.maximumMeshBytes)
     let frame = first
     for (let step = 0; step < 12 && !frame.decisionsComplete; step += 1) {
       abi.getRequests().forEach(request => {
@@ -59,10 +59,12 @@ async function main() {
       assert.strictEqual(copied.get(draw.resourceId).textureUv.length, draw.vertexCount * 2)
     })
     assert.strictEqual(copied.size, 16, 'Root coverage and visible draws must share content IDs')
-    assert.strictEqual(abi.getUpdateState().legacyBufferBytes, 0,
-      'Reading individual meshes must not assemble full legacy arrays')
+    assert(abi.getUpdateState().meshBytes <= abi.getUpdateState().maximumMeshBytes)
     const revision = abi.getUpdateState().modelRevision
     abi.presentFrame(frame.sequence)
+    // Coverage and visible descriptors alias the same root arrays. Charge
+    // unique resources, not draws or the overlapping display/candidate owners.
+    budget.maximumMeshBytes = abi.getUpdateState().meshBytes
     frame = abi.updateStep(1, budget)
     assert(frame.decisionsComplete)
     assert.strictEqual(abi.getUpdateState().priorityUpdateCount, 0)
@@ -71,16 +73,7 @@ async function main() {
     assert.strictEqual(abi.getUpdateState().modelRevision, revision)
     assert(abi.getMeshResources().every(draw => copied.has(draw.resourceId)),
       'A stable update must not allocate new mesh identities')
-    const positions = new Float32Array(abi.copyVector('terra_get_position_buffer', 4))
-    const uv = new Float32Array(abi.copyVector('terra_get_texture_uv_buffer', 4))
-    meshes.forEach(draw => {
-      const mesh = copied.get(draw.resourceId)
-      assert.deepStrictEqual(positions.slice(draw.firstVertex * 3,
-        (draw.firstVertex + draw.vertexCount) * 3), mesh.positions)
-      assert.deepStrictEqual(uv.slice(draw.firstVertex * 2,
-        (draw.firstVertex + draw.vertexCount) * 2), mesh.textureUv)
-    })
-    assert(abi.getUpdateState().legacyBufferBytes > 0)
+    budget.maximumMeshBytes = 0
     abi.presentFrame(frame.sequence)
     abi.setCamera({ distance: 15000000 - 6378000, tiltRadians: -0.2, yawRadians: 0.5 })
     // Exercise the real Wasm clock import, not just deterministic work limits.

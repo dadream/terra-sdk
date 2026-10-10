@@ -614,7 +614,8 @@ function install(scope, options) {
       partitions.delete(message.id)
       scope.postMessage(error.superseded
         ? { id: message.id, value: { superseded: true } }
-        : { id: message.id, error: common.redactSensitiveText(error.message || String(error)) })
+        : { id: message.id, error: common.redactSensitiveText(error.message || String(error)),
+          status: error.status, requests: error.requests })
     }
   }
   const drainControls = async () => {

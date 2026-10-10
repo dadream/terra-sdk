@@ -2138,15 +2138,31 @@ class TerraWebGlRenderer {
     if (this.heldCandidate || this.paused || this.contextLost || !this.current ||
         this.current.frame.sequence !== sequence || !display ||
         this.lastSubmittedSurface !== display.current) return null
-    const token = {current: this.current, draws: display.current.draws}
+    const token = {current: this.current, draws: display.current.draws, surface: display}
     this.heldCandidate = token
     this.clearReplacement()
     return token
   }
 
-  releaseCandidate(token) {
+  releaseCandidate(token, discarded = false) {
     if (this.heldCandidate !== token) return
     this.heldCandidate = null
+    if (discarded) {
+      // Publication can fail after CPU owners discard the old candidate. Only
+      // the acknowledged mixed display may survive that transaction, including
+      // context restoration. Never resume uploads/promotions of its remainder.
+      const surface = token.surface
+      this.current = Object.assign({}, surface.current, {frame: this.current.frame,
+        updateState: null, selectionCurrent: false, imageryPlan: {
+          draws: surface.renderDraws, levels: this.imageryLevels,
+          quality: Object.assign({}, surface.quality, {planningComplete: false})}})
+      this.handoff.clear()
+      this.partitionGeneration += 1
+      this.clearPartitionWork()
+      this.enqueueGeometry(this.current.draws)
+      this.updateGeometryPins()
+      this.rebuildImageryDraws()
+    }
     this.requestRender()
   }
 
@@ -2781,7 +2797,9 @@ class TerraWebGlRenderer {
         return reservation.commit(asset)
       }, () => {
         reservation.cancel()
-        if (!this.contextLost && !this.destroyed) this.uploadQueue.unshift(item)
+        if (!this.contextLost && !this.destroyed && this.currentGeometryKeys().has(item.key)) {
+          this.uploadQueue.unshift(item)
+        }
       })
       if (!accepted) break
     }
@@ -2852,7 +2870,6 @@ class TerraWebGlRenderer {
   }
 
   contextWasLost(event) {
-    this.heldCandidate = null
     if (event && typeof event.preventDefault === 'function') {
       event.preventDefault()
     }

@@ -1,5 +1,7 @@
 #include <terra/c_api/terra.h>
 
+#include "mesh_output.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -119,15 +121,8 @@ int main(int argc, char** argv) {
     const std::vector<terra_request_v1> fallback = requests(context);
     require(find_root_zero(fallback, TERRA_REQUEST_DETAIL) == nullptr,
             "unavailable detail was requested again");
-    std::size_t draw_count = 0U;
-    require(terra_get_draw_ranges(context, nullptr, 0U, &draw_count) ==
-                TERRA_STATUS_BUFFER_TOO_SMALL &&
-                draw_count > 0U,
-            "unavailable detail removed parent coverage");
-    std::vector<terra_draw_range_v1> draws(draw_count);
-    require_ok(terra_get_draw_ranges(context, draws.data(), draws.size(),
-                                     &draw_count),
-               "read fallback draws");
+    const auto draws = read_mesh_output(context).draws;
+    require(!draws.empty(), "unavailable detail removed parent coverage");
     require(std::any_of(draws.begin(), draws.end(),
                         [&root_key](const terra_draw_range_v1& draw) {
                           return same_key(draw.key, root_key.level, root_key.i,
@@ -255,13 +250,7 @@ int main(int argc, char** argv) {
         if (same_key(patch.key, root_key.level, root_key.i, root_key.j, root_key.k) &&
             patch.visible == 0U) {
           observed_invisible = true;
-          std::size_t preview_count = 0U;
-          require(terra_get_draw_ranges(context, nullptr, 0U, &preview_count) ==
-                      TERRA_STATUS_BUFFER_TOO_SMALL, "size preview draws");
-          std::vector<terra_draw_range_v1> preview_draws(preview_count);
-          require_ok(terra_get_draw_ranges(context, preview_draws.data(),
-                                            preview_draws.size(), &preview_count),
-                     "read preview draws");
+          const auto preview_draws = read_mesh_output(context).draws;
           const auto fragments = std::count_if(preview_draws.begin(), preview_draws.end(),
               [&root_key](const terra_draw_range_v1& draw) {
                 return draw.flags == TERRA_DRAW_FLAG_NONE &&

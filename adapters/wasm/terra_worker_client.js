@@ -80,7 +80,8 @@ class TerrainWorkerClient {
       return
     }
     this.pending.delete(message.id)
-    if (message.error) pending.reject(new Error(message.error))
+    if (message.error) pending.reject(Object.assign(new Error(message.error),
+      {status: message.status, requests: message.requests}))
     else pending.resolve(message.value)
   }
 

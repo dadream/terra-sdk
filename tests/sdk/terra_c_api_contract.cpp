@@ -1,5 +1,7 @@
 #include <terra/c_api/terra.h>
 
+#include "mesh_output.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -117,11 +119,11 @@ int main(int argc, char** argv) {
     terra_terrain_manifest_v3 obsolete = globe_manifest();
     obsolete.api_version = 3;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_UNSUPPORTED,
-                   "ABI 10 rejects obsolete manifest versions");
+                   "ABI 11 rejects obsolete manifest versions");
     obsolete.api_version = TERRA_C_API_VERSION;
     obsolete.struct_size -= 8;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_INVALID_ARGUMENT,
-                   "ABI 10 requires its complete terrain descriptor");
+                   "ABI 11 requires its complete terrain descriptor");
 
     terra_terrain_manifest_v3 manifest = globe_manifest();
     require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK,
@@ -326,39 +328,11 @@ int main(int argc, char** argv) {
                 frame.loaded_patch_count == 5U && frame.draw_count > 0U,
             "drawable hierarchy state changed");
 
-    std::size_t draw_count = 0U;
-    require_status(terra_get_draw_ranges(context, nullptr, 0U, &draw_count),
-                   TERRA_STATUS_BUFFER_TOO_SMALL, "draw range sizing");
-    std::vector<terra_draw_range_v1> draws(draw_count);
-    require_status(terra_get_draw_ranges(
-                       context, draws.data(), draws.size(), &draw_count),
-                   TERRA_STATUS_OK, "get draw ranges");
-    std::size_t position_count = 0U;
-    require_status(terra_get_position_buffer(
-                       context, nullptr, 0U, &position_count),
-                   TERRA_STATUS_BUFFER_TOO_SMALL, "position sizing");
-    std::vector<float> positions(position_count);
-    require_status(terra_get_position_buffer(
-                       context, positions.data(), positions.size(),
-                       &position_count),
-                   TERRA_STATUS_OK, "get positions");
-    const float* position_view = terra_get_position_buffer_view(context);
-    require(position_view != nullptr &&
-                std::equal(positions.begin(), positions.end(), position_view),
-            "position view differs from copied positions");
-    std::size_t texture_count = 0U;
-    require_status(terra_get_texture_uv_buffer(
-                       context, nullptr, 0U, &texture_count),
-                   TERRA_STATUS_BUFFER_TOO_SMALL, "texture sizing");
-    std::vector<float> texture_uv(texture_count);
-    require_status(terra_get_texture_uv_buffer(
-                       context, texture_uv.data(), texture_uv.size(),
-                       &texture_count),
-                   TERRA_STATUS_OK, "get texture coordinates");
-    const float* texture_view = terra_get_texture_uv_buffer_view(context);
-    require(texture_view != nullptr &&
-                std::equal(texture_uv.begin(), texture_uv.end(), texture_view),
-            "texture view differs from copied coordinates");
+    const auto output = read_mesh_output(context);
+    const auto& draws = output.draws;
+    const auto& positions = output.positions;
+    const auto& texture_uv = output.texture_uv;
+    const auto draw_count = draws.size(), position_count = positions.size(), texture_count = texture_uv.size();
     const std::size_t coverage_draw_count =
         static_cast<std::size_t>(std::count_if(
             draws.begin(), draws.end(), [](const terra_draw_range_v1& draw) {
@@ -508,18 +482,7 @@ int main(int argc, char** argv) {
     coverage_frame.struct_size = sizeof(coverage_frame);
     require_status(terra_get_frame(coverage_context, &coverage_frame),
                    TERRA_STATUS_OK, "get global coverage frame");
-    std::size_t coverage_range_count = 0U;
-    require_status(terra_get_draw_ranges(
-                       coverage_context, nullptr, 0U,
-                       &coverage_range_count),
-                   TERRA_STATUS_BUFFER_TOO_SMALL,
-                   "coverage range sizing");
-    std::vector<terra_draw_range_v1> coverage_ranges(
-        coverage_range_count);
-    require_status(terra_get_draw_ranges(
-                       coverage_context, coverage_ranges.data(),
-                       coverage_ranges.size(), &coverage_range_count),
-                   TERRA_STATUS_OK, "get global coverage ranges");
+    const auto coverage_ranges = read_mesh_output(coverage_context).draws;
     require(coverage_frame.coverage_complete == 1U &&
                 coverage_frame.coverage_draw_count == 16U &&
                 std::count_if(
@@ -543,8 +506,8 @@ int main(int argc, char** argv) {
                 update_state.model_revision > 0U && update_state.mesh_bytes > 0U &&
                 update_state.decoded_record_bytes > 0U &&
                 update_state.height_bytes > 0U &&
-                update_state.legacy_buffer_bytes == 0U,
-            "incremental mesh output eagerly materialized legacy frame buffers");
+                update_state.mesh_bytes <= update_state.maximum_mesh_bytes,
+            "native mesh payload exceeded its publication budget");
     std::size_t resource_count = 0U;
     require_status(terra_get_mesh_resources(coverage_context, nullptr, 0U,
                                             &resource_count),
@@ -555,26 +518,13 @@ int main(int argc, char** argv) {
                    TERRA_STATUS_OK, "get stable mesh resources");
     require(resource_count == coverage_frame.draw_count,
             "mesh resources do not describe the display draw set");
-    const float* legacy_positions =
-        terra_get_position_buffer_view(coverage_context);
-    const float* legacy_texture =
-        terra_get_texture_uv_buffer_view(coverage_context);
     for (const auto& resource : resources) {
-      const float* mesh_positions = terra_get_mesh_position_view(
-          coverage_context, resource.resource_id);
-      const float* mesh_texture = terra_get_mesh_texture_view(
-          coverage_context, resource.resource_id);
-      require(resource.resource_id != 0U && mesh_positions != nullptr &&
-                  mesh_texture != nullptr &&
+      require(resource.resource_id != 0U &&
+                  terra_get_mesh_position_view(coverage_context, resource.resource_id) != nullptr &&
+                  terra_get_mesh_texture_view(coverage_context, resource.resource_id) != nullptr &&
                   resource.position_float_count == resource.draw.vertex_count * 3U &&
-                  resource.texture_float_count == resource.draw.vertex_count * 2U &&
-                  std::equal(mesh_positions,
-                      mesh_positions + resource.position_float_count,
-                      legacy_positions + resource.draw.first_vertex * 3U) &&
-                  std::equal(mesh_texture,
-                      mesh_texture + resource.texture_float_count,
-                      legacy_texture + resource.draw.first_vertex * 2U),
-              "stable resources differ from the compatible v1 frame buffers");
+                  resource.texture_float_count == resource.draw.vertex_count * 2U,
+              "immutable mesh view is incomplete");
     }
     terra_frame_receipt_v2 receipt{};
     receipt.struct_size = sizeof(receipt);

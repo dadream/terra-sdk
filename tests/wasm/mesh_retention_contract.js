@@ -43,6 +43,18 @@ module.exports = async function verifyRetention(abi, worker) {
   assert.strictEqual((await advance()).modelRevision, model.modelRevision, 'Stable background work changed model identity')
   if (!worker) assert.strictEqual(abi.getUpdateState().modelRevision, publishedRevision,
     'Model advancement rewrote the immutable candidate version')
+  budget.maximumMeshBytes = 1
+  await assert.rejects(read, error => error.status === 9 && Array.isArray(error.requests),
+    'Allocation refusal lost its typed capacity status or request frontier')
+  assert.strictEqual(frames.candidate, null)
+  assert.deepStrictEqual(Array.from(frames.resources.keys()), previous)
+  if (!worker) {
+    assert.strictEqual(abi.getFrame().sequence, frames.presented.frame.sequence)
+    assert.strictEqual(abi.getUpdateState().modelRevision, publishedRevision)
+    frames.presented.draws.forEach(draw => assert.deepStrictEqual(
+      abi.copyMeshResource(draw).positions, frames.resources.get(draw.resourceId).positions))
+  }
+  budget.maximumMeshBytes = 0
   const cut = await read(), sequence = cut.frame.sequence
   assert.strictEqual(cut.updateState.modelRevision, model.modelRevision)
   assert.strictEqual(cut.draws.length, 2)
@@ -81,4 +93,12 @@ module.exports = async function verifyRetention(abi, worker) {
   assert.strictEqual(frames.resources.size, 4)
   await assert.rejects(async()=>abi.retainMeshes(returned.frame.sequence,displayed),
     worker ? /Stale mesh retention/ : /Terra status 2/)
+  // Idle coarse meshes must yield to an exact working-set budget, without
+  // treating duplicated candidate/display ownership as duplicate arrays.
+  budget.maximumMeshBytes = Array.from(frames.resources.values()).reduce((n, r) =>
+    n + r.positions.byteLength + r.textureUv.byteLength, 0)
+  const compact = await read()
+  assert.strictEqual(compact.updateState.meshBytes, budget.maximumMeshBytes)
+  assert.strictEqual(compact.additions.length, 0)
+  assert(await receipts.present(compact.frame.sequence))
 }
