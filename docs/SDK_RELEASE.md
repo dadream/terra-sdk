@@ -51,6 +51,10 @@ must contain no `warning:` match.
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
+- Browser runtime and terrain Worker bundles must be deployed together. Both
+  ends require the `terra.worker.v1` initialization handshake, including finite
+  partition-output credits. A mismatched or unversioned Worker is rejected;
+  this JavaScript protocol is independent of C ABI 8.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -72,6 +76,14 @@ runtime configuration, logs and reports redact query values, and persistent
 proxying or caching is disabled until the application owner reviews current
 provider terms. Offline synthetic/Blue Marble-compatible fixtures remain the
 deterministic automated path.
+
+`getState().resourceMemory` reports shared admission for record-cache copies,
+geometry GPU buffers, decoded imagery/GPU textures, GPU partitions and partition
+output arrays. Reserved, resident and retired phases describe SDK ownership,
+not physical residency. The envelope sums the existing cache allowances;
+native/Worker/host meshes, derived caches, scratch, network/submission copies,
+auxiliary GL resources and browser/driver overhead remain outside this ledger.
+It must not be presented as total process memory or a complete memory limit.
 
 ## Support Boundary
 

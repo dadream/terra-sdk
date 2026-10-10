@@ -935,6 +935,92 @@ display remaining. The manual service is active with linger enabled; no 49-serve
 deployment occurred. The current upgrade plan and module responsibilities are
 summarized in `SDK_PRODUCTIZATION_PLAN.md`; the larger work below remains open.
 
+## Shared resource admission and partition output credits
+
+The runtime now shares one resource ledger between the record cache, geometry
+GPU cache, decoded imagery/GPU cache, GPU partitions and partition output arrays.
+Admission plans local and cross-cache evictions before changing ownership. A
+failed request evicts nothing; pinned display resources and active uploads are
+ineligible. Leases track reserved, resident and retired bytes. Splitting a
+reservation into published allocations preserves its total charge; cancellation
+and release are idempotent. Availability notifications run in a coalesced
+microtask after cache mutations, preventing observers from spending space between
+eviction and reservation.
+
+Standalone and runtime-owned geometry both reserve before GPU allocation. The
+standalone geometry entry count remains a soft idle-cache target, allowing old
+and new pinned coverage to coexist; local and shared byte admission remain hard
+checks. Entry-count eviction resumes once display pins are released.
+
+Repeated geometry/tile keys are deduplicated before partition production, and
+GPU publication explicitly retires any previous allocation for the same key.
+The browser ledger assertion exposed stale partition ownership after Worker
+recovery and reset; the old path could overwrite a partition map entry while
+leaving its buffers/charge behind. The targeted duplicate-publication regression
+reproduced 198 charged bytes for a single 66-byte live partition before this fix.
+
+The aggregate envelope is derived from the existing cache capacities, including
+the record-cache allowance: current small/large defaults are 88/168 MiB. This is
+neither the historic 40-MiB target nor a measurement of whole-process memory.
+Resizing cannot revoke an old displayed cut's ownership; shrinking follows the
+existing handoff rules, and diagnostics expose any remaining over-budget bytes.
+
+Partition production reserves a finite output credit before starting its local
+or Worker task. A job receives at most one third of the partition allowance.
+The cooperative exact-cost pass rejects output exceeding that credit before
+allocating clipped topology and output arrays. Accepted output is charged while
+queued and uploaded, alongside a separate GPU reservation. Cancellation retains
+the credit until the producer settles; partial uploads transfer GPU ownership and
+release only the corresponding CPU output. A budget rejection waits for changed
+admission conditions rather than immediately retrying on its own refund.
+
+Worker initialization requires the matching `terra.worker.v1` protocol in both
+directions. Older workers cannot silently ignore the output-credit contract;
+the C ABI remains 8. Record-cache copies similarly reserve before copying, and
+queued cached-record submissions recheck ownership when dispatched.
+
+`getState().resourceMemory` and renderer `transition.memory` expose totals and
+per-owner phases. Here `resident` means owned payload, not measured physical GPU
+residency. Native/Worker/host mesh copies, derived topology/measurement caches,
+construction scratch, network/submission copies, auxiliary GL resources,
+JavaScript overhead and driver allocations are not yet covered. This increment
+does not establish a complete SDK memory ceiling or complete the P1 ledger work.
+
+The final source passed the full baseline with the unchanged full native build
+reused, including 27 SDK CTests, viewer/nav3d regression, real-Wasm contracts and
+exact distributed-module tests. All 138 Web checks passed in 172.772 seconds;
+nine captured states independently reconcile the ledger against cache and
+partition counters, including Worker recovery/reset and context restoration.
+The original pixel, coverage, retry and convergence checks remain enabled.
+Compiler logs contain zero warnings. ABI 8 Wasm is unchanged at 179,267 bytes;
+the compressed core is 520,016 bytes within the unchanged 524,288-byte limit.
+
+The rebuilt local 18766 service matched the frozen browser/Worker source hashes
+and verified Wasm. Three eight-second Tianditu runs sampled zero blank/missing
+states and 35/10/16 terrain publications for roam/flight/oblique. All 230 recorded
+memory snapshots reconcile their owner/phase totals and remain within their
+envelope. The managed-payload high-water mark reached 147,695,700 bytes
+(140.9 MiB) against 168 MiB; final ownership was 135,665,077 bytes, with no
+partition-output allocation, partition upload reservation or retired charge.
+These totals exclude the owners listed above and are not process-memory peaks.
+
+Render P95 was 7.1/9.4/7.8 ms, but camera-to-submit P95 remained
+127.8/219.8/118.4 ms. Flight GPU-completion observation reached 607.3 ms and
+sampled terrain handoff reached 809.5 ms. Selection caught up in 2.937 seconds;
+imagery converged in a further 8.249 seconds to 1.2177 px against 1.25 px.
+Terrain still reported budget limitation. These are one software-GL replay's
+measurements, not a controlled performance comparison or industrial smoothness
+acceptance; this increment establishes resource admission/lifetime correctness.
+The retained diagnostic window contained upstream terrain-request failures and
+no GL allocation, context-restore or mesh-retirement failure. It is not an
+exhaustive error history or a long-run stability guarantee.
+
+Evidence, including the failed duplicate-partition regression and final passing
+run, is retained under `viewer_verify_output/resource_ledger/`. Control-plane
+cleanup found no owned browser, automation, profile, container or temporary
+display. The manual user service remains active with linger enabled. No 49-server
+deployment occurred. The remaining upgrade scope below is still open.
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking using

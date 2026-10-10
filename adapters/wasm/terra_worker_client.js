@@ -1,6 +1,7 @@
 const common = require('../../sdk/js/core/terra_globe_common')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const { WORKER_PROTOCOL } = require('./worker_protocol')
 let nextGeneration = 1
 
 class TerrainWorkerClient {
@@ -34,7 +35,8 @@ class TerrainWorkerClient {
         bytes = await response.arrayBuffer()
       }
       client.wasmBytes = bytes.slice(0)
-      await client.send({ type: 'initialize', bytes }, [bytes])
+      const ready = await client.send({ type: 'initialize', protocol: WORKER_PROTOCOL, bytes }, [bytes])
+      common.invariant(ready && ready.protocol === WORKER_PROTOCOL, 'Terrain Worker protocol mismatch')
       return client
     } catch (error) {
       client.destroy()
@@ -140,10 +142,11 @@ class TerrainWorkerClient {
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
   retireMeshes(sequence, ids) { return this.send({ type: 'retire', sequence, ids }) }
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
-  createPartitionTask(resourceId, cells) {
+  createPartitionTask(resourceId, cells, maximumBytes) {
+    common.invariant(Number.isSafeInteger(maximumBytes) && maximumBytes >= 0, 'Partition output credit is required')
     const id = this.nextId
     let cancelled = false
-    const promise = this.send({ type: 'partition', resourceId, cells })
+    const promise = this.send({ type: 'partition', resourceId, cells, maximumBytes })
       .then(result => cancelled || result && result.superseded ? null : result)
     return {promise, cancel: () => {
       cancelled = true

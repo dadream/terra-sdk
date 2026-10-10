@@ -1,9 +1,11 @@
 // Cache admission owns a reservation before a producer starts allocating. A
 // reservation is not resident content and cannot be used for presentation.
 // Cancellation, source replacement and failed allocation release it exactly once.
+const { ResourceLedger } = require('./resource_ledger')
 class ResourceCache {
   constructor(options = {}) {
     this.maximumEntries = options.maximumEntries || 0
+    this.softEntryLimit = options.softEntryLimit === true
     this.maximumBytes = options.maximumBytes || 0
     this.dispose = options.dispose || (() => {})
     this.canEvict = options.canEvict || (() => true)
@@ -14,6 +16,8 @@ class ResourceCache {
     this.reservedBytes = 0
     this.revision = 0
     this.highWaterBytes = 0
+    this.ledger = options.ledger || new ResourceLedger()
+    this.owner = options.owner || 'cache'
   }
 
   get(key) {
@@ -21,6 +25,7 @@ class ResourceCache {
     if (!entry) return null
     this.entries.delete(key)
     this.entries.set(key, entry)
+    entry.lease.touch()
     return entry.value
   }
 
@@ -31,9 +36,9 @@ class ResourceCache {
     return value
   }
 
-  within(bytes, entries) {
+  within(bytes, entries, admission = false) {
     return (this.maximumBytes <= 0 || bytes <= this.maximumBytes) &&
-      (this.maximumEntries <= 0 || entries <= this.maximumEntries)
+      (admission && this.softEntryLimit || this.maximumEntries <= 0 || entries <= this.maximumEntries)
   }
 
   // Select all victims before mutating the cache. Rejected admission cannot
@@ -41,13 +46,12 @@ class ResourceCache {
   makeRoom(key, bytes, entries) {
     const victims = []
     for (const [candidate, entry] of this.entries) {
-      if (this.within(bytes, entries)) break
+      if (this.within(bytes, entries, true)) break
       if (candidate === key || entry.holds || !this.canEvict(candidate, entry.value)) continue
       victims.push(candidate); bytes -= entry.byteSize; --entries
     }
-    if (!this.within(bytes, entries)) return false
-    victims.forEach(candidate => this.delete(candidate))
-    return true
+    if (!this.within(bytes, entries, true)) return false
+    return victims.map(candidate => this.entries.get(candidate).lease)
   }
 
   changed() {
@@ -58,17 +62,22 @@ class ResourceCache {
   reserve(key, byteSize) {
     const size = this.size(byteSize)
     if (this.reservations.has(key)) return null
-    if (!this.makeRoom(key, this.bytes + this.reservedBytes + size,
-      this.entries.size + this.retained.size + this.reservations.size + 1)) return null
-    const reservation = {byteSize: size}
+    const victims = this.makeRoom(key, this.bytes + this.reservedBytes + size,
+      this.entries.size + this.retained.size + this.reservations.size + 1)
+    if (!victims) return null
+    const old = this.entries.get(key), keep = old ? [old.lease] : []
+    const lease = this.ledger.reserve(this.owner, size, victims, keep)
+    if (!lease) return null
+    const reservation = {byteSize: size, lease}
     this.reservations.set(key, reservation)
     this.reservedBytes += size
     this.changed()
     const current = () => this.reservations.get(key) === reservation
-    const cancel = () => {
+    const cancel = (release = true) => {
       if (!current()) return false
       this.reservations.delete(key)
       this.reservedBytes -= reservation.byteSize
+      if (release) lease.release()
       this.changed()
       return true
     }
@@ -76,9 +85,10 @@ class ResourceCache {
       resize: bytes => {
         const next = this.size(bytes)
         if (!current()) return false
-        if (next > reservation.byteSize && !this.makeRoom(key,
+        const victims = next <= reservation.byteSize ? [] : this.makeRoom(key,
           this.bytes + this.reservedBytes - reservation.byteSize + next,
-          this.entries.size + this.retained.size + this.reservations.size)) return false
+          this.entries.size + this.retained.size + this.reservations.size)
+        if (!victims || !lease.resize(next, victims, keep)) return false
         this.reservedBytes += next - reservation.byteSize
         reservation.byteSize = next
         this.changed()
@@ -88,12 +98,14 @@ class ResourceCache {
         if (!current()) return false
         // Previously owned content stays charged until its replacement exists.
         this.delete(key)
-        this.entries.set(key, {value, byteSize: reservation.byteSize})
+        this.insert(key, value, reservation.byteSize, lease)
         this.bytes += reservation.byteSize
-        cancel()
+        lease.mark('resident')
+        cancel(false)
+        if (this.softEntryLimit) this.evict()
         return true
       },
-      cancel
+      cancel: () => cancel()
     }
   }
 
@@ -107,20 +119,31 @@ class ResourceCache {
   set(key, value, byteSize) {
     const size = this.size(byteSize)
     if (this.reservations.has(key)) throw new Error('Resource key is reserved')
+    const previous = this.entries.get(key)
+    const lease = this.ledger.reserve(this.owner, size, [], previous ? [previous.lease] : [])
+    if (!lease) return value
     this.delete(key)
-    this.entries.set(key, {value, byteSize: size})
+    this.insert(key, value, size, lease)
+    lease.mark('resident')
     this.bytes += size
     this.changed()
     this.evict()
     return value
   }
 
+  insert(key, value, byteSize, lease) {
+    const entry = {value, byteSize, lease}
+    this.entries.set(key, entry)
+    lease.reclaimable = () => this.entries.get(key) === entry && !entry.holds && this.canEvict(key, value)
+    lease.reclaim = () => this.delete(key)
+  }
+
   delete(key) {
     const entry = this.entries.get(key)
     if (!entry) return false
     this.entries.delete(key)
-    if (entry.holds) this.retained.add(entry)
-    else { this.bytes -= entry.byteSize; this.dispose(entry.value) }
+    if (entry.holds) { this.retained.add(entry); entry.lease.mark('retired') }
+    else { this.bytes -= entry.byteSize; this.dispose(entry.value); entry.lease.release() }
     this.changed()
     return true
   }
@@ -139,15 +162,18 @@ class ResourceCache {
         if (this.retained.delete(entry)) {
           this.bytes -= entry.byteSize
           this.dispose(entry.value)
+          entry.lease.release()
         }
         // Releasing the last live upload also changes eviction eligibility.
         this.changed()
+        this.ledger.available()
       }
     }
   }
 
   clear(options = {}) {
     if (!options.retainReservations) {
+      this.reservations.forEach(reservation => reservation.lease.release())
       this.reservations.clear()
       this.reservedBytes = 0
     }

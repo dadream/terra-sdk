@@ -38,7 +38,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v1', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const verifyRetirement = require('./mesh_retirement_contract')
     await verifyRetirement(oracle, false)
@@ -180,8 +180,11 @@ async function main() {
       { key: 'left', bounds: { minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 1 } },
       { key: 'right', bounds: { minimumU: 0.5, maximumU: 1, minimumV: 0, maximumV: 1 } }
     ]
-    const parts = await client.createPartitionTask(resource.resourceId, cells).promise
     const expectedParts = surfacePlan.partitionSurface(resource.model, cells)
+    const requiredBytes = expectedParts.reduce((n, part) => n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0)
+    assert.deepStrictEqual(await client.createPartitionTask(resource.resourceId, cells, requiredBytes - 1).promise,
+      {limited: true, requiredBytes}, 'Worker allocated output beyond the receiver credit')
+    const parts = await client.createPartitionTask(resource.resourceId, cells, requiredBytes).promise
     assert.deepStrictEqual(parts, expectedParts, 'Worker partitions differ from the surface oracle')
     assert(parts.length > 0 && parts.some(part => part.indices.length > 0 || part.positions.length > 0))
     assert.strictEqual(client.pending.size, 0)

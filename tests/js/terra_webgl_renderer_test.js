@@ -803,6 +803,7 @@ async function testPanPartitionCoverage() {
     geometry.partitions.delete(key)
     renderer.partitionBytes -= part.byteSize
     geometry.partitionBytes -= part.byteSize
+    part.allocation.release()
     for (const buffer of [part.positionBuffer, part.uvBuffer, part.indexBuffer]) canvas.gl.deleteBuffer(buffer)
     geometry.partitionDraws = [displayed[0]]
     renderer.options.workerPlanning = true
@@ -842,8 +843,8 @@ async function testPanPartitionCoverage() {
 async function testPartitionPriorityAndCancellation() {
   const canvas = new FakeCanvas(new FakeGl()), tasks = []
   const renderer = new Renderer(canvas, {fetchTextures: false, urlForTile: () => '',
-    createPartitionTask(resourceId, cells) {
-      const task = {resourceId, cells, cancelled: false}
+    createPartitionTask(resourceId, cells, geometry, maximumBytes) {
+      const task = {resourceId, cells, maximumBytes, cancelled: false}
       task.promise = new Promise(resolve => { task.finish = resolve })
       task.cancel = () => { task.cancelled = true }
       tasks.push(task)
@@ -856,18 +857,24 @@ async function testPartitionPriorityAndCancellation() {
     renderer.geometry.set(a.key, a, 0); renderer.geometry.set(b.key, b, 0)
     renderer.geometryPinnedKeys = new Set([a.key, b.key])
     renderer.requestPartitionSet(a, [cell('background')])
-    renderer.requestPartitionSet(b, [cell('ordinary'), cell('handoff')])
+    renderer.requestPartitionSet(b, [cell('ordinary'), cell('handoff'), cell('handoff')])
     renderer.requestPartitionSet(b, [cell('handoff')], 3)
     renderer.pumpPartitionRequests()
     await Promise.resolve()
     assert.deepStrictEqual(tasks[0].cells.map(value => value.key), ['handoff'],
       'Handoff priority did not overtake older work, or promoted unrelated cells')
+    const charged = renderer.partitionCpuBytes
+    assert(charged > 0 && charged === tasks[0].maximumBytes)
+    assert.strictEqual(renderer.resourceLedger.stats().owners['partition-output'].reserved, charged)
     renderer.setPaused(true)
     assert(tasks[0].cancelled, 'Pausing retained partition CPU work')
     assert(!b.partitionPending.has('handoff'))
+    assert.strictEqual(renderer.partitionCpuBytes, charged, 'Cancellation refunded a producer before it stopped')
+    assert.strictEqual(renderer.resourceLedger.stats().owners['partition-output'].retired, charged)
     tasks[0].finish([])
     await settle()
     assert(!renderer.partitionActive && !renderer.partitionUploads.length)
+    assert.strictEqual(renderer.partitionCpuBytes, 0)
     assert(!b.partitions.has('handoff'), 'Cancelled completion cached an empty ready cell')
     renderer.setPaused(false)
     renderer.requestPartitionSet(b, [cell('handoff')], 3)
@@ -881,7 +888,21 @@ async function testPartitionPriorityAndCancellation() {
     tasks[1].finish([])
     await settle()
     assert.strictEqual(renderer.partitionUploads.length, 0)
+    renderer.geometry.set(a.key, a, 0)
+    renderer.geometryPinnedKeys.add(a.key)
+    renderer.requestPartitionSet(a, [cell('limited')])
+    renderer.pumpPartitionRequests()
+    await Promise.resolve()
+    tasks[2].finish({limited: true, requiredBytes: tasks[2].maximumBytes + 1})
+    await settle()
+    assert.strictEqual(renderer.partitionCpuBytes, 0)
+    assert(a.partitionBlocked.has('limited'))
+    renderer.requestPartitionSet(a, [cell('limited')])
+    renderer.pumpPartitionRequests()
+    await Promise.resolve()
+    assert.strictEqual(tasks.length, 3, 'Refunding rejected output caused an unbounded admission retry loop')
   } finally { renderer.destroy() }
+  assert.strictEqual(renderer.resourceLedger.bytes, 0, 'Destroyed renderer retained shared allocations')
 }
 
 function testGlAllocationAndSubmission() {
@@ -988,6 +1009,17 @@ function testGlAllocationAndSubmission() {
     renderer.processPartitionUploads(Infinity)
     assert(geometry.partitions.has(cell.key))
 
+    // Repeated cells can share the same geometry/tile key. Replacing one must
+    // retire its previous buffers and charge, even within a single GPU batch.
+    const duplicate = {cell, positions, uv: textureUv, indices}
+    geometry.partitionPending.add(cell.key)
+    renderer.partitionUploads.push({geometry, generation: renderer.partitionGeneration,
+      cells: [cell], parts: [duplicate, duplicate]})
+    renderer.processPartitionUploads(Infinity)
+    const partitionBytes = positions.byteLength + textureUv.byteLength + indices.byteLength
+    assert.strictEqual(renderer.partitionBytes, partitionBytes)
+    assert.strictEqual(renderer.resourceLedger.stats().owners['partition-gpu'].resident, partitionBytes)
+
     const deletedTextures = gl.calls.filter(call => call.name === 'deleteTexture').length
     nextError = 0x0505
     assert.throws(() => renderer.uploadTexture({}, 256, 256, () => {}), /allocation failed/)
@@ -1025,6 +1057,28 @@ function testGlAllocationAndSubmission() {
   } finally { renderer.destroy() }
 }
 
+function testStandaloneGeometryAdmission() {
+  const gl = new FakeGl(), renderer = new Renderer(new FakeCanvas(gl), {
+    mode: 'height', geometryCacheBytes: 60, urlForTile: () => 'unused'
+  })
+  const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0]), uv = new Float32Array([0,0, 1,0, 0,1])
+  const busy = renderer.geometry.reserve('busy', 60)
+  try {
+    renderer.uploadQueue.push({key: 'next', positions, uv, model: {}})
+    const before = gl.calls.filter(call => call.name === 'bufferData').length
+    renderer.processUploads(Infinity)
+    assert.strictEqual(gl.calls.filter(call => call.name === 'bufferData').length, before,
+      'Standalone geometry allocated GPU buffers before obtaining capacity')
+    assert.strictEqual(renderer.uploadQueue.length, 1)
+    assert(!renderer.geometry.has('next'))
+    busy.cancel()
+    renderer.processUploads(Infinity)
+    assert(renderer.geometry.has('next'), 'Freed capacity did not admit queued geometry')
+    assert.strictEqual(renderer.resourceLedger.stats().owners['geometry-gpu'].resident, 60)
+  } finally { busy.cancel(); renderer.destroy() }
+  assert.strictEqual(renderer.resourceLedger.bytes, 0)
+}
+
 function testAsynchronousUploads() {
   class AsyncGl extends FakeGl {
     constructor() {
@@ -1048,7 +1102,7 @@ function testAsynchronousUploads() {
   }
   const gl = new AsyncGl(), canvas = new FakeCanvas(gl), receipts = []
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
-    mode: 'height', managedResources: true, geometryCacheBytes: 120,
+    mode: 'height', managedResources: true, geometryCacheBytes: 120, partitionCacheBytes: 198,
     urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence)
   })
   const indices = new Uint16Array([0, 1, 2])
@@ -1074,15 +1128,21 @@ function testAsynchronousUploads() {
     assert(renderer.geometry.has('mesh:1'))
     const geometry = renderer.geometry.get('mesh:1'), cell = {key: 'retired-cell'}
     geometry.partitionPending = new Set([cell.key])
+    const cpuLease = renderer.resourceLedger.reserve('partition-output', 66)
+    cpuLease.mark('resident'); renderer.partitionCpuBytes += 66
     renderer.partitionUploads.push({geometry, cells: [cell], generation: renderer.partitionGeneration,
+      cpuLease, cpuBytes: 66,
       parts: [{cell, positions: new Float32Array(9), uv: new Float32Array(6), indices: new Uint16Array([0,1,2])}]})
     renderer.render()
     assert.strictEqual(renderer.partitionReservedBytes, 66)
     assert.strictEqual(renderer.partitionBytes, 0)
+    assert.strictEqual(renderer.resourceLedger.stats().owners['partition-gpu'].reserved, 66)
+    assert.strictEqual(renderer.partitionCpuBytes, 66)
     renderer.releasePartitions(geometry)
     assert.strictEqual(renderer.partitionReservedBytes, 66, 'In-flight GPU objects lost their byte reservation')
     gl.complete(); renderer.render()
     assert.strictEqual(renderer.partitionReservedBytes, 0)
+    assert.strictEqual(renderer.partitionCpuBytes, 0)
     assert.strictEqual(geometry.partitions.size, 0, 'A retired partition generation was resurrected')
     publish(2); renderer.render()
     const displayed = renderer.displaySurface, submitted = renderer.drawStats
@@ -1170,6 +1230,7 @@ function testAsynchronousUploads() {
 }
 
 async function main() {
+  testStandaloneGeometryAdmission()
   testAsynchronousUploads()
   testGlAllocationAndSubmission()
   await testPartitionPriorityAndCancellation()

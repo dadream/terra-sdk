@@ -1,5 +1,6 @@
 const assert = require('assert')
 const { ResourceCache } = require('../../sdk/js/resources/resource_cache')
+const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 
 const pins = new Set(['shown']), disposed = []
@@ -83,6 +84,54 @@ assert.deepStrictEqual(retired, ['old', 'new'])
 assert.strictEqual(heldCache.stats().highWaterBytes, 12)
 heldCache.clear()
 
+// Independent caches cannot each spend the same shared capacity. Reclaim only
+// idle entries, and reject a transaction before evicting any partial victim set.
+const ledger = new ResourceLedger(12), freed = []
+const geometry = new ResourceCache({ledger, owner: 'geometry', maximumBytes: 12,
+  canEvict: key => key !== 'shown', dispose: value => freed.push(value)})
+const imagery = new ResourceCache({ledger, owner: 'imagery', maximumBytes: 12,
+  dispose: value => freed.push(value)})
+geometry.trySet('shown', 'shown', 6)
+geometry.trySet('idle', 'idle', 2)
+imagery.trySet('image', 'image', 4)
+const imageHold = imagery.retain('image')
+let available = 0
+const unsubscribe = ledger.subscribe(() => { ++available })
+assert.strictEqual(geometry.reserve('candidate', 5), null)
+assert.deepStrictEqual(freed, [])
+assert.strictEqual(available, 0, 'Rejected admission signalled freed capacity')
+imageHold()
+const gpu = geometry.reserve('candidate', 5)
+assert(gpu)
+assert.deepStrictEqual(freed, ['idle', 'image'])
+assert.deepStrictEqual({...ledger.stats().owners}, {
+  geometry: {resident: 6, reserved: 5, retired: 0}})
+assert.strictEqual(ledger.reserve('output', 2), null)
+assert(gpu.commit('candidate'))
+const candidateHold = geometry.retain('candidate')
+geometry.delete('candidate')
+assert.strictEqual(ledger.stats().retiredBytes, 5)
+assert.strictEqual(ledger.reserve('output', 2), null, 'Retired held bytes were reused')
+candidateHold()
+const output = ledger.reserve('output', 6)
+assert(output)
+const prepared = output.split(4, 'resident')
+assert.strictEqual(ledger.bytes, 12, 'Handoff allocated or lost a second charge')
+output.release(); output.release()
+ledger.setLimit(8)
+assert.strictEqual(ledger.stats().overBudgetBytes, 2)
+assert(prepared.resize(2), 'Shrinking a lease could not recover from a lowered budget')
+assert.strictEqual(ledger.stats().overBudgetBytes, 0)
+prepared.release()
+geometry.clear(); imagery.clear()
+assert.strictEqual(ledger.bytes, 0)
+assert.strictEqual(ledger.leases.size, 0)
+assert.strictEqual(ledger.highWaterBytes, 12)
+unsubscribe()
+const beforeUnsubscribed = available
+ledger.reserve('late', 1).release()
+assert.strictEqual(available, beforeUnsubscribed)
+
 let time = 0
 const handoff = new SurfaceHandoff(() => time)
 handoff.prepare(7)
@@ -103,3 +152,21 @@ assert.strictEqual(handoff.snapshot().ageMs, 0)
 handoff.clear()
 assert.strictEqual(handoff.snapshot().phase, 'idle')
 console.log('Resource reservations, cancellation, generation ownership and submission transactions passed')
+
+// Notifications cannot re-enter a half-finished cache transaction. Coalesce
+// refunds and remove subscriptions before queued callbacks are delivered.
+Promise.resolve().then(async () => {
+  const shared = new ResourceLedger(8), cache = new ResourceCache({ledger: shared})
+  cache.trySet('old', {}, 8)
+  let wakeups = 0, competing
+  const stop = shared.subscribe(() => { ++wakeups; competing = shared.reserve('other', 1) })
+  const held = cache.reserve('new', 8)
+  assert(held)
+  assert.strictEqual(wakeups, 0)
+  await Promise.resolve()
+  assert.strictEqual(wakeups, 1)
+  assert.strictEqual(competing, null, 'A wakeup spent capacity already reserved by its triggering transaction')
+  stop(); held.cancel(); cache.clear()
+  await Promise.resolve()
+  assert.strictEqual(wakeups, 1)
+}).catch(error => { console.error(error); process.exitCode = 1 })

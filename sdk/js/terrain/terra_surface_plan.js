@@ -668,7 +668,11 @@ function* partitionTopology(surface, cell, entry) {
   trimPartitions()
   return topology
 }
-function* partitionSteps(surface, cells) {
+function* partitionSteps(surface, cells, maximumBytes = Infinity) {
+  // The caller grants transfer/output capacity before this producer runs.
+  // Price every cell before allocating output or clipped-topology arrays.
+  const requiredBytes = yield* partitionCost(surface, cells)
+  if (requiredBytes > maximumBytes) return {limited: true, requiredBytes}
   const output = []
   for (const cell of cells) {
     const entry = partitionEntry(surface, cell), topology = yield* partitionTopology(surface, cell, entry)
@@ -687,7 +691,7 @@ function* partitionSteps(surface, cells) {
   return output
 }
 function partitionSurface(surface, cells) { return drain(partitionSteps(surface, cells)) }
-function createPartitionTask(surface, cells) { return new CooperativeTask(partitionSteps(surface, cells)) }
+function createPartitionTask(surface, cells, maximumBytes) { return new CooperativeTask(partitionSteps(surface, cells, maximumBytes)) }
 async function partitionSurfaceAsync(surface, cells, yieldWork) { return runAsync(partitionSteps(surface, cells), yieldWork) }
 function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) {
   return Object.assign({}, summary, { positions, uv,

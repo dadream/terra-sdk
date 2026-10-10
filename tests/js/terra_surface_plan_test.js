@@ -180,6 +180,11 @@ plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
   assert.strictEqual(await cancelled.run(), null, 'Cancelled partition work published a partial or empty cell')
   const first=await plan.partitionSurfaceAsync(big,bigCells,async()=>{++yields})
   assert(yields>0,'Partition preparation must admit checkpoints between triangle batches')
+  const required = first.reduce((n, part) => n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0)
+  assert.deepStrictEqual(await plan.createPartitionTask(big, bigCells, required - 1).run(),
+    {limited: true, requiredBytes: required}, 'Partition output exceeded its caller-owned credit')
+  assert.deepStrictEqual(await plan.createPartitionTask(big, bigCells, required).run(), first,
+    'Exact output credit changed the partition geometry')
   assert.deepStrictEqual(await plan.createPartitionTask(big, bigCells).run(), first,
     'Resuming partition work changed its final topology')
   const before=plan.partitionCacheStats()

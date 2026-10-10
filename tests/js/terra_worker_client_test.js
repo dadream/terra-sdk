@@ -15,7 +15,9 @@ async function main() {
   atomic.destroy()
   const sent = []
   const partitionClient = new TerrainWorkerClient({postMessage: message => sent.push(message), terminate() {}})
-  const partition = partitionClient.createPartitionTask(1, [])
+  assert.throws(() => partitionClient.createPartitionTask(1, []), /credit is required/)
+  const partition = partitionClient.createPartitionTask(1, [], 1024)
+  assert.strictEqual(sent[0].maximumBytes, 1024)
   const partitionId = sent[0].id
   partitionClient.receive({id: partitionId, progress: true, value: {pending: true}})
   assert(partitionClient.pending.has(partitionId), 'A continuation closed the partition request')
@@ -57,7 +59,7 @@ async function main() {
         port2.once('message', value => {
           initialized = value
           port1.close(); port2.close()
-          worker.onmessage({data: {id: message.id, value: {ready: true}}})
+          worker.onmessage({data: {id: message.id, value: {ready: true, protocol: message.protocol}}})
         })
         port1.postMessage(message, transfer)
       }}
@@ -68,6 +70,14 @@ async function main() {
     'Recovery must retain an owned Wasm copy after transfer')
   assert.strictEqual(original.byteLength, 3)
   client.destroy()
+  let mismatchedTerminated = 0
+  await assert.rejects(TerrainWorkerClient.create({wasmBytes: original.slice(0), workerFactory: () => {
+    const worker = {terminate() { ++mismatchedTerminated }, postMessage(message) {
+      Promise.resolve().then(() => worker.onmessage({data: {id: message.id, value: {ready: true}}}))
+    }}
+    return worker
+  }}), /protocol mismatch/)
+  assert.strictEqual(mismatchedTerminated, 1, 'A Worker without output-credit enforcement remained active')
   console.log('Worker timeout, fatal notification, late reply, and recovery bytes contracts passed.')
 }
 main().catch(error => { console.error(error.stack); process.exitCode = 1 })

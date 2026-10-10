@@ -4,6 +4,7 @@ const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
+const { WORKER_PROTOCOL } = require('./worker_protocol')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
 function exportMeasurements(measured) {
@@ -54,11 +55,12 @@ class TerrainWorkerHost {
   async handle(message) {
     common.invariant(!this.destroyed, 'Terrain Worker is destroyed')
     if (message.type === 'initialize') {
+      common.invariant(message.protocol === WORKER_PROTOCOL, 'Terrain Worker protocol mismatch')
       common.invariant(!this.abi, 'Terrain Worker is already initialized')
       const module = this.options.abi ? null : await loader.instantiateTerraWasmBytes(message.bytes)
       this.abi = this.options.abi || new (require('./terra_abi').TerraAbi)(module)
       common.invariant(this.abi.incrementalLayout, 'Terrain Worker requires the incremental ABI')
-      return { ready: true }
+      return { ready: true, protocol: WORKER_PROTOCOL }
     }
     common.invariant(this.abi, 'Terrain Worker is not initialized')
     if (message.type === 'advance') {
@@ -259,13 +261,15 @@ class TerrainWorkerHost {
       return true
     }
     if (message.type === 'partition') {
+      common.invariant(Number.isSafeInteger(message.maximumBytes) && message.maximumBytes >= 0,
+        'Partition output credit is required')
       let job = this.partitionJobs.get(message.id)
       if (!job) {
         const resource = this.frames.resources.get(message.resourceId)
         // A started job owns its immutable model across terrain publications.
         // A not-yet-started retired model can be prepared by its renderer owner.
         if (!resource || !resource.model) return null
-        job = surfacePlan.createPartitionTask(resource.model, message.cells)
+        job = surfacePlan.createPartitionTask(resource.model, message.cells, message.maximumBytes)
         this.partitionJobs.set(message.id, job)
       }
       try {

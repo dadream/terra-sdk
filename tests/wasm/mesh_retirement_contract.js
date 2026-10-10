@@ -48,9 +48,9 @@ module.exports = async function verifyRetirement(abi, worker) {
     worker ? /previously presented/ : /Terra status 2/)
   if (worker) {
     const cells = [{key: 'whole', bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}}]
-    assert.strictEqual(await abi.createPartitionTask(previous[0], cells).promise, null,
+    assert.strictEqual(await abi.createPartitionTask(previous[0], cells, 8 * 1024 * 1024).promise, null,
       'Worker retained a released CPU mesh')
-    assert((await abi.createPartitionTask(previous[1], cells).promise).length > 0,
+    assert((await abi.createPartitionTask(previous[1], cells, 8 * 1024 * 1024).promise).length > 0,
       'Worker released an unsubmitted neighbour')
   } else {
     assert.deepStrictEqual(abi.getMeshResources(), cut.draws, 'Local receipt mutated the candidate')

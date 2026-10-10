@@ -1,4 +1,5 @@
 const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
+const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
@@ -301,7 +302,9 @@ class TerraGlobeRuntime {
     this.terrainRetryTimers = new Map()
     this.failedRequests = new Map()
     this.failureExpiry = new Map()
+    this.resourceLedger = new ResourceLedger()
     this.recordCache = new common.ResourceCache({
+      ledger: this.resourceLedger, owner: 'record-cache',
       maximumEntries: this.options.maximumRecordEntries || 256,
       maximumBytes: this.options.recordCacheBytes || 8 * 1024 * 1024
     })
@@ -378,6 +381,8 @@ class TerraGlobeRuntime {
     this.canvas.width = this.budget.physicalWidth
     this.canvas.height = this.budget.physicalHeight
     const rendererOptions = {
+      resourceLedger: this.resourceLedger,
+      additionalResourceBytes: this.recordCache.maximumBytes,
       urlForTile: (tile) => this.textureUrl(tile),
       onDiagnostic: (kind, detail) => this.diagnostic(kind, detail),
       onContextChange: (event) => this.contextChanged(event),
@@ -392,17 +397,17 @@ class TerraGlobeRuntime {
       createPartitionTask: (this.options.workerUrl &&
         (this.options.workerFactory || typeof Worker !== 'undefined')) ||
         (this.options.abi && this.options.abi.isWorker)
-        ? (resourceId, cells, geometry) => {
+        ? (resourceId, cells, geometry, maximumBytes) => {
           let task, cancelled = false
           const local = () => {
-            task = surfacePlan.createPartitionTask(geometry.model, cells)
+            task = surfacePlan.createPartitionTask(geometry.model, cells, maximumBytes)
             return task.run()
           }
           const retired = this.abi.generation !== undefined &&
             (geometry.key !== `mesh:${this.abi.generation}:${resourceId}` ||
               !this.meshFrames.resources.has(resourceId))
           const promise = retired ? local() : (() => {
-            task = this.abi.createPartitionTask(resourceId, cells)
+            task = this.abi.createPartitionTask(resourceId, cells, maximumBytes)
             return task.promise.then(parts => cancelled ? null : parts || local())
           })()
           return {promise, cancel: () => { cancelled = true; task.cancel() }}
@@ -1730,14 +1735,16 @@ class TerraGlobeRuntime {
       if (cached) {
         if (this.abi.isWorker) {
           const owner = this.abi
-          this.scheduler.enqueue(key, () => ({
-            promise: owner.submitRecord(request.kind, request.key, cached)
+          this.scheduler.enqueue(key, () => {
+            const value = this.recordCache.get(key)
+            if (!value) return this.startTerrainRequest(key, request, this.cameraRevision)
+            return {promise: owner.submitRecord(request.kind, request.key, value)
               .then(() => this.scheduleTerrainRefresh()).catch(error => {
                 if (owner !== this.abi || owner.destroyed) return
                 this.recordCache.delete(key)
                 this.handleTerrainFailure(key, request, this.cameraRevision, error)
-              }), abort() {}
-          }), terrainRequestPriority(request))
+              }), abort() {}}
+          }, terrainRequestPriority(request))
           return
         }
         try {
@@ -1809,7 +1816,10 @@ class TerraGlobeRuntime {
         throw error
       }
       const bytes = common.validateRecordPayload(response.data, response.header)
-      this.recordCache.set(key, bytes.slice(), bytes.byteLength)
+      const reservation = this.recordCache.reserve(key, bytes.byteLength)
+      if (reservation) {
+        try { reservation.commit(bytes.slice()) } finally { reservation.cancel() }
+      }
       if (!this.desiredRequests.has(key) || owner !== this.abi || owner.destroyed) {
         return
       }
@@ -1935,6 +1945,7 @@ class TerraGlobeRuntime {
       view: this.camera && this.getView(),
       budget: this.budget,
       resources: this.lastSurface && this.lastSurface.updateState || null,
+      resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
         retiredMeshCount: this.meshFrames.retiredCount,
         retiredMeshArrayBytes: this.meshFrames.retiredBytes,

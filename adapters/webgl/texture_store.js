@@ -105,6 +105,7 @@ class TextureStore {
     this.scheduler = new common.RequestScheduler(options.maximumConcurrent || 3)
     this.protectedKeys = new Set()
     this.cache = new common.ResourceCache({
+      ledger: renderer.resourceLedger, owner: 'imagery-decoded-and-gpu',
       maximumEntries: options.maximumEntries || 128,
       maximumBytes: options.maximumBytes || 32 * 1024 * 1024,
       dispose: (asset) => this.disposeAsset(asset),
@@ -468,7 +469,7 @@ class TextureStore {
     if (this.disposed || this.scheduler.paused) return
     this.recomputeAvailability()
     this.refreshProtection()
-    const admission = [this.cache.revision, this.cache.maximumBytes,
+    const admission = [this.cache.revision, this.cache.ledger.availabilityRevision, this.cache.maximumBytes,
       this.cache.maximumEntries, this.protectionRevision || 0].join(':')
     if (admission !== this.admissionSignature) {
       this.admissionBlocked.clear()

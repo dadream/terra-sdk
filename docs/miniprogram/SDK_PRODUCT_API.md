@@ -209,7 +209,9 @@ selection camera. `presentedSequence` advances only after a GPU submission recei
 `renderer.transition.localReplacement` separately reports dependency-group preparation,
 group count and locally submitted groups while that complete-frame receipt is pending.
 Shared boundary changes commit together; independent ready regions can advance and
-release their old GPU pins. Native/CPU ownership still waits for the full receipt.
+release their old GPU pins. Local retirement receipts also release eligible
+native/Worker/host mesh ownership; tasks retaining a mesh keep their own hold
+until they finish. The complete candidate still requires its full-frame receipt.
 
 Navigation reports also include sampled `terrainPublicationCount` and
 `terrainMeshChangeCount`, plus per-sample selection revisions and loaded records.
@@ -236,3 +238,18 @@ Cache statistics distinguish resident `bytes` from `reservedBytes`/
 a cache-lifetime high-water mark. Navigation reports sample texture reservations,
 combined resident/reserved capacity and model handoff waits. These are resource
 accounting values, not total browser-process or graphics-driver memory usage.
+
+`viewer.getState().resourceMemory` exposes a shared admission envelope for the
+record cache, geometry GPU buffers, decoded imagery/GPU textures, GPU partitions
+and partition output arrays. It reports `maximumBytes`, `bytes`, `highWaterBytes`,
+`overBudgetBytes`, phase totals (`reservedBytes`, `residentBytes`, `retiredBytes`)
+and per-owner phase amounts in `owners`. The renderer exposes the same ledger at
+`renderer.transition.memory`; do not add these two views together. `resident`
+means owned payload, not measured GPU residency. Pending partition CPU output is
+also visible as `renderer.performance.partitionCpuBytes`.
+
+Partition producers receive a finite credit before allocating output. Cancelling
+a job retains its charge until it settles. Retired cache entries held by uploads
+remain charged after removal from lookup. Native/Worker/host meshes, derived
+caches, scratch, network/submission copies, auxiliary GL objects and platform
+overhead are outside this ledger; its total is not a whole-SDK memory ceiling.

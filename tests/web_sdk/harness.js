@@ -525,6 +525,7 @@
       const missing = renderer.partitionCell(old[1]).key, part = geometry.partitions.get(missing)
       geometry.partitions.delete(missing)
       geometry.partitionBytes -= part.byteSize; renderer.partitionBytes -= part.byteSize
+      part.allocation.release()
       for (const buffer of [part.positionBuffer, part.uvBuffer, part.indexBuffer]) renderer.gl.deleteBuffer(buffer)
       geometry.partitionDraws = [old[0]]
       renderer.options.workerPlanning = true
@@ -582,6 +583,16 @@
     const gl = runtime.renderer.gl
     const framebuffer = framebufferStats(gl)
     const state = runtime.state()
+    const memory = state.resourceMemory, resources = state.renderer
+    const accounted = state.terrain.bytes + state.terrain.reservedBytes +
+      resources.geometry.bytes + resources.geometry.reservedBytes +
+      resources.textures.bytes + resources.textures.reservedBytes +
+      resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
+      resources.performance.partitionCpuBytes
+    check(`${name}_memory_ownership`, memory.bytes === accounted &&
+      memory.bytes === memory.reservedBytes + memory.residentBytes + memory.retiredBytes &&
+      memory.bytes <= memory.maximumBytes,
+      `${memory.bytes}/${memory.maximumBytes} managed payload bytes; owners sum to ${accounted}`)
     const expectedDraws = state.renderer && state.renderer.quality
       ? state.renderer.quality.renderedDrawCount : 0
     check(`${name}_draws`, state.frame && state.frame.drawCount >= 1 &&
