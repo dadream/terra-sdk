@@ -491,6 +491,84 @@
     }
   }
 
+  async function verifyIndependentImageryRoots(contextType) {
+    const surface = document.createElement('canvas')
+    surface.width = surface.height = 256
+    const color = document.createElement('canvas')
+    color.width = color.height = 256
+    color.getContext('2d').fillStyle = 'rgb(240,20,10)'
+    color.getContext('2d').fillRect(0, 0, 256, 256)
+    const blob = await new Promise(resolve => color.toBlob(resolve))
+    color.getContext('2d').fillStyle = 'rgb(10,20,240)'
+    color.getContext('2d').fillRect(0, 0, 256, 256)
+    const coarse = await new Promise(resolve => color.toBlob(resolve))
+    let releaseRoot, attempts = 0
+    const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {
+      gl: surface.getContext(contextType, {alpha: false, depth: true, stencil: true}),
+      urlForTile: tile => `https://controlled.invalid/${tile.level}/${tile.column}/${tile.row}`,
+      fetchTextures: (url, options) => {
+        if (url.endsWith('/0/1/0') && attempts++ === 0) {
+          return new Promise((resolve, reject) => {
+            const abort = () => reject(new DOMException('cancelled', 'AbortError'))
+            options.signal.addEventListener('abort', abort, {once: true})
+            releaseRoot = () => {
+              options.signal.removeEventListener('abort', abort)
+              resolve({ok: false, status: 404})
+            }
+          })
+        }
+        return Promise.resolve({ok: true, blob: () => Promise.resolve(
+          new URL(url).pathname.startsWith('/0/') ? coarse : blob)})
+      },
+      textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
+        maximum_level: 1, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
+      terrainBoundImagery: true, maximumTextureRequests: 4,
+      maximumTextureEntries: 32, textureCacheBytes: 32 * 349524, maximumTextureRetries: 0,
+      textureTransitionMs: 0
+    })
+    try {
+      const target = {resourceId: 1, flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
+        texture: {level: 1, matrix: 2, row: 0, column: 0}, origin: [0,0,0],
+        firstVertex: 0, vertexCount: 4, firstIndex: 0, indexCount: 4}
+      renderer.setMeshFrame({sequence: 1, coverageComplete: true,
+        projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
+        cameraPosition: [10,20,30]}, [target], new Map([[1, {resourceId: 1,
+        positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+        textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
+        {meshRevision: 1, pendingPriorityUpdateCount: 0})
+      await waitFor('independent regional GPU refinement', () => {
+        renderer.render()
+        return releaseRoot && renderer.textures.availableKeys.has('1/2/0/0')
+      }, 10000)
+      const pixel = new Uint8Array(4)
+      const sample = async () => {
+        await renderForReadback(renderer)
+        const gl = renderer.gl
+        gl.readPixels(128,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
+        return pixel[0] > pixel[1] * 3 && pixel[0] > pixel[2] * 3 && renderer.stats().quality.covered
+      }
+      check('root_pending_region_' + contextType, await sample() && !renderer.textures.coverageReady(),
+        `Ready region remains textured while an independent root waits: ${Array.from(pixel)}`)
+      releaseRoot()
+      await waitFor('controlled terminal root failure', () => renderer.textures.failed.has('0/1/0/1'), 5000)
+      check('root_failed_region_' + contextType, await sample() && renderer.stats().textures.state === 'degraded',
+        'Terminal root failure does not withdraw the visible ready region')
+      renderer.retryTextures()
+      await waitFor('controlled root retry', () => {renderer.render(); return renderer.textures.coverageReady()}, 10000)
+      check('root_retry_region_' + contextType, await sample() && attempts === 2,
+        'Retry restores the missing root without replacing the submitted ready region')
+    } finally {
+      const gl = renderer.gl
+      renderer.destroy()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      check('root_cleanup_' + contextType, renderer.textures.scheduler.active.size === 0 &&
+        renderer.textures.cache.stats().reservedBytes === 0, 'Controlled requests and image reservations released')
+      const lose = gl && gl.getExtension('WEBGL_lose_context')
+      if (lose) lose.loseContext()
+      surface.remove(); color.remove()
+    }
+  }
+
   async function verifyPanPixels() {
     const surface = document.createElement('canvas')
     surface.width = surface.height = 1024
@@ -789,6 +867,8 @@
       'Transient root record failure recovered')
     await verifyNearCameraPixels(wasm.module)
     await verifyNearCameraPixels(wasm.module, 'webgl')
+    await verifyIndependentImageryRoots('webgl2')
+    await verifyIndependentImageryRoots('webgl')
     await verifyPanPixels()
     const initial = await capture('initial_world')
     check('initial_target',

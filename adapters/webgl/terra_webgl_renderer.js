@@ -1198,7 +1198,7 @@ class TerraWebGlRenderer {
         const exact = this.textures.availableKeys.has(key) && this.textures.cache.has(key)
         const coarseReady = currentCamera &&
           this.textures.gpuReady(key) && this.measureTextureDraw(draw, tile.level) <= (this.options.imageryPixelError || 1.25)
-        const preserve = !(currentCamera && draw.imageryCapacityCoarsened) &&
+        const preserve = !(currentCamera && draw.imageryCapacityCoarsened && tile.level >= draw.texture.level) &&
           this.measureTextureDraw(draw, tile.level) > (this.options.imageryPixelError || 1.25) * 0.8
         if (branches.has(key) && (!exact || preserve) && !coarseReady && !handover.has(key)) {
           for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
@@ -1756,7 +1756,8 @@ class TerraWebGlRenderer {
     if (!this.current || this.current.draws.length === 0) return false
     if (this.geometryCoverageDraws.length > 0 && (!this.displaySurface ||
         this.pendingQualityStats.coarsening && this.plannedCameraVersion === this.cameraVersion &&
-        this.textures.coverageReady())) {
+        this.geometryCoverageDraws.every(draw => !this.measureDraw(draw).visible ||
+          this.textures.presentationKeyFor(draw.texture)))) {
       return this.currentGeometryCoverageReady() && this.missingCurrentCoverageGeometryCount() === 0
     }
     return this.currentGeometryCoverageReady() && this.missingCurrentGeometryCount() === 0 &&
@@ -2359,9 +2360,7 @@ class TerraWebGlRenderer {
     this.presentation.beginFrame(this.options.textureClock ? this.options.textureClock() : monotonicNow())
     const textureStatsBeforeRender = this.textures.stats()
     const targetTexturesReady = surface.current === current &&
-      textureStatsBeforeRender.coverageReady &&
-      textureStatsBeforeRender.targetMissing === 0 &&
-      textureStatsBeforeRender.failed === 0
+      textureStatsBeforeRender.targetMissing === 0
     const targetTerrainDraws = this.mode === 'texture'
       ? this.presentationDraws(surface.renderDraws)
       : surface.current.draws.filter((draw) =>
@@ -2978,7 +2977,7 @@ class TerraWebGlRenderer {
       !(this.current.updateState && this.current.updateState.limitedByCapacity)
     const transitionCoverageSubmitted =
       (this.qualityStats.coverageSubmitted || 0) > 0
-    const covered = textureStats.coverageReady &&
+    const covered = !this.contextLost && this.lastSubmittedSurface === this.current &&
       textureStats.missingRatio === 0 && displayingCurrent &&
       this.currentGeometryReady()
     const resourceStable = !this.presentation.active && textureStats.targetMissing === 0 &&

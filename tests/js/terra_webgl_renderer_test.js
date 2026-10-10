@@ -250,6 +250,56 @@ async function loadAllImages(canvas, startIndex) {
   return index
 }
 
+async function testIndependentImageryRoots(direct) {
+  const canvas = new FakeCanvas(new FakeGl())
+  const key = tile => `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
+  const url = tile => `https://tiles.example/${key(tile)}.jpg`
+  const tile = (level, column) => ({level, matrix: level, row: 0, column})
+  const roots = [tile(0, 0), tile(0, 1)]
+  const leaves = [0, 1, 2, 3].map(column => tile(1, column))
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: url, directTextureTargets: direct, maximumTextureRequests: 2,
+    maximumTextureRetries: 0, maximumTextureEntries: 16, textureCacheBytes: 16 * 349524
+  })
+  const store = renderer.textures
+  const request = async value => {
+    await waitUntil(`Missing regional request ${key(value)}`, () =>
+      canvas.images.some(image => image.src === url(value) && image.onload))
+    return canvas.images.find(image => image.src === url(value) && image.onload)
+  }
+  const loaded = async value => { (await request(value)).onload(); await settle(); await settle() }
+  try {
+    store.sync(leaves.map(texture => ({texture})))
+    const delayed = await request(roots[1])
+    await loaded(roots[0])
+    assert(store.availableKeys.has(key(roots[0])), 'One pending root hid a GPU-ready independent root')
+    assert.strictEqual(store.coverageReady(), false)
+    await loaded(leaves[0])
+    assert(!store.availableKeys.has(key(leaves[0])), 'New siblings published before their replacement group was ready')
+    await loaded(leaves[1])
+    assert.strictEqual(store.get(leaves[0]).kind, 'exact', 'A pending root stopped unrelated refinement')
+    assert.strictEqual(store.get(leaves[1]).kind, 'exact')
+    delayed.onerror(new Error('controlled root failure'))
+    await settle(); await settle()
+    await loaded(leaves[2])
+    ;(await request(leaves[3])).onerror(new Error('controlled sibling failure'))
+    await waitUntil('Failed sibling blocked an available region', () => store.availableKeys.has(key(leaves[2])))
+    assert.strictEqual(store.get(leaves[2]).kind, 'exact', 'A failed root prevented descendant recovery')
+    assert.strictEqual(store.transitionReserved, 0, 'Terminal groups held refinement slots indefinitely')
+    assert.strictEqual(store.stats().state, 'degraded')
+    store.retryFailed()
+    assert.strictEqual(store.get(leaves[2]).kind, 'exact', 'Retry withdrew an already available sibling')
+    assert.strictEqual(store.get(leaves[0]).kind, 'exact', 'Root retry withdrew an independent region')
+    await loaded(roots[1])
+    await loaded(leaves[3])
+    assert(store.coverageReady())
+    assert.strictEqual(store.stats().state, 'settled')
+    assert.strictEqual(store.stats().targetMissing, 0)
+  } finally { renderer.destroy(); await settle() }
+  assert.strictEqual(store.scheduler.active.size, 0)
+  assert.strictEqual(store.cache.stats().reservedBytes, 0)
+}
+
 async function testWorkerFinePresentationContinuity(handoverOnly = false, nestedGoals = false) {
   const canvas = new FakeCanvas(new FakeGl())
   canvas.width = canvas.height = 1024
@@ -590,11 +640,12 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     renderer.setImageryPlan(2, plan, measurements)
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'An old camera retired the fine geometry pins')
     plan.quality.cameraCurrent = true
-    const coverageReady = renderer.textures.coverageReady
-    renderer.textures.coverageReady = () => false
+    const presentationKeyFor = renderer.textures.presentationKeyFor
+    renderer.textures.presentationKeyFor = () => null
     renderer.setImageryPlan(2, plan, measurements)
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'Missing GPU roots retired the fine geometry pins')
-    renderer.textures.coverageReady = coverageReady
+    renderer.textures.presentationKeyFor = presentationKeyFor
+    renderer.textures.coverageReady = () => false
     renderer.current.frame.coverageComplete = false
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'Incomplete terrain coverage retired the old cut')
     renderer.current.frame.coverageComplete = true
@@ -1411,6 +1462,8 @@ function testAsynchronousUploads() {
 }
 
 async function main() {
+  await testIndependentImageryRoots(true)
+  await testIndependentImageryRoots(false)
   testSubmittedSurfaceClipping()
   testProjectionEnvelope()
   testStandaloneGeometryAdmission()
@@ -2162,7 +2215,8 @@ async function main() {
   assert.strictEqual(stagedStats.transitionCapacity, 16)
   assert.strictEqual(stagedStats.transitionGroups, 8)
   assert.strictEqual(stagedStats.transitionReserved, 16)
-  assert.strictEqual(stagedStats.stagedTiles, 8)
+  assert.strictEqual(stagedStats.stagedTiles, 0,
+    'Previously available siblings must remain usable while their missing neighbours load')
   assert.strictEqual(stagedStats.frontierTiles, 17)
   assert.strictEqual(stagedStats.blockedGroupCount, 9)
   assert.strictEqual(stagedStats.blockedTileCount, 9)
@@ -2225,19 +2279,19 @@ async function main() {
   await waitForImageCount(failureCanvas, 4)
   failureCanvas.images[2].onload()
   failureCanvas.images[3].onerror(new Error('upstream failed'))
-  await waitUntil('Failed sibling did not preserve the complete parent coverage', () => {
+  await waitUntil('Failed sibling blocked its available neighbour', () => {
     const stats = failureRenderer.stats().textures
-    return stats.state === 'degraded' && stats.cachedTarget === 0
+    return stats.state === 'degraded' && stats.cachedTarget === 1
   })
   let failureStats = failureRenderer.stats().textures
   assert.strictEqual(failureStats.state, 'degraded')
   assert.strictEqual(failureStats.blockedByFailure, true)
-  assert.strictEqual(failureStats.cachedTarget, 0)
+  assert.strictEqual(failureStats.cachedTarget, 1)
   failureRenderer.textures.beginFrame()
   atomicDraws.forEach((item) =>
     failureRenderer.textures.get(item.texture))
   failureStats = failureRenderer.stats().textures
-  assert.strictEqual(failureStats.fallbackRatio, 1)
+  assert.strictEqual(failureStats.fallbackRatio, 0.5)
   assert.strictEqual(failureStats.missingRatio, 0)
   assert.strictEqual(failureRenderer.retryTextures(), true)
   await waitForImageCount(failureCanvas, 5)

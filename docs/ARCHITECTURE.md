@@ -1319,3 +1319,82 @@ allocation, retirement or receipt failures appeared. Evidence is under
 `viewer_verify_output/rendered_surface/`. Test-owned resources were removed;
 the manual service remains active on port 18766 with linger enabled. No remote
 deployment was performed, and the full P0–P4 upgrade is still in progress.
+
+## Independent imagery root progress
+
+The cache previously made **all** required roots a prerequisite for availability
+and refinement. One delayed or failed source root therefore withdrew even
+GPU-ready images in an independent region and stopped its child requests. This
+was a runtime dependency bug, not a constraint of CBDAM or the internal pyramid.
+The desktop `grid_texture_quadtree::read_roots` also treats successfully fetched
+roots individually (`is_open_ = built_root_count != 0`); its synchronous startup
+and terrain-bound texture error calculation are not copied into the Web SDK.
+
+`imagery_availability.js` admits each uploaded root independently. New visible
+siblings still wait for their local group to finish; terminal failures allow the
+successful siblings to proceed with ancestor fallback in the failed cells. A
+previously available resident tile stays available while a neighbour retries.
+In the sequential request path, a failed parent no longer prevents requesting
+its children. Availability remains separate from the submitted presentation
+ledger: neither a completed download nor decoded pixels alone publish a texture.
+
+`TextureStore` puts root requests first but also reserves and schedules bounded
+local refinement groups. A terminally failed member is completed work for group
+scheduling, while remaining a failure for quality reporting. Otherwise a failed
+group could occupy transition slots forever. Existing decoded/GPU reservations,
+presented-texture pins, concurrency and transition limits remain enforced.
+The pyramid owns clearing its maps; duplicate clears and an unused root-key copy
+were removed from the adapter.
+
+Coarse terrain handoff checks imagery coverage of its **visible** coarse draws,
+not unrelated source roots. `coverageReady` and `coarseCoverageReady` retain their
+aggregate support-coverage meaning for diagnostics; the rendered `covered` state
+uses an actual submitted current representation, missing bindings and geometry
+readiness. A source failure can still report `degraded` while its usable regions
+continue rendering. This state is not an all-pixel coverage guarantee.
+
+Independent root availability also exposed a capacity-coarsening bug: permission
+to use a budget-planned target was incorrectly applied to a still coarser ancestor
+when that target had not arrived. Permission now stops at the planned level.
+Only the existing single-cell capacity handover can temporarily free a finer
+region; its neighbours retain their submitted fine images until replacement.
+
+The controlled contracts cover delayed roots, terminal root/sibling failures,
+descendant recovery, retained availability during retry, bounded reservations and
+the existing coarse handoff/small-cache transitions. WebGL1 and WebGL2 fixtures
+hold one root request, refine an independent visible region, read its actual
+pixel, fail the root with HTTP 404, and retry it. They use local synthetic images,
+not an external endpoint. The previous committed availability module fails the
+new pending-root contract. This closes regional root dependency isolation; GPU
+fence waits, the complete candidate barrier, full ownership accounting and P0–P4
+device/scenario acceptance remain open.
+
+The final sources passed the full baseline (unchanged full native build reused),
+desktop viewer/nav3d, native/Wasm contracts, source and distributed JavaScript,
+and SDK release/package checks with no compiler warnings. Real WebGL passed
+169 checks in 220.745 seconds. Both controlled root fixtures read the fine red
+pixel `[240,20,10,255]` while the other root was still pending; the coarse source
+is blue. The first fixture run correctly selected the coarse level for its
+128-pixel viewport and failed the test's fine-pixel expectation. The viewport was
+corrected to 256 pixels, preserving the SDK's screen-error rule; the failed run
+is retained with the final evidence under `viewer_verify_output/imagery_roots/`.
+Core size is 524,214 bytes against the unchanged 524,288-byte limit. Wasm remains
+179,267 bytes, ABI 8, with the preceding SHA-256. No native algorithm or external
+texture schema changed in this increment.
+
+The rebuilt local service passed the three eight-second online trajectories with
+zero reported blank/missing samples and 23/7/10 terrain publications for
+roam/flight/oblique. Selection caught up in 2.501 seconds; imagery converged to
+1.1465 px against the unchanged 1.25-px target in a further 16.659 seconds.
+Terrain remained budget limited. Camera-to-submit P95 was 90.0/56.4/50.7 ms;
+flight upload completion wait reached 1.125 seconds and sampled handoff wait
+2.683 seconds. These uncontrolled software-GL samples do not prove reduced
+stalls or all-frame pixel continuity. All 277 sampled upload and managed-memory
+states respected the existing limits; managed payload high-water reached
+145,899,130 bytes, which is not total process memory. Retained diagnostics had
+no rendering, allocation, retirement or receipt failure.
+
+Test-owned browsers, containers, profiles and the temporary display were removed.
+The manual systemd service remains active on port 18766 with linger enabled;
+served browser/Worker/Wasm artifacts match the checked sources. No update was
+deployed to the 49 server. The P0–P4 upgrade remains in progress.

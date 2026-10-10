@@ -172,8 +172,6 @@ class TextureStore {
       Math.min(result, tile.level), Number.POSITIVE_INFINITY)
     this.configuredRootTiles = this.coverageTiles.filter((tile) =>
       tile.level === rootLevel)
-    this.configuredRootKeys = new Set(this.configuredRootTiles.map((tile) =>
-      common.textureKeyString(tile)))
   }
 
   setSource(urlForTile, coverageTiles) {
@@ -225,9 +223,6 @@ class TextureStore {
     this.pyramid.begin()
     this.targetDesired.clear()
     this.retainedTargets.clear()
-    this.requiredChildren.clear()
-    this.requiredPriorities.clear()
-    this.currentRoots.clear()
 
     this.coverageTiles.forEach((tile) =>
       this.addRequiredPath(tile, 100000 - tile.level * 1000))
@@ -346,20 +341,18 @@ class TextureStore {
     this.targetDesired.forEach(protectPresentation)
     this.retainedTargets.forEach(protectPresentation)
 
-    if (this.coverageReady()) {
-      const capacity = this.transitionCapacity()
-      this.frontierGroups().forEach((group) => {
-        if (this.transitionReserved + group.groupSize > capacity) return
-        this.transitionGroupParents.add(group.parentKey)
-        this.transitionReserved += group.groupSize
-        group.allChildren.forEach((tile, key) => {
-          if (this.cache.has(key) && !this.availableKeys.has(key)) {
-            this.stagedKeys.add(key)
-            this.protectedKeys.add(key)
-          }
-        })
+    const capacity = this.transitionCapacity()
+    this.frontierGroups().forEach((group) => {
+      if (group.parentKey === null || this.transitionReserved + group.groupSize > capacity) return
+      this.transitionGroupParents.add(group.parentKey)
+      this.transitionReserved += group.groupSize
+      group.allChildren.forEach((tile, key) => {
+        if (this.cache.has(key) && !this.availableKeys.has(key)) {
+          this.stagedKeys.add(key)
+          this.protectedKeys.add(key)
+        }
       })
-    }
+    })
     this.protectedKeys.forEach((key) => {
       if (this.cache.has(key)) this.cache.get(key)
     })
@@ -381,20 +374,9 @@ class TextureStore {
   }
 
   frontierGroups() {
-    if (!this.coverageReady()) {
-      const roots = new Map()
-      this.currentRoots.forEach((tile, key) => {
-        if (!this.cache.has(key) && !this.failed.has(key)) {
-          roots.set(key, tile)
-        }
-      })
-      return roots.size ? [{ parentKey: null, children: roots,
-        level: 0, priority: 1000000 }] : []
-    }
-
     const groups = []
     this.resourceGroups().forEach(([parentKey, children]) => {
-      if (!this.directTargets && !this.availableKeys.has(parentKey)) return
+      if (!this.directTargets && !this.availableKeys.has(parentKey) && !this.failed.has(parentKey)) return
       let complete = children.size > 0
       const missing = new Map()
       let priority = Number.NEGATIVE_INFINITY
@@ -402,8 +384,8 @@ class TextureStore {
       let staged = 0
       let inFlight = 0
       children.forEach((tile, key) => {
-        complete = complete && this.availableKeys.has(key) &&
-          (!this.requiresResident(key) || this.cache.has(key))
+        complete = complete && (this.failed.has(key) || this.availableKeys.has(key) &&
+          (!this.requiresResident(key) || this.cache.has(key)))
         priority = Math.max(priority, this.requiredPriorities.get(key) || 0)
         level = Math.min(level, tile.level)
         if (this.cache.has(key) && !this.availableKeys.has(key)) staged += 1
@@ -426,6 +408,12 @@ class TextureStore {
         Number(left.staged + left.inFlight > 0) ||
       right.staged - left.staged ||
       right.priority - left.priority || left.level - right.level)
+    const roots = new Map()
+    this.currentRoots.forEach((tile, key) => {
+      if (!this.cache.has(key) && !this.failed.has(key)) roots.set(key, tile)
+    })
+    // Roots receive first request priority, not a global publication barrier.
+    if (roots.size) groups.unshift({ parentKey: null, children: roots })
     return groups
   }
 
@@ -437,8 +425,8 @@ class TextureStore {
     const groups = this.frontierGroups()
     if (!groups.length) return
 
-    const bootstrapping = !this.coverageReady()
     groups.forEach((group) => {
+      const bootstrapping = group.parentKey === null
       group.children.forEach((tile, key) => this.frontierKeys.add(key))
       if (!bootstrapping &&
         !this.transitionGroupParents.has(group.parentKey)) {
