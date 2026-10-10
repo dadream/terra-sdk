@@ -33,4 +33,31 @@ const region={projection:[-500,1000,0,-500,0,0,1,0,1000],triangle:[[0,0],[1,0],[
 const far=regionError(region,{minimumU:0.5,maximumU:0.5078125,minimumV:0.09375,maximumV:0.1015625})
 assert(far>50 && far<80)
 assert(regionError(region,{minimumU:0.5,maximumU:0.501,minimumV:0,maximumV:0.001})>100000)
+// Keep numerator and depth correlated even inside one triangle. The distant
+// vertex has a large numerator, but its projected texel density is small.
+const narrow={projection:[0,1,0,0,0,1,1,0,99],
+  triangle:[[0,0],[0.001,0],[0,1]],pixelsPerUv:100}
+const unit={minimumU:0,maximumU:1,minimumV:0,maximumV:1}
+assert(regionError(narrow,unit)<1.06)
+assert.strictEqual(regionError(narrow,{minimumU:0.001,maximumU:1,minimumV:0,maximumV:1}),0,
+  'A shared edge must not create texture demand outside the visible triangle')
+const skewed={projection:[5.066,6.677,-6.708,-5.951,-8.324,9.883,0.183,28.443,8.974],
+  triangle:[[0.02,0.6],[0.7,0.1],[0.3,0.15]]}
+// Independently differentiate the projected coordinates and sample directions
+// throughout both triangles. The analytic bound must cover all measurements.
+for(const sample of [narrow,skewed]) {
+  const limit=regionError(sample,unit),c=sample.projection
+  const project=(u,v)=>[(c[0]+c[1]*u+c[2]*v)/(c[6]+c[7]*u+c[8]*v),
+    (c[3]+c[4]*u+c[5]*v)/(c[6]+c[7]*u+c[8]*v)]
+  for(let i=0;i<=32;i++) for(let j=0;j<=32-i;j++) {
+    const weights=[i/32,j/32,1-(i+j)/32]
+    const p=[0,1].map(axis=>weights.reduce((sum,w,k)=>sum+w*sample.triangle[k][axis],0))
+    for(let direction=0;direction<24;direction++) {
+      const angle=direction*Math.PI/12,du=Math.cos(angle)*1e-7,dv=Math.sin(angle)*1e-7
+      const a=project(p[0]-du,p[1]-dv),b=project(p[0]+du,p[1]+dv)
+      assert(Math.hypot(b[0]-a[0],b[1]-a[1])/2e-7<=limit*(1+1e-7),
+        'The local error bound underestimated a projected derivative')
+    }
+  }
+}
 console.log('Imagery adapter, coarse resource sharing and local projective error passed')

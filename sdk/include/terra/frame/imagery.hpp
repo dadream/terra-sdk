@@ -6,7 +6,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace terra {
@@ -39,6 +41,9 @@ struct imagery_budget {
   std::uint32_t maximum_level = 17U;
   std::size_t maximum_texture_count = 214U;
   std::size_t maximum_draw_count = 1024U;
+  // The adapter supplies opaque physical identities. Several internal nodes
+  // may share one image; topology and draw budgets still count their own nodes.
+  std::function<std::string(const imagery::node_key&, double)> resource_key;
 };
 
 struct imagery_draw {

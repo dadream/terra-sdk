@@ -44,6 +44,8 @@ class TerrainWorkerHost {
     this.latestViewRevision = 0
     this.admissionEpoch = 0
     this.imageryPlanRevision = 0
+    this.measurementHistory = new Map()
+    this.publishedMeasurements = new Map()
   }
 
   async handle(message) {
@@ -143,6 +145,15 @@ class TerrainWorkerHost {
       const scale = range * Math.tan((message.viewport.fovRadians || Math.PI / 3) / 2) /
         Math.max(1, message.viewport.height)
       const previous = this.imageryJob
+      const previousFrame = previous ? previous.result.frame : this.lastPlanningFrame
+      if (!this.projectionChange || this.projectionChange.frame !== previousFrame ||
+          this.projectionChange.revision !== message.viewRevision) {
+        this.projectionChange = {frame:previousFrame, revision:message.viewRevision,
+          value:surfacePlan.projectedViewChange(result.draws,
+            draw => result.resources.get(draw.resourceId) && result.resources.get(draw.resourceId).model,
+            previousFrame, message.snapshot)}
+      }
+      const projectedChange = this.projectionChange.value
       if (this.observedScale !== scale) {
         this.observedScale = scale
         this.scaleChangedAt = Date.now()
@@ -164,7 +175,8 @@ class TerrainWorkerHost {
       // snapshot after a scale jump. CPU models, partitions and native history
       // remain reusable; only the obsolete camera-dependent work is retired.
       if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
-          previous.viewRevision !== message.viewRevision && (scaleChanged || orientationChanged || footprintChanged))) {
+          previous.viewRevision !== message.viewRevision &&
+          (projectedChange ? projectedChange.rebase : scaleChanged || orientationChanged || footprintChanged))) {
         this.clearPlanning()
       }
       if (!this.imageryJob) {
@@ -175,9 +187,12 @@ class TerrainWorkerHost {
           result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
           message: Object.assign({}, message, {viewRevision: undefined}),
           viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(),
-          coarsening: scale > (this.imageryScale || scale) * 1.1 ||
+          coarsening: (projectedChange && projectedChange.coarsening !== null
+            ? projectedChange.coarsening : scale > (this.imageryScale || scale) * 1.1) ||
             this.coarseningRevision != null && this.coarseningRevision === message.viewRevision
         }
+        this.publishedMeasurements.clear()
+        this.lastPlanningFrame = this.imageryJob.result.frame
         this.coarseningRevision = this.imageryJob.coarsening ? message.viewRevision : null
         this.imageryScale = scale
       }
@@ -241,6 +256,7 @@ class TerrainWorkerHost {
         this.imageryScale = null
         this.coarseningRevision = null
         this.frames.clear(); this.imageryLevels.clear(); this.clearPlanning()
+        this.measurementHistory.clear(); this.lastPlanningFrame = null
         this.admissionSignature = null
       }
       return this.abi[message.method](...message.args)
@@ -248,6 +264,7 @@ class TerrainWorkerHost {
     if (message.type === 'destroy') {
       this.frames.clear()
       this.clearPlanning()
+      this.measurementHistory.clear()
       this.abi.destroy()
       this.destroyed = true
       return true
@@ -296,7 +313,8 @@ class TerrainWorkerHost {
           meshRevision !== this.measurementMeshRevision) {
         if (!this.measurementJob || this.measurementJob.signature !== measurementSignature) {
           if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
-          measured = measurementSignature === this.measurementSignature && measured ? measured : new Map()
+          measured = measurementSignature === this.measurementSignature && measured ? measured :
+            new Map(this.measurementHistory.get(measurementSignature) || [])
           this.measurementJob = { signature: measurementSignature, index: 0, measured,
             bounds: new Map(measured), boundsIndex: 0,
             context: surfacePlan.projectionContext(frame,
@@ -304,6 +322,7 @@ class TerrainWorkerHost {
               require('./terra_webgl_renderer').invertMatrix4(frame.projectionView)) }
           this.imageryMeasurements = measured
           this.measurementSignature = measurementSignature
+          this.publishedMeasurements.clear()
         }
         const job = this.measurementJob
         measured = job.measured
@@ -390,6 +409,7 @@ class TerrainWorkerHost {
         this.measurementJob = null
         this.imagerySourceDraws = sourceDraws
         this.measurementMeshRevision = meshRevision
+        this.rememberMeasurements(measurementSignature, measured, resources)
       }
       if (admissionChanged) {
         if (abi.acceptImagery) abi.acceptImagery(null, ++this.admissionEpoch)
@@ -442,13 +462,14 @@ class TerrainWorkerHost {
         abi.acceptImagery(plan, this.admissionEpoch)
       }
       this.imageryLevels = plan.levels
-      measurements = exportMeasurements(measured)
+      measurements = this.exportMeasurements(measured)
+      plan.quality.measurementRegionCount = Array.from(measured.values()).reduce((n,m)=>n+(m.regions || []).length,0)
     }
     this.planningSignature = signature
     this.planSequence = frame.sequence
     this.lastImageryPlan = plan
     if (plan) plan.revision = ++this.imageryPlanRevision
-    this.lastMeasurements = measurements
+    this.lastMeasurements = this.imageryMeasurements ? exportMeasurements(this.imageryMeasurements) : measurements
     if (coarse && plan && plan.quality.planningComplete === false &&
         plan.quality.meetsTarget === false) return {pending: true}
     return { imageryPlan: plan, measurements }
@@ -456,7 +477,30 @@ class TerrainWorkerHost {
 
   partialImagery(plan, measured) {
     plan.revision = ++this.imageryPlanRevision
-    return {continuation: true, imageryPlan: plan, measurements: exportMeasurements(measured)}
+    return {continuation: true, imageryPlan: plan, measurements: this.exportMeasurements(measured)}
+  }
+
+  exportMeasurements(measured) {
+    const changed = new Map()
+    measured.forEach((value,id) => {
+      if(this.publishedMeasurements.get(id) !== value) changed.set(id,value)
+      this.publishedMeasurements.set(id,value)
+    })
+    return exportMeasurements(changed)
+  }
+
+  rememberMeasurements(signature, measured, resources) {
+    // Camera-independent models are already shared by immutable resource ID.
+    // Retain a bounded set of exact view measurements for a zoom reversal too.
+    this.measurementHistory.delete(signature)
+    this.measurementHistory.set(signature,new Map(Array.from(measured).filter(([,m])=>!m.conservative)))
+    let regions=0
+    const snapshots=Array.from(this.measurementHistory.entries()).reverse()
+    snapshots.forEach(([key,values],index) => {
+      for(const id of values.keys()) if(!resources.has(id)) values.delete(id)
+      regions+=Array.from(values.values()).reduce((n,m)=>n+(m.regions || []).length,0)
+      if(index>=3 || regions>32768) this.measurementHistory.delete(key)
+    })
   }
 
   discardFailedStep() {
@@ -479,6 +523,7 @@ class TerrainWorkerHost {
     this.imagerySourceDraws = null
     this.imageryMeasurements = null
     this.measurementSignature = null
+    this.publishedMeasurements.clear()
   }
 }
 

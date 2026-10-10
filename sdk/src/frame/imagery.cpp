@@ -98,6 +98,7 @@ double imagery_region_error(const imagery_region& region, const core::bounds2d& 
     count = next; points.swap(scratch);
   }
   double minimum_w = std::numeric_limits<double>::infinity(), maximum = 0.0;
+  std::array<double, 12> depths{}, norms{};
   for (std::size_t i = 0; i < count; ++i) {
     const double u = points[i][0], v = points[i][1];
     const double x = c[0] + c[1] * u + c[2] * v;
@@ -107,9 +108,30 @@ double imagery_region_error(const imagery_region& region, const core::bounds2d& 
     const double a = c[1] * w - x * c[7], b = c[2] * w - x * c[8];
     const double d = c[4] * w - y * c[7], e = c[5] * w - y * c[8];
     const double aa = a*a + d*d, bb = b*b + e*e, ab = a*b + d*e;
-    maximum = std::max(maximum, std::sqrt(std::max(0.0, 0.5 * (aa + bb + std::hypot(aa - bb, 2.0 * ab)))));
+    depths[i] = w;
+    norms[i] = std::sqrt(std::max(0.0, 0.5 * (aa + bb + std::hypot(aa - bb, 2.0 * ab))));
+    if (w > 0.0) maximum = std::max(maximum, norms[i] / (w * w));
   }
-  return !count ? 0.0 : minimum_w > 0.0 ? maximum / (minimum_w * minimum_w) : std::numeric_limits<double>::infinity();
+  if (count < 3U) return 0.0;
+  double area = 0.0;
+  for (std::size_t i = 1; i + 1 < count; ++i) {
+    area += std::abs((points[i][0] - points[0][0]) * (points[i+1][1] - points[0][1]) -
+                     (points[i][1] - points[0][1]) * (points[i+1][0] - points[0][0]));
+  }
+  if (area == 0.0) return 0.0;
+  if (!(minimum_w > 0.0)) return std::numeric_limits<double>::infinity();
+  // At fixed W the convex envelope of ||N|| uses at most two polygon
+  // vertices. Its rational maximum can occur inside their segment.
+  for (std::size_t i = 0; i < count; ++i) for (std::size_t j = i + 1; j < count; ++j) {
+    const double dw = depths[j] - depths[i], dn = norms[j] - norms[i];
+    if (dw == 0.0 || dn / dw <= 0.0) continue;
+    const double critical = 2.0 * (depths[i] - norms[i] * dw / dn);
+    if (critical > std::min(depths[i], depths[j]) && critical < std::max(depths[i], depths[j])) {
+      const double t = (critical - depths[i]) / dw;
+      maximum = std::max(maximum, (norms[i] + t * dn) / (critical * critical));
+    }
+  }
+  return maximum;
 }
 
 struct imagery_controller::implementation {
@@ -121,6 +143,7 @@ struct imagery_controller::implementation {
     imagery::node_key tile;
     std::vector<reference> refs;
     double error = 0.0;
+    std::string resource;
     std::uint64_t revision = 0U;
     std::uint64_t children_revision = 0U;
     std::vector<node*> children;
@@ -134,6 +157,8 @@ struct imagery_controller::implementation {
   imagery_budget budget;
   imagery_cut quality;
   std::map<std::string, node*> leaves;
+  std::map<std::string, std::size_t> resources;
+  bool binding_failed = false;
   // Nodes remain alive across camera revisions; queue priorities belong to one
   // measurement revision and survive all bounded continuation steps.
   std::set<std::pair<double, std::string>> refining;
@@ -151,6 +176,31 @@ struct imagery_controller::implementation {
   std::uint64_t admission_revision = 0U;
   std::map<std::string, double> partition_blocked;
   std::string prune_position;
+
+  void add_leaf(node& value) {
+    leaves[tile_key(value.tile)] = &value;
+    ++resources[value.resource];
+    draws += value.refs.size();
+  }
+
+  void remove_leaf(node& value) {
+    leaves.erase(tile_key(value.tile));
+    const auto found = resources.find(value.resource);
+    if (found != resources.end() && --found->second == 0U) resources.erase(found);
+    draws -= value.refs.size();
+  }
+
+  std::size_t split_resource_count(const node& value, const std::vector<node*>& children) const {
+    const auto found = resources.find(value.resource);
+    const bool released = found != resources.end() && found->second == 1U;
+    std::size_t count = resources.size() - (released ? 1U : 0U);
+    std::set<std::string> added;
+    for (const auto* child : children) {
+      if ((!resources.count(child->resource) || (released && child->resource == value.resource)) &&
+          added.insert(child->resource).second) ++count;
+    }
+    return count;
+  }
 
   void enqueue(node& value, bool restore = true) {
     const auto key = tile_key(value.tile);
@@ -193,6 +243,8 @@ struct imagery_controller::implementation {
             imagery_region_error(surface.regions[region], cell_bounds(surface.source, tile)) / divisor);
       }
     }
+    result.resource = budget.resource_key ? budget.resource_key(tile, result.error) : tile_key(tile);
+    binding_failed = binding_failed || result.resource.empty();
     return result;
   }
 
@@ -216,7 +268,8 @@ struct imagery_controller::implementation {
           reference ref;
           ref.surface = source_ref.surface;
           for (const auto index : source_ref.regions) {
-            if (intersects(surface.regions[index].uv, cell)) ref.regions.push_back(index);
+            if (intersects(surface.regions[index].uv, cell) &&
+                imagery_region_error(surface.regions[index], cell) > 0.0) ref.regions.push_back(index);
           }
           if (!ref.regions.empty()) refs.push_back(std::move(ref));
         }
@@ -234,6 +287,7 @@ struct imagery_controller::implementation {
   bool begin(const std::vector<imagery_surface>& input,
              const imagery_budget& limits) {
     valid = false;
+    binding_failed = false;
     const auto& surfaces = input;
     const auto& budget = limits;
     imagery_cut result;
@@ -277,7 +331,9 @@ struct imagery_controller::implementation {
       measuring.push_back(&value);
       root_draws += value.refs.size();
     }
-    if (this->roots.size() > budget.maximum_texture_count || root_draws > budget.maximum_draw_count) return false;
+    std::set<std::string> root_resources;
+    for (const auto* root : this->roots) root_resources.insert(root->resource);
+    if (binding_failed || root_resources.size() > budget.maximum_texture_count || root_draws > budget.maximum_draw_count) return false;
     quality = result;
     valid = true;
     return true;
@@ -287,13 +343,11 @@ struct imagery_controller::implementation {
     const auto key = tile_key(value.tile);
     for (auto* child : value.children) {
       const auto child_key = tile_key(child->tile);
-      leaves.erase(child_key);
+      remove_leaf(*child);
       refining.erase({-child->error, child_key});
       restoring.erase({-child->error, child_key});
-      draws -= child->refs.size();
     }
-    leaves[key] = &value;
-    draws += value.refs.size();
+    add_leaf(value);
     value.split = false;
     splits.erase(key);
     enqueue(value, false);
@@ -320,7 +374,7 @@ struct imagery_controller::implementation {
         node& child = *pending.back(); pending.pop_back();
         const auto child_key = tile_key(child.tile);
         const auto leaf = leaves.find(child_key);
-        if (leaf != leaves.end()) { draws -= child.refs.size(); leaves.erase(leaf); }
+        if (leaf != leaves.end()) remove_leaf(child);
         if (child.split && child.children_revision == revision) pending.insert(pending.end(), child.children.begin(), child.children.end());
         child.split = false;
         splits.erase(child_key);
@@ -329,8 +383,7 @@ struct imagery_controller::implementation {
         coarsening.erase({child.error, child_key});
       }
       const auto key = tile_key(tile);
-      leaves[key] = &value;
-      draws += value.refs.size();
+      add_leaf(value);
       partition_blocked[key] = value.error;
       refresh_coarsening(value.parent);
     }
@@ -377,6 +430,8 @@ struct imagery_controller::implementation {
       splits.swap(measured_splits);
       measured_splits.clear();
       draws = measured_draws;
+      resources.clear();
+      for (const auto& leaf : leaves) ++resources[leaf.second->resource];
       for (const auto& leaf : leaves) {
         enqueue(*leaf.second);
         refresh_coarsening(leaf.second->parent);
@@ -384,7 +439,7 @@ struct imagery_controller::implementation {
     }
     while (!measuring_cut && !coarsening.empty() && changes < maximum_changes && time_left()) {
       node& value = nodes.at(coarsening.begin()->second);
-      if (leaves.size() <= budget.maximum_texture_count && draws <= budget.maximum_draw_count &&
+      if (resources.size() <= budget.maximum_texture_count && draws <= budget.maximum_draw_count &&
           value.error >= budget.requested_pixel_error * 0.8) break;
       coarsening.erase(coarsening.begin());
       collapse(value);
@@ -393,7 +448,10 @@ struct imagery_controller::implementation {
     while (!measuring_cut && (!restoring.empty() || !refining.empty()) && changes < maximum_changes &&
            priorities < maximum_priorities &&
            (maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds)) {
-      auto& queue = restoring.empty() ? refining : restoring;
+      // History breaks ties, but an old split must not outrank a newly visible
+      // region with greater error in the latest measured view.
+      auto& queue = restoring.empty() ? refining : refining.empty() ||
+          restoring.begin()->first <= refining.begin()->first ? restoring : refining;
       const auto key = queue.begin()->second;
       queue.erase(queue.begin());
       ++priorities;
@@ -402,12 +460,12 @@ struct imagery_controller::implementation {
       if (children_of_node.empty()) continue;
       std::size_t next_draws = draws - value.refs.size();
       for (const auto* child : children_of_node) next_draws += child->refs.size();
-      const bool textures_fit = leaves.size() - 1U + children_of_node.size() <= budget.maximum_texture_count;
+      const bool textures_fit = split_resource_count(value, children_of_node) <= budget.maximum_texture_count;
       const bool draws_fit = next_draws <= budget.maximum_draw_count;
       if (!textures_fit || !draws_fit) {
         // Restore coverage first, then give scarce slots to the region with
         // greater error. Coarsening is a local transaction, never a view reset.
-        if (std::isfinite(value.error) && restoring.empty() && !coarsening.empty() &&
+        if (std::isfinite(value.error) && !coarsening.empty() &&
             coarsening.begin()->first < value.error * 0.8) {
           node& coarse = nodes.at(coarsening.begin()->second);
           coarsening.erase(coarsening.begin());
@@ -417,10 +475,10 @@ struct imagery_controller::implementation {
         }
         continue;
       }
-      leaves.erase(key);
+      remove_leaf(value);
       value.split = true;
       for (node* child : children_of_node) {
-        leaves[tile_key(child->tile)] = child;
+        add_leaf(*child);
         enqueue(*child);
       }
       splits.insert(key);
@@ -429,7 +487,8 @@ struct imagery_controller::implementation {
       refresh_coarsening(value.parent);
       ++changes;
     }
-    const bool rebuilding = measuring_cut || leaves.size() > budget.maximum_texture_count || draws > budget.maximum_draw_count;
+    if (binding_failed) return imagery_cut();
+    const bool rebuilding = measuring_cut || resources.size() > budget.maximum_texture_count || draws > budget.maximum_draw_count;
     result.decisions_complete = !rebuilding && restoring.empty() && refining.empty();
     result.change_count = changes;
     result.priority_update_count = priorities;
@@ -447,7 +506,7 @@ struct imagery_controller::implementation {
           std::size_t count = draws - value.refs.size();
           for (const auto* child : descendants) count += child->refs.size();
           result.limited_by_texture_budget = result.limited_by_texture_budget ||
-              leaves.size() - 1U + descendants.size() > budget.maximum_texture_count;
+              split_resource_count(value, descendants) > budget.maximum_texture_count;
           result.limited_by_draw_budget = result.limited_by_draw_budget || count > budget.maximum_draw_count;
           result.limited_by_partition_budget = result.limited_by_partition_budget || partition_blocked.count(tile_key(value.tile)) != 0U;
           ++result.pending_refinement_count;
@@ -461,7 +520,9 @@ struct imagery_controller::implementation {
         result.draws.push_back(draw);
       }
     }
-    result.selected_texture_count = visible.size();
+    std::set<std::string> selected_resources;
+    for (const auto* value : visible) selected_resources.insert(value->resource);
+    result.selected_texture_count = selected_resources.size();
     // Feasible error describes the admitted cut. It never replaces the demand.
     result.feasible_pixel_error = std::max(result.requested_pixel_error, result.maximum_pixel_error);
     result.complete = true;

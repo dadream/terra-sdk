@@ -316,6 +316,11 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false) {
       planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
       [{resourceId: 51, pixelsPerUv: 1024, visible: true, centerDistance: 0}])
     const stableDemand = Array.from(renderer.textures.targetDesired.keys()).sort()
+    renderer.current.imageryPlan.quality.provisional = true
+    renderer.setImageryPlan(1, renderer.current.imageryPlan, [])
+    assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv, 1024,
+      'An unchanged Worker delta erased measurements from a provisional cut')
+    renderer.current.imageryPlan.quality.provisional = false
     renderer.partitionAdmissionRevision = (renderer.partitionAdmissionRevision || 0) + 1
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
       [target, coverage], resources, indices, state)
@@ -933,7 +938,6 @@ async function main() {
 
   const directGl = new FakeGl(), directCanvas = new FakeCanvas(directGl)
   const directRenderer = new rendererModule.TerraWebGlRenderer(directCanvas, {
-    directTextureTargets: true,
     urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.jpg`,
     maximumTextureRequests: 8, maximumTextureRetries: 0, terrainBoundImagery: false,
     textureDescriptor: { tile_size: 256, maximum_level: 12 }
@@ -943,10 +947,26 @@ async function main() {
   assert.strictEqual(directCanvas.images.length, 2,
     'Direct scheduling must request only root and terminal target, not six intermediate levels')
   assert.strictEqual(directRenderer.stats().textures.targetMissing, 0)
+  const siblingTiles = [0,1,2,3].map(index => ({level: 6, matrix: 6,
+    row: 12 + Math.floor(index / 2), column: 24 + index % 2}))
+  directRenderer.textures.sync(siblingTiles.map(texture => ({texture})))
+  await settle()
+  const siblingImages = directCanvas.images.slice(2)
+  assert.strictEqual(siblingImages.length, 4,
+    'A skipped-level sibling group downloaded intermediate images')
+  for(const image of siblingImages.slice(0,3)) image.onload()
+  await settle()
+  assert(siblingTiles.every(tile => directRenderer.textures.presentationTileFor(tile).level === 0),
+    'Partially uploaded siblings exposed inconsistent imagery detail')
+  siblingImages[3].onload()
+  await settle()
+  assert(siblingTiles.every(tile => directRenderer.textures.presentationTileFor(tile).level === 6),
+    'A complete sibling group waited for unnecessary intermediate images')
+  const directStart = directCanvas.images.length
   const directTargets = Array.from({ length: 40 }, (_, column) => ({
     texture: { level: 6, matrix: 6, row: 10, column } }))
   directRenderer.textures.sync(directTargets)
-  await loadAllImages(directCanvas, 2)
+  await loadAllImages(directCanvas, directStart)
   assert.strictEqual(directRenderer.stats().textures.targetMissing, 0,
     'Targets sharing a root must progress when their count exceeds the transition reserve')
   const directLoaded = directCanvas.images.length

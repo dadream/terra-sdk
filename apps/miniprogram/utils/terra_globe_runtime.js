@@ -277,10 +277,10 @@ class TerraAbi {
   }
 
   readImageryLayout() {
-    const sizes = { options: 32, surface: 48, region: 168, hull_point: 16, draw: 32, quality: 48 }
+    const sizes = { options: 48, surface: 48, region: 168, hull_point: 16, draw: 32, quality: 48 }
     if (typeof this.exports.terra_plan_imagery !== 'function') return null
     Object.keys(sizes).forEach(name => common.invariant(
-      this.module.call(`terra_sizeof_imagery_${name}_v3`) === sizes[name],
+      this.module.call(`terra_sizeof_imagery_${name}_v${name === 'options' ? 4 : 3}`) === sizes[name],
       `Unsupported Terra imagery ${name} layout`))
     return sizes
   }
@@ -334,16 +334,20 @@ class TerraAbi {
       const pointer = this.alloc(bytes); pointers.push(pointer); return pointer
     }
     try {
-      const optionPointer = alloc(32), surfacePointer = alloc(surfaces.length * 48)
+      const optionPointer = alloc(48), surfacePointer = alloc(surfaces.length * 48)
       const regionPointer = alloc(regions.length * 168), hullPointer = alloc(hull.length * 16)
       let view = this.module.refreshMemory().dataView
-      view.setUint32(optionPointer, 32, true); view.setUint32(optionPointer + 4, 3, true)
+      view.setUint32(optionPointer, 48, true); view.setUint32(optionPointer + 4, wasmLoader.TERRA_ABI_VERSION, true)
       view.setUint32(optionPointer + 8, this.imageryAdapter.tileSize, true)
       view.setUint32(optionPointer + 12, this.imageryAdapter.maximumDepth, true)
       view.setFloat64(optionPointer + 16, value.targetPixelError || 1.25, true)
       view.setUint32(optionPointer + 24, value.maximumTextures || 214, true)
       view.setUint32(optionPointer + 28, draws.length +
         (Number.isInteger(value.maximumDraws) ? value.maximumDraws : 512), true)
+      view.setUint32(optionPointer + 32, descriptor.level_zero_columns, true)
+      view.setUint32(optionPointer + 36, descriptor.level_zero_rows, true)
+      view.setUint32(optionPointer + 40, descriptor.maximum_level, true)
+      view.setUint32(optionPointer + 44, 0, true)
       surfaces.forEach((surface, i) => {
         const offset = surfacePointer + i * 48, tile = surface.draw.textureNode
         view.setUint32(offset, 48, true); view.setUint32(offset + 4, surface.index, true)
@@ -424,6 +428,8 @@ class TerraAbi {
       const maximum = result.reduce((m, draw) => Math.max(m, draw.imageryPixelError), 0)
       const feasible = Math.max(requested, maximum)
       const textureCount = new Set(result.map(draw => `${draw.texture.level}/${draw.texture.row}/${draw.texture.column}`)).size
+      common.invariant(textureCount === view.getUint32(qualityPointer + 32, true),
+        'Core and source adapter disagree about physical imagery resources')
       const flags = view.getUint32(qualityPointer + 44, true)
       result.forEach(draw => { draw.imageryCapacityCoarsened = !!(flags & 19) && draw.imageryPixelError > requested })
       return { draws: result, coverageDraws: [], levels: new Set(), quality: {
@@ -588,7 +594,7 @@ class TerraAbi {
     try {
       const view = this.module.refreshMemory().dataView
       view.setUint32(pointer, this.layout.manifest, true)
-      view.setUint32(pointer + 4, 3, true)
+      view.setUint32(pointer + 4, wasmLoader.TERRA_ABI_VERSION, true)
       view.setUint32(pointer + 8, manifest.formatVersion, true)
       view.setUint32(pointer + 12, manifest.patchDimension, true)
       view.setUint32(pointer + 16,

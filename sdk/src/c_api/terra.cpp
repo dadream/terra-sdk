@@ -12,6 +12,7 @@
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
 #include <terra/frame/surface_mesh.hpp>
+#include <terra/imagery/adapter.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -1975,7 +1976,7 @@ size_t terra_sizeof_frame_receipt_v2(void) {
   return sizeof(terra_frame_receipt_v2);
 }
 
-size_t terra_sizeof_imagery_options_v3(void) { return sizeof(terra_imagery_options_v3); }
+size_t terra_sizeof_imagery_options_v4(void) { return sizeof(terra_imagery_options_v4); }
 size_t terra_sizeof_imagery_surface_v3(void) { return sizeof(terra_imagery_surface_v3); }
 size_t terra_sizeof_imagery_region_v3(void) { return sizeof(terra_imagery_region_v3); }
 size_t terra_sizeof_imagery_hull_point_v3(void) { return sizeof(terra_imagery_hull_point_v3); }
@@ -2024,7 +2025,7 @@ static void publish_imagery(terra_context* context, const terra::frame::imagery_
 }
 
 static terra_status plan_imagery_internal(terra_context* context,
-    const terra_imagery_options_v3* options,
+    const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
     const terra_imagery_region_v3* regions, std::size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count, bool begin_only) {
@@ -2043,6 +2044,43 @@ static terra_status plan_imagery_internal(terra_context* context,
     budget.maximum_level = options->maximum_level;
     budget.maximum_texture_count = options->maximum_texture_count;
     budget.maximum_draw_count = options->maximum_draw_count;
+    terra::imagery::texture_model texture_model;
+    texture_model.global = context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL;
+    texture_model.extent = {{{context->manifest.minimum_u, context->manifest.minimum_v}},
+                            {{context->manifest.maximum_u, context->manifest.maximum_v}}};
+    const bool shared_roots = texture_model.global && options->source_root_columns == 2U &&
+        options->source_root_rows == 1U;
+    const bool matching_roots = options->source_root_columns == (texture_model.global ? 4U : 1U) &&
+        options->source_root_rows == (texture_model.global ? 2U : 1U);
+    if ((!shared_roots && !matching_roots) || options->source_maximum_level > 28U || options->reserved != 0U) {
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery resource grid");
+    }
+    terra::imagery::source_descriptor source_grid;
+    source_grid.extent = texture_model.extent;
+    const unsigned maximum_source_level = options->source_maximum_level;
+    const unsigned level_offset = shared_roots ? 1U : 0U;
+    if (options->maximum_level != (maximum_source_level > level_offset ? maximum_source_level - level_offset : 0U)) {
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery resource levels do not match the internal model");
+    }
+    for (unsigned level = 0; level <= maximum_source_level; ++level) {
+      const auto columns = static_cast<std::uint64_t>(options->source_root_columns) << level;
+      const auto rows = static_cast<std::uint64_t>(options->source_root_rows) << level;
+      if (columns > std::numeric_limits<int>::max() || rows > std::numeric_limits<int>::max()) {
+        return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery matrix exceeds supported dimensions");
+      }
+      source_grid.matrices.push_back({std::to_string(level), static_cast<int>(columns), static_cast<int>(rows)});
+    }
+    const double target_error = budget.requested_pixel_error;
+    budget.resource_key = [texture_model, source_grid, maximum_source_level, level_offset, target_error]
+        (const terra::imagery::node_key& node, double error) {
+      unsigned level = std::min(static_cast<unsigned>(node.level) + level_offset, maximum_source_level);
+      if (node.level == 0 && level_offset && maximum_source_level >= level_offset && error * 2.0 <= target_error) level = 0;
+      terra::imagery::texture_binding binding;
+      if (!terra::imagery::bind_node(texture_model, node, source_grid, static_cast<int>(level), binding)) {
+        return std::string();
+      }
+      return binding.resource.matrix + "/" + std::to_string(binding.resource.row) + "/" + std::to_string(binding.resource.column);
+    };
     std::vector<terra::frame::imagery_surface> input;
     input.reserve(surface_count);
     for (std::size_t i = 0U; i < surface_count; ++i) {
@@ -2113,7 +2151,7 @@ static terra_status plan_imagery_internal(terra_context* context,
 }
 
 terra_status terra_plan_imagery(terra_context* context,
-    const terra_imagery_options_v3* options,
+    const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
     const terra_imagery_region_v3* regions, std::size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count) {
@@ -2122,7 +2160,7 @@ terra_status terra_plan_imagery(terra_context* context,
 }
 
 terra_status terra_begin_imagery(terra_context* context,
-    const terra_imagery_options_v3* options,
+    const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
     const terra_imagery_region_v3* regions, std::size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count) {

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 3U
+#define TERRA_C_API_VERSION 4U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -155,7 +155,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update records used by ABI 3. */
+/* Incremental update record layout; independently versioned within ABI 4. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -205,7 +205,7 @@ typedef struct terra_frame_receipt_v2 {
   uint64_t sequence;
 } terra_frame_receipt_v2;
 
-typedef struct terra_imagery_options_v3 {
+typedef struct terra_imagery_options_v4 {
   uint32_t struct_size;
   uint32_t api_version;
   uint32_t tile_size;
@@ -213,7 +213,11 @@ typedef struct terra_imagery_options_v3 {
   double requested_pixel_error;
   uint32_t maximum_texture_count;
   uint32_t maximum_draw_count;
-} terra_imagery_options_v3;
+  uint32_t source_root_columns;
+  uint32_t source_root_rows;
+  uint32_t source_maximum_level;
+  uint32_t reserved;
+} terra_imagery_options_v4;
 
 typedef struct terra_imagery_surface_v3 {
   uint32_t struct_size;
@@ -362,14 +366,14 @@ const float* terra_get_mesh_texture_view(const terra_context* context,
                                         uint32_t resource_id);
 terra_status terra_present_frame(terra_context* context,
                                  const terra_frame_receipt_v2* receipt);
-size_t terra_sizeof_imagery_options_v3(void);
+size_t terra_sizeof_imagery_options_v4(void);
 size_t terra_sizeof_imagery_surface_v3(void);
 size_t terra_sizeof_imagery_region_v3(void);
 size_t terra_sizeof_imagery_hull_point_v3(void);
 size_t terra_sizeof_imagery_draw_v3(void);
 size_t terra_sizeof_imagery_quality_v3(void);
 terra_status terra_plan_imagery(terra_context* context,
-    const terra_imagery_options_v3* options,
+    const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
     const terra_imagery_region_v3* regions, size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count);
@@ -379,7 +383,7 @@ terra_status terra_plan_imagery(terra_context* context,
  * not that its SSE target fits the capacity or all textures reached the GPU.
  * Existing v2 structure layouts and synchronous planning remain unchanged. */
 terra_status terra_begin_imagery(terra_context* context,
-    const terra_imagery_options_v3* options,
+    const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
     const terra_imagery_region_v3* regions, size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count);

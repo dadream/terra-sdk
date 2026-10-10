@@ -25,6 +25,29 @@ const translated=identity.slice(); translated[3]=1.75
 assert.strictEqual(measure(model,translated).pixelsPerUv,1024)
 const hidden=identity.slice(); hidden[3]=20
 assert.strictEqual(measure(model,hidden).visible,false)
+// Relief along the orthographic viewing axis does not affect screen density.
+// Fully visible shallow-depth blocks must use their cached bound, independently
+// of the number of triangles and of nonzero height derivative residuals.
+const reliefPositions=[],reliefUv=[],reliefFaces=[]
+for(let row=0;row<24;row++) for(let col=0;col<24;col++) {
+  const base=reliefPositions.length/3
+  for(const [du,dv] of [[0,0],[1,0],[0,1]]) {
+    const u=(col+du)/24,v=(row+dv)/24
+    reliefPositions.push(u*1.8-0.9,v*1.8-0.9,((col+row+du+dv)%2)*0.01)
+    reliefUv.push(u,v)
+  }
+  reliefFaces.push(base,base+1,base+2)
+}
+const relief=plan.prepareSurface(new Float32Array(reliefPositions),new Float32Array(reliefUv),
+  new Uint16Array(reliefFaces),0,reliefFaces.length)
+const reliefWork=plan.surfaceMeasurements(relief,[0,0,0],plan.projectionContext(
+  {projectionView:identity},{width:1024,height:1024},identity))
+let reliefSteps=0,reliefResult
+do {reliefResult=reliefWork.next();++reliefSteps} while(!reliefResult.done)
+assert(relief.blocks.some(block=>block.deviation>0))
+assert(reliefSteps<=relief.blocks.length+1,
+  'Distant relief triggered an unnecessary scan of every triangle')
+assert(Math.abs(reliefResult.value.pixelsPerUv-921.6)<0.01)
 const perspective = [1,0,0,0,0,1,0,0,0,0,0,0,0,0,1,0]
 const stretched=plan.prepareSurface(new Float32Array([
   -1,-1,1,100,-100,100,-1,1,1,100,100,100]),uv,indices,0,4)
@@ -32,9 +55,16 @@ const bound=plan.measureSurface(stretched,[0,0,0],plan.projectionContext(
   {projectionView:perspective},{width:1024,height:1024},null))
 assert(bound.visible && bound.pixelsPerUv/256>91,
   'Extreme perspective must not be reported as one pixel per texel')
-assert(bound.regions.length <= 64, 'Near-plane error records must stay bounded independently of triangle count')
+assert(bound.regions.length <= 64, 'This small fixture produced redundant projective regions')
 assert.strictEqual(Math.max(...bound.regions.map(r => r.pixelsPerUv)), bound.pixelsPerUv,
   'UV aggregation must preserve the largest measured error')
+const localCell={minimumU:6/64,maximumU:7/64,minimumV:0,maximumV:1/64}
+const localError=bound.regions.reduce((n,region)=>Math.max(n,plan.regionError(region,localCell)),0)
+// The lower triangle is X=-1+101u, Y=-1-99u+2v, W=1+99u.
+// Its analytic derivative has magnitude below 1000 px/UV in this cell.
+// The old envelope mixed in the other triangle and reported over 136000.
+assert(localError>900 && localError<1000,
+  'A distant triangle inflated the precision demand of an unrelated local cell')
 const cells=[]
 for(let y=0;y<4;y++) for(let x=0;x<4;x++) cells.push({key:x+'/'+y,
   bounds:{minimumU:x/4,maximumU:(x+1)/4,minimumV:y/4,maximumV:(y+1)/4}})

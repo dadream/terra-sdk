@@ -35,6 +35,47 @@ function projectionContext(frame,viewport,inverse) {
   return {matrix:frame.projectionView,world,
     sx:Math.max(1,viewport.width||1)/dpr/2,sy:Math.max(1,viewport.height||1)/dpr/2}
 }
+
+// This is a scheduling hint, never an SSE acceptance test. Use actual terrain
+// samples in both projections rather than orbit distance as a proxy for what
+// changed near the horizon. Immutable geometry and all resident images survive
+// a rebase; only camera-dependent work can become obsolete.
+function projectedViewChange(draws,modelFor,before,after) {
+  if(!before || !after || !before.projectionView || !after.projectionView) return null
+  const ratios=[]
+  let motion=0,visible=0,entered=0
+  for(const draw of draws) {
+    const model=modelFor(draw)
+    if(!model || !model.blocks || !model.positions || !model.faces) continue
+    for(const block of model.blocks) {
+      if(!block.faces || !block.faces.length) continue
+      const f=block.faces[0],point=[0,0,0]
+      for(let j=0;j<3;j++) for(let axis=0;axis<3;axis++) {
+        point[axis]+=model.positions[model.faces[f+j]*3+axis]/3
+      }
+      const p=point.map((v,i)=>v+(draw.origin || [0,0,0])[i])
+      const sample=frame=>{
+        const m=frame.projectionView,q=transform(m,p)
+        if(!(q[3]>0) || !PLANES.every(plane=>plane(q)>=0)) return null
+        const nx=q[0]/q[3],ny=q[1]/q[3]
+        const x=[0,1,2].map(i=>(m[i]-nx*m[12+i])/q[3])
+        const y=[0,1,2].map(i=>(m[4+i]-ny*m[12+i])/q[3])
+        return {x:nx,y:ny,density:spectral([dot(x,block.du),dot(x,block.dv),0],
+          [dot(y,block.du),dot(y,block.dv),0])}
+      }
+      const a=sample(before),b=sample(after)
+      if(!b) continue
+      ++visible
+      if(!a) {++entered;continue}
+      motion=Math.max(motion,Math.hypot(b.x-a.x,b.y-a.y))
+      if(a.density>0 && b.density>0) ratios.push(b.density/a.density)
+    }
+  }
+  if(!ratios.length) return visible ? {rebase:true,coarsening:null} : null
+  ratios.sort((a,b)=>a-b)
+  return {rebase:ratios[0]<0.5 || ratios[ratios.length-1]>2 || motion>0.5 || entered>visible/4,
+    coarsening:ratios[Math.floor(ratios.length/2)]<0.9 && ratios[ratios.length-1]<=1.1}
+}
 function visibleBox(block,origin,context) {
   const lo=block.minimum.map((v,i)=>v+origin[i]), hi=block.maximum.map((v,i)=>v+origin[i])
   const points=corners(lo,hi).map(p=>transform(context.matrix,p))
@@ -218,41 +259,96 @@ function* visibleFaces(surface,block,origin,context) {
     else yield* node.faces
   }
 }
+
+// Only merge a region when a lower bound on every contributing triangle's
+// texel density proves the merged upper bound is tight. In particular, never
+// combine the nearest depth of one triangle with another triangle's slope.
+// Unmergeable regions retain their projective triangle for node-local clipping.
+function* compactRegions(input) {
+  const result = [], unique = new Map()
+  for (const region of input) {
+    if (!region.projection) { result.push(region); continue }
+    const key = region.triangle.map(p => p.join(',')).sort().join(';') + ':' + region.projection.join(',')
+    if (!unique.has(key)) unique.set(key, region)
+  }
+  const items = []
+  let processed = 0
+  for (const region of unique.values()) {
+    const c = region.projection
+    let minW = Infinity, maxW = 0, maxN = 0, deviation = 0, reference
+    for (const [u,v] of region.triangle) {
+      const x=c[0]+c[1]*u+c[2]*v, y=c[3]+c[4]*u+c[5]*v, w=c[6]+c[7]*u+c[8]*v
+      const n=[c[1]*w-x*c[7],c[2]*w-x*c[8],c[4]*w-y*c[7],c[5]*w-y*c[8]]
+      const norm=a=>spectral([a[0],a[1],0],[a[2],a[3],0])
+      if (!reference) reference=n
+      maxN=Math.max(maxN,norm(n))
+      deviation=Math.max(deviation,norm(n.map((v,i)=>v-reference[i])))
+      minW=Math.min(minW,w);maxW=Math.max(maxW,w)
+    }
+    const lowerN=Math.max(0,spectral([reference[0],reference[1],0],[reference[2],reference[3],0])-deviation)
+    const upper=Math.min(region.pixelsPerUv,minW>0?maxN/(minW*minW):Infinity)
+    const p=region.triangle
+    const area=Math.abs((p[1][0]-p[0][0])*(p[2][1]-p[0][1])-(p[1][1]-p[0][1])*(p[2][0]-p[0][0]))/2
+    items.push({region,upper,lower:maxW>0?lowerN/(maxW*maxW):0,area})
+    if (++processed%64===0) yield
+  }
+  const pending = [items]
+  while (pending.length) {
+    const group = pending.pop()
+    if (!group.length) continue
+    const upper=group.reduce((v,item)=>Math.max(v,item.upper),0)
+    const lower=group.reduce((v,item)=>Math.min(v,item.lower),Infinity)
+    let merged=false
+    if (group.length>2 && upper<=lower*1.25) {
+      const points=group.flatMap(item=>item.region.triangle)
+      const flat=new Float64Array(points.flat())
+      const hull=uvHull(flat,points.map((p,i)=>i))
+      let area=0
+      for(let i=0;i<hull.length;i++) {
+        const a=hull[i],b=hull[(i+1)%hull.length]
+        area+=a[0]*b[1]-a[1]*b[0]
+      }
+      const covered=group.reduce((v,item)=>v+item.area,0)
+      // A convex envelope is admissible only when it adds no empty UV space.
+      // Terrain UV triangles do not overlap; clipped triangles preserve this.
+      if(hull.length>=3 && Math.abs(Math.abs(area)/2-covered)<=Math.max(1e-14,covered*1e-8)) {
+        for(let i=1;i+1<hull.length;i++) {
+          const triangle=[hull[0],hull[i],hull[i+1]]
+          result.push({triangle,pixelsPerUv:upper,
+            projection:[0,upper,0,0,0,upper,1,0,0],
+            uv:{minimumU:Math.min(...triangle.map(p=>p[0])),maximumU:Math.max(...triangle.map(p=>p[0])),
+              minimumV:Math.min(...triangle.map(p=>p[1])),maximumV:Math.max(...triangle.map(p=>p[1]))}})
+        }
+        merged=true
+      }
+    }
+    if(!merged) {
+      if(group.length<=4) result.push(...group.map(item=>item.region))
+      else {
+        const extent=axis=>{
+          const lo=axis?'minimumV':'minimumU',hi=axis?'maximumV':'maximumU'
+          return group.reduce((v,item)=>Math.max(v,item.region.uv[hi]),-Infinity)-
+            group.reduce((v,item)=>Math.min(v,item.region.uv[lo]),Infinity)
+        }
+        const axis=extent(1)>extent(0),lo=axis?'minimumV':'minimumU',hi=axis?'maximumV':'maximumU'
+        group.sort((a,b)=>(a.region.uv[lo]+a.region.uv[hi])-(b.region.uv[lo]+b.region.uv[hi]))
+        const middle=Math.floor(group.length/2)
+        pending.push(group.slice(0,middle),group.slice(middle))
+      }
+    }
+    yield
+  }
+  return result
+}
+
 function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
   const m=context.matrix,rx=Array.from(m.slice(0,3)),ry=Array.from(m.slice(4,7)),rw=Array.from(m.slice(12,15))
   if(surface.faces.length && !surface.blocks.length) {
     return {pixelsPerUv:Infinity,visible:true,centerDistance:0}
   }
   let pixelsPerUv=0,visible=false,centerDistance=Infinity
-  const buckets=new Map()
-  // Bound transfer size while retaining a depth function, not a single near-
-  // plane maximum. Each envelope bounds all piecewise-affine triangles in it.
-  const addRegion=region=>{
-    const b=region.uv, bounds=surface.bounds
-    const x=Math.max(0,Math.min(7,Math.floor(((b.minimumU+b.maximumU)/2-bounds.minimumU)*8/
-      Math.max(1e-12,bounds.maximumU-bounds.minimumU))))
-    const y=Math.max(0,Math.min(7,Math.floor(((b.minimumV+b.maximumV)/2-bounds.minimumV)*8/
-      Math.max(1e-12,bounds.maximumV-bounds.minimumV))))
-    const key=y*8+x,c=region.projection
-    let bucket=buckets.get(key)
-    if(!bucket) {
-      bucket={uv:Object.assign({},b),pixelsPerUv:0,base:c && c.slice(6),
-        residual:0,numeratorBound:0,projective:!!c}
-      buckets.set(key,bucket)
-    }
-    Object.keys(b).forEach(k=>{bucket.uv[k]=k.startsWith('minimum')
-      ?Math.min(bucket.uv[k],b[k]):Math.max(bucket.uv[k],b[k])})
-    bucket.pixelsPerUv=Math.max(bucket.pixelsPerUv,region.pixelsPerUv)
-    bucket.projective=bucket.projective && !!c
-    if(!bucket.projective) return
-    for(const [u,v] of region.triangle) {
-      const px=c[0]+c[1]*u+c[2]*v,py=c[3]+c[4]*u+c[5]*v,w=c[6]+c[7]*u+c[8]*v
-      bucket.residual=Math.min(bucket.residual,w-bucket.base[0]-bucket.base[1]*u-bucket.base[2]*v)
-      bucket.numeratorBound=Math.max(bucket.numeratorBound,spectral(
-        [c[1]*w-px*c[7],c[2]*w-px*c[8],0],
-        [c[4]*w-py*c[7],c[5]*w-py*c[8],0]))
-    }
-  }
+  const inputRegions=[]
+  const addRegion=region=>inputRegions.push(region)
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
   for (const block of surface.blocks) {
     const points=visibleBox(block,origin,context)
@@ -356,9 +452,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
     addRegion(region)
     yield
   }
-  const regions=Array.from(buckets.values(),b=>Object.assign({uv:b.uv,pixelsPerUv:b.pixelsPerUv},
-    b.projective ? {projection:[0,0,0,0,0,0,b.base[0]+b.residual,b.base[1],b.base[2]],
-      numeratorBound:b.numeratorBound} : {}))
+  const regions=boundsOnly?inputRegions:yield* compactRegions(inputRegions)
   return {pixelsPerUv,visible,uv,centerDistance,regions}
 }
 function regionError(region,cell) {
@@ -383,13 +477,38 @@ function regionError(region,cell) {
     polygon=out
   }
   let minimumW=Infinity,maximum=0
+  const samples=[]
   for(const [u,v] of polygon) {
     const x=c[0]+c[1]*u+c[2]*v,y=c[3]+c[4]*u+c[5]*v,w=c[6]+c[7]*u+c[8]*v
     minimumW=Math.min(minimumW,w)
-    maximum=Math.max(maximum,spectral([c[1]*w-x*c[7],c[2]*w-x*c[8],0],
-      [c[4]*w-y*c[7],c[5]*w-y*c[8],0]))
+    const numerator=spectral([c[1]*w-x*c[7],c[2]*w-x*c[8],0],
+      [c[4]*w-y*c[7],c[5]*w-y*c[8],0])
+    samples.push([w,numerator])
+    if(w>0) maximum=Math.max(maximum,numerator/(w*w))
   }
-  return !polygon.length?0:minimumW>0?maximum/(minimumW*minimumW):Infinity
+  let area=0
+  for(let i=1;i+1<polygon.length;i++) {
+    const a=polygon[0],b=polygon[i],c=polygon[i+1]
+    area+=Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))
+  }
+  if(!area) return 0
+  if(!(minimumW>0)) return Infinity
+  // N(u,v) is affine and its spectral norm is convex. At a given W, the
+  // largest convex combination of vertex norms uses at most two vertices.
+  // Maximise (a*W+b)/W^2 on every such segment, including interior extrema.
+  // This preserves the correlation of numerator and depth without sampling
+  // away a peak or combining a far numerator with an unrelated near depth.
+  for(let i=0;i<samples.length;i++) for(let j=i+1;j<samples.length;j++) {
+    const [w,n]=samples[i],[otherW,otherN]=samples[j]
+    const dw=otherW-w,dn=otherN-n
+    if(dw===0 || dn/dw<=0) continue
+    const critical=2*(w-n*dw/dn)
+    if(critical>Math.min(w,otherW) && critical<Math.max(w,otherW)) {
+      const t=(critical-w)/dw
+      maximum=Math.max(maximum,(n+t*dn)/(critical*critical))
+    }
+  }
+  return maximum
 }
 
 function measureSurface(surface,origin,context) {
@@ -685,4 +804,4 @@ async function fitImageryPartitionBudgetAsync(initial, options, modelFor, yieldW
   return runAsync(fitPartitionSteps(initial, options, modelFor), yieldWork)
 }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { regionError, prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }
+module.exports = { projectedViewChange, regionError, prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }

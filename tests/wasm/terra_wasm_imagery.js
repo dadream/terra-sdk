@@ -84,7 +84,7 @@ async function main() {
     abi.resetImagery()
     const coarse = abi.planImagery(roots, () => ({visible: true, pixelsPerUv: 100,
       bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}),
-    {descriptor, targetPixelError: 1.25, maximumTextures: 8})
+    {descriptor, targetPixelError: 1.25, maximumTextures: 2})
     assert.strictEqual(coarse.draws.length, 8)
     assert.strictEqual(coarse.quality.selectedTextureCount, 2, 'Eight roots duplicated shared coarse images')
     assert(coarse.draws.every(d => d.texture.level === 0 && d.imageryPixelError === 100 / 128))

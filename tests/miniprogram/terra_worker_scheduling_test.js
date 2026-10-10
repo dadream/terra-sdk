@@ -107,14 +107,25 @@ async function main() {
     imagery: Object.assign({}, imagery, { admissionRevision: 1 }) }, view))
   assert.strictEqual(host.imageryMeasurements, measured, 'Resource admission invalidated unchanged screen measurements')
   assert.strictEqual(begun, beginCount, 'Resource admission recopied unchanged native demand')
+  host.publishedMeasurements.clear()
+  assert.strictEqual(host.exportMeasurements(measured).length, measured.size)
+  assert.strictEqual(host.exportMeasurements(measured).length, 0,
+    'An unchanged continuation retransferred its projective regions')
+  const revised = new Map(measured)
+  revised.set(1, Object.assign({}, measured.get(1), {pixelsPerUv: 2048}))
+  assert.deepStrictEqual(host.exportMeasurements(revised).map(value => value.resourceId), [1],
+    'A changed measurement was omitted from the Worker delta')
   await host.handle({ type: 'discard', sequence: 1 })
   assert.strictEqual(host.imageryMeasurements, null, 'Discarded imagery planning retained mesh resources')
   assert.strictEqual(host.imagerySourceDraws, null)
   assert.strictEqual(await host.handle({type: 'partition', resourceId: 99, cells: []}), null,
     'Retired Worker resources must allow partitioning the retained renderer model')
+  const restored = measured.get(1)
   planning = 0
   await host.handle(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
   await planHost(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
+  assert.strictEqual(host.imageryMeasurements.get(1), restored,
+    'Returning to an exact cached view remeasured immutable geometry')
   await host.handle({ type: 'present', sequence: 1 })
   let batches = 0, receipts = 0
   abi.getUpdateState = () => ({ meshRevision: 1, budgetExhausted: ++batches < 5 })
@@ -138,6 +149,7 @@ async function main() {
   assert.strictEqual(absentCalls, 1, 'Confirmed missing detail must reach the native owner')
   await host.handle({type: 'present', sequence: 1})
   host.clearPlanning()
+  host.measurementHistory.clear()
   const clock = Date.now, measure = surfacePlan.surfaceMeasurements
   let ticks = 0, visits = 0, pending = 0
   const projectionMatrices = []
@@ -372,7 +384,7 @@ async function main() {
   economical.imageryScale = 1
   const coarseRequest = revision => Object.assign({},view,{type:'imagery',sequence:1,imagery,
     viewRevision:revision,camera:{distance:1e8*revision},
-    snapshot:{projectionView:new Float64Array([0.00001,0,0,0,0,0.00001,0,0,0,0,1,0,0,0,0,1]),
+    snapshot:{projectionView:new Float64Array([0.00001/revision,0,0,0,0,0.00001/revision,0,0,0,0,1,0,0,0,0,1]),
       cameraPosition:[0,0,1e8]}})
   const preciseModel=economical.frames.resources.get(3).model
   surfacePlan.surfaceMeasurements = function* (...args) {
@@ -415,7 +427,8 @@ async function main() {
     assert.strictEqual(exactVisits,2,'A genuine precision limit restarted exact measurement indefinitely')
     assert.strictEqual(economical.coarseningRevision,4,
       'Completing one mesh cut lost coarse intent before later terrain batches')
-    const pan=await economical.handle(Object.assign(coarseRequest(5),{camera:coarseRequest(4).camera}))
+    const pan=await economical.handle(Object.assign(coarseRequest(5),{
+      camera:coarseRequest(4).camera,snapshot:coarseRequest(4).snapshot}))
     if (pan.imageryPlan) assert(!pan.imageryPlan.quality.coarsening,'Pure pan inherited a completed coarse epoch')
     assert.strictEqual(economical.coarseningRevision,null)
   } finally {surfacePlan.surfaceMeasurements=precise;economical.clearPlanning()}

@@ -115,13 +115,13 @@ int main(int argc, char** argv) {
             "last error detail changed");
 
     terra_terrain_manifest_v3 obsolete = globe_manifest();
-    obsolete.api_version = 1;
+    obsolete.api_version = 3;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_UNSUPPORTED,
-                   "ABI 3 rejects obsolete manifest versions");
+                   "ABI 4 rejects obsolete manifest versions");
     obsolete.api_version = TERRA_C_API_VERSION;
     obsolete.struct_size -= 8;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_INVALID_ARGUMENT,
-                   "ABI 3 requires its complete terrain descriptor");
+                   "ABI 4 requires its complete terrain descriptor");
 
     terra_terrain_manifest_v3 manifest = globe_manifest();
     require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK,

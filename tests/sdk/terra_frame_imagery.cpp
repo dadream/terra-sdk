@@ -35,6 +35,17 @@ std::set<std::string> tiles(const terra::frame::imagery_cut& cut) {
 }  // namespace
 
 int main() {
+  terra::frame::imagery_region projected;
+  projected.projection = {{0, 1, 0, 0, 0, 1, 1, 0, 99}};
+  projected.triangle = {{{{0, 0}}, {{0.001, 0}}, {{0, 1}}}};
+  projected.pixels_per_uv = 100.0;
+  const double local_error = terra::frame::imagery_region_error(projected,
+      terra::core::bounds2d({{0, 0}}, {{1, 1}}));
+  require(local_error >= 1.0 && local_error < 1.06,
+          "one triangle combined a distant derivative numerator with near depth");
+  require(terra::frame::imagery_region_error(projected,
+      terra::core::bounds2d({{0.001, 0}}, {{1, 1}})) == 0.0,
+      "a shared triangle boundary created demand outside its visible area");
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
   budget.requested_pixel_error = 1.0;
@@ -151,6 +162,22 @@ int main() {
   const auto resumed = controller.plan({whole}, budget);
   require(tiles(resumed) == tiles(retained) && !resumed.limited_by_partition_budget,
           "freed capacity did not resume the original texture precision");
+  controller.clear();
+  std::vector<terra::frame::imagery_surface> roots;
+  for (unsigned i = 0; i < 8; ++i) {
+    auto root = surface(i);
+    root.source = terra::imagery::node_key(0, i / 4, i % 4);
+    root.regions[0].pixels_per_uv = 64.0;
+    roots.push_back(root);
+  }
+  budget.maximum_texture_count = 2U;
+  budget.resource_key = [](const terra::imagery::node_key& node, double error) {
+    if (node.level == 0 && error * 2.0 <= 1.0) return std::string("shared/") + std::to_string(node.column / 2);
+    return std::to_string(node.level) + "/" + std::to_string(node.row) + "/" + std::to_string(node.column);
+  };
+  const auto shared = controller.plan(roots, budget);
+  require(shared.complete && shared.draws.size() == 8U && shared.selected_texture_count == 2U,
+          "shared source images were budgeted as eight independent internal roots");
   budget.requested_pixel_error = -1.0;
   require(!controller.plan({whole}, budget).complete, "invalid imagery budget was accepted");
   return 0;

@@ -828,7 +828,7 @@ class TextureStore {
     this.failed = new Map()
     this.failureExpiry = new Map()
     this.prefetchAncestors = options.prefetchAncestors !== false
-    this.directTargets = options.directTargets === true
+    this.directTargets = options.directTargets !== false
     this.configureSource(options.urlForTile, options.coverageTiles)
     this.retryTimers = new Map()
     this.retainedUntil = new Map()
@@ -905,7 +905,7 @@ class TextureStore {
 
   addRequiredPath(tile, priority, pixelError) {
     this.pyramid.addPath(tile, Number(priority) || 0, this.prefetchAncestors,
-      this.directTargets, key => this.cache.has(key), pixelError)
+      this.directTargets, key => this.gpuReady(key), pixelError)
   }
 
   buildRequirementTree(draws, retainedDraws) {
@@ -944,6 +944,24 @@ class TextureStore {
     this.pyramid.finish()
   }
 
+  resourceGroups() {
+    if (!this.directTargets) return Array.from(this.requiredChildren.entries())
+    if (this.groupRevision === this.pyramid.revision) return this.groups
+    // Request dependency and presentation adjacency are different relations.
+    // A distant leaf can use the resident root for coverage without downloading
+    // its ancestors, while at most four visible siblings are admitted together.
+    const groups = new Map()
+    this.requiredChildren.forEach(children => children.forEach((tile,key) => {
+      const parent = parentTextureTile(tile) || tile
+      const groupKey = common.textureKeyString(parent)
+      if (!groups.has(groupKey)) groups.set(groupKey,new Map())
+      groups.get(groupKey).set(key,tile)
+    }))
+    this.groupRevision = this.pyramid.revision
+    this.groups = Array.from(groups.entries())
+    return this.groups
+  }
+
   coverageReady() {
     if (!this.currentRoots.size) return true
     for (const key of this.currentRoots.keys()) {
@@ -975,20 +993,34 @@ class TextureStore {
     if (rootsReady) {
       this.currentRoots.forEach((tile, key) => committed.add(key))
     }
+    if (this.groupSurface !== this.renderer.current || this.groupDraws !== this.renderer.renderDraws ||
+        this.groupAdmission !== this.renderer.partitionAdmissionRevision ||
+        this.groupGeneration !== this.renderer.partitionGeneration) {
+      this.groupSurface = this.renderer.current
+      this.groupDraws = this.renderer.renderDraws
+      this.groupAdmission = this.renderer.partitionAdmissionRevision
+      this.groupGeneration = this.renderer.partitionGeneration
+      this.readyResourceGroups = new Set()
+    }
+    if (!this.readyResourceGroups) this.readyResourceGroups = new Set()
 
-    const groups = Array.from(this.requiredChildren.entries()).sort(
+    const groups = this.resourceGroups().sort(
       (left, right) => {
         const leftChild = left[1].values().next().value
         const rightChild = right[1].values().next().value
         return leftChild.level - rightChild.level
       })
     groups.forEach(([parentKey, children]) => {
-      if (!committed.has(parentKey)) return
+      if (this.directTargets ? !rootsReady : !committed.has(parentKey)) return
       // Adjacent visible children replace their parent together, after upload.
       const ready = key => (this.gpuReady(key) && !this.failed.has(key)) ||
         (previous.has(key) && !this.requiresResident(key))
-      if (!this.directTargets && !Array.from(children.keys()).every(ready)) return
-      if (!this.directTargets && !this.renderer.imageryGroupReady(children)) return
+      if (!Array.from(children.keys()).every(key => ready(key) || this.directTargets && this.failed.has(key))) return
+      const groupKey = parentKey + ':' + Array.from(children.keys()).join(',')
+      if (!this.readyResourceGroups.has(groupKey)) {
+        if (!this.renderer.imageryGroupReady(children)) return
+        this.readyResourceGroups.add(groupKey)
+      }
       children.forEach((tile, key) => {
         const resident = this.gpuReady(key) && !this.failed.has(key)
         const logicalParent = previous.has(key) &&
@@ -1084,8 +1116,8 @@ class TextureStore {
     }
 
     const groups = []
-    this.requiredChildren.forEach((children, parentKey) => {
-      if (!this.committedKeys.has(parentKey)) return
+    this.resourceGroups().forEach(([parentKey, children]) => {
+      if (!this.directTargets && !this.committedKeys.has(parentKey)) return
       let complete = children.size > 0
       const missing = new Map()
       let priority = Number.NEGATIVE_INFINITY
@@ -1108,24 +1140,8 @@ class TextureStore {
         }
       })
       if (!complete) {
-        if (this.directTargets) {
-          // Terminal targets are independently committable. A direct jump can
-          // have hundreds of descendants, so it must not reserve them as one
-          // sibling group larger than the entire transition budget.
-          children.forEach((tile, key) => {
-            if (this.committedKeys.has(key) && this.gpuReady(key)) return
-            const single = new Map([[key, tile]])
-            groups.push({ parentKey: parentKey + '>' + key,
-              children: missing.has(key) ? single : new Map(),
-              allChildren: single, groupSize: 1, level: tile.level,
-              priority: this.requiredPriorities.get(key) || 0,
-              staged: this.cache.has(key) ? 1 : 0,
-              inFlight: this.scheduler.active.has(key) || this.scheduler.queued.has(key) ? 1 : 0 })
-          })
-        } else {
-          groups.push({ parentKey, children: missing, allChildren: children,
-            groupSize: children.size, level, priority, staged, inFlight })
-        }
+        groups.push({ parentKey, children: missing, allChildren: children,
+          groupSize: children.size, level, priority, staged, inFlight })
       }
     })
     groups.sort((left, right) =>
@@ -1710,7 +1726,7 @@ class TerraWebGlRenderer {
       retryDelayMs: this.options.textureRetryDelayMs,
       staleRequestGraceMs: this.options.textureRequestGraceMs,
       prefetchAncestors: this.options.prefetchTextureAncestors !== false,
-      directTargets: this.options.directTextureTargets === true,
+      directTargets: this.options.directTextureTargets !== false,
       coverageTiles: globalCoverageTextureTiles(
         this.options.textureDescriptor)
     })
@@ -2096,7 +2112,7 @@ class TerraWebGlRenderer {
         if (visited.has(drawKey)) return
         visited.add(drawKey)
         const exact = this.textures.committedKeys.has(key) && this.textures.cache.has(key)
-        const coarseReady = coarsening &&
+        const coarseReady = currentCamera &&
           this.textures.gpuReady(key) && this.measureTextureDraw(draw, tile.level) <= (this.options.imageryPixelError || 1.25)
         const preserve = !(currentCamera && draw.imageryCapacityCoarsened) &&
           this.measureTextureDraw(draw, tile.level) > (this.options.imageryPixelError || 1.25) * 0.8
@@ -2714,8 +2730,14 @@ class TerraWebGlRenderer {
     const targetIds = new Set(targets.map(draw => draw.resourceId))
     const resources = new Map(targets.map(draw => [draw.geometryKey, draw]))
     const previous = this.current.imageryPlan
-    const retain = previous && this.plannedCameraVersion === this.cameraVersion &&
-      plan.quality.cameraCurrent !== false && !previous.quality.provisional
+    const sameView = previous && this.plannedCameraVersion === this.cameraVersion &&
+      plan.quality.cameraCurrent !== false
+    const retain = sameView && !previous.quality.provisional
+    if (sameView && this.current.workerMeasurements) {
+      const combined = new Map(this.current.workerMeasurements)
+      measurements.forEach(m => combined.set(m.resourceId,m))
+      measurements = Array.from(combined.values()).filter(m => targetIds.has(m.resourceId))
+    }
     const stable = new Map()
     if (retain) previous.draws.forEach(draw => {
       // Measurement previews describe provisional demand. Do not replace an
@@ -2800,16 +2822,19 @@ class TerraWebGlRenderer {
         previous.imageryPlan && imageryPlan.revision !== undefined &&
         imageryPlan.revision === previous.imageryPlan.revision)
       if (imageryPlan && !samePlan) {
-        previous.imageryPlan = imageryPlan
-        previous.workerMeasurements = new Map((measurements || []).map(m => [m.resourceId, m]))
-        this.rebuildImageryDraws()
+        this.setImageryPlan(frame.sequence, imageryPlan, measurements || [])
       }
       this.requestRender()
       return
     }
+    const knownMeasurements = sameCamera && sameWorker && this.plannedCameraVersion === this.cameraVersion
+      ? new Map(previous.workerMeasurements || []) : new Map()
+    ;(measurements || []).forEach(m => knownMeasurements.set(m.resourceId, m))
+    const currentIds = new Set(draws.map(draw => draw.resourceId))
+    for(const id of knownMeasurements.keys()) if(!currentIds.has(id)) knownMeasurements.delete(id)
     this.cameraVersion += 1
     this.current = { frame, draws, meshResources, indices, updateState, imageryPlan, planningSignature,
-      workerMeasurements: measurements ? new Map(measurements.map(m => [m.resourceId, m])) : null }
+      workerMeasurements: knownMeasurements }
     let startedAt = monotonicNow()
     this.enqueueGeometry(draws)
     this.updateGeometryPins()

@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 3 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 4 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -148,7 +148,7 @@ the triangle set and winding deterministic across native and Wasm.
 
 ## Memory And Host Loader
 
-The module starts at 16 MiB, may grow, and is capped at 64 MiB. Filesystem and
+The module starts at 16 MiB, may grow, and is capped at 256 MiB. Filesystem and
 thread support are disabled. Its only imports are:
 
 ```text
@@ -170,7 +170,7 @@ same camera position, the frozen index buffer, 27 requests after one successful
 patch, and 4,096 decoded residual values. The package manifest records binary
 size, hash, imports, memory limits, index evidence, and parity status.
 
-## Unified imagery model (ABI 3)
+## Unified imagery model (ABI 4)
 
 The terrain manifest is `terra_terrain_manifest_v3` (72 bytes). It contains no
 imagery source configuration. Mesh `texture` fields contain `terra_texture_node_v3`
@@ -186,20 +186,46 @@ images can each cover four roots; an SSE-safe root binding uses those shared
 images directly. Planning never downloads intermediate levels merely because
 an internal parent exists.
 
-Imagery records use version 3 and their size queries are mandatory. Options,
-surface, region, draw and quality sizes are 32/48/168/32/48 bytes. Regions carry
-projective triangle data or a compact depth envelope: a lower affine W and an
-upper derivative-numerator norm. Each surface transfers at most 64 envelopes;
-local cells evaluate their own depth rather than inherit a near-plane maximum.
-The original scalar error remains a conservative cap. C++ and Web quality
-measurement evaluate the same envelope. Topology admission conservatively
-counts internal nodes; the public Web quality counts deduplicated image resources.
+Size queries are mandatory. `terra_imagery_options_v4` is 48 bytes, queried by
+`terra_sizeof_imagery_options_v4`. Its added fields describe source root columns,
+root rows, maximum source level, and a zero reserved word. Options and returned
+quality carry API version 4; unchanged surface/region/draw/quality layouts keep
+their v3 names and sizes of 48/168/32/48 bytes. ABI 3 modules are rejected.
+The adapter binds internal nodes to opaque resource keys before admission, so
+both the native topology budget and Web quality count actual deduplicated images.
+
+Exact measurements retain visible projective triangles. They merge only if a
+lower density bound proves the merged upper bound is within 1.25 times every
+contributing triangle's density and the convex hull adds no uncovered UV area.
+There is no fixed 64-region envelope cap. Each texture cell clips the triangle
+before evaluating error. For projected coordinates X/W and Y/W, the derivative
+numerator N is affine; its norm is convex. At fixed W, an upper convex envelope
+of vertex norms needs at most two vertices. Maximising that pair's linear norm
+bound divided by W squared, including its interior extremum, preserves depth
+correlation. C++ and Web use the same bound; zero-area boundary contacts do not
+create demand. Cheap box bounds can admit safe coarse coverage immediately;
+when they report a precision limit, exact measurements verify the limit.
 
 The retained native tree, bounded refine/coarsen queues, source resource cache,
 and presentation cuts have separate lifetimes. Large scale/orientation/footprint
 changes retire obsolete camera measurement jobs while retaining meshes and
-resources. A frame receipt is sent only after that candidate reaches a successful
-GPU terrain submission. Missing imagery continues to use resident ancestors.
+resources. Terrain samples projected in both camera matrices supply scale,
+motion and newly visible coverage hints; unavailable projections fall back to
+orbit/footprint hints. These classify work, not precision. Exact measurements
+are cached for up to three views and 32,768 regions, filtered by live immutable
+resource IDs. Continuations transfer changes to measurements and the renderer
+merges them only in the same view. Historical splits only break error-priority
+ties; newly urgent regions can obtain capacity from lower-error regions.
+
+Direct target requests are the default. Only missing targets and useful coverage
+are downloaded, not every ancestor. At most four visible siblings sharing an
+immediate source parent form a publication group, independent of skipped levels.
+The group waits for GPU images and geometry partitions; a failed member keeps
+its ancestor fallback without blocking all successful siblings. Coarsening is
+accepted independently per cell using current-view error. Mixed oblique views
+can therefore coarsen distant cells while retaining or refining near detail.
+A frame receipt is sent only after successful GPU terrain submission. Resident
+ancestors, image pins and the existing fades preserve coverage during handover.
 
 ### ABI 3 workstation verification
 
@@ -227,3 +253,50 @@ that view. This change separates node/resource identities and improves local
 error bounds; it does not increase the mobile/Web memory budget or guarantee
 arbitrarily fine imagery under that budget. Desktop runtime migration and
 non-geodetic source reprojection remain separate work.
+
+### ABI 4 workstation verification
+
+Verified on 2026-10-10 with the unchanged CBDAM and eight-root texture model:
+
+- Full baseline: 16 foundation tests, 27 SDK tests, native golden/consumer,
+  builders and services. Viewer/nav3d startup and viewer interaction passed
+  using the existing Xvfb wrapper after the workstation's default X11 display
+  rejected the first desktop launch. No compiler warnings were present.
+- Native/Wasm parity, 20 imagery view/budget cases, all JS contracts and minified
+  package checks passed. Tests cover physical root sharing, skipped image
+  levels, sibling publication, local projective bounds, zero-area contacts,
+  measurement deltas, cache reuse and distant-relief measurement cost.
+- The release gate's browser stage initially exposed unnecessary exact scans
+  of fully visible distant relief. Keeping the existing shallow-depth block
+  bound resolved that regression. The resumed Web gate passed all 115 checks
+  in 163.3 seconds with unchanged per-scenario limits. Sixteen camera/viewport
+  replays held Wasm memory at 71,237,632 bytes. Final Wasm packaging, native
+  C/C++ package consumers and product-site packaging passed afterwards.
+- Local `terra-sdk-web-local.service` remains enabled with user lingering on
+  port 18766. Its deployed 173,809-byte Wasm matches the verified package SHA-256
+  `dfe79a36c6742a315f74bfbb5ac46012d338d10b4871a238dcc1377de15262a3`.
+
+The bounded deployed Tianditu test used the existing 49 upstream at
+116.56230/40.74863, 76.3-degree tilt and 14.5-degree heading. Two rapid ascents
+published latest-view coverage in 137/331 ms and converged in 1,439/1,159 ms.
+Both global views reached 0.987 px with no remaining transitions. Rapid reversal
+recovered. All 144 pan frames retained nonzero rendering and complete coverage;
+29 sampled pixel frames contained no blank frame. The ending view had no pending
+image requests, no missing textures and no active transition.
+
+The oblique ending view still reports a real texture-budget limit: 1.896 px
+maximum conservative resolved error against a 1.25 px goal. The historical ABI 3
+run at this scenario reported 28.33 px; the tighter bound changes the diagnostic
+as well as the admitted cut, so this ratio is not a measured visual-quality
+speedup. Resource limits are not raised to hide unmet precision. Preserving
+local triangle bounds also costs more memory on complex synthetic relief than
+the former fixed envelope count: the repeated fixture stabilised at about
+67.94 MiB, compared with its historical 28.63 MiB, while the deployed Tianditu
+scenario remained at 16 MiB. Active measurement storage still depends on mesh
+complexity; the three-view/32,768-region limit applies to the history cache.
+
+Evidence is under `viewer_verify_output/imagery_{baseline,desktop,web}_repair.log`,
+`imagery_release_completion.log`, `web_sdk/report.html` and
+`imagery_repair_deployed/result.html.acceptance.json`. Test browsers, profiles,
+temporary servers and display containers were closed; the manual service is
+retained. No application or data service was deployed to server 49.

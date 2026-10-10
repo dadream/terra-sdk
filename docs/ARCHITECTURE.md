@@ -80,5 +80,21 @@ independent; presented terrain receives its acknowledgement after GPU submission
 The desktop viewer/nav3d remains the unchanged regression reference. This change
 adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
-formats and the deployed upstream data services remain unchanged. ABI 3 replaces
+formats and the deployed upstream data services remain unchanged. ABI 4 replaces
 the development SDK interface directly, without old-interface compatibility.
+
+The frame scheduler receives an opaque physical resource key from the imagery
+adapter. Refinement and coarsening account for deduplicated images, while nodes
+and geometry remain in the internal eight-root model. Requests target the useful
+cut plus resident/required coverage; skipped internal levels are not download
+dependencies. Visible siblings sharing an immediate source parent become
+presentable together after GPU upload and geometry partition admission.
+
+Perspective error is evaluated on the visible triangle clipped to each texture
+cell. Adaptive region compaction requires a bounded density spread and no added
+UV area. Large view changes retire obsolete projection work, retaining immutable
+geometry and source images. Bounded Worker continuations transfer measurement
+deltas, with exact measurements cached for up to three views and 32,768 regions.
+The renderer admits safe coarsening per visible cell and preserves the existing
+submitted-surface, texture pinning and fade handover. See the ABI and verification
+details in [WASM_SDK_V1.md](miniprogram/WASM_SDK_V1.md).
