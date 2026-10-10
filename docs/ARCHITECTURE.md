@@ -603,6 +603,96 @@ includes retained resources; it is not the node count or just one visible cut.
 This change does not raise those capacities or claim that the shared resource
 ledger/local handoff work is complete.
 
+The native P2 admission increment removes repeated whole-graph accounting from
+`sdk/src/frame/lod.cpp`. Each node carries its charged visible-fragment and split
+contribution. Local topology changes and priority refreshes adjust those totals;
+deleting one fragment of a shared child removes only that fragment's charge.
+New children conservatively reserve visible capacity until measured. Priority
+scans may still span turns, and partial scans still retain the previous complete
+display cut.
+
+A persistent capacity-reclamation queue tracks complete, unprotected sibling
+closures. It uses the same quantized error and deterministic candidate ordering
+as refinement, reversed for least-error-first reclamation. Normal threshold
+coarsening retains its existing level-first order. Budget changes reclassify
+previously protected dependencies, so reclamation need not wait for a new camera
+view. Stable capacity-limited cuts retain both their limitation and unmet demand
+without retrying blocked refinements until camera, data or capacity changes.
+
+This follows desktop CBDAM's locally maintained refinement/coarsening heaps; it
+does not transplant its thread or timeout policy. Tests repeatedly shrink and
+restore node, visible-fragment and split capacities with one topology change and
+three priority updates per turn, validate capacity against the returned cut, and
+require refinement to resume on recovery. Unlimited selection still has the
+existing one-shot/desktop-reference comparisons.
+
+These changes eliminate the whole-graph recount after each mutation and the
+whole-graph search for each budget victim. Resource-index synchronization,
+height reconstruction, cut serialization and frame construction still contain
+non-preemptible work; this is not a hard bound on the complete native turn.
+GPU allocation waits and the whole-cut presentation barrier are independent
+remaining costs. The shared cross-owner resource ledger is also still pending.
+
+A fixed native CPU replay of twelve same-view budget shrink/grow rounds compared
+the preceding `a4733d9` implementation with this change, using the same C++14/O2
+compiler and a disabled clock cutoff. Total LOD call time was 2736.5 ms versus
+236.7 ms; maximum single call was 43.70 ms versus 2.23 ms. The runs performed
+5608/5612 topology changes and 56919/59775 priority updates respectively, so this
+is not identical execution work or a Web frame-rate ratio. Capacity-limited
+tie ordering and dependency reclassification can change the admitted cut.
+The source snapshots, compiler identity, logs and limitations are retained in
+`viewer_verify_output/lod_accounting/cpu_comparison.json`. Network, image
+planning, height preparation and GPU work are outside this isolated measurement.
+
+The first Web run after this optimization exposed a presentation deadlock after
+rapid ascent. The background model had already reached eight roots, but candidate
+186 still waited behind displayed frame 184 for three imagery bridges, with no
+pending image requests or partition tasks. Independent reproduction identified
+nested parent/child goals from different terrain fragments: the ancestor bridge
+kept waiting for a cell to fade to the ancestor while the more precise bridge
+kept that same cell at its finer goal.
+
+`sdk/js/imagery/terra_imagery_presentation.js` now forms one ready world-cell cut
+for every terrain fragment in a submission. Coarse footprints subdivide around
+ready finer goals; shared cells choose the same finest resident goal regardless
+of draw order. The renderer's bridge barrier also chooses one goal per old cell,
+retaining settled finer goals as overrides while other cells finish fading.
+This fixes conflicting transition ownership without skipping the fade or issuing
+a native presentation receipt before a real submission. It does not remove the
+whole-terrain-cut publication barrier.
+
+The new nested-goal renderer contract fails on the preceding renderer, passes
+with the existing 201-ms fade check on the fixed renderer, then reverses fragment
+submission order repeatedly and verifies one stable cell binding and one receipt.
+Portable tests separately check common subdivision, finest-goal selection and
+source cleanup. Failed Web evidence and the negative control are preserved under
+`viewer_verify_output/lod_accounting/failed_*` and
+`viewer_verify_output/lod_accounting/baseline_nested_handoff.log`.
+
+The final implementation passed the native build (16 CTests), complete baseline
+(including 27 SDK tests and viewer/nav3d) and SDK release gate, all with zero
+compiler warnings. The Web gate passed 127 checks, including 35 latest-camera
+coarse-coverage updates during rapid scale changes and subsequent convergence.
+ABI 7 Wasm is 177,817 bytes. The minified core package is 523,471 bytes under the
+unchanged 524,288-byte gate. Shared C++ candidate types and direct utility imports
+avoid duplicate container code and repeated property names in the package;
+the initially failed size check remains archived. Source and exact distributed
+modules both run the new presentation and resource contracts.
+
+The rebuilt local 18766 service passed the unchanged live driver with three
+eight-second roam/flight/oblique scenarios. It sampled no blank/missing coverage
+and 38/9/15 terrain publications. After restoring the global view, selection
+caught up in 1.99 seconds and imagery converged in a further 17.23 seconds to
+1.1465 px, with no outstanding imagery requests or staged tiles. Final terrain
+quality remains **limited by terrain budget**. Flight render P95 was 168.3 ms,
+its maximum was 769.6 ms, and its maximum sampled handoff wait was 2.06 seconds.
+This is not industrial smoothness or a hardware performance claim; in particular
+the image convergence delay and presentation/GPU waits remain unresolved work.
+The deployment hashes, capture and numeric evidence are retained under
+`viewer_verify_output/lod_accounting/`. Control-plane checks confirm all owned
+test browsers, containers, profiles and temporary displays exited, with the
+user's local service active and linger enabled. No 49-server deployment occurred.
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking using

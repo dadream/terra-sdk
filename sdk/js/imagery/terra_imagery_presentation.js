@@ -14,6 +14,15 @@ class ImageryPresentation {
   clear() {
     this.cells = new Map()
     this.active = 0
+    this.setGoals([])
+  }
+
+  setGoals(tiles) {
+    this.goals = new Map(tiles.map(tile => [key(tile), tile]))
+    this.goalBranches = new Set()
+    this.goals.forEach(tile => {
+      for (let parent = parentTextureTile(tile); parent; parent = parentTextureTile(parent)) this.goalBranches.add(key(parent))
+    })
   }
 
   beginFrame(now) {
@@ -34,12 +43,18 @@ class ImageryPresentation {
   // A coarse destination must keep the old child footprints while fading: an
   // individual child image cannot be stretched over the whole parent region.
   cover(cell, target, visit) {
+    // All meshes use one world-cell cut. A coarse fragment must split around a
+    // finer ready goal and use that goal on the shared footprint.
+    for (let tile = cell; tile; tile = parentTextureTile(tile)) {
+      const goal = this.goals.get(key(tile))
+      if (goal && goal.level > target.level) target = goal
+    }
     const descendants = this.branches.get(key(cell)) || []
-    if (descendants.some(s => !same(s.a, target) || !same(s.b, target))) {
+    if (this.goalBranches.has(key(cell)) || descendants.some(s => !same(s.a, target) || !same(s.b, target))) {
       for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
         this.cover(descendantTextureTile(cell, 1, row, column), target, visit)
       }
-    } else visit(cell)
+    } else visit(cell, target)
   }
 
   previous(cell) {

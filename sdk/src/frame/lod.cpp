@@ -250,6 +250,8 @@ struct node {
   oriented_box bounds;
   double minimum_height = 0.0;
   double maximum_height = 0.0;
+  std::size_t accounted_visible_fragments = 0U;
+  bool accounted_split = false;
 };
 
 using level_map = std::map<core::grid_point, node, morton_less>;
@@ -604,6 +606,9 @@ struct cylindrical_lod_controller::implementation {
   std::set<candidate, refine_less> desired_refinements;
   std::set<candidate, refine_less> ready_refinements;
   std::set<candidate, coarsen_less> ready_coarsenings;
+  // Capacity reclamation orders complete sibling closures by error rather
+  // than the level-first order used by normal threshold coarsening.
+  std::set<candidate, refine_less> reclaimable_coarsenings;
   std::set<resource_key> dirty_nodes;
   std::set<resource_key> refinement_protected;
   resource_index indexed_resources;
@@ -636,6 +641,9 @@ struct cylindrical_lod_controller::implementation {
     desired_refinements.clear();
     ready_refinements.clear();
     ready_coarsenings.clear();
+    reclaimable_coarsenings.clear();
+    admitted_visible_fragments = 16U; // persistent root coverage
+    admitted_splits = 0U;
     dirty_nodes.clear();
     refinement_protected.clear();
     indexed_resources = resource_index();
@@ -674,6 +682,7 @@ struct cylindrical_lod_controller::implementation {
       root_node.has_fragment = {{true, true}};
       root_node.bounds = make_box(root, transform);
       levels[0U].emplace(root.id(), root_node);
+      account_node(levels[0U].at(root.id()), true);
       ++node_count;
       const lod_patch patch = fixed_patch(0U, root_node);
       published_cut.patches.push_back(patch);
@@ -695,12 +704,19 @@ struct cylindrical_lod_controller::implementation {
     return result;
   }
 
+  candidate make_reclaim_candidate(const lod_patch& patch) const {
+    auto result = make_candidate(patch, evaluated_threshold);
+    result.error_order = ~result.error_order;
+    return result;
+  }
+
   void erase_candidates(const lod_patch& patch) {
     const candidate refine_key = make_candidate(patch, evaluated_threshold);
     desired_refinements.erase(refine_key);
     ready_refinements.erase(refine_key);
     ready_coarsenings.erase(
         make_candidate(patch, evaluated_threshold * 0.75F));
+    reclaimable_coarsenings.erase(make_reclaim_candidate(patch));
   }
 
   void classify(const lod_patch& patch, const node& state) {
@@ -716,12 +732,32 @@ struct cylindrical_lod_controller::implementation {
         ready_refinements.insert(key);
       }
     }
-    if (!state.leaf && patch.priority < evaluated_threshold * 0.75F &&
+    if (!state.leaf &&
         refinement_protected.count(resource_key(patch.level, patch.id)) == 0U &&
         can_coarsen(patch.level, state)) {
-      ready_coarsenings.insert(
-          make_candidate(patch, evaluated_threshold * 0.75F));
+      reclaimable_coarsenings.insert(make_reclaim_candidate(patch));
+      if (patch.priority < evaluated_threshold * 0.75F) {
+        ready_coarsenings.insert(
+            make_candidate(patch, evaluated_threshold * 0.75F));
+      }
     }
+  }
+
+  void account_node(node& state, bool visible) {
+    admitted_visible_fragments -= state.accounted_visible_fragments;
+    admitted_splits -= state.accounted_split ? 1U : 0U;
+    state.accounted_visible_fragments = state.leaf && visible
+        ? (state.has_fragment[0U] ? 1U : 0U) + (state.has_fragment[1U] ? 1U : 0U) : 0U;
+    state.accounted_split = !state.leaf;
+    admitted_visible_fragments += state.accounted_visible_fragments;
+    admitted_splits += state.accounted_split ? 1U : 0U;
+  }
+
+  void account_mutation(std::size_t level, node& state) {
+    const auto patch = evaluated_patches.find({level, state.diamond.id()});
+    // New children reserve visible fragments until their bounded priority
+    // work proves them invisible. Existing nodes retain their evaluated view.
+    account_node(state, patch == evaluated_patches.end() || patch->second.visible);
   }
 
   void refresh_node(const resource_key& key, const selection_context& view) {
@@ -739,6 +775,7 @@ struct cylindrical_lod_controller::implementation {
       return;
     }
     const lod_patch patch = priority(key.first, found->second, view);
+    account_node(found->second, patch.visible);
     evaluated_patches[key] = patch;
     classify(patch, found->second);
   }
@@ -777,6 +814,7 @@ struct cylindrical_lod_controller::implementation {
     desired_refinements.clear();
     ready_refinements.clear();
     ready_coarsenings.clear();
+    reclaimable_coarsenings.clear();
     // A full scan includes any mutations left by the previous step.
     dirty_nodes.clear();
     refinement_protected.clear();
@@ -910,6 +948,7 @@ struct cylindrical_lod_controller::implementation {
             fragment_from_parent(child, parent_diamond.id());
         dirty_node_and_parents(level + 1U, child.id());
         found->second.has_fragment[child_fragment] = false;
+        account_mutation(level + 1U, found->second);
         if (!found->second.has_fragment[0U] &&
             !found->second.has_fragment[1U]) {
           const auto cached = evaluated_patches.find(
@@ -925,6 +964,7 @@ struct cylindrical_lod_controller::implementation {
     }
     parent = levels[level].find(id);
     parent->second.leaf = true;
+    account_mutation(level, parent->second);
     dirty_node_and_parents(level, id);
     return true;
   }
@@ -986,14 +1026,12 @@ struct cylindrical_lod_controller::implementation {
       admission_limited = true;
       return false;
     }
-    admitted_visible_fragments += extra_visible;
-    ++admitted_splits;
-
     const core::grid_diamond parent_diamond =
         current->second.diamond;
     const std::array<bool, 2> parent_fragments =
         current->second.has_fragment;
     current->second.leaf = false;
+    account_mutation(level, current->second);
     if (levels.size() == level + 1U) {
       levels.push_back(level_map());
     }
@@ -1026,6 +1064,7 @@ struct cylindrical_lod_controller::implementation {
               inserted.first->second.minimum_height, inserted.first->second.maximum_height);
         }
         inserted.first->second.has_fragment[child_fragment] = true;
+        account_mutation(level + 1U, inserted.first->second);
         dirty_node_and_parents(level + 1U, child.id());
       }
     }
@@ -1263,7 +1302,6 @@ struct cylindrical_lod_controller::implementation {
       refresh_node(key, view);
       ++priority_update_count;
     }
-    account_resources();
     return true;
   }
 
@@ -1275,21 +1313,6 @@ struct cylindrical_lod_controller::implementation {
     result.priority_update_count = priority_updates;
     result.pending_priority_update_count = scan_remaining + dirty_nodes.size();
     return result;
-  }
-
-  void account_resources() {
-    admitted_visible_fragments = 16U; // persistent root coverage
-    admitted_splits = 0U;
-    for (std::size_t level = 0U; level < levels.size(); ++level) {
-      for (const auto& entry : levels[level]) {
-        if (!entry.second.leaf) { ++admitted_splits; continue; }
-        const auto patch = evaluated_patches.find(resource_key(level, entry.first));
-        if (patch != evaluated_patches.end() && patch->second.visible) {
-          admitted_visible_fragments += (entry.second.has_fragment[0U] ? 1U : 0U) +
-              (entry.second.has_fragment[1U] ? 1U : 0U);
-        }
-      }
-    }
   }
 
   lod_cut update_step(float threshold, const camera_snapshot& camera,
@@ -1317,7 +1340,10 @@ struct cylindrical_lod_controller::implementation {
     admission_limited = false;
     const bool capacity_changed = previous_capacity != admission_node_count ||
         previous_fragments != visible_fragment_capacity || previous_splits != split_capacity;
-    if (capacity_changed) refinement_protected.clear();
+    if (capacity_changed) {
+      dirty_nodes.insert(refinement_protected.begin(), refinement_protected.end());
+      refinement_protected.clear();
+    }
     if (!same_view(threshold, camera)) {
       start_priority_scan(threshold, camera);
     }
@@ -1332,9 +1358,12 @@ struct cylindrical_lod_controller::implementation {
       cut.node_count = node_count;
       return cut;
     };
-    if (!resources_changed && !capacity_changed && published_cut.converged && !published_cut.limited_by_capacity &&
+    if (!resources_changed && !capacity_changed && published_cut.converged &&
         !scanning_priorities && dirty_nodes.empty()) {
-      auto cached = with_capacity(published_cut);
+      // A capacity-limited cut is stable until camera, data or admission changes.
+      // Preserve its limitation and pending demand instead of retrying every
+      // blocked refinement on each unchanged turn.
+      auto cached = published_cut;
       cached.change_count = 0U;
       cached.priority_update_count = priority_updates;
       cached.budget_exhausted = false;
@@ -1343,8 +1372,6 @@ struct cylindrical_lod_controller::implementation {
     if (!flush_priorities(view, budget, clock, priority_updates)) {
       return with_capacity(retained_cut(changes, priority_updates));
     }
-
-    account_resources();
 
     // Coarsening reclaims topology before admitting refinement. Every local
     // mutation updates only its nodes and neighbours in the persistent sets.
@@ -1360,28 +1387,20 @@ struct cylindrical_lod_controller::implementation {
       }
     }
 
-    account_resources();
     // A reduced budget reclaims the least urgent complete sibling closure.
     // It does not change the requested threshold or discard pending demand.
     while ((node_count > admission_node_count ||
             (visible_fragment_capacity && admitted_visible_fragments > visible_fragment_capacity) ||
             (split_capacity && admitted_splits > split_capacity)) &&
            changes < budget.maximum_change_count && !clock.expired()) {
-      const lod_patch* victim = nullptr;
-      for (const auto& entry : evaluated_patches) {
-        const auto found = levels[entry.first.first].find(entry.first.second);
-        if (found != levels[entry.first.first].end() && can_coarsen(entry.first.first, found->second) &&
-            (!victim || entry.second.priority < victim->priority)) victim = &entry.second;
-      }
-      if (!victim) break;
-      const auto level = victim->level;
-      const auto id = victim->id;
-      if (!coarsen(level, id)) break;
+      if (reclaimable_coarsenings.empty()) break;
+      const auto victim = *reclaimable_coarsenings.begin();
+      reclaimable_coarsenings.erase(reclaimable_coarsenings.begin());
+      if (!coarsen(victim.level, victim.id)) continue;
       ++changes;
       admission_limited = true;
       if (!flush_priorities(view, budget, clock, priority_updates))
         return with_capacity(retained_cut(changes, priority_updates));
-      account_resources();
     }
     std::vector<candidate> blocked;
     while (!ready_refinements.empty() &&
@@ -1401,7 +1420,6 @@ struct cylindrical_lod_controller::implementation {
         return with_capacity(retained_cut(changes, priority_updates));
       }
     }
-    account_resources();
     for (const candidate& waiting : blocked) {
       const resource_key key(waiting.level, waiting.id);
       const auto state = levels[waiting.level].find(waiting.id);

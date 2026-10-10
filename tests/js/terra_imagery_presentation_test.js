@@ -52,6 +52,24 @@ function main() {
   assert.strictEqual(p.active, 0)
   p.clear()
   assert.strictEqual(p.cells.size, 0, 'Source replacement retained the old display cut')
+  p.beginFrame(900)
+  const cover = cell => {
+    const cut = []
+    p.cover(cell, root, (tile, target) => cut.push([key(tile),key(target)]))
+    return cut
+  }
+  p.setGoals([root,grandchild])
+  const cut = cover(root)
+  assert.strictEqual(cut.length, 7, 'Ready fine demand did not split the coarse fragment footprint')
+  assert(cut.some(([cell,target]) => cell === key(grandchild) && target === cell))
+  p.setGoals([grandchild,root])
+  assert.deepStrictEqual(cover(root), cut, 'Ready goal order changed the shared world-cell cut')
+  const neighbor = descendantTextureTile(grandchild, 1, 0, 1)
+  assert.deepStrictEqual(cover(neighbor), [[key(neighbor),key(grandchild)]],
+    'A coarse fragment overrode the finer goal on a shared footprint')
+  p.clear()
+  p.beginFrame(901)
+  assert.deepStrictEqual(cover(root), [[key(root),key(root)]], 'Cleared source retained goal subdivision')
   console.log('Imagery display cut, sibling progression, reversal, UV and ownership contracts passed.')
 }
 

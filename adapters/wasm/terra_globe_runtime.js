@@ -5,6 +5,7 @@ const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
+const { invariant, finiteNumber } = common
 const { TerraWebGlRenderer } = require('../webgl/terra_webgl_renderer')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const ground = require('../../sdk/js/terrain/terra_ground')
@@ -36,17 +37,17 @@ function normalizeAtmosphereOptions(value) {
     sunEnabled: input.sunEnabled !== false,
     fogEnabled: input.fogEnabled === true,
     fogDensityMultiplier: input.fogDensityMultiplier === undefined
-      ? 1 : common.finiteNumber(input.fogDensityMultiplier, 'Fog density'),
+      ? 1 : finiteNumber(input.fogDensityMultiplier, 'Fog density'),
     sunAzimuthDegrees: input.sunAzimuthDegrees === undefined
-      ? 135 : common.finiteNumber(input.sunAzimuthDegrees, 'Sun azimuth'),
+      ? 135 : finiteNumber(input.sunAzimuthDegrees, 'Sun azimuth'),
     sunZenithDegrees: input.sunZenithDegrees === undefined
-      ? 35 : common.finiteNumber(input.sunZenithDegrees, 'Sun zenith'),
+      ? 35 : finiteNumber(input.sunZenithDegrees, 'Sun zenith'),
     turbidity: input.turbidity === undefined
-      ? 2 : common.finiteNumber(input.turbidity, 'Atmosphere turbidity'),
+      ? 2 : finiteNumber(input.turbidity, 'Atmosphere turbidity'),
     exposure: input.exposure === undefined
-      ? 1 : common.finiteNumber(input.exposure, 'Atmosphere exposure')
+      ? 1 : finiteNumber(input.exposure, 'Atmosphere exposure')
   }
-  common.invariant(result.sunZenithDegrees >= 0 &&
+  invariant(result.sunZenithDegrees >= 0 &&
     result.sunZenithDegrees <= 120 && result.turbidity >= 1 &&
     result.turbidity <= 20 && result.exposure > 0 && result.exposure <= 8 &&
     result.fogDensityMultiplier >= 0 && result.fogDensityMultiplier <= 10,
@@ -71,7 +72,7 @@ function orderTerrainRequests(requests) {
 
 
 function requestWithWx(options) {
-  common.invariant(typeof wx !== 'undefined' && typeof wx.request === 'function',
+  invariant(typeof wx !== 'undefined' && typeof wx.request === 'function',
     'wx.request is unavailable')
   let request = null
   let rejectPromise = null
@@ -108,24 +109,24 @@ function requestWithWx(options) {
 }
 
 function parseJsonResponse(response, operation) {
-  common.invariant(response && response.statusCode >= 200 && response.statusCode < 300,
+  invariant(response && response.statusCode >= 200 && response.statusCode < 300,
     `${operation} returned an unsuccessful HTTP status`)
   if (typeof response.data === 'string') {
     return JSON.parse(response.data)
   }
-  common.invariant(response.data && typeof response.data === 'object',
+  invariant(response.data && typeof response.data === 'object',
     `${operation} did not return JSON`)
   return response.data
 }
 
 function manifestForImagerySource(rawManifest, source, expectedKind) {
-  common.invariant(source && typeof source.id === 'string' && source.id.length > 0,
+  invariant(source && typeof source.id === 'string' && source.id.length > 0,
     'Imagery source ID is required')
-  common.invariant(typeof source.resolveTile === 'function',
+  invariant(typeof source.resolveTile === 'function',
     'Imagery source resolver is required')
   const expectedKinds = Array.isArray(expectedKind)
     ? expectedKind : [expectedKind]
-  common.invariant(!source.tileScheme ||
+  invariant(!source.tileScheme ||
     expectedKinds.indexOf(source.tileScheme) >= 0,
   `Imagery tile scheme must be ${expectedKinds.join(' or ')}`)
   const textures = Array.isArray(rawManifest.textures)
@@ -134,23 +135,23 @@ function manifestForImagerySource(rawManifest, source, expectedKind) {
     expectedKinds.indexOf(source.texture.kind) >= 0 ? source.texture : null
   const base = configuredTexture || textures.find((texture) => texture &&
     expectedKinds.indexOf(texture.kind) >= 0)
-  common.invariant(base,
+  invariant(base,
     `Manifest has no ${expectedKinds.join(' or ')} texture descriptor`)
   const texture = Object.assign({}, base, { id: source.id })
   if (source.matrixLevelOffset !== undefined) {
-    common.invariant(Number.isInteger(source.matrixLevelOffset) &&
+    invariant(Number.isInteger(source.matrixLevelOffset) &&
       source.matrixLevelOffset >= 0 && source.matrixLevelOffset <= 28,
     'Imagery matrix level offset is invalid')
     texture.matrix_level_offset = source.matrixLevelOffset
   }
   if (source.maximumLevel !== undefined) {
-    common.invariant(Number.isInteger(source.maximumLevel) &&
+    invariant(Number.isInteger(source.maximumLevel) &&
       source.maximumLevel >= 0 && source.maximumLevel <= 28,
     'Imagery maximum level is invalid')
     texture.maximum_level = source.maximumLevel
   }
   if (source.minimumLevel !== undefined) {
-    common.invariant(source.minimumLevel === 0,
+    invariant(source.minimumLevel === 0,
       'Imagery minimum level must be zero in V1')
   }
   return Object.assign({}, rawManifest, { textures: [texture] })
@@ -169,8 +170,8 @@ function defaultCamera(radius, width, height, fovRadians) {
 }
 
 function targetHeight(value, radius) {
-  const height = common.finiteNumber(value === undefined ? 0 : value, 'Target height')
-  common.invariant(height > -radius && height <= radius * 20, 'Target height is outside globe limits')
+  const height = finiteNumber(value === undefined ? 0 : value, 'Target height')
+  invariant(height > -radius && height <= radius * 20, 'Target height is outside globe limits')
   return height
 }
 
@@ -181,13 +182,13 @@ function geographicCamera(radius, width, height, fovRadians, target) {
   if (!target) {
     return camera
   }
-  const longitude = common.finiteNumber(target.longitudeDegrees,
+  const longitude = finiteNumber(target.longitudeDegrees,
     'Initial target longitude')
-  const latitude = common.finiteNumber(target.latitudeDegrees,
+  const latitude = finiteNumber(target.latitudeDegrees,
     'Initial target latitude')
-  common.invariant(longitude >= -180 && longitude <= 180,
+  invariant(longitude >= -180 && longitude <= 180,
     'Initial target longitude is outside [-180, 180]')
-  common.invariant(latitude >= -90 && latitude <= 90,
+  invariant(latitude >= -90 && latitude <= 90,
     'Initial target latitude is outside [-90, 90]')
   camera.longitudeDegrees = longitude
   camera.latitudeDegrees = latitude
@@ -215,16 +216,16 @@ function planarCamera(manifest, width, height, fovRadians, tiltRadians,
   const target = initialTarget || {}
   const x = target.x === undefined
     ? 0.5 * (manifest.minimumU + manifest.maximumU)
-    : common.finiteNumber(target.x, 'Initial planar target X')
+    : finiteNumber(target.x, 'Initial planar target X')
   const y = target.y === undefined
     ? 0.5 * (manifest.minimumV + manifest.maximumV)
-    : common.finiteNumber(target.y, 'Initial planar target Y')
-  common.invariant(x >= manifest.minimumU && x <= manifest.maximumU &&
+    : finiteNumber(target.y, 'Initial planar target Y')
+  invariant(x >= manifest.minimumU && x <= manifest.maximumU &&
     y >= manifest.minimumV && y <= manifest.maximumV,
   'Initial planar target is outside dataset bounds')
   return {
     distance: 1.2 * Math.max(verticalDistance, horizontalDistance),
-    targetHeightMeters: common.finiteNumber(target.heightMeters === undefined ? 0 : target.heightMeters, 'Initial target height'),
+    targetHeightMeters: finiteNumber(target.heightMeters === undefined ? 0 : target.heightMeters, 'Initial target height'),
     tiltRadians,
     yawRadians: 0,
     x,
@@ -236,15 +237,15 @@ class TerraGlobeRuntime {
   constructor(options) {
     this.options = options || {}
     this.canvas = this.options.canvas
-    common.invariant(this.canvas, 'A Mini Program canvas is required')
+    invariant(this.canvas, 'A Mini Program canvas is required')
     this.fovRadians = this.options.verticalFovRadians || DEFAULT_FOV_RADIANS
     this.terrainPixelError = this.options.terrainPixelError === undefined
-      ? 1.25 : common.finiteNumber(this.options.terrainPixelError,
+      ? 1.25 : finiteNumber(this.options.terrainPixelError,
         'Terrain pixel error')
     this.imageryPixelError = this.options.imageryPixelError === undefined
-      ? 1.25 : common.finiteNumber(this.options.imageryPixelError,
+      ? 1.25 : finiteNumber(this.options.imageryPixelError,
         'Imagery pixel error')
-    common.invariant(this.terrainPixelError > 0 &&
+    invariant(this.terrainPixelError > 0 &&
       this.terrainPixelError <= 16 && this.imageryPixelError > 0 &&
       this.imageryPixelError <= 16,
     'Terrain and imagery pixel errors are outside supported ranges')
@@ -254,17 +255,17 @@ class TerraGlobeRuntime {
     }
     this.cameraSettleDelayMs = this.options.cameraSettleDelayMs === undefined
       ? DEFAULT_CAMERA_SETTLE_DELAY_MS
-      : common.clamp(common.finiteNumber(
+      : common.clamp(finiteNumber(
         this.options.cameraSettleDelayMs, 'Camera settle delay'), 0, 500)
     this.terrainRefreshBatchMs = this.options.terrainRefreshBatchMs === undefined
       ? DEFAULT_TERRAIN_REFRESH_BATCH_MS
-      : common.clamp(common.finiteNumber(
+      : common.clamp(finiteNumber(
         this.options.terrainRefreshBatchMs,
         'Terrain refresh batch delay'), 0, 100)
     this.terrainRefreshMaximumDelayMs =
       this.options.terrainRefreshMaximumDelayMs === undefined
         ? DEFAULT_TERRAIN_REFRESH_MAXIMUM_DELAY_MS
-        : common.clamp(common.finiteNumber(
+        : common.clamp(finiteNumber(
           this.options.terrainRefreshMaximumDelayMs,
           'Terrain refresh maximum delay'), 0, 500)
     this.terrainRefreshMaximumDelayMs = this.terrainRefreshBatchMs === 0
@@ -287,7 +288,7 @@ class TerraGlobeRuntime {
       : 2
     this.terrainRetryDelayMs = this.options.terrainRetryDelayMs === undefined
       ? 400
-      : Math.max(0, common.finiteNumber(this.options.terrainRetryDelayMs,
+      : Math.max(0, finiteNumber(this.options.terrainRetryDelayMs,
         'Terrain retry delay'))
     this.maximumRefreshRetries = Number.isInteger(
       this.options.maximumRefreshRetries)
@@ -433,7 +434,7 @@ class TerraGlobeRuntime {
     this.renderer = rendererFactory(this.canvas, rendererOptions)
     const rendererMethods = ['capabilities', 'resize', 'setFrame', 'render',
       'stats', 'destroy']
-    rendererMethods.forEach((name) => common.invariant(
+    rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
       `Terra renderer is missing ${name}`))
     this.budget = common.deriveFrameBudget(viewport,
@@ -454,7 +455,7 @@ class TerraGlobeRuntime {
       this.abi = new TerraAbi(module)
     }
     const abiMethods = this.requiredAbiMethods()
-    abiMethods.forEach((name) => common.invariant(
+    abiMethods.forEach((name) => invariant(
       this.abi && typeof this.abi[name] === 'function',
       `Terra ABI is missing ${name}`))
     await this.abi.loadManifest(this.manifest)
@@ -558,9 +559,9 @@ class TerraGlobeRuntime {
         rawManifest, imagery, 'global-geodetic'), imagery.id)
     }
     if (imagery && imagery.texture) {
-      common.invariant(typeof imagery.textureId === 'string' &&
+      invariant(typeof imagery.textureId === 'string' &&
         imagery.textureId.length > 0, 'Imagery profile texture ID is required')
-      common.invariant(typeof imagery.urlForTile === 'function',
+      invariant(typeof imagery.urlForTile === 'function',
         'Imagery profile URL resolver is required')
     }
     const manifestForValidation = imagery && imagery.texture
@@ -627,10 +628,10 @@ class TerraGlobeRuntime {
   }
 
   setAtmosphere(value) {
-    common.invariant(this.manifest &&
+    invariant(this.manifest &&
       this.manifest.transform === 'cylindrical',
     'Atmosphere is only available in globe mode')
-    common.invariant(value && typeof value === 'object',
+    invariant(value && typeof value === 'object',
       'Atmosphere options are required')
     this.atmosphere = normalizeAtmosphereOptions(
       Object.assign({}, this.atmosphere, value))
@@ -647,7 +648,7 @@ class TerraGlobeRuntime {
   }
 
   async fetchManifest() {
-    common.invariant(this.serviceOrigin, 'Terrain service origin is required')
+    invariant(this.serviceOrigin, 'Terrain service origin is required')
     const url = common.joinServiceUrl(this.serviceOrigin,
       this.options.manifestPath || '/terra/v1/datasets/globe/manifest')
     const task = this.request({ url, method: 'GET', timeout: 15000 })
@@ -656,7 +657,7 @@ class TerraGlobeRuntime {
   }
 
   resize(viewport) {
-    common.invariant(!this.destroyed, 'Terra globe runtime is destroyed')
+    invariant(!this.destroyed, 'Terra globe runtime is destroyed')
     this.budget = common.deriveFrameBudget(viewport,
       this.renderer.capabilities(), this.frameQuality)
     this.applyBudget()
@@ -698,42 +699,42 @@ class TerraGlobeRuntime {
   }
 
   async sampleTerrain(u, v) {
-    common.invariant(!this.destroyed && this.abi && !this.abi.destroyed,
+    invariant(!this.destroyed && this.abi && !this.abi.destroyed,
       'Terrain query runtime is unavailable')
-    common.invariant((this.pendingTerrainQueries || 0) < 16, 'Terrain query capacity exceeded')
+    invariant((this.pendingTerrainQueries || 0) < 16, 'Terrain query capacity exceeded')
     const abi = this.abi
     this.pendingTerrainQueries = (this.pendingTerrainQueries || 0) + 1
     try {
       const sample = await abi.sampleTerrain(u, v)
-      common.invariant(!this.destroyed && this.abi === abi && !abi.destroyed,
+      invariant(!this.destroyed && this.abi === abi && !abi.destroyed,
         'Terrain query runtime was replaced')
       return sample
     } finally { --this.pendingTerrainQueries }
   }
 
   normalizeView(view) {
-    common.invariant(view && typeof view === 'object', 'ViewState is required')
-    common.invariant(!view.schema || view.schema === 'terra.view-state.v2',
+    invariant(view && typeof view === 'object', 'ViewState is required')
+    invariant(!view.schema || view.schema === 'terra.view-state.v2',
       'ViewState schema is unsupported')
     const mode = this.viewMode()
-    common.invariant(!view.mode || view.mode === mode,
+    invariant(!view.mode || view.mode === mode,
       `ViewState mode must be ${mode}`)
     const target = view.target || {}
-    const longitudeDegrees = common.finiteNumber(
+    const longitudeDegrees = finiteNumber(
       target.longitudeDegrees, 'View target longitude')
-    const latitudeDegrees = common.finiteNumber(
+    const latitudeDegrees = finiteNumber(
       target.latitudeDegrees, 'View target latitude')
-    common.invariant(longitudeDegrees >= -180 && longitudeDegrees <= 180 &&
+    invariant(longitudeDegrees >= -180 && longitudeDegrees <= 180 &&
       latitudeDegrees >= -90 && latitudeDegrees <= 90,
     'View target is outside globe bounds')
     const limits = this.rangeLimits()
-    const rangeMeters = common.finiteNumber(view.rangeMeters, 'View range')
-    common.invariant(rangeMeters >= limits.minimum &&
+    const rangeMeters = finiteNumber(view.rangeMeters, 'View range')
+    invariant(rangeMeters >= limits.minimum &&
       rangeMeters <= limits.maximum, 'View range is outside runtime limits')
-    const headingDegrees = common.finiteNumber(
+    const headingDegrees = finiteNumber(
       view.headingDegrees, 'View heading')
-    const tiltDegrees = common.finiteNumber(view.tiltDegrees, 'View tilt')
-    common.invariant(tiltDegrees >= 0 && tiltDegrees <= 89.5,
+    const tiltDegrees = finiteNumber(view.tiltDegrees, 'View tilt')
+    invariant(tiltDegrees >= 0 && tiltDegrees <= 89.5,
       'View tilt is outside [0, 89.5]')
     return {
       schema: 'terra.view-state.v2',
@@ -813,7 +814,7 @@ class TerraGlobeRuntime {
     this.cancelAnimation()
     const start = this.getView()
     const duration = common.clamp(durationMs === undefined ? 250 :
-      common.finiteNumber(durationMs, 'Animation duration'), 0, 3000)
+      finiteNumber(durationMs, 'Animation duration'), 0, 3000)
     if (duration === 0) {
       this.assignView(target)
       this.refresh()
@@ -902,8 +903,8 @@ class TerraGlobeRuntime {
       this.presentedSurface && this.presentedSurface.updateState && this.presentedSurface.updateState.meshRevision].join('|')
     if (signature === this.clearanceSignature) return false
     const clearance = this.options.minimumTerrainClearanceMeters === undefined
-      ? 2 : common.finiteNumber(this.options.minimumTerrainClearanceMeters, 'Terrain clearance')
-    common.invariant(clearance >= 0 && clearance <= 10000, 'Terrain clearance is invalid')
+      ? 2 : finiteNumber(this.options.minimumTerrainClearanceMeters, 'Terrain clearance')
+    invariant(clearance >= 0 && clearance <= 10000, 'Terrain clearance is invalid')
     let changed = false
     for (let pass = 0; pass < 2; ++pass) {
       const snapshot = cameraSnapshot(this.manifest, this.camera, {
@@ -957,8 +958,8 @@ class TerraGlobeRuntime {
   }
 
   applyZoomScale(value, name) {
-    const scale = common.finiteNumber(value, name || 'Zoom scale')
-    common.invariant(scale > 0, `${name || 'Zoom scale'} must be positive`)
+    const scale = finiteNumber(value, name || 'Zoom scale')
+    invariant(scale > 0, `${name || 'Zoom scale'} must be positive`)
     const limits = this.rangeLimits(), previous = this.camera.distance
     this.camera.distance = common.clamp(previous * scale, limits.minimum, limits.maximum)
     return this.camera.distance / previous
@@ -967,13 +968,13 @@ class TerraGlobeRuntime {
   applyInteraction(change) {
     const value = change || {}
     this.cancelAnimation()
-    const panX = common.finiteNumber(value.xPixels || 0,
+    const panX = finiteNumber(value.xPixels || 0,
       'Interaction pan X')
-    const panY = common.finiteNumber(value.yPixels || 0,
+    const panY = finiteNumber(value.yPixels || 0,
       'Interaction pan Y')
-    const headingDegrees = common.finiteNumber(
+    const headingDegrees = finiteNumber(
       value.headingDegrees || 0, 'Heading delta')
-    const tiltDegrees = common.finiteNumber(
+    const tiltDegrees = finiteNumber(
       value.tiltDegrees || 0, 'Tilt delta')
     const zoomChanged = value.zoomScale !== undefined && value.zoomScale !== 1
     if (panX || panY) {
@@ -988,9 +989,9 @@ class TerraGlobeRuntime {
         const height = this.budget.physicalHeight / dpr
         const anchorScale = 1 - 1 / effectiveScale
         this.applyPanPixels(
-          (common.finiteNumber(value.anchor.x, 'Zoom anchor X') - width / 2) *
+          (finiteNumber(value.anchor.x, 'Zoom anchor X') - width / 2) *
             anchorScale,
-          (common.finiteNumber(value.anchor.y, 'Zoom anchor Y') - height / 2) *
+          (finiteNumber(value.anchor.y, 'Zoom anchor Y') - height / 2) *
             anchorScale)
       }
     }
@@ -1041,8 +1042,8 @@ class TerraGlobeRuntime {
   panBy(change) {
     const value = change || {}
     this.cancelAnimation()
-    this.applyPanPixels(common.finiteNumber(value.xPixels, 'Pan X'),
-      common.finiteNumber(value.yPixels, 'Pan Y'))
+    this.applyPanPixels(finiteNumber(value.xPixels, 'Pan X'),
+      finiteNumber(value.yPixels, 'Pan Y'))
     this.scheduleCameraRefresh()
   }
 
@@ -1056,9 +1057,9 @@ class TerraGlobeRuntime {
       const height = this.budget.physicalHeight / dpr
       const anchorScale = 1 - 1 / effectiveScale
       this.applyPanPixels(
-        (common.finiteNumber(anchor.x, 'Zoom anchor X') - width / 2) *
+        (finiteNumber(anchor.x, 'Zoom anchor X') - width / 2) *
           anchorScale,
-        (common.finiteNumber(anchor.y, 'Zoom anchor Y') - height / 2) *
+        (finiteNumber(anchor.y, 'Zoom anchor Y') - height / 2) *
           anchorScale)
     }
     this.scheduleCameraRefresh()
@@ -1068,17 +1069,17 @@ class TerraGlobeRuntime {
     const value = change || {}
     this.cancelAnimation()
     this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
-      common.finiteNumber(value.headingDegrees || 0, 'Heading delta') *
+      finiteNumber(value.headingDegrees || 0, 'Heading delta') *
         DEGREES_TO_RADIANS)
     this.camera.tiltRadians = common.clamp(this.camera.tiltRadians -
-      common.finiteNumber(value.tiltDegrees || 0, 'Tilt delta') *
+      finiteNumber(value.tiltDegrees || 0, 'Tilt delta') *
         DEGREES_TO_RADIANS, MIN_TILT_RADIANS, MAX_TILT_RADIANS)
     this.scheduleCameraRefresh()
   }
 
   setTilt(tiltDegrees) {
-    const value = common.finiteNumber(tiltDegrees, 'Tilt')
-    common.invariant(value >= 0 && value <= 89.5,
+    const value = finiteNumber(tiltDegrees, 'Tilt')
+    invariant(value >= 0 && value <= 89.5,
       'Tilt is outside [0, 89.5]')
     this.cancelAnimation()
     this.camera.tiltRadians = -value * DEGREES_TO_RADIANS
@@ -1094,7 +1095,7 @@ class TerraGlobeRuntime {
   }
 
   retryFailed() {
-    common.invariant(!this.destroyed, 'Terra globe runtime is destroyed')
+    invariant(!this.destroyed, 'Terra globe runtime is destroyed')
     if (this.abi && this.abi.isWorker && this.abi.destroyed) {
       this.workerRecoveryCount = 0
       this.recoverWorker(new Error('Retry terrain Worker'))
@@ -1135,12 +1136,12 @@ class TerraGlobeRuntime {
   }
 
   setTargetDegrees(longitudeDegrees, latitudeDegrees) {
-    const longitude = common.finiteNumber(longitudeDegrees,
+    const longitude = finiteNumber(longitudeDegrees,
       'Target longitude')
-    const latitude = common.finiteNumber(latitudeDegrees, 'Target latitude')
-    common.invariant(longitude >= -180 && longitude <= 180,
+    const latitude = finiteNumber(latitudeDegrees, 'Target latitude')
+    invariant(longitude >= -180 && longitude <= 180,
       'Target longitude is outside [-180, 180]')
-    common.invariant(latitude >= -90 && latitude <= 90,
+    invariant(latitude >= -90 && latitude <= 90,
       'Target latitude is outside [-90, 90]')
     this.camera.longitudeDegrees = longitude
     this.camera.latitudeDegrees = latitude
@@ -1159,18 +1160,18 @@ class TerraGlobeRuntime {
     if (value.tiltDelta !== undefined) {
       this.camera.tiltRadians = common.clamp(
         this.camera.tiltRadians +
-          common.finiteNumber(value.tiltDelta, 'Tilt delta'),
+          finiteNumber(value.tiltDelta, 'Tilt delta'),
         MIN_TILT_RADIANS, MAX_TILT_RADIANS)
     }
     if (value.yawDelta !== undefined) {
       this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
-        common.finiteNumber(value.yawDelta, 'Yaw delta'))
+        finiteNumber(value.yawDelta, 'Yaw delta'))
     }
     this.scheduleCameraRefresh()
   }
 
   setTiltRadians(value) {
-    this.setTilt(-common.finiteNumber(value, 'Tilt') * RADIANS_TO_DEGREES)
+    this.setTilt(-finiteNumber(value, 'Tilt') * RADIANS_TO_DEGREES)
   }
 
   tilt45() {
@@ -1179,7 +1180,7 @@ class TerraGlobeRuntime {
 
   rotateYaw(delta) {
     this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
-      common.finiteNumber(delta, 'Yaw'))
+      finiteNumber(delta, 'Yaw'))
     this.scheduleCameraRefresh()
   }
 
@@ -1195,16 +1196,16 @@ class TerraGlobeRuntime {
 
   focusInitialTarget(rangeMeters) {
     const range = rangeMeters === undefined ? this.manifest.radius * 0.45 :
-      common.finiteNumber(rangeMeters, 'Focus range')
+      finiteNumber(rangeMeters, 'Focus range')
     const limits = this.rangeLimits()
-    common.invariant(range >= limits.minimum && range <= limits.maximum, 'Focus range is outside limits')
+    invariant(range >= limits.minimum && range <= limits.maximum, 'Focus range is outside limits')
     const target = this.options.initialTarget || {
       longitudeDegrees: 0,
       latitudeDegrees: 0
     }
-    this.camera.longitudeDegrees = common.finiteNumber(
+    this.camera.longitudeDegrees = finiteNumber(
       target.longitudeDegrees, 'Initial target longitude')
-    this.camera.latitudeDegrees = common.finiteNumber(
+    this.camera.latitudeDegrees = finiteNumber(
       target.latitudeDegrees, 'Initial target latitude')
     this.camera.distance = range
     this.camera.targetHeightMeters = target.heightMeters || 0
@@ -1772,7 +1773,7 @@ class TerraGlobeRuntime {
         responseType: 'arraybuffer',
         timeout: 15000
       })
-      common.invariant(task && task.promise,
+      invariant(task && task.promise,
         'Terrain request must return a cancellable promise')
     } catch (error) {
       this.handleTerrainFailure(key, request, revision, error)
@@ -1870,7 +1871,7 @@ class TerraGlobeRuntime {
         x: tile.column,
         y: tile.row
       })
-    common.invariant(common.isAllowedResourceUrl(url),
+    invariant(common.isAllowedResourceUrl(url),
       'Texture URL must use HTTPS or loopback HTTP')
     return url
   }
@@ -2039,7 +2040,7 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
       : 1
     this.defaultTiltRadians = this.options.initialTiltRadians === undefined
       ? -Math.PI / 4
-      : common.finiteNumber(this.options.initialTiltRadians,
+      : finiteNumber(this.options.initialTiltRadians,
         'Initial planar tilt')
     this.renderMode = this.options.renderMode === 'height' ? 'height' : 'texture'
   }
@@ -2084,24 +2085,24 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
   }
 
   normalizeView(view) {
-    common.invariant(view && typeof view === 'object', 'ViewState is required')
-    common.invariant(!view.schema || view.schema === 'terra.view-state.v2',
+    invariant(view && typeof view === 'object', 'ViewState is required')
+    invariant(!view.schema || view.schema === 'terra.view-state.v2',
       'ViewState schema is unsupported')
-    common.invariant(!view.mode || view.mode === 'planar',
+    invariant(!view.mode || view.mode === 'planar',
       'ViewState mode must be planar')
     const target = view.target || {}
-    const x = common.finiteNumber(target.x, 'View target X')
-    const y = common.finiteNumber(target.y, 'View target Y')
-    common.invariant(x >= this.manifest.minimumU &&
+    const x = finiteNumber(target.x, 'View target X')
+    const y = finiteNumber(target.y, 'View target Y')
+    invariant(x >= this.manifest.minimumU &&
       x <= this.manifest.maximumU && y >= this.manifest.minimumV &&
       y <= this.manifest.maximumV,
     'View target is outside planar bounds')
     const limits = this.rangeLimits()
-    const rangeMeters = common.finiteNumber(view.rangeMeters, 'View range')
-    common.invariant(rangeMeters >= limits.minimum &&
+    const rangeMeters = finiteNumber(view.rangeMeters, 'View range')
+    invariant(rangeMeters >= limits.minimum &&
       rangeMeters <= limits.maximum, 'View range is outside runtime limits')
-    const tiltDegrees = common.finiteNumber(view.tiltDegrees, 'View tilt')
-    common.invariant(tiltDegrees >= 0 && tiltDegrees <= 89.5,
+    const tiltDegrees = finiteNumber(view.tiltDegrees, 'View tilt')
+    invariant(tiltDegrees >= 0 && tiltDegrees <= 89.5,
       'View tilt is outside [0, 89.5]')
     return {
       schema: 'terra.view-state.v2',
@@ -2110,10 +2111,10 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
         x,
         y,
         heightMeters: target.heightMeters === undefined ? 0 :
-          common.finiteNumber(target.heightMeters, 'View target height')
+          finiteNumber(target.heightMeters, 'View target height')
       },
       rangeMeters,
-      headingDegrees: wrapDegrees(common.finiteNumber(
+      headingDegrees: wrapDegrees(finiteNumber(
         view.headingDegrees, 'View heading')),
       tiltDegrees
     }
@@ -2198,7 +2199,7 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
   }
 
   setRenderMode(mode) {
-    common.invariant(mode === 'texture' || mode === 'height',
+    invariant(mode === 'texture' || mode === 'height',
       'Planar render mode is unsupported')
     this.renderMode = mode
     if (this.renderer && typeof this.renderer.setMode === 'function') {
@@ -2211,7 +2212,7 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
   textureUrl(tile) {
     if (this.textureUrlResolver) {
       const resolved = this.textureUrlResolver(tile)
-      common.invariant(typeof resolved === 'string' && resolved.length > 0,
+      invariant(typeof resolved === 'string' && resolved.length > 0,
         'Planar texture URL resolver returned an empty URL')
       return resolved
     }

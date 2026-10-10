@@ -250,7 +250,7 @@ async function loadAllImages(canvas, startIndex) {
   return index
 }
 
-async function testWorkerFinePresentationContinuity(handoverOnly = false) {
+async function testWorkerFinePresentationContinuity(handoverOnly = false, nestedGoals = false) {
   const canvas = new FakeCanvas(new FakeGl())
   canvas.width = canvas.height = 1024
   const receipts = []
@@ -288,14 +288,22 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false) {
       renderer.options.textureClock = () => clock
       renderer.options.workerPlanning = true
       const oldSurface = renderer.displaySurface
+      const imageStart = canvas.images.length
       const nextTarget = Object.assign({}, target, {resourceId: 52})
+      const neighbor = Object.assign({}, nextTarget, {resourceId: 53,
+        texture: Object.assign({}, nextTarget.texture, {column: 5})})
       renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
-        [nextTarget, coverage], new Map([[51, resource], [52, resource]]), indices, {meshRevision: 2})
+        (nestedGoals ? [nextTarget, neighbor] : [nextTarget]).concat(coverage),
+        new Map([[51, resource], [52, resource], [53, resource]]), indices, {meshRevision: 2})
       renderer.processUploads(Infinity)
       const coarseTarget = renderer.rootImageryDraw(renderer.current.draws[0])
-      renderer.setImageryPlan(2, {draws: [coarseTarget], levels: new Set(), quality: {
+      const planned = nestedGoals ? [Object.assign({}, coarseTarget, {
+        texture: require('../../sdk/js/imagery/terra_texture_tiles').parentTextureTile(coarseTarget.sourceTexture)}),
+        renderer.rootImageryDraw(renderer.current.draws[1])] : [coarseTarget]
+      renderer.setImageryPlan(2, {draws: planned, levels: new Set(), quality: {
         planningComplete: true, cameraCurrent: true, coarsening: false, targetPixelError: 1.25}},
-        [{resourceId: 52, pixelsPerUv: 1, visible: true, centerDistance: 0}])
+        [52,53].map(resourceId => ({resourceId, pixelsPerUv: 1, visible: true, centerDistance: 0})))
+      if (nestedGoals) await loadAllImages(canvas, imageStart)
       renderer.render()
       assert.strictEqual(renderer.displaySurface, oldSurface,
         'Coarse geometry replaced the display mesh before its texture fade')
@@ -308,6 +316,22 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false) {
         'Coarse geometry did not take over after old-mesh texture handover')
       assert.strictEqual(renderer.geometry.get(nextTarget.geometryKey).partitions.size, 0,
         'The new coarse mesh reconstructed the retiring fine texture cells')
+      if (nestedGoals) {
+        // Both fragments intersect the same world cell but demand nested
+        // images. Their submission order must not choose a different fade.
+        for (let i=0; i<4; ++i) {
+          renderer.renderDraws.reverse()
+          clock += 201
+          renderer.render()
+        }
+        const key = require('../../sdk/js/core/terra_globe_common').textureKeyString
+        const shared = renderer.presentation.cells.get(key(planned[0].texture))
+        assert(shared && key(shared.a) === key(planned[0].texture) && key(shared.b) === key(planned[0].texture),
+          'Shared cell presentation followed the coarser fragment or oscillated with draw order: ' +
+            JSON.stringify(Array.from(renderer.presentation.cells.values())))
+        assert.strictEqual(receipts.filter(sequence => sequence === 2).length, 1,
+          'Nested handoff did not produce exactly one real submission receipt')
+      }
       return
     }
     assert(renderer.stats().quality.resolvedLevelMinimum > 0)
@@ -907,6 +931,7 @@ async function main() {
   await testPartitionPriorityAndCancellation()
   await testWorkerFinePresentationContinuity()
   await testWorkerFinePresentationContinuity(true)
+  await testWorkerFinePresentationContinuity(true, true)
   await testCoarseGeometryAdmission()
   await testSameCameraDemandContinuity()
   await testPanPartitionCoverage()

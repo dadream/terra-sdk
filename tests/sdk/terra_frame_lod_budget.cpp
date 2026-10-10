@@ -174,6 +174,12 @@ int main() {
   require(limited.limited_by_capacity && limited.feasible_threshold == threshold &&
               limited.node_count <= budget.maximum_node_count,
           "local admission lost the requested terrain precision or exceeded capacity");
+  const auto parked = bounded.update_step(threshold, camera.snapshot(), bounded_data.state, budget);
+  require(parked.converged && parked.limited_by_capacity && !parked.budget_exhausted &&
+              parked.change_count == 0U && parked.priority_update_count == 0U &&
+              visible_keys(parked) == visible_keys(limited) &&
+              parked.record_requests.size() == limited.record_requests.size(),
+          "an unchanged capacity limit lost its retained demand or quality state");
   const auto limited_visible = visible_keys(limited);
   budget.maximum_node_count = 65536U;
   const auto resumed = settle(bounded, threshold, camera.snapshot(), bounded_data, budget);
@@ -200,5 +206,34 @@ int main() {
   const auto reported = settle(grazing_model, threshold, camera.snapshot(), grazing_data, budget);
   require(reported.complete && reported.feasible_threshold == threshold && reported.node_count > 8U,
           "a camera inside conservative bounds stopped data-ready local refinement");
+
+  // Reclaim a settled graph without moving the camera. The previous round's
+  // protected dependency splits must become eligible when capacity changes.
+  // Repeating shrink/grow at tiny work budgets exercises shared child fragments
+  // and interrupted priority scans; validate against the returned cut, not the
+  // scheduler's private accounting.
+  terra::frame::cylindrical_lod_controller resizing;
+  resizing.configure(radius, 64U, 30U, 65536U);
+  resources resizing_data;
+  for (std::size_t round = 0; round < 6U; ++round) {
+    budget.maximum_priority_update_count = 3U;
+    budget.maximum_change_count = 1U;
+    budget.maximum_node_count = round % 2U ? 96U : 1024U;
+    budget.maximum_visible_fragment_count = round % 2U ? 40U : 128U;
+    budget.maximum_split_count = round % 2U ? 24U : 256U;
+    const auto cut = settle(resizing, threshold, camera.snapshot(), resizing_data, budget);
+    std::size_t fragments = 16U;
+    for (const auto& patch : cut.patches) {
+      if (patch.visible) fragments += (patch.has_fragment(0U) ? 1U : 0U) +
+                                     (patch.has_fragment(1U) ? 1U : 0U);
+    }
+    require(fragments <= budget.maximum_visible_fragment_count,
+            "repeated capacity change lost visible-fragment accounting");
+    require(cut.node_count - cut.patches.size() <= budget.maximum_split_count &&
+                cut.node_count <= budget.maximum_node_count,
+            "same-view capacity reclamation stalled or lost split accounting");
+    if (round % 2U == 0U) require(cut.node_count > 96U,
+        "restored capacity did not resume the retained fine demand");
+  }
   return 0;
 }
