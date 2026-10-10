@@ -3,9 +3,11 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
 const {TerrainWorkerHost, install} = require('../../adapters/wasm/terra_worker_host')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {holdMeshes, ownMeshWork} = require('../../sdk/js/resources/mesh_ownership')
 
 function packet(sequence, ids, added = ids) {
-  return {frame: {sequence}, draws: ids.map(resourceId => ({resourceId})),
+  return {frame: {sequence}, draws: ids.map(resourceId => ({resourceId, vertexCount: 3})),
     indices: new Uint16Array([0, 1, 2]), additions: added.map(resourceId => ({resourceId,
       positions: new Float32Array(9), textureUv: new Float32Array(6)}))}
 }
@@ -16,7 +18,7 @@ function fixture() {
   return frames
 }
 const ids = map => Array.from(map.keys()).sort((a, b) => a - b)
-const retained = values => values.map(resourceId => ({resourceId}))
+const retained = values => values.map(resourceId => ({resourceId, vertexCount: 3}))
 const deferred = () => {
   let resolve, reject
   const promise = new Promise((a, b) => {resolve = a; reject = b})
@@ -48,15 +50,15 @@ function testAdmission() {
     getMeshResources: () => next.draws,
     copyMeshResource(draw) {
       if (draw.resourceId === 3) throw new Error('mesh copy failed')
-      return next.additions.find(value => value.resourceId === draw.resourceId)
+      return Object.assign({}, next.additions.find(value => value.resourceId === draw.resourceId))
     },
     getIndices() { throw new Error('Existing indices should be reused') }
   }
   assert.throws(() => frames.read(abi, 1, {}), /mesh copy failed/)
   unchanged()
   let copies = 0
-  abi.copyMeshResource = draw => { ++copies; return next.additions.find(value => value.resourceId === draw.resourceId) }
-  next.draws.push({resourceId: 2})
+  abi.copyMeshResource = draw => { ++copies; return Object.assign({}, next.additions.find(value => value.resourceId === draw.resourceId)) }
+  next.draws.push({resourceId: 2, vertexCount: 3})
   const accepted = frames.read(abi, 1, {})
   assert.strictEqual(copies, 2, 'Repeated draws copied the same resource again')
   assert.strictEqual(accepted.resources.get(1), mesh)
@@ -68,6 +70,24 @@ function testAdmission() {
 
 async function main() {
   testAdmission()
+  const ledger = new ResourceLedger(60), bounded = new MeshFrames(ledger)
+  const source = packet(1, [1,2]), initial = packet(1, [1])
+  let copies = 0
+  const producer = {updateStep: () => source.frame, getUpdateState: () => ({}),
+    getMeshResources: () => source.draws, getIndices: () => source.indices, getRequests: () => [],
+    copyMeshResource(draw) { ++copies; return Object.assign({}, source.additions.find(r => r.resourceId === draw.resourceId)) }}
+  assert.throws(() => bounded.read(producer, 1), error => error.status === 9)
+  assert.strictEqual(copies, 0, 'Direct Wasm copied part of a refused publication')
+  assert.strictEqual(ledger.bytes, 0)
+  bounded.adopt(initial); bounded.present(1)
+  const release = holdMeshes(bounded.resources.values())
+  const work = ownMeshWork((function* () {yield 1; throw new Error('work failed')})(), bounded.resources.values())
+  bounded.clear()
+  assert.strictEqual(ledger.stats().retiredBytes, 60)
+  release(); release()
+  assert.strictEqual(ledger.bytes, 60)
+  work.next(); assert.throws(() => work.next(), /work failed/)
+  assert.strictEqual(ledger.bytes, 0, 'Failed immutable work leaked retired input')
   const frames = fixture(), candidate = frames.candidate
   const snapshot = frames.presented
   for (const [sequence, resources] of [[1, [1]], [2, [1, 99]],

@@ -303,6 +303,7 @@ class TerraGlobeRuntime {
     this.failedRequests = new Map()
     this.failureExpiry = new Map()
     this.resourceLedger = new ResourceLedger()
+    this.releaseMeshListener = this.resourceLedger.subscribe(() => this.retryMeshCapacity())
     this.recordCache = new common.ResourceCache({
       ledger: this.resourceLedger, owner: 'record-cache',
       maximumEntries: this.options.maximumRecordEntries || 256,
@@ -324,14 +325,14 @@ class TerraGlobeRuntime {
     this.camera = null
     this.lastFrame = null
     this.lastSurface = null
-    this.meshFrames = new MeshFrames()
+    this.meshFrames = new MeshFrames(this.resourceLedger)
     this.meshReceipts = new MeshReceipts(this.meshFrames, () => this.abi,
       error => this.diagnostic('mesh_retention_failed', {message: error.message}))
     this.terrainEpoch = new TerrainEpoch()
     this.presentedFrame = null
     this.presentedSurface = null
     this.supersededCandidateCount = 0
-    this.nativeMeshCapacityBlocked = false
+    this.meshCapacityBlocked = false
     this.renderedSurface = null
     this.renderedSurfaceRevision = 0
     this.lastError = ''
@@ -1508,14 +1509,11 @@ class TerraGlobeRuntime {
         if (packet.superseded) { this.refreshPending = true; return }
         if (this.paused) {
           await this.abi.discardFrame(packet.frame.sequence)
+          this.meshFrames.discard(packet.frame.sequence)
           this.refreshPending = true
           return
         }
-        try { meshFrame = this.meshFrames.adopt(packet) }
-        catch (error) {
-          await this.abi.discardFrame(packet.frame.sequence)
-          throw error
-        }
+        meshFrame = packet
         // Selection and presentation have separate cameras. A late immutable
         // model still advances terrain and I/O; it never moves the live camera.
         if (packet.selectionViewRevision !== this.abi.viewRevision) this.refreshPending = true
@@ -1558,7 +1556,7 @@ class TerraGlobeRuntime {
         monotonicNow() - phaseStartedAt)
       this.cameraPreviewDirty = meshFrame.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : revision)
       this.syncTerrainRequests(requests)
-      this.nativeMeshCapacityBlocked = false
+      this.meshCapacityBlocked = false
       this.lastError = ''
       this.consecutiveRefreshFailures = 0
       recordTiming(this.performanceStats.fullUpdate,
@@ -1574,13 +1572,16 @@ class TerraGlobeRuntime {
         monotonicNow() - startedAt)
       this.terrainEpoch.clear()
       if (error.status === 9) {
-        this.nativeMeshCapacityBlocked = true
+        this.meshCapacityBlocked = true
+        this.meshCapacityRevision = error.capacityRevision === undefined
+          ? this.resourceLedger.availabilityRevision : error.capacityRevision
         this.lastError = ''
         this.syncTerrainRequests(error.requests || [])
         this.diagnostic('terrain_mesh_capacity_pending', {})
         this.publishState()
         return
       }
+      this.meshCapacityBlocked = false
       this.lastError = common.redactSensitiveText(error.message || String(error))
       this.diagnostic('runtime_refresh_failed', { message: this.lastError })
       this.consecutiveRefreshFailures += 1
@@ -1591,12 +1592,20 @@ class TerraGlobeRuntime {
     } finally {
       if (held) this.renderer.releaseCandidate(held, discarded)
       this.refreshing = false
+      this.retryMeshCapacity()
       if (this.imageryRefreshPending) this.refreshImagery()
       if (this.refreshPending) {
         this.refreshPending = false
         this.scheduleRefresh()
       }
     }
+  }
+
+  retryMeshCapacity() {
+    if (!this.meshCapacityBlocked || this.destroyed || this.paused || this.refreshing ||
+        this.meshCapacityRevision === this.resourceLedger.availabilityRevision) return
+    this.meshCapacityRevision = this.resourceLedger.availabilityRevision
+    this.scheduleRefresh()
   }
 
   async advanceTerrain() {
@@ -1952,7 +1961,7 @@ class TerraGlobeRuntime {
 
   state() {
     const renderer = this.renderer ? this.renderer.stats() : null
-    if (this.nativeMeshCapacityBlocked && renderer && renderer.quality) {
+    if (this.meshCapacityBlocked && renderer && renderer.quality) {
       renderer.quality = Object.assign({}, renderer.quality, {state: 'limited', ready: false,
         settled: false, limitationReasons: (renderer.quality.limitationReasons || []).concat('terrain-memory')})
     }
@@ -1979,7 +1988,7 @@ class TerraGlobeRuntime {
       resources: this.lastSurface && this.lastSurface.updateState || null,
       resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
-        nativeMeshCapacityBlocked: this.nativeMeshCapacityBlocked,
+        meshCapacityBlocked: this.meshCapacityBlocked,
         supersededCandidateCount: this.supersededCandidateCount,
         retiredMeshCount: this.meshFrames.retiredCount,
         retiredMeshArrayBytes: this.meshFrames.retiredBytes,
@@ -2055,6 +2064,7 @@ class TerraGlobeRuntime {
     }
     this.paused = false
     this.frameClock.setPaused(false)
+    this.retryMeshCapacity()
     this.scheduler.resume()
     if (this.renderer.setPaused) this.renderer.setPaused(false)
     // Resuming model work may only advance a held candidate. Its display
@@ -2074,6 +2084,7 @@ class TerraGlobeRuntime {
     this.cancelInteractionRefresh()
     this.cancelTerrainRefresh()
     this.destroyed = true
+    this.releaseMeshListener()
     this.frameClock.destroy()
     this.scheduler.clear()
     this.terrainRetryTimers.forEach(timer => clearTimeout(timer))

@@ -14,7 +14,7 @@ LOG_FILE="${ROOT_DIR}/viewer_verify_output/miniprogram_wasm_verify.log"
 
 bash "${ROOT_DIR}/scripts/check_desktop_oracle.sh"
 bash "${ROOT_DIR}/scripts/build_wasm_image.sh"
-node "${ROOT_DIR}/scripts/stage_sdk_js.js" "${ROOT_DIR}/apps/miniprogram/vendor/terra"
+node "${ROOT_DIR}/scripts/stage_sdk_js.js" "${ROOT_DIR}/apps/miniprogram/vendor/terra" miniprogram
 rm -rf "${PACKAGE_DIR}"
 mkdir -p "${BUILD_DIR}" "${PACKAGE_DIR}/include/terra/c_api" \
   "${PACKAGE_DIR}/wasm" \
@@ -201,6 +201,9 @@ set +e
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" node tests/js/mesh_receipts_test.js
 
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/mesh_transfer_test.js
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
@@ -322,7 +325,7 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 # must not change public properties, scheduling or rendering.
 for contract in terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
-  terra_worker_scheduling terra_globe_runtime resource_cache texture_reservation surface_replacement mesh_receipts; do
+  terra_worker_scheduling terra_globe_runtime resource_cache texture_reservation surface_replacement mesh_receipts mesh_transfer; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"
@@ -332,8 +335,12 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 
 wasm_sha256=$(sha256sum "${PACKAGE_DIR}/wasm/terra_sdk.wasm" | awk '{print $1}')
 core_size=${wasm_size}
+while IFS= read -r core_file; do
+  core_size=$((core_size + $(stat -c %s "${PACKAGE_DIR}/${core_file}")))
+done < <(node -e 'for (const file of require(process.argv[1])) console.log(file)' "${PACKAGE_DIR}/miniprogram_files.json")
+all_platform_size=$((wasm_size + $(stat -c %s "${PACKAGE_DIR}/terra_worker.js")))
 while IFS= read -r -d '' core_file; do
-  core_size=$((core_size + $(stat -c %s "${core_file}")))
+  all_platform_size=$((all_platform_size + $(stat -c %s "${core_file}")))
 done < <(find "${PACKAGE_DIR}/sdk" "${PACKAGE_DIR}/adapters" -type f -name '*.js' -print0)
 
 if [ "${core_size}" -gt "${MAX_CORE_SIZE}" ]; then
@@ -347,6 +354,8 @@ cat > "${PACKAGE_DIR}/release_manifest.json" <<JSON
   "c_abi_version": 11,
   "wasm_size": ${wasm_size},
   "core_size": ${core_size},
+  "worker_size": $(stat -c %s "${PACKAGE_DIR}/terra_worker.js"),
+  "all_platform_size": ${all_platform_size},
   "wasm_sha256": "${wasm_sha256}",
   "credentials_included": false,
   "terrain_data_included": false

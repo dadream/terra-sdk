@@ -83,8 +83,10 @@ it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
 formats and the deployed upstream data services remain unchanged. The unified
 model was introduced in ABI 4; ABI 5 adds independent model
 advancement, ABI 6 adds resident terrain queries, ABI 7 adds
-target elevation and an eye-to-target range contract, and the current ABI 8 adds
-local mesh retirement after successful submission. Development
+target elevation and an eye-to-target range contract, and ABI 8 adds
+local mesh retirement after successful submission. The current ABI 11 adds native
+mesh-payload admission; Worker protocol v6 adds shared admission for JS mesh copies.
+Development
 interfaces are replaced without old-ABI compatibility.
 
 The frame scheduler receives an opaque physical resource key from the imagery
@@ -1885,3 +1887,85 @@ All test browsers, processes, containers, profiles and temporary display were
 removed and checked through local control-plane state. The manual systemd user
 service remains active with linger enabled; no deployment to 49 occurred.
 Evidence: `viewer_verify_output/native_mesh_20261011_0615/`. P0–P4 remain open.
+
+## Shared mesh-copy admission and platform packaging (2026-10-11)
+
+Worker protocol v6 separates selection from materialization. A descriptor reply
+contains the unique resources missing in the Worker; the UI reserves both those
+arrays and its own missing copies in the same ledger used by caches and GPU
+partition outputs. Only then may the Worker copy native position/UV data and
+transfer the UI copy. Intermediate native selection batches do not copy meshes.
+Direct Wasm follows the same reserve-before-copy order. ABI 11 remains unchanged.
+
+`mesh_ownership` gives each allocation one lease and explicit borrowers. Frame
+retirement cannot erase bytes retained by renderer/query snapshots, queued uploads,
+GPU cache entries, measurement/partition jobs or boundary replacement scans. Completion,
+cancellation and failure release each borrower once. A Worker crash releases
+remote credit; retained UI arrays continue to be charged. Capacity rejection
+preserves the display and parks; availability changes wake the normal coordinator.
+This avoids allocating the copies before discovering that the shared budget is
+already exhausted. It does not yet guarantee progress with a minimal budget.
+
+The scope is position/UV array payload, not total process memory. Native payload
+uses a separate limit; model metadata, indices, scratch, network copies and
+auxiliary GL allocations remain separate work. Indirect CPU release through an
+evicted GPU cache entry is not predicted by the ledger's victim plan, so its
+admission may be conservative. Native/shared capacity negotiation, local progress
+for large dependent replacement groups and bounded inner loops remain open.
+
+The Mini Program dependency graph excludes Worker execution modules. The full
+distribution contains an independent `terra_worker.js`, which the browser gate
+executes directly. `miniprogram_files.json` describes the exact staged Mini
+Program graph; the existing 512-KiB gate applies to that graph plus Wasm. Worker
+and all-platform sizes are reported separately. This is a platform packaging
+change, not a claim that the combined distribution fits the Mini Program limit.
+
+The first browser gate exposed an upload-queue ownership bug: after a candidate
+retired, a queued allocation could outlive it while a new allocation with the
+same immutable content ID entered a later frame. Queue deduplication retained the
+old reference without retaining its lease. The queue now owns its payload until
+GPU cache commit or cancellation, including retries; resetting or filtering the
+queue releases its borrowers. A deterministic same-ID reentry contract covers
+both completion and cancellation. The failed browser evidence is retained under
+`viewer_verify_output/mesh_credit_20261011_0658/first_browser_failure.json`.
+
+The current architecture review and ordered remaining work are maintained in the
+opening section of `SDK_PRODUCTIZATION_PLAN.md`, including the desktop mechanisms
+worth retaining, Web-specific limits, near-ground navigation, filtering/depth
+validation, public TypeScript gaps and separate scenario acceptance.
+
+Validation: the full native build passed 16 CTests with zero warnings; final
+baseline, SDK 27-test suite, native/Wasm parity, installed consumers, desktop
+viewer/nav3d checks and the release/package/site gates passed. The browser ran
+181 checks in 184.904 seconds against the distributed minified Worker. The first
+rapid-zoom observation ended on a current-view measurement before a coarse result;
+the check now waits for both within the same original four-second deadline. Final
+evidence records three coarse updates and current-view imagery after 79ms.
+Mini Program core is 508,009 bytes, the standalone Worker 102,084 bytes and the
+combined platform payload 633,147 bytes. Wasm remains 177,849 bytes with the ABI 11
+SHA-256 recorded in the preceding increment.
+
+Port 18766 served matching source browser/Worker and verified Wasm artifacts.
+Real-Tianditu roam/flight/oblique replays published 24/5/9 terrain candidates with
+zero blank/missing state samples; ten candidates were superseded across replay
+and settling. A one-byte native budget preserved display and sequence, refused
+once and resumed after restoration. The 297 managed-memory samples summed to
+their explicit owners and remained within their contemporaneous limits. Final
+high-water was 176,160,254 of 176,160,768 bytes; final retained host payload
+included 13,556,400 retired bytes still borrowed by other owners. This broader
+accounting cannot be compared directly with earlier cache-only totals.
+
+Remaining latency is significant: selection caught up in 1.685 seconds and
+imagery then took 17.973 seconds to reach 1.2177px against 1.25px. Terrain remained
+budget-limited. Camera-to-submit P95 was 63.0/56.1/60.7ms, with a 607ms flight
+maximum; maximum submission wait was 612.1ms. Handoff maxima were
+1.052/2.217/2.218 seconds. No allocation, retention or refresh errors were recorded.
+Resource timings observed 61 HTTP errors among 682 terrain requests (two unknown
+statuses), and no known HTTP errors among 444 imagery requests (three unknown).
+These software-GL and variable-upstream observations do not establish an overall
+performance gain or industrial readiness, nor prove pixel continuity.
+
+The user service remains active with linger enabled. All test browsers, clients,
+containers, profiles and the temporary display were closed and checked through
+local control-plane state. No deployment to 49 occurred. Evidence is under
+`viewer_verify_output/mesh_credit_20261011_0658/`; P0–P4 remain open.

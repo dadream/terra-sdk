@@ -2,6 +2,7 @@ const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store
 const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
 const { createReplacementTask } = require('../../sdk/js/terrain/surface_replacement')
 const { renderedSurface } = require('../../sdk/js/terrain/rendered_surface')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
@@ -702,6 +703,7 @@ class TerraWebGlRenderer {
     this.interactionActive = false
     this.debugOptions = { textureState: false, webglErrors: false }
     this.geometryPinnedKeys = new Set()
+    this.meshHolds = new Map()
     this.qualityStats = {
       targetPixelError: this.options.imageryPixelError || 1.25,
       measuredMaxPixelError: 0,
@@ -1315,6 +1317,7 @@ class TerraWebGlRenderer {
     job.cpuLease = allowance && this.resourceLedger.reserve('partition-output', allowance)
     if (!job.cpuLease) { this.blockPartitionJob(job); return }
     job.cpuBytes = allowance
+    job.releaseMesh = holdMeshes([job.geometry.resource])
     this.partitionCpuBytes += allowance
     job.startedAt = monotonicNow()
     recordTiming(this.performanceStats.partitionQueueWait, job.startedAt - job.cells[0].queuedAt)
@@ -1383,6 +1386,7 @@ class TerraWebGlRenderer {
     if (!job.cpuLease) return
     this.partitionCpuBytes -= job.cpuBytes
     job.cpuLease.release(); job.cpuLease = null; job.cpuBytes = 0
+    job.releaseMesh()
     job.parts = null
   }
 
@@ -1781,6 +1785,7 @@ class TerraWebGlRenderer {
   }
 
   updateGeometryPins() {
+    this.updateMeshHolds()
     const previousPins = this.geometryPinnedKeys
     const pinned = new Set()
     if (this.displaySurface && this.displaySurface.current) {
@@ -1812,6 +1817,21 @@ class TerraWebGlRenderer {
       this.partitionNotifiedRevision = this.partitionAdmissionRevision
       this.options.onImageryCapacityChange()
     }
+  }
+
+  updateMeshHolds() {
+    const resources = new Set()
+    ;[this.current && this.current.meshResources,
+      this.displaySurface && this.displaySurface.current.meshResources,
+      this.renderedSurface && this.renderedSurface.resources].forEach(map => {
+      if (map) map.forEach(resource => resources.add(resource))
+    })
+    resources.forEach(resource => {
+      if (!this.meshHolds.has(resource)) this.meshHolds.set(resource, holdMeshes([resource]))
+    })
+    this.meshHolds.forEach((release, resource) => {
+      if (!resources.has(resource)) { this.meshHolds.delete(resource); release() }
+    })
   }
 
   ensureCurrentGeometryQueued() {
@@ -2126,7 +2146,7 @@ class TerraWebGlRenderer {
     this.handoff.clear()
     this.current = null
     this.presentedSequence = null
-    this.uploadQueue = []
+    this.clearGeometryUploads()
     this.partitionGeneration += 1
     this.clearPartitionWork()
     this.measurements.clear()
@@ -2603,6 +2623,7 @@ class TerraWebGlRenderer {
   submitDraws(surface) {
     if (this.renderedSurface === surface) return
     this.renderedSurface = surface
+    this.updateMeshHolds()
     if (this.options.onDrawsSubmitted) this.options.onDrawsSubmitted(surface)
   }
 
@@ -2749,11 +2770,21 @@ class TerraWebGlRenderer {
       const localPositions = resource.positions, localUv = resource.textureUv
       const model = resource.model || surfacePlan.prepareSurface(localPositions, localUv,
         this.current.indices, draw.firstIndex, draw.indexCount)
-      additions.push({ key, resourceId: draw.resourceId, positions: localPositions, uv: localUv, model })
+      additions.push({ key, resourceId: draw.resourceId, resource, positions: localPositions, uv: localUv, model })
       queued.add(key)
     }
-    this.uploadQueue = this.uploadQueue.filter((item) => wanted.has(item.key))
+    this.uploadQueue = this.uploadQueue.filter(item => {
+      if (wanted.has(item.key)) return true
+      item.releaseMesh()
+      return false
+    })
+    additions.forEach(item => { item.releaseMesh = holdMeshes([item.resource]) })
     this.uploadQueue.push(...additions)
+  }
+
+  clearGeometryUploads() {
+    this.uploadQueue.forEach(item => item.releaseMesh())
+    this.uploadQueue = []
   }
 
   processUploads(uploadDeadline) {
@@ -2763,6 +2794,7 @@ class TerraWebGlRenderer {
     while (this.uploadQueue.length && monotonicNow() <= deadline) {
       const item = this.uploadQueue.shift()
       if (this.geometry.has(item.key)) {
+        item.releaseMesh()
         continue
       }
       const bytes = item.positions.byteLength + item.uv.byteLength
@@ -2781,6 +2813,8 @@ class TerraWebGlRenderer {
       const gl = this.gl
       const asset = {
         key: item.key,
+        resource: item.resource,
+        releaseMesh: item.releaseMesh,
         positionBuffer: null,
         uvBuffer: null,
         positions: item.positions,
@@ -2794,12 +2828,14 @@ class TerraWebGlRenderer {
           uvBuffer: resources.buffer(gl.ARRAY_BUFFER, item.uv)
         }), buffers => {
         Object.assign(asset, buffers)
-        return reservation.commit(asset)
+        const committed = reservation.commit(asset)
+        if (!committed) asset.releaseMesh()
+        return committed
       }, () => {
         reservation.cancel()
         if (!this.contextLost && !this.destroyed && this.currentGeometryKeys().has(item.key)) {
           this.uploadQueue.unshift(item)
-        }
+        } else asset.releaseMesh()
       })
       if (!accepted) break
     }
@@ -2893,7 +2929,7 @@ class TerraWebGlRenderer {
       this.contextLost = false
       this.partitionBudgetLimited = false
       this.geometryBudgetLimited = false
-      this.uploadQueue = []
+      this.clearGeometryUploads()
       this.displaySurface = null
       // GPU handles are lost, but the pinned image content and presentation
       // history are still valid. Release that history after uploads and the
@@ -2917,6 +2953,7 @@ class TerraWebGlRenderer {
   }
 
   disposeGeometry(value) {
+    if (value && value.releaseMesh) value.releaseMesh()
     if (!value || !this.gl) {
       return
     }
@@ -2945,7 +2982,9 @@ class TerraWebGlRenderer {
     this.clearPartitionWork()
     this.textures.destroy()
     this.geometry.clear()
-    this.uploadQueue = []
+    this.meshHolds.forEach(release => release())
+    this.meshHolds.clear()
+    this.clearGeometryUploads()
     if (this.canvas && typeof this.canvas.removeEventListener === 'function') {
       this.canvas.removeEventListener('webglcontextlost', this.handleContextLost)
       this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored)

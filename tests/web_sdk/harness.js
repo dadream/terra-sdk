@@ -839,10 +839,14 @@
       resources.textures.bytes + resources.textures.reservedBytes +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
       resources.performance.partitionCpuBytes
-    check(`${name}_memory_ownership`, memory.bytes === accounted &&
+    const meshBytes = ['mesh-host', 'mesh-worker', 'mesh-transfer'].reduce((n, owner) => {
+      const value = memory.owners[owner]
+      return n + (value ? value.reserved + value.resident + value.retired : 0)
+    }, 0)
+    check(`${name}_memory_ownership`, memory.bytes === accounted + meshBytes &&
       memory.bytes === memory.reservedBytes + memory.residentBytes + memory.retiredBytes &&
       memory.bytes <= memory.maximumBytes,
-      `${memory.bytes}/${memory.maximumBytes} managed payload bytes; owners sum to ${accounted}`)
+      `${memory.bytes}/${memory.maximumBytes} managed payload bytes; owners sum to ${accounted + meshBytes}`)
     const history = state.performance.workerMeasurementHistory
     check(`${name}_measurement_history`, history && history.views <= 3 &&
       history.numericPayloadBytes <= history.maximumNumericPayloadBytes,
@@ -1242,7 +1246,11 @@
         }
       }
       finalMotionAt = performance.now()
-      await waitFor('latest scale coverage', () => latestZoomRevision === runtime.abi.viewRevision, 4000)
+      // A current-view measurement may precede the asynchronous coarse cut.
+      // Both guarantees share the original deadline; observing the first one
+      // must not prematurely end observation of the other.
+      await waitFor('latest scale coverage and coarsening', () =>
+        latestZoomRevision === runtime.abi.viewRevision && coarseUpdates > 0, 4000)
     } finally { runtime.abi.planImagery = zoomPlanner }
     check('rapid_zoom_latest_imagery', Math.max(0,latestZoomAt-finalMotionAt) < 4000,
       `Latest camera received usable imagery after ${Math.round(Math.max(0,latestZoomAt-finalMotionAt))}ms`)

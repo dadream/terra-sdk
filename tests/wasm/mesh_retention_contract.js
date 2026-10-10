@@ -18,7 +18,7 @@ module.exports = async function verifyRetention(abi, worker) {
   abi.setPlanarTarget(600, 400); abi.setViewport(640, 360, Math.PI / 6)
   abi.setCamera({distance: 3000, tiltRadians: -0.3, yawRadians: 0})
   const budget = {maximumChangeCount: 32, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0}
-  const read = async () => worker ? frames.adopt(await abi.step(0.005, budget, frames)) : frames.read(abi, 0.005, budget)
+  const read = async () => worker ? await abi.step(0.005, budget, frames) : frames.read(abi, 0.005, budget)
   for (let i = 0; i < 4; ++i) {
     const cut = await read()
     const requests = worker ? cut.requests : abi.getRequests()

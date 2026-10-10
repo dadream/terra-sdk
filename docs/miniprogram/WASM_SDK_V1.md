@@ -181,11 +181,22 @@ changes call `terra_reset_imagery` and invalidate pending jobs.
 
 Web applications supply `wasmUrl` and `workerUrl`. The Worker owns Wasm, terrain
 updates, surface measurement, imagery selection, and partition preparation.
+Worker protocol v6 returns descriptors before allocating JS mesh payload. The
+host reserves Worker and host copies together before authorizing materialization;
+`step` returns an already-adopted `MeshFrames` candidate. Copies remain charged
+while renderers or background work retain them after frame retirement. Native
+mesh admission remains a separate domain; this is not total process memory.
 The UI previews camera matrices, uploads admitted GPU buffers within a shared
 frame deadline, and acknowledges presentation. Hosts without Worker support use
 the same C API synchronously; they do not gain background execution. The
 standalone Wasm clock is a monotonic f64 host import, so no Wasm BigInt integration
 is required. Serialized terrain/imagery formats and v1 exports are unchanged.
+
+The distribution contains `terra_worker.js` for `workerUrl`. Mini Program apps
+stage only their dependency graph with the `miniprogram` argument to
+`scripts/stage_sdk_js.js`. `miniprogram_files.json` records those exact modules;
+the core byte limit covers that graph and Wasm, while the release manifest also
+reports the standalone Worker and complete multi-platform payload sizes.
 
 Browser hosts can set `fetchTextures: true` for abortable fetch/bitmap decoding,
 or provide a `(url, options) => Promise<Response>` adapter. SDK URL validation

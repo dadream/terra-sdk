@@ -33,12 +33,13 @@ removeTree(output)
 fs.mkdirSync(generated, { recursive: true })
 fs.mkdirSync(fixtures, { recursive: true })
 
-const { browserBundle, workerBundle } = require('./sdk_modules')
+const { browserBundle } = require('./sdk_modules')
 const bundle = browserBundle(root)
 
 fs.writeFileSync(path.join(generated, 'terra_browser_bundle.js'), bundle)
-fs.writeFileSync(path.join(generated, 'terra_worker.js'),
-  workerBundle(root))
+// Exercise the exact standalone Worker delivered to SDK consumers.
+fs.copyFileSync(path.join(root, 'workspace_old/package/miniprogram/terra_worker.js'),
+  path.join(generated, 'terra_worker.js'))
 
 const copies = [
   ['tests/web_sdk/index.html', 'index.html'],

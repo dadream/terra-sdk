@@ -86,12 +86,12 @@ class ResourceLedger {
         if (delta < 0) ledger.available()
         return true
       },
-      split(value, nextPhase = lease.phase) {
+      split(value, nextPhase = lease.phase, nextOwner = lease.owner) {
         value = ledger.size(value)
         if (!['reserved', 'resident', 'retired'].includes(nextPhase)) throw new Error('Invalid resource phase')
         if (!ledger.leases.has(lease) || value > lease.bytes) throw new Error('Invalid resource transfer')
         lease.bytes -= value; ledger.bytes -= value
-        return ledger.create(owner, value, nextPhase)
+        return ledger.create(nextOwner, value, nextPhase)
       },
       release() {
         if (!ledger.leases.delete(lease)) return false

@@ -1,9 +1,13 @@
 const common = require('../core/terra_globe_common')
+const {ResourceLedger} = require('../resources/resource_ledger')
+const {ownMesh} = require('../resources/mesh_ownership')
 
 // CPU copies are owned resources, rather than slices of a concatenated frame.
 // Keep the displayed cut until its replacement has actually reached the GPU.
 class MeshFrames {
-  constructor() {
+  constructor(ledger = new ResourceLedger(), owner = 'mesh-host') {
+    this.ledger = ledger
+    this.owner = owner
     this.resources = new Map()
     this.indices = null
     this.candidate = null
@@ -14,18 +18,59 @@ class MeshFrames {
   }
 
   read(abi, threshold, budget) {
+    let credit
+    const leases = new Map()
+    try {
+      const packet = this.describe(abi, threshold, budget)
+      const missing = this.missing(packet.draws)
+      credit = this.reserve(missing.reduce((n, draw) => n + draw.vertexCount * 20, 0))
+      missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20)))
+      return this.copy(abi, packet, leases)
+    } catch (error) {
+      if (error.status === 9) error.requests = abi.getRequests()
+      throw error
+    } finally {
+      if (credit) credit.release()
+      leases.forEach(lease => lease.release())
+    }
+  }
+
+  describe(abi, threshold, budget) {
     common.invariant(!this.candidate, 'A mesh frame is awaiting presentation')
     const frame = abi.updateStep(threshold, budget)
     const updateState = abi.getUpdateState()
     const draws = abi.getMeshResources()
+    return {frame, updateState, draws}
+  }
+
+  copy(abi, packet, leases) {
+    const draws = packet.draws
     const additions = new Map()
-    draws.forEach(draw => {
-      if (!this.resources.has(draw.resourceId) && !additions.has(draw.resourceId)) {
-        additions.set(draw.resourceId, abi.copyMeshResource(draw))
+    try {
+      for (const draw of draws) {
+        if (this.resources.has(draw.resourceId) || additions.has(draw.resourceId)) continue
+        const lease = leases.get(draw.resourceId)
+        try { additions.set(draw.resourceId, ownMesh(abi.copyMeshResource(draw), lease)) }
+        catch (error) { lease.release(); throw error }
+        leases.delete(draw.resourceId)
       }
-    })
-    return this.adopt({frame, draws, indices: this.indices || abi.getIndices(),
-      updateState, additions: Array.from(additions.values())})
+      return this.adopt(Object.assign({}, packet, {indices: this.indices || abi.getIndices(),
+        additions: Array.from(additions.values())}))
+    } catch (error) {
+      additions.forEach(resource => resource.ownership.retire())
+      throw error
+    }
+  }
+
+  reserve(bytes) {
+    const lease = this.ledger.reserve(this.owner, bytes)
+    if (!lease) throw Object.assign(new Error('Mesh payload capacity is occupied'), {status: 9})
+    return lease
+  }
+
+  missing(draws) {
+    return Array.from(new Map(draws.filter(draw => !this.resources.has(draw.resourceId))
+      .map(draw => [draw.resourceId, draw])).values())
   }
 
   present(sequence) {
@@ -92,6 +137,15 @@ class MeshFrames {
     // Validation and copying must finish before any owner changes. A failed
     // read/transfer cannot replace displayed content or retain partial additions.
     const candidate = Object.assign({}, packet, { resources, indices })
+    const owned = []
+    try {
+      additions.forEach(resource => {
+        if (!resource.ownership) {
+          ownMesh(resource, this.reserve(resource.positions.byteLength + resource.textureUv.byteLength))
+          owned.push(resource)
+        }
+      })
+    } catch (error) { owned.forEach(resource => resource.ownership.retire()); throw error }
     additions.forEach((resource, id) => this.resources.set(id, resource))
     this.copiedBytes += bytes
     this.indices = indices
@@ -112,11 +166,15 @@ class MeshFrames {
       if (frame) frame.draws.forEach(draw => keep.add(draw.resourceId))
     })
     this.resources.forEach((resource, id) => {
-      if (!keep.has(id)) this.resources.delete(id)
+      if (!keep.has(id)) {
+        this.resources.delete(id)
+        resource.ownership.retire()
+      }
     })
   }
 
   clear() {
+    this.resources.forEach(resource => resource.ownership.retire())
     this.resources.clear()
     this.indices = null
     this.candidate = null

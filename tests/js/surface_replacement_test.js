@@ -1,6 +1,8 @@
 const assert = require('assert')
 const {createReplacementTask} = require('../../sdk/js/terrain/surface_replacement')
 const {patch, surface} = require('./terrain_surface_fixture')
+const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
 
 const lower = [[0, 0], [1, 0], [0, 1]], upper = [[1, 1], [0, 1], [1, 0]]
 function groups(before, after, global = false) {
@@ -43,4 +45,19 @@ assert.strictEqual(groups([a], [nextA]), null, 'Missing model coordinates author
 const cancelled = createReplacementTask(surface([a]), surface([b]), false)
 cancelled.cancel()
 assert.deepStrictEqual(cancelled.step(), {done: true, value: null})
+// A suspended boundary scan retains its input independently of frame retirement.
+for (const cancel of [true, false]) {
+  const before = surface([patch(20, lower, undefined, 2)])
+  const after = surface([patch(21, lower, undefined, 2)])
+  const ledger = new ResourceLedger()
+  const resources = [...before.meshResources.values(), ...after.meshResources.values()]
+  resources.forEach(resource => ownMesh(resource, ledger.reserve('mesh-host',
+    resource.positions.byteLength + resource.textureUv.byteLength)))
+  const task = createReplacementTask(before, after, false)
+  resources.forEach(resource => resource.ownership.retire())
+  assert(ledger.bytes > 0, 'Pending boundary scan released retired payload')
+  if (cancel) task.cancel()
+  else while (!task.step().done) {}
+  assert.strictEqual(ledger.bytes, 0, 'Finished boundary scan retained its input')
+}
 console.log('Terrain surface replacement tests passed.')

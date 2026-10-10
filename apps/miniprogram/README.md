@@ -21,7 +21,7 @@ bash scripts/verify_miniprogram_foundation.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The SDK source lives in `sdk/js/` and `adapters/`. Run `node scripts/stage_sdk_js.js apps/miniprogram/vendor/terra` from the repository root before opening this application in DevTools. Pages consume that generated distribution through `vendor/terra/adapters/webgl/terra_viewer.js`. The generated
+The SDK source lives in `sdk/js/` and `adapters/`. Run `node scripts/stage_sdk_js.js apps/miniprogram/vendor/terra miniprogram` from the repository root before opening this application in DevTools. Pages consume that generated distribution through `vendor/terra/adapters/webgl/terra_viewer.js`. The generated
 `terra_sdk.wasm`, C header, facade, and package manifest are staged under
 `workspace_old/package/miniprogram/`; generated binaries are not committed.
 

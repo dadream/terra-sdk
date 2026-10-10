@@ -38,7 +38,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v5', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v6', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const verifyRetention = require('./mesh_retention_contract')
     await verifyRetention(oracle, false)
@@ -97,6 +97,7 @@ async function main() {
     await assert.rejects(client.step(1, budget, frames), /awaiting presentation/)
     await assert.rejects(client.presentFrame(packet.frame.sequence + 1), /Stale Worker/)
     await client.discardFrame(packet.frame.sequence)
+    frames.discard(packet.frame.sequence)
     const root = fs.readFileSync(path.join(__dirname,
       '../../testdata/miniprogram/golden/globe_root_0_record.bin'))
     packet.requests.forEach(request => {
@@ -104,7 +105,7 @@ async function main() {
     })
     for (let step = 0; step < 16; ++step) {
       packet = await stepFrame()
-      const candidate = frames.adopt(packet)
+      const candidate = packet
       assert(candidate.updateState.meshBytes <= candidate.updateState.maximumMeshBytes)
       assert(candidate.updateState.priorityUpdateCount <= 2)
       candidate.resources.forEach(resource => {
@@ -133,9 +134,8 @@ async function main() {
     const copied = frames.copiedBytes
     packet = await stepFrame()
     assert.strictEqual(packet.additions.length, 0, 'A stable cut must not transfer meshes again')
-    assert.strictEqual(packet.indices, null, 'Shared indices must transfer once')
+    assert.strictEqual(packet.indices, frames.indices, 'Shared indices must be reused')
     assert.strictEqual(packet.updateState.priorityUpdateCount, 0)
-    frames.adopt(packet)
     const heldCandidate = frames.candidate
     client.setCamera(views[1]); client.setGlobeTarget(views[1].longitudeDegrees, views[1].latitudeDegrees)
     let modelWork = 0
@@ -159,7 +159,6 @@ async function main() {
       descriptor: Object.assign({}, imagery.descriptor, { maximum_level: 29 })
     })), /imagery cut|terra_(plan|begin)_imagery|Invalid imagery/)
     packet = await stepFrame()
-    frames.adopt(packet)
     await client.presentFrame(packet.frame.sequence)
     frames.present(packet.frame.sequence)
     assert.strictEqual(packet.additions.length, 0,

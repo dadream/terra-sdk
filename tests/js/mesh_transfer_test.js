@@ -1,0 +1,114 @@
+const assert = require('assert')
+const {MessageChannel} = require('worker_threads')
+const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {install} = require('../../adapters/wasm/terra_worker_host')
+const {WORKER_PROTOCOL} = require('../../adapters/wasm/worker_protocol')
+const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+
+async function main() {
+  const ledger = new ResourceLedger(120), frames = new MeshFrames(ledger)
+  const channel = new MessageChannel()
+  let copies = 0, sequence = 0, ids = [1], failCopy = 0, failTransfer = false
+  const abi = {
+    incrementalLayout: true, setViewport() {}, setCamera() {}, setGlobeTarget() {},
+    updateStep: () => ({sequence: ++sequence, projectionView: new Float64Array(16), cameraPosition: [0,0,2]}),
+    getUpdateState: () => ({modelRevision: sequence}),
+    getMeshResources: () => ids.map(resourceId => ({resourceId, vertexCount: 3,
+      firstIndex: 0, indexCount: 3, flags: 0, origin: [0,0,0]})),
+    copyMeshResource(draw) {
+      ++copies
+      if (draw.resourceId === failCopy) throw new Error('injected copy failure')
+      return {resourceId: draw.resourceId, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
+        textureUv: new Float32Array([0,0,1,0,0,1])}
+    },
+    getRequests: () => [{kind: 1, key: {level: 0}}],
+    getIndices: () => new Uint16Array([0,1,2]), memoryBytes: () => 0, presentFrame() {}
+  }
+  const worker = {postMessage: (message, transfer) => channel.port1.postMessage(message, transfer),
+    terminate() { channel.port1.close(); channel.port2.close() }}
+  const scope = {postMessage(message, transfer) {
+    if (failTransfer && message.value && message.value.additions) {
+      failTransfer = false; throw new Error('injected post failure')
+    }
+    channel.port2.postMessage(message, transfer)
+  }}
+  channel.port1.on('message', message => worker.onmessage({data: message}))
+  channel.port2.on('message', message => scope.onmessage({data: message}))
+  install(scope, {abi})
+  const client = new TerrainWorkerClient(worker)
+  client.setViewport(100, 100, 1); client.setCamera({longitudeDegrees: 0, latitudeDegrees: 0})
+  const read = () => client.step(1, {}, frames)
+  const present = async () => {
+    const seq = frames.candidate.frame.sequence
+    await client.presentFrame(seq); frames.present(seq)
+  }
+  const makePartition = surfacePlan.createPartitionTask
+  let releaseOld, releaseLast
+  try {
+    await client.send({type: 'initialize', protocol: WORKER_PROTOCOL})
+    await read(); await present()
+    assert.strictEqual(copies, 1)
+    assert.strictEqual(ledger.bytes, 120, 'Worker and host copies must both be charged')
+    assert.strictEqual(ledger.stats().owners['mesh-worker'].resident, 60)
+    assert.strictEqual(ledger.stats().owners['mesh-host'].resident, 60)
+    const first = frames.presented
+    await read(); await present()
+    assert.strictEqual(copies, 1, 'A reused immutable mesh was copied again')
+    releaseOld = holdMeshes(first.resources.values())
+    ids = [2]
+    await assert.rejects(read, error => error.status === 9 && error.requests.length === 1)
+    assert.strictEqual(copies, 1, 'Denied transfer allocated a Worker payload')
+    assert.strictEqual(ledger.bytes, 120)
+    assert.strictEqual(frames.candidate, null)
+    assert.strictEqual(frames.presented.resources.get(1), first.resources.get(1))
+    ledger.setLimit(240)
+    await read(); await present()
+    assert.strictEqual(ledger.bytes, 180)
+    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
+      'Retiring a frame forgot the renderer/query borrower')
+    releaseOld(); releaseOld()
+    assert.strictEqual(ledger.bytes, 120)
+
+    let entered
+    const started = new Promise(resolve => {entered = resolve})
+    surfacePlan.createPartitionTask = () => ({step() {entered(); return {done: false}}, cancel() {}})
+    const partition = client.createPartitionTask(2, [], 1024)
+    await started
+    ids = [3]
+    await read(); await present()
+    assert.strictEqual(ledger.bytes, 180)
+    assert.strictEqual(ledger.stats().owners['mesh-worker'].retired, 60,
+      'An active partition lost its retired Worker input charge')
+    partition.cancel(); await partition.promise
+    assert.strictEqual(ledger.bytes, 120)
+    surfacePlan.createPartitionTask = makePartition
+
+    ledger.setLimit(360)
+    ids = [4,5]; failCopy = 5
+    await assert.rejects(read, /injected copy failure/)
+    assert.strictEqual(ledger.bytes, 120, 'Partial construction leaked input or transfer credit')
+    assert.strictEqual(frames.candidate, null)
+    assert(frames.presented.resources.has(3))
+    failCopy = 0; ids = [6]; failTransfer = true
+    await assert.rejects(read, /injected post failure/)
+    assert.strictEqual(ledger.bytes, 120, 'Failed transfer leaked remote credit')
+    await read(); await present()
+    assert.strictEqual(ledger.bytes, 120)
+    releaseLast = holdMeshes(frames.presented.resources.values())
+    client.destroy(); frames.clear()
+    assert.strictEqual(ledger.bytes, 60, 'Worker termination released a host display borrower')
+    releaseLast()
+    assert.strictEqual(ledger.bytes, 0)
+    assert.strictEqual(client.meshCredits.size, 0)
+  } finally {
+    surfacePlan.createPartitionTask = makePartition
+    if (releaseOld) releaseOld()
+    if (releaseLast) releaseLast()
+    client.destroy(); frames.clear()
+  }
+  console.log('Mesh credit before copy, transfer failure, retirement and cross-generation ownership passed')
+}
+main().catch(error => {console.error(error.stack); process.exitCode = 1})

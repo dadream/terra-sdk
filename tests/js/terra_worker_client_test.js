@@ -1,5 +1,6 @@
 const assert = require('assert')
 const { MessageChannel } = require('worker_threads')
+const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
 
 async function main() {
@@ -17,12 +18,13 @@ async function main() {
   const receiver = new TerrainWorkerClient({terminate() {}, postMessage(message) {
     failedMessages.push(message)
     Promise.resolve().then(() => receiver.receive({id: message.id, value: message.type === 'step'
+      ? {sequence: 7, draws: [], missing: []} : message.type === 'materialize'
       ? {frame: {sequence: 7}, draws: [], additions: [{resourceId: 1}], indices: new Uint16Array(3)} : true}))
   }})
   try {
-    await assert.rejects(receiver.step(1, {}, {resources: new Map(), indices: null}))
-    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'discard'])
-    assert.strictEqual(failedMessages[1].sequence, 7, 'Failed preparation left the producer candidate held')
+    await assert.rejects(receiver.step(1, {}, new MeshFrames()))
+    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'materialize', 'discard'])
+    assert.strictEqual(failedMessages[2].sequence, 7, 'Failed preparation left the producer candidate held')
     assert.strictEqual(receiver.pending.size, 0)
   } finally { receiver.destroy() }
   const sent = []

@@ -52,8 +52,8 @@ must contain no `warning:` match.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v5` initialization handshake, including finite
-  partition-output credits, model-free projection metadata and exact mixed-cut
+  ends require the `terra.worker.v6` initialization handshake, including finite
+  mesh-copy and partition-output credits, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
   this JavaScript protocol is independent of C ABI 11.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
@@ -96,9 +96,35 @@ separate from the managed JS/GPU ledger and from total process memory.
 `TERRA_STATUS_CAPACITY_PENDING` (9) retains the published output and its receipt.
 The Worker preserves this typed status and the new request frontier; runtime
 parks instead of treating capacity pressure as an ordinary retryable failure.
-`terrainSelection.nativeMeshCapacityBlocked` and quality reason `terrain-memory`
+`terrainSelection.meshCapacityBlocked` and quality reason `terrain-memory`
 expose the condition. Demand/data/ownership changes can wake work; a budget too
 small for the retained display and a successor can remain limited.
+
+Worker v6 selects a native cut and sends descriptors first. The UI reserves the
+combined missing Worker and host position/UV payload in the shared ledger before
+authorizing materialization. Intermediate native selection batches create no
+JS mesh copies. `TerrainWorkerClient.step` adopts the validated result into its
+supplied `MeshFrames`; callers must not adopt it a second time. Direct Wasm also
+reserves the complete missing payload before copying. `mesh-host`, `mesh-worker`
+and in-flight `mesh-transfer` are separate ledger owners. Renderer/cache/query
+and background-job borrowers retain the same allocation; frame retirement marks
+it retired until its last borrower releases it. Worker termination releases
+remote allocations without releasing retained host display copies.
+
+Capacity refusal parks work; changes to shared availability wake it through the
+normal frame coordinator. Native mesh arrays still have their separate ABI 11
+limit. Derived model metadata, topology indices, native heights/records, network
+copies and auxiliary GL allocations are not covered by these mesh-copy leases.
+The ledger is not a measurement of process memory or GC/driver residency.
+
+The combined distribution includes the standalone `terra_worker.js` Web Worker.
+The browser UI bundle excludes Worker execution modules. Mini Program staging
+uses `node scripts/stage_sdk_js.js <output> miniprogram`; its exact dependency
+list is `miniprogram_files.json`. The unchanged 512-KiB gate covers that graph
+plus Wasm. `worker_size` and `all_platform_size` separately report the standalone
+Worker and the complete multi-platform JS/Wasm payload; these are not hidden in
+the Mini Program core measurement. The browser gate executes the distributed,
+minified Worker asset.
 
 ## Cache And Network Policy
 
@@ -111,10 +137,10 @@ provider terms. Offline synthetic/Blue Marble-compatible fixtures remain the
 deterministic automated path.
 
 `getState().resourceMemory` reports shared admission for record-cache copies,
-geometry GPU buffers, decoded imagery/GPU textures, GPU partitions and partition
-output arrays. Reserved, resident and retired phases describe SDK ownership,
+geometry GPU buffers, decoded imagery/GPU textures, GPU partitions, partition
+output arrays and Worker/host mesh position/UV copies. Reserved, resident and retired phases describe SDK ownership,
 not physical residency. The envelope sums the existing cache allowances;
-native/Worker/host meshes, derived caches, scratch, network/submission copies,
+native meshes, derived caches, scratch, other network/submission copies,
 auxiliary GL resources and browser/driver overhead remain outside this ledger.
 It must not be presented as total process memory or a complete memory limit.
 

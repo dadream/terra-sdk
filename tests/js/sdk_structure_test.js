@@ -10,6 +10,7 @@ assert(!Array.from(worker.keys()).some(name => name.includes('webgl') || name.in
   'Worker computation must not load a renderer, viewer or UI runtime')
 const browserScope = {}
 vm.runInNewContext(browserBundle(root), { self: browserScope })
+assert(!moduleGraph(root, browserExports).has(workerExports.worker), 'The UI bundle includes Worker execution')
 assert.strictEqual(typeof browserScope.TerraWebSdk.viewer.TerraViewer.create, 'function')
 const workerScope = { postMessage() {} }
 vm.runInNewContext(workerBundle(root), { self: workerScope })
@@ -26,6 +27,9 @@ function removeTree(directory) {
 }
 try {
   stageModules(root, temporary)
+  const distributedWorker = {postMessage() {}}
+  vm.runInNewContext(fs.readFileSync(path.join(temporary, 'terra_worker.js'), 'utf8'), {self: distributedWorker})
+  assert.strictEqual(typeof distributedWorker.onmessage, 'function')
   const loadedBefore = new Set(Object.keys(require.cache))
   const exported = require(temporary)
   assert.strictEqual(typeof exported.TerraViewer.create, 'function')
@@ -36,6 +40,17 @@ try {
       delete require.cache[file]
     }
   }
+  stageModules(root, temporary, 'miniprogram')
+  const coreFiles = JSON.parse(fs.readFileSync(path.join(temporary, 'miniprogram_files.json')))
+  assert(!fs.existsSync(path.join(temporary, workerExports.worker)), 'Mini Program staging kept a Worker-only module')
+  assert(!fs.existsSync(path.join(temporary, 'terra_worker.js')), 'Mini Program staging kept a Web Worker asset')
+  const listJs = folder => fs.readdirSync(folder).flatMap(name => {
+    const file = path.join(folder, name)
+    return fs.statSync(file).isDirectory() ? listJs(file) : file.endsWith('.js') ? [path.relative(temporary, file)] : []
+  })
+  assert.deepStrictEqual(listJs(path.join(temporary, 'sdk')).concat(listJs(path.join(temporary, 'adapters'))).sort(), coreFiles.sort(),
+    'Core size manifest differs from the actual staged Mini Program graph')
+  assert.strictEqual(typeof require(temporary).TerraViewer.create, 'function')
   fs.writeFileSync(path.join(temporary, 'sdk/js/forbidden.js'), "require('../../adapters/webgl/terra_webgl_renderer')")
   assert.throws(() => moduleGraph(temporary, { invalid: 'sdk/js/forbidden.js' }), /Portable SDK must not depend on adapters/)
 } finally { removeTree(temporary) }

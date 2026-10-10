@@ -1,6 +1,7 @@
 const common = require('../../sdk/js/core/terra_globe_common')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 let nextGeneration = 1
 
@@ -16,6 +17,8 @@ class TerrainWorkerClient {
     this.lastMemoryBytes = 0
     this.viewRevision = 0
     this.generation = nextGeneration++
+    this.meshCredits = new Map()
+    this.nextMeshCredit = 1
     worker.onmessage = event => this.receive(event.data)
     worker.onerror = event => {
       this.crash(new Error(event.message || 'Terrain Worker failed'))
@@ -62,6 +65,15 @@ class TerrainWorkerClient {
   }
 
   receive(message) {
+    if (message.type === 'mesh-ownership') {
+      for (const [id, phase] of message.changes) {
+        const lease = this.meshCredits.get(id)
+        if (!lease) continue
+        if (phase === null) { lease.release(); this.meshCredits.delete(id) }
+        else lease.mark(phase)
+      }
+      return
+    }
     const pending = this.pending.get(message.id)
     if (!pending) return
     if (pending.type === 'imagery' && message.value && message.value.measurementHistory) {
@@ -95,6 +107,7 @@ class TerrainWorkerClient {
     this.destroyed = true
     this.fail(error)
     this.worker.terminate()
+    this.clearMeshCredits()
     if (this.options.onFatal) this.options.onFatal(error)
   }
 
@@ -171,25 +184,66 @@ class TerrainWorkerClient {
   }
 
   async step(threshold, budget, frames, imagery) {
-    const result = await this.send({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
+    const selected = await this.send({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       generation: this.generation,
       residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
-    if (result.superseded) return result
-    const indices = result.indices || frames.indices
+    if (selected.superseded) return selected
+    const workerIds = new Set(selected.missing), credits = [], host = new Map(), owned = []
+    const unique = Array.from(new Map(selected.draws.map(draw => [draw.resourceId, draw])).values())
+    const bytes = unique.reduce((n, draw) => n + draw.vertexCount * 20 *
+      (Number(workerIds.has(draw.resourceId)) + Number(!frames.resources.has(draw.resourceId))), 0)
+    const capacityRevision = frames.ledger.availabilityRevision
+    const reservation = frames.ledger.reserve('mesh-transfer', bytes)
+    if (!reservation) {
+      await this.discardFrame(selected.sequence)
+      throw Object.assign(new Error('Mesh transfer capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision})
+    }
+    let result
     try {
+      unique.forEach(draw => {
+        const size = draw.vertexCount * 20
+        if (workerIds.has(draw.resourceId)) {
+          const id = this.nextMeshCredit++
+          this.meshCredits.set(id, reservation.split(size, 'reserved', 'mesh-worker'))
+          credits.push([draw.resourceId, id])
+        }
+        if (!frames.resources.has(draw.resourceId)) host.set(draw.resourceId,
+          reservation.split(size, 'reserved', 'mesh-host'))
+      })
+      result = await this.send({type: 'materialize', sequence: selected.sequence, credits})
+      const indices = result.indices || frames.indices
       result.additions.forEach(resource => {
+        const lease = host.get(resource.resourceId)
+        common.invariant(lease && lease.bytes === resource.positions.byteLength + resource.textureUv.byteLength,
+          'Mesh transfer exceeded its credit')
+        ownMesh(resource, lease)
+        host.delete(resource.resourceId)
+        owned.push(resource)
         const draw = result.draws.find(draw => draw.resourceId === resource.resourceId)
         resource.model = surfacePlan.attachSurface(resource.model, resource.positions,
           resource.textureUv, indices, draw.firstIndex, draw.indexCount)
       })
+      this.lastMemoryBytes = result.memoryBytes
+      result.updateState.workerGeneration = this.generation
+      return frames.adopt(result)
     } catch (error) {
-      await this.discardFrame(result.frame.sequence)
+      owned.forEach(resource => resource.ownership.retire())
+      if (!this.destroyed) await this.discardFrame(selected.sequence)
+      credits.forEach(([, id]) => {
+        const lease = this.meshCredits.get(id)
+        if (lease && lease.phase === 'reserved') { lease.release(); this.meshCredits.delete(id) }
+      })
       throw error
+    } finally {
+      reservation.release()
+      host.forEach(lease => lease.release())
     }
-    this.lastMemoryBytes = result.memoryBytes
-    result.updateState.workerGeneration = this.generation
-    return result
+  }
+
+  clearMeshCredits() {
+    this.meshCredits.forEach(lease => lease.release())
+    this.meshCredits.clear()
   }
 
   async advanceTerrain(threshold, budget) {
@@ -204,6 +258,7 @@ class TerrainWorkerClient {
     this.destroyed = true
     this.fail(new Error('Terrain Worker is destroyed'))
     this.worker.terminate()
+    this.clearMeshCredits()
   }
 }
 

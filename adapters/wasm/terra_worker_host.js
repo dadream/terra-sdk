@@ -3,6 +3,7 @@ const loader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
+const { holdMeshes, ownMeshWork } = require('../../sdk/js/resources/mesh_ownership')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
@@ -41,7 +42,8 @@ class TerrainWorkerHost {
   constructor(options) {
     this.options = options || {}
     this.abi = null
-    this.frames = new MeshFrames()
+    this.frames = new MeshFrames(undefined, 'mesh-worker')
+    this.meshLease = (id, bytes) => this.frames.reserve(bytes)
     this.terrainEpoch = new TerrainEpoch()
     this.destroyed = false
     this.imageryLevels = new Set()
@@ -79,6 +81,7 @@ class TerrainWorkerHost {
       } catch (error) { this.terrainEpoch.clear(); throw error }
     }
     if (message.type === 'step') {
+      common.invariant(!this.pendingMesh, 'A mesh transfer is awaiting admission')
       // Geometry and requests remain reusable after the camera moves. Finish a
       // coherent selection epoch; presentation will use the live camera.
       message = this.terrainEpoch.begin(message, this.latestView)
@@ -91,7 +94,7 @@ class TerrainWorkerHost {
           this.abi.setPlanarTarget(message.camera.x, message.camera.y)
         }
         this.abi.setCamera(message.camera)
-        let result = this.frames.read(this.abi, message.threshold, message.budget)
+        let result = this.frames.describe(this.abi, message.threshold, message.budget)
         // A retained cut is valid fallback, but is not a new visible selection.
         // Finish a bounded number of priority batches before paying for imagery
         // measurement and GPU publication. Yield between every native batch so
@@ -99,10 +102,9 @@ class TerrainWorkerHost {
         const batchStarted = Date.now()
         for (let round = 1; round < 8 && Date.now() - batchStarted < 4 &&
           result.updateState.pendingPriorityUpdateCount > 0; ++round) {
-          this.frames.discard(result.frame.sequence)
           if (this.yieldWork) await this.yieldWork()
           else await new Promise(resolve => setTimeout(resolve, 0))
-          result = this.frames.read(this.abi, message.threshold, message.budget)
+          result = this.frames.describe(this.abi, message.threshold, message.budget)
         }
         const displayed = this.frames.presented
         // Priority-only work can continue in the background without another GPU
@@ -112,11 +114,35 @@ class TerrainWorkerHost {
           !result.frame.requestCount && result.updateState.modelRevision === displayed.updateState.modelRevision &&
           result.frame.projectionView.every((v, i) => v === displayed.frame.projectionView[i]) &&
           result.frame.cameraPosition.every((v, i) => v === displayed.frame.cameraPosition[i]); ++round) {
-          this.frames.discard(result.frame.sequence)
           if (this.yieldWork) await this.yieldWork()
           else await new Promise(resolve => setTimeout(resolve, 0))
-          result = this.frames.read(this.abi, message.threshold, message.budget)
+          result = this.frames.describe(this.abi, message.threshold, message.budget)
         }
+        this.pendingMesh = {result, message}
+        this.terrainEpoch.finish(result.updateState)
+        return {sequence: result.frame.sequence, draws: result.draws, requests: this.abi.getRequests(),
+          missing: this.frames.missing(result.draws).map(draw => draw.resourceId)}
+      } catch (error) {
+        this.terrainEpoch.clear()
+        if (!previousCandidate) this.discardFailedStep()
+        throw error
+      }
+    }
+    if (message.type === 'materialize') {
+      const pending = this.pendingMesh
+      common.invariant(pending && pending.result.frame.sequence === message.sequence,
+        'Stale mesh transfer')
+      const missing = this.frames.missing(pending.result.draws)
+      const credits = new Map(message.credits)
+      common.invariant(credits.size === missing.length && missing.every(draw =>
+        Number.isSafeInteger(credits.get(draw.resourceId)) && credits.get(draw.resourceId) > 0),
+        'Mesh transfer credit is incomplete')
+      const leases = new Map(missing.map(draw => [draw.resourceId,
+        this.meshLease(credits.get(draw.resourceId), draw.vertexCount * 20)]))
+      this.pendingMesh = null
+      try {
+        const result = this.frames.copy(this.abi, pending.result, leases)
+        message = pending.message
         const resident = new Set(message.residentIds)
         const additions = []
         const prepared = new Set()
@@ -144,17 +170,15 @@ class TerrainWorkerHost {
           projectionView: result.frame.projectionView.slice(), cameraPosition: result.frame.cameraPosition.slice() })
         // Publish terrain and its I/O immediately. Imagery has its own bounded
         // continuation and must not hold up a display receipt or data request.
-        this.terrainEpoch.finish(result.updateState)
         return { frame, draws: result.draws, updateState: result.updateState,
           selectionViewRevision: message.viewRevision,
           requests: this.abi.getRequests(), additions,
           indices: message.needsIndices ? result.indices.slice() : null,
           memoryBytes: this.abi.memoryBytes() }
       } catch (error) {
-        this.terrainEpoch.clear()
-        if (!previousCandidate) this.discardFailedStep()
+        this.discardFailedStep()
         throw error
-      }
+      } finally { leases.forEach(lease => lease.release()) }
     }
     if (message.type === 'imagery') {
       const result = this.frames.candidate || this.frames.presented
@@ -206,6 +230,7 @@ class TerrainWorkerHost {
         // publications. Its immutable resources live only until this job ends.
         this.imageryJob = {
           result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
+          releaseMeshes: holdMeshes(result.resources.values()),
           message: Object.assign({}, message, {viewRevision: undefined}),
           viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(),
           coarsening: (projectedChange && projectedChange.coarsening !== null
@@ -221,6 +246,9 @@ class TerrainWorkerHost {
       // A coarse epoch finishes its fixed cut instead of chasing retiring fine
       // models. Refinement follows newly available terrain to publish its demand.
       if (!job.coarsening && this.measurementJob && job.result.updateState.modelRevision !== result.updateState.modelRevision) {
+        const release = holdMeshes(result.resources.values())
+        job.releaseMeshes()
+        job.releaseMeshes = release
         job.result = Object.assign({}, result, {frame: Object.assign({}, result.frame, job.message.snapshot)})
       }
       try {
@@ -237,7 +265,7 @@ class TerrainWorkerHost {
               this.latestViewRevision > message.viewRevision) break
         } while (await this.yieldWork() !== false)
         if (plan.imageryPlan) job.published = true
-        if (!plan.pending && !plan.continuation) this.imageryJob = null
+        if (!plan.pending && !plan.continuation) this.clearImageryJob()
         if (plan.imageryPlan) plan.imageryPlan.quality.coarsening = job.coarsening
         const m = this.measurementJob, bounds = m && m.boundsIndex < m.draws.length
         return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
@@ -247,7 +275,7 @@ class TerrainWorkerHost {
           progress: m ? {stage: bounds ? 'coverage' : 'measurement',
             index: bounds ? m.boundsIndex : m.index, measured: m.measured.size} : {stage: 'partition-budget'}
         } : null)
-      } catch (error) { this.imageryJob = null; throw error }
+      } catch (error) { this.clearImageryJob(); throw error }
     }
     if (message.type === 'retain') {
       const prepared = this.frames.prepareRetention(message.sequence, message.draws)
@@ -272,16 +300,22 @@ class TerrainWorkerHost {
         // A not-yet-started retired model can be prepared by its renderer owner.
         if (!resource || !resource.model) return null
         job = surfacePlan.createPartitionTask(resource.model, message.cells, message.maximumBytes)
+        job.releaseMeshes = holdMeshes([resource])
         this.partitionJobs.set(message.id, job)
       }
       try {
         const result = job.step()
         if (!result.done) return {pending: true}
         this.partitionJobs.delete(message.id)
+        job.releaseMeshes()
         return result.value
       } catch (error) { this.cancelPartition(message.id); throw error }
     }
     if (message.type === 'discard') {
+      if (this.pendingMesh && this.pendingMesh.result.frame.sequence === message.sequence) {
+        this.pendingMesh = null
+        return true
+      }
       if (this.planSequence === message.sequence && !this.imageryJob) this.clearPlanning()
       return this.frames.discard(message.sequence)
     }
@@ -291,6 +325,7 @@ class TerrainWorkerHost {
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
         this.clearPartitions()
+        this.pendingMesh = null
         this.terrainEpoch.clear()
         this.manifest = message.args[0]
         this.imageryScale = null
@@ -302,6 +337,7 @@ class TerrainWorkerHost {
       return this.abi[message.method](...message.args)
     }
     if (message.type === 'destroy') {
+      this.pendingMesh = null
       this.clearPartitions()
       this.terrainEpoch.clear()
       this.frames.clear()
@@ -324,7 +360,7 @@ class TerrainWorkerHost {
 
   cancelPartition(id) {
     const job = this.partitionJobs.get(id)
-    if (job) job.cancel()
+    if (job) { job.cancel(); job.releaseMeshes() }
     this.partitionJobs.delete(id)
   }
 
@@ -364,7 +400,9 @@ class TerrainWorkerHost {
       if (this.measurementJob || measurementSignature !== this.measurementSignature ||
           modelRevision !== this.measurementMeshRevision) {
         if (!this.measurementJob || this.measurementJob.signature !== measurementSignature) {
-          if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
+          if (this.measurementJob) for (const key of ['work', 'boundsWork']) {
+            if (this.measurementJob[key]) this.measurementJob[key].return()
+          }
           measured = measurementSignature === this.measurementSignature && measured ? measured :
             this.measurementHistory.get(measurementSignature) || new Map()
           this.measurementJob = { signature: measurementSignature, index: 0, measured,
@@ -407,7 +445,8 @@ class TerrainWorkerHost {
           }
           if (!job.boundsWork) {
             job.boundsResourceId = id
-            job.boundsWork = surfacePlan.surfaceMeasurements(model, draw.origin, job.context, true)
+            job.boundsWork = ownMeshWork(surfacePlan.surfaceMeasurements(model, draw.origin, job.context, true),
+              [resources.get(id)])
           }
           const next = job.boundsWork.next()
           if (next.done) {
@@ -440,7 +479,8 @@ class TerrainWorkerHost {
           if (!job.work) {
             if (coarse) epoch.exact.add(id)
             job.resourceId = id
-            job.work = surfacePlan.surfaceMeasurements(model, draw.origin, job.context)
+            job.work = ownMeshWork(surfacePlan.surfaceMeasurements(model, draw.origin, job.context),
+              [resources.get(id)])
           }
           const next = job.work.next()
           if (next.done) {
@@ -476,8 +516,8 @@ class TerrainWorkerHost {
           Object.assign({}, imagery, { maximumRounds: 1, continuation: same, detached: true, yieldWork }))
       if (!this.partitionFit) {
         this.partitionFit = { signature: admission, plan: plan,
-          work: surfacePlan.fitPartitionSteps(plan, imagery,
-            modelFor) }
+          work: ownMeshWork(surfacePlan.fitPartitionSteps(plan, imagery,
+            modelFor), resources.values()) }
         // Publish usable demand before the exact partition estimate finishes.
         // Texture and GPU admission remain bounded; only the fitted cut is
         // accepted by the native controller and reported as planning complete.
@@ -546,13 +586,19 @@ class TerrainWorkerHost {
   }
 
   discardFailedStep() {
+    this.pendingMesh = null
     if (this.frames.candidate) this.frames.discard(this.frames.candidate.frame.sequence)
     // A cancelled terrain publication does not invalidate immutable resources
     // already owned by the independent imagery snapshot.
   }
 
-  clearPlanning() {
+  clearImageryJob() {
+    if (this.imageryJob) this.imageryJob.releaseMeshes()
     this.imageryJob = null
+  }
+
+  clearPlanning() {
+    this.clearImageryJob()
     if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
     if (this.measurementJob && this.measurementJob.boundsWork) this.measurementJob.boundsWork.return()
     if (this.partitionFit) this.partitionFit.work.return()
@@ -584,6 +630,24 @@ function transferList(value) {
 
 function install(scope, options) {
   const host = new TerrainWorkerHost(options), controls = [], work = []
+  const ownership = new Map()
+  let ownershipPending = false
+  const notifyOwnership = (id, phase) => {
+    ownership.set(id, phase)
+    if (ownershipPending) return
+    ownershipPending = true
+    Promise.resolve().then(() => {
+      ownershipPending = false
+      const changes = Array.from(ownership)
+      ownership.clear()
+      scope.postMessage({type: 'mesh-ownership', changes})
+    })
+  }
+  host.meshLease = (id, bytes) => {
+    let released = false
+    return {bytes, mark: phase => { if (!released) notifyOwnership(id, phase) },
+      release() { if (!released) { released = true; notifyOwnership(id, null) } }}
+  }
   let running = false, draining = false
   const streams = new Map(), partitions = new Map()
   const respond = async message => {
@@ -609,7 +673,7 @@ function install(scope, options) {
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
     } catch (error) {
-      if (message.type === 'step' && !previousCandidate) host.discardFailedStep()
+      if (['step', 'materialize'].includes(message.type) && !previousCandidate) host.discardFailedStep()
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
@@ -644,7 +708,7 @@ function install(scope, options) {
       while (work.length || controls.length) {
         await drainControls()
         if (work.length) {
-          const isTerrain = m => m.type === 'step' || m.type === 'advance'
+          const isTerrain = m => m.type === 'step' || m.type === 'advance' || m.type === 'materialize'
           const terrain = work.findIndex(isTerrain)
           const background = work.findIndex(m => !isTerrain(m))
           const index = terrain >= 0 && (!host.backgroundTurn || background < 0) ? terrain :

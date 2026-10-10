@@ -1306,7 +1306,7 @@ function testUploadBudget() {
     const cpuLease = renderer.resourceLedger.reserve('partition-output', 528)
     cpuLease.mark('resident'); renderer.partitionCpuBytes += 528
     geometry.partitionPending = new Set(cells.map(cell => cell.key))
-    renderer.partitionUploads.push({geometry, cells, cpuLease, cpuBytes: 528,
+    renderer.partitionUploads.push({geometry, cells, cpuLease, cpuBytes: 528, releaseMesh() {},
       generation: renderer.partitionGeneration, parts: cells.map(cell => ({cell, positions, uv, indices}))})
     for (let i = 0; i < 12; ++i) {
       renderer.render()
@@ -1626,7 +1626,69 @@ function testAsynchronousUploads() {
   }
 }
 
+async function testMeshOwnership() {
+  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+  const ledger = new ResourceLedger(), frames = new MeshFrames(ledger), gl = new FakeGl()
+  const retained = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
+    mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
+  try {
+    const indices = new Uint16Array([0,1,2]), descriptor = Object.assign(draw(0), {resourceId: 1})
+    frames.adopt({frame: Object.assign(frame(), {sequence: 1}), draws: [descriptor], indices,
+      additions: [{resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]), textureUv: new Float32Array([0,0,1,0,0,1])}]})
+    const candidate = frames.candidate
+    retained.setMeshFrame(candidate.frame, candidate.draws, candidate.resources, indices, {modelRevision: 1})
+    retained.render()
+    frames.clear()
+    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
+      'Clearing Worker frame ownership forgot renderer-held input')
+    retained.contextWasLost(); retained.contextWasRestored(); retained.render()
+    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
+      'Context restoration lost its CPU payload owner')
+    retained.resetWorker()
+    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
+      'Worker recovery released the retained display')
+  } finally { frames.clear(); retained.destroy() }
+  await settle()
+  assert.strictEqual(ledger.bytes, 0, 'Renderer destruction leaked retired mesh payload')
+}
+
+async function testQueuedMeshOwnership() {
+  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+  for (const upload of [true, false]) {
+    const ledger = new ResourceLedger(), frames = new MeshFrames(ledger)
+    const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(new FakeGl()), {
+      mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
+    try {
+      const indices = new Uint16Array([0,1,2])
+      for (const sequence of [1,2]) {
+        frames.adopt({frame: Object.assign(frame(), {sequence}),
+          draws: [Object.assign(draw(0), {resourceId: 1})], indices,
+          additions: [{resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
+            textureUv: new Float32Array([0,0,1,0,0,1])}]})
+        const candidate = frames.candidate
+        renderer.setMeshFrame(candidate.frame, candidate.draws, candidate.resources, indices,
+          {modelRevision: sequence, workerGeneration: 1})
+        frames.clear()
+      }
+      assert.strictEqual(renderer.uploadQueue.length, 1)
+      assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 120,
+        'Same-ID reentry lost the queued old allocation while holding the new frame')
+      if (upload) {
+        renderer.processUploads()
+        assert.strictEqual(renderer.geometry.stats().reservedEntries, 0)
+        assert.strictEqual(renderer.geometry.stats().entries, 1)
+      } else renderer.resetWorker()
+    } finally { frames.clear(); renderer.destroy() }
+    await settle()
+    assert.strictEqual(ledger.bytes, 0, 'Queued mesh completion/cancellation leaked payload')
+  }
+}
+
 async function main() {
+  await testMeshOwnership()
+  await testQueuedMeshOwnership()
   testBoundedGpuFrames()
   await testReplacementPreparation()
   await testIndependentImageryRoots(true)

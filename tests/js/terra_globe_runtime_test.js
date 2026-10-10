@@ -559,12 +559,13 @@ async function testFailedWorkerAdoption() {
   abi.isWorker = true
   abi.getRequests = () => []
   abi.discardFrame = async sequence => { discarded.push(sequence) }
-  abi.step = async () => {
+  abi.step = async (threshold, budget, frames) => {
     const frame = abi.updateStep()
-    return {frame, draws: frame.sequence === 1 ? [{resourceId: 1}, {resourceId: 2}] : [],
+    try { return frames.adopt({frame, draws: frame.sequence === 1 ? [{resourceId: 1}, {resourceId: 2}] : [],
       indices: new Uint16Array([0, 1, 2]), requests: [], updateState: abi.getUpdateState(),
       additions: frame.sequence === 1 ? [{resourceId: 1, positions: new Float32Array(9),
-        textureUv: new Float32Array(6)}] : []}
+        textureUv: new Float32Array(6)}] : []}) }
+    catch (error) { await abi.discardFrame(frame.sequence); throw error }
   }
   const result = await createRuntime({abi})
   try {
@@ -586,7 +587,7 @@ async function testCandidateReplacement() {
   abi.getUpdateState = () => state(abi.model)
   abi.advanceTerrain = () => state(abi.nextModel)
   abi.getRequests = () => []
-  abi.getMeshResources = () => [{resourceId: abi.model}]
+  abi.getMeshResources = () => [{resourceId: abi.model, vertexCount: 3}]
   abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
     positions: new Float32Array(9), textureUv: new Float32Array(6)})
   const {runtime, renderer} = await createRuntime({abi, maximumRefreshRetries: 0,
@@ -649,7 +650,7 @@ async function testCandidateReplacement() {
     assert.strictEqual(runtime.meshFrames.candidate, null)
     assert(runtime.meshFrames.presented.resources.has(5), 'Refusal lost acknowledged mixed display')
     assert.strictEqual(releases[releases.length - 1], true, 'Refusal resumed the discarded renderer candidate')
-    assert(runtime.nativeMeshCapacityBlocked && !renderer.held)
+    assert(runtime.meshCapacityBlocked && !renderer.held)
     abi.updateStep = update
     await runtime.refresh()
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 6)
@@ -687,6 +688,7 @@ async function testMeshCapacityBackpressure() {
   const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
   await settle(3)
   const update = abi.updateStep.bind(abi), displayed = runtime.meshFrames.presented
+  const occupied = runtime.resourceLedger.reserve('test-owned', 1)
   const quality = {state: 'ready', ready: true, settled: true, limitationReasons: []}
   renderer.stats = () => ({quality})
   let attempts = 0
@@ -700,14 +702,16 @@ async function testMeshCapacityBackpressure() {
     assert.strictEqual(runtime.meshFrames.presented, displayed, 'Refusal lost the displayed owner')
     assert.strictEqual(runtime.refreshPending, false)
     assert.strictEqual(runtime.state().error, '')
-    assert.strictEqual(runtime.state().terrainSelection.nativeMeshCapacityBlocked, true)
+    assert.strictEqual(runtime.state().terrainSelection.meshCapacityBlocked, true)
     assert.strictEqual(runtime.state().renderer.quality.ready, false)
     assert(runtime.state().renderer.quality.limitationReasons.includes('terrain-memory'))
     assert.strictEqual(quality.ready, true, 'State reporting mutated renderer quality')
     assert(!runtime.state().diagnostics.some(d => d.kind === 'runtime_refresh_failed'))
     abi.updateStep = update
-    await runtime.refresh(); await settle(3)
-    assert.strictEqual(runtime.state().terrainSelection.nativeMeshCapacityBlocked, false)
+    occupied.release(); await settle(2)
+    assert(runtime.frameClock.work.has('terrain'), 'Released capacity did not wake terrain work')
+    runtime.frameClock.tick(); await settle(8)
+    assert.strictEqual(runtime.state().terrainSelection.meshCapacityBlocked, false)
     assert.strictEqual(runtime.state().renderer.quality.state, 'ready')
   } finally {runtime.destroy()}
 }

@@ -1,5 +1,6 @@
 const { triangles } = require('./terra_surface_plan')
 const { CooperativeTask } = require('../runtime/cooperative_task')
+const { ownMeshWork } = require('../resources/mesh_ownership')
 
 // Replacement dependencies are a property of the two actual terrain surfaces,
 // independent of camera visibility, imagery tiles and upload order. A shared
@@ -99,7 +100,8 @@ function* replacementGroups(before, after, global) {
 }
 
 function createReplacementTask(before, after, global) {
-  return new CooperativeTask(replacementGroups(before, after, global))
+  return new CooperativeTask(ownMeshWork(replacementGroups(before, after, global),
+    new Set([...before.meshResources.values(), ...after.meshResources.values()])))
 }
 
 module.exports = { createReplacementTask }
