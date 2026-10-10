@@ -27,6 +27,7 @@
       viewport: initial.budget, durationMs: 0, samples: [], blankSamples: 0,
       missingSamples: 0, maximumWasmBytes: 0, maximumTextureBytes: 0,
       targetMetSamples: 0, limitedSamples: 0,
+      terrainPublicationCount: 0, terrainMeshChangeCount: 0,
       // This baseline deliberately records the currently supported orbit view.
       // It must not be presented as acceptance of a pedestrian-height camera.
       cameraModel: 'orbit', requestedDurationMs: duration }
@@ -34,9 +35,18 @@
       target: { longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, heightMeters: 0 },
       rangeMeters: radius * (name === 'flight' ? 1.08 : 1.0015),
       headingDegrees: 14.5, tiltDegrees: name === 'oblique' ? 76.3 : 30 }
+    let presentedSequence = initial.terrainSelection && initial.terrainSelection.presentedSequence
+    let meshRevision = initial.terrainSelection && initial.terrainSelection.presentedMeshRevision
     const sample = elapsed => {
       const state = viewer.getState(), renderer = state.renderer || {}, quality = renderer.quality || {}
       const textures = renderer.textures || {}, drawn = renderer.draws && renderer.draws.submitted || 0
+      const selection = state.terrainSelection || {}
+      if (selection.presentedSequence !== undefined && selection.presentedSequence !== presentedSequence) {
+        ++report.terrainPublicationCount; presentedSequence = selection.presentedSequence
+      }
+      if (selection.presentedMeshRevision !== undefined && selection.presentedMeshRevision !== meshRevision) {
+        ++report.terrainMeshChangeCount; meshRevision = selection.presentedMeshRevision
+      }
       if (!drawn) ++report.blankSamples
       if (quality.missingCount > 0) ++report.missingSamples
       if (quality.targetMet) ++report.targetMetSamples
@@ -46,6 +56,7 @@
       report.samples.push({ timeMs: elapsed, view: state.view, draws: drawn,
         errorPx: Number.isFinite(quality.resolvedMaxPixelError) ? quality.resolvedMaxPixelError : null,
         state: quality.state, active: textures.active, queued: textures.queued,
+        terrainSelection: selection, terrainRecords: state.frame && state.frame.loadedRecordCount,
         missing: quality.missingCount, transitioning: quality.transitioningCells,
         eyeHeightMeters: state.cameraGround && state.cameraGround.eyeHeightMeters })
     }

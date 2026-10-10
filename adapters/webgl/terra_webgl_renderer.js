@@ -2486,12 +2486,16 @@ class TerraWebGlRenderer {
   }
 
   currentSelectionReady() {
+    return this.selectionEvaluated() && this.current.selectionCurrent !== false
+  }
+
+  selectionEvaluated() {
     return Boolean(this.current) && !(this.current.updateState &&
       this.current.updateState.pendingPriorityUpdateCount > 0)
   }
 
   currentTargetGeometryReady() {
-    return this.currentSelectionReady() && Boolean(this.current && this.current.draws.some(draw =>
+    return this.selectionEvaluated() && Boolean(this.current && this.current.draws.some(draw =>
       !(draw.flags & DRAW_FLAG_COVERAGE))) &&
       this.missingCurrentGeometryCount() === 0 &&
       this.omittedCurrentGeometryCount() === 0
@@ -2744,9 +2748,12 @@ class TerraWebGlRenderer {
     this.updateGeometryPins()
   }
 
-  setMeshFrame(frame, draws, meshResources, indices, updateState, imageryPlan, measurements) {
+  setMeshFrame(frame, draws, meshResources, indices, updateState, imageryPlan, measurements, presentation) {
     common.invariant(frame && Array.isArray(draws) && meshResources instanceof Map && indices,
       'Renderer mesh frame is incomplete')
+    const selectionFrame = frame
+    const selectionCurrent = !presentation || presentation.selectionCurrent
+    if (presentation) frame = Object.assign({}, frame, presentation.camera)
     const previous = this.current
     const sameCamera = previous && frame.projectionView.every((v, i) =>
       v === previous.frame.projectionView[i]) && frame.cameraPosition.every((v, i) =>
@@ -2763,6 +2770,8 @@ class TerraWebGlRenderer {
     if (sameCamera && sameGeometry && this.plannedCameraVersion === this.cameraVersion &&
         previous.planningSignature === planningSignature) {
       previous.frame = frame
+      previous.selectionFrame = selectionFrame
+      previous.selectionCurrent = selectionCurrent
       previous.updateState = updateState
       // Mesh identity does not imply imagery identity. A background planner can
       // finish refinement on this same cut while terrain I/O is stalled.
@@ -2781,7 +2790,7 @@ class TerraWebGlRenderer {
     const currentIds = new Set(draws.map(draw => draw.resourceId))
     for(const id of knownMeasurements.keys()) if(!currentIds.has(id)) knownMeasurements.delete(id)
     this.cameraVersion += 1
-    this.current = { frame, draws, meshResources, indices, updateState, imageryPlan, planningSignature,
+    this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState, imageryPlan, planningSignature,
       workerMeasurements: knownMeasurements }
     let startedAt = monotonicNow()
     this.enqueueGeometry(draws)
@@ -2819,6 +2828,7 @@ class TerraWebGlRenderer {
     common.invariant(this.current && snapshot && snapshot.cameraPosition &&
       snapshot.projectionView, 'Renderer camera snapshot is incomplete')
     this.cameraVersion += 1
+    this.current.selectionCurrent = false
     this.measurements.clear()
     this.current.frame = Object.assign({}, this.current.frame, {
       cameraPosition: snapshot.cameraPosition.slice(),
@@ -3454,7 +3464,7 @@ class TerraWebGlRenderer {
       this.plannedCameraVersion === this.cameraVersion
     const targetMet = cameraCurrent && hasResolvedError && Number.isFinite(resolvedError) &&
       resolvedError <= this.qualityStats.targetPixelError * 1.001
-    const ready = !this.interactionActive && !this.presentation.active && this.qualityStats.planningComplete !== false &&
+    const ready = this.currentSelectionReady() && !this.interactionActive && !this.presentation.active && this.qualityStats.planningComplete !== false &&
       covered &&
       geometryTargetComplete &&
       this.currentTargetGeometryReady() &&

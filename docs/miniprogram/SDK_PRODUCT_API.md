@@ -158,3 +158,16 @@ report contains the viewport, sampled camera/coverage/error states and performan
 summaries. The oblique test uses the current orbit camera, not a pedestrian-height
 camera. Reports characterize a specific device, dataset, cache and network state;
 they do not imply that the SDK already meets hardware performance targets.
+
+`viewer.getState().terrainSelection` distinguishes the desired view revision from
+the prepared and presented model's selection revisions. A completed model may be
+used with a newer rendering camera while the next selection progresses. In that
+case `renderer.quality.terrainSelectionCurrent` is false; geometry coverage can
+still be complete. The renderer never rewinds the live camera to a model's old
+selection camera. `presentedSequence` advances only after a GPU submission receipt.
+
+Navigation reports also include sampled `terrainPublicationCount` and
+`terrainMeshChangeCount`, plus per-sample selection revisions and loaded records.
+These counts are bounded sampling observations, not an exhaustive event log.
+Web navigation acceptance requires model publication and mesh changes during motion as well as
+nonblank coverage; `fullUpdate.count` alone does not prove GPU presentation.

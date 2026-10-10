@@ -152,9 +152,51 @@ rapid zoom. A bounded eight-second replay on the local Tianditu demo produced
 72 samples with no reported blank/missing coverage. It also recorded 332 camera
 previews but zero completed full updates; every sample remained `refining`.
 Thus coverage acceptance does not establish detail convergence during motion.
-Persistent work and publication under changing camera revisions remain the next
-runtime priority. Generated evidence is in
+This exposed the need for persistent work and publication under changing camera
+revisions. Generated evidence is in
 `viewer_verify_output/frame_coordinator/`; it is not a hardware performance claim.
+
+`sdk/js/terrain/terra_terrain_epoch.js` now owns an in-progress selection scan in
+both Worker and direct Wasm runtimes. A scan retains its camera, viewport and
+threshold until native pending priorities are drained. The next epoch reads the
+latest desired view; intermediate pointer notifications are not replayed. A
+queued request cannot combine an old threshold with a resized viewport. Native
+topology/time budgets and the CPU/GPU presentation receipt remain in force.
+
+Worker terrain construction no longer aborts on each camera notification, and
+the runtime accepts completed immutable geometry and its data requests even when
+selection lags input. Rendering always receives the live camera separately from
+the model's selection camera. Readiness still reports a lagging selection as
+incomplete, while GPU geometry admission does not wait for camera equality.
+`terrainSelection` exposes desired/prepared/presented view revisions and the
+presented mesh revision. Scenario reports now count terrain publications and mesh
+changes; coverage alone is no longer sufficient to pass navigation evidence.
+
+This follows the desktop `terrain_model::update_refine` parameter snapshot and
+`update_swap_cuts` publication separation. It does not copy the desktop's 50ms
+texture work loop. It also does not yet eliminate the cost of scanning a large
+topology, bound every inner model-preparation operation, or implement the shared
+resource ledger. Those remain part of the upgrade below.
+
+The selection-epoch increment passed `scripts/verify_baseline.sh` and
+`scripts/verify_sdk_release.sh` with zero compiler warnings and 125 Web checks.
+Real-Wasm tests move the camera after a Worker packet completes but before it is
+adopted, and split direct-Wasm priority scans across continuing input. They check
+that geometry advances without presenting the old selection camera.
+
+The local service on port 18766 serves the rebuilt browser/Worker bundles. The
+latest bounded Tianditu replay recorded 56/12/16 sampled terrain publications
+and 51/11/16 sampled mesh changes for roam/flight/oblique respectively, with zero
+reported blank or missing samples. After restoration, selection caught up in
+1.65 seconds. These are sampled counters, not an exhaustive publication log.
+An earlier replay failed the ten-second post-motion catch-up limit; two subsequent
+independent runs passed without another SDK change. Its cause is **unresolved**,
+so the increment is not evidence of bounded convergence for all scheduling and
+network interleavings. The driver now retains a bounded post-motion queue/version
+timeline and failure state. Preserve the initial failure as well as the passing
+evidence in `viewer_verify_output/terrain_epoch/` when investigating admission and
+presentation waits. Tests close their owned browsers; the manual service remains
+running. No remote application or data service was deployed.
 
 The following work remains required:
 

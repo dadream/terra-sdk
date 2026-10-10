@@ -1976,6 +1976,18 @@ async function main() {
     'A formal frame matching the preview must still replace the previous camera imagery plan')
   assert.strictEqual(meshRenderer.performanceStats.imageryRebuild.count, rebuilds + 1)
   assert.strictEqual(meshGl.calls.filter(call => call.name === 'bufferData').length, geometryUploads)
+  const selected = Object.assign(frame(), {sequence: 30})
+  const liveCamera = {cameraPosition: [12, 22, 32], projectionView: frame().projectionView}
+  meshRenderer.setMeshFrame(selected, [meshDraw], resources, indices, meshState,
+    null, null, {camera: liveCamera, selectionCurrent: false})
+  meshRenderer.render()
+  assert.strictEqual(meshRenderer.current.selectionFrame, selected)
+  assert.deepStrictEqual(meshRenderer.current.frame.cameraPosition, liveCamera.cameraPosition,
+    'A late mesh publication rewound the live camera')
+  assert.strictEqual(meshRenderer.currentSelectionReady(), false)
+  assert.strictEqual(meshRenderer.currentTargetGeometryReady(), true,
+    'Camera freshness prevented immutable geometry from being admitted')
+  assert(receipts.includes(30), 'Camera movement starved a GPU submission receipt')
   const rootMeshDraw = Object.assign({}, meshDraw, {flags: 1})
   meshRenderer.setMeshFrame(Object.assign(frame(), {sequence: 31, coverageComplete: true}),
     [meshDraw, rootMeshDraw], resources, indices, {meshRevision: 31, pendingPriorityUpdateCount: 6})
@@ -1998,7 +2010,7 @@ async function main() {
   assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 3,
     'Keep the displayed mesh while the replacement awaits GPU admission')
   meshRenderer.render()
-  assert.deepStrictEqual(receipts, [1, 2, 3, 31, 3, 4])
+  assert.deepStrictEqual(receipts, [1, 2, 3, 30, 31, 3, 4])
   assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 4)
   const sameCut = meshRenderer.current
   const sameCutUploads = meshGl.calls.filter(call => call.name === 'bufferData').length

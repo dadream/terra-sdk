@@ -1,4 +1,5 @@
 const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
+const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
@@ -308,6 +309,7 @@ class TerraGlobeRuntime {
     this.lastFrame = null
     this.lastSurface = null
     this.meshFrames = new MeshFrames()
+    this.terrainEpoch = new TerrainEpoch()
     this.presentedFrame = null
     this.presentedSurface = null
     this.lastError = ''
@@ -503,6 +505,7 @@ class TerraGlobeRuntime {
       this.abi = next
       this.abi.setViewport(this.budget.physicalWidth, this.budget.physicalHeight, this.fovRadians)
       this.meshFrames.clear()
+      this.terrainEpoch.clear()
       this.presentedFrame = null; this.presentedSurface = null
       this.lastFrame = null; this.lastSurface = null
       this.failedRequests.clear(); this.failureExpiry.clear(); this.retries.clear()
@@ -1218,10 +1221,15 @@ class TerraGlobeRuntime {
 
   applyNativeCamera() {
     this.synchronizeCameraRevision()
-    if (this.manifest.transform === 'cylindrical') {
-      this.abi.setGlobeTarget(this.camera.longitudeDegrees, this.camera.latitudeDegrees)
-    } else this.abi.setPlanarTarget(this.camera.x, this.camera.y)
-    this.abi.setCamera(this.camera)
+    this.applyAbiCamera(this.camera)
+  }
+
+  applyAbiCamera(camera, viewport) {
+    if (viewport) this.abi.setViewport(viewport.width, viewport.height, viewport.fovRadians)
+    if (!this.abi.isWorker && this.manifest.transform === 'cylindrical') {
+      this.abi.setGlobeTarget(camera.longitudeDegrees, camera.latitudeDegrees)
+    } else if (!this.abi.isWorker) this.abi.setPlanarTarget(camera.x, camera.y)
+    this.abi.setCamera(camera)
   }
 
   previewCamera() {
@@ -1426,15 +1434,29 @@ class TerraGlobeRuntime {
           this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
         if (this.destroyed) return
         if (packet.superseded) { this.refreshPending = true; return }
-        if (this.paused || revision !== this.cameraRevision) {
+        if (this.paused) {
           await this.abi.discardFrame(packet.frame.sequence)
           this.refreshPending = true
           return
         }
         meshFrame = this.meshFrames.adopt(packet)
-      } else {
-        meshFrame = incremental ? this.meshFrames.read(this.abi,
-          this.budget.lodThreshold, updateBudget) : null
+        // Selection and presentation have separate cameras. A late immutable
+        // model still advances terrain and I/O; it never moves the live camera.
+        if (packet.selectionViewRevision !== this.abi.viewRevision) this.refreshPending = true
+      } else if (incremental) {
+        const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
+          fovRadians: this.fovRadians}
+        const selection = this.terrainEpoch.begin({camera: this.camera, viewport,
+          viewRevision: revision, threshold: this.budget.lodThreshold})
+        try {
+          this.applyAbiCamera(selection.camera, selection.viewport)
+          meshFrame = this.meshFrames.read(this.abi, selection.threshold, updateBudget)
+          meshFrame.selectionViewRevision = selection.viewRevision
+          this.terrainEpoch.finish(meshFrame.updateState)
+        } finally {
+          this.applyAbiCamera(this.camera, viewport)
+        }
+        if (meshFrame.selectionViewRevision !== revision) this.refreshPending = true
       }
       const frame = meshFrame ? meshFrame.frame : this.abi.update(this.budget.lodThreshold)
       recordTiming(this.performanceStats.lodUpdate,
@@ -1451,8 +1473,13 @@ class TerraGlobeRuntime {
       this.lastSurface = meshFrame || { draws, positions, textureUv, indices }
       phaseStartedAt = monotonicNow()
       if (meshFrame) {
+        const presentation = {
+          camera: this.abi.getCameraSnapshot(),
+          selectionCurrent: meshFrame.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : revision)
+        }
         this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
-          meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements)
+          meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements, presentation)
+        this.lastFrame = Object.assign({}, frame, presentation.camera)
         if (draws.length === 0) this.presentMeshFrame(frame.sequence)
         if (this.abi.isWorker && this.renderer.setImageryPlan) this.imageryRefreshPending = true
       } else {
@@ -1460,7 +1487,8 @@ class TerraGlobeRuntime {
       }
       recordTiming(this.performanceStats.rendererSetFrame,
         monotonicNow() - phaseStartedAt)
-      this.cameraPreviewDirty = false
+      this.cameraPreviewDirty = Boolean(meshFrame &&
+        meshFrame.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : revision))
       this.syncTerrainRequests(requests)
       this.lastError = ''
       this.consecutiveRefreshFailures = 0
@@ -1475,6 +1503,7 @@ class TerraGlobeRuntime {
     } catch (error) {
       recordTiming(this.performanceStats.fullUpdate,
         monotonicNow() - startedAt)
+      this.terrainEpoch.clear()
       this.lastError = common.redactSensitiveText(error.message || String(error))
       this.diagnostic('runtime_refresh_failed', { message: this.lastError })
       this.consecutiveRefreshFailures += 1
@@ -1809,6 +1838,14 @@ class TerraGlobeRuntime {
       view: this.camera && this.getView(),
       budget: this.budget,
       resources: this.lastSurface && this.lastSurface.updateState || null,
+      terrainSelection: {
+        desiredViewRevision: this.abi && this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision,
+        preparedViewRevision: this.lastSurface && this.lastSurface.selectionViewRevision,
+        presentedViewRevision: this.presentedSurface && this.presentedSurface.selectionViewRevision,
+        presentedSequence: this.presentedFrame && this.presentedFrame.sequence,
+        presentedMeshRevision: this.presentedSurface && this.presentedSurface.updateState &&
+          this.presentedSurface.updateState.meshRevision
+      },
       terrain: Object.assign(this.recordCache.stats(), this.scheduler.stats(), {
         failedRequestCount: this.failedRequests.size
       }),
@@ -1897,6 +1934,7 @@ class TerraGlobeRuntime {
     this.terrainRetryTimers.clear()
     this.recordCache.clear()
     this.meshFrames.clear()
+    this.terrainEpoch.clear()
     if (this.renderer) {
       this.renderer.destroy()
     }

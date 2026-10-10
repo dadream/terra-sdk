@@ -3,6 +3,7 @@ const loader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
+const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
 function exportMeasurements(measured) {
@@ -39,6 +40,7 @@ class TerrainWorkerHost {
     this.options = options || {}
     this.abi = null
     this.frames = new MeshFrames()
+    this.terrainEpoch = new TerrainEpoch()
     this.destroyed = false
     this.imageryLevels = new Set()
     this.latestViewRevision = 0
@@ -59,7 +61,9 @@ class TerrainWorkerHost {
     }
     common.invariant(this.abi, 'Terrain Worker is not initialized')
     if (message.type === 'step') {
-      this.checkView(message)
+      // Geometry and requests remain reusable after the camera moves. Finish a
+      // coherent selection epoch; presentation will use the live camera.
+      message = this.terrainEpoch.begin(message, this.latestView)
       const previousCandidate = this.frames.candidate
       try {
         this.abi.setViewport(message.viewport.width, message.viewport.height, message.viewport.fovRadians)
@@ -73,14 +77,13 @@ class TerrainWorkerHost {
         // A retained cut is valid fallback, but is not a new visible selection.
         // Finish a bounded number of priority batches before paying for imagery
         // measurement and GPU publication. Yield between every native batch so
-        // receipt and latest-camera messages can interrupt this work.
+        // receipts and latest-camera notifications do not wait for the scan.
         const batchStarted = Date.now()
         for (let round = 1; round < 8 && Date.now() - batchStarted < 4 &&
           result.updateState.pendingPriorityUpdateCount > 0; ++round) {
           this.frames.discard(result.frame.sequence)
           if (this.yieldWork) await this.yieldWork()
           else await new Promise(resolve => setTimeout(resolve, 0))
-          this.checkView(message)
           result = this.frames.read(this.abi, message.threshold, message.budget)
         }
         const displayed = this.frames.presented
@@ -94,7 +97,6 @@ class TerrainWorkerHost {
           this.frames.discard(result.frame.sequence)
           if (this.yieldWork) await this.yieldWork()
           else await new Promise(resolve => setTimeout(resolve, 0))
-          this.checkView(message)
           result = this.frames.read(this.abi, message.threshold, message.budget)
         }
         const resident = new Set(message.residentIds)
@@ -117,7 +119,6 @@ class TerrainWorkerHost {
           if (Date.now() - started >= 4) {
             if (this.yieldWork) await this.yieldWork()
             else await new Promise(resolve => setTimeout(resolve, 0))
-            this.checkView(message)
             started = Date.now()
           }
         }
@@ -125,11 +126,14 @@ class TerrainWorkerHost {
           projectionView: result.frame.projectionView.slice(), cameraPosition: result.frame.cameraPosition.slice() })
         // Publish terrain and its I/O immediately. Imagery has its own bounded
         // continuation and must not hold up a display receipt or data request.
+        this.terrainEpoch.finish(result.updateState)
         return { frame, draws: result.draws, updateState: result.updateState,
+          selectionViewRevision: message.viewRevision,
           requests: this.abi.getRequests(), additions,
           indices: message.needsIndices ? result.indices.slice() : null,
           memoryBytes: this.abi.memoryBytes() }
       } catch (error) {
+        this.terrainEpoch.clear()
         if (!previousCandidate) this.discardFailedStep()
         throw error
       }
@@ -252,6 +256,7 @@ class TerrainWorkerHost {
         'noDataRecord', 'retryRecord', 'computeAtmosphere']
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
+        this.terrainEpoch.clear()
         this.manifest = message.args[0]
         this.imageryScale = null
         this.coarseningRevision = null
@@ -262,6 +267,7 @@ class TerrainWorkerHost {
       return this.abi[message.method](...message.args)
     }
     if (message.type === 'destroy') {
+      this.terrainEpoch.clear()
       this.frames.clear()
       this.clearPlanning()
       this.measurementHistory.clear()

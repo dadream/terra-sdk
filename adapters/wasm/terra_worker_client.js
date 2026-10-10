@@ -115,7 +115,15 @@ class TerrainWorkerClient {
       snapshot: this.manifest && this.camera && this.viewport ? this.getCameraSnapshot() : null })
   }
   setViewport(width, height, fovRadians) { this.viewport = { width, height, fovRadians }; this.notifyView() }
-  setCamera(camera) { this.camera = Object.assign({}, camera); this.notifyView() }
+  setCamera(camera) {
+    this.camera = Object.assign({}, camera)
+    // A runtime camera contains its complete target. Publish it atomically so
+    // the next selection cannot capture a new target with an old orientation.
+    if (camera.longitudeDegrees !== undefined) {
+      this.target = {longitudeDegrees: camera.longitudeDegrees, latitudeDegrees: camera.latitudeDegrees}
+    } else if (camera.x !== undefined) this.target = {x: camera.x, y: camera.y}
+    this.notifyView()
+  }
   setGlobeTarget(longitudeDegrees, latitudeDegrees) { this.target = { longitudeDegrees, latitudeDegrees }; this.notifyView() }
   setPlanarTarget(x, y) { this.target = { x, y }; this.notifyView() }
   setPlanarLevel(level) { this.command('setPlanarLevel', level) }

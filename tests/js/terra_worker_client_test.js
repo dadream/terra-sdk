@@ -3,6 +3,16 @@ const { MessageChannel } = require('worker_threads')
 const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
 
 async function main() {
+  const views = []
+  const atomic = new TerrainWorkerClient({postMessage: value => views.push(value), terminate() {}})
+  atomic.setGlobeTarget(0, 0)
+  atomic.setCamera({longitudeDegrees: 120, latitudeDegrees: 40, yawRadians: 1, distance: 6500000})
+  assert.strictEqual(views.length, 2)
+  assert.deepStrictEqual(views[1].camera, {longitudeDegrees: 120, latitudeDegrees: 40, yawRadians: 1, distance: 6500000},
+    'A complete camera publication mixed old target coordinates with a new orientation')
+  atomic.setGlobeTarget(120, 40)
+  assert.strictEqual(views.length, 2, 'An unchanged target created a redundant view revision')
+  atomic.destroy()
   for (const failure of ['timeout', 'error', 'post']) {
     let terminated = 0, failures = 0
     const worker = { postMessage() { if (failure === 'post') throw new Error('post failed') },

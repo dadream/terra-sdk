@@ -33,6 +33,7 @@ async function main() {
       bounds: [[-180, -90], [180, 90]] } }
   const frames = new MeshFrames()
   let runtime = null
+  let nativeRuntime = null
   try {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
@@ -200,9 +201,9 @@ async function main() {
       rendererFactory: (canvas, options) => {
         renderer = { frames: [], previews: [], capabilities: () => ({}),
           resize() {}, setBudget() {}, setFrame() { throw new Error('Worker fell back to full frame copies') },
-          setMeshFrame(frame, draws, resources) {
-            this.current = frame
-            this.frames.push({ frame, draws, resources })
+          setMeshFrame(frame, draws, resources, indices, updateState, imageryPlan, measurements, presentation) {
+            this.current = Object.assign({}, frame, presentation && presentation.camera)
+            this.frames.push({ frame: this.current, selectionFrame: frame, draws, resources, presentation, updateState })
           },
           setCameraFrame(snapshot) { this.previews.push(snapshot) },
           render() { if (this.current && this.current.coverageComplete) options.onPresented(this.current.sequence) },
@@ -225,12 +226,25 @@ async function main() {
     assert.strictEqual(runtime.meshFrames.presented.updateState.legacyBufferBytes, 0)
     runtime.setInteractionActive(true)
     const beforeStale = renderer.frames.length
-    const updating = runtime.refresh()
-    runtime.applyInteraction({ headingDegrees: 15 })
+    const originalStep = client.step
+    client.step = async function (...args) {
+      const packet = await originalStep.apply(this, args)
+      // Force movement after native construction, before main-thread adoption.
+      runtime.applyInteraction({headingDegrees: 15})
+      return packet
+    }
+    try { await runtime.refresh() } finally { client.step = originalStep }
     assert(renderer.previews.length > 0, 'Camera preview must remain synchronous while the Worker runs')
-    await updating
-    assert.strictEqual(renderer.frames.length, beforeStale,
-      'A result for an obsolete camera must not replace the displayed cut')
+    assert.strictEqual(renderer.frames.length, beforeStale + 1,
+      'A completed reusable model was discarded because its selection camera changed')
+    const adopted = renderer.frames[renderer.frames.length - 1]
+    assert.strictEqual(adopted.presentation.selectionCurrent, false,
+      'A lagging selection was falsely declared current')
+    adopted.frame.projectionView.forEach((v,i) => close(v, client.getCameraSnapshot().projectionView[i]))
+    let moving = setInterval(() => runtime.applyInteraction({headingDegrees: 0.1}), 2)
+    try {
+      await waitFor('Continuous input starved terrain publication', () => renderer.frames.length >= beforeStale + 4)
+    } finally { clearInterval(moving) }
     runtime.setInteractionActive(false)
     await waitFor('Runtime did not present the latest camera', () => renderer.frames.length > beforeStale &&
       !runtime.refreshing && !runtime.meshFrames.candidate)
@@ -240,7 +254,28 @@ async function main() {
     runtime.resume()
     await waitFor('Runtime did not resume', () => !runtime.refreshing && !runtime.meshFrames.candidate)
     assert(runtime.meshFrames.resources.size >= resourcesBeforePause)
+    nativeRuntime = await TerraGlobeRuntime.create(Object.assign({}, runtime.options, {
+      abi: oracle, terrainUpdateBudget: {maximumPriorityUpdateCount: 1,
+        maximumChangeCount: 0, maximumElapsedMs: 0, maximumNodeCount: 8}
+    }))
+    oracle = null // Native Runtime now owns its Wasm context.
+    nativeRuntime.setInteractionActive(true)
+    for (let i = 0; i < 32; ++i) {
+      nativeRuntime.applyInteraction({headingDegrees: 0.1})
+      await nativeRuntime.refresh()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    const nativeFrames = nativeRuntime.renderer.frames
+    assert(nativeFrames.some(entry => entry.updateState.pendingPriorityUpdateCount > 0),
+      'The single-priority fixture did not exercise a split scan')
+    assert(nativeFrames.some(entry => entry.updateState.pendingPriorityUpdateCount === 0 &&
+      !entry.presentation.selectionCurrent), 'Continuous input prevented native scan completion')
+    nativeFrames.forEach(entry => {
+      assert(entry.frame.projectionView === entry.presentation.camera.projectionView,
+        'The native path presented a selection camera instead of the live camera')
+    })
   } finally {
+    if (nativeRuntime) nativeRuntime.destroy()
     if (runtime) runtime.destroy()
     if (oracle) oracle.destroy()
     client.destroy()

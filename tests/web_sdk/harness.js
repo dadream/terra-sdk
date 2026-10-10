@@ -494,6 +494,14 @@
       renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
         planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
         [{resourceId: 1, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
+      renderer.render()
+      check('pan_waits_for_terrain_selection', !renderer.stats().quality.terrainSelectionCurrent &&
+        renderer.stats().quality.geometryCoverageSubmitted > 0,
+        'A current imagery plan cannot retire terrain coverage for a stale model selection')
+      const selected = renderer.current
+      renderer.setMeshFrame(Object.assign({}, selected.frame, {sequence: 2}), selected.draws,
+        selected.meshResources, selected.indices, selected.updateState, selected.imageryPlan,
+        Array.from(selected.workerMeasurements.values()))
       await waitFor('pixel pan partition handover', () => {
         renderer.render(); return renderer.stats().quality.geometryCoverageSubmitted === 0
       }, 10000)
@@ -990,6 +998,10 @@
         JSON.stringify(evidence.performance.runtime.frameCoordinator.frame))
       check(`navigation_${name}_coverage`, evidence.blankSamples === 0 && evidence.missingSamples === 0,
         JSON.stringify({ blank: evidence.blankSamples, missing: evidence.missingSamples, samples: evidence.samples.length }))
+      check(`navigation_${name}_terrain_progress`, evidence.performance.runtime.fullUpdate.count > 0 &&
+        evidence.terrainPublicationCount > 0 && evidence.terrainMeshChangeCount > 0,
+        JSON.stringify({ updates: evidence.performance.runtime.fullUpdate.count,
+          publications: evidence.terrainPublicationCount, meshChanges: evidence.terrainMeshChangeCount }))
     }
     const report = publicReport(wasm.byteLength, true)
     finish(report)

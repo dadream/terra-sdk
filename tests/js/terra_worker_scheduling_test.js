@@ -1,8 +1,23 @@
 const assert = require('assert')
 const { install, TerrainWorkerHost } = require('../../adapters/wasm/terra_worker_host')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 
 async function main() {
+  const epoch = new TerrainEpoch()
+  const desired = revision => ({viewRevision: revision, threshold: 1,
+    camera: {longitudeDegrees: revision}, viewport: {width: 100, height: 100, fovRadians: 1}})
+  for (let i = 1; i <= 512; ++i) {
+    const selection = epoch.begin(desired(i))
+    assert.strictEqual(selection.viewRevision, 1, 'Continuous input restarted an unfinished priority scan')
+    epoch.finish({pendingPriorityUpdateCount: 512 - i})
+  }
+  assert.strictEqual(epoch.begin(desired(513)).viewRevision, 513,
+    'A finished epoch replayed intermediate pointer events instead of the latest view')
+  epoch.clear()
+  const resized = Object.assign({}, desired(515), {revision: 515, viewport: {width: 200, height: 100, fovRadians: 1}})
+  assert.strictEqual(epoch.begin(desired(514), resized).viewRevision, 514,
+    'A queued threshold was combined with an incompatible resized viewport')
   const events = [], responses = new Map()
   let nextId = 1, entered, planning = 0, begun = 0
   const abi = {
@@ -84,8 +99,11 @@ async function main() {
   assert.strictEqual(completed.superseded, undefined, 'Pointer movement cancelled a started imagery snapshot')
   assert.strictEqual(completed.viewRevision, 1, 'A completed old snapshot was mislabeled as the new view')
   assert((await partitions).length > 0, 'Pointer movement cancelled immutable texture partitions')
-  assert.strictEqual((await send(Object.assign({type: 'step'}, view))).superseded, true,
-    'Obsolete terrain work must still be cancelled')
+  scope.onmessage({data: Object.assign({type: 'view', revision: 2}, view)})
+  const latestTerrain = await send(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
+  assert.strictEqual(latestTerrain.selectionViewRevision, 2,
+    'Queued terrain work must start from the latest camera instead of being discarded')
+  await send({type: 'present', sequence: latestTerrain.frame.sequence})
   assert.strictEqual(responses.size, 0)
   planning = 0
   const host = new TerrainWorkerHost({ abi })
@@ -316,7 +334,7 @@ async function main() {
     }
     const request = (revision,range,scale) => Object.assign({},view,{
       type:'imagery',sequence:1,imagery,viewRevision:revision,
-      camera:{distance:zoom.manifest.radius+range},
+      camera:{distance:zoom.manifest.radius+range,longitudeDegrees:0,latitudeDegrees:0},
       snapshot:{projectionView:new Float64Array([scale,0,0,0,0,scale,0,0,0,0,1,0,0,0,0,1]),
         cameraPosition:[0,0,range]}})
     await zoom.handle(request(1,100,2))
