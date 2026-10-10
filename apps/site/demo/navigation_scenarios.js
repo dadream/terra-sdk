@@ -32,9 +32,9 @@
       // This baseline deliberately records the currently supported orbit view.
       // It must not be presented as acceptance of a pedestrian-height camera.
       cameraModel: 'orbit', requestedDurationMs: duration }
-    const base = { schema: 'terra.view-state.v1', mode: 'globe',
+    const base = { schema: 'terra.view-state.v2', mode: 'globe',
       target: { longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, heightMeters: 0 },
-      rangeMeters: radius * (name === 'flight' ? 1.08 : 1.0015),
+      rangeMeters: radius * (name === 'flight' ? 0.08 : 0.0015),
       headingDegrees: 14.5, tiltDegrees: name === 'oblique' ? 76.3 : 30 }
     let presentedSequence = initial.terrainSelection && initial.terrainSelection.presentedSequence
     let meshRevision = initial.terrainSelection && initial.terrainSelection.presentedMeshRevision
@@ -74,7 +74,7 @@
       viewer.diagnostics.reset()
       viewer.camera.setView(base)
       if (name === 'flight') viewer.camera.flyTo([2.35, 48.86, 0], {
-        path: 'staged', durationMs: duration * 0.8, rangeMeters: radius * 1.015, tiltDegrees: 45 })
+        path: 'staged', durationMs: duration * 0.8, rangeMeters: radius * 0.015, tiltDegrees: 45 })
       if (name === 'oblique') viewer.camera.startOrbit([116.5623, 40.74863, 0], {
         rangeMeters: base.rangeMeters, tiltDegrees: 76.3, speedDegreesPerSecond: 18 })
       const started = now()
@@ -90,7 +90,7 @@
             if (name === 'roam') viewer.camera.setView(Object.assign({}, base, {
               target: { longitudeDegrees: 116.5623 + Math.sin(progress * Math.PI * 2) * 0.5,
                 latitudeDegrees: 40.74863 + Math.sin(progress * Math.PI) * 0.3, heightMeters: 0 },
-              rangeMeters: radius + 12000 * Math.pow(32, Math.sin(progress * Math.PI)),
+              rangeMeters: 12000 * Math.pow(32, Math.sin(progress * Math.PI)),
               headingDegrees: 14.5 + 40 * Math.sin(progress * Math.PI * 2),
               tiltDegrees: 30 + 20 * Math.sin(progress * Math.PI) }))
             if (elapsed - lastSample >= Math.max(100, duration / 200)) {

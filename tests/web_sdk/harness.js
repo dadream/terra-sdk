@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 6,
+    check('wasm_abi', module.exports.terra_abi_version() === 7,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -433,6 +433,55 @@
     delete renderer.options.textureClock
   }
 
+  async function verifyNearCameraPixels(module) {
+    const surface = document.createElement('canvas')
+    surface.width = surface.height = 128
+    surface.createImage = canvas.createImage
+    const abi = new sdk.runtime.TerraAbi(module)
+    const descriptor = {kind:'global-geodetic', matrix_level_offset:1, maximum_level:1,
+      level_zero_columns:2, level_zero_rows:1, tile_size:256}
+    const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {
+      urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.png`,
+      textureDescriptor:descriptor, terrainBoundImagery:false, maximumTextureEntries:16,
+      textureCacheBytes:16*349524, maximumTextureRetries:0
+    })
+    try {
+      abi.loadManifest(runtime.manifest)
+      abi.setViewport(128,128,0.6)
+      abi.setGlobeTarget(0,0)
+      const pixel = new Uint8Array(4), records = []
+      let sequence = 0
+      for (const height of [-400,1600]) {
+        abi.setCamera({distance:2, targetHeightMeters:height, tiltRadians:-88*Math.PI/180, yawRadians:0})
+        const camera = abi.getCameraSnapshot()
+        const target = {resourceId:++sequence, flags:0, key:{level:0,i:1,j:2,k:3}, fragment:0,
+          texture:{level:0,matrix:1,row:0,column:1}, origin:[0,0,runtime.manifest.radius+height],
+          firstVertex:0,vertexCount:4,firstIndex:0,indexCount:4}
+        renderer.setMeshFrame(Object.assign({sequence,coverageComplete:true},camera), [target],
+          new Map([[sequence,{resourceId:sequence,
+            positions:new Float32Array([-10,-10,0,10,-10,0,-10,10,0,10,10,0]),
+            textureUv:new Float32Array([0,0,1,0,0,1,1,1])}]]), new Uint16Array([0,1,2,3]),
+          {meshRevision:sequence,pendingPriorityUpdateCount:0})
+        await waitFor('near-ground target pixel', () => {
+          renderer.render()
+          const gl=renderer.gl
+          gl.readPixels(64,64,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
+          return renderer.textures.availableKeys.size > 0 &&
+            [6,11,18].some((v,i) => Math.abs(pixel[i]-v)>3)
+        },10000)
+        records.push({targetHeightMeters:height,rangeMeters:2,tiltDegrees:88,pixel:Array.from(pixel)})
+      }
+      check('near_ground_elevated_pixels', records.length===2, JSON.stringify(records))
+    } finally {
+      abi.destroy()
+      const gl=renderer.gl
+      renderer.destroy()
+      const lose=gl && gl.getExtension('WEBGL_lose_context')
+      if(lose)lose.loseContext()
+      surface.remove()
+    }
+  }
+
   async function verifyPanPixels() {
     const surface = document.createElement('canvas')
     surface.width = surface.height = 1024
@@ -570,7 +619,7 @@
         contextRecoveryExtension: contextExtension
       },
       sdk: {
-        abiVersion: 6,
+        abiVersion: 7,
         wasmBytes: wasmByteLength,
         datasetId: runtime.state().datasetId
       },
@@ -685,6 +734,7 @@
       'Transient root record failure entered retry scheduling')
     check('terrain_retry_recovered', simulatedRetryRecovered,
       'Transient root record failure recovered')
+    await verifyNearCameraPixels(wasm.module)
     await verifyPanPixels()
     const initial = await capture('initial_world')
     check('initial_target',
@@ -695,14 +745,14 @@
     'Initial world view targets Beijing with top-down north-up orientation')
 
     const focusView = viewer.camera.getView()
-    focusView.rangeMeters = manifest.transform.radius * 3.6
+    focusView.rangeMeters = manifest.transform.radius * 2.6
     viewer.camera.setView(focusView)
     await waitForRenderedFrame(initial.state.frame.sequence, 1)
     const focus = await capture('beijing_top')
     check('focus_sequence', focus.state.frame.sequence > initial.state.frame.sequence,
       'SDK frame sequence advanced')
     check('focus_state', approximatelyEqual(focus.state.camera.distance,
-      manifest.transform.radius * 3.6, 1e-9), String(focus.state.camera.distance))
+      manifest.transform.radius * 2.6, 1e-9), String(focus.state.camera.distance))
 
     viewer.setPois([{
       id: 'beijing-evidence',
@@ -727,7 +777,7 @@
       runtime.renderer.stats().overlays.routeVertices >= 2,
       `${runtime.renderer.stats().overlays.routeVertices} vertices`)
     check('viewer_route_view',
-      viewer.getRouteView().schema === 'terra.view-state.v1',
+      viewer.getRouteView().schema === 'terra.view-state.v2',
       'Route view uses the public ViewState schema')
     viewer.clearRoute()
     viewer.clearPois()
@@ -784,7 +834,7 @@
     // First visits to different headings grow the persistent cache; only an
     // identical second lap can establish the strict no-growth plateau.
     const entryView = viewer.camera.getView()
-    entryView.rangeMeters = manifest.transform.radius * 3.6
+    entryView.rangeMeters = manifest.transform.radius * 2.6
     entryView.headingDegrees = 7 * 37
     entryView.tiltDegrees = 45
     viewer.camera.setView(entryView)
@@ -793,7 +843,7 @@
       viewer.resize(cycle % 2 ? { width: 640, height: 360, devicePixelRatio: 1 }
         : { width: 1280, height: 720, devicePixelRatio: 1 })
       const view = viewer.camera.getView()
-      view.rangeMeters = manifest.transform.radius * (cycle % 2 ? 3.6 : 1.3)
+      view.rangeMeters = manifest.transform.radius * (cycle % 2 ? 2.6 : 0.3)
       view.headingDegrees = (cycle % 8) * 37
       view.tiltDegrees = cycle % 2 ? 45 : 0
       const previous = runtime.state().frame.sequence
@@ -860,7 +910,7 @@
     // Pan can cross different synthetic mountains. Reuse the original target
     // so the existing near-DEM clearance contract measures the same fixture.
     zoomView.target = Object.assign({}, initial.state.view.target)
-    zoomView.rangeMeters = manifest.transform.radius + 300000
+    zoomView.rangeMeters = 300000
     zoomView.tiltDegrees = 76.3; zoomView.headingDegrees = 14.5
     viewer.camera.setView(zoomView)
     let minimumRange = Infinity, maximumRange = 0, minimumClearance = Infinity
@@ -906,8 +956,8 @@
     const afterBurst = await waitForRenderedFrame(beforeBurst, 1, progressiveImagery)
     // The synthetic mountain fixture can force a higher range than sea-level
     // minimum. Verify approach to the actual DEM as well as wide ascent.
-    check('rapid_zoom_range', minimumRange < manifest.transform.radius + 100000 &&
-      minimumClearance < 1000 && maximumRange > manifest.transform.radius * 4,
+    check('rapid_zoom_range', minimumRange < 100000 &&
+      minimumClearance < 1000 && maximumRange > manifest.transform.radius * 3,
     `${minimumRange} .. ${maximumRange}; ground clearance ${minimumClearance}`)
     check('rapid_zoom_progress', afterBurst.frame.sequence > beforeBurst && !runtime.abi.destroyed,
       'Continuous near-ground descent, ascent, and reversal keep updating')

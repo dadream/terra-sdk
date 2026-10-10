@@ -46,7 +46,9 @@ class globe_camera {
   double target_longitude_degrees() const;
   double target_latitude_degrees() const;
 
+  // Distance is eye-to-target range, not distance from the globe centre.
   void set_distance(double distance);
+  bool set_target_height(double height_metres);
   void set_tilt_radians(double tilt_radians);
   void rotate_yaw_radians(double yaw_radians);
   bool set_target_degrees(double longitude_degrees, double latitude_degrees);
@@ -62,6 +64,7 @@ class globe_camera {
   float vertical_fov_radians_;
   double initial_distance_;
   double distance_;
+  double target_height_ = 0.0;
   double tilt_radians_;
   double yaw_radians_;
   double target_longitude_degrees_;
@@ -82,7 +85,9 @@ class planar_camera {
   double target_x() const;
   double target_y() const;
 
+  // Distance is eye-to-target range, not distance from the globe centre.
   void set_distance(double distance);
+  bool set_target_height(double height_metres);
   void set_tilt_radians(double tilt_radians);
   void rotate_yaw_radians(double yaw_radians);
   bool set_target(double x, double y);
@@ -100,6 +105,7 @@ class planar_camera {
   double diagonal_;
   double initial_distance_;
   double distance_;
+  double target_height_ = 0.0;
   double tilt_radians_;
   double yaw_radians_;
 };

@@ -214,7 +214,7 @@ async function main() {
   const stressMetrics = {}
   runtime.resize({ width: 751, height: 950, devicePixelRatio: 1 })
   runtime.setView({
-    schema: 'terra.view-state.v1',
+    schema: 'terra.view-state.v2',
     mode: 'globe',
     target: {
       longitudeDegrees: 111.84012,

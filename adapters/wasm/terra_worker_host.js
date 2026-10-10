@@ -159,8 +159,7 @@ class TerrainWorkerHost {
       if (!this.imageryJob) this.checkView(message)
       if (this.latestView && this.latestView.snapshot) message = Object.assign({}, message,
         this.latestView, {type: 'imagery', viewRevision: this.latestView.revision})
-      const range = Math.max(1, (Number(message.camera.distance) || 0) -
-        (Number(this.manifest && this.manifest.radius) || 0))
+      const range = Math.max(0.1, Number(message.camera.distance) || 0)
       const scale = range * Math.tan((message.viewport.fovRadians || Math.PI / 3) / 2) /
         Math.max(1, message.viewport.height)
       const previous = this.imageryJob

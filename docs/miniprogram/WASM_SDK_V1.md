@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 6 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 7 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -92,7 +92,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 6; older binaries are rejected.
+This development release requires ABI 7; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -319,3 +319,10 @@ Unavailable coverage is an ordinary result; real-data level and horizontal
 sample spacing remain unchanged through zero-residual synthesis. Height revision
 identifies the cache state, independently of published frame sequence. Worker
 queries use the normal bounded-work queue and do not outrank model receipts.
+
+ABI 7 replaces the camera record with `terra_camera_v2` (40 bytes): distance is
+eye-to-target range for both transforms, and `target_height_metres` is a double
+at offset 32. ViewState v2 uses `heightMeters` for globe and planar targets. No
+old camera layout or globe-centre-distance adapter is retained. Native and
+immediate JavaScript camera snapshots share the same clipping policy; camera
+height participates in Worker view revision and projection invalidation.

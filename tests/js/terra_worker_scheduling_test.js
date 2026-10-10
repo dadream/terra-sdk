@@ -376,7 +376,7 @@ async function main() {
     }
     const request = (revision,range,scale) => Object.assign({},view,{
       type:'imagery',sequence:1,imagery,viewRevision:revision,
-      camera:{distance:zoom.manifest.radius+range,longitudeDegrees:0,latitudeDegrees:0},
+      camera:{distance:range,longitudeDegrees:0,latitudeDegrees:0},
       snapshot:{projectionView:new Float64Array([scale,0,0,0,0,scale,0,0,0,0,1,0,0,0,0,1]),
         cameraPosition:[0,0,range]}})
     await zoom.handle(request(1,100,2))
@@ -394,7 +394,7 @@ async function main() {
     zoom.abi.getUpdateState = () => ({meshRevision:2})
     zoom.abi.getMeshResources = () => abi.getMeshResources().map(draw => Object.assign({},draw,{resourceId:99}))
     await zoom.handle(Object.assign(request(2,1e8,0.00001), {type:'step',threshold:1,budget:{},residentIds:[],
-      camera:{distance:zoom.manifest.radius+1e8,longitudeDegrees:0,latitudeDegrees:0}}))
+      camera:{distance:1e8,longitudeDegrees:0,latitudeDegrees:0}}))
     await zoom.handle({type:'present',sequence:1})
     await zoom.handle(request(2,1e8,0.00001))
     assert(coarseVisits>0 && coarseVisits<50, 'The coarse fixture must have unfinished exact work')

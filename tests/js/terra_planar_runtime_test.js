@@ -123,7 +123,7 @@ class FakeRenderer {
 function canvas() {
   return {
     width: 0,
-    height: 0,
+    heightMeters: 0,
     requestAnimationFrame(callback) {
       return setTimeout(callback, 0)
     }
@@ -219,9 +219,9 @@ async function main() {
     'http://127.0.0.1:18081/terra/v1/datasets/ps-1k/textures/ps-1k')
   assert.strictEqual(runtime.camera.tiltRadians, -Math.PI / 4)
   assert.deepStrictEqual(runtime.getView(), {
-    schema: 'terra.view-state.v1',
+    schema: 'terra.view-state.v2',
     mode: 'planar',
-    target: { x: 512.5, y: 512.5, height: 0 },
+    target: { x: 512.5, y: 512.5, heightMeters: 0 },
     rangeMeters: runtime.camera.distance,
     headingDegrees: 0,
     tiltDegrees: 45
@@ -234,9 +234,9 @@ async function main() {
   const panned = runtime.getView()
   const updatesBeforeView = abi.cameras.length
   runtime.setView({
-    schema: 'terra.view-state.v1',
+    schema: 'terra.view-state.v2',
     mode: 'planar',
-    target: { x: 600, y: 400, height: 0 },
+    target: { x: 600, y: 400, heightMeters: 0 },
     rangeMeters: initialDistance,
     headingDegrees: 30,
     tiltDegrees: 25
@@ -246,7 +246,7 @@ async function main() {
   assert.strictEqual(runtime.camera.y, 400)
   assert.strictEqual(runtime.getView().headingDegrees, 30)
   assert.throws(() => runtime.setView(Object.assign({}, panned, {
-    target: { x: 5000, y: 400, height: 0 }
+    target: { x: 5000, y: 400, heightMeters: 0 }
   })), /outside planar bounds/)
   assert.strictEqual(runtime.camera.x, 600)
   runtime.birdView()

@@ -11,7 +11,7 @@ const TRANSFORM_CYLINDRICAL = 2
 const ABI_LAYOUT = {
   manifest: 72,
   viewport: 24,
-  camera: 32,
+  camera: 40,
   cameraSnapshot: 160,
   terrainSample: 64,
   key: 16,
@@ -19,7 +19,7 @@ const ABI_LAYOUT = {
   request: 24,
   decision: 32,
   draw: 88,
-  frame: [208, 216, 224],
+  frame: 224,
   stats: 56,
   atmosphereParameters: 32,
   atmosphereResult: 72
@@ -96,7 +96,7 @@ class TerraAbi {
     const exported = {
       manifest: 'terra_sizeof_terrain_manifest_v3',
       viewport: 'terra_sizeof_viewport_v1',
-      camera: 'terra_sizeof_camera_v1',
+      camera: 'terra_sizeof_camera_v2',
       cameraSnapshot: 'terra_sizeof_camera_snapshot_v1',
       terrainSample: 'terra_sizeof_terrain_sample_v1',
       key: 'terra_sizeof_patch_key_v1',
@@ -112,9 +112,7 @@ class TerraAbi {
     const layout = {}
     Object.keys(exported).forEach((name) => {
       layout[name] = this.module.call(exported[name])
-      const supported = Array.isArray(ABI_LAYOUT[name])
-        ? ABI_LAYOUT[name].indexOf(layout[name]) >= 0
-        : layout[name] === ABI_LAYOUT[name]
+      const supported = layout[name] === ABI_LAYOUT[name]
       common.invariant(supported,
         `Unsupported Terra ABI ${name} size: ${layout[name]}`)
     })
@@ -481,6 +479,7 @@ class TerraAbi {
       const view = this.module.refreshMemory().dataView
       view.setUint32(pointer, this.layout.camera, true)
       view.setFloat64(pointer + 8, camera.distance, true)
+      view.setFloat64(pointer + 32, camera.targetHeightMeters === undefined ? 0 : camera.targetHeightMeters, true)
       view.setFloat64(pointer + 16, camera.tiltRadians, true)
       view.setFloat64(pointer + 24, camera.yawRadians, true)
       requireStatus(this.module.call('terra_set_camera', this.context, pointer),
@@ -687,14 +686,10 @@ class TerraAbi {
         vertexCount: view.getUint32(pointer + 196, true),
         positionFloatCount: view.getUint32(pointer + 200, true),
         textureFloatCount: view.getUint32(pointer + 204, true),
-        expectedDrawCount: this.layout.frame >= 216
-          ? view.getUint32(pointer + 208, true) : 0,
-        omittedDrawCount: this.layout.frame >= 216
-          ? view.getUint32(pointer + 212, true) : 0,
-        coverageDrawCount: this.layout.frame >= 224
-          ? view.getUint32(pointer + 216, true) : 0,
-        coverageComplete: this.layout.frame >= 224
-          ? view.getUint32(pointer + 220, true) !== 0 : false
+        expectedDrawCount: view.getUint32(pointer + 208, true),
+        omittedDrawCount: view.getUint32(pointer + 212, true),
+        coverageDrawCount: view.getUint32(pointer + 216, true),
+        coverageComplete: view.getUint32(pointer + 220, true) !== 0
       }
     } finally {
       this.free(pointer)

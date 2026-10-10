@@ -35,7 +35,7 @@ function rotation(angle, axis) {
 function cameraSnapshot(manifest, camera, viewport) {
   const globe = manifest.transform === 'cylindrical'
   const radius = Math.fround(manifest.radius || 0)
-  const distance = camera.distance
+  const distance = camera.distance, height = camera.targetHeightMeters || 0
   const tilt = rotation(camera.tiltRadians, 'x')
   const yaw = rotation(camera.yawRadians, 'z')
   let view, near, far
@@ -47,24 +47,26 @@ function cameraSnapshot(manifest, camera, viewport) {
       cl, 0, -sl, 0, -sl * sp, cp, -cl * sp, 0,
       sl * cp, sp, cl * cp, 0, 0, 0, 0, 1
     ])
-    view = multiply(multiply(multiply(translation(0, 0, -(distance - radius)), tilt),
-      translation(0, 0, -radius)), multiply(yaw, alignment))
+    view = multiply(multiply(multiply(translation(0, 0, -distance), tilt),
+      translation(0, 0, -(radius + height))), multiply(yaw, alignment))
   } else {
     view = multiply(multiply(multiply(translation(0, 0, -distance), tilt), yaw),
-      translation(-camera.x, -camera.y, 0))
+      translation(-camera.x, -camera.y, -height))
   }
   const position = [0, 1, 2].map(column => -(view[column] * view[3] +
     view[4 + column] * view[7] + view[8 + column] * view[11]))
   if (globe) {
-    const squaredDistance = Math.fround(position.reduce((sum, v) => sum + v * v, 0))
-    far = Math.fround(Math.fround(Math.sqrt(Math.fround(
-      squaredDistance - Math.fround(radius * radius)))) * Math.fround(1.1))
-    near = Math.fround(far / Math.fround(10000))
+    const anchor = radius + height
+    const q = distance * (distance + 2 * anchor * Math.cos(camera.tiltRadians))
+    const altitude = Math.max(0, height + q / (Math.sqrt(anchor * anchor + q) + anchor))
+    const horizon = Math.sqrt(altitude * (2 * radius + altitude))
+    far = Math.max(distance * 1.1, horizon * 1.1, horizon + radius * Math.sqrt(0.0201))
+    near = Math.max(0.01, Math.min(far / 10000, distance / 1000))
   } else {
     const diagonal = Math.hypot(manifest.maximumU - manifest.minimumU,
       manifest.maximumV - manifest.minimumV)
-    near = Math.max(distance / 10000, diagonal / 100000)
-    far = distance + 2 * diagonal
+    near = Math.max(0.01, distance / 10000)
+    far = distance + Math.abs(height) + 2 * diagonal
   }
   const aspect = Math.fround(Math.fround(viewport.width) / Math.fround(viewport.height))
   const cotangent = 1 / Math.tan(Math.fround(viewport.fovRadians) / 2)

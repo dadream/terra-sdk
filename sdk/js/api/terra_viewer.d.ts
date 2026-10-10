@@ -11,13 +11,14 @@ export interface GlobeTarget {
 export interface PlanarTarget {
   x: number
   y: number
-  height?: number
+  heightMeters?: number
 }
 
 export interface ViewState {
-  schema: 'terra.view-state.v1'
+  schema: 'terra.view-state.v2'
   mode: ViewerMode
   target: GlobeTarget | PlanarTarget
+  /** Eye-to-target distance in metres; excludes body radius and target height. */
   rangeMeters: number
   headingDegrees: number
   tiltDegrees: number

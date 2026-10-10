@@ -140,7 +140,7 @@ int main() {
   budget.maximum_change_count = 4U;
   settle(model, threshold, camera.snapshot(), data, budget);
 
-  camera.set_distance(6424237.5);
+  camera.set_distance(46237.5);
   const auto reference = terra::frame::select_procedural_cylindrical_lod(
       radius, 64U, threshold, camera.snapshot(), 30U, 65536U);
   const auto near = settle(model, threshold, camera.snapshot(), data, budget);
@@ -153,7 +153,7 @@ int main() {
               unchanged.pending_priority_update_count == 0U,
           "a settled view rebuilt priorities instead of retaining its queues");
 
-  camera.set_distance(radius * 2.5);
+  camera.set_distance(radius * 1.5);
   budget.maximum_priority_update_count = 3U;
   const auto moving = model.update_step(threshold, camera.snapshot(),
                                         data.state, budget);
@@ -162,7 +162,7 @@ int main() {
           "a new camera published a partially evaluated terrain cut");
   budget.maximum_priority_update_count = 17U;
   settle(model, threshold, camera.snapshot(), data, budget);
-  camera.set_distance(6424237.5);
+  camera.set_distance(46237.5);
   require(visible_keys(settle(model, threshold, camera.snapshot(), data, budget))
               == visible_keys(reference),
           "coarsening invalidated persistent candidates for a cached return");
@@ -181,9 +181,9 @@ int main() {
               visible_keys(resumed) != limited_visible,
           "capacity recovery did not resume the original refinement demand");
   budget.maximum_node_count = 96U;
-  camera.set_distance(radius * 2.5);
+  camera.set_distance(radius * 1.5);
   settle(bounded, threshold, camera.snapshot(), bounded_data, budget);
-  camera.set_distance(6424237.5);
+  camera.set_distance(46237.5);
   const auto returned = settle(bounded, threshold, camera.snapshot(), bounded_data, budget);
   require(returned.node_count <= budget.maximum_node_count &&
               returned.limited_by_capacity && returned.feasible_threshold == threshold,
@@ -192,7 +192,7 @@ int main() {
   grazing_model.configure(radius, 64U, 30U, 65536U);
   resources grazing_data;
   require(camera.set_target_degrees(116.56230, 40.74863), "invalid reported target");
-  camera.set_distance(6384378.0);
+  camera.set_distance(6378.0);
   camera.set_tilt_radians(-76.3 * 3.14159265358979323846 / 180.0);
   camera.rotate_yaw_radians(14.5 * 3.14159265358979323846 / 180.0);
   budget.maximum_visible_fragment_count = 64U;

@@ -101,7 +101,7 @@ V1 不把完整 POI/路线 draw buffers 固化进 C ABI。只在批量投影或�
 
 ```js
 {
-  schema: 'terra.view-state.v1',
+  schema: 'terra.view-state.v2',
   mode: 'globe',
   target: {
     longitudeDegrees: 116.4074,
@@ -114,7 +114,7 @@ V1 不把完整 POI/路线 draw buffers 固化进 C ABI。只在批量投影或�
 }
 ```
 
-平面模式 target 使用 `{ x, y, height }`。公开约定为 `heading=0` 指北、`tilt=0` 鸟瞰、tilt 增大时视角逐渐拉平。现有负 tilt 只在兼容层内部转换。
+平面模式 target 使用 `{ x, y, heightMeters }`。公开约定为 `heading=0` 指北、`tilt=0` 鸟瞰、tilt 增大时视角逐渐拉平。负 tilt 只在内部相机坐标约定中使用；range 是眼点到目标的真实距离。
 
 ### 6.2 V1 Camera Interface
 

@@ -413,7 +413,7 @@ class TerraViewer {
             target.latitudeDegrees,
             0
           ], Object.assign({
-            rangeMeters: this.runtime.manifest.radius * 2.5,
+            rangeMeters: this.runtime.manifest.radius * 1.5,
             tiltDegrees: 0,
             headingDegrees: 0,
             path: 'auto'
@@ -732,7 +732,7 @@ class TerraViewer {
       current.target = {
         x: 0.5 * (Math.min.apply(null, xs) + Math.max.apply(null, xs)),
         y: 0.5 * (Math.min.apply(null, ys) + Math.max.apply(null, ys)),
-        height: 0
+        heightMeters: 0
       }
       const limits = this.runtime.rangeLimits()
       current.rangeMeters = common.clamp(distance * (1 + padding / 100),
@@ -756,8 +756,7 @@ class TerraViewer {
       const limits = this.runtime.rangeLimits()
       const altitude = this.runtime.manifest.radius * maximumAngle /
         Math.tan(this.runtime.fovRadians / 2)
-      current.rangeMeters = common.clamp(this.runtime.manifest.radius +
-        altitude * (1 + padding / 100), limits.minimum, limits.maximum)
+      current.rangeMeters = common.clamp(altitude * (1 + padding / 100), limits.minimum, limits.maximum)
     }
     current.headingDegrees = 0
     current.tiltDegrees = 0

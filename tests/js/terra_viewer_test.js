@@ -64,9 +64,9 @@ class FakePlanarRuntime {
     this.presentedSurface = this.lastSurface
     this.renderer = new FakeRenderer()
     this.view = {
-      schema: 'terra.view-state.v1',
+      schema: 'terra.view-state.v2',
       mode: 'planar',
-      target: { x: 0, y: 0, height: 0 },
+      target: { x: 0, y: 0, heightMeters: 0 },
       rangeMeters: 4,
       headingDegrees: 0,
       tiltDegrees: 0

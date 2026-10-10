@@ -331,7 +331,7 @@ async function testSuccessfulLoadAndControls() {
   assert.strictEqual(initialCamera.longitudeDegrees, 116.4074)
   assert.strictEqual(initialCamera.latitudeDegrees, 39.9042)
   assert.deepStrictEqual(result.runtime.getView(), {
-    schema: 'terra.view-state.v1',
+    schema: 'terra.view-state.v2',
     mode: 'globe',
     target: {
       longitudeDegrees: 116.4074,
@@ -397,7 +397,7 @@ async function testSuccessfulLoadAndControls() {
 
   const atomicUpdates = abi.updateCount
   result.runtime.setView({
-    schema: 'terra.view-state.v1',
+    schema: 'terra.view-state.v2',
     mode: 'globe',
     target: {
       longitudeDegrees: 120,
@@ -425,7 +425,7 @@ async function testSuccessfulLoadAndControls() {
   assert.strictEqual(result.runtime.getView().tiltDegrees, 40)
 
   assert.throws(() => result.runtime.setView({
-    schema: 'terra.view-state.v1',
+    schema: 'terra.view-state.v2',
     mode: 'globe',
     target: { longitudeDegrees: 200, latitudeDegrees: 30 },
     rangeMeters: initialCamera.distance,
@@ -445,11 +445,11 @@ async function testSuccessfulLoadAndControls() {
   assert.strictEqual(result.runtime.camera.longitudeDegrees, 120)
   assert.strictEqual(result.runtime.camera.latitudeDegrees, 30)
   result.runtime.focusInitialTarget()
-  assert.strictEqual(result.runtime.camera.distance, 6378000 * 1.45)
+  assert.strictEqual(result.runtime.camera.distance, 6378000 * 0.45)
   assert.strictEqual(result.runtime.camera.longitudeDegrees, 116.4074)
   assert.strictEqual(result.runtime.camera.latitudeDegrees, 39.9042)
   result.runtime.zoom(0.8)
-  assert(result.runtime.camera.distance < 6378000 * 1.45)
+  assert(result.runtime.camera.distance < 6378000 * 0.45)
   result.runtime.tilt45()
   assert.strictEqual(result.runtime.camera.tiltRadians, -Math.PI / 4)
   result.runtime.rotateYaw(0.5)
@@ -488,14 +488,14 @@ async function testCloseRangePanUsesSurfaceScale() {
   await settle(4)
   const radius = result.runtime.manifest.radius
   result.runtime.setView({
-    schema: 'terra.view-state.v1',
+    schema: 'terra.view-state.v2',
     mode: 'globe',
     target: {
       longitudeDegrees: 120.6,
       latitudeDegrees: 31.3,
       heightMeters: 0
     },
-    rangeMeters: radius + 15000,
+    rangeMeters: 15000,
     headingDegrees: 0,
     tiltDegrees: 0
   })
@@ -513,30 +513,30 @@ async function testCloseRangePanUsesSurfaceScale() {
   assert.strictEqual(after.rangeMeters, before.rangeMeters)
 
   result.runtime.setView({
-    schema: 'terra.view-state.v1',
+    schema: 'terra.view-state.v2',
     mode: 'globe',
     target: before.target,
-    rangeMeters: radius + 15000,
+    rangeMeters: 15000,
     headingDegrees: 0,
     tiltDegrees: 0
   })
   const zoomTarget = result.runtime.getView()
   result.runtime.zoomBy(1.25, { anchor: { x: 960, y: 360 } })
   const zoomedOut = result.runtime.getView()
-  assert(Math.abs((zoomedOut.rangeMeters - radius) - 18750) < 0.000001)
+  assert(Math.abs((zoomedOut.rangeMeters) - 18750) < 0.000001)
   assert(Math.abs(zoomedOut.target.longitudeDegrees -
     zoomTarget.target.longitudeDegrees) < 0.02)
   result.runtime.zoomBy(0.8, { anchor: { x: 960, y: 360 } })
   const zoomedBack = result.runtime.getView()
-  assert(Math.abs((zoomedBack.rangeMeters - radius) - 15000) < 0.000001)
+  assert(Math.abs((zoomedBack.rangeMeters) - 15000) < 0.000001)
   assert(Math.abs(zoomedBack.target.longitudeDegrees -
     zoomTarget.target.longitudeDegrees) < 0.000001)
 
   result.runtime.applyInteraction({ zoomScale: 2 })
-  assert(Math.abs((result.runtime.getView().rangeMeters - radius) -
+  assert(Math.abs((result.runtime.getView().rangeMeters) -
     30000) < 0.000001)
   result.runtime.applyCamera({ zoomScale: 0.5 })
-  assert(Math.abs((result.runtime.getView().rangeMeters - radius) -
+  assert(Math.abs((result.runtime.getView().rangeMeters) -
     15000) < 0.000001)
   assert.throws(() => result.runtime.zoomBy(0), /must be positive/)
   result.runtime.destroy()
@@ -889,7 +889,7 @@ function testPanProjectionAndClearance() {
         runtime.budget = { physicalWidth: 1000, physicalHeight: 800, devicePixelRatio: 1 }
         runtime.fovRadians = 0.6
         runtime.camera = { longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, x: 0, y: 0,
-          distance: mode === 'cylindrical' ? 6384378 : 6378, yawRadians: heading * Math.PI / 180, tiltRadians: -tilt * Math.PI / 180 }
+          distance: 6378, yawRadians: heading * Math.PI / 180, tiltRadians: -tilt * Math.PI / 180 }
         const viewport = { width: 1000, height: 800, fovRadians: 0.6 }
         const before = cameraSnapshot(runtime.manifest, runtime.camera, viewport)
         const ray = ground.cameraRay(before, 500, 400, 1000, 800, 0.6)
@@ -902,10 +902,10 @@ function testPanProjectionAndClearance() {
         assert(Math.abs(x - 2) < 0.03 && Math.abs(y - 3) < 0.03,
           `${mode} heading ${heading} tilt ${tilt}: drag projected to ${x},${y}`)
         if (mode === 'cylindrical') {
-          runtime.camera.distance = runtime.manifest.radius + 1
+          runtime.camera.distance = 1
           assert(runtime.constrainCamera(), 'terrain clearance must use the actual eye, not the orbit range')
           const eye = cameraSnapshot(runtime.manifest, runtime.camera, viewport).cameraPosition
-          assert(Math.hypot(...eye) - runtime.manifest.radius >= 199.99)
+          assert(Math.hypot(...eye) - runtime.manifest.radius >= 1.99)
         }
       }
     }
@@ -1020,7 +1020,35 @@ async function testTerrainQueryOwnership() {
   assert.strictEqual(runtime.pendingTerrainQueries, 0)
 }
 
+function testElevatedViewContract() {
+  const {cameraSnapshot} = require('../../sdk/js/camera/terra_camera_snapshot')
+  for (const mode of ['globe', 'planar']) {
+    const runtime = Object.create((mode === 'globe' ? runtimeModule.TerraGlobeRuntime : runtimeModule.TerraPlanarRuntime).prototype)
+    runtime.manifest = {transform: mode === 'globe' ? 'cylindrical' : 'planar', radius: 6378000,
+      minimumU: -1e6, maximumU: 1e6, minimumV: -1e6, maximumV: 1e6}
+    runtime.camera = {}
+    const target = mode === 'globe' ? {longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, heightMeters: 1600} :
+      {x: 230, y: 540, heightMeters: 1600}
+    const view = runtime.normalizeView({schema:'terra.view-state.v2', mode, target,
+      rangeMeters: 2, tiltDegrees: 88, headingDegrees: 14.5})
+    runtime.assignView(view)
+    assert.deepStrictEqual(runtime.getView(), view, 'Target height or physical range was lost on round-trip')
+    const snapshot = cameraSnapshot(runtime.manifest, runtime.camera, {width:1280, height:720, fovRadians:0.6})
+    const world = mode === 'globe' ? [
+      Math.sin(target.longitudeDegrees*Math.PI/180)*Math.cos(target.latitudeDegrees*Math.PI/180),
+      Math.sin(target.latitudeDegrees*Math.PI/180),
+      Math.cos(target.longitudeDegrees*Math.PI/180)*Math.cos(target.latitudeDegrees*Math.PI/180)
+    ].map(v => v*(runtime.manifest.radius+1600)) : [230,540,1600]
+    assert(Math.abs(Math.hypot(...world.map((v,i) => v-snapshot.cameraPosition[i])) - 2) < 1e-6)
+    assert(snapshot.nearPlane < 2 && snapshot.nearPlane > 0 && snapshot.farPlane > 2)
+    assert(Array.from(snapshot.projectionView).every(Number.isFinite))
+    assert.throws(() => runtime.normalizeView(Object.assign({},view,{schema:'terra.view-state.v1'})), /unsupported/)
+    assert.throws(() => runtime.normalizeView(Object.assign({},view,{rangeMeters:0})), /range/)
+  }
+}
+
 async function main() {
+  testElevatedViewContract()
   await testTerrainQueryOwnership()
   await testContinuousCameraRefresh()
   await testWorkerRecoverySchedulesTerrain()

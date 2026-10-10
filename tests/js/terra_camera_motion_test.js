@@ -37,14 +37,14 @@ class FrameClock {
 class FakeCamera {
   constructor() {
     this.view = {
-      schema: 'terra.view-state.v1',
+      schema: 'terra.view-state.v2',
       mode: 'globe',
       target: {
         longitudeDegrees: 120.58,
         latitudeDegrees: 31.334,
         heightMeters: 0
       },
-      rangeMeters: RADIUS + 12000,
+      rangeMeters: 12000,
       headingDegrees: 0,
       tiltDegrees: 45
     }
@@ -79,7 +79,7 @@ function testFlyToCompletesAtTarget() {
   const value = create()
   value.controller.flyTo([120.568391, 31.310469, 0], {
     durationMs: 100,
-    heightAboveTargetMeters: 12000,
+    rangeMeters: 12000,
     tiltDegrees: 40,
     headingDegrees: 15
   })
@@ -126,7 +126,7 @@ function testLongDistanceFlightUsesStagedPath() {
   const startLongitude = value.camera.view.target.longitudeDegrees
   value.controller.flyTo([116.4074, 39.9042, 0], {
     durationMs: 1000,
-    heightAboveTargetMeters: 12000,
+    rangeMeters: 12000,
     tiltDegrees: 45
   })
   assert.strictEqual(value.controller.state().path, 'staged')
@@ -158,7 +158,7 @@ function testLongFramesCannotSkipStagedPhases() {
   const value = create()
   value.controller.flyTo([116.4074, 39.9042, 0], {
     durationMs: 900,
-    heightAboveTargetMeters: 12000,
+    rangeMeters: 12000,
     tiltDegrees: 45
   })
   value.clock.tick(0)
@@ -223,13 +223,13 @@ function testMotionOptionsAreValidatedSynchronously() {
   const value = create()
   assert.throws(() => value.controller.flyTo([120.6, 31.3], {
     tiltDegrees: 90
-  }), /outside \[0, 80\]/)
+  }), /outside \[0, 89.5\]/)
   assert.throws(() => value.controller.startOrbit([120.6, 31.3], {
     direction: 'sideways'
   }), /unsupported/)
   assert.throws(() => value.controller.playRoute([
     [120.58, 31.334], [120.568, 31.31]
-  ], { rangeMeters: RADIUS }), /outside globe limits/)
+  ], { rangeMeters: 0 }), /outside globe limits/)
   assert.strictEqual(value.clock.callbacks.size, 0)
 }
 

@@ -148,7 +148,7 @@ globe_camera::globe_camera(float radius, int viewport_width,
     const double half_fov = std::atan(
         std::tan(0.5 * vertical_fov_radians_) *
         std::min(aspect_ratio_, 1.0f));
-    initial_distance_ = 1.05 * radius_ / std::sin(half_fov);
+    initial_distance_ = 1.05 * radius_ / std::sin(half_fov) - radius_;
     distance_ = initial_distance_;
   }
 }
@@ -175,6 +175,11 @@ double globe_camera::target_latitude_degrees() const {
 }
 
 void globe_camera::set_distance(double distance) { distance_ = distance; }
+bool globe_camera::set_target_height(double height_metres) {
+  if (!std::isfinite(height_metres) || height_metres <= -radius_ || height_metres > radius_ * 20.0) return false;
+  target_height_ = height_metres;
+  return true;
+}
 void globe_camera::set_tilt_radians(double tilt_radians) {
   tilt_radians_ = tilt_radians;
 }
@@ -195,6 +200,7 @@ bool globe_camera::set_target_degrees(double longitude_degrees,
 }
 void globe_camera::reset() {
   distance_ = initial_distance_;
+  target_height_ = 0.0;
   tilt_radians_ = 0.0;
   yaw_radians_ = 0.0;
   target_longitude_degrees_ = 0.0;
@@ -207,23 +213,27 @@ camera_snapshot globe_camera::snapshot() const {
   result.tilt_radians = tilt_radians_;
   result.view = multiply(
       multiply(
-          multiply(translation(0.0, 0.0, -(distance_ - radius_)),
+          multiply(translation(0.0, 0.0, -distance_),
                    rotation_x(tilt_radians_)),
-          translation(0.0, 0.0, -radius_)),
+          translation(0.0, 0.0, -(radius_ + target_height_))),
       multiply(rotation_z(yaw_radians_),
                globe_target_alignment(target_longitude_degrees_,
                                       target_latitude_degrees_)));
   result.position = inverse_rigid_transform_point(
       result.view, core::vector3d{{0.0, 0.0, 0.0}});
 
-  const float distance_squared = static_cast<float>(
-      result.position[0] * result.position[0] +
-      result.position[1] * result.position[1] +
-      result.position[2] * result.position[2]);
-  const float radius_squared = radius_ * radius_;
-  const float far_plane =
-      std::sqrt(distance_squared - radius_squared) * 1.1f;
-  const float near_plane = far_plane / 10000.0f;
+  // Evaluate altitude relative to the target without subtracting R^2 from
+  // another ~R^2 float. This remains finite centimetres above the surface.
+  const double anchor = radius_ + target_height_;
+  const double q = distance_ * (distance_ + 2.0 * anchor * std::cos(tilt_radians_));
+  const double altitude = std::max(0.0, target_height_ + q /
+      (std::sqrt(anchor * anchor + q) + anchor));
+  const double horizon = std::sqrt(altitude * (2.0 * radius_ + altitude));
+  // Conservative terrain envelope of one percent of the body radius. This
+  // includes mountains beyond the reference-sphere horizon in grazing views.
+  const double far_plane = std::max(distance_ * 1.1,
+      std::max(horizon * 1.1, horizon + radius_ * std::sqrt(0.0201)));
+  const double near_plane = std::max(0.01, std::min(far_plane / 10000.0, distance_ / 1000.0));
   result.near_plane = near_plane;
   result.far_plane = far_plane;
   result.projection = perspective(vertical_fov_radians_, aspect_ratio_,
@@ -293,6 +303,11 @@ double planar_camera::target_y() const { return center_[1]; }
 
 void planar_camera::set_distance(double distance) { distance_ = distance; }
 
+bool planar_camera::set_target_height(double height_metres) {
+  if (!std::isfinite(height_metres)) return false;
+  target_height_ = height_metres;
+  return true;
+}
 void planar_camera::set_tilt_radians(double tilt_radians) {
   tilt_radians_ = tilt_radians;
 }
@@ -316,6 +331,7 @@ void planar_camera::reset() {
   center_[0] = 0.5 * (bounds_.minimum[0] + bounds_.maximum[0]);
   center_[1] = 0.5 * (bounds_.minimum[1] + bounds_.maximum[1]);
   distance_ = initial_distance_;
+  target_height_ = 0.0;
   tilt_radians_ = 0.0;
   yaw_radians_ = 0.0;
 }
@@ -329,12 +345,11 @@ camera_snapshot planar_camera::snapshot() const {
           multiply(translation(0.0, 0.0, -distance_),
                    rotation_x(tilt_radians_)),
           rotation_z(yaw_radians_)),
-      translation(-center_[0], -center_[1], 0.0));
+      translation(-center_[0], -center_[1], -target_height_));
   result.position = inverse_rigid_transform_point(
       result.view, core::vector3d{{0.0, 0.0, 0.0}});
-  const double near_plane = std::max(distance_ / 10000.0,
-                                     diagonal_ / 100000.0);
-  const double far_plane = distance_ + 2.0 * diagonal_;
+  const double near_plane = std::max(0.01, distance_ / 10000.0);
+  const double far_plane = distance_ + std::abs(target_height_) + 2.0 * diagonal_;
   result.near_plane = near_plane;
   result.far_plane = far_plane;
   result.projection = perspective(vertical_fov_radians_, aspect_ratio_,

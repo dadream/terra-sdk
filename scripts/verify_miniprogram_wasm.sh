@@ -338,7 +338,7 @@ cat > "${PACKAGE_DIR}/release_manifest.json" <<JSON
 {
   "schema": "terra.sdk-package.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 6,
+  "c_abi_version": 7,
   "wasm_size": ${wasm_size},
   "core_size": ${core_size},
   "wasm_sha256": "${wasm_sha256}",

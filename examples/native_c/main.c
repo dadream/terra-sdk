@@ -21,7 +21,7 @@ static int require_ok(terra_context* context,
 int main(void) {
   terra_terrain_manifest_v3 manifest;
   terra_viewport_v1 viewport;
-  terra_camera_v1 camera;
+  terra_camera_v2 camera;
   terra_frame_v1 frame;
   terra_context* context;
   int passed = 1;
@@ -58,7 +58,7 @@ int main(void) {
 
   memset(&camera, 0, sizeof(camera));
   camera.struct_size = sizeof(camera);
-  camera.distance = 19000000.0;
+  camera.distance = 19000000.0 - manifest.radius;
 
   passed = passed && require_ok(
       context, terra_load_terrain_manifest(context, &manifest), "load manifest");

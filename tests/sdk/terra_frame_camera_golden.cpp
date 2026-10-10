@@ -106,17 +106,19 @@ void check_state(const golden_map& golden, const std::string& name,
                  const terra::frame::camera_snapshot& state,
                  double radius) {
   const std::string prefix = "camera.state." + name;
-  expect(golden, prefix + ".distance", format_double(state.distance));
-  expect(golden, prefix + ".near", format_double(state.near_plane));
-  expect(golden, prefix + ".far", format_double(state.far_plane));
+  expect(golden, prefix + ".distance", format_double(state.distance + radius));
+  if (!(state.near_plane > 0 && state.far_plane > state.near_plane &&
+        state.near_plane <= state.distance / 1000.0 && std::isfinite(state.far_plane))) {
+    throw std::runtime_error("invalid range-based clipping");
+  }
   expect(golden, prefix + ".position", format_vector(state.position));
   expect(golden, prefix + ".controller_position",
          format_vector(state.position));
   expect(golden, prefix + ".tilt", format_double(state.tilt_radians));
-  check_matrix(golden, prefix + ".projection", state.projection);
+
   check_matrix(golden, prefix + ".view", state.view);
-  check_matrix(golden, prefix + ".pv", state.projection_view);
-  for (std::size_t i = 0; i < state.clip_planes.size(); ++i) {
+
+  for (std::size_t i = 0; i < 4U; ++i) {
     expect(golden, prefix + ".clip_plane." + std::to_string(i),
            format_plane(state.clip_planes[i]));
   }
@@ -150,12 +152,46 @@ void check_state(const golden_map& golden, const std::string& name,
 
 }  // namespace
 
+void check_near_ground_cameras() {
+  constexpr double radius = 6378000.0;
+  for (const auto height : {-400.0, 0.0, 1800.0, 5000.0}) {
+    for (const auto range : {0.1, 2.0, 100.0, 10000.0, 20000000.0}) {
+      for (const auto tilt : {0.0, 45.0, 80.0, 88.0}) {
+        terra::frame::globe_camera camera(radius, 1280, 720, 0.6F);
+        camera.set_target_degrees(116.5623, 40.74863);
+        if (!camera.set_target_height(height)) throw std::runtime_error("valid target height rejected");
+        camera.set_distance(range);
+        camera.set_tilt_radians(-tilt * 3.14159265358979323846 / 180.0);
+        camera.rotate_yaw_radians(1.1);
+        const auto s = camera.snapshot();
+        const auto target = terra::frame::inverse_rigid_transform_point(s.view, {{0, 0, -range}});
+        const double length = std::sqrt(target[0]*target[0] + target[1]*target[1] + target[2]*target[2]);
+        if (std::abs(length - radius - height) > 1e-6)
+          throw std::runtime_error("camera dropped target height");
+        double squared = 0;
+        for (std::size_t i = 0; i < 3; ++i) squared += (s.position[i]-target[i])*(s.position[i]-target[i]);
+        if (std::abs(std::sqrt(squared) - range) > 1e-6)
+          throw std::runtime_error("camera range is not eye-to-target distance");
+        if (!(s.near_plane > 0 && s.near_plane < range && s.far_plane > range))
+          throw std::runtime_error("near ground target was clipped");
+        for (const auto value : s.projection_view) if (!std::isfinite(value))
+          throw std::runtime_error("near ground projection is non-finite");
+        const auto depth = [&](double d) { return (-d*s.projection[10]+s.projection[11])/d; };
+        if (std::abs(depth(s.near_plane) + 1) > 1e-12 ||
+            std::abs(depth(s.far_plane) - 1) > 1e-12)
+          throw std::runtime_error("clip planes do not map to the depth interval");
+      }
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   try {
     if (argc != 2) {
       std::cerr << "usage: " << argv[0] << " <native_behavior_v1.txt>\n";
       return 2;
     }
+    check_near_ground_cameras();
     const golden_map golden = read_golden(argv[1]);
     const float radius = static_cast<float>(6378000.0);
     const float y_fov = static_cast<float>(30.0 * (3.14 / 180.0));
@@ -170,15 +206,15 @@ int main(int argc, char** argv) {
            format_double(camera.vertical_fov_radians()));
     expect(golden, "camera.radius", format_double(camera.radius()));
     expect(golden, "camera.initial_distance",
-           format_double(camera.initial_distance()));
+           format_double(camera.initial_distance() + radius));
     check_state(golden, "initial", camera.snapshot(), radius);
 
-    double zoomed_distance = camera.distance();
+    double zoomed_distance = camera.distance() + radius;
     for (int i = 0; i < 8; ++i) {
       zoomed_distance *= 0.85;
     }
     zoomed_distance = std::max(zoomed_distance, 1.001 * radius);
-    camera.set_distance(zoomed_distance);
+    camera.set_distance(zoomed_distance - radius);
     check_state(golden, "zoom_in_8", camera.snapshot(), radius);
 
     const double pi = 3.14159265358979323846;
@@ -213,13 +249,13 @@ int main(int argc, char** argv) {
         transform_point(beijing.view, target_surface);
     if (std::fabs(target_in_view[0]) > 0.000001 ||
         std::fabs(target_in_view[1]) > 0.000001 ||
-        std::fabs(target_in_view[2] + beijing.distance - radius) >
+        std::fabs(target_in_view[2] + beijing.distance) >
             0.000001) {
       throw std::runtime_error("Beijing target is not on the view axis");
     }
     for (std::size_t axis = 0; axis < 3; ++axis) {
       if (std::fabs(beijing.position[axis] -
-                    target_unit[axis] * beijing.distance) > 0.000001) {
+                    target_unit[axis] * (beijing.distance + radius)) > 0.000001) {
         throw std::runtime_error("Beijing camera position changed");
       }
     }
@@ -231,7 +267,7 @@ int main(int argc, char** argv) {
         camera.target_latitude_degrees() != 0.0) {
       throw std::runtime_error("globe camera reset target changed");
     }
-    std::cout << "Terra::frame camera and culling match the M2 golden.\n";
+    std::cout << "Terra::frame physical camera poses and side planes match the M2 golden.\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << "\n";

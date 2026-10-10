@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 6U
+#define TERRA_C_API_VERSION 7U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -59,13 +59,14 @@ typedef struct terra_viewport_v1 {
   double vertical_fov_radians;
 } terra_viewport_v1;
 
-typedef struct terra_camera_v1 {
+typedef struct terra_camera_v2 {
   uint32_t struct_size;
   uint32_t reserved;
-  double distance;
+  double distance; /* eye-to-target range in metres, in both globe and planar */
   double tilt_radians;
   double yaw_radians;
-} terra_camera_v1;
+  double target_height_metres;
+} terra_camera_v2;
 
 typedef struct terra_camera_snapshot_v1 {
   uint32_t struct_size;
@@ -168,7 +169,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 6. */
+/* Incremental update record layout; independently versioned within ABI 7. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -304,7 +305,7 @@ typedef struct terra_atmosphere_result_v1 {
 uint32_t terra_abi_version(void);
 uint32_t terra_sizeof_terrain_manifest_v3(void);
 uint32_t terra_sizeof_viewport_v1(void);
-uint32_t terra_sizeof_camera_v1(void);
+uint32_t terra_sizeof_camera_v2(void);
 uint32_t terra_sizeof_camera_snapshot_v1(void);
 uint32_t terra_sizeof_patch_key_v1(void);
 uint32_t terra_sizeof_texture_node_v3(void);
@@ -330,7 +331,7 @@ terra_status terra_load_terrain_manifest(terra_context* context,
 terra_status terra_set_viewport(terra_context* context,
                                 const terra_viewport_v1* viewport);
 terra_status terra_set_camera(terra_context* context,
-                              const terra_camera_v1* camera);
+                              const terra_camera_v2* camera);
 terra_status terra_set_globe_target(terra_context* context,
                                     double longitude_degrees,
                                     double latitude_degrees);

@@ -78,7 +78,7 @@ int main(int argc, char** argv) {
             "ABI version changed");
     require(terra_sizeof_terrain_manifest_v3() == sizeof(terra_terrain_manifest_v3) &&
                 terra_sizeof_viewport_v1() == sizeof(terra_viewport_v1) &&
-                terra_sizeof_camera_v1() == sizeof(terra_camera_v1) &&
+                terra_sizeof_camera_v2() == sizeof(terra_camera_v2) &&
                 terra_sizeof_camera_snapshot_v1() ==
                     sizeof(terra_camera_snapshot_v1) &&
                 terra_sizeof_patch_key_v1() == sizeof(terra_patch_key_v1) &&
@@ -117,11 +117,11 @@ int main(int argc, char** argv) {
     terra_terrain_manifest_v3 obsolete = globe_manifest();
     obsolete.api_version = 3;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_UNSUPPORTED,
-                   "ABI 6 rejects obsolete manifest versions");
+                   "ABI 7 rejects obsolete manifest versions");
     obsolete.api_version = TERRA_C_API_VERSION;
     obsolete.struct_size -= 8;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_INVALID_ARGUMENT,
-                   "ABI 6 requires its complete terrain descriptor");
+                   "ABI 7 requires its complete terrain descriptor");
 
     terra_terrain_manifest_v3 manifest = globe_manifest();
     require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK,
@@ -434,9 +434,9 @@ int main(int argc, char** argv) {
                 stats.last_sequence == 4U,
             "ABI statistics changed");
 
-    terra_camera_v1 camera{};
+    terra_camera_v2 camera{};
     camera.struct_size = sizeof(camera);
-    camera.distance = 20000000.0;
+    camera.distance = 20000000.0 - manifest.radius;
     camera.tilt_radians = 0.7853981633974483;
     camera.yaw_radians = 0.5235987755982988;
     require_status(terra_set_globe_target(context, 181.0, 0.0),
@@ -585,9 +585,9 @@ int main(int argc, char** argv) {
     receipt.sequence = coverage_frame.sequence;
     require_status(terra_present_frame(coverage_context, &receipt),
                    TERRA_STATUS_OK, "retain the presented mesh set");
-    terra_camera_v1 moved_camera{};
+    terra_camera_v2 moved_camera{};
     moved_camera.struct_size = sizeof(moved_camera);
-    moved_camera.distance = 15000000.0;
+    moved_camera.distance = 15000000.0 - manifest.radius;
     moved_camera.tilt_radians = 0.3;
     moved_camera.yaw_radians = 0.2;
     require_status(terra_set_camera(coverage_context, &moved_camera),

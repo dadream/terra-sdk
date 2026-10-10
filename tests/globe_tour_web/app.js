@@ -221,7 +221,7 @@
     setCurrentIndex(index)
     state.viewer.camera.flyTo(poi.coordinate, {
       durationMs: verifyMode ? 450 : undefined,
-      heightAboveTargetMeters: 12000,
+      rangeMeters: 12000,
       tiltDegrees: 45,
       headingDegrees: 0
     })
@@ -242,7 +242,7 @@
     state.viewer.camera.startOrbit(poi.coordinate, {
       direction,
       speedDegreesPerSecond: 12,
-      heightAboveTargetMeters: 12000,
+      rangeMeters: 12000,
       tiltDegrees: 45
     })
   }
@@ -258,7 +258,7 @@
     state.routeDestination = state.currentIndex + 1
     state.viewer.camera.playRoute(leg.coordinates, {
       durationMs: verifyMode ? 1200 : undefined,
-      heightAboveTargetMeters: 10000,
+      rangeMeters: 10000,
       tiltDegrees: 55,
       lookAheadMeters: 60
     })
@@ -592,7 +592,7 @@
 
     const zoomStart = state.viewer.camera.getView()
     const radius = state.viewer.runtime.manifest.radius
-    const zoomStartAltitude = zoomStart.rangeMeters - radius
+    const zoomStartAltitude = zoomStart.rangeMeters
     const canvasRect = canvas.getBoundingClientRect()
     const wheelAtAnchor = (deltaY) => canvas.dispatchEvent(new WheelEvent(
       'wheel', {
@@ -619,7 +619,7 @@
         ? current : null
     }, 30000)
     const zoomedOut = state.viewer.camera.getView()
-    const zoomOutRatio = (zoomedOut.rangeMeters - radius) /
+    const zoomOutRatio = (zoomedOut.rangeMeters) /
       zoomStartAltitude
     zoomOutFramebuffer = framebufferStats()
 
@@ -640,7 +640,7 @@
         ? current : null
     }, 30000)
     const zoomedIn = state.viewer.camera.getView()
-    const zoomReturnError = Math.abs((zoomedIn.rangeMeters - radius) -
+    const zoomReturnError = Math.abs((zoomedIn.rangeMeters) -
       zoomStartAltitude) / zoomStartAltitude
     const zoomTargetError = targetDistanceDegrees(zoomStart, zoomedIn)
     zoomInFramebuffer = framebufferStats()
@@ -655,7 +655,7 @@
       `${zoomOutFramebuffer.sampledColorCount}/` +
       `${zoomInFramebuffer.sampledColorCount} colors`)
 
-    const globalRange = radius * 2.5
+    const globalRange = radius * 1.5
     const globalStartSequence = state.viewer.getState().frame.sequence
     let globalZoomSteps = 0
     while (state.viewer.camera.getView().rangeMeters < globalRange &&

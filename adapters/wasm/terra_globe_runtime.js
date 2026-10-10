@@ -21,7 +21,7 @@ const REQUEST_DETAIL = 2
 const DEFAULT_FOV_RADIANS = 30.0 * (3.14 / 180.0)
 const DEGREES_TO_RADIANS = Math.PI / 180
 const RADIANS_TO_DEGREES = 180 / Math.PI
-const MIN_TILT_RADIANS = -80 * DEGREES_TO_RADIANS
+const MIN_TILT_RADIANS = -89.5 * DEGREES_TO_RADIANS
 const MAX_TILT_RADIANS = 0
 const ANIMATION_LOD_INTERVAL_MS = 200
 const DEFAULT_CAMERA_SETTLE_DELAY_MS = 160
@@ -161,10 +161,17 @@ function defaultCamera(radius, width, height, fovRadians) {
   const aspect = width / height
   const halfFov = Math.atan(Math.tan(fovRadians / 2) * Math.min(aspect, 1))
   return {
-    distance: 1.05 * radius / Math.sin(halfFov),
+    distance: 1.05 * radius / Math.sin(halfFov) - radius,
+    targetHeightMeters: 0,
     tiltRadians: 0,
     yawRadians: 0
   }
+}
+
+function targetHeight(value, radius) {
+  const height = common.finiteNumber(value === undefined ? 0 : value, 'Target height')
+  common.invariant(height > -radius && height <= radius * 20, 'Target height is outside globe limits')
+  return height
 }
 
 function geographicCamera(radius, width, height, fovRadians, target) {
@@ -184,6 +191,7 @@ function geographicCamera(radius, width, height, fovRadians, target) {
     'Initial target latitude is outside [-90, 90]')
   camera.longitudeDegrees = longitude
   camera.latitudeDegrees = latitude
+  camera.targetHeightMeters = targetHeight(target.heightMeters, radius)
   return camera
 }
 
@@ -216,6 +224,7 @@ function planarCamera(manifest, width, height, fovRadians, tiltRadians,
   'Initial planar target is outside dataset bounds')
   return {
     distance: 1.2 * Math.max(verticalDistance, horizontalDistance),
+    targetHeightMeters: common.finiteNumber(target.heightMeters === undefined ? 0 : target.heightMeters, 'Initial target height'),
     tiltRadians,
     yawRadians: 0,
     x,
@@ -683,8 +692,8 @@ class TerraGlobeRuntime {
 
   rangeLimits() {
     return {
-      minimum: this.manifest.radius * 1.001,
-      maximum: this.manifest.radius * 20
+      minimum: 0.1,
+      maximum: this.manifest.radius * 19
     }
   }
 
@@ -704,7 +713,7 @@ class TerraGlobeRuntime {
 
   normalizeView(view) {
     common.invariant(view && typeof view === 'object', 'ViewState is required')
-    common.invariant(!view.schema || view.schema === 'terra.view-state.v1',
+    common.invariant(!view.schema || view.schema === 'terra.view-state.v2',
       'ViewState schema is unsupported')
     const mode = this.viewMode()
     common.invariant(!view.mode || view.mode === mode,
@@ -724,16 +733,15 @@ class TerraGlobeRuntime {
     const headingDegrees = common.finiteNumber(
       view.headingDegrees, 'View heading')
     const tiltDegrees = common.finiteNumber(view.tiltDegrees, 'View tilt')
-    common.invariant(tiltDegrees >= 0 && tiltDegrees <= 80,
-      'View tilt is outside [0, 80]')
+    common.invariant(tiltDegrees >= 0 && tiltDegrees <= 89.5,
+      'View tilt is outside [0, 89.5]')
     return {
-      schema: 'terra.view-state.v1',
+      schema: 'terra.view-state.v2',
       mode,
       target: {
         longitudeDegrees,
         latitudeDegrees,
-        heightMeters: target.heightMeters === undefined ? 0 :
-          common.finiteNumber(target.heightMeters, 'View target height')
+        heightMeters: targetHeight(target.heightMeters, this.manifest.radius)
       },
       rangeMeters,
       headingDegrees: wrapDegrees(headingDegrees),
@@ -743,12 +751,12 @@ class TerraGlobeRuntime {
 
   getView() {
     return {
-      schema: 'terra.view-state.v1',
+      schema: 'terra.view-state.v2',
       mode: this.viewMode(),
       target: {
         longitudeDegrees: this.camera.longitudeDegrees,
         latitudeDegrees: this.camera.latitudeDegrees,
-        heightMeters: 0
+        heightMeters: this.camera.targetHeightMeters
       },
       rangeMeters: this.camera.distance,
       headingDegrees: wrapDegrees(this.camera.yawRadians * RADIANS_TO_DEGREES),
@@ -761,13 +769,14 @@ class TerraGlobeRuntime {
     this.camera.longitudeDegrees = view.target.longitudeDegrees
     this.camera.latitudeDegrees = view.target.latitudeDegrees
     this.camera.distance = view.rangeMeters
+    this.camera.targetHeightMeters = view.target.heightMeters
     this.camera.yawRadians = view.headingDegrees * DEGREES_TO_RADIANS
     this.camera.tiltRadians = -view.tiltDegrees * DEGREES_TO_RADIANS
   }
 
   interpolateView(start, target, t, headingDelta) {
     return {
-      schema: 'terra.view-state.v1',
+      schema: 'terra.view-state.v2',
       mode: start.mode,
       target: {
         longitudeDegrees: start.target.longitudeDegrees +
@@ -866,8 +875,8 @@ class TerraGlobeRuntime {
     const ray = (x, y) => ground.cameraRay(snapshot, x, y, width, height, this.fovRadians)
     const globe = this.manifest.transform === 'cylindrical'
     const hit = r => ground.surfaceHit(this.presentedSurface, r) || (globe
-      ? ground.sphereHit(r, this.manifest.radius)
-      : (r.direction[2] < -1e-8 ? r.origin.map((v, i) => v - r.origin[2] / r.direction[2] * r.direction[i]) : null))
+      ? ground.sphereHit(r, this.manifest.radius + (this.camera.targetHeightMeters || 0))
+      : (r.direction[2] < -1e-8 ? r.origin.map((v, i) => v - (r.origin[2] - (this.camera.targetHeightMeters || 0)) / r.direction[2] * r.direction[i]) : null))
     const anchor = hit(ray(width / 2, height / 2))
     const moved = hit(ray(width / 2 + deltaX, height / 2 + deltaY))
     if (!anchor || !moved) return false
@@ -889,11 +898,11 @@ class TerraGlobeRuntime {
   constrainCamera() {
     if (this.manifest.transform !== 'cylindrical') return false
     const signature = [this.camera.longitudeDegrees, this.camera.latitudeDegrees,
-      this.camera.distance, this.camera.tiltRadians, this.camera.yawRadians,
+      this.camera.distance, this.camera.targetHeightMeters, this.camera.tiltRadians, this.camera.yawRadians,
       this.presentedSurface && this.presentedSurface.updateState && this.presentedSurface.updateState.meshRevision].join('|')
     if (signature === this.clearanceSignature) return false
     const clearance = this.options.minimumTerrainClearanceMeters === undefined
-      ? 200 : common.finiteNumber(this.options.minimumTerrainClearanceMeters, 'Terrain clearance')
+      ? 2 : common.finiteNumber(this.options.minimumTerrainClearanceMeters, 'Terrain clearance')
     common.invariant(clearance >= 0 && clearance <= 10000, 'Terrain clearance is invalid')
     let changed = false
     for (let pass = 0; pass < 2; ++pass) {
@@ -903,14 +912,15 @@ class TerraGlobeRuntime {
       const up = snapshot.cameraPosition.map(v => v / length)
       const surface = ground.surfaceHit(this.presentedSurface,
         { origin: up.map(v => v * (radius + 100000)), direction: up.map(v => -v) })
-      const elevation = surface ? Math.max(0, Math.hypot(...surface) - radius) : 0
+      const elevation = surface ? Math.hypot(...surface) - radius : 0
       this.cameraGround = { eyeHeightMeters: length - radius, terrainHeightMeters: elevation,
         minimumClearanceMeters: clearance, terrainSampleAvailable: Boolean(surface) }
       const height = elevation + clearance
       if (length - radius >= height - 0.01) break
-      const c = radius * Math.cos(this.camera.tiltRadians)
-      const q = 2 * radius * height + height * height
-      this.camera.distance = Math.min(this.rangeLimits().maximum, radius + q / (Math.sqrt(c * c + q) + c))
+      const targetHeight = this.camera.targetHeightMeters || 0
+      const c = (radius + targetHeight) * Math.cos(this.camera.tiltRadians)
+      const q = (height - targetHeight) * (2 * radius + height + targetHeight)
+      this.camera.distance = Math.min(this.rangeLimits().maximum, q / (Math.sqrt(c * c + q) + c))
       changed = true
     }
     this.clearanceSignature = changed ? null : signature
@@ -923,8 +933,7 @@ class TerraGlobeRuntime {
     const devicePixelRatio = Math.max(1, this.budget.devicePixelRatio || 1)
     const viewportHeight = Math.max(1,
       this.budget.physicalHeight / devicePixelRatio)
-    const altitude = Math.max(radius * 0.001,
-      this.camera.distance - radius)
+    const altitude = Math.max(0.1, this.camera.distance)
     const metersPerPixel = 2 * altitude * Math.tan(this.fovRadians / 2) /
       viewportHeight
     const tiltScale = 1 / Math.max(0.25,
@@ -950,14 +959,9 @@ class TerraGlobeRuntime {
   applyZoomScale(value, name) {
     const scale = common.finiteNumber(value, name || 'Zoom scale')
     common.invariant(scale > 0, `${name || 'Zoom scale'} must be positive`)
-    const radius = this.manifest.radius
-    const limits = this.rangeLimits()
-    const previousAltitude = Math.max(limits.minimum - radius,
-      this.camera.distance - radius)
-    const nextAltitude = common.clamp(previousAltitude * scale,
-      limits.minimum - radius, limits.maximum - radius)
-    this.camera.distance = radius + nextAltitude
-    return nextAltitude / previousAltitude
+    const limits = this.rangeLimits(), previous = this.camera.distance
+    this.camera.distance = common.clamp(previous * scale, limits.minimum, limits.maximum)
+    return this.camera.distance / previous
   }
 
   applyInteraction(change) {
@@ -1074,8 +1078,8 @@ class TerraGlobeRuntime {
 
   setTilt(tiltDegrees) {
     const value = common.finiteNumber(tiltDegrees, 'Tilt')
-    common.invariant(value >= 0 && value <= 80,
-      'Tilt is outside [0, 80]')
+    common.invariant(value >= 0 && value <= 89.5,
+      'Tilt is outside [0, 89.5]')
     this.cancelAnimation()
     this.camera.tiltRadians = -value * DEGREES_TO_RADIANS
     this.scheduleCameraRefresh()
@@ -1189,12 +1193,11 @@ class TerraGlobeRuntime {
     this.scheduleCameraRefresh()
   }
 
-  focusInitialTarget(distanceScale) {
-    const scale = distanceScale === undefined
-      ? 1.45
-      : common.finiteNumber(distanceScale, 'Focus distance scale')
-    common.invariant(scale >= 1.001 && scale <= 20,
-      'Focus distance scale is outside [1.001, 20]')
+  focusInitialTarget(rangeMeters) {
+    const range = rangeMeters === undefined ? this.manifest.radius * 0.45 :
+      common.finiteNumber(rangeMeters, 'Focus range')
+    const limits = this.rangeLimits()
+    common.invariant(range >= limits.minimum && range <= limits.maximum, 'Focus range is outside limits')
     const target = this.options.initialTarget || {
       longitudeDegrees: 0,
       latitudeDegrees: 0
@@ -1203,7 +1206,8 @@ class TerraGlobeRuntime {
       target.longitudeDegrees, 'Initial target longitude')
     this.camera.latitudeDegrees = common.finiteNumber(
       target.latitudeDegrees, 'Initial target latitude')
-    this.camera.distance = this.manifest.radius * scale
+    this.camera.distance = range
+    this.camera.targetHeightMeters = target.heightMeters || 0
     this.camera.tiltRadians = 0
     this.camera.yawRadians = 0
     this.refresh()
@@ -1219,6 +1223,7 @@ class TerraGlobeRuntime {
     this.constrainCamera()
     const signature = target.concat([
       this.camera.distance,
+      this.camera.targetHeightMeters,
       this.camera.tiltRadians,
       this.camera.yawRadians,
       this.budget.physicalWidth,
@@ -2075,12 +2080,12 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     const width = this.manifest.maximumU - this.manifest.minimumU
     const height = this.manifest.maximumV - this.manifest.minimumV
     const diagonal = Math.sqrt(width * width + height * height)
-    return { minimum: diagonal * 0.25, maximum: diagonal * 20 }
+    return { minimum: 0.1, maximum: diagonal * 20 }
   }
 
   normalizeView(view) {
     common.invariant(view && typeof view === 'object', 'ViewState is required')
-    common.invariant(!view.schema || view.schema === 'terra.view-state.v1',
+    common.invariant(!view.schema || view.schema === 'terra.view-state.v2',
       'ViewState schema is unsupported')
     common.invariant(!view.mode || view.mode === 'planar',
       'ViewState mode must be planar')
@@ -2096,16 +2101,16 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     common.invariant(rangeMeters >= limits.minimum &&
       rangeMeters <= limits.maximum, 'View range is outside runtime limits')
     const tiltDegrees = common.finiteNumber(view.tiltDegrees, 'View tilt')
-    common.invariant(tiltDegrees >= 0 && tiltDegrees <= 80,
-      'View tilt is outside [0, 80]')
+    common.invariant(tiltDegrees >= 0 && tiltDegrees <= 89.5,
+      'View tilt is outside [0, 89.5]')
     return {
-      schema: 'terra.view-state.v1',
+      schema: 'terra.view-state.v2',
       mode: 'planar',
       target: {
         x,
         y,
-        height: target.height === undefined ? 0 :
-          common.finiteNumber(target.height, 'View target height')
+        heightMeters: target.heightMeters === undefined ? 0 :
+          common.finiteNumber(target.heightMeters, 'View target height')
       },
       rangeMeters,
       headingDegrees: wrapDegrees(common.finiteNumber(
@@ -2116,9 +2121,9 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
 
   getView() {
     return {
-      schema: 'terra.view-state.v1',
+      schema: 'terra.view-state.v2',
       mode: 'planar',
-      target: { x: this.camera.x, y: this.camera.y, height: 0 },
+      target: { x: this.camera.x, y: this.camera.y, heightMeters: this.camera.targetHeightMeters },
       rangeMeters: this.camera.distance,
       headingDegrees: wrapDegrees(this.camera.yawRadians * RADIANS_TO_DEGREES),
       tiltDegrees: this.camera.tiltRadians === 0 ? 0 :
@@ -2130,19 +2135,20 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     this.camera.x = view.target.x
     this.camera.y = view.target.y
     this.camera.distance = view.rangeMeters
+    this.camera.targetHeightMeters = view.target.heightMeters
     this.camera.yawRadians = view.headingDegrees * DEGREES_TO_RADIANS
     this.camera.tiltRadians = -view.tiltDegrees * DEGREES_TO_RADIANS
   }
 
   interpolateView(start, target, t, headingDelta) {
     return {
-      schema: 'terra.view-state.v1',
+      schema: 'terra.view-state.v2',
       mode: 'planar',
       target: {
         x: start.target.x + (target.target.x - start.target.x) * t,
         y: start.target.y + (target.target.y - start.target.y) * t,
-        height: start.target.height +
-          (target.target.height - start.target.height) * t
+        heightMeters: start.target.heightMeters +
+          (target.target.heightMeters - start.target.heightMeters) * t
       },
       rangeMeters: start.rangeMeters +
         (target.rangeMeters - start.rangeMeters) * t,

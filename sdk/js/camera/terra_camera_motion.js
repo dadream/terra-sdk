@@ -29,15 +29,15 @@ function globeCoordinate(value, name) {
 
 function cameraRange(value, radius, name) {
   const range = common.finiteNumber(value, name)
-  common.invariant(range >= radius * 1.001 && range <= radius * 20,
+  common.invariant(range >= 0.1 && range <= radius * 19,
     `${name} is outside globe limits`)
   return range
 }
 
 function cameraTilt(value, name) {
   const tilt = common.finiteNumber(value, name)
-  common.invariant(tilt >= 0 && tilt <= 80,
-    `${name} is outside [0, 80]`)
+  common.invariant(tilt >= 0 && tilt <= 89.5,
+    `${name} is outside [0, 89.5]`)
   return tilt
 }
 
@@ -277,22 +277,16 @@ class TerraCameraMotionController {
       start.target.latitudeDegrees,
       start.target.heightMeters || 0
     ]
-    const minimumHeight = this.radius * 0.001
-    const focusHeight = Math.max(minimumHeight,
-      settings.heightAboveTargetMeters === undefined
-        ? 12000 : common.finiteNumber(settings.heightAboveTargetMeters,
-          'Fly-to focus height'))
-    const targetRange = settings.rangeMeters === undefined
-      ? this.radius + focusHeight
-      : cameraRange(settings.rangeMeters, this.radius, 'Fly-to range')
+    const targetRange = cameraRange(settings.rangeMeters === undefined ? 12000 :
+      settings.rangeMeters, this.radius, 'Fly-to range')
     const targetTilt = settings.tiltDegrees === undefined
       ? 45 : cameraTilt(settings.tiltDegrees, 'Fly-to tilt')
     const targetHeading = settings.headingDegrees === undefined
       ? 0 : common.finiteNumber(settings.headingDegrees, 'Fly-to heading')
     const surfaceDistance = angularDistance(startCoordinate, coordinate) *
       this.radius
-    const startHeight = Math.max(0, start.rangeMeters - this.radius)
-    const targetHeight = Math.max(0, targetRange - this.radius)
+    const startHeight = start.rangeMeters
+    const targetHeight = targetRange
     const requestedPath = settings.path || 'auto'
     common.invariant(['auto', 'direct', 'arc', 'staged'].indexOf(
       requestedPath) >= 0, 'Fly-to path is unsupported')
@@ -327,7 +321,7 @@ class TerraCameraMotionController {
       path,
       phase: path === 'staged' ? 'ascend' : path,
       surfaceDistanceMeters: surfaceDistance,
-      cruiseHeightMeters: apexHeight
+      cruiseRangeMeters: apexHeight
     }
 
     if (duration === 0) {
@@ -401,7 +395,7 @@ class TerraCameraMotionController {
           latitudeDegrees: target[1],
           heightMeters: target[2]
         },
-        rangeMeters: this.radius + height,
+        rangeMeters: height,
         headingDegrees: heading,
         tiltDegrees: tilt
       }))
@@ -425,13 +419,8 @@ class TerraCameraMotionController {
         'Orbit speed')
     common.invariant(speed > 0, 'Orbit speed must be positive')
     const start = this.camera.getView()
-    const focusHeight = Math.max(this.radius * 0.001,
-      settings.heightAboveTargetMeters === undefined
-        ? 12000 : common.finiteNumber(settings.heightAboveTargetMeters,
-          'Orbit focus height'))
-    const targetRange = settings.rangeMeters === undefined
-      ? this.radius + focusHeight
-      : cameraRange(settings.rangeMeters, this.radius, 'Orbit range')
+    const targetRange = cameraRange(settings.rangeMeters === undefined ? 12000 :
+      settings.rangeMeters, this.radius, 'Orbit range')
     const targetTilt = settings.tiltDegrees === undefined
       ? 45 : cameraTilt(settings.tiltDegrees, 'Orbit tilt')
     let heading = start.headingDegrees
@@ -461,13 +450,8 @@ class TerraCameraMotionController {
     const lookAhead = settings.lookAheadMeters === undefined
       ? 50 : Math.max(1, common.finiteNumber(settings.lookAheadMeters,
         'Route look-ahead distance'))
-    const focusHeight = Math.max(this.radius * 0.001,
-      settings.heightAboveTargetMeters === undefined
-        ? 10000 : common.finiteNumber(settings.heightAboveTargetMeters,
-          'Route focus height'))
-    const targetRange = settings.rangeMeters === undefined
-      ? this.radius + focusHeight
-      : cameraRange(settings.rangeMeters, this.radius, 'Route range')
+    const targetRange = cameraRange(settings.rangeMeters === undefined ? 10000 :
+      settings.rangeMeters, this.radius, 'Route range')
     const targetTilt = settings.tiltDegrees === undefined
       ? 55 : cameraTilt(settings.tiltDegrees, 'Route tilt')
     const start = this.camera.getView()

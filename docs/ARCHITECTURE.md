@@ -82,7 +82,8 @@ adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
 formats and the deployed upstream data services remain unchanged. The unified
 model was introduced in ABI 4; ABI 5 adds independent model
-advancement and the current ABI 6 adds resident terrain queries. Development
+advancement, ABI 6 adds resident terrain queries, and the current ABI 7 adds
+target elevation and an eye-to-target range contract. Development
 interfaces are replaced without old-ABI compatibility.
 
 The frame scheduler receives an opaque physical resource key from the imagery
@@ -543,9 +544,59 @@ facade/runtime tests, followed by Wasm/package/site regeneration. ABI 6 Wasm is
 performance or continuous-flight acceptance result. Evidence remains under
 `viewer_verify_output/terrain_queries/` and `viewer_verify_output/terrain_query_*.log`.
 
-This is partial P3 work: public target height is still dropped by the camera,
-range/clipping semantics still need correction, and independent height demand,
-flight prefetch and pedestrian-height acceptance remain open. The global-view
+The next P3 increment replaces `terra.view-state.v1` with v2 and the 32-byte
+`terra_camera_v1` with 40-byte `terra_camera_v2`. Both globe and planar cameras
+preserve `target.heightMeters`; `rangeMeters` measures eye-to-target distance,
+without the old globe-radius offset. Zoom, pan fallback, motion trajectories,
+Worker scale classification, public callers and package contracts now use this
+same meaning. The public minimum range is 0.1 m and maximum tilt is 89.5 degrees.
+No old-ABI or old-ViewState compatibility path is retained.
+
+JS previews and native snapshots use the same double-precision altitude
+calculation, avoiding subtraction of two planet-sized squared floats. The near
+plane accounts for target range instead of depending solely on the far plane.
+The globe far plane conservatively includes the reference horizon and a terrain
+envelope of one percent of body radius. This envelope still needs a configurable
+dataset bound for custom bodies or elevations outside that range. Conventional
+WebGL depth precision across the resulting large near/far ratio remains an open
+P3 issue; finite matrices and visible target pixels do not establish distant
+surface separation or hardware image quality.
+
+The unchanged desktop oracle still verifies physical camera poses and side
+planes after translating the range input. Its old near/far constants are not the
+new SDK policy. Analytic tests cover target heights -400 to 5000 m, ranges 0.1 m
+to 20,000 km, target position, eye distance and depth mapping. JS/Wasm parity also
+covers 2-m range at -400/0/1600-m elevation and 0/80/88-degree tilt. Browser tests
+draw the target at -400 and 1600 m with 2-m range and 88-degree tilt, checking
+actual non-background pixels. These are controlled camera/renderer fixtures,
+not terrain-quality or hiking acceptance.
+
+The native build passed 16 CTests with no warnings; the full baseline passed,
+including 27 SDK tests and desktop viewer/nav3d checks. The release gate passed
+127 Web checks. ABI 7 Wasm is 177,602 bytes; the core package is 523,915 bytes
+under the unchanged 524,288-byte limit, leaving only 373 bytes. A final Worker
+test input correction to actual range also passed its focused scheduling suite.
+Evidence is under `viewer_verify_output/target_camera/` and
+`viewer_verify_output/target_camera_{baseline,release}.log`.
+
+The rebuilt local 18766 service passed the unchanged bounded live navigation
+driver: roam/flight/oblique each ran for eight seconds with no sampled blank or
+missing coverage, and 17/11/10 sampled terrain publications. After the scenarios
+restored the initial global view, selection caught up in 8.87 seconds; imagery
+converged in a further 9.17 seconds to 1.1465 px, with no active/queued imagery
+requests or staged tiles. Final quality remains **limited by terrain budget**.
+This is one replay, not a comparative speedup or acceptance at the oblique
+endpoint. Flight render P95 was 298 ms and allocation validation reached 422 ms
+in software GL; aggregate budget, local handoff and bounded scheduling work
+remain necessary. Browser/Worker/Wasm deployment hashes and final capture are
+recorded with the evidence. The manual service stays running; test automation
+is closed after the bounded check. No 49-server deployment was performed.
+
+This remains partial P3 work: target elevation is explicit and absolute, with
+no automatic DEM lookup. Displayed-mesh clearance defaults to 2 m but is
+approximate; unavailable or coarse terrain cannot guarantee collision safety.
+Independent height demand, flight prefetch and pedestrian-height acceptance
+remain open. The global-view
 terrain limit also remains: the planner imposes separate visible-fragment,
 decoded-record and reconstructed-height budgets. A rendered mesh byte counter
 includes retained resources; it is not the node count or just one visible cut.
@@ -554,8 +605,8 @@ ledger/local handoff work is complete.
 
 The following work remains required:
 
-1. P0: extend the public-API trajectories with pedestrian-height hiking after
-   camera support, network profiles, queue age, GPU timing where available,
+1. P0: extend the public-API trajectories with pedestrian-height hiking using
+   accurate independent height demand, network profiles, queue age, GPU timing where available,
    reprojected temporal image continuity and hardware/long-run acceptance.
    Frame phases, input queue latency and bounded percentile telemetry now exist.
 2. P1: build on the shared frame coordinator with explicit desired/prepared/presented state, local
@@ -565,9 +616,9 @@ The following work remains required:
 3. P2: persistent priority advancement under changing views, hierarchical local
    projection bounds, bounded active measurement storage and transferable deltas;
    checkpoints inside expensive work and backpressure across fetch/decode/upload.
-4. P3: bounded flight-path prefetch, actual target elevation and near-ground
-   camera semantics, independent terrain queries with confidence, stable clipping
-   and precision, image filtering and verified terrain/imagery transitions.
+4. P3: bounded flight-path prefetch, independent terrain demand with confidence,
+   terrain-aware pedestrian navigation, dataset-bound clipping and depth
+   precision, image filtering and verified terrain/imagery transitions.
 5. P4: public API and error/quality contracts, scenario-driven demo acceptance,
    package documentation and real-device continuous-navigation/long-run gates.
 

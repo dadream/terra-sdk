@@ -105,7 +105,7 @@ using height_map = std::map<terra_patch_key_v1, terra_height, patch_key_less>;
 struct terra_context {
   terra_terrain_manifest_v3 manifest{};
   terra_viewport_v1 viewport{};
-  terra_camera_v1 camera{};
+  terra_camera_v2 camera{};
   bool manifest_loaded = false;
   bool viewport_set = false;
   bool camera_set = false;
@@ -1173,6 +1173,9 @@ terra_status make_camera_snapshot(
                   "unable to construct planar camera");
     }
     if (context->camera_set) {
+      if (!camera.set_target_height(context->camera.target_height_metres)) {
+        return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid camera target height");
+      }
       camera.set_distance(context->camera.distance);
       camera.set_tilt_radians(context->camera.tilt_radians);
       camera.rotate_yaw_radians(context->camera.yaw_radians);
@@ -1202,6 +1205,9 @@ terra_status make_camera_snapshot(
                 "unable to set globe camera target");
   }
   if (context->camera_set) {
+    if (!camera.set_target_height(context->camera.target_height_metres)) {
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid camera target height");
+    }
     camera.set_distance(context->camera.distance);
     camera.set_tilt_radians(context->camera.tilt_radians);
     camera.rotate_yaw_radians(context->camera.yaw_radians);
@@ -1327,8 +1333,8 @@ std::uint32_t terra_sizeof_viewport_v1(void) {
   return static_cast<std::uint32_t>(sizeof(terra_viewport_v1));
 }
 
-std::uint32_t terra_sizeof_camera_v1(void) {
-  return static_cast<std::uint32_t>(sizeof(terra_camera_v1));
+std::uint32_t terra_sizeof_camera_v2(void) {
+  return static_cast<std::uint32_t>(sizeof(terra_camera_v2));
 }
 
 std::uint32_t terra_sizeof_camera_snapshot_v1(void) {
@@ -1511,14 +1517,15 @@ terra_status terra_set_viewport(terra_context* context,
 }
 
 terra_status terra_set_camera(terra_context* context,
-                              const terra_camera_v1* camera) {
+                              const terra_camera_v2* camera) {
   if (context == nullptr || !valid_input(camera)) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
                 "invalid camera argument");
   }
   if (!std::isfinite(camera->distance) || camera->distance <= 0.0 ||
       !std::isfinite(camera->tilt_radians) ||
-      !std::isfinite(camera->yaw_radians)) {
+      !std::isfinite(camera->yaw_radians) ||
+      !std::isfinite(camera->target_height_metres)) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
                 "invalid camera values");
   }

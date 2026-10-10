@@ -268,7 +268,7 @@
         updateEnvironmentControls()
         state.viewer.environment.setAtmosphere(environmentOptions())
         state.viewer.camera.setView(Object.assign({}, view, {
-          rangeMeters: radius + 30000,
+          rangeMeters: 30000,
           headingDegrees: 0,
           tiltDegrees: 80
         }), { animate: true, durationMs: 1200 })

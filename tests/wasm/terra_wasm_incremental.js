@@ -72,7 +72,7 @@ async function main() {
     })
     assert(abi.getUpdateState().legacyBufferBytes > 0)
     abi.presentFrame(frame.sequence)
-    abi.setCamera({ distance: 15000000, tiltRadians: -0.2, yawRadians: 0.5 })
+    abi.setCamera({ distance: 15000000 - 6378000, tiltRadians: -0.2, yawRadians: 0.5 })
     // Exercise the real Wasm clock import, not just deterministic work limits.
     frame = abi.updateStep(1, Object.assign({}, budget, { maximumElapsedMs: 10 }))
     assert(abi.getUpdateState().priorityUpdateCount <= 2)
@@ -122,7 +122,7 @@ async function main() {
       maximumPriorityUpdateCount: 2, maximumElapsedMs: 0})
     const heldMeshes = replay.getMeshResources()
     const heldContent = new Map(heldMeshes.map(draw => [draw.resourceId, replay.copyMeshResource(draw)]))
-    replay.setCamera({distance: 6378500, tiltRadians: -1, yawRadians: 0.5})
+    replay.setCamera({distance: 500, tiltRadians: -1, yawRadians: 0.5})
     let builtHeights = 0, newRequests = 0
     for (let i=0; i<32; ++i) {
       const progress = replay.advanceTerrain(0.0018597704681097907, {
@@ -145,10 +145,10 @@ async function main() {
     })
     replay.presentFrame(heldFrame.sequence)
     for (let i=0; i<8; ++i) {
-      replay.setCamera({distance: 6378000*(i%2 ? 3.6 : 1.3), tiltRadians: i%2 ? -Math.PI/4 : 0, yawRadians: i*37*Math.PI/180})
+      replay.setCamera({distance: 6378000*(i%2 ? 2.6 : 0.3), tiltRadians: i%2 ? -Math.PI/4 : 0, yawRadians: i*37*Math.PI/180})
       for (let j=0; j<3; ++j) step(false)
     }
-    replay.setCamera({distance: 25887657.618864898, tiltRadians: 0, yawRadians: 0})
+    replay.setCamera({distance: 19509657.618864898, tiltRadians: 0, yawRadians: 0})
     let settled = false
     for (let i=0; i<200 && !settled; ++i) settled = step(true)
     assert(settled, 'Returning to a cached view stalled with no request or pending priority work')

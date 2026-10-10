@@ -230,7 +230,7 @@ int main() {
   transition_controller.configure(radius, 64U, 30U, 65536U);
   runtime_resource_session transition_resources;
 
-  transition_camera.set_distance(radius * 2.5);
+  transition_camera.set_distance(radius * 1.5);
   const terra::frame::lod_cut initial_far = settle_controller(
       transition_controller, transition_threshold,
       transition_camera.snapshot(), transition_resources);
@@ -238,7 +238,7 @@ int main() {
               transition_threshold * 1.001F,
           "initial far view stopped above the LOD threshold");
 
-  transition_camera.set_distance(6424237.5);
+  transition_camera.set_distance(46237.5);
   const terra::frame::camera_snapshot near_snapshot =
       transition_camera.snapshot();
   const terra::frame::lod_cut reference =
@@ -255,11 +255,11 @@ int main() {
   require(visible_patch_keys(near) == visible_patch_keys(reference),
           "persistent near cut differs from the one-shot LOD reference");
 
-  transition_camera.set_distance(radius * 2.5);
+  transition_camera.set_distance(radius * 1.5);
   static_cast<void>(settle_controller(
       transition_controller, transition_threshold,
       transition_camera.snapshot(), transition_resources));
-  transition_camera.set_distance(6424237.5);
+  transition_camera.set_distance(46237.5);
   const terra::frame::lod_cut repeated_near = settle_controller(
       transition_controller, transition_threshold,
       transition_camera.snapshot(), transition_resources);

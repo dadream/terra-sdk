@@ -33,9 +33,24 @@ const viewer = await TerraViewer.create({
 
 ## Camera And Input
 
-`viewer.camera.getView()` 返回 `terra.view-state.v1`。`setView()` 会先完整
+`viewer.camera.getView()` 返回 `terra.view-state.v2`。`setView()` 会先完整
 校验 target、range、heading 和 tilt，再一次性提交；公开 tilt 为正角度，
-`0` 表示鸟瞰。`panBy`、带 anchor 的 `zoomBy` 和 `orbitBy` 均使用 CSS pixel。
+`0` 表示鸟瞰，最大 `89.5°`。两种模式的 `target.heightMeters` 都是真实目标高程，
+`rangeMeters` 是眼点到目标点的距离，不含地球半径或目标高程；最小范围为 `0.1m`。
+例如目标高程 `1600m`、`rangeMeters: 2`、`tiltDegrees: 88` 表示眼点位于该目标
+约 `2m` 外，而不是离地球中心 `2m`；它不表示垂直离地 `2m`。
+若当前网格的离地约束要求更大间距，运行时仍会增大 range。
+高程是绝对值，不会隐式查询或贴地。
+`flyTo/startOrbit/playRoute` 统一使用 `rangeMeters`，取消语义含混的
+`heightAboveTargetMeters`；飞行诊断中的巡航值改为 `cruiseRangeMeters`。
+
+相机在 double 精度下计算，近裁面不再只由远裁面的固定比值决定。globe 的
+远裁面覆盖参考球面地平线及半径 `1%` 的保守高程范围；超出此范围的自定义
+天体/数据需要后续可配置包络支持。默认显示网格离地约束降为 `2m`，只能反映
+当前呈现的网格，不能保证未加载地形的碰撞安全。行人高度需要目标处真实高程和
+足够细的数据需求管理；当前驻留查询不发起额外下载。
+
+`panBy`、带 anchor 的 `zoomBy` 和 `orbitBy` 均使用 CSS pixel。
 
 微信 adapter 只需把 touch 转为以下输入：
 
@@ -145,7 +160,7 @@ WMTS 的 `matrix_ids` 可指定外部字符串矩阵标识，缺省使用层级�
 默认全球图源为 2×1 根、256 像素瓦片。内部深度 d 对应此图源层级 d+1；源层级0
 的两张图片可共享覆盖八个内部根。当粗图满足 SSE 时直接使用粗图，无需请求完整祖先链。
 
-SDK C ABI 当前为6。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。
+SDK C ABI 当前为7。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。
 
 ## Performance observation
 

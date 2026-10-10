@@ -45,13 +45,16 @@ async function main() {
     client.setViewport(1280, 720, Math.PI / 6)
     oracle.setViewport(1280, 720, Math.PI / 6)
     const views = [
-      { distance: 28000000, tiltRadians: 0, yawRadians: 0, longitudeDegrees: 0, latitudeDegrees: 0 },
-      { distance: 15000000, tiltRadians: -0.5, yawRadians: 1.1, longitudeDegrees: 116.4074, latitudeDegrees: 39.9042 },
-      { distance: 6500000, tiltRadians: -0.7, yawRadians: 2.4, longitudeDegrees: -179, latitudeDegrees: -67 }
+      { distance: 28000000 - manifest.radius, tiltRadians: 0, yawRadians: 0, longitudeDegrees: 0, latitudeDegrees: 0 },
+      { distance: 15000000 - manifest.radius, tiltRadians: -0.5, yawRadians: 1.1, longitudeDegrees: 116.4074, latitudeDegrees: 39.9042 },
+      { distance: 6500000 - manifest.radius, tiltRadians: -0.7, yawRadians: 2.4, longitudeDegrees: -179, latitudeDegrees: -67 }
     ]
     const close = (a, b) => assert(Math.abs(a - b) <= Math.max(1e-8, Math.abs(b) * 1e-12),
       `Camera mismatch: ${a} versus ${b}`)
-    views.forEach(view => {
+    const lowViews = [-400, 0, 1600].flatMap(targetHeightMeters => [0, 80, 88].map(tilt => ({
+      distance: 2, targetHeightMeters, tiltRadians: -tilt * Math.PI / 180, yawRadians: 1.1,
+      longitudeDegrees: 116.5623, latitudeDegrees: 40.74863})))
+    views.concat(lowViews).forEach(view => {
       client.setCamera(view); client.setGlobeTarget(view.longitudeDegrees, view.latitudeDegrees)
       oracle.setCamera(view); oracle.setGlobeTarget(view.longitudeDegrees, view.latitudeDegrees)
       const preview = client.getCameraSnapshot(), expected = oracle.getCameraSnapshot()
