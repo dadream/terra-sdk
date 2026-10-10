@@ -82,8 +82,9 @@ adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
 formats and the deployed upstream data services remain unchanged. The unified
 model was introduced in ABI 4; ABI 5 adds independent model
-advancement, ABI 6 adds resident terrain queries, and the current ABI 7 adds
-target elevation and an eye-to-target range contract. Development
+advancement, ABI 6 adds resident terrain queries, ABI 7 adds
+target elevation and an eye-to-target range contract, and the current ABI 8 adds
+local mesh retirement after successful submission. Development
 interfaces are replaced without old-ABI compatibility.
 
 The frame scheduler receives an opaque physical resource key from the imagery
@@ -777,6 +778,70 @@ Evidence and the preceding-renderer negative control are retained under
 owned browser, automation, profile or temporary display left running; the user
 service remains active with linger enabled. No 49-server deployment occurred.
 
+## Local native and CPU retirement
+
+The next increment extends local GPU handoff through all three terrain display
+owners: the native `presented_surfaces`, Worker `MeshFrames` and host
+`MeshFrames`. ABI 8 adds `terra_retire_meshes`, naming the current candidate and
+the old resource IDs no longer present in a successfully submitted mixed cut.
+The host excludes retained neighbours and shared candidate resources. The
+native API requires positive, strictly increasing IDs and atomically rejects
+candidate resources, unknown ownership and stale sequences. It performs no
+temporary ID allocation or sorting. The full-frame receipt still transfers
+complete ownership after the candidate is submitted; local retirement does not
+publish another frame or unlock the one-candidate publication barrier.
+
+`sdk/js/terrain/mesh_receipts.js` owns receipt ordering independently of WebGL.
+Only the renderer's successful local-submission notification produces a release
+request. One RPC may be in flight, with one coalesced newer resource snapshot;
+the full receipt follows those releases. A failure retains host ownership until
+recovery or the complete receipt, and owner/reset generations reject late
+completions. Worker controls process local and complete receipts in FIFO order
+ahead of background work. The renderer no longer retains the initial full cut
+through an unused replacement-plan reference.
+
+CPU owners replace their retained-resource maps instead of mutating maps shared
+with ongoing imagery snapshots. Already-started measurement/partition work owns
+its immutable inputs until it completes. New partition requests for a retired
+Worker resource return no result and use the renderer's resident geometry when
+needed. This prevents ownership reclamation from invalidating independent work.
+Native idle caches can still retain released meshes within their existing
+limits, and renderer caches can still own their CPU/GPU copies. Local-retirement
+counts and position/UV array bytes therefore describe released host ownership,
+not process-memory reduction or aggregate budget compliance.
+
+Contracts cover invalid-batch atomicity, retained neighbours and candidates,
+real native/Wasm mesh retirement, Worker copy release and retransfer on return,
+queued receipt coalescing/order, failed RPCs and resets with reused numeric IDs.
+Renderer contracts verify that failed GL submissions produce no local receipt.
+This is another P1 ownership increment; the resource ledger, persistent
+publication/admission across all owners and GPU-stall work remain required.
+
+The complete baseline and release gates passed, including the fresh 16-test
+native build, 27 SDK tests, viewer/nav3d regression, source/distributed contracts
+and 127 Web checks. ABI 8 Wasm is 179,267 bytes; the core package is 523,882 bytes
+under the unchanged 524,288-byte limit. An initial size-gate failure was resolved
+by the ordered-ID native contract, removing temporary allocation and sorting
+without weakening validation. Compiler logs contain no warnings.
+
+The local 18766 service was rebuilt and deployed JS/Worker/Wasm hashes matched
+the worktree artifacts. Three eight-second Tianditu replays reported no blank
+or missing samples and 33/13/14 terrain publications for roam/flight/oblique.
+The final local-retirement counters reached two meshes and 85,800 position/UV
+array bytes. This proves the deployed handoff path was exercised; it is not an
+aggregate memory-saving or performance comparison. Sampled whole-frame handoff
+wait reached 1.04 seconds in roam. Software-GL render P95 was 97.7/280.1/156 ms,
+with a maximum flight render of 473.3 ms, so industrial smoothness remains open.
+
+After restoration to the global view, selection caught up in 2.42 seconds and
+imagery converged in a further 16.44 seconds to 1.1603 px against the 1.25-px
+target. The final state still reports terrain-budget limitation. This bounded
+run does not establish pedestrian support, long-run stability or continuous
+pixel-level transition quality. Evidence is retained under
+`viewer_verify_output/mesh_retirement/`. Final control-plane checks found no
+owned browser, automation, profile or temporary display; the user service
+remains running with linger enabled. No 49-server deployment occurred.
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking using
@@ -784,7 +849,7 @@ The following work remains required:
    reprojected temporal image continuity and hardware/long-run acceptance.
    Frame phases, input queue latency and bounded percentile telemetry now exist.
 2. P1: build on the shared frame coordinator and local GPU replacement with explicit
-   desired/prepared/presented state, per-region native/CPU retirement and a resource budget ledger spanning CPU, decoded
+   desired/prepared/presented state and a resource budget ledger spanning CPU, decoded
    images, GPU objects and transition reservations. Preserve coverage and retain
    resources until submission receipts permit release.
 3. P2: persistent priority advancement under changing views, hierarchical local

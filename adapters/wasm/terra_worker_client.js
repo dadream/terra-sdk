@@ -138,6 +138,7 @@ class TerrainWorkerClient {
   }
   memoryBytes() { return this.lastMemoryBytes }
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
+  retireMeshes(sequence, ids) { return this.send({ type: 'retire', sequence, ids }) }
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
   createPartitionTask(resourceId, cells) {
     const id = this.nextId

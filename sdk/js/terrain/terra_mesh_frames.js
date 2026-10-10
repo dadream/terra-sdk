@@ -9,6 +9,8 @@ class MeshFrames {
     this.candidate = null
     this.presented = null
     this.copiedBytes = 0
+    this.retiredCount = 0
+    this.retiredBytes = 0
   }
 
   read(abi, threshold, budget) {
@@ -37,6 +39,33 @@ class MeshFrames {
     this.candidate = null
     this.prune()
     return true
+  }
+
+  validateRetirement(sequence, ids) {
+    common.invariant(this.candidate && this.candidate.frame.sequence === sequence,
+      'Stale mesh retirement')
+    common.invariant(Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(id =>
+      Number.isInteger(id) && id > 0 && id <= 0xffffffff && this.presented &&
+      this.presented.resources.has(id) && !this.candidate.resources.has(id)),
+    'Retirement must name only previously presented meshes outside the candidate')
+  }
+
+  retire(sequence, ids) {
+    this.validateRetirement(sequence, ids)
+    if (!ids.length) return
+    const retired = new Set(ids), presented = this.presented
+    // Existing immutable work snapshots keep their map until they finish.
+    // Replacing this owner's map must not invalidate an imagery/partition job.
+    presented.resources = new Map(presented.resources)
+    ids.forEach(id => {
+      const resource = presented.resources.get(id)
+      this.retiredBytes += resource.positions.byteLength + resource.textureUv.byteLength
+      ++this.retiredCount
+      presented.resources.delete(id)
+    })
+    presented.draws = presented.draws.filter(draw => !retired.has(draw.resourceId))
+    presented.additions = presented.additions.filter(resource => !retired.has(resource.resourceId))
+    this.prune()
   }
 
   adopt(packet) {

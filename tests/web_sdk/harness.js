@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 7,
+    check('wasm_abi', module.exports.terra_abi_version() === 8,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -619,7 +619,7 @@
         contextRecoveryExtension: contextExtension
       },
       sdk: {
-        abiVersion: 7,
+        abiVersion: 8,
         wasmBytes: wasmByteLength,
         datasetId: runtime.state().datasetId
       },

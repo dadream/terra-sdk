@@ -245,6 +245,12 @@ class TerrainWorkerHost {
         } : null)
       } catch (error) { this.imageryJob = null; throw error }
     }
+    if (message.type === 'retire') {
+      this.frames.validateRetirement(message.sequence, message.ids)
+      this.abi.retireMeshes(message.sequence, message.ids)
+      this.frames.retire(message.sequence, message.ids)
+      return true
+    }
     if (message.type === 'present') {
       common.invariant(this.frames.candidate &&
         this.frames.candidate.frame.sequence === message.sequence, 'Stale Worker frame receipt')
@@ -621,7 +627,7 @@ function install(scope, options) {
     try {
       const started = Date.now()
       while (controls.length) {
-        const urgent = controls.findIndex(m => m.type === 'present' || m.type === 'discard')
+        const urgent = controls.findIndex(m => ['retire', 'present', 'discard'].includes(m.type))
         await respond(controls.splice(urgent < 0 ? 0 : urgent, 1)[0])
         if (Date.now() - started >= 4) break
       }
@@ -674,7 +680,7 @@ function install(scope, options) {
       if (message.revision === host.latestViewRevision) host.latestView = message
       return
     }
-    const control = ['present', 'discard'].includes(message.type) ||
+    const control = ['retire', 'present', 'discard'].includes(message.type) ||
       message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere'].includes(message.method)
     ;(control ? controls : work).push(message)
     pump()

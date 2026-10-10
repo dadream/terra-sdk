@@ -327,7 +327,7 @@ class TerraAbi {
     }
     const functions = ['terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
-      'terra_get_mesh_texture_view', 'terra_present_frame']
+      'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retire_meshes']
       .concat(Object.values(sizes).map(value => value[0]))
     functions.forEach(name => common.invariant(typeof this.exports[name] === 'function',
       `Missing Terra incremental ABI function: ${name}`))
@@ -640,18 +640,29 @@ class TerraAbi {
   }
 
   presentFrame(sequence) {
-    if (!this.incrementalLayout) return
+    this.meshReceipt('terra_present_frame', sequence)
+  }
+
+  retireMeshes(sequence, ids) {
+    common.invariant(Array.isArray(ids) && new Set(ids).size === ids.length &&
+      ids.every(id => Number.isInteger(id) && id > 0 && id <= 0xffffffff),
+    'Mesh retirement IDs are invalid')
+    this.meshReceipt('terra_retire_meshes', sequence, ids.slice().sort((a, b) => a - b))
+  }
+
+  meshReceipt(name, sequence, ids = []) {
     common.invariant(Number.isSafeInteger(sequence) && sequence > 0,
       'Frame receipt sequence is invalid')
-    const pointer = this.alloc(this.incrementalLayout.receipt)
+    const pointer = this.alloc(this.incrementalLayout.receipt + ids.length * 4)
     try {
       const view = this.module.refreshMemory().dataView
       view.setUint32(pointer, this.incrementalLayout.receipt, true)
       view.setUint32(pointer + 4, 2, true)
       view.setUint32(pointer + 8, sequence % 4294967296, true)
       view.setUint32(pointer + 12, Math.floor(sequence / 4294967296), true)
-      requireStatus(this.module.call('terra_present_frame', this.context,
-        pointer), 'terra_present_frame')
+      const idPointer = pointer + this.incrementalLayout.receipt
+      ids.forEach((id, i) => view.setUint32(idPointer + i * 4, id, true))
+      requireStatus(this.module.call(name, this.context, pointer, idPointer, ids.length), name)
     } finally {
       this.free(pointer)
     }

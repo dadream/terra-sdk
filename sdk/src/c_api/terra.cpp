@@ -2432,6 +2432,46 @@ terra_status terra_present_frame(terra_context* context,
   return succeed(context);
 }
 
+terra_status terra_retire_meshes(terra_context* context,
+                                 const terra_frame_receipt_v2* receipt,
+                                 const std::uint32_t* resource_ids,
+                                 std::size_t count) {
+  if (context == nullptr || !valid_input(receipt) ||
+      receipt->api_version != TERRA_UPDATE_API_VERSION ||
+      (count > 0U && resource_ids == nullptr)) {
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh retirement");
+  }
+  if (context->sequence == 0U || receipt->sequence != context->sequence) {
+    return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh retirement");
+  }
+  if (count > context->presented_surfaces.size()) {
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid retirement count");
+  }
+  if (count == 0U) return succeed(context);
+  // Ordered IDs avoid allocating or sorting in this submission control path.
+  for (std::size_t i = 0U; i < count; ++i) {
+    if (resource_ids[i] == 0U || (i > 0U && resource_ids[i - 1U] >= resource_ids[i])) {
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid retirement IDs");
+    }
+  }
+  const auto retiring = [resource_ids, count](const std::shared_ptr<terra_mesh_resource>& mesh) {
+    return std::binary_search(resource_ids, resource_ids + count, mesh->id);
+  };
+  if (std::any_of(context->frame_surfaces.begin(), context->frame_surfaces.end(), retiring)) {
+    return fail(context, TERRA_STATUS_INVALID_STATE, "candidate mesh cannot retire");
+  }
+  for (std::size_t i = 0U; i < count; ++i) {
+    const auto id = resource_ids[i];
+    if (std::none_of(context->presented_surfaces.begin(), context->presented_surfaces.end(),
+        [id](const std::shared_ptr<terra_mesh_resource>& mesh) { return mesh->id == id; })) {
+      return fail(context, TERRA_STATUS_INVALID_STATE, "mesh is not presented");
+    }
+  }
+  context->presented_surfaces.erase(std::remove_if(context->presented_surfaces.begin(),
+      context->presented_surfaces.end(), retiring), context->presented_surfaces.end());
+  return succeed(context);
+}
+
 terra_status terra_get_camera_snapshot(
     const terra_context* context,
     terra_camera_snapshot_v1* snapshot) {

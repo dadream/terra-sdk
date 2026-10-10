@@ -198,6 +198,9 @@ set +e
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" node tests/js/surface_replacement_test.js
 
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/mesh_receipts_test.js
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
@@ -319,7 +322,7 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 # must not change public properties, scheduling or rendering.
 for contract in terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
-  terra_worker_scheduling terra_globe_runtime resource_cache texture_reservation surface_replacement; do
+  terra_worker_scheduling terra_globe_runtime resource_cache texture_reservation surface_replacement mesh_receipts; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"
@@ -341,7 +344,7 @@ cat > "${PACKAGE_DIR}/release_manifest.json" <<JSON
 {
   "schema": "terra.sdk-package.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 7,
+  "c_abi_version": 8,
   "wasm_size": ${wasm_size},
   "core_size": ${core_size},
   "wasm_sha256": "${wasm_sha256}",

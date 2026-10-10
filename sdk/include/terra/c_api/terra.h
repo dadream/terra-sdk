@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 7U
+#define TERRA_C_API_VERSION 8U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -169,7 +169,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 7. */
+/* Incremental update record layout; independently versioned within ABI 8. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -385,7 +385,7 @@ terra_status terra_get_mesh_resources(const terra_context* context,
                                       size_t capacity, size_t* count);
 /* Stable content IDs let consumers transfer only previously unseen meshes.
  * Views have the same lifetime as v1 views. Presenting the current sequence
- * retains its resources until a later sequence is presented or context reset.
+ * retains its resources until local retirement, a later presentation or reset.
  * Consumers must acknowledge a candidate before submitting another candidate.
  */
 const float* terra_get_mesh_position_view(const terra_context* context,
@@ -394,6 +394,14 @@ const float* terra_get_mesh_texture_view(const terra_context* context,
                                         uint32_t resource_id);
 terra_status terra_present_frame(terra_context* context,
                                  const terra_frame_receipt_v2* receipt);
+/* After a successful local replacement submission, release these IDs from
+ * the previous display owner. The receipt names the current candidate; IDs
+ * must be positive, strictly increasing, previously presented and absent from
+ * the candidate. Invalid batches change no ownership. Idle cache residency is independent of display
+ * ownership. This does not acknowledge the complete candidate frame. */
+terra_status terra_retire_meshes(terra_context* context,
+                                 const terra_frame_receipt_v2* receipt,
+                                 const uint32_t* resource_ids, size_t count);
 size_t terra_sizeof_imagery_options_v4(void);
 size_t terra_sizeof_imagery_surface_v3(void);
 size_t terra_sizeof_imagery_region_v3(void);

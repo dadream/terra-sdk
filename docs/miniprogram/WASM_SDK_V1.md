@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 7 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 8 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -92,7 +92,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 7; older binaries are rejected.
+This development release requires ABI 8; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -119,9 +119,35 @@ IDs. Position/UV views are local to each resource; the descriptor's v1 vertex
 offset applies only to legacy concatenated buffers. Copy a new resource once.
 After its complete cut reaches the GPU, acknowledge the current sequence with
 `terra_present_frame` (16-byte receipt). The previous presented cut remains
-referenced until then. Borrowed views require a live current/presented resource;
+referenced until then, except for locally replaced meshes explicitly retired
+under ABI 8. Borrowed views require a live current/presented resource;
 hosts must not retain views into freed or grown Wasm memory. The Web host allows
 one candidate and discards obsolete camera/source results before adoption.
+
+`terra_retire_meshes(context, receipt, resource_ids, count)` releases selected
+resources from the previous display owner after successful local submission.
+The 16-byte receipt names the current candidate sequence. Every ID must be
+positive and strictly increasing, previously presented and absent from the candidate; an invalid
+batch changes no ownership. A zero-length batch with a valid receipt is a no-op.
+This does not acknowledge the complete frame or publish another candidate.
+Idle native cache residency is independent of display ownership; retirement
+allows later cache eviction and does not guarantee immediate Wasm heap shrinkage.
+The Wasm adapter sorts a copy of host IDs; the native control path does not
+allocate or sort a temporary ID collection.
+
+The host's portable `MeshReceipts` serializes local and complete receipts for
+one Worker/ABI owner. While one local RPC is pending, newer submitted resource
+sets coalesce into one pending snapshot. The complete receipt follows local
+releases. Worker and host CPU owners remove meshes only after successful native
+acknowledgement. Reset invalidates old asynchronous completions. Each ongoing
+immutable imagery/partition job keeps its own resources until completion; a new
+partition request for a retired Worker mesh returns no result so the renderer
+can prepare from its own resident geometry. Renderer GPU/CPU idle caches retain
+their existing limits.
+
+`state.terrainSelection.retiredMeshCount` and `retiredMeshArrayBytes` report
+cumulative local host retirement (position/UV array bytes). These are ownership
+diagnostics, not total memory freed, current allocation or all-owner admission.
 
 `terra_plan_imagery` selects a shared spatial cut across all visible surfaces.
 Its options/surface/region/hull/draw/quality layouts are 32/48/40/16/32/48 bytes.

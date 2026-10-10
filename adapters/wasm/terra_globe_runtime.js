@@ -8,6 +8,7 @@ const common = require('../../sdk/js/core/terra_globe_common')
 const { invariant, finiteNumber } = common
 const { TerraWebGlRenderer } = require('../webgl/terra_webgl_renderer')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
+const { MeshReceipts } = require('../../sdk/js/terrain/mesh_receipts')
 const ground = require('../../sdk/js/terrain/terra_ground')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
@@ -321,6 +322,8 @@ class TerraGlobeRuntime {
     this.lastFrame = null
     this.lastSurface = null
     this.meshFrames = new MeshFrames()
+    this.meshReceipts = new MeshReceipts(this.meshFrames, () => this.abi,
+      error => this.diagnostic('mesh_retirement_failed', {message: error.message}))
     this.terrainEpoch = new TerrainEpoch()
     this.presentedFrame = null
     this.presentedSurface = null
@@ -379,11 +382,12 @@ class TerraGlobeRuntime {
       onDiagnostic: (kind, detail) => this.diagnostic(kind, detail),
       onContextChange: (event) => this.contextChanged(event),
       onPresented: (sequence) => this.presentMeshFrame(sequence),
-      onSurfaceSubmitted: surface => {
+      onSurfaceSubmitted: (surface, partial) => {
         this.renderedSurface = {draws: surface.draws, resources: surface.meshResources,
           indices: surface.indices, revision: (this.renderedSurfaceRevision || 0) + 1}
         this.renderedSurfaceRevision = this.renderedSurface.revision
         this.clearanceSignature = null
+        if (partial) this.meshReceipts.retire(surface.frame.sequence, surface.meshResources)
       },
       createPartitionTask: (this.options.workerUrl &&
         (this.options.workerFactory || typeof Worker !== 'undefined')) ||
@@ -529,6 +533,7 @@ class TerraGlobeRuntime {
       if (!next || this.destroyed) { if (next) next.destroy(); return }
       this.abi = next
       this.abi.setViewport(this.budget.physicalWidth, this.budget.physicalHeight, this.fovRadians)
+      this.meshReceipts.clear()
       this.meshFrames.clear()
       this.terrainEpoch.clear()
       this.terrainProgress = null
@@ -581,13 +586,14 @@ class TerraGlobeRuntime {
   requiredAbiMethods() {
     if (this.abi && this.abi.isWorker) {
       return ['loadManifest', 'setViewport', 'setCamera', 'step', 'getCameraSnapshot',
-        'advanceTerrain', 'submitRecord', 'failRecord', 'retryRecord', 'destroy', 'presentFrame', 'discardFrame']
+        'advanceTerrain', 'submitRecord', 'failRecord', 'retryRecord', 'destroy',
+        'retireMeshes', 'presentFrame', 'discardFrame']
     }
     const methods = ['loadManifest', 'setViewport', 'setCamera', 'update',
       'getRequests', 'getDrawRanges', 'getPositions', 'getTextureUv',
       'getIndices', 'getCameraSnapshot', 'submitRecord', 'failRecord',
       'retryRecord', 'destroy']
-    if (this.abi && this.abi.incrementalLayout) methods.push('advanceTerrain')
+    if (this.abi && this.abi.incrementalLayout) methods.push('advanceTerrain', 'retireMeshes', 'presentFrame')
     if (this.manifest && this.manifest.transform === 'cylindrical') {
       methods.splice(3, 0, 'setGlobeTarget')
     }
@@ -1620,8 +1626,7 @@ class TerraGlobeRuntime {
         this.presentingSequence === sequence) return
     this.presentingSequence = sequence
     try {
-      await this.abi.presentFrame(sequence)
-      if (this.destroyed || !this.meshFrames.present(sequence)) return
+      if (!await this.meshReceipts.present(sequence) || this.destroyed) return
       this.presentedFrame = this.meshFrames.presented.frame
       if (this.cameraPreviewDirty) this.presentedFrame = Object.assign({},
         this.presentedFrame, this.abi.getCameraSnapshot())
@@ -1931,6 +1936,8 @@ class TerraGlobeRuntime {
       budget: this.budget,
       resources: this.lastSurface && this.lastSurface.updateState || null,
       terrainSelection: {
+        retiredMeshCount: this.meshFrames.retiredCount,
+        retiredMeshArrayBytes: this.meshFrames.retiredBytes,
         desiredViewRevision: this.abi && this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision,
         preparedViewRevision: this.lastSurface && this.lastSurface.selectionViewRevision,
         presentedViewRevision: this.presentedSurface && this.presentedSurface.selectionViewRevision,
@@ -2026,6 +2033,7 @@ class TerraGlobeRuntime {
     this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
     this.terrainRetryTimers.clear()
     this.recordCache.clear()
+    this.meshReceipts.clear()
     this.meshFrames.clear()
     this.renderedSurface = null
     this.terrainEpoch.clear()

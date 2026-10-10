@@ -602,12 +602,15 @@ async function testCoarseGeometryAdmission() {
 
 function testLocalGeometryReplacement(coupled = false, changeGeneration = false) {
   const {patch, surface} = require('./terrain_surface_fixture')
-  const canvas = new FakeCanvas(new FakeGl()), receipts = [], submissions = []
+  const canvas = new FakeCanvas(new FakeGl()), receipts = [], submissions = [], local = []
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
     mode: 'height', managedResources: true, geometryCacheBytes: 900,
     urlForTile: () => 'https://tiles.example/0.jpg',
     onPresented: sequence => receipts.push(sequence),
-    onSurfaceSubmitted: current => submissions.push(current.draws.map(draw => draw.resourceId))
+    onSurfaceSubmitted: (current, partial) => {
+      submissions.push(current.draws.map(draw => draw.resourceId))
+      if (partial) local.push(Array.from(current.meshResources.keys()))
+    }
   })
   const corners = [[0, 0], [1, 0], [0, 1]]
   const nextCorners = [[1, 1], [0, 1], [1, 0]]
@@ -645,6 +648,7 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
       assert.strictEqual(renderer.stats().transition.localReplacement.submitted, 0,
         'Rejected GPU submission committed local ownership')
       assert.deepStrictEqual(submissions, [[51, 52]], 'Rejected partial surface reached ground queries')
+      assert.strictEqual(local.length, 0, 'Failed GPU draw emitted a local retirement receipt')
       gl.drawElements = drawElements; gl.getError = () => 0
       renderer.setDebugOptions({webglErrors: false})
     }
@@ -661,6 +665,7 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
       assert(submissions.some(ids => ids.includes(53) && ids.includes(52) && !ids.includes(51) && !ids.includes(54)),
         'An unrelated blocked upload prevented a ready region from replacing its old surface')
       const submitted = renderer.lastSubmittedSurface
+      assert.deepStrictEqual(local, [[53, 52]], 'Local receipt did not describe the actually retained cut')
       const ground = require('../../sdk/js/terrain/terra_ground')
       const mesh = {draws: submitted.draws, resources: submitted.meshResources, indices: submitted.indices}
       assert(Math.abs(ground.surfaceHeight(mesh, [0.25, 0.25], 0) - 0.1) < 1e-6)

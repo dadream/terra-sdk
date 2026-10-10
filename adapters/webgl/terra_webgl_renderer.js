@@ -1816,7 +1816,7 @@ class TerraWebGlRenderer {
     }
     if (!this.replacement || this.replacement.current !== current) {
       this.clearReplacement()
-      this.replacement = {current, displayed, committed: new Set(), task:
+      this.replacement = {current, committed: new Set(), task:
         createReplacementTask(displayed.current, current,
           Boolean(this.options.textureDescriptor && this.options.textureDescriptor.kind === 'global-geodetic'))}
     }
@@ -2348,15 +2348,17 @@ class TerraWebGlRenderer {
     if (terrainSubmitted > 0) {
       if (surface.replacement) {
         surface.replacement.committed = surface.replacement.proposed
-        // The mixed cut now owns display. Retire only the replaced GPU pins;
-        // CPU/native owners still await the complete frame receipt. This frees
+        // The mixed cut now owns display. Retire the replaced GPU pins and
+        // report its retained resources to the CPU/native owners. This frees
         // admission for the next independent group without increasing capacity.
         this.displaySurface = surface
         this.updateGeometryPins()
       }
       if (this.lastSubmittedSurface !== surface.current) {
         this.lastSubmittedSurface = surface.current
-        if (this.options.onSurfaceSubmitted) this.options.onSurfaceSubmitted(surface.current)
+        if (this.options.onSurfaceSubmitted) {
+          this.options.onSurfaceSubmitted(surface.current, Boolean(surface.replacement))
+        }
       }
       if (!surface.replacement) this.submittedSequence = surface.current.frame.sequence
       this.notifyPresented()

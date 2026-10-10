@@ -294,6 +294,58 @@ int main(int argc, char** argv) {
                             }),
             "planar level two dependency requests changed");
 
+    require_ok(terra_set_planar_level(context.get(), 1U), "return to fine retirement fixture");
+    require_ok(terra_update(context.get(), 0.005F), "publish fine retirement fixture");
+    require_ok(terra_get_frame(context.get(), &tilted), "read fine retirement fixture");
+    const auto previous_meshes = copy_vector(context.get(), terra_get_mesh_resources,
+                                             "old planar mesh resources");
+    terra_frame_receipt_v2 receipt{};
+    receipt.struct_size = sizeof(receipt);
+    receipt.api_version = TERRA_UPDATE_API_VERSION;
+    receipt.sequence = tilted.sequence;
+    require_ok(terra_present_frame(context.get(), &receipt), "present fine planar cut");
+    require_ok(terra_set_planar_level(context.get(), 0U), "prepare coarser planar cut");
+    require_ok(terra_update(context.get(), 0.005F), "publish coarse candidate");
+    const auto candidate_meshes = copy_vector(context.get(), terra_get_mesh_resources,
+                                              "candidate planar mesh resources");
+    require(candidate_meshes.size() == 2U && previous_meshes.size() == 4U,
+            "retirement fixture did not coarsen topology");
+    const std::uint32_t old_id = previous_meshes.front().resource_id;
+    const std::uint32_t candidate_id = candidate_meshes.front().resource_id;
+    require(terra_retire_meshes(context.get(), &receipt, &old_id, 1U) == TERRA_STATUS_INVALID_STATE,
+            "retirement accepted a stale sequence");
+    terra_frame_v1 coarse{};
+    coarse.struct_size = sizeof(coarse);
+    require_ok(terra_get_frame(context.get(), &coarse), "read coarse candidate");
+    receipt.sequence = coarse.sequence;
+    require(terra_retire_meshes(context.get(), nullptr, &old_id, 1U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_retire_meshes(nullptr, &receipt, &old_id, 1U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_retire_meshes(context.get(), &receipt, nullptr, 1U) == TERRA_STATUS_INVALID_ARGUMENT,
+            "retirement accepted invalid pointers");
+    const std::uint32_t duplicate[] = {old_id, old_id};
+    const std::uint32_t mixed[] = {old_id, candidate_id};
+    const std::uint32_t unknown[] = {old_id, 0xffffffffU};
+    const std::uint32_t reversed[] = {previous_meshes[1].resource_id, old_id};
+    require(terra_retire_meshes(context.get(), &receipt, duplicate, 2U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_retire_meshes(context.get(), &receipt, reversed, 2U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_retire_meshes(context.get(), &receipt, mixed, 2U) == TERRA_STATUS_INVALID_STATE &&
+            terra_retire_meshes(context.get(), &receipt, unknown, 2U) == TERRA_STATUS_INVALID_STATE,
+            "retirement accepted duplicate, candidate or unknown IDs");
+    require_ok(terra_retire_meshes(context.get(), &receipt, nullptr, 0U), "empty retirement");
+    require_ok(terra_retire_meshes(context.get(), &receipt, &old_id, 1U),
+               "valid local retirement after invalid atomic batches");
+    require(terra_retire_meshes(context.get(), &receipt, &old_id, 1U) == TERRA_STATUS_INVALID_STATE,
+            "locally retired mesh still belongs to the display owner");
+    require(terra_get_mesh_position_view(context.get(), previous_meshes[1].resource_id) != nullptr &&
+            terra_get_mesh_position_view(context.get(), candidate_id) != nullptr,
+            "local retirement released an unsubmitted neighbour or candidate");
+    terra_frame_v1 after_retirement{};
+    after_retirement.struct_size = sizeof(after_retirement);
+    require_ok(terra_get_frame(context.get(), &after_retirement), "candidate after local retirement");
+    require(after_retirement.sequence == coarse.sequence && after_retirement.draw_count == coarse.draw_count,
+            "local retirement published a different frame");
+    require_ok(terra_present_frame(context.get(), &receipt), "complete coarse frame receipt");
+
     std::cout << "schema=terra.c_api.planar.v1\n";
     std::cout << "draw_count=" << draws.size() << '\n';
     std::cout << "vertex_count=" << frame.vertex_count << '\n';
