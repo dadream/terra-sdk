@@ -1859,6 +1859,7 @@ class TerraWebGlRenderer {
     measurements = measurements.filter(m => !retainedIds.has(m.resourceId)).concat(
       Array.from(retainedIds).filter(id => currentMeasurements.has(id)).map(id => currentMeasurements.get(id)))
     const measuredIds = new Set(measurements.map(m => m.resourceId))
+    const invisibleIds = new Set(measurements.filter(m => m.visible === false).map(m => m.resourceId))
     const planned = new Set()
     const draws = candidates.filter(draw => resources.has(draw.geometryKey)).map(draw => {
       planned.add(draw.geometryKey)
@@ -1868,10 +1869,16 @@ class TerraWebGlRenderer {
       if (planned.has(draw.geometryKey)) return
       draws.push(this.rootImageryDraw(draw))
     })
+    // A demand cut is not a receipt for its measurement deltas. A new model
+    // or dropped old-view result may leave holes at the consumer. Keep planning
+    // pending so the Worker's completed snapshot can replay its measurements;
+    // unknown preview error must never become a settled precision limitation.
     this.current.imageryPlan = Object.assign({}, plan, {draws,
       quality: Object.assign({}, plan.quality, {
         planningComplete: plan.quality.planningComplete !== false && !retainedIds.size && targets.every(draw =>
-          planned.has(draw.geometryKey) || measuredIds.has(draw.resourceId))})})
+          this.options.workerPlanning
+            ? measuredIds.has(draw.resourceId) && (planned.has(draw.geometryKey) || invisibleIds.has(draw.resourceId))
+            : planned.has(draw.geometryKey) || measuredIds.has(draw.resourceId))})})
     this.current.workerMeasurements = new Map(measurements.filter(m =>
       targetIds.has(m.resourceId)).map(m => [m.resourceId, m]))
     this.current.planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))

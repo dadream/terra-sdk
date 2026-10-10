@@ -377,6 +377,10 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false) {
     const compatible = {draws: renderer.current.imageryPlan.draws.slice(), levels: new Set(),
       quality: {planningComplete: true, cameraCurrent: true, coarsening: true, targetPixelError: 1.25}}
     renderer.setImageryPlan(5, compatible, [])
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false,
+      'An imagery cut without current model measurements was treated as complete')
+    renderer.setImageryPlan(5, compatible,
+      [{resourceId: 52, pixelsPerUv: 1024, visible: true, centerDistance: 0}])
     assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, true,
       'A complete coarse cut covering all current resource IDs was rejected')
     renderer.setImageryPlan(5, stalePlan, [])
@@ -621,6 +625,16 @@ async function testSameCameraDemandContinuity() {
     assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false,
       'A new unmeasured model incorrectly inherited complete precision')
     assert(renderer.current.imageryPlan.draws.some(d => d.resourceId === 52 && d.texture.level === 0))
+    const replacementPlan = {draws: [fine, Object.assign({}, fine, {
+      resourceId: 52, geometryKey: renderer.current.draws.find(d => d.resourceId === 52).geometryKey})],
+      levels: new Set(), quality: {cameraCurrent: true, planningComplete: true, targetPixelError: 1.25}}
+    renderer.setImageryPlan(3, replacementPlan, [])
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false,
+      'Complete demand incorrectly acknowledged a dropped measurement delta')
+    renderer.setImageryPlan(3, replacementPlan, measurements.concat([
+      {resourceId: 52, visible: false, pixelsPerUv: 0, centerDistance: 0}]))
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, true,
+      'Replayed full measurements did not complete the recovered demand')
     publish(4, 1, [replacement, coverage])
     assert(!renderer.current.imageryPlan.draws.some(d => d.resourceId === 51),
       'A retired model remained in the demand cut')

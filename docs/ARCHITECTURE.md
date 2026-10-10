@@ -80,8 +80,9 @@ independent; presented terrain receives its acknowledgement after GPU submission
 The desktop viewer/nav3d remains the unchanged regression reference. This change
 adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
-formats and the deployed upstream data services remain unchanged. ABI 4 replaces
-the development SDK interface directly, without old-interface compatibility.
+formats and the deployed upstream data services remain unchanged. The unified
+model was introduced in ABI 4; the current ABI 5 adds independent model
+advancement. Development interfaces are replaced without old-ABI compatibility.
 
 The frame scheduler receives an opaque physical resource key from the imagery
 adapter. Refinement and coarsening account for deduplicated images, while nodes
@@ -298,6 +299,73 @@ second-scale wait and whole-cut dependency remain open engineering work.
 Final evidence, the initial unsuccessful latency result and deployed hashes are
 retained in `viewer_verify_output/partition_scheduling/`. The local user service
 remains on port 18766; the test-owned browsers and containers have exited.
+
+Native terrain work now has two operations: `terra_advance_terrain` advances
+CBDAM priorities, topology, height preparation and the request frontier;
+`terra_update_step` also publishes an immutable render frame. A held candidate
+therefore no longer stops the model or data frontier. The Worker gives model
+advancement the same bounded turns as terrain publication, interleaved with
+partition and imagery jobs. It returns progress and requests, without copying
+or allocating a new render mesh snapshot. The direct Wasm path uses the same
+native contract and retained selection epoch.
+
+This follows the desktop `terrain_model::update_refine` / `update_swap_cuts`
+separation, preserving actual GPU submission as the presentation receipt. The
+model can advance past a candidate while that candidate's positions, UVs, IDs,
+published state and sequence remain unchanged. After submission, the next
+publication uses the advanced model. Settled model work parks behind a held
+candidate; new camera input, records or the receipt wake it. A completed old
+camera epoch continues into the latest desired view before parking. Resume
+wakes display submission independently of model work.
+
+Diagnostics expose `terrainProgress` separately from published `resources`,
+with the Worker generation and selection revision, and record `modelAdvance`
+wall time separately from `fullUpdate`. These times include Worker queue delay.
+The native topology/priority limits remain in force, but height preparation and
+request assembly are not preemptible: this change is not a hard four-ms bound
+on the entire native call. It retains the existing native memory caps; it does
+not yet establish one aggregate memory budget across all owners.
+
+The whole-cut display barrier still exists. This increment removes its back
+pressure on model/data progress; it does not by itself make local texture
+replacement atomic or guarantee smooth image convergence. Local replacement,
+boundary consistency and aggregate admission remain required below.
+
+The first browser release run exposed a separate consumer-side completion gap
+after rapid zoom and Worker recovery: a complete tile-demand cut could declare
+planning complete while the renderer still lacked measurements for some current
+models. Unknown preview error then appeared as a quiescent precision limit with
+no work scheduled. Worker-driven completion now requires measurements for every
+current target, and either a demanded draw or an authoritative invisible result.
+An incomplete consumer keeps the continuation alive; the completed Worker
+snapshot can replay its full measurements. Ordinary unchanged continuations
+still use deltas. Missing measurements are not accepted as finite SSE or as a
+reason to coarsen. The initial failed browser evidence is retained in
+`viewer_verify_output/model_advance/failed_web_evidence.json`.
+
+The model/publication increment passed the full baseline and release gate with
+zero compiler warnings and 125 Web checks. After the consumer completion fix,
+the final baseline reused this increment's unchanged successful native build
+and reran the other gates. Native and real-Wasm contracts hold a candidate while
+new records advance height preparation and priority work, verify immutable
+positions/UVs/IDs and a valid later GPU receipt, and verify that a settled runtime
+parks, wakes on camera input, and resumes submission after pause. The distributed
+modules also pass the missing-measurement recovery contract. ABI 5 Wasm is
+174,170 bytes; the core package is 516,709 bytes under the existing 524,288 limit.
+
+The rebuilt local Tianditu demo completed the three eight-second trajectories:
+51/13/16 sampled terrain publications and 8/2/1 independent model turns for
+roam/flight/oblique, with no reported blank/missing samples. Maximum sampled
+handoff waits were 382/419/253 ms; stopped-camera selection caught up in 2.47 s.
+This is one software-GL/network replay, not a statistical or hardware latency
+guarantee. Model-turn wall times include Worker queueing and reached 143 ms.
+Final imagery was still loading and had not met current-view quality; the
+post-pause screenshot is not final image-quality acceptance. Full visual
+continuity and convergence remain part of P0/P1 below. Evidence, the initial
+failure and deployed browser/Worker/Wasm hashes are retained in
+`viewer_verify_output/model_advance/`. The service remains on local port 18766;
+test-owned browsers, profiles and containers were closed. No remote deployment
+was performed.
 
 The following work remains required:
 

@@ -123,6 +123,22 @@ async function main() {
     assert.strictEqual(packet.indices, null, 'Shared indices must transfer once')
     assert.strictEqual(packet.updateState.priorityUpdateCount, 0)
     frames.adopt(packet)
+    const heldCandidate = frames.candidate
+    client.setCamera(views[1]); client.setGlobeTarget(views[1].longitudeDegrees, views[1].latitudeDegrees)
+    let modelWork = 0
+    for (let turn = 0; turn < 12; ++turn) {
+      const advancement = await client.advanceTerrain(1, budget)
+      modelWork += advancement.progress.priorityUpdateCount
+      assert(advancement.progress.priorityUpdateCount <= 2)
+      assert.strictEqual(advancement.progress.sequence, packet.frame.sequence)
+      assert.strictEqual(advancement.frame, undefined, 'Model work published another frame')
+      assert.strictEqual(advancement.additions, undefined, 'Model work transferred mesh content')
+    }
+    assert(modelWork > 0, 'The Worker did not advance priorities behind a held candidate')
+    assert.strictEqual(frames.candidate, heldCandidate)
+    assert.strictEqual(frames.copiedBytes, copied)
+    client.setCamera(views[0]); client.setGlobeTarget(0, 0)
+    for (let turn = 0; turn < 12; ++turn) await client.advanceTerrain(1, budget)
     await client.presentFrame(packet.frame.sequence)
     frames.present(packet.frame.sequence)
     assert.strictEqual(frames.copiedBytes, copied)
@@ -206,7 +222,7 @@ async function main() {
             this.frames.push({ frame: this.current, selectionFrame: frame, draws, resources, presentation, updateState })
           },
           setCameraFrame(snapshot) { this.previews.push(snapshot) },
-          render() { if (this.current && this.current.coverageComplete) options.onPresented(this.current.sequence) },
+          render() { if (!this.hold && this.current && this.current.coverageComplete) options.onPresented(this.current.sequence) },
           stats: () => ({}), destroy() {}
         }
         return renderer
@@ -224,6 +240,37 @@ async function main() {
     assert(renderer.frames.some(entry => entry.frame.drawCount > 0 && !entry.frame.coverageComplete),
       'The delayed root fixture must exercise a populated incomplete coverage candidate')
     assert.strictEqual(runtime.meshFrames.presented.updateState.legacyBufferBytes, 0)
+    renderer.hold = true
+    runtime.applyInteraction({headingDegrees: 30})
+    await waitFor('Runtime did not prepare a held candidate', () => runtime.meshFrames.candidate && !runtime.refreshing)
+    const heldSequence = runtime.meshFrames.candidate.frame.sequence
+    const heldCopies = runtime.meshFrames.copiedBytes, heldFrames = renderer.frames.length
+    runtime.scheduleRefresh()
+    await waitFor('Blocked presentation prevented background model convergence', () =>
+      runtime.terrainProgress && runtime.terrainProgress.progress.pendingPriorityUpdateCount === 0 && !runtime.refreshing)
+    // Let already-owned camera/IO timers drain, then prove a settled model parks.
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const parkedCount = runtime.performanceStats.modelAdvance.count
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.strictEqual(runtime.performanceStats.modelAdvance.count, parkedCount,
+      'A settled model polled the presentation barrier')
+    assert(parkedCount > 0)
+    assert.strictEqual(renderer.frames.length, heldFrames)
+    assert.strictEqual(runtime.meshFrames.copiedBytes, heldCopies)
+    runtime.applyInteraction({headingDegrees: 20})
+    await waitFor('A new camera failed to wake a parked model', () =>
+      runtime.performanceStats.modelAdvance.count > parkedCount && !runtime.refreshing)
+    assert.strictEqual(runtime.meshFrames.candidate.frame.sequence, heldSequence)
+    runtime.pause()
+    const pausedCount = runtime.performanceStats.modelAdvance.count
+    runtime.scheduleRefresh()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.strictEqual(runtime.performanceStats.modelAdvance.count, pausedCount)
+    renderer.hold = false
+    runtime.resume()
+    await waitFor('Real submission did not release the candidate after model advancement', () =>
+      runtime.presentedSurface && runtime.presentedSurface.frame.sequence >= heldSequence &&
+      !runtime.refreshing && !runtime.meshFrames.candidate)
     runtime.setInteractionActive(true)
     const beforeStale = renderer.frames.length
     const originalStep = client.step

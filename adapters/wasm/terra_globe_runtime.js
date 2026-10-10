@@ -299,6 +299,8 @@ class TerraGlobeRuntime {
     this.diagnostics = []
     this.refreshPending = false
     this.refreshing = false
+    this.terrainWorkRevision = 0
+    this.terrainProgress = null
     this.destroyed = false
     this.paused = false
     this.manifest = null
@@ -326,6 +328,7 @@ class TerraGlobeRuntime {
     this.consecutiveRefreshFailures = 0
     this.performanceStats = {
       fullUpdate: new TimingSeries(),
+      modelAdvance: new TimingSeries(),
       lodUpdate: new TimingSeries(),
       frameRead: new TimingSeries(),
       rendererSetFrame: new TimingSeries(),
@@ -512,6 +515,7 @@ class TerraGlobeRuntime {
       this.abi.setViewport(this.budget.physicalWidth, this.budget.physicalHeight, this.fovRadians)
       this.meshFrames.clear()
       this.terrainEpoch.clear()
+      this.terrainProgress = null
       this.presentedFrame = null; this.presentedSurface = null
       this.lastFrame = null; this.lastSurface = null
       this.failedRequests.clear(); this.failureExpiry.clear(); this.retries.clear()
@@ -561,12 +565,13 @@ class TerraGlobeRuntime {
   requiredAbiMethods() {
     if (this.abi && this.abi.isWorker) {
       return ['loadManifest', 'setViewport', 'setCamera', 'step', 'getCameraSnapshot',
-        'submitRecord', 'failRecord', 'retryRecord', 'destroy', 'presentFrame', 'discardFrame']
+        'advanceTerrain', 'submitRecord', 'failRecord', 'retryRecord', 'destroy', 'presentFrame', 'discardFrame']
     }
     const methods = ['loadManifest', 'setViewport', 'setCamera', 'update',
       'getRequests', 'getDrawRanges', 'getPositions', 'getTextureUv',
       'getIndices', 'getCameraSnapshot', 'submitRecord', 'failRecord',
       'retryRecord', 'destroy']
+    if (this.abi && this.abi.incrementalLayout) methods.push('advanceTerrain')
     if (this.manifest && this.manifest.transform === 'cylindrical') {
       methods.splice(3, 0, 'setGlobeTarget')
     }
@@ -1412,6 +1417,9 @@ class TerraGlobeRuntime {
     if (candidate && (candidate.frame.coverageComplete !== false ||
         this.presentingSequence === candidate.frame.sequence)) {
       this.refreshPending = true
+      if (this.presentingSequence !== candidate.frame.sequence && this.abi.incrementalLayout) {
+        await this.advanceTerrain()
+      }
       return
     }
     const startedAt = monotonicNow()
@@ -1527,6 +1535,59 @@ class TerraGlobeRuntime {
     }
   }
 
+  async advanceTerrain() {
+    const started = monotonicNow(), workRevision = this.terrainWorkRevision
+    this.refreshing = true
+    let continueModel = false
+    const viewRevision = this.cameraRevision
+    try {
+      this.applyNativeCamera()
+      const budget = common.terrainResourceBudget(this.manifest.patchDimension,
+        this.budget, this.options.terrainUpdateBudget)
+      let result
+      if (this.abi.isWorker) {
+        result = await this.abi.advanceTerrain(this.budget.lodThreshold, budget)
+      } else {
+        const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
+          fovRadians: this.fovRadians}
+        const selection = this.terrainEpoch.begin({camera: this.camera, viewport,
+          viewRevision: this.cameraRevision, threshold: this.budget.lodThreshold})
+        try {
+          this.applyAbiCamera(selection.camera, selection.viewport)
+          const progress = this.abi.advanceTerrain(selection.threshold, budget)
+          this.terrainEpoch.finish(progress)
+          result = {progress, selectionViewRevision: selection.viewRevision, requests: this.abi.getRequests()}
+        } finally { this.applyAbiCamera(this.camera, viewport) }
+      }
+      if (this.destroyed || this.paused) return
+      this.terrainProgress = {workerGeneration: this.abi.generation || 0,
+        viewRevision: result.selectionViewRevision, progress: result.progress}
+      this.syncTerrainRequests(result.requests)
+      continueModel = result.progress.pendingPriorityUpdateCount > 0 ||
+        result.progress.budgetExhausted && !result.progress.limitedByCapacity ||
+        result.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)
+      this.consecutiveRefreshFailures = 0
+      this.lastError = ''
+      this.publishState()
+    } catch (error) {
+      this.terrainEpoch.clear()
+      this.lastError = common.redactSensitiveText(error.message || String(error))
+      this.diagnostic('terrain_advance_failed', {message: this.lastError})
+      continueModel = ++this.consecutiveRefreshFailures <= this.maximumRefreshRetries
+    } finally {
+      recordTiming(this.performanceStats.modelAdvance, monotonicNow() - started)
+      this.refreshing = false
+      // A settled model parks while presentation is blocked. A new camera,
+      // data arrival or bounded model continuation wakes it; never poll the GPU
+      // barrier, and never replace the candidate to make room for model work.
+      if (!this.destroyed && !this.paused && (continueModel || !this.meshFrames.candidate ||
+          workRevision !== this.terrainWorkRevision || viewRevision !== this.cameraRevision)) {
+        this.refreshPending = false
+        this.scheduleRefresh()
+      }
+    }
+  }
+
   async presentMeshFrame(sequence) {
     if (this.destroyed || !this.meshFrames.candidate ||
         this.meshFrames.candidate.frame.sequence !== sequence ||
@@ -1553,6 +1614,7 @@ class TerraGlobeRuntime {
   }
 
   scheduleRefresh() {
+    ++this.terrainWorkRevision
     if (this.destroyed) {
       return
     }
@@ -1563,9 +1625,6 @@ class TerraGlobeRuntime {
     }
     if (this.refreshing) {
       this.refreshPending = true
-      return
-    }
-    if (this.refreshPending) {
       return
     }
     this.refreshPending = true
@@ -1829,6 +1888,7 @@ class TerraGlobeRuntime {
       datasetId: this.manifest && this.manifest.datasetId,
       imageryId: this.manifest && this.manifest.texture.id,
       radiusMeters: this.manifest && this.manifest.radius,
+      terrainProgress: this.terrainProgress,
       frame: this.lastFrame && {
         sequence: this.lastFrame.sequence,
         decisionsComplete: this.lastFrame.decisionsComplete,
@@ -1918,11 +1978,12 @@ class TerraGlobeRuntime {
     this.frameClock.setPaused(false)
     this.scheduler.resume()
     if (this.renderer.setPaused) this.renderer.setPaused(false)
+    // Resuming model work may only advance a held candidate. Its display
+    // submission must wake independently, even when no new frame is published.
+    this.scheduleRender()
     if (this.refreshPending) {
       this.refreshPending = false
       this.refresh()
-    } else {
-      this.scheduleRender()
     }
   }
 

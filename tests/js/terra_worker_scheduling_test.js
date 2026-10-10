@@ -27,6 +27,7 @@ async function main() {
     updateStep() { return { sequence: 1, projectionView: new Float64Array([
       1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]), cameraPosition: [0,0,2] } },
     getUpdateState: () => ({ meshRevision: 1 }),
+    advanceTerrain() { events.push('advance'); return {pendingPriorityUpdateCount: 0} },
     getMeshResources: () => [{ resourceId: 1, flags: 0, firstIndex: 0, indexCount: 3,
       origin: [0,0,0], textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: { level: 0, matrix: 0, row: 0, column: 0 } }],
     copyMeshResource: () => ({ resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
@@ -120,12 +121,15 @@ async function main() {
       .then(result => { order.push('partition'); assert.deepStrictEqual(result, ['complete']) })
     const terrain = send(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
       .then(() => order.push('terrain'))
+    const advance = send(Object.assign({type: 'advance', threshold: 1, budget: {}}, view))
+      .then(result => { assert.strictEqual(result.frame, undefined); order.push('advance') })
     const images = planUntilDone(Object.assign({type: 'imagery', sequence: 1,
       imagery: Object.assign({}, imagery, {maximumTextures: 256})}, view, {viewRevision: 2}))
       .then(result => { assert(!result.superseded); order.push('imagery') })
-    await Promise.all([longPartition, terrain, images])
+    await Promise.all([longPartition, terrain, images, advance])
     assert(order.indexOf('terrain') < order.indexOf('partition'), 'Terrain waited for a whole partition task')
     assert(order.indexOf('imagery') < order.indexOf('partition'), 'Imagery waited for a whole partition task')
+    assert(order.indexOf('advance') < order.indexOf('partition'), 'Model advancement waited for a whole partition task')
     onProgress = message => {
       scope.onmessage({data: {type: 'cancel-partition', id: message.id}})
     }

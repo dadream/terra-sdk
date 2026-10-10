@@ -117,11 +117,11 @@ int main(int argc, char** argv) {
     terra_terrain_manifest_v3 obsolete = globe_manifest();
     obsolete.api_version = 3;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_UNSUPPORTED,
-                   "ABI 4 rejects obsolete manifest versions");
+                   "ABI 5 rejects obsolete manifest versions");
     obsolete.api_version = TERRA_C_API_VERSION;
     obsolete.struct_size -= 8;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_INVALID_ARGUMENT,
-                   "ABI 4 requires its complete terrain descriptor");
+                   "ABI 5 requires its complete terrain descriptor");
 
     terra_terrain_manifest_v3 manifest = globe_manifest();
     require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK,
@@ -612,6 +612,44 @@ int main(int argc, char** argv) {
             "a partial camera update rebuilt or released presented geometry");
     require_status(terra_present_frame(coverage_context, &receipt),
                    TERRA_STATUS_INVALID_STATE, "reject a superseded candidate");
+    terra_frame_v1 pending_frame{};
+    pending_frame.struct_size = sizeof(pending_frame);
+    require_status(terra_get_frame(coverage_context, &pending_frame), TERRA_STATUS_OK,
+                   "capture pending candidate before background model work");
+    const auto pending_resources = resources;
+    terra_update_state_v2 progress{};
+    progress.struct_size = sizeof(progress);
+    const auto* pending_position = terra_get_mesh_position_view(coverage_context,
+        pending_resources.front().resource_id);
+    const std::vector<float> pending_content(pending_position,
+        pending_position + pending_resources.front().position_float_count);
+    std::uint32_t background_priority_count = 0U;
+    for (unsigned int turn = 0U; turn < 8U; ++turn) {
+      require_status(terra_advance_terrain(coverage_context, 0.005F, &update_budget, &progress),
+                     TERRA_STATUS_OK, "advance model while GPU candidate is held");
+      require(progress.sequence == pending_frame.sequence && progress.priority_update_count <= 1U,
+              "background model work changed publication identity or exceeded its work limit");
+      background_priority_count += progress.priority_update_count;
+    }
+    require(background_priority_count > 0U, "held candidate prevented model priority progress");
+    terra_update_state_v2 published_state{};
+    published_state.struct_size = sizeof(published_state);
+    require_status(terra_get_update_state(coverage_context, &published_state), TERRA_STATUS_OK,
+                   "read publication state after model advancement");
+    require(published_state.pending_priority_update_count == moving_state.pending_priority_update_count,
+            "model progress overwrote published priority state");
+    terra_frame_v1 unchanged_frame{};
+    unchanged_frame.struct_size = sizeof(unchanged_frame);
+    require_status(terra_get_frame(coverage_context, &unchanged_frame), TERRA_STATUS_OK,
+                   "read candidate after background model work");
+    require(unchanged_frame.sequence == pending_frame.sequence &&
+                unchanged_frame.draw_count == pending_frame.draw_count &&
+                std::equal(pending_content.begin(), pending_content.end(),
+                    terra_get_mesh_position_view(coverage_context, pending_resources.front().resource_id)),
+            "background model work mutated the pending candidate geometry");
+    receipt.sequence = pending_frame.sequence;
+    require_status(terra_present_frame(coverage_context, &receipt), TERRA_STATUS_OK,
+                   "GPU receipt remains valid after independent model advancement");
     require_status(terra_load_terrain_manifest(coverage_context, &manifest),
                    TERRA_STATUS_OK, "reset incremental resource ownership");
     require(terra_get_mesh_position_view(coverage_context,

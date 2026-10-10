@@ -211,6 +211,7 @@ export interface PerformanceSnapshot {
     frameCoordinator: FrameStatistics
     wasmMemoryBytes: number
     fullUpdate: TimingStatistics
+    modelAdvance: TimingStatistics
     lodUpdate: TimingStatistics
     frameRead: TimingStatistics
     rendererSetFrame: TimingStatistics

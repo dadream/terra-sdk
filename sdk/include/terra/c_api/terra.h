@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 4U
+#define TERRA_C_API_VERSION 5U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -155,7 +155,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 4. */
+/* Incremental update record layout; independently versioned within ABI 5. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -348,6 +348,13 @@ size_t terra_sizeof_mesh_resource_v2(void);
 size_t terra_sizeof_frame_receipt_v2(void);
 terra_status terra_update_step(terra_context* context, float lod_threshold,
                                const terra_update_budget_v2* budget);
+/* Advance CBDAM selection, height preparation and the request frontier without
+ * publishing a mesh frame. The current candidate's arrays, sequence and receipt
+ * remain valid. progress reports model work; its memory counters are not filled.
+ * terra_get_update_state continues to describe the published candidate. */
+terra_status terra_advance_terrain(terra_context* context, float lod_threshold,
+                                  const terra_update_budget_v2* budget,
+                                  terra_update_state_v2* progress);
 float terra_get_terrain_error(const terra_context* context);
 uint32_t terra_get_no_data_count(const terra_context* context);
 terra_status terra_get_update_state(const terra_context* context,

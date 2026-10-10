@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 4 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 5 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -92,7 +92,18 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release does not support ABI 1/2 binaries.
+This development release requires ABI 5; older binaries are rejected.
+
+`terra_advance_terrain` advances bounded CBDAM selection, height preparation and
+the request frontier without publishing render buffers. Its output uses the
+104-byte `terra_update_state_v2` layout with the current publication sequence and
+mesh revision; memory counters are not populated. `terra_get_update_state` still
+describes the published candidate (with current owned-memory accounting). Model
+progress is not a presentation receipt. The candidate's mesh IDs, positions, UVs,
+frame and receipt sequence remain valid while the model advances. Only
+`terra_update_step` publishes another frame; the host calls it after actual GPU
+submission releases the existing candidate. ABI 5 requires this entry point in
+both the Worker and direct Wasm paths.
 
 ### Incremental extension (API version 2)
 

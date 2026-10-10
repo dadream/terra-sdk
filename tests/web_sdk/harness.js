@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 4,
+    check('wasm_abi', module.exports.terra_abi_version() === 5,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -567,7 +567,7 @@
         contextRecoveryExtension: contextExtension
       },
       sdk: {
-        abiVersion: 4,
+        abiVersion: 5,
         wasmBytes: wasmByteLength,
         datasetId: runtime.state().datasetId
       },
@@ -600,7 +600,10 @@
         partitionActive: r.partitionActive && { key: r.partitionActive.geometry.key, cells: r.partitionActive.cells },
         handover: Array.from(r.capacityHandover || []),
         presentation: Array.from(r.presentedTextures.values()),
-        targets: r.renderDraws.map(draw => ({texture:draw.texture,
+        targets: r.renderDraws.map(draw => ({texture:draw.texture, resourceId: draw.resourceId,
+          measurement: r.current.workerMeasurements && r.current.workerMeasurements.get(draw.resourceId) && {
+            visible: r.current.workerMeasurements.get(draw.resourceId).visible,
+            pixelsPerUv: r.current.workerMeasurements.get(draw.resourceId).pixelsPerUv},
           error:r.measureTextureDraw(draw,draw.texture.level)})),
         partitionQueue: r.partitionQueue.map(job => ({ key: job.geometry.key, cells: job.cells })),
         partitionUploads: r.partitionUploads.map(job => ({ key: job.geometry.key, cells: job.cells.length })),

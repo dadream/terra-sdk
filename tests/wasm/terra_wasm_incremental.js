@@ -78,6 +78,24 @@ async function main() {
     assert(abi.getUpdateState().priorityUpdateCount <= 2)
     assert.strictEqual(abi.getUpdateState().meshRevision, revision)
     assert.throws(() => abi.presentFrame(frame.sequence - 1), /Terra status 2/)
+    const published = abi.getUpdateState(), held = abi.getMeshResources()
+    let advanced = 0
+    for (let i = 0; i < 12; ++i) {
+      const progress = abi.advanceTerrain(1, budget)
+      advanced += progress.priorityUpdateCount
+      assert(progress.priorityUpdateCount <= 2)
+      assert.strictEqual(progress.sequence, frame.sequence)
+    }
+    assert(advanced > 0, 'A held candidate prevented native priority progress')
+    assert.deepStrictEqual(abi.getFrame(), frame, 'Model work mutated the published frame')
+    assert.strictEqual(abi.getUpdateState().pendingPriorityUpdateCount, published.pendingPriorityUpdateCount,
+      'Model progress overwrote the published candidate state')
+    assert.deepStrictEqual(abi.getMeshResources(), held)
+    held.forEach(draw => {
+      const mesh = abi.copyMeshResource(draw), original = copied.get(draw.resourceId)
+      assert.deepStrictEqual(mesh.positions, original.positions)
+      assert.deepStrictEqual(mesh.textureUv, original.textureUv)
+    })
     abi.presentFrame(frame.sequence)
   } finally {
     abi.destroy()
@@ -100,6 +118,32 @@ async function main() {
       return f.decisionsComplete && requests.length === 0
     }
     for (let i=0; i<12; ++i) step(true)
+    const heldFrame = replay.updateStep(0.0018597704681097907, {maximumChangeCount: 1,
+      maximumPriorityUpdateCount: 2, maximumElapsedMs: 0})
+    const heldMeshes = replay.getMeshResources()
+    const heldContent = new Map(heldMeshes.map(draw => [draw.resourceId, replay.copyMeshResource(draw)]))
+    replay.setCamera({distance: 6378500, tiltRadians: -1, yawRadians: 0.5})
+    let builtHeights = 0, newRequests = 0
+    for (let i=0; i<32; ++i) {
+      const progress = replay.advanceTerrain(0.0018597704681097907, {
+        maximumChangeCount: 4, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0,
+        maximumNodeCount: 128, meshBudgetBytes: 8*1024*1024})
+      builtHeights += progress.heightBuildCount
+      replay.getRequests().forEach(r => {
+        ++newRequests
+        replay.submitRecord(r.kind, r.key, r.kind === REQUEST_ROOT ? root : detail)
+      })
+    }
+    assert(builtHeights > 0 && newRequests > 0,
+      'Held display prevented request frontier and height preparation from advancing')
+    assert.deepStrictEqual(replay.getFrame(), heldFrame)
+    assert.deepStrictEqual(replay.getMeshResources(), heldMeshes)
+    heldMeshes.forEach(draw => {
+      const actual = replay.copyMeshResource(draw), expected = heldContent.get(draw.resourceId)
+      assert.deepStrictEqual(actual.positions, expected.positions)
+      assert.deepStrictEqual(actual.textureUv, expected.textureUv)
+    })
+    replay.presentFrame(heldFrame.sequence)
     for (let i=0; i<8; ++i) {
       replay.setCamera({distance: 6378000*(i%2 ? 3.6 : 1.3), tiltRadians: i%2 ? -Math.PI/4 : 0, yawRadians: i*37*Math.PI/180})
       for (let j=0; j<3; ++j) step(false)

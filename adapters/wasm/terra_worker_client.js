@@ -178,6 +178,13 @@ class TerrainWorkerClient {
     return result
   }
 
+  async advanceTerrain(threshold, budget) {
+    const result = await this.send({type: 'advance', threshold, budget, viewRevision: this.viewRevision,
+      camera: Object.assign({}, this.camera, this.target), viewport: this.viewport})
+    this.lastMemoryBytes = result.memoryBytes
+    return result
+  }
+
   destroy() {
     if (this.destroyed) return
     this.destroyed = true

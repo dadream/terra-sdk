@@ -61,6 +61,20 @@ class TerrainWorkerHost {
       return { ready: true }
     }
     common.invariant(this.abi, 'Terrain Worker is not initialized')
+    if (message.type === 'advance') {
+      const selection = this.terrainEpoch.begin(message, this.latestView)
+      this.abi.setViewport(selection.viewport.width, selection.viewport.height, selection.viewport.fovRadians)
+      if (selection.camera.longitudeDegrees !== undefined) {
+        this.abi.setGlobeTarget(selection.camera.longitudeDegrees, selection.camera.latitudeDegrees)
+      } else this.abi.setPlanarTarget(selection.camera.x, selection.camera.y)
+      this.abi.setCamera(selection.camera)
+      try {
+        const progress = this.abi.advanceTerrain(selection.threshold, selection.budget)
+        this.terrainEpoch.finish(progress)
+        return {progress, selectionViewRevision: selection.viewRevision,
+          requests: this.abi.getRequests(), memoryBytes: this.abi.memoryBytes()}
+      } catch (error) { this.terrainEpoch.clear(); throw error }
+    }
     if (message.type === 'step') {
       // Geometry and requests remain reusable after the camera moves. Finish a
       // coherent selection epoch; presentation will use the live camera.
@@ -628,11 +642,12 @@ function install(scope, options) {
       while (work.length || controls.length) {
         await drainControls()
         if (work.length) {
-          const terrain = work.findIndex(m => m.type === 'step')
-          const background = work.findIndex(m => m.type !== 'step')
+          const isTerrain = m => m.type === 'step' || m.type === 'advance'
+          const terrain = work.findIndex(isTerrain)
+          const background = work.findIndex(m => !isTerrain(m))
           const index = terrain >= 0 && (!host.backgroundTurn || background < 0) ? terrain :
             background >= 0 ? background : 0
-          host.backgroundTurn = work[index].type === 'step'
+          host.backgroundTurn = isTerrain(work[index])
           await respond(work.splice(index, 1)[0])
           // A stream owns no timer when idle. Between bounded batches allow
           // view notifications, receipts and new work to enter the queue.

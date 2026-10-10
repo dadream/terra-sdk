@@ -325,13 +325,12 @@ class TerraAbi {
       mesh: ['terra_sizeof_mesh_resource_v2', 104],
       receipt: ['terra_sizeof_frame_receipt_v2', 16]
     }
-    const functions = ['terra_update_step', 'terra_get_update_state',
+    const functions = ['terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_present_frame']
       .concat(Object.values(sizes).map(value => value[0]))
-    if (!functions.every(name => typeof this.exports[name] === 'function')) {
-      return null
-    }
+    functions.forEach(name => common.invariant(typeof this.exports[name] === 'function',
+      `Missing Terra incremental ABI function: ${name}`))
     const result = {}
     Object.keys(sizes).forEach(name => {
       result[name] = this.module.call(sizes[name][0])
@@ -513,7 +512,20 @@ class TerraAbi {
   }
 
   updateStep(lodThreshold, options) {
-    if (!this.incrementalLayout) return this.update(lodThreshold)
+    this.runTerrainStep('terra_update_step', lodThreshold, options)
+    return this.getFrame()
+  }
+
+  advanceTerrain(lodThreshold, options) {
+    const pointer = this.alloc(this.incrementalLayout.state)
+    try {
+      this.module.refreshMemory().dataView.setUint32(pointer, this.incrementalLayout.state, true)
+      this.runTerrainStep('terra_advance_terrain', lodThreshold, options, pointer)
+      return this.readUpdateState(pointer, false)
+    } finally { this.free(pointer) }
+  }
+
+  runTerrainStep(method, lodThreshold, options, progress = 0) {
     const value = options || {}
     if (value.meshBudgetBytes && typeof this.exports.terra_set_terrain_mesh_budget === 'function') {
       requireStatus(this.module.call('terra_set_terrain_mesh_budget', this.context,
@@ -539,12 +551,10 @@ class TerraAbi {
       view.setFloat64(pointer + 16, milliseconds, true)
       view.setUint32(pointer + 24, nodes, true)
       view.setUint32(pointer + 28, 0, true)
-      const status = this.module.call('terra_update_step', this.context,
-        lodThreshold, pointer)
+      const status = this.module.call(method, this.context, lodThreshold, pointer, progress)
       if (status !== STATUS_OK) {
-        throw statusError('terra_update_step', status, this.lastError())
+        throw statusError(method, status, this.lastError())
       }
-      return this.getFrame()
     } finally {
       this.free(pointer)
     }
@@ -558,30 +568,34 @@ class TerraAbi {
       view.setUint32(pointer, this.incrementalLayout.state, true)
       requireStatus(this.module.call('terra_get_update_state', this.context,
         pointer), 'terra_get_update_state')
-      view = this.module.refreshMemory().dataView
-      return {
-        sequence: readU64(view, pointer + 8),
-        meshRevision: readU64(view, pointer + 16),
-        meshBytes: readU64(view, pointer + 24),
-        decodedRecordBytes: readU64(view, pointer + 32),
-        legacyBufferBytes: readU64(view, pointer + 40),
-        priorityUpdateCount: view.getUint32(pointer + 48, true),
-        pendingPriorityUpdateCount: view.getUint32(pointer + 52, true),
-        budgetExhausted: view.getUint32(pointer + 56, true) !== 0,
-        heightBytes: readU64(view, pointer + 64),
-        heightBuildCount: view.getUint32(pointer + 72, true),
-        requestedLodThreshold: view.getFloat32(pointer + 80, true),
-        feasibleLodThreshold: view.getFloat32(pointer + 84, true),
-        topologyNodeCount: view.getUint32(pointer + 88, true),
-        maximumTopologyNodeCount: view.getUint32(pointer + 92, true),
-        limitedByCapacity: view.getUint32(pointer + 96, true) !== 0,
-        achievedLodError: typeof this.exports.terra_get_terrain_error === 'function'
-          ? this.module.call('terra_get_terrain_error', this.context) : null,
-        noDataRecordCount: typeof this.exports.terra_get_no_data_count === 'function'
-          ? this.module.call('terra_get_no_data_count', this.context) : 0
-      }
+      return this.readUpdateState(pointer)
     } finally {
       this.free(pointer)
+    }
+  }
+
+  readUpdateState(pointer, published = true) {
+    const view = this.module.refreshMemory().dataView
+    return {
+      sequence: readU64(view, pointer + 8),
+      meshRevision: readU64(view, pointer + 16),
+      meshBytes: readU64(view, pointer + 24),
+      decodedRecordBytes: readU64(view, pointer + 32),
+      legacyBufferBytes: readU64(view, pointer + 40),
+      priorityUpdateCount: view.getUint32(pointer + 48, true),
+      pendingPriorityUpdateCount: view.getUint32(pointer + 52, true),
+      budgetExhausted: view.getUint32(pointer + 56, true) !== 0,
+      heightBytes: readU64(view, pointer + 64),
+      heightBuildCount: view.getUint32(pointer + 72, true),
+      requestedLodThreshold: view.getFloat32(pointer + 80, true),
+      feasibleLodThreshold: view.getFloat32(pointer + 84, true),
+      topologyNodeCount: view.getUint32(pointer + 88, true),
+      maximumTopologyNodeCount: view.getUint32(pointer + 92, true),
+      limitedByCapacity: view.getUint32(pointer + 96, true) !== 0,
+      achievedLodError: published && typeof this.exports.terra_get_terrain_error === 'function'
+        ? this.module.call('terra_get_terrain_error', this.context) : null,
+      noDataRecordCount: typeof this.exports.terra_get_no_data_count === 'function'
+        ? this.module.call('terra_get_no_data_count', this.context) : 0
     }
   }
 

@@ -619,16 +619,10 @@ void update_height_range(terra_context& context, const terra_patch_key_v1& key) 
   }
 }
 
-terra_status build_render_buffers(
-    terra_context& context, const terra::frame::lod_cut& cut,
-    std::uint32_t& expected_draw_count,
-    std::uint32_t& omitted_draw_count,
-    std::uint32_t& coverage_draw_count,
-    std::uint32_t& coverage_complete) {
+terra_status prepare_terrain_heights(
+    terra_context& context, const terra::frame::lod_cut& cut) {
   context.height_build_count = 0U;
   const loaded_record_index loaded_records = index_loaded_records(context);
-  std::set<terra_patch_key_v1, patch_key_less> leaves;
-  for (const auto& patch : cut.patches) leaves.insert(to_key(patch));
   height_map& heights = context.heights;
   for (const terra::frame::lod_record_request& request :
        cut.record_requests) {
@@ -770,6 +764,19 @@ terra_status build_render_buffers(
     }
   }
 
+  return TERRA_STATUS_OK;
+}
+
+terra_status build_render_buffers(
+    terra_context& context, const terra::frame::lod_cut& cut,
+    std::uint32_t& expected_draw_count,
+    std::uint32_t& omitted_draw_count,
+    std::uint32_t& coverage_draw_count,
+    std::uint32_t& coverage_complete) {
+  const loaded_record_index loaded_records = index_loaded_records(context);
+  std::set<terra_patch_key_v1, patch_key_less> leaves;
+  for (const auto& patch : cut.patches) leaves.insert(to_key(patch));
+  height_map& heights = context.heights;
   std::vector<std::int64_t> signature;
   const auto append_signature = [&signature, &heights](const terra::frame::lod_patch& patch) {
     signature.push_back(patch.level);
@@ -1699,7 +1706,8 @@ bool detail_height_ready(const terra_context& context, const terra_patch_key_v1&
 }
 
 static terra_status update_frame(terra_context* context, float lod_threshold,
-                                 const terra::frame::lod_update_budget* budget) {
+                                 const terra::frame::lod_update_budget* budget,
+                                 terra_update_state_v2* progress = nullptr) {
   if (context == nullptr || !std::isfinite(lod_threshold) ||
       lod_threshold <= 0.0F) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
@@ -1777,23 +1785,9 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
       return fail(context, TERRA_STATUS_RESOURCE_LIMIT,
                   "LOD selection exhausted its safety budget");
     }
-    const terra::frame::frame_packet packet =
-        terra::frame::make_frame_packet(context->sequence + 1U, snapshot,
-                                        cut);
-
     context->requests.clear();
     context->record_references.clear();
-    context->patches.clear();
-    context->patches.reserve(packet.patch_decisions.size());
     context->requests.reserve(cut.record_requests.size());
-    for (const terra::frame::lod_patch& patch : packet.patch_decisions) {
-      terra_patch_decision_v1 decision{};
-      decision.struct_size = sizeof(terra_patch_decision_v1);
-      decision.visible = patch.visible ? 1U : 0U;
-      decision.key = to_key(patch);
-      decision.priority = patch.priority;
-      context->patches.push_back(decision);
-    }
     struct scheduled_record {
       const terra::frame::lod_record_request* record = nullptr;
       std::size_t order = 0U;
@@ -1886,6 +1880,47 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
         return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "terrain height capacity exceeded");
       }
     }
+    const terra_status height_status = prepare_terrain_heights(*context, cut);
+    if (height_status != TERRA_STATUS_OK) return height_status;
+    const bool height_pending = context->incremental_updates &&
+        context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL &&
+        context->terrain_resources.height_revision != context->height_revision;
+    terra_update_state_v2 model_state{};
+    model_state.struct_size = sizeof(model_state);
+    model_state.api_version = TERRA_UPDATE_API_VERSION;
+    model_state.sequence = context->sequence;
+    model_state.mesh_revision = context->mesh_revision;
+    model_state.height_build_count = context->height_build_count;
+    model_state.requested_lod_threshold = lod_threshold;
+    model_state.feasible_lod_threshold = cut.feasible_threshold > 0.0F
+        ? cut.feasible_threshold : lod_threshold;
+    model_state.topology_node_count = static_cast<std::uint32_t>(cut.node_count);
+    model_state.maximum_topology_node_count = budget == nullptr ? 0U
+        : static_cast<std::uint32_t>(budget->maximum_node_count);
+    model_state.limited_by_capacity = cut.limited_by_capacity ? 1U : 0U;
+    model_state.priority_update_count = cut.priority_update_count;
+    model_state.pending_priority_update_count = cut.pending_priority_update_count + (height_pending ? 1U : 0U);
+    model_state.budget_exhausted = cut.budget_exhausted || height_pending ? 1U : 0U;
+    if (progress) {
+      // Model advancement owns no render snapshot. All candidate arrays,
+      // resource IDs and its receipt sequence remain immutable until publish.
+      prune_inactive_records(*context, cut);
+      prune_height_cache(*context, cut);
+      *progress = model_state;
+      return succeed(context);
+    }
+    const terra::frame::frame_packet packet = terra::frame::make_frame_packet(
+        context->sequence + 1U, snapshot, cut);
+    context->patches.clear();
+    context->patches.reserve(packet.patch_decisions.size());
+    for (const terra::frame::lod_patch& patch : packet.patch_decisions) {
+      terra_patch_decision_v1 decision{};
+      decision.struct_size = sizeof(terra_patch_decision_v1);
+      decision.visible = patch.visible ? 1U : 0U;
+      decision.key = to_key(patch);
+      decision.priority = patch.priority;
+      context->patches.push_back(decision);
+    }
     const terra_status render_status = build_render_buffers(
         *context, cut, expected_draw_count, omitted_draw_count,
         coverage_draw_count, coverage_complete);
@@ -1900,9 +1935,6 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     context->frame.struct_size = sizeof(terra_frame_v1);
     context->frame.api_version = TERRA_C_API_VERSION;
     context->frame.sequence = packet.sequence;
-    const bool height_pending = context->incremental_updates &&
-        context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL &&
-        context->terrain_resources.height_revision != context->height_revision;
     context->frame.decisions_complete = packet.decisions_complete && !height_pending ? 1U : 0U;
     context->frame.patch_count =
         static_cast<std::uint32_t>(context->patches.size());
@@ -1934,23 +1966,9 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     context->stats.current_patch_count = context->frame.patch_count;
     context->stats.current_request_count = context->frame.request_count;
     context->stats.last_sequence = context->frame.sequence;
-    context->update_state = terra_update_state_v2{};
-    context->update_state.struct_size = sizeof(terra_update_state_v2);
-    context->update_state.api_version = TERRA_UPDATE_API_VERSION;
+    context->update_state = model_state;
     context->update_state.sequence = context->sequence;
     context->update_state.mesh_revision = context->mesh_revision;
-    context->update_state.height_build_count = context->height_build_count;
-    context->update_state.requested_lod_threshold = lod_threshold;
-    context->update_state.feasible_lod_threshold = cut.feasible_threshold > 0.0F
-        ? cut.feasible_threshold : lod_threshold;
-    context->update_state.topology_node_count = static_cast<std::uint32_t>(cut.node_count);
-    context->update_state.maximum_topology_node_count = budget == nullptr ? 0U
-        : static_cast<std::uint32_t>(budget->maximum_node_count);
-    context->update_state.limited_by_capacity = cut.limited_by_capacity ? 1U : 0U;
-    context->update_state.priority_update_count = cut.priority_update_count;
-    context->update_state.pending_priority_update_count =
-        cut.pending_priority_update_count + (height_pending ? 1U : 0U);
-    context->update_state.budget_exhausted = cut.budget_exhausted || height_pending ? 1U : 0U;
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected frame update error")
@@ -2218,8 +2236,9 @@ terra_status terra_get_imagery_quality(const terra_context* context, terra_image
   return succeed(context);
 }
 
-terra_status terra_update_step(terra_context* context, float lod_threshold,
-                               const terra_update_budget_v2* budget) {
+static terra_status step_terrain(terra_context* context, float lod_threshold,
+                                 const terra_update_budget_v2* budget,
+                                 terra_update_state_v2* progress) {
   if (!valid_input(budget) || budget->api_version != TERRA_UPDATE_API_VERSION ||
       !std::isfinite(budget->maximum_elapsed_milliseconds) ||
       budget->maximum_elapsed_milliseconds < 0.0) {
@@ -2246,7 +2265,21 @@ terra_status terra_update_step(terra_context* context, float lod_threshold,
     value.maximum_node_count = value.maximum_node_count == 0U ? capacity
         : std::min(capacity, value.maximum_node_count);
   }
-  return update_frame(context, lod_threshold, &value);
+  return update_frame(context, lod_threshold, &value, progress);
+}
+
+terra_status terra_update_step(terra_context* context, float lod_threshold,
+                               const terra_update_budget_v2* budget) {
+  return step_terrain(context, lod_threshold, budget, nullptr);
+}
+
+terra_status terra_advance_terrain(terra_context* context, float lod_threshold,
+                                  const terra_update_budget_v2* budget,
+                                  terra_update_state_v2* progress) {
+  if (!valid_input(progress)) {
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid terrain progress output");
+  }
+  return step_terrain(context, lod_threshold, budget, progress);
 }
 
 float terra_get_terrain_error(const terra_context* context) {
