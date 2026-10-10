@@ -1222,7 +1222,8 @@ function testStandaloneGeometryAdmission() {
   const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0]), uv = new Float32Array([0,0, 1,0, 0,1])
   const busy = renderer.geometry.reserve('busy', 60)
   try {
-    renderer.uploadQueue.push({key: 'next', positions, uv, model: {}})
+    renderer.uploadQueue.push({key: 'next', positions, uv, model: {},
+      releaseMesh: require('../../sdk/js/resources/mesh_ownership').holdMeshes([])})
     const before = gl.calls.filter(call => call.name === 'bufferData').length
     renderer.processUploads(Infinity)
     assert.strictEqual(gl.calls.filter(call => call.name === 'bufferData').length, before,
@@ -1686,9 +1687,62 @@ async function testQueuedMeshOwnership() {
   }
 }
 
+async function testDependentMeshReclamation() {
+  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+  const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+  const ledger = new ResourceLedger(), frames = new MeshFrames(ledger)
+  const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(new FakeGl()), {
+    mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
+  let query, incoming
+  try {
+    const indices = new Uint16Array([0,1,2])
+    frames.adopt({frame: Object.assign(frame(), {sequence: 1}),
+      draws: [Object.assign(draw(0), {resourceId: 1})], indices,
+      additions: [{resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
+        textureUv: new Float32Array([0,0,1,0,0,1])}]})
+    const candidate = frames.candidate
+    query = holdMeshes(candidate.resources.values())
+    renderer.setMeshFrame(candidate.frame, candidate.draws, candidate.resources, indices, {modelRevision: 1})
+    renderer.processUploads(Infinity)
+    const geometry = renderer.geometry.get(candidate.draws[0].geometryKey), key = 'partial-cell'
+    renderer.requestPartitionSet(geometry, [{key, bounds: {minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}])
+    await waitUntil('Owned partition did not complete', () => {
+      renderer.pumpPartitionRequests(); renderer.processPartitionUploads(Infinity)
+      return geometry.partitions.has(key)
+    })
+    const partBytes = geometry.partitions.get(key).byteSize
+    assert(partBytes > 0)
+    frames.clear(); renderer.resetWorker()
+    // The image may still be a frontier goal elsewhere; it must not pin an
+    // otherwise idle geometry's obsolete partition forever.
+    renderer.textures.frontierKeys.add(key)
+    ledger.setLimit(ledger.bytes)
+    const directlyReclaimable = Array.from(ledger.leases).filter(lease => lease.reclaimable && lease.reclaimable())
+      .reduce((n, lease) => n + lease.bytes, 0)
+    const bytes = directlyReclaimable + partBytes + 1
+    assert.strictEqual(ledger.reserve('next-model', bytes), null)
+    assert(renderer.geometry.has(geometry.key), 'A live query was reclaimed with the idle GPU asset')
+    query()
+    incoming = ledger.reserve('next-model', bytes)
+    assert(incoming, 'Real renderer ownership did not fund the next model')
+    assert(!renderer.geometry.has(geometry.key))
+    assert.strictEqual(renderer.partitionBytes, 0)
+    assert(ledger.stats().dependentReclaimedBytes >= 60 + partBytes)
+    assert.strictEqual(ledger.stats().overBudgetBytes, 0)
+  } finally {
+    if (query) query()
+    if (incoming) incoming.release()
+    frames.clear(); renderer.destroy()
+  }
+  await settle()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
 async function main() {
   await testMeshOwnership()
   await testQueuedMeshOwnership()
+  await testDependentMeshReclamation()
   testBoundedGpuFrames()
   await testReplacementPreparation()
   await testIndependentImageryRoots(true)

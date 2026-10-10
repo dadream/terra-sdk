@@ -1,0 +1,116 @@
+const assert = require('assert')
+const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
+const {ownMesh, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+
+function mesh(ledger) {
+  const lease = ledger.reserve('mesh-host', 60)
+  return {lease, resource: ownMesh({positions: new Float32Array(9), textureUv: new Float32Array(6)}, lease)}
+}
+function cache(ledger, pins = new Set()) {
+  return new ResourceCache({ledger, owner: 'geometry-gpu', canEvict: key => !pins.has(key),
+    dispose(value) {
+      value.release()
+      for (const part of value.parts || []) part.release()
+    }})
+}
+function geometry(store, key, resource, bytes = 60) {
+  const reservation = store.reserve(key, bytes), release = holdMeshes([resource])
+  release.ownedBy(reservation.lease)
+  const value = {release, parts: []}
+  assert(reservation.commit(value))
+  return {lease: reservation.lease, value}
+}
+
+// One old idle GPU mesh can fund its full successor only when the CPU input
+// and owned partitions are included. A live query forbids that refund.
+{
+  const ledger = new ResourceLedger(170), store = cache(ledger)
+  const display = ledger.reserve('display', 20), input = mesh(ledger)
+  const old = geometry(store, 'idle', input.resource)
+  const partition = ledger.reserve('partition-gpu', 30)
+  partition.reclaimWith = () => [old.lease]
+  old.value.parts.push(partition)
+  const query = holdMeshes([input.resource])
+  input.resource.ownership.retire()
+  assert.strictEqual(ledger.reserve('successor', 130), null)
+  assert(store.has('idle') && ledger.bytes === 170, 'Failed group admission evicted useful members')
+  const revision = ledger.availabilityRevision
+  query()
+  assert(ledger.availabilityRevision > revision, 'Released query did not wake dependency-blocked admission')
+  const successor = ledger.reserve('successor', 130)
+  assert(successor, 'Retired mesh and partition bytes were omitted from reclamation')
+  assert.strictEqual(ledger.bytes, 150)
+  assert.strictEqual(ledger.stats().reclaimedBytes, 150)
+  assert.strictEqual(ledger.stats().dependentReclaimedBytes, 90)
+  assert.strictEqual(store.has('idle'), false)
+  successor.release(); display.release(); store.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
+// Two caches borrow one allocation. Its bytes are released once, and only when
+// all GPU owners can be evicted. A pinned owner protects the shared CPU payload.
+{
+  const ledger = new ResourceLedger(120), pins = new Set(['b']), store = cache(ledger, pins)
+  const input = mesh(ledger)
+  geometry(store, 'a', input.resource, 30)
+  geometry(store, 'b', input.resource, 30)
+  input.resource.ownership.retire()
+  assert.strictEqual(ledger.reserve('next', 120), null)
+  assert.strictEqual(store.stats().entries, 2)
+  pins.clear()
+  const next = ledger.reserve('next', 120)
+  assert(next)
+  assert.strictEqual(ledger.stats().dependentReclaimedBytes, 60)
+  assert.strictEqual(ledger.highWaterBytes, 120)
+  next.release(); store.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
+// Resizing/keeping a dependent cannot evict the parent that owns it. Rejecting
+// that candidate must roll back graph counters so an independent victim works.
+{
+  const ledger = new ResourceLedger(150), store = cache(ledger), input = mesh(ledger)
+  geometry(store, 'idle', input.resource)
+  const other = new ResourceCache({ledger, owner: 'other'})
+  assert(other.trySet('independent', {}, 30))
+  input.resource.ownership.retire()
+  const reserved = ledger.reserve('next', 30, [], [input.lease])
+  assert(reserved && store.has('idle') && !other.has('independent'))
+  assert.strictEqual(ledger.stats().dependentReclaimedBytes, 0)
+  assert.strictEqual(input.lease.resize(61), false)
+  assert.strictEqual(input.lease.bytes, 60)
+  reserved.release(); store.clear(); other.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
+// No bytes may be borrowed from a future asynchronous completion or a cycle
+// that has no reclaimable owner. A false disposal declaration fails closed.
+{
+  const ledger = new ResourceLedger(10), a = ledger.reserve('a', 5), b = ledger.reserve('b', 5)
+  a.reclaimWith = () => [b]; b.reclaimWith = () => [a]
+  assert.strictEqual(ledger.reserve('next', 1), null)
+  a.reclaimable = () => true
+  a.reclaim = () => a.release()
+  assert.throws(() => ledger.reserve('next', 10), /declared allocations/)
+  assert.strictEqual(ledger.bytes, 5)
+  b.release()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
+// Revoking a queued upload's parent association must not make its still-live
+// input reclaimable through an unrelated, reused cache key.
+{
+  const ledger = new ResourceLedger(120), store = cache(ledger), input = mesh(ledger)
+  const queued = holdMeshes([input.resource]), old = geometry(store, 'same', input.resource)
+  input.resource.ownership.retire()
+  queued.ownedBy(old.lease); queued.ownedBy(null)
+  assert.strictEqual(ledger.reserve('next', 120), null)
+  queued()
+  const next = ledger.reserve('next', 120)
+  assert(next)
+  next.release(); store.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
+console.log('Dependency reclamation, shared borrowers, query protection and atomic refusal passed')

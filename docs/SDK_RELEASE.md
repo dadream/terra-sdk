@@ -144,6 +144,22 @@ native meshes, derived caches, scratch, other network/submission copies,
 auxiliary GL resources and browser/driver overhead remain outside this ledger.
 It must not be presented as total process memory or a complete memory limit.
 
+Admission includes synchronous dependent release: evicting an idle GPU geometry
+can also free its owned partitions and the retired host mesh payload it borrows.
+The ledger plans that closure before changing any cache, counts a shared payload
+once, and protects requested keep-leases through the dependency graph. Queries,
+frame owners, queued uploads and active work remain independent borrowers; their
+future completion is never counted as immediately free capacity. Releasing the
+last blocking borrower wakes capacity waiters even before the idle cache is
+evicted. `resourceMemory.reclaimedBytes` and `dependentReclaimedBytes` are cumulative
+payload refunds through ledger admission, not process-memory measurements.
+
+GPU partition producers protect their geometry's lease while obtaining output
+space. Incorrect disposal declarations fail before a new allocation is admitted;
+unfunded transactions leave all proposed victims intact. Native/shared quota
+negotiation and progress with only one local replacement group's spare capacity
+remain separate, unfinished work.
+
 ## Support Boundary
 
 Supported engineering evidence covers the pinned Docker toolchains, Linux

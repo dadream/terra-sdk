@@ -1969,3 +1969,65 @@ The user service remains active with linger enabled. All test browsers, clients,
 containers, profiles and the temporary display were closed and checked through
 local control-plane state. No deployment to 49 occurred. Evidence is under
 `viewer_verify_output/mesh_credit_20261011_0658/`; P0–P4 remain open.
+
+## Dependency-aware resource reclamation (2026-10-11)
+
+The shared ledger now includes allocations released synchronously by an idle
+cache owner. A retired host mesh declares its bound GPU borrowers; an owned GPU
+partition declares its parent geometry. Admission builds a reverse dependency
+graph, counts each released allocation once, and proves sufficient space before
+evicting any cache entry. Protected input leases also protect their dependency
+ancestors. Partition uploads explicitly protect the geometry they are producing
+output for. Declared disposal that fails to release its allocations cannot fund
+a new reservation.
+
+Queries, live frames, queued uploads and active jobs remain independent borrowers.
+Their future completion is not counted as available capacity. Removing the final
+blocking borrower wakes waiting admission even when the idle GPU cache has not
+yet been evicted. Cancellation removes the cache-owner binding before returning
+an upload to the queue. Worker-side credit is not refunded merely because a host
+GPU owner was released; cross-thread release still requires its own lifecycle.
+
+Focused contracts cover shared ownership, query protection, atomic refusal,
+protected dependent allocations, cancellation and invalid disposal declarations.
+A renderer contract also creates real partition output through the upload path,
+then proves it and the retired CPU input can fund a successor under a fixed cap
+without reclaiming a live query. This improves admission estimates; it does not
+solve native/shared quota negotiation or complete-candidate production. The next
+production-contract steps and limits on indivisible boundary groups are recorded
+in `SDK_PRODUCTIZATION_PLAN.md`.
+
+Validation passed the full native build (16 CTests, zero warnings), SDK 27-test
+suite, native/Wasm parity, installed consumers, viewer/nav3d baseline and release
+gates. Browser evidence contains 181 passing checks in 183.405 seconds against
+the distributed minified Worker. Rapid zoom received current-view imagery after
+206ms and one coarse update within the existing four-second bound. Mini Program
+core is 509,735 bytes, Worker 103,670 bytes and combined platform payload 636,459
+bytes. Wasm remains 177,849 bytes, ABI 11 and Worker protocol v6 unchanged.
+
+The local service served matching browser, Worker and Wasm artifacts. A bounded
+real-Tianditu replay published 22/8/11 terrain candidates in roam/flight/oblique
+scenarios, with no blank/missing state samples and seven superseded candidates.
+All 294 managed-memory samples balanced and stayed within their limits. High-water
+was 176,160,266 of 176,160,768 bytes. After convergence, a synthetic 52,973,993-byte
+reservation on the real runtime exceeded free space plus every directly
+reclaimable allocation by one byte. Admission freed 41,906,624 bytes, including
+12,671,436 dependent bytes, preserved the display identity and did not raise the
+limit. This proves the reclamation contract, not production of a partial native
+successor. A separate one-byte native-budget probe refused once, preserved the
+display and sequence, and resumed after restoring capacity.
+
+Latency remains unresolved: selection caught up in 1.651 seconds, then imagery
+took 18.546 seconds to reach 1.24914px against 1.25px. Terrain remained
+budget-limited. Camera-to-submit P95 was 68.3/193.9/47.7ms; the flight maximum was
+429.4ms, and maximum submission wait was 430ms. Handoff maxima were
+0.941/2.502/1.241 seconds. No allocation, retention or refresh errors were recorded.
+Resource timings observed 194 HTTP errors in 808 terrain requests (two unknown
+statuses), and no known errors in 364 imagery requests (16 unknown). Software GL,
+variable upstream behavior and differing candidate sequences prevent claiming an
+overall performance improvement; state coverage cannot prove pixel continuity.
+
+The manual user service remains active with linger enabled. Test-owned browsers,
+clients, containers, profiles and temporary display were closed and checked via
+the local control plane. No deployment to 49 occurred. Evidence:
+`viewer_verify_output/resource_reclaim_20261011_0737/`. P0–P4 remain open.

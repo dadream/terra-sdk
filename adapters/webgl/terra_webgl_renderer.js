@@ -1444,6 +1444,7 @@ class TerraWebGlRenderer {
       if (job.generation !== this.partitionGeneration ||
           !this.geometry.values().includes(job.geometry)) { this.releasePartitionInput(job); continue }
       const geometry = job.geometry
+      const owner = this.geometry.entries.get(geometry.key)
       const parts = [], work = this.uploadBatch && this.uploadBatch.budget
       let bytes = 0, objects = 0
       for (const part of job.parts) {
@@ -1459,7 +1460,7 @@ class TerraWebGlRenderer {
       while (parts.length) {
         this.prunePartitions(bytes, budget, job)
         allocation = this.partitionBytes + this.partitionReservedBytes + this.partitionCpuBytes + bytes <= budget &&
-          this.resourceLedger.reserve('partition-gpu', bytes)
+          this.resourceLedger.reserve('partition-gpu', bytes, [], [owner.lease])
         if (allocation) break
         const size = partitionByteSize(parts.pop())
         bytes -= size; objects -= size ? 3 : 0
@@ -1470,7 +1471,7 @@ class TerraWebGlRenderer {
         continue
       }
       const gl = this.gl
-      const pending = geometry.partitionPending, owner = this.geometry.entries.get(geometry.key)
+      const pending = geometry.partitionPending
       const valid = () => !this.destroyed && !this.contextLost && job.generation === this.partitionGeneration &&
         geometry.partitionPending === pending && this.geometry.entries.get(geometry.key) === owner
       const clear = () => job.cells.forEach(cell => pending.delete(cell.key))
@@ -1503,6 +1504,7 @@ class TerraWebGlRenderer {
           this.releasePartition(geometry, key)
           if (asset.byteSize) {
             asset.allocation = allocation.split(asset.byteSize, 'resident')
+            asset.allocation.reclaimWith = () => geometry.partitions.get(key) === asset ? [owner.lease] : null
             asset.allocation.reclaimable = () => geometry.partitions.get(key) === asset &&
               !this.geometryPinnedKeys.has(geometry.key) && !geometry.partitionPending.has(key) &&
               !this.textures.stagedKeys.has(key) && !this.textures.frontierKeys.has(key)
@@ -2828,10 +2830,12 @@ class TerraWebGlRenderer {
           uvBuffer: resources.buffer(gl.ARRAY_BUFFER, item.uv)
         }), buffers => {
         Object.assign(asset, buffers)
+        asset.releaseMesh.ownedBy(reservation.lease)
         const committed = reservation.commit(asset)
         if (!committed) asset.releaseMesh()
         return committed
       }, () => {
+        asset.releaseMesh.ownedBy(null)
         reservation.cancel()
         if (!this.contextLost && !this.destroyed && this.currentGeometryKeys().has(item.key)) {
           this.uploadQueue.unshift(item)

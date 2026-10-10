@@ -7,19 +7,33 @@ function ownMesh(resource, lease) {
     throw new Error('Mesh payload differs from its reservation')
   }
   let references = 1, retired = false
+  const borrowers = new Set()
+  lease.reclaimWith = () => {
+    if (!retired || !borrowers.size) return null
+    const owners = Array.from(borrowers, borrower => borrower.owner)
+    return owners.every(Boolean) ? owners : null
+  }
+  const changed = () => { if (lease.reclaimWith() && lease.availabilityChanged) lease.availabilityChanged() }
   const release = () => { if (--references === 0) lease.release() }
   const ownership = {
     hold() {
       if (!references) throw new Error('Mesh payload has been released')
       ++references
+      const borrower = {owner: null}
+      borrowers.add(borrower)
       let held = true
-      return () => { if (held) { held = false; release() } }
+      const done = () => {
+        if (held) { held = false; borrowers.delete(borrower); release(); changed() }
+      }
+      done.ownedBy = owner => { if (held) { borrower.owner = owner; changed() } }
+      return done
     },
     retire() {
       if (retired) return
       retired = true
       lease.mark('retired')
       release()
+      changed()
     }
   }
   try {
@@ -36,7 +50,9 @@ function holdMeshes(resources) {
       if (resource && resource.ownership) releases.push(resource.ownership.hold())
     }
   } catch (error) { releases.forEach(release => release()); throw error }
-  return () => { releases.splice(0).forEach(release => release()) }
+  const release = () => { releases.splice(0).forEach(done => done()) }
+  release.ownedBy = owner => releases.forEach(done => done.ownedBy(owner))
+  return release
 }
 
 function ownMeshWork(work, resources) {

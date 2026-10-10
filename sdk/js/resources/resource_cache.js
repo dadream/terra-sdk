@@ -82,6 +82,7 @@ class ResourceCache {
       return true
     }
     return {
+      lease,
       resize: bytes => {
         const next = this.size(bytes)
         if (!current()) return false

@@ -9,6 +9,8 @@ class ResourceLedger {
     this.revision = 0
     this.availabilityRevision = 0
     this.clock = 0
+    this.reclaimedBytes = 0
+    this.dependentReclaimedBytes = 0
     this.leases = new Set()
     this.listeners = new Set()
   }
@@ -39,23 +41,70 @@ class ResourceLedger {
   // Plan every victim before evicting anything. Failed admission is atomic,
   // including local-cache victims required independently of the shared limit.
   makeRoom(bytes, victims = [], keep = []) {
-    const selected = new Set(victims)
+    if (this.reclaiming) return false
+    if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes)) return true
+    const selected = new Set(), released = new Set(), protectedLeases = new Set(keep)
+    const dependents = new Map(), remaining = new Map()
+    // A dependent allocation is refunded only after every declared owner will
+    // be disposed. Unbound borrowers (display, queries, active work) prevent a
+    // declaration. Build reverse edges once, rather than rescan all leases for
+    // each possible victim. Cycles without a reclaimable root cannot self-fund.
+    for (const lease of this.leases) {
+      const owners = lease.reclaimWith && lease.reclaimWith()
+      if (!owners || !owners.length) continue
+      const unique = new Set(owners)
+      if (Array.from(unique).some(owner => !this.leases.has(owner))) continue
+      remaining.set(lease, unique.size)
+      unique.forEach(owner => {
+        if (!dependents.has(owner)) dependents.set(owner, [])
+        dependents.get(owner).push(lease)
+      })
+    }
     let projected = this.bytes + bytes
-    for (const lease of selected) {
+    const select = root => {
+      const pending = [root], added = [], decremented = []
+      while (pending.length) {
+        const lease = pending.pop()
+        if (released.has(lease)) continue
+        if (protectedLeases.has(lease)) {
+          added.forEach(item => { released.delete(item); projected += item.bytes })
+          decremented.forEach(item => remaining.set(item, remaining.get(item) + 1))
+          return false
+        }
+        released.add(lease); added.push(lease); projected -= lease.bytes
+        for (const dependent of dependents.get(lease) || []) {
+          const count = remaining.get(dependent) - 1
+          remaining.set(dependent, count); decremented.push(dependent)
+          if (!count) pending.push(dependent)
+        }
+      }
+      selected.add(root)
+      return true
+    }
+    for (const lease of victims) {
       if (!this.leases.has(lease) || !lease.reclaimable || !lease.reclaimable()) return false
-      projected -= lease.bytes
+      if (!released.has(lease) && !select(lease)) return false
     }
     if (this.maximumBytes && projected > this.maximumBytes) {
-      const candidates = Array.from(this.leases).filter(lease => !selected.has(lease) &&
-        !keep.includes(lease) && lease.reclaimable && lease.reclaimable())
+      const candidates = Array.from(this.leases).filter(lease => !released.has(lease) &&
+        !protectedLeases.has(lease) && lease.reclaimable && lease.reclaimable())
         .sort((a, b) => a.touched - b.touched)
       for (const lease of candidates) {
-        selected.add(lease); projected -= lease.bytes
+        if (!released.has(lease)) select(lease)
         if (projected <= this.maximumBytes) break
       }
     }
     if (this.maximumBytes && projected > this.maximumBytes) return false
-    selected.forEach(lease => lease.reclaim())
+    const before = this.bytes
+    const dependentBytes = Array.from(released).reduce((n, lease) => n + (selected.has(lease) ? 0 : lease.bytes), 0)
+    this.reclaiming = true
+    try { selected.forEach(lease => { if (this.leases.has(lease)) lease.reclaim() }) }
+    finally { this.reclaiming = false }
+    if (Array.from(released).some(lease => this.leases.has(lease))) {
+      throw new Error('Resource reclamation did not release its declared allocations')
+    }
+    this.reclaimedBytes += before - this.bytes
+    this.dependentReclaimedBytes += dependentBytes
     return true
   }
 
@@ -69,6 +118,7 @@ class ResourceLedger {
     const ledger = this
     const lease = {
       owner, bytes, phase, touched: ++this.clock,
+      availabilityChanged() { if (ledger.leases.has(lease)) ledger.available() },
       touch() { lease.touched = ++ledger.clock },
       mark(value) {
         if (!ledger.leases.has(lease)) return
@@ -113,6 +163,7 @@ class ResourceLedger {
       owner[lease.phase] += lease.bytes; totals[lease.phase] += lease.bytes
     }
     return {maximumBytes: this.maximumBytes, bytes: this.bytes, highWaterBytes: this.highWaterBytes,
+      reclaimedBytes: this.reclaimedBytes, dependentReclaimedBytes: this.dependentReclaimedBytes,
       overBudgetBytes: this.maximumBytes ? Math.max(0, this.bytes - this.maximumBytes) : 0,
       reservedBytes: totals.reserved, residentBytes: totals.resident, retiredBytes: totals.retired, owners}
   }
