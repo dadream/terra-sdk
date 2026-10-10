@@ -1,5 +1,6 @@
 const common = require('../../sdk/js/core/terra_globe_common')
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
+const { availableImageryCut } = require('../../sdk/js/imagery/imagery_availability')
 const { ImageryPyramid } = require('../../sdk/js/imagery/terra_imagery_pyramid')
 const { textureTileContains, parentTextureTile, ancestorTextureTiles, ancestorUvTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
@@ -125,7 +126,7 @@ class TextureStore {
     this.requiredChildren = this.pyramid.children
     this.requiredPriorities = this.pyramid.priorities
     this.currentRoots = this.pyramid.roots
-    this.committedKeys = new Set()
+    this.availableKeys = new Set()
     this.presentationKeys = new Set()
     this.frontierKeys = new Set()
     this.stagedKeys = new Set()
@@ -276,7 +277,7 @@ class TextureStore {
   coverageReady() {
     if (!this.currentRoots.size) return true
     for (const key of this.currentRoots.keys()) {
-      if (!this.committedKeys.has(key) || !this.cache.has(key)) return false
+      if (!this.availableKeys.has(key) || !this.cache.has(key)) return false
     }
     return true
   }
@@ -284,7 +285,7 @@ class TextureStore {
   coarseCoverageReady() {
     if (!this.coverageKeys.size) return this.coverageReady()
     for (const key of this.coverageKeys) {
-      if (!this.committedKeys.has(key) || !this.cache.has(key)) return false
+      if (!this.availableKeys.has(key) || !this.cache.has(key)) return false
     }
     return true
   }
@@ -294,59 +295,18 @@ class TextureStore {
       this.coverageKeys.has(key) || this.currentRoots.has(key)
   }
 
-  recomputeCommitted() {
-    const previous = this.committedKeys
-    const committed = new Set()
-    let rootsReady = this.currentRoots.size > 0
-    this.currentRoots.forEach((tile, key) => {
-      rootsReady = rootsReady && this.gpuReady(key) && !this.failed.has(key)
+  recomputeAvailability() {
+    this.availableKeys = availableImageryCut(this.currentRoots, this.resourceGroups(), this.availableKeys, {
+      ready: key => this.gpuReady(key), failed: key => this.failed.has(key),
+      required: key => this.requiresResident(key), direct: this.directTargets
     })
-    if (rootsReady) {
-      this.currentRoots.forEach((tile, key) => committed.add(key))
-    }
-    if (this.groupSurface !== this.renderer.current || this.groupDraws !== this.renderer.renderDraws ||
-        this.groupAdmission !== this.renderer.partitionAdmissionRevision ||
-        this.groupGeneration !== this.renderer.partitionGeneration) {
-      this.groupSurface = this.renderer.current
-      this.groupDraws = this.renderer.renderDraws
-      this.groupAdmission = this.renderer.partitionAdmissionRevision
-      this.groupGeneration = this.renderer.partitionGeneration
-      this.readyResourceGroups = new Set()
-    }
-    if (!this.readyResourceGroups) this.readyResourceGroups = new Set()
-
-    const groups = this.resourceGroups().sort(
-      (left, right) => {
-        const leftChild = left[1].values().next().value
-        const rightChild = right[1].values().next().value
-        return leftChild.level - rightChild.level
-      })
-    groups.forEach(([parentKey, children]) => {
-      if (this.directTargets ? !rootsReady : !committed.has(parentKey)) return
-      // Adjacent visible children replace their parent together, after upload.
-      const ready = key => (this.gpuReady(key) && !this.failed.has(key)) ||
-        (previous.has(key) && !this.requiresResident(key))
-      if (!Array.from(children.keys()).every(key => ready(key) || this.directTargets && this.failed.has(key))) return
-      const groupKey = parentKey + ':' + Array.from(children.keys()).join(',')
-      if (!this.readyResourceGroups.has(groupKey)) {
-        if (!this.renderer.imageryGroupReady(children)) return
-        this.readyResourceGroups.add(groupKey)
-      }
-      children.forEach((tile, key) => {
-        const resident = this.gpuReady(key) && !this.failed.has(key)
-        const logicalParent = previous.has(key) &&
-          !this.requiresResident(key)
-        if (resident || logicalParent) committed.add(key)
-      })
-    })
-    this.committedKeys = committed
   }
 
   presentationKeyFor(tile) {
     const candidates = [tile].concat(ancestorTextureTiles(tile))
     for (let index = 0; index < candidates.length; ++index) {
       const key = common.textureKeyString(candidates[index])
-      if (this.committedKeys.has(key) && this.cache.has(key)) return key
+      if (this.availableKeys.has(key) && this.cache.has(key)) return key
     }
     return null
   }
@@ -355,7 +315,7 @@ class TextureStore {
     const path = [tile].concat(ancestorTextureTiles(tile))
     return path.find(candidate => {
       const key = common.textureKeyString(candidate)
-      return this.gpuReady(key) && (this.committedKeys.has(key) ||
+      return this.gpuReady(key) && (this.availableKeys.has(key) ||
         this.renderer.presentedTextures.has(key))
     }) || path[path.length - 1]
   }
@@ -369,7 +329,7 @@ class TextureStore {
     this.transitionReserved = 0
     this.currentRoots.forEach((tile, key) => this.protectedKeys.add(key))
     this.coverageKeys.forEach((key) => {
-      if (this.committedKeys.has(key)) this.protectedKeys.add(key)
+      if (this.availableKeys.has(key)) this.protectedKeys.add(key)
     })
     const protectPresentation = (tile) => {
       const key = this.presentationKeyFor(tile)
@@ -392,7 +352,7 @@ class TextureStore {
         this.transitionGroupParents.add(group.parentKey)
         this.transitionReserved += group.groupSize
         group.allChildren.forEach((tile, key) => {
-          if (this.cache.has(key) && !this.committedKeys.has(key)) {
+          if (this.cache.has(key) && !this.availableKeys.has(key)) {
             this.stagedKeys.add(key)
             this.protectedKeys.add(key)
           }
@@ -433,7 +393,7 @@ class TextureStore {
 
     const groups = []
     this.resourceGroups().forEach(([parentKey, children]) => {
-      if (!this.directTargets && !this.committedKeys.has(parentKey)) return
+      if (!this.directTargets && !this.availableKeys.has(parentKey)) return
       let complete = children.size > 0
       const missing = new Map()
       let priority = Number.NEGATIVE_INFINITY
@@ -441,17 +401,17 @@ class TextureStore {
       let staged = 0
       let inFlight = 0
       children.forEach((tile, key) => {
-        complete = complete && this.committedKeys.has(key) &&
+        complete = complete && this.availableKeys.has(key) &&
           (!this.requiresResident(key) || this.cache.has(key))
         priority = Math.max(priority, this.requiredPriorities.get(key) || 0)
         level = Math.min(level, tile.level)
-        if (this.cache.has(key) && !this.committedKeys.has(key)) staged += 1
+        if (this.cache.has(key) && !this.availableKeys.has(key)) staged += 1
         if (this.scheduler.active.has(key) || this.scheduler.queued.has(key)) {
           inFlight += 1
         }
         const needsResident = this.requiresResident(key)
         if (!this.failed.has(key) && !this.cache.has(key) &&
-          (!this.committedKeys.has(key) || needsResident)) {
+          (!this.availableKeys.has(key) || needsResident)) {
           missing.set(key, tile)
         }
       })
@@ -506,7 +466,7 @@ class TextureStore {
 
   advance() {
     if (this.disposed || this.scheduler.paused) return
-    this.recomputeCommitted()
+    this.recomputeAvailability()
     this.refreshProtection()
     const admission = [this.cache.revision, this.cache.maximumBytes,
       this.cache.maximumEntries, this.protectionRevision || 0].join(':')
@@ -774,7 +734,7 @@ class TextureStore {
     for (let index = 0; index < candidates.length; ++index) {
       const candidate = candidates[index]
       const key = common.textureKeyString(candidate)
-      if (!this.committedKeys.has(key) && !this.renderer.presentedTextures.has(key)) continue
+      if (!this.availableKeys.has(key) && !this.renderer.presentedTextures.has(key)) continue
       const asset = this.cache.get(key)
       if (!asset || !asset.texture) continue
       if (index === 0) {
@@ -816,7 +776,7 @@ class TextureStore {
     this.cache.values().forEach((asset) => {
       asset.texture = null
     })
-    this.committedKeys.clear()
+    this.availableKeys.clear()
     this.advance()
   }
 
@@ -864,7 +824,7 @@ class TextureStore {
     this.requiredChildren.clear()
     this.requiredPriorities.clear()
     this.currentRoots.clear()
-    this.committedKeys.clear()
+    this.availableKeys.clear()
     this.presentationKeys.clear()
     this.frontierKeys.clear()
     this.stagedKeys.clear()
@@ -903,19 +863,19 @@ class TextureStore {
     let cachedTarget = 0
     this.targetDesired.forEach((tile, key) => {
       if (this.cache.has(key)) residentTarget += 1
-      if (this.cache.has(key) && this.committedKeys.has(key)) {
+      if (this.cache.has(key) && this.availableKeys.has(key)) {
         cachedTarget += 1
       }
     })
     let cachedCoverage = 0
     this.coverageKeys.forEach((key) => {
-      if (this.cache.has(key) && this.committedKeys.has(key)) {
+      if (this.cache.has(key) && this.availableKeys.has(key)) {
         cachedCoverage += 1
       }
     })
     let cachedRoots = 0
     this.currentRoots.forEach((tile, key) => {
-      if (this.cache.has(key) && this.committedKeys.has(key)) cachedRoots += 1
+      if (this.cache.has(key) && this.availableKeys.has(key)) cachedRoots += 1
     })
     let blockedByFailure = false
     this.failed.forEach((tile, key) => {
@@ -949,7 +909,7 @@ class TextureStore {
       coarseCoverageReady: this.coarseCoverageReady(),
       coverageDesired: this.coverageKeys.size,
       cachedCoverage,
-      committed: this.committedKeys.size,
+      available: this.availableKeys.size,
       presentationTiles: this.presentationKeys.size,
       frontierTiles: this.frontierKeys.size,
       stagedTiles: this.stagedKeys.size,

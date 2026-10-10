@@ -1457,9 +1457,9 @@ async function main() {
   assert.strictEqual(atomicStats.targetDesired, 1)
   assert.strictEqual(atomicStats.cachedTarget, 1)
   assert.strictEqual(atomicStats.presentationTiles, 1)
-  assert.strictEqual(atomicRenderer.textures.committedKeys.has('2/3/0/0'),
+  assert.strictEqual(atomicRenderer.textures.availableKeys.has('2/3/0/0'),
     false)
-  assert.strictEqual(atomicRenderer.textures.committedKeys.has('2/3/0/1'),
+  assert.strictEqual(atomicRenderer.textures.availableKeys.has('2/3/0/1'),
     false)
   atomicRenderer.destroy()
   await settle()
@@ -1505,7 +1505,7 @@ async function main() {
             url: key
           }, 4)
         }
-        stagedRenderer.textures.committedKeys.add(key)
+        stagedRenderer.textures.availableKeys.add(key)
       })
     stagedDraws.push({ texture: resident }, { texture: missing })
   }
@@ -1540,7 +1540,7 @@ async function main() {
     .reverse()
   logicalPath.forEach((tile, index) => {
     const key = `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
-    logicalParentRenderer.textures.committedKeys.add(key)
+    logicalParentRenderer.textures.availableKeys.add(key)
     if (index < 2) {
       logicalParentRenderer.textures.cache.set(key, {
         image: null,
@@ -1794,7 +1794,7 @@ async function main() {
   assert.strictEqual(renderer.stats().quality.terrainBound, true)
   assert.strictEqual(canvas.images.length, 3)
   renderer.render()
-  renderer.textures.committedKeys.add('2/2/3/5')
+  renderer.textures.availableKeys.add('2/2/3/5')
   renderer.textures.beginFrame()
   const fallbackBinding = renderer.textures.get(descendant.texture)
   assert.strictEqual(fallbackBinding.kind, 'fallback')

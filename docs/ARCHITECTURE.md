@@ -367,6 +367,70 @@ failure and deployed browser/Worker/Wasm hashes are retained in
 test-owned browsers, profiles and containers were closed. No remote deployment
 was performed.
 
+Resource availability is now independent of terrain partition readiness. The
+portable `sdk/js/imagery/imagery_availability.js` computes an available image cut
+from uploaded resources and visible sibling groups. `TextureStore` no longer
+asks the current terrain candidate to prepare UV partitions before releasing an
+image group's download staging slots. Its diagnostic `available` count replaces
+the ambiguous `committed` count. An uploaded image is eligible for presentation;
+it is not evidence of a submitted frame.
+
+The renderer continues to require compatible partitions for local sibling
+transitions and retains the actually submitted textures until the next GPU
+receipt permits release. Tests hold geometry unavailable while completing image
+uploads: siblings become available together, staging slots are released, and
+the displayed parent remains pinned. The desktop reference separates layer
+refinement from representation publication in `terrain_model::update_refine`
+and `update_swap_cuts`; this change applies that ownership boundary to Web image
+resources without importing the desktop threads or changing CBDAM topology.
+The per-geometry partition replacement and whole-candidate submission barriers
+still exist and are not claimed to be solved by this separation.
+
+The deployed navigation driver now checks final imagery convergence, separately
+from the existing ten-second camera-selection catch-up check. After selection
+catch-up it allows twenty seconds for two successive covered, quiescent samples
+with current-view measurements, no pending candidate, and either target quality
+or an explicitly reported feasible precision limit. It also records bounded
+numeric Resource Timing summaries for the test's existing requests, without
+retaining source URLs or credentials. These browser timings do not isolate
+upstream service time from the local proxy, nor include active unfinished
+requests or Worker-owned fetches.
+
+The initial replay against deployed `3b74fe6` failed this stronger check: after
+20.09 seconds only 50.56% of target imagery was available, with three active
+image requests, 38 frontier tiles and continuing terrain work. That observation
+does not establish that partition gating caused all of the delay. It is retained
+in `viewer_verify_output/local_handoff/initial_*`; it must not be converted to a
+pass by increasing the deadline or accepting camera-selection convergence as
+final image quality.
+
+This increment passed baseline and release verification, including 125 Web
+checks with zero compiler warnings. Baseline reused the unchanged successful
+native build and reran all other gates; the release rebuilt and verified Wasm
+and distribution artifacts. The core package is 515,255 bytes; ABI 5 Wasm is
+unchanged at 174,170 bytes. The local 18766 deployment matches the active browser,
+Worker and Wasm files. No remote service was deployed.
+
+The updated live replay had no reported blank/missing samples and published
+40/7/16 sampled terrain frames. Selection caught up in 1.31 seconds, but imagery
+**failed** the twenty-second convergence check again: 61.36% of targets were
+available after 20.28 seconds, with 34 targets missing and a 3.37-second sampled
+flight handoff wait. This is not a demonstrated latency improvement. Completed
+imagery requests had 21.3-ms median and 146-ms P95 duration, while final rendering
+took 290 ms. A separate twenty-second stationary phase probe recorded 16.759
+seconds in render calls, including **15.019 seconds in `gl.getError()`**. Geometry,
+partition and texture upload passes together took about 32 ms. This identifies
+the unconditional synchronous GL error query as a major main-thread blocker in
+this software-GL environment; it does not establish hardware GPU timings.
+
+The next submission work must separate command-submission receipts from
+synchronous diagnostic error queries, preserving context-loss recovery and
+allocation/error handling. Simply increasing fetch concurrency would not remove
+this observed main-thread wait. All replay, timing, failure and deployed-hash
+evidence is retained in `viewer_verify_output/local_handoff/`; the final image is
+not accepted as converged. The browser's synchronous-query behavior is described
+in [MDN's WebGL guidance](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/WebGL_best_practices#avoid_blocking_api_calls_in_production).
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking after

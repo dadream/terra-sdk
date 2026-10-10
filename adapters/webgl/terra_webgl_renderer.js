@@ -1123,7 +1123,7 @@ class TerraWebGlRenderer {
         const drawKey = `${draw.geometryKey}:${key}`
         if (visited.has(drawKey)) return
         visited.add(drawKey)
-        const exact = this.textures.committedKeys.has(key) && this.textures.cache.has(key)
+        const exact = this.textures.availableKeys.has(key) && this.textures.cache.has(key)
         const coarseReady = currentCamera &&
           this.textures.gpuReady(key) && this.measureTextureDraw(draw, tile.level) <= (this.options.imageryPixelError || 1.25)
         const preserve = !(currentCamera && draw.imageryCapacityCoarsened) &&
@@ -1398,33 +1398,6 @@ class TerraWebGlRenderer {
       this.partitionBytes -= part.byteSize
       if (part.byteSize) this.partitionAdmissionRevision = (this.partitionAdmissionRevision || 0) + 1
     }
-  }
-
-  imageryGroupReady(children) {
-    if (!this.current) return true
-    let ready = true
-    const groups = new Map()
-    this.renderDraws.forEach(draw => {
-      if (!this.terrainBoundImagery && this.measureDraw(draw).visible === false) return
-      children.forEach(tile => {
-        if (!textureTileContains(tile, draw.texture) && !textureTileContains(draw.texture, tile)) return
-        const geometry = this.geometry.get(draw.geometryKey)
-        if (!geometry) { ready = false; return }
-        const source = draw.sourceTexture || draw.texture
-        if (tile.level <= source.level) return
-        const t = textureCellTransform(source, tile)
-        const cell = this.partitionCell({ texture: tile, imageryCellScale: t.scale,
-          imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY })
-        if (!this.partitionCellVisible(draw, cell)) return
-        if (!surfacePlan.intersectsCell(geometry.model.hull, cell.bounds.minimumU,
-          cell.bounds.minimumV, cell.bounds.maximumU, cell.bounds.maximumV)) return
-        if (!geometry.partitions.has(cell.key)) ready = false
-        if (!groups.has(geometry)) groups.set(geometry, new Map())
-        groups.get(geometry).set(cell.key, cell)
-      })
-    })
-    groups.forEach((cells, geometry) => this.requestPartitionSet(geometry, Array.from(cells.values())))
-    return ready
   }
 
   preparePartitions(draws) {
