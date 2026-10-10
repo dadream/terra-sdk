@@ -21,6 +21,7 @@
     'context_restored'
   ]
   const checks = []
+  const navigationScenarios = []
   const captures = []
   const imageryTrace = []
   let imageryProgress = ''
@@ -570,6 +571,7 @@
           '/terra/v1/datasets/globe/root/0/134217728/134217728') || 0
       },
       checks,
+      navigationScenarios,
       captures: captures.map((item) => ({
         name: item.name,
         state: item.state,
@@ -845,12 +847,21 @@
     let minimumRange = Infinity, maximumRange = 0, minimumClearance = Infinity
     const zoomPlanner = runtime.abi.planImagery
     let latestZoomRevision = -1, latestZoomAt = 0, coarseUpdates = 0
-    runtime.abi.planImagery = async function (...args) {
-      const result = await zoomPlanner.apply(this,args)
-      if (result.measurements && result.measurements.length && result.viewRevision === this.viewRevision) {
-        latestZoomRevision = result.viewRevision; latestZoomAt = performance.now()
-        if (result.imageryPlan.quality.coarsening) ++coarseUpdates
+    runtime.abi.planImagery = async function (sequence, options, onProgress) {
+      const observe = result => {
+        if (result.imageryPlan && result.measurements && result.measurements.length &&
+            result.viewRevision === this.viewRevision) {
+          latestZoomRevision = result.viewRevision; latestZoomAt = performance.now()
+          if (result.imageryPlan.quality.coarsening) ++coarseUpdates
+        }
       }
+      // Measurements are deltas: a usable coarse snapshot can arrive through
+      // progress, leaving no measurements in the final stream response.
+      const result = await zoomPlanner.call(this, sequence, options, value => {
+        observe(value)
+        if (onProgress) onProgress(value)
+      })
+      observe(result)
       return result
     }
     let finalMotionAt
@@ -970,6 +981,16 @@
     check('capture_set', captures.length === expectedCaptures.length &&
       expectedCaptures.every((name, index) => captures[index].name === name),
     captures.map((item) => item.name).join(','))
+    // Public application trajectories run on actual display callbacks. Never
+    // invoke renderer.render() or rewrite internal planner state in these cases.
+    for (const name of window.TerraNavigationScenarios.names) {
+      const evidence = await window.TerraNavigationScenarios.run(viewer, name, { durationMs: 1800 })
+      navigationScenarios.push(evidence)
+      check(`navigation_${name}_frames`, evidence.performance.runtime.frameCoordinator.submit.count >= 4,
+        JSON.stringify(evidence.performance.runtime.frameCoordinator.frame))
+      check(`navigation_${name}_coverage`, evidence.blankSamples === 0 && evidence.missingSamples === 0,
+        JSON.stringify({ blank: evidence.blankSamples, missing: evidence.missingSamples, samples: evidence.samples.length }))
+    }
     const report = publicReport(wasm.byteLength, true)
     finish(report)
     viewer.destroy()

@@ -17,6 +17,11 @@
     frame: document.getElementById('frame-status'),
     attribution: document.getElementById('attribution'),
     debug: document.getElementById('debug-panel'),
+    scenarioControls: document.getElementById('scenario-controls'),
+    scenarioName: document.getElementById('scenario-name'),
+    scenarioRun: document.getElementById('scenario-run'),
+    scenarioStop: document.getElementById('scenario-stop'),
+    scenarioReport: document.getElementById('scenario-report'),
     error: document.getElementById('error-banner'),
     imagery: document.getElementById('imagery-profile'),
     reset: document.getElementById('reset-view'),
@@ -229,6 +234,7 @@
     if (next && state.debugVisible) {
       state.debugVisible = false
       elements.debug.hidden = true
+      elements.scenarioControls.hidden = true
       elements.debugToggle.setAttribute('aria-pressed', 'false')
       if (state.viewer) {
         state.viewer.debug.setRendering({ textureState: false })
@@ -302,6 +308,7 @@
       if (next) setEnvironmentPanelVisible(false)
       state.debugVisible = next
       elements.debug.hidden = !state.debugVisible
+      elements.scenarioControls.hidden = !state.debugVisible || !isGlobe
       elements.debugToggle.setAttribute('aria-pressed',
         state.debugVisible ? 'true' : 'false')
       state.viewer.debug.setRendering({ textureState: state.debugVisible })
@@ -392,6 +399,7 @@
     const quality = renderer.quality || {}
     const transition = renderer.transition || {}
     const runtimePerformance = current.performance || {}
+    const coordinator = runtimePerformance.frameCoordinator || {}
     const rendererPerformance = renderer.performance || {}
     const lodPerformance = runtimePerformance.lodUpdate || {}
     const readPerformance = runtimePerformance.frameRead || {}
@@ -487,6 +495,9 @@
         `${atmosphere.enabled ? text('demo.atmosphere') : text('demo.debug.off')} ` +
         `${text('demo.sun')} ${atmosphere.sunEnabled ? text('demo.debug.on') : text('demo.debug.off')} ` +
         `${text('demo.fog')} ${atmosphere.fogEnabled ? text('demo.debug.on') : text('demo.debug.off')}`,
+      `${text('demo.debug.frameClock')} ` +
+        `${number(coordinator.frame && coordinator.frame.p95Ms, 1)}/${number(coordinator.frame && coordinator.frame.p99Ms, 1)}ms · ` +
+        `${text('demo.debug.cameraSubmit')} ${number(coordinator.cameraToSubmit && coordinator.cameraToSubmit.p95Ms, 1)}ms`,
       `${text('demo.debug.performance')} ` +
         `${text('demo.debug.full')} ${number(runtimePerformance.fullUpdate && runtimePerformance.fullUpdate.lastMs, 2)}ms×` +
         `${runtimePerformance.fullUpdate ? runtimePerformance.fullUpdate.count : 0} ` +
@@ -518,9 +529,47 @@
     document.documentElement.dataset.terraStatus = 'failed'
   }
 
+  async function runScenario(name) {
+    if (!state.viewer || state.scenarioController) return null
+    const controller = new AbortController()
+    state.scenarioController = controller
+    elements.scenarioRun.disabled = true
+    elements.scenarioStop.disabled = false
+    try {
+      const report = await window.TerraNavigationScenarios.run(state.viewer, name, { signal: controller.signal })
+      state.scenarioResult = report
+      elements.scenarioReport.disabled = false
+      return report
+    } finally {
+      state.scenarioController = null
+      elements.scenarioRun.disabled = false
+      elements.scenarioStop.disabled = true
+    }
+  }
+
+  function wireScenarios() {
+    elements.scenarioRun.addEventListener('click', () => {
+      runScenario(elements.scenarioName.value).catch(error => {
+        if (error.message !== 'Navigation scenario cancelled') showError(error)
+      })
+    })
+    elements.scenarioStop.addEventListener('click', () => {
+      if (state.scenarioController) state.scenarioController.abort()
+    })
+    elements.scenarioReport.addEventListener('click', () => {
+      if (!state.scenarioResult) return
+      const blob = new Blob([JSON.stringify(state.scenarioResult, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob), link = document.createElement('a')
+      link.href = url; link.download = 'terra-' + state.scenarioResult.scenario + '.json'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    })
+  }
+
   function destroy() {
     if (state.destroyed) return
     state.destroyed = true
+    if (state.scenarioController) state.scenarioController.abort()
     if (state.diagnosticsTimer) window.clearInterval(state.diagnosticsTimer)
     if (state.environmentFrame !== null) {
       window.cancelAnimationFrame(state.environmentFrame)
@@ -535,6 +584,7 @@
     installCanvasAdapter()
     wireControls()
     wireEnvironmentControls()
+    wireScenarios()
     wirePointerInteraction()
     const requestedImagery = parameters.get('imagery') === 'tianditu-img-c'
       ? 'tianditu-img-c' : 'blue-marble'
@@ -574,7 +624,10 @@
     diagnostics()
     document.addEventListener('visibilitychange', () => {
       if (!state.viewer) return
-      if (document.hidden) state.viewer.pause()
+      if (document.hidden) {
+        if (state.scenarioController) state.scenarioController.abort()
+        state.viewer.pause()
+      }
       else state.viewer.resume()
     })
     window.addEventListener('pagehide', destroy, { once: true })
@@ -583,6 +636,7 @@
       mode,
       viewer: state.viewer,
       publicHttpAdapter: publicHttp,
+      runScenario,
       destroy
     }
   }

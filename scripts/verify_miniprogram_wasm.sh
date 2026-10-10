@@ -117,6 +117,12 @@ set +e
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" node tests/js/terra_wasm_loader_test.js
 
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/frame_coordinator_test.js
+
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/web_sdk/navigation_scenarios_test.js
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
@@ -309,6 +315,8 @@ for contract in terra_viewer terra_globe_common terra_camera_motion terra_surfac
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"
 done
+docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+  "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js tests/js/frame_coordinator_test.js
 
 wasm_sha256=$(sha256sum "${PACKAGE_DIR}/wasm/terra_sdk.wasm" | awk '{print $1}')
 core_size=${wasm_size}

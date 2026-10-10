@@ -126,6 +126,10 @@ async function expressionValue(connection, expression) {
     returnByValue: true,
     awaitPromise: true
   }, 20000)
+  if (response.exceptionDetails) {
+    const exception = response.exceptionDetails.exception || {}
+    throw new Error(exception.description || response.exceptionDetails.text || 'Page evaluation failed')
+  }
   const result = response.result || {}
   if (result.subtype === 'error') {
     throw new Error(result.description || 'Page evaluation failed')
@@ -241,11 +245,31 @@ async function main() {
     connection = new CdpConnection(websocketUrl)
     await connection.ready()
     await connection.call('Runtime.enable')
+    if (options['driver-file']) {
+      // A target URL can be visible to DevTools before navigation replaces the
+      // initial document. Inject only after load, otherwise its context and all
+      // driver callbacks can disappear without producing a terminal result.
+      let loaded = false
+      while (Date.now() < deadline) {
+        try {
+          loaded = await expressionValue(connection,
+            "document.readyState === 'complete' && location.href.startsWith(" + JSON.stringify(targetUrl) + ")")
+        } catch (error) {
+          if (!/execution context/i.test(error.message || String(error))) throw error
+        }
+        if (loaded) break
+        await delay(100)
+      }
+      if (!loaded) throw new Error('Evidence page did not finish loading before driver injection')
+      await expressionValue(connection, fs.readFileSync(options['driver-file'], 'utf8'))
+    }
     let status = ''
     while (Date.now() < deadline) {
       try {
         status = await expressionValue(connection,
-          "document.documentElement ? (document.documentElement.dataset.terraStatus || '') : ''")
+          options['driver-file']
+            ? "document.documentElement ? (document.documentElement.dataset.terraEvidenceStatus || '') : ''"
+            : "document.documentElement ? (document.documentElement.dataset.terraStatus || '') : ''")
       } catch (error) {
         if (!/execution context/i.test(error.message || String(error))) {
           throw error

@@ -43,6 +43,7 @@ fs.writeFileSync(path.join(generated, 'terra_worker.js'),
 const copies = [
   ['tests/web_sdk/index.html', 'index.html'],
   ['tests/web_sdk/harness.js', 'harness.js'],
+  ['apps/site/demo/navigation_scenarios.js', 'navigation_scenarios.js'],
   ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',
     'generated/terra_sdk.wasm'],
   ['testdata/miniprogram/golden/globe_root_0_record.bin',

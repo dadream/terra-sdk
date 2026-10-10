@@ -125,8 +125,7 @@ function canvas() {
     width: 0,
     height: 0,
     requestAnimationFrame(callback) {
-      callback()
-      return 1
+      return setTimeout(callback, 0)
     }
   }
 }

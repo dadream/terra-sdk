@@ -1,3 +1,5 @@
+const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
+const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
@@ -64,18 +66,6 @@ function orderTerrainRequests(requests) {
   })).sort((left, right) =>
     right.priority - left.priority || left.index - right.index)
     .map((item) => item.request)
-}
-
-
-function monotonicNow() {
-  return typeof performance !== 'undefined' &&
-    typeof performance.now === 'function' ? performance.now() : Date.now()
-}
-
-function recordTiming(target, elapsedMs) {
-  target.count += 1
-  target.lastMs = elapsedMs
-  target.averageMs += (elapsedMs - target.averageMs) / target.count
 }
 
 
@@ -308,7 +298,6 @@ class TerraGlobeRuntime {
     this.diagnostics = []
     this.refreshPending = false
     this.refreshing = false
-    this.settleRefreshScheduled = false
     this.destroyed = false
     this.paused = false
     this.manifest = null
@@ -334,12 +323,27 @@ class TerraGlobeRuntime {
     this.cameraSignature = ''
     this.consecutiveRefreshFailures = 0
     this.performanceStats = {
-      fullUpdate: { count: 0, lastMs: 0, averageMs: 0 },
-      lodUpdate: { count: 0, lastMs: 0, averageMs: 0 },
-      frameRead: { count: 0, lastMs: 0, averageMs: 0 },
-      rendererSetFrame: { count: 0, lastMs: 0, averageMs: 0 },
-      cameraPreview: { count: 0, lastMs: 0, averageMs: 0 }
+      fullUpdate: new TimingSeries(),
+      lodUpdate: new TimingSeries(),
+      frameRead: new TimingSeries(),
+      rendererSetFrame: new TimingSeries(),
+      cameraPreview: new TimingSeries()
     }
+    this.frameClock = new FrameCoordinator({
+      requestFrame: callback => this.canvas.requestAnimationFrame
+        ? this.canvas.requestAnimationFrame(callback)
+        : setTimeout(() => callback(monotonicNow()), 16),
+      cancelFrame: handle => this.canvas.cancelAnimationFrame
+        ? this.canvas.cancelAnimationFrame(handle) : clearTimeout(handle),
+      render: () => {
+        if (!this.renderer || this.destroyed || this.paused) return false
+        const result = this.renderer.render()
+        return Boolean(result && result.submitted > 0)
+      },
+      notify: () => this.publishState(),
+      onError: error => this.diagnostic('frame_callback_failed', {
+        message: common.redactSensitiveText(error.message || String(error)) })
+    })
   }
 
   static async create(options) {
@@ -763,7 +767,8 @@ class TerraGlobeRuntime {
     }
     this.cancelAnimation()
     this.assignView(normalized)
-    this.refresh()
+    if (this.previewCamera()) this.scheduleRefresh()
+    else this.refresh()
     return this.getView()
   }
 
@@ -777,14 +782,14 @@ class TerraGlobeRuntime {
       this.refresh()
       return
     }
-    const startedAt = Date.now()
+    const startedAt = this.frameClock.now()
     const headingDelta = wrapDegrees(
       target.headingDegrees - start.headingDegrees)
     const step = () => {
       if (!this.cameraAnimation) {
         return
       }
-      const now = Date.now()
+      const now = this.frameClock.now()
       const elapsed = now - startedAt
       const linear = common.clamp(elapsed / duration, 0, 1)
       const t = 1 - Math.pow(1 - linear, 3)
@@ -793,22 +798,19 @@ class TerraGlobeRuntime {
       const lodRefreshDue = linear >= 1 ||
         now - this.cameraAnimation.lastLodRefreshAt >=
           ANIMATION_LOD_INTERVAL_MS
-      if (lodRefreshDue) {
-        this.cameraAnimation.lastLodRefreshAt = now
-        this.refresh()
-      } else if (!this.previewCamera()) {
-        this.refresh()
-      }
+      if (lodRefreshDue) this.cameraAnimation.lastLodRefreshAt = now
+      const previewed = this.previewCamera()
+      if (lodRefreshDue || !previewed) this.scheduleRefresh()
       if (linear >= 1) {
         this.cameraAnimation = null
         this.cameraEvent('camerasettle', { view: this.getView() })
       } else {
-        this.cameraAnimation.timer = setTimeout(step, 16)
+        this.cameraAnimation.frame = this.frameClock.request('animation', step)
       }
     }
     this.cameraAnimation = {
       lastLodRefreshAt: startedAt,
-      timer: setTimeout(step, 0)
+      frame: this.frameClock.request('animation', step)
     }
   }
 
@@ -816,7 +818,7 @@ class TerraGlobeRuntime {
     if (!this.cameraAnimation) {
       return false
     }
-    clearTimeout(this.cameraAnimation.timer)
+    this.frameClock.cancel(this.cameraAnimation.frame)
     this.cameraAnimation = null
     this.cameraEvent('animationcancel', { view: this.getView() })
     return true
@@ -1209,6 +1211,7 @@ class TerraGlobeRuntime {
       this.retries.clear()
       this.consecutiveRefreshFailures = 0
       this.cameraRevision += 1
+      this.frameClock.markCamera()
     }
     return this.cameraRevision
   }
@@ -1531,19 +1534,16 @@ class TerraGlobeRuntime {
       return
     }
     this.refreshPending = true
-    const refresh = () => {
-      if (this.destroyed || this.paused || this.interactionActive) {
-        return
-      }
+    this.queueTerrainRefresh()
+  }
+
+  queueTerrainRefresh() {
+    this.refreshPending = true
+    this.frameClock.afterFrame('terrain', () => {
+      if (this.destroyed || this.paused || this.interactionActive || !this.refreshPending) return
       this.refreshPending = false
       this.refresh()
-    }
-    if (this.canvas &&
-      typeof this.canvas.requestAnimationFrame === 'function') {
-      this.canvas.requestAnimationFrame(refresh)
-    } else {
-      setTimeout(refresh, 0)
-    }
+    })
   }
 
   scheduleTerrainRefresh() {
@@ -1584,55 +1584,11 @@ class TerraGlobeRuntime {
   }
 
   scheduleSettledRefresh() {
-    if (this.destroyed) {
-      return
-    }
-    this.refreshPending = true
-    if (this.settleRefreshScheduled) {
-      return
-    }
-    this.settleRefreshScheduled = true
-    const settle = () => {
-      setTimeout(() => {
-        this.settleRefreshScheduled = false
-        if (this.destroyed || this.paused || this.interactionActive) {
-          return
-        }
-        if (!this.refreshPending) {
-          return
-        }
-        this.refreshPending = false
-        this.refresh()
-      }, 0)
-    }
-    if (this.canvas &&
-      typeof this.canvas.requestAnimationFrame === 'function') {
-      this.canvas.requestAnimationFrame(settle)
-    } else {
-      setTimeout(settle, 0)
-    }
+    if (!this.destroyed) this.queueTerrainRefresh()
   }
 
   scheduleRender() {
-    if (this.destroyed || this.paused || !this.renderer) {
-      return
-    }
-    if (this.renderScheduled) {
-      return
-    }
-    this.renderScheduled = true
-    const render = () => {
-      this.renderScheduled = false
-      if (!this.destroyed && !this.paused) {
-        this.renderer.render()
-        this.publishState()
-      }
-    }
-    if (this.canvas && typeof this.canvas.requestAnimationFrame === 'function') {
-      this.canvas.requestAnimationFrame(render)
-    } else {
-      setTimeout(render, 0)
-    }
+    if (!this.destroyed && !this.paused && this.renderer) this.frameClock.invalidate()
   }
 
   syncTerrainRequests(requests) {
@@ -1857,22 +1813,32 @@ class TerraGlobeRuntime {
         failedRequestCount: this.failedRequests.size
       }),
       atmosphere: this.getAtmosphere(),
-      performance: {
-        fullUpdate: Object.assign({}, this.performanceStats.fullUpdate),
-        lodUpdate: Object.assign({}, this.performanceStats.lodUpdate),
-        frameRead: Object.assign({}, this.performanceStats.frameRead),
-        rendererSetFrame: Object.assign({}, this.performanceStats.rendererSetFrame),
-        cameraPreview: Object.assign({}, this.performanceStats.cameraPreview),
-        wasmMemoryBytes: this.abi &&
-          typeof this.abi.memoryBytes === 'function'
-          ? this.abi.memoryBytes() : 0
-      },
+      performance: this.performanceSnapshot(),
       renderer,
       contextLost: this.renderer ? this.renderer.contextLost : false,
       paused: this.paused,
       error: this.lastError,
       diagnostics: this.diagnostics.slice(-8)
     }
+  }
+
+  performanceSnapshot(exact = false) {
+    const result = { frameCoordinator: this.frameClock.snapshot(exact),
+      wasmMemoryBytes: this.abi && typeof this.abi.memoryBytes === 'function' ? this.abi.memoryBytes() : 0 }
+    const now = monotonicNow()
+    for (const [name, series] of Object.entries(this.performanceStats)) result[name] = series.snapshot(now, exact)
+    return result
+  }
+
+  diagnosticsSnapshot() {
+    return { schema: 'terra.performance.v1', runtime: this.performanceSnapshot(true),
+      renderer: this.renderer ? this.renderer.stats(true).performance || null : null }
+  }
+
+  resetDiagnostics() {
+    this.frameClock.resetMetrics()
+    for (const series of Object.values(this.performanceStats)) series.reset()
+    if (this.renderer && this.renderer.resetTimings) this.renderer.resetTimings()
   }
 
   publishState() {
@@ -1886,6 +1852,7 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = true
+    this.frameClock.setPaused(true)
     if (this.abi && this.abi.cancelImagery) this.abi.cancelImagery()
     this.refreshPending = true
     this.scheduler.pause()
@@ -1905,10 +1872,10 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = false
+    this.frameClock.setPaused(false)
     this.scheduler.resume()
     if (this.renderer.setPaused) this.renderer.setPaused(false)
     if (this.refreshPending) {
-      this.settleRefreshScheduled = false
       this.refreshPending = false
       this.refresh()
     } else {
@@ -1924,6 +1891,7 @@ class TerraGlobeRuntime {
     this.cancelInteractionRefresh()
     this.cancelTerrainRefresh()
     this.destroyed = true
+    this.frameClock.destroy()
     this.scheduler.clear()
     this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
     this.terrainRetryTimers.clear()

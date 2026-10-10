@@ -16,6 +16,7 @@ const required = [
   'demo/planar/index.html',
   'demo/styles.css',
   'demo/app.js',
+  'demo/navigation_scenarios.js',
   'services/index.html',
   'docs/quickstart/index.html',
   'license/index.html',
@@ -133,14 +134,17 @@ for (const mode of ['globe', 'planar']) {
     /src="\/assets\/terra_browser_bundle\.js\?rev=([0-9a-f]{12})"/.exec(html)
   const appMatch =
     /src="\/demo\/app\.js\?rev=([0-9a-f]{12})"/.exec(html)
+  const scenarioMatch =
+    /src="\/demo\/navigation_scenarios\.js\?rev=([0-9a-f]{12})"/.exec(html)
   const siteMatch =
     /src="\/site\.js\?rev=([0-9a-f]{12})"/.exec(html)
   const styleMatch =
     /href="\/demo\/styles\.css\?rev=([0-9a-f]{12})"/.exec(html)
-  if (!bundleMatch || !appMatch || !siteMatch || !styleMatch) {
+  if (!bundleMatch || !appMatch || !scenarioMatch || !siteMatch || !styleMatch) {
     throw new Error(`${mode} demo is missing versioned runtime assets`)
   }
   if (bundleMatch[1] !== appMatch[1] ||
+      bundleMatch[1] !== scenarioMatch[1] ||
       bundleMatch[1] !== siteMatch[1] ||
       bundleMatch[1] !== styleMatch[1]) {
     throw new Error(`${mode} demo runtime asset revisions do not match`)

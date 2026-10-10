@@ -164,3 +164,12 @@ body[data-mode="planar"] #environment-toggle, body[data-mode="planar"] .environm
   body[data-embed="true"] .viewer-header { bottom: 8px; }
   body[data-embed="true"] .attribution { bottom: 8px; }
 }
+
+.scenario-controls { position: absolute; z-index: 4; right: 12px; bottom: 54px; max-width: calc(100% - 24px); display: flex; gap: 6px; flex-wrap: wrap; padding: 8px; background: rgba(8, 23, 17, .94); border-radius: 6px; }
+.scenario-controls[hidden] { display: none; }
+.scenario-controls button, .scenario-controls select { padding: 8px; background: #10231c; color: #e8eee9; border: 1px solid #466156; border-radius: 4px; }
+.scenario-controls button:disabled { opacity: .5; }
+body[data-embed="true"] .scenario-controls { display: none; }
+@media (max-width: 720px) {
+  .scenario-controls { bottom: 150px; }
+}

@@ -251,6 +251,9 @@ class TerraViewer {
         getView: () => this.runtime.getView(),
         setView: (view) => this.runtime.setView(view)
       }, Object.assign({}, this.options.cameraMotion, {
+        requestFrame: callback => this.runtime.frameClock.request('animation', callback),
+        cancelFrame: handle => this.runtime.frameClock.cancel(handle),
+        now: () => this.runtime.frameClock.now(),
         radius: this.runtime.manifest.radius,
         verticalFovRadians: this.runtime.fovRadians,
         onState: (state) => {
@@ -260,16 +263,11 @@ class TerraViewer {
       }))
       : null
     this.camera = this.createCameraFacade()
-    const interactionOptions = Object.assign({}, this.options.interaction)
-    if (!interactionOptions.requestFrame && !interactionOptions.cancelFrame &&
-      this.runtime.canvas &&
-      typeof this.runtime.canvas.requestAnimationFrame === 'function' &&
-      typeof this.runtime.canvas.cancelAnimationFrame === 'function') {
-      interactionOptions.requestFrame = (callback) =>
-        this.runtime.canvas.requestAnimationFrame(callback)
-      interactionOptions.cancelFrame = (handle) =>
-        this.runtime.canvas.cancelAnimationFrame(handle)
-    }
+    const interactionOptions = Object.assign({}, this.options.interaction, {
+      requestFrame: callback => this.runtime.frameClock.request('input', callback),
+      cancelFrame: handle => this.runtime.frameClock.cancel(handle),
+      now: () => this.runtime.frameClock.now()
+    })
     this.interactionController = new TerraInteractionController(this.camera,
       Object.assign(interactionOptions, {
       rotateEnabled: !this.options.interaction ||
@@ -309,6 +307,10 @@ class TerraViewer {
       setAtmosphere: (options) => viewerCall(
         'invalid_atmosphere_options', () =>
           this.runtime.setAtmosphere(options))
+    }
+    this.diagnostics = {
+      snapshot: () => this.runtime.diagnosticsSnapshot(),
+      reset: () => this.runtime.resetDiagnostics()
     }
     this.debug = {
       setRendering: (options) => viewerCall('invalid_debug_options', () =>

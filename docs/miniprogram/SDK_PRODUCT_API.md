@@ -130,4 +130,31 @@ WMTS 的 `matrix_ids` 可指定外部字符串矩阵标识，缺省使用层级�
 默认全球图源为 2×1 根、256 像素瓦片。内部深度 d 对应此图源层级 d+1；源层级0
 的两张图片可共享覆盖八个内部根。当粗图满足 SSE 时直接使用粗图，无需请求完整祖先链。
 
-SDK C ABI 已升级到3。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。
+SDK C ABI 当前为4。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。
+
+## Performance observation
+
+```js
+viewer.diagnostics.reset()
+// Run an application camera trajectory through the public camera/interaction API.
+const report = viewer.diagnostics.snapshot()
+console.log(report.runtime.frameCoordinator.frame.p95Ms)
+console.log(report.runtime.frameCoordinator.cameraToSubmit.p95Ms)
+```
+
+The exact snapshot uses a bounded 240-sample window plus lifetime counts and
+maximums since reset. `queue` measures queued input/animation callbacks;
+`cameraToSubmit` starts at the first camera revision waiting for submission.
+`frame` includes animation, input, synchronous rendering and notification.
+`continuousInterval` records intervals when the previous frame requested another
+frame, including long stalls; idle periods and suspension are excluded.
+Renderer submission is CPU/GL-call duration, not a GPU timer query. Native/Worker
+update latency may contain asynchronous waits. Ordinary state snapshots cache
+percentiles for up to 250ms; `windowEndingCount` identifies their sampled endpoint.
+
+On the globe Web demo, enable Debug to select a fixed flight, oblique-orbit or
+zoom/roam test. Each manual run lasts eight seconds and can be cancelled; its JSON
+report contains the viewport, sampled camera/coverage/error states and performance
+summaries. The oblique test uses the current orbit camera, not a pedestrian-height
+camera. Reports characterize a specific device, dataset, cache and network state;
+they do not imply that the SDK already meets hardware performance targets.

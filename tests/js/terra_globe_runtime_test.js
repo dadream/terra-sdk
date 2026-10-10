@@ -211,8 +211,7 @@ function canvas() {
     width: 0,
     height: 0,
     requestAnimationFrame(callback) {
-      callback()
-      return 1
+      return setTimeout(callback, 0)
     }
   }
 }
@@ -409,6 +408,8 @@ async function testSuccessfulLoadAndControls() {
     headingDegrees: 20,
     tiltDegrees: 35
   })
+  assert.strictEqual(abi.updateCount, atomicUpdates, 'A view change presents before starting a model update')
+  await settle(3)
   assert.strictEqual(abi.updateCount, atomicUpdates + 1)
   assert.strictEqual(result.runtime.getView().tiltDegrees, 35)
 
@@ -845,6 +846,7 @@ async function testPublicImageryAndLifecycle() {
   }), 'https://public.example/1/4/3.png')
   const updateCount = abi.updateCount
   result.runtime.pause()
+  assert.strictEqual(result.runtime.frameClock.paused, true)
   result.runtime.panBy({ xPixels: 10, yPixels: 5 })
   assert.strictEqual(abi.updateCount, updateCount)
   assert.strictEqual(result.runtime.state().paused, true)

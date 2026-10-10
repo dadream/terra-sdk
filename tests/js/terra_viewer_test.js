@@ -1,3 +1,4 @@
+const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
 const assert = require('assert')
 
 const viewerModule = require('../../adapters/webgl/terra_viewer')
@@ -87,6 +88,11 @@ class FakePlanarRuntime {
         this.frameCallbacks.delete(handle)
       }
     }
+    this.frameClock = new FrameCoordinator({
+      requestFrame: callback => this.canvas.requestAnimationFrame(callback),
+      cancelFrame: handle => this.canvas.cancelAnimationFrame(handle),
+      render() { return false }
+    })
     this.atmosphere = {
       enabled: false,
       sunAzimuthDegrees: 135,
@@ -138,7 +144,7 @@ class FakePlanarRuntime {
       }
     }
   }
-  destroy() { this.destroyed = true }
+  destroy() { this.destroyed = true; if (this.frameClock) this.frameClock.destroy() }
 }
 
 function testProjectionHelpers() {

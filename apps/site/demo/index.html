@@ -87,12 +87,23 @@
         <output id="fog-density-value" for="fog-density">1.0×</output>
       </label>
     </section>
+    <div id="scenario-controls" class="scenario-controls" hidden>
+      <select id="scenario-name" aria-label="测试轨迹" data-i18n-aria-label="demo.scenario.label">
+        <option value="flight" data-i18n="demo.scenario.flight">跨地区飞行</option>
+        <option value="oblique" data-i18n="demo.scenario.oblique">大倾角环视</option>
+        <option value="roam" data-i18n="demo.scenario.roam">缩放漫游</option>
+      </select>
+      <button id="scenario-run" type="button" data-i18n="demo.scenario.run">运行 8 秒</button>
+      <button id="scenario-stop" type="button" data-i18n="demo.scenario.stop" disabled>停止</button>
+      <button id="scenario-report" type="button" data-i18n="demo.scenario.report" disabled>下载报告</button>
+    </div>
     <pre id="debug-panel" class="debug-panel" hidden></pre>
     <div id="error-banner" class="error-banner" role="alert" hidden></div>
     <div id="attribution" class="attribution"></div>
   </main>
   <script src="/site.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/assets/terra_browser_bundle.js?rev=__TERRA_ASSET_REVISION__"></script>
+  <script src="/demo/navigation_scenarios.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/demo/app.js?rev=__TERRA_ASSET_REVISION__"></script>
 </body>
 </html>

@@ -174,8 +174,64 @@ export interface InteractionApi {
   setOptions(options: InteractionOptions): void
 }
 
+/** Recent percentiles use at most 240 samples; lifetime counters retain stalls. */
+export interface TimingStatistics {
+  count: number
+  lastMs: number
+  averageMs: number
+  maximumMs: number
+  over50Ms: number
+  windowCount: number
+  windowEndingCount: number
+  p50Ms: number
+  p95Ms: number
+  p99Ms: number
+  windowMaxMs: number
+}
+
+export interface FrameStatistics {
+  pendingAnimations: number
+  pendingInputs: number
+  pendingWork: number
+  pendingRender: boolean
+  animation: TimingStatistics
+  input: TimingStatistics
+  queue: TimingStatistics
+  submit: TimingStatistics
+  notify: TimingStatistics
+  frame: TimingStatistics
+  continuousInterval: TimingStatistics
+  cameraToSubmit: TimingStatistics
+  workQueue: TimingStatistics
+}
+
+export interface PerformanceSnapshot {
+  schema: 'terra.performance.v1'
+  runtime: {
+    frameCoordinator: FrameStatistics
+    wasmMemoryBytes: number
+    fullUpdate: TimingStatistics
+    lodUpdate: TimingStatistics
+    frameRead: TimingStatistics
+    rendererSetFrame: TimingStatistics
+    cameraPreview: TimingStatistics
+  }
+  renderer: null | {
+    render: TimingStatistics
+    geometryPrepare: TimingStatistics
+    imageryRebuild: TimingStatistics
+    geometryCapacityBytes: number
+    textureCapacityBytes: number
+    partitionCapacityBytes: number
+  }
+}
+
 export class TerraViewer {
   static create(options: ViewerCreateOptions): Promise<TerraViewer>
+  readonly diagnostics: {
+    snapshot(): PerformanceSnapshot
+    reset(): void
+  }
   readonly camera: CameraApi
   readonly interaction: InteractionApi
   readonly imagery: { setSource(source: ImagerySource): void }

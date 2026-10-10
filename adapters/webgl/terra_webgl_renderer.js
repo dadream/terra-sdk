@@ -1,3 +1,4 @@
+const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const common = require('../../sdk/js/core/terra_globe_common')
@@ -214,17 +215,6 @@ function cross(left, right) {
     left[2] * right[0] - left[0] * right[2],
     left[0] * right[1] - left[1] * right[0]
   ]
-}
-
-function monotonicNow() {
-  return typeof performance !== 'undefined' &&
-    typeof performance.now === 'function' ? performance.now() : Date.now()
-}
-
-function recordTiming(target, elapsedMs) {
-  target.count += 1
-  target.lastMs = elapsedMs
-  target.averageMs += (elapsedMs - target.averageMs) / target.count
 }
 
 function defaultAtmosphere() {
@@ -1652,9 +1642,9 @@ class TerraWebGlRenderer {
     this.performanceStats = {
       textureUploads: 0,
       partitionBuilds: 0,
-      render: { count: 0, lastMs: 0, averageMs: 0 },
-      geometryPrepare: { count: 0, lastMs: 0, averageMs: 0 },
-      imageryRebuild: { count: 0, lastMs: 0, averageMs: 0 },
+      render: new TimingSeries(),
+      geometryPrepare: new TimingSeries(),
+      imageryRebuild: new TimingSeries(),
       frameIntervalMs: 0,
       framesPerSecond: 0,
       lastFrameAt: 0
@@ -3427,7 +3417,14 @@ class TerraWebGlRenderer {
     this.gl = null
   }
 
-  stats() {
+  resetTimings() {
+    for (const value of Object.values(this.performanceStats)) {
+      if (value instanceof TimingSeries) value.reset()
+    }
+    this.performanceStats.lastFrameAt = 0
+  }
+
+  stats(exactTimings = false) {
     const textureStats = this.textures.stats()
     const targetCoverage = textureStats.targetDesired > 0
       ? textureStats.cachedTarget / textureStats.targetDesired : 1
@@ -3538,11 +3535,9 @@ class TerraWebGlRenderer {
         partitionCapacityBytes: this.partitionCapacityBytes,
         geometryCapacityBytes: this.geometry.maximumBytes,
         textureCapacityBytes: this.textures.cache.maximumBytes,
-        render: Object.assign({}, this.performanceStats.render),
-        geometryPrepare: Object.assign({},
-          this.performanceStats.geometryPrepare),
-        imageryRebuild: Object.assign({},
-          this.performanceStats.imageryRebuild),
+        render: this.performanceStats.render.snapshot(undefined, exactTimings),
+        geometryPrepare: this.performanceStats.geometryPrepare.snapshot(undefined, exactTimings),
+        imageryRebuild: this.performanceStats.imageryRebuild.snapshot(undefined, exactTimings),
         frameIntervalMs: this.performanceStats.frameIntervalMs,
         framesPerSecond: this.performanceStats.framesPerSecond
       },
