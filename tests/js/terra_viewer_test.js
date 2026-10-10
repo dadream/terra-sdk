@@ -62,6 +62,7 @@ class FakePlanarRuntime {
     }
     this.presentedFrame = this.lastFrame
     this.presentedSurface = this.lastSurface
+    this.submitSurface(this.lastSurface)
     this.renderer = new FakeRenderer()
     this.view = {
       schema: 'terra.view-state.v2',
@@ -102,6 +103,10 @@ class FakePlanarRuntime {
     }
   }
 
+  submitSurface(surface) {
+    this.renderedSurface = surface
+    this.renderedSurfaceRevision = (this.renderedSurfaceRevision || 0) + 1
+  }
   getView() { return JSON.parse(JSON.stringify(this.view)) }
   normalizeView(value) { return JSON.parse(JSON.stringify(value)) }
   setView(value) { this.view = JSON.parse(JSON.stringify(value)); return this.getView() }
@@ -235,17 +240,17 @@ function testPoisRouteAndSurface() {
     id: 'too-many', coordinate: [0, 0]
   })), /at most 256/)
 
-  const display = runtime.presentedSurface
-  runtime.presentedSurface = null
+  const display = runtime.renderedSurface
+  runtime.submitSurface(null)
   assert.strictEqual(viewer.sampleRenderedSurface([0, 0]).status, 'unavailable',
     'A candidate must not masquerade as an already displayed surface')
-  runtime.presentedSurface = Object.assign({}, display, {
+  runtime.submitSurface(Object.assign({}, display, {
     draws: display.draws.concat({resourceId: 2, firstIndex: 0, indexCount: 0, origin: [0,0,0]}),
     resources: new Map([...display.resources, [2, {positions: new Float32Array(0), textureUv: new Float32Array(0)}]])
-  })
+  }))
   assert.strictEqual(viewer.sampleRenderedSurface([0,0]).heightMeters, 20,
     'An empty draw must not hide coverage provided by another mesh')
-  runtime.presentedSurface = display
+  runtime.submitSurface(display)
   const ready = viewer.sampleRenderedSurface([0, 0, 0])
   assert.strictEqual(ready.status, 'approximate')
   assert.strictEqual(ready.heightMeters, 20)
@@ -253,16 +258,22 @@ function testPoisRouteAndSurface() {
     'Surface query must interpolate a triangle, not choose a nearest vertex')
   assert.strictEqual(viewer.sampleRenderedSurface([2, 2]).status, 'unavailable',
     'A distant vertex must not fabricate coverage')
-  runtime.renderedSurface = Object.assign({}, display, {revision: 123,
+  runtime.submitSurface(Object.assign({}, display, {
     draws: display.draws.map(draw => Object.assign({}, draw,
-      {origin: [draw.origin[0], draw.origin[1], draw.origin[2] + 5]}))})
+      {origin: [draw.origin[0], draw.origin[1], draw.origin[2] + 5]}))}))
   assert.deepStrictEqual(viewer.sampleRenderedSurface([0, 0]),
-    {status: 'approximate', heightMeters: 25, revision: 123},
+    {status: 'approximate', heightMeters: 25, revision: runtime.renderedSurfaceRevision},
     'Surface queries ignored a submitted local replacement while awaiting the full frame receipt')
   viewer.handleRuntimeState(runtime.state())
-  assert.strictEqual(surfaceChanges[surfaceChanges.length - 1].revision, 123,
+  assert.strictEqual(surfaceChanges[surfaceChanges.length - 1].revision, runtime.renderedSurfaceRevision,
     'A local submission did not update surface-bound features before the native frame receipt')
-  runtime.renderedSurface = null
+  runtime.submitSurface(null)
+  viewer.handleRuntimeState(runtime.state())
+  assert.strictEqual(viewer.sampleRenderedSurface([0, 0]).status, 'unavailable',
+    'Context loss fell back to the still-owned candidate surface')
+  assert.strictEqual(viewer.projectedPois.find(poi => poi.id === 'surface').surfaceStatus, 'unavailable')
+  assert.strictEqual(surfaceChanges[surfaceChanges.length - 1].revision, runtime.renderedSurfaceRevision)
+  runtime.submitSurface(display)
   viewer.handleRuntimeState(runtime.state())
   surfaceChanges.length = 0
   runtime.lastFrame.requestCount = 1
@@ -295,8 +306,11 @@ function testPoisRouteAndSurface() {
   assert.strictEqual(surfaceChanges.length, 0, 'A prepared frame changed surface-bound features before submission')
   runtime.presentedFrame = runtime.lastFrame
   viewer.handleRuntimeState(runtime.state())
+  assert.strictEqual(surfaceChanges.length, 0, 'A native ownership receipt fabricated a display change')
+  runtime.submitSurface(Object.assign({}, display))
+  viewer.handleRuntimeState(runtime.state())
   assert.strictEqual(surfaceChanges.length, 1)
-  assert.strictEqual(surfaceChanges[0].revision, 2)
+  assert.strictEqual(surfaceChanges[0].revision, runtime.renderedSurfaceRevision)
   const overlayCount = runtime.renderer.overlays.length
   viewer.handleRuntimeState(runtime.state())
   assert.strictEqual(runtime.renderer.overlays.length, overlayCount)
@@ -367,11 +381,12 @@ async function testResidentQueries() {
   }
   runtime.lastSurface = null
   runtime.presentedSurface = null
+  runtime.submitSurface(null)
   assert.deepStrictEqual(await viewer.sampleTerrain([25, 30]), expected,
     'Resident data query must not depend on the display mesh')
   viewer.mode = 'globe'
   runtime.manifest.radius = 10
-  runtime.presentedSurface = new FakePlanarRuntime().presentedSurface
+  runtime.submitSurface(new FakePlanarRuntime().renderedSurface)
   assert.strictEqual(viewer.sampleRenderedSurface([180, 0]).status, 'unavailable',
     'A back-side triangle cannot provide local globe coverage')
   await assert.rejects(viewer.sampleTerrain([NaN, 0]), error => error.code === 'invalid_coordinate')

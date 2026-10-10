@@ -306,6 +306,20 @@ async function testSuccessfulLoadAndControls() {
   })
   await settle(4)
 
+  assert.strictEqual(result.runtime.renderedSurface, null)
+  const submitted = {draws: [], resources: new Map(), indices: new Uint16Array()}
+  result.renderer.options.onSurfaceSubmitted({draws: [], meshResources: new Map()}, false)
+  assert.strictEqual(result.runtime.renderedSurface, null, 'Ownership receipt fabricated submitted geometry')
+  result.renderer.options.onDrawsSubmitted(submitted)
+  assert.strictEqual(result.runtime.renderedSurface, submitted)
+  assert.strictEqual(result.runtime.renderedSurfaceRevision, 1)
+  result.runtime.clearanceSignature = 'previous draw set'
+  result.renderer.options.onDrawsSubmitted(null)
+  assert.strictEqual(result.runtime.renderedSurface, null)
+  assert.strictEqual(result.runtime.renderedSurfaceRevision, 2)
+  assert.strictEqual(result.runtime.clearanceSignature, 'previous draw set',
+    'A draw callback recomputed clearance before the draw transaction finished')
+
   assert.strictEqual(abi.loadedManifest.datasetId, 'globe')
   assert.strictEqual(requests.length, 1)
   assert.strictEqual(requests[0].url,
@@ -917,6 +931,32 @@ async function testWxCancellation() {
   delete global.wx
 }
 
+async function testSubmittedClearanceScheduling() {
+  const abi = new FakeAbi()
+  abi.getRequests = () => []
+  const {runtime, renderer} = await createRuntime({abi})
+  try {
+    await settle(4)
+    const events = []
+    runtime.constrainCamera = () => { events.push(runtime.renderedSurface); return true }
+    runtime.previewCamera = () => events.push('preview')
+    runtime.scheduleRefresh = () => events.push('refresh')
+    const first = {}, latest = {}
+    renderer.options.onDrawsSubmitted(first)
+    renderer.options.onDrawsSubmitted(latest)
+    assert.deepStrictEqual(events, [], 'Clearance changed the camera inside a draw transaction')
+    await settle(4)
+    assert.deepStrictEqual(events, [latest, 'preview', 'refresh'],
+      'Submitted detail did not constrain the camera independently of a native receipt')
+    renderer.options.onDrawsSubmitted(first)
+    renderer.options.onDrawsSubmitted(null)
+    await settle(4)
+    assert.strictEqual(events.length, 3, 'A delayed query used terrain lost with the context')
+    renderer.options.onDrawsSubmitted(latest)
+  } finally { runtime.destroy() }
+  await settle(4)
+}
+
 function testPanProjectionAndClearance() {
   const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
   const ground = require('../../sdk/js/terrain/terra_ground')
@@ -1088,6 +1128,7 @@ function testElevatedViewContract() {
 }
 
 async function main() {
+  await testSubmittedClearanceScheduling()
   testElevatedViewContract()
   await testTerrainQueryOwnership()
   await testContinuousCameraRefresh()

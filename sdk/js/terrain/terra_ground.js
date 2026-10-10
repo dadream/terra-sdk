@@ -61,8 +61,12 @@ function groundModel(resource, surface, draw) {
 
 function surfaceHit(surface, ray, maximumDistance = Infinity) {
   if (!surface || !surface.resources || !surface.indices) return null
-  let hit = null, distance = maximumDistance
+  let hit = null, distance = maximumDistance, backgroundHit = false
   for (const draw of surface.draws) {
+    // Submitted detail precedes stencil-only background coverage, even when
+    // the coarse approximation happens to be higher along this query ray.
+    const background = Boolean(surface.stencil && draw.flags & 1)
+    if (hit && !backgroundHit && background) continue
     const resource = surface.resources.get(draw.resourceId)
     if (!resource) continue
     const model = groundModel(resource, surface, draw)
@@ -83,8 +87,20 @@ function surfaceHit(surface, ray, maximumDistance = Infinity) {
         const q = cross(t, e1), v = dot(direction, q) / determinant
         if (v < -1e-8 || u + v > 1 + 1e-8) continue
         const d = dot(e2, q) / determinant
-        if (d >= 0 && d < distance) {
+        if (d >= 0 && d < (backgroundHit && !background ? maximumDistance : distance)) {
+          if (draw.cells) {
+            const uv = [0, 1].map(axis => [1 - u - v, u, v].reduce((sum, weight, j) =>
+              sum + weight * resource.textureUv[model.faces[f + j] * 2 + axis], 0))
+            let included = false
+            for (let i = 0; i < draw.cells.length; i += 3) {
+              const x = uv[0] * draw.cells[i] + draw.cells[i + 1],
+                y = uv[1] * draw.cells[i] + draw.cells[i + 2]
+              if (x >= -1e-8 && x <= 1 + 1e-8 && y >= -1e-8 && y <= 1 + 1e-8) { included = true; break }
+            }
+            if (!included) continue
+          }
           distance = d
+          backgroundHit = background
           hit = ray.origin.map((value, i) => value + d * direction[i])
         }
       }

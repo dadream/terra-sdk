@@ -330,6 +330,8 @@ class TerraGlobeRuntime {
     this.terrainEpoch = new TerrainEpoch()
     this.presentedFrame = null
     this.presentedSurface = null
+    this.renderedSurface = null
+    this.renderedSurfaceRevision = 0
     this.lastError = ''
     this.cameraAnimation = null
     this.cameraRefreshTimer = null
@@ -387,11 +389,14 @@ class TerraGlobeRuntime {
       onDiagnostic: (kind, detail) => this.diagnostic(kind, detail),
       onContextChange: (event) => this.contextChanged(event),
       onPresented: (sequence) => this.presentMeshFrame(sequence),
+      onDrawsSubmitted: surface => {
+        this.renderedSurface = surface
+        ++this.renderedSurfaceRevision
+        this.frameClock.afterFrame('clearance', () => {
+          if (this.renderedSurface && this.constrainCamera()) { this.previewCamera(); this.scheduleRefresh() }
+        })
+      },
       onSurfaceSubmitted: (surface, partial) => {
-        this.renderedSurface = {draws: surface.draws, resources: surface.meshResources,
-          indices: surface.indices, revision: (this.renderedSurfaceRevision || 0) + 1}
-        this.renderedSurfaceRevision = this.renderedSurface.revision
-        this.clearanceSignature = null
         if (partial) this.meshReceipts.retire(surface.frame.sequence, surface.meshResources)
       },
       createPartitionTask: (this.options.workerUrl &&
@@ -891,7 +896,7 @@ class TerraGlobeRuntime {
       { width: this.budget.physicalWidth, height: this.budget.physicalHeight, fovRadians: this.fovRadians })
     const ray = (x, y) => ground.cameraRay(snapshot, x, y, width, height, this.fovRadians)
     const globe = this.manifest.transform === 'cylindrical'
-    const hit = r => ground.surfaceHit(this.renderedSurface || this.presentedSurface, r) || (globe
+    const hit = r => ground.surfaceHit(this.renderedSurface, r) || (globe
       ? ground.sphereHit(r, this.manifest.radius + (this.camera.targetHeightMeters || 0))
       : (r.direction[2] < -1e-8 ? r.origin.map((v, i) => v - (r.origin[2] - (this.camera.targetHeightMeters || 0)) / r.direction[2] * r.direction[i]) : null))
     const anchor = hit(ray(width / 2, height / 2))
@@ -916,7 +921,7 @@ class TerraGlobeRuntime {
     if (this.manifest.transform !== 'cylindrical') return false
     const signature = [this.camera.longitudeDegrees, this.camera.latitudeDegrees,
       this.camera.distance, this.camera.targetHeightMeters, this.camera.tiltRadians, this.camera.yawRadians,
-      this.presentedSurface && this.presentedSurface.updateState && this.presentedSurface.updateState.meshRevision].join('|')
+      this.renderedSurfaceRevision].join('|')
     if (signature === this.clearanceSignature) return false
     const clearance = this.options.minimumTerrainClearanceMeters === undefined
       ? 2 : finiteNumber(this.options.minimumTerrainClearanceMeters, 'Terrain clearance')
@@ -927,7 +932,7 @@ class TerraGlobeRuntime {
         width: this.budget.physicalWidth, height: this.budget.physicalHeight, fovRadians: this.fovRadians })
       const radius = this.manifest.radius, length = Math.hypot(...snapshot.cameraPosition)
       const up = snapshot.cameraPosition.map(v => v / length)
-      const surface = ground.surfaceHit(this.renderedSurface || this.presentedSurface,
+      const surface = ground.surfaceHit(this.renderedSurface,
         { origin: up.map(v => v * (radius + 100000)), direction: up.map(v => -v) })
       const elevation = surface ? Math.hypot(...surface) - radius : 0
       this.cameraGround = { eyeHeightMeters: length - radius, terrainHeightMeters: elevation,
@@ -1629,7 +1634,6 @@ class TerraGlobeRuntime {
       if (this.cameraPreviewDirty) this.presentedFrame = Object.assign({},
         this.presentedFrame, this.abi.getCameraSnapshot())
       this.presentedSurface = this.meshFrames.presented
-      if (this.constrainCamera()) { this.previewCamera(); this.refreshPending = true }
       if (this.refreshPending) {
         this.refreshPending = false
         this.scheduleRefresh()

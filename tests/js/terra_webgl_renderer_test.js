@@ -530,6 +530,8 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
 }
 
 async function testCoarseGeometryAdmission(workLimited = false) {
+  const ground = require('../../sdk/js/terrain/terra_ground')
+  const snapshots = []
   const canvas = new FakeCanvas(new FakeGl())
   canvas.width = canvas.height = 1024
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
@@ -538,7 +540,8 @@ async function testCoarseGeometryAdmission(workLimited = false) {
       maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
     terrainBoundImagery: false, managedResources: true, geometryCacheBytes: 1024 * 1024,
     maximumTextureEntries: 64, textureCacheBytes: 64 * 611668,
-    maximumTextureRequests: 64, maximumTextureRetries: 0, prefetchTextureAncestors: false
+    maximumTextureRequests: 64, maximumTextureRetries: 0, prefetchTextureAncestors: false,
+    onDrawsSubmitted: value => snapshots.push(value)
   })
   try {
     const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
@@ -559,8 +562,9 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     if (!workLimited) renderer.geometry.maximumBytes = renderer.options.geometryCacheBytes = renderer.geometry.bytes
     renderer.options.workerPlanning = true
     const replacement = Object.assign({}, target, {resourceId: 52})
+    const raised = Object.assign({}, resource, {positions: resource.positions.map((v, i) => i % 3 === 2 ? 0.25 : v)})
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
-      [replacement, coverage], new Map([[52, resource], [53, resource]]), indices, {meshRevision: 2})
+      [replacement, coverage], new Map([[52, raised], [53, resource]]), indices, {meshRevision: 2})
     const allocated = renderer.gl.calls.filter(call => call.name === 'bufferData').length
     if (workLimited) {
       const {GlAllocationBatch, UploadBudget} = require('../../adapters/webgl/gl_allocation')
@@ -599,24 +603,84 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     assert.strictEqual(renderer.displaySurface.renderDraws.length, 0,
       'Coarse admission rebuilt fine partitions before replacement geometry was resident')
     assert(fine.every(key => renderer.textures.protectedKeys.has(key)), 'Old images were released before submission')
-    renderer.render()
+    // Separate command submission from the next allocation batch: only the
+    // coarse mesh is resident at this exact handoff boundary.
+    renderer.renderSurface()
     assert(renderer.stats().quality.geometryCoverageSubmitted > 0)
+    const coarseSurface = renderer.renderedSurface
+    assert(coarseSurface, 'GPU coarse coverage emitted no actual draw snapshot')
+    assert.deepStrictEqual(Array.from(coarseSurface.resources.keys()), [53],
+      'Unuploaded detail leaked into the submitted surface')
+    assert.strictEqual(ground.surfaceHeight(coarseSurface, [0, 0], 0), 0)
     assert.strictEqual(renderer.stats().textures.missingRatio, 0)
     renderer.processUploads(Infinity)
     assert.strictEqual(renderer.missingCurrentGeometryCount(), 0, 'Ready coarse coverage did not unblock geometry admission')
     assert(!renderer.geometryPinnedKeys.has(oldKey))
     assert(renderer.geometry.bytes <= renderer.options.geometryCacheBytes)
     assert.strictEqual(renderer.stats().quality.ready, false)
+    renderer.render()
+    assert.notStrictEqual(renderer.renderedSurface, coarseSurface,
+      'The same candidate did not publish its newly drawn detail')
+    assert.strictEqual(ground.surfaceHeight(renderer.renderedSurface, [0, 0], 0), 0.25)
+    const snapshotCount = snapshots.length, detailed = renderer.renderedSurface
+    renderer.render()
+    assert.strictEqual(snapshots.length, snapshotCount, 'Identical draw sets invalidated surface-bound features')
+    renderer.resetWorker()
+    assert.strictEqual(renderer.renderedSurface, detailed, 'Worker reset discarded still-visible GPU terrain')
+    renderer.contextWasLost()
+    assert.strictEqual(snapshots[snapshots.length - 1], null, 'Context loss retained an apparently rendered surface')
   } finally {renderer.destroy()}
+}
+
+function testSubmittedSurfaceClipping() {
+  const {renderedSurface} = require('../../sdk/js/terrain/rendered_surface')
+  const ground = require('../../sdk/js/terrain/terra_ground')
+  const mesh = z => ({positions: new Float32Array([0,0,z, 10,0,z, 0,10,z, 10,10,z]),
+    textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])})
+  const owner = {indices: new Uint16Array([0,1,2,3]),
+    meshResources: new Map([[1, mesh(10)], [2, mesh(15)], [3, mesh(20)]])}
+  const draw = {geometryKey: 'mesh:1', resourceId: 1, origin: [0,0,0],
+    firstIndex: 0, indexCount: 4, vertexCount: 4, flags: 0, imageryClipCell: true,
+    imageryCellScale: 2, imageryCellOffsetX: -1, imageryCellOffsetY: -1}
+  const submitted = [[draw, true]]
+  const clipped = renderedSurface(null, owner, submitted, false)
+  assert.strictEqual(ground.surfaceHeight(clipped, [7.5,7.5], 0), 10)
+  assert.strictEqual(ground.surfaceHeight(clipped, [2.5,2.5], 0), null,
+    'A not-yet-drawn UV cell returned a candidate height')
+  assert.deepStrictEqual(Array.from(clipped.resources.keys()), [1], 'Unused meshes retained query ownership')
+  assert.strictEqual(renderedSurface(clipped, owner, submitted, false), clipped)
+  const adjacent = Object.assign({}, draw, {imageryCellOffsetX: 0})
+  const joined = renderedSurface(clipped, owner, submitted.concat([[adjacent, true]]), false)
+  assert.strictEqual(joined.draws.length, 1)
+  assert.strictEqual(ground.surfaceHeight(joined, [2.5,7.5], 0), 10)
+  assert.strictEqual(ground.surfaceHeight(joined, [2.5,2.5], 0), null)
+  const whole = renderedSurface(joined, owner, [[draw, false]], false)
+  assert.strictEqual(ground.surfaceHeight(whole, [2.5,2.5], 0), 10,
+    'Height rendering inherited texture-only clipping')
+  const backgrounds = [2,3].map(id => [Object.assign({}, draw, {resourceId: id, geometryKey: 'mesh:' + id, flags: 1}), false])
+  for (const commands of [submitted.concat(backgrounds), backgrounds.concat(submitted)]) {
+    const cut = renderedSurface(null, owner, commands, true)
+    assert.strictEqual(ground.surfaceHeight(cut, [7.5,7.5], 0), 10,
+      'Stencil-only coarse coverage obscured submitted detail')
+    assert.strictEqual(ground.surfaceHeight(cut, [2.5,2.5], 0), 20,
+      'The first coarse hit hid a nearer coarse surface')
+    const depthOnly = renderedSurface(cut, owner, commands, false)
+    assert.strictEqual(ground.surfaceHeight(depthOnly, [7.5,7.5], 0), 20,
+      'Non-stencil rendering ignored the depth-tested coarse surface')
+  }
+  const empty = renderedSurface(whole, owner, [], false)
+  assert.strictEqual(ground.surfaceHeight(empty, [2.5,2.5], 0), null)
+  assert.strictEqual(empty.resources.size, 0)
 }
 
 function testLocalGeometryReplacement(coupled = false, changeGeneration = false) {
   const {patch, surface} = require('./terrain_surface_fixture')
-  const canvas = new FakeCanvas(new FakeGl()), receipts = [], submissions = [], local = []
+  const canvas = new FakeCanvas(new FakeGl()), receipts = [], submissions = [], local = [], snapshots = []
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
     mode: 'height', managedResources: true, geometryCacheBytes: 900,
     urlForTile: () => 'https://tiles.example/0.jpg',
     onPresented: sequence => receipts.push(sequence),
+    onDrawsSubmitted: value => snapshots.push(value),
     onSurfaceSubmitted: (current, partial) => {
       submissions.push(current.draws.map(draw => draw.resourceId))
       if (partial) local.push(Array.from(current.meshResources.keys()))
@@ -647,6 +711,7 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
   try {
     publish(1, old); renderer.render()
     assert.deepStrictEqual(receipts, [1])
+    const previousSurface = renderer.renderedSurface
     publish(2, next)
     if (!coupled && !changeGeneration && renderer.localReplacementSurface) {
       const gl = canvas.gl, drawElements = gl.drawElements
@@ -659,6 +724,7 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
         'Rejected GPU submission committed local ownership')
       assert.deepStrictEqual(submissions, [[51, 52]], 'Rejected partial surface reached ground queries')
       assert.strictEqual(local.length, 0, 'Failed GPU draw emitted a local retirement receipt')
+      assert.strictEqual(renderer.renderedSurface, previousSurface, 'Failed draw changed the query surface')
       gl.drawElements = drawElements; gl.getError = () => 0
       renderer.setDebugOptions({webglErrors: false})
     }
@@ -674,10 +740,9 @@ function testLocalGeometryReplacement(coupled = false, changeGeneration = false)
       'The ready replacement was uploaded but the renderer continued drawing the complete old cut')
       assert(submissions.some(ids => ids.includes(53) && ids.includes(52) && !ids.includes(51) && !ids.includes(54)),
         'An unrelated blocked upload prevented a ready region from replacing its old surface')
-      const submitted = renderer.lastSubmittedSurface
       assert.deepStrictEqual(local, [[53, 52]], 'Local receipt did not describe the actually retained cut')
       const ground = require('../../sdk/js/terrain/terra_ground')
-      const mesh = {draws: submitted.draws, resources: submitted.meshResources, indices: submitted.indices}
+      const mesh = renderer.renderedSurface
       assert(Math.abs(ground.surfaceHeight(mesh, [0.25, 0.25], 0) - 0.1) < 1e-6)
       assert.strictEqual(ground.surfaceHeight(mesh, [0.75, 0.75], 0), 0,
         'The blocked neighbour was reported as already rendered')
@@ -1346,6 +1411,7 @@ function testAsynchronousUploads() {
 }
 
 async function main() {
+  testSubmittedSurfaceClipping()
   testProjectionEnvelope()
   testStandaloneGeometryAdmission()
   testUploadBudget()

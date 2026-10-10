@@ -1254,3 +1254,68 @@ core package is 522,943 bytes under the unchanged 524,288-byte gate. Wasm remain
 `86473bcdee30a819b54e2e6b1161d4e8afe503add0528bd3d957b5bc354b60d3`.
 Evidence is under `viewer_verify_output/gpu_work_budget/`. The overall P0–P4
 upgrade remains in progress; no remote application or data service was deployed.
+
+## Submitted terrain query surfaces
+
+Ground queries now consume a snapshot of issued terrain draws, independently of
+the complete representation used for mesh retirement. The previous callback
+published every candidate mesh when the representation identity changed. During
+a coarse-coverage handoff this could expose detail which was not yet uploaded;
+later detail submission within that same candidate could leave queries stale.
+
+`sdk/js/terrain/rendered_surface.js` retains only CPU resources referenced by the
+submitted draw set, its index buffer, origins and the union of drawn UV cells.
+It preserves identity when that set is unchanged. The WebGL adapter publishes
+the snapshot after command submission and context/debug validation, including
+changes within one candidate. A rejected draw publishes no new query surface.
+`onSurfaceSubmitted` still reports the complete ownership representation for
+local retirement; view culling must not retire meshes needed by a future draw.
+
+`terra_ground.js` intersects only the submitted UV cells. With stencil background
+coverage, submitted detail takes precedence over coarse fallback at the query
+location; uncovered cells use the nearest coarse hit. Without that stencil mode,
+ordinary nearest-hit behavior remains in force. Height rendering does not inherit
+texture-only UV clipping. These are queries against the submitted mesh geometry,
+not framebuffer readback or a guarantee of DEM accuracy or visible raster pixels.
+
+The runtime owns a monotonic draw-surface revision. Ground-bound features and
+camera clearance observe it instead of native frame receipts. Clearance runs as
+a coalesced task after the drawing transaction, so detail submitted within one
+candidate can adjust the camera without awaiting a native receipt or new input.
+A Worker restart
+retains the surface while the old GPU representation is still displayed. Context
+loss invalidates it immediately; a restored surface becomes queryable only after
+submission. `sampleRenderedSurface` no longer falls back to a candidate or a
+complete ownership cut. Independent resident CBDAM height queries are unchanged.
+
+Source contracts cover coarse-to-fine publication within one candidate, stable
+snapshots, clipped-cell unions, multiple overlapping coarse hits, failed draws,
+local retirement and query invalidation. The browser fixture uses different fine
+and coarse heights while delaying a UV partition, so query results can be checked
+against the actual draw boundary. This closes a query/presentation contract; it
+does not remove the upload fence wait, whole-candidate barrier or global imagery
+root readiness dependency. Full ownership accounting and independent navigation
+height demand remain part of the active upgrade plan.
+
+The final source passed the full baseline (unchanged full native build reused),
+SDK/native/Wasm contracts, desktop viewer/nav3d and the release/package gates,
+with no compiler warnings. Real WebGL passed 161 checks in 219.971 seconds,
+including fine height 0 versus coarse height 0.5 in the delayed-cell fixture,
+query/retirement separation, Worker recovery and context loss/restoration.
+The previous committed renderer fails the added coarse-submission contract.
+Core size is 524,279 bytes against the unchanged 524,288-byte limit; Wasm remains
+179,267 bytes with ABI 8 and the preceding SHA-256. This leaves very little
+package headroom; subsequent work must retain the package gate.
+
+After updating the local service, the three eight-second trajectories reported
+zero blank/missing samples and 24/4/12 terrain publications for roam/flight/oblique.
+Selection caught up in 1.948 seconds; imagery converged to 1.1603 px in a further
+18.045 seconds, with terrain still budget limited. Camera-to-submit P95 was
+83.1/53.3/54.5 ms; observed flight upload wait reached 1.006 seconds and sampled
+handoff wait 3.095 seconds. These uncontrolled software-GL results do not prove a
+performance improvement or temporal pixel continuity. Four terrain HTTP 404
+diagnostics remain a separate data/service concern; no retained render,
+allocation, retirement or receipt failures appeared. Evidence is under
+`viewer_verify_output/rendered_surface/`. Test-owned resources were removed;
+the manual service remains active on port 18766 with linger enabled. No remote
+deployment was performed, and the full P0–P4 upgrade is still in progress.

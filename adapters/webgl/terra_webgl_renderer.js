@@ -3,6 +3,7 @@ const { allocateGl, GlAllocationBatch, UploadBudget } = require('./gl_allocation
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const { createReplacementTask } = require('../../sdk/js/terrain/surface_replacement')
+const { renderedSurface } = require('../../sdk/js/terrain/rendered_surface')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
@@ -677,6 +678,7 @@ class TerraWebGlRenderer {
     this.fallbackTexture = null
     this.uploadQueue = []
     this.current = null
+    this.renderedSurface = null
     this.renderDraws = []
     this.coverageDraws = []
     this.geometryCoverageDraws = []
@@ -2330,6 +2332,7 @@ class TerraWebGlRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0))
     this.renderAtmosphere(relative, viewFrame.cameraPosition)
     if (!surface) {
+      this.submitDraws(null)
       this.drawStats = { submitted: 0, queued: this.uploadQueue.length }
       return this.drawStats
     }
@@ -2373,6 +2376,7 @@ class TerraWebGlRenderer {
     const imageryCoverageDraws = this.mode === 'texture' &&
       !targetTexturesReady ? (surface.coverageDraws || []) : []
     let submitted = 0
+    const submittedDraws = []
     const terrainDraws = targetTerrainDraws.concat(geometryCoverageDraws)
       .filter(draw => this.terrainBoundImagery || this.measureDraw(draw).visible)
     if (previewCoverage && stencil) {
@@ -2486,6 +2490,7 @@ class TerraWebGlRenderer {
         gl.drawElements(gl.TRIANGLE_STRIP, draw.indexCount, gl.UNSIGNED_SHORT, draw.firstIndex * 2)
       }
       submitted += 1
+      submittedDraws.push([draw, Boolean(part)])
       if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
     }
     if (previewCoverage && stencil) gl.disable(gl.STENCIL_TEST)
@@ -2501,6 +2506,8 @@ class TerraWebGlRenderer {
       this.drawStats = { submitted: 0, queued: this.uploadQueue.length }
       return this.drawStats
     }
+    this.submitDraws(renderedSurface(this.renderedSurface, surface.current, submittedDraws,
+      Boolean(previewCoverage && stencil)))
     this.presentedCameraVersion = this.cameraVersion
     const changedPresentation = nextPresentedTextures.size !== this.presentedTextures.size ||
       Array.from(nextPresentedTextures.keys()).some(key => !this.presentedTextures.has(key))
@@ -2560,6 +2567,12 @@ class TerraWebGlRenderer {
       this.notifyPresented()
     }
     return this.drawStats
+  }
+
+  submitDraws(surface) {
+    if (this.renderedSurface === surface) return
+    this.renderedSurface = surface
+    if (this.options.onDrawsSubmitted) this.options.onDrawsSubmitted(surface)
   }
 
   recordRender(startedAt) {
@@ -2835,6 +2848,7 @@ class TerraWebGlRenderer {
     }
     if (this.contextLost) return
     this.contextLost = true
+    this.submitDraws(null)
     if (this.pendingUploadBatch) this.pendingUploadBatch.cancel(true)
     this.pendingUploadBatch = null
     this.preparedIndices = null
@@ -2898,6 +2912,7 @@ class TerraWebGlRenderer {
     this.preparedIndices = null
     this.clearReplacement()
     this.lastSubmittedSurface = null
+    this.renderedSurface = null
     if (this.presentation) this.presentation.clear()
     this.partitionGeneration += 1
     this.clearPartitionWork()

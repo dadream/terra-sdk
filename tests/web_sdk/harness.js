@@ -509,9 +509,11 @@
       const target = {resourceId: 1, flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
         texture: {level: 2, matrix: 2, row: 3, column: 4}, origin: [0,0,0],
         firstVertex: 0, vertexCount: 4, firstIndex: 0, indexCount: 4}
-      const root = Object.assign({}, target, {flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
+      const root = Object.assign({}, target, {resourceId: 2, flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
       renderer.setMeshFrame(frame, [target, root], new Map([[1, {resourceId: 1,
         positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+        textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}], [2, {resourceId: 2,
+        positions: new Float32Array([-1,-1,0.5, 1,-1,0.5, -1,1,0.5, 1,1,0.5]),
         textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
         {meshRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('pixel pan fixture', () => {renderer.render(); return renderer.stats().quality.ready}, 10000)
@@ -532,6 +534,18 @@
       renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
         planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
         [{resourceId: 1, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
+      // Draw before the delayed partition's next upload. Query the same UV
+      // cells whose real pixels are checked below, with a different coarse height.
+      renderer.renderSurface()
+      const query = {mode: 'planar', runtime: {renderedSurface: renderer.renderedSurface, renderedSurfaceRevision: 1}}
+      const sampleCell = draw => {
+        const bounds = renderer.partitionCell(draw).bounds
+        return sdk.viewer.TerraViewer.prototype.sampleRenderedSurface.call(query,
+          [bounds.minimumU + bounds.maximumU - 1, bounds.minimumV + bounds.maximumV - 1])
+      }
+      const detailSample = sampleCell(old[0]), coarseSample = sampleCell(old[1])
+      check('pan_submitted_surface_cells', detailSample.heightMeters === 0 && coarseSample.heightMeters === 0.5,
+        JSON.stringify({detailSample, coarseSample}))
       await renderForReadback(renderer)
       renderer.gl.readPixels(x,y,1,1,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,pixel)
       check('pan_retained_pixel', Array.from(pixel).every((v,i) => v === retained[i]),
@@ -569,6 +583,9 @@
       }, 10000)
       check('pan_uv_handover', renderer.stats().quality.renderedDrawCount === draws.length,
         'Coarse coverage retires after compatible UV cells reach the GPU')
+      check('pan_query_ownership', !renderer.renderedSurface.resources.has(2) &&
+        renderer.lastSubmittedSurface.meshResources.has(2),
+        'Submitted queries release hidden coarse meshes while the complete representation retains ownership')
     } finally {
       const gl = renderer.gl
       renderer.destroy()
@@ -1006,9 +1023,12 @@
 
     const failedWorker = runtime.abi
     const oldDisplay = runtime.renderer.displaySurface
+    const oldQuerySurface = runtime.renderedSurface
     failedWorker.worker.onerror({message: 'injected Worker failure'})
     check('worker_failure_preserves_display', runtime.renderer.displaySurface === oldDisplay,
       'Worker termination retains the displayed GPU cut')
+    check('worker_failure_preserves_query_surface', oldQuerySurface && runtime.renderedSurface === oldQuerySurface,
+      'Worker termination retains the actual submitted query surface')
     await waitFor('Worker reconstruction', () => runtime.abi !== failedWorker &&
       !runtime.workerRecovering, 8000)
     const recovered = await waitForRenderedFrame(undefined, 1, progressiveImagery)
@@ -1072,14 +1092,24 @@
 
     const extension = runtime.renderer.gl.getExtension('WEBGL_lose_context')
     check('context_extension', Boolean(extension), 'WEBGL_lose_context is available')
+    const beforeLossRevision = runtime.renderedSurfaceRevision
     extension.loseContext()
     await waitFor('WebGL context loss', () => runtime.state().contextLost, 4000)
+    check('context_loss_query_unavailable', runtime.renderedSurface === null &&
+      runtime.renderedSurfaceRevision > beforeLossRevision &&
+      viewer.sampleRenderedSurface([116.4074,39.9042]).status === 'unavailable',
+      'Lost GPU terrain cannot be sampled through retained candidate meshes')
+    const lossRevision = runtime.renderedSurfaceRevision
     extension.restoreContext()
     await waitFor('WebGL context restore', () => {
       const state = runtime.state()
       return !state.contextLost && state.renderer.draws.submitted >= 4
     }, 8000)
     await waitForRenderedFrame(undefined, 4, { requireStableTerrain: true })
+    check('context_restore_query_surface', runtime.renderedSurface &&
+      runtime.renderedSurfaceRevision > lossRevision &&
+      viewer.sampleRenderedSurface([116.4074,39.9042]).status === 'approximate',
+      'Restored ground queries wait for real draw submission')
     const restored = await capture('context_restored')
     check('context_restore_draw', restored.state.renderer.draws.submitted >= 4,
       `${restored.state.renderer.draws.submitted} draws`)
