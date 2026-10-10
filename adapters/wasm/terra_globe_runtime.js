@@ -688,6 +688,20 @@ class TerraGlobeRuntime {
     }
   }
 
+  async sampleTerrain(u, v) {
+    common.invariant(!this.destroyed && this.abi && !this.abi.destroyed,
+      'Terrain query runtime is unavailable')
+    common.invariant((this.pendingTerrainQueries || 0) < 16, 'Terrain query capacity exceeded')
+    const abi = this.abi
+    this.pendingTerrainQueries = (this.pendingTerrainQueries || 0) + 1
+    try {
+      const sample = await abi.sampleTerrain(u, v)
+      common.invariant(!this.destroyed && this.abi === abi && !abi.destroyed,
+        'Terrain query runtime was replaced')
+      return sample
+    } finally { --this.pendingTerrainQueries }
+  }
+
   normalizeView(view) {
     common.invariant(view && typeof view === 'object', 'ViewState is required')
     common.invariant(!view.schema || view.schema === 'terra.view-state.v1',

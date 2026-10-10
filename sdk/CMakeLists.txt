@@ -58,6 +58,7 @@ add_library(terra_frame STATIC
     src/frame/lod.cpp
     src/frame/mesh.cpp
     src/frame/surface_mesh.cpp
+    src/frame/height_query.cpp
     include/terra/frame/camera.hpp
     include/terra/frame/imagery.hpp
     include/terra/frame/frame_packet.hpp

@@ -13,6 +13,7 @@ const ABI_LAYOUT = {
   viewport: 24,
   camera: 32,
   cameraSnapshot: 160,
+  terrainSample: 64,
   key: 16,
   texture: 16,
   request: 24,
@@ -97,6 +98,7 @@ class TerraAbi {
       viewport: 'terra_sizeof_viewport_v1',
       camera: 'terra_sizeof_camera_v1',
       cameraSnapshot: 'terra_sizeof_camera_snapshot_v1',
+      terrainSample: 'terra_sizeof_terrain_sample_v1',
       key: 'terra_sizeof_patch_key_v1',
       texture: 'terra_sizeof_texture_node_v3',
       request: 'terra_sizeof_request_v1',
@@ -697,6 +699,24 @@ class TerraAbi {
     } finally {
       this.free(pointer)
     }
+  }
+
+  sampleTerrain(u, v) {
+    const pointer = this.alloc(this.layout.terrainSample)
+    try {
+      let view = this.module.refreshMemory().dataView
+      view.setUint32(pointer, this.layout.terrainSample, true)
+      requireStatus(this.module.call('terra_sample_terrain',
+        this.context, u, v, pointer), 'terra_sample_terrain')
+      view = this.module.refreshMemory().dataView
+      const available = view.getUint32(pointer + 8, true) !== 0
+      return {status: available ? 'available' : 'unavailable', source: 'cbdam-cache',
+        heightMeters: available ? view.getFloat64(pointer + 40, true) : null,
+        sampleSpacingMeters: available ? view.getFloat64(pointer + 48, true) : null,
+        level: available ? view.getUint32(pointer + 16, true) : null,
+        dataLevel: available ? view.getUint32(pointer + 32, true) : null,
+        revision: readU64(view, pointer + 56)}
+    } finally { this.free(pointer) }
   }
 
   getCameraSnapshot() {

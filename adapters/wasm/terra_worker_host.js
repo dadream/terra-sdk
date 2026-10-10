@@ -276,7 +276,7 @@ class TerrainWorkerHost {
     }
     if (message.type === 'call') {
       const allowed = ['loadManifest', 'setPlanarLevel', 'submitRecord', 'failRecord',
-        'noDataRecord', 'retryRecord', 'computeAtmosphere']
+        'noDataRecord', 'retryRecord', 'computeAtmosphere', 'sampleTerrain']
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
         this.clearPartitions()

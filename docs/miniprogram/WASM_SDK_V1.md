@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 5 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 6 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -92,7 +92,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 5; older binaries are rejected.
+This development release requires ABI 6; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -311,3 +311,11 @@ Evidence is under `viewer_verify_output/imagery_{baseline,desktop,web}_repair.lo
 `imagery_repair_deployed/result.html.acceptance.json`. Test browsers, profiles,
 temporary servers and display containers were closed; the manual service is
 retained. No application or data service was deployed to server 49.
+
+ABI 6 adds `terra_sample_terrain` and `terra_terrain_sample_v1` (64 bytes).
+The query reads the finest resident CBDAM height fragment at dataset coordinates
+without a render frame, cache pins, network requests or terrain advancement.
+Unavailable coverage is an ordinary result; real-data level and horizontal
+sample spacing remain unchanged through zero-residual synthesis. Height revision
+identifies the cache state, independently of published frame sequence. Worker
+queries use the normal bounded-work queue and do not outrank model receipts.

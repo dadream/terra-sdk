@@ -3,6 +3,7 @@
 #include <terra/frame/camera.hpp>
 #include <terra/frame/lod.hpp>
 #include <terra/frame/surface_mesh.hpp>
+#include <terra/frame/height_query.hpp>
 #include <terra/core/wmts.hpp>
 
 #include <cmath>
@@ -121,7 +122,73 @@ void verify_height_surface(
 
 }  // namespace
 
+void verify_height_queries() {
+  using namespace terra;
+  const double g = core::grid_coordinate_max;
+  const core::bounds2d bounds({{10.0, 20.0}}, {{110.0, 220.0}});
+  auto expected = [g](const core::vector3d& p) {
+    return 100.0 + 160.0 * p[0] / g + 80.0 * p[1] / g + 40.0 * p[2] / g;
+  };
+  auto fragment = [&](const core::grid_diamond& diamond, std::size_t f) {
+    codec::height_fragment h;
+    h.dimension = 4U;
+    const auto& a = diamond.corner((1U + 2U * f) % 4U);
+    const auto& b = diamond.corner((2U + 2U * f) % 4U);
+    const auto& c = diamond.corner((2U * f) % 4U);
+    for (std::uint32_t y = 0; y <= 4; ++y) {
+      for (std::uint32_t x = 0; x <= 4 - y; ++x) {
+        core::vector3d point;
+        for (std::size_t i = 0; i < 3; ++i) {
+          point[i] = a[i] + (double(b[i]) - a[i]) * x / 4.0 +
+                           (double(c[i]) - a[i]) * y / 4.0;
+        }
+        h.values.push_back(static_cast<std::int32_t>(std::lround(expected(point))));
+      }
+    }
+    return h;
+  };
+  const auto roots = core::cylindrical_roots();
+  // Includes poles, antimeridian, face edges, vertices and both cell triangles.
+  for (double lon = -180.0; lon <= 180.0; lon += 15.0) {
+    for (double lat = -90.0; lat <= 90.0; lat += 15.0) {
+      const auto point = frame::height_query_grid(lon, lat, true, bounds);
+      unsigned found = 0;
+      for (const auto& root : roots) for (std::size_t f = 0; f < 2; ++f) {
+        double height = 0.0;
+        if (frame::sample_height_fragment(root, f, fragment(root, f), point, height)) {
+          ++found;
+          expect(std::abs(height - expected(point)) < 1e-8, "globe height interpolation/orientation mismatch");
+        }
+      }
+      expect(found != 0, "globe query has a root coverage hole");
+    }
+  }
+  const auto root = core::planar_root();
+  for (double u = 10.0; u <= 110.0; u += 2.5) {
+    for (double v = 20.0; v <= 220.0; v += 5.0) {
+      const auto point = frame::height_query_grid(u, v, false, bounds);
+      bool found = false;
+      for (std::size_t f = 0; f < 2; ++f) {
+        double height;
+        if (frame::sample_height_fragment(root, f, fragment(root, f), point, height)) {
+          found = true;
+          expect(std::abs(height - expected(point)) < 1e-8, "planar height interpolation mismatch");
+        }
+      }
+      expect(found, "planar query has a coverage hole");
+    }
+  }
+  double height;
+  expect(!frame::sample_height_fragment(root, 0, fragment(root, 0), {{0, 0, -g}}, height),
+         "query projected an unrelated grid plane onto the fragment");
+  expect(!frame::sample_height_fragment(root, 0, fragment(root, 0), {{2*g, 0, g}}, height),
+         "query returned a nearest vertex outside coverage");
+  expect(std::abs(frame::height_sample_spacing(root, 0, 4, false, bounds, 0) -
+                  std::hypot(100.0, 200.0) / 4) < 1e-8, "sample spacing is not in dataset metres");
+}
+
 int main() {
+  verify_height_queries();
   const terra::frame::camera_snapshot camera = default_camera();
   const terra::core::global_geodetic_wmts_selector selector(0, 2);
   const terra::frame::lod_cut root_cut =

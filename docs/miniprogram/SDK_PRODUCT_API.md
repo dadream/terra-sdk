@@ -55,8 +55,23 @@ viewer.interaction.cancel()
 `featureId` 获取业务数据，并用 WXML 或受控 `rich-text` 展示；SDK 不接收 HTML。
 
 `setRoute()` 只维护一条实线。`getRouteView()` 返回推荐 ViewState，不修改相机。
-`sampleSurface()` 返回 `unavailable|approximate|ready`、高度和 revision；
-refinement 后会发出 `surfacechange`。
+`sampleRenderedSurface()` 对当前显示三角形求交，返回 `unavailable|approximate`、
+高度和显示 revision；没有局部覆盖时高度为 `null`。贴地 POI/路线使用这条链路，
+refinement 后会发出 `surfacechange`。显示网格不能证明原始地形数据精度，因此不会返回 `ready`。
+
+`await viewer.sampleTerrain([longitude, latitude])`（planar 为 `[x,y]`）读取 CBDAM
+已重建的高程缓存，独立于显示网格、相机和 GPU。返回 `available|unavailable`、
+`source: 'cbdam-cache'`、`heightMeters`、`level`、`dataLevel`、`sampleSpacingMeters`
+和高程缓存 `revision`；没有覆盖时高度、层级和间距均为 `null`。
+`level` 是 CBDAM 地形重建层级（不是影像四叉树层级），`dataLevel` 是真实数据层级；缺失细节的零残差细分不会提高
+后者或缩小原始采样间距。高度使用 CBDAM 格点三角形插值，不是最近顶点。
+间距是水平采样间距的保守值，不是垂直误差或最高可用数据精度保证。
+
+查询不下载数据、不改变 LOD、不发布帧，也不锁住缓存。每个 runtime 最多允许
+16 个待完成查询，超限、销毁或 Worker 被替换时以 `terrain_query_failed` 拒绝；
+非法输入以 `invalid_coordinate` 拒绝（数据范围错误由 runtime 拒绝）。
+这是驻留数据查询，不是按需 DEM 下载接口。飞行路径预取及行人相机对查询的
+持续需求管理仍属后续工作。开发期已移除原 `sampleSurface()` 接口。
 
 ## Sky And Atmosphere
 
@@ -130,7 +145,7 @@ WMTS 的 `matrix_ids` 可指定外部字符串矩阵标识，缺省使用层级�
 默认全球图源为 2×1 根、256 像素瓦片。内部深度 d 对应此图源层级 d+1；源层级0
 的两张图片可共享覆盖八个内部根。当粗图满足 SSE 时直接使用粗图，无需请求完整祖先链。
 
-SDK C ABI 当前为5。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。
+SDK C ABI 当前为6。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。
 
 ## Performance observation
 

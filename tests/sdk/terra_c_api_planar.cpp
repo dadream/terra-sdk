@@ -136,6 +136,14 @@ int main(int argc, char** argv) {
     require_ok(terra_update(context.get(), 0.005F),
                "terra_update planar initial");
 
+    terra_terrain_sample_v1 query{};
+    query.struct_size = sizeof(query);
+    require(terra_sizeof_terrain_sample_v1() == 64U, "terrain query ABI size changed");
+    require_ok(terra_sample_terrain(context.get(), 512.5, 512.5, &query), "empty terrain query");
+    require(!query.available, "query claimed coverage without heights");
+    require(terra_sample_terrain(context.get(), -1.0, 512.5, &query) == TERRA_STATUS_INVALID_ARGUMENT,
+            "query admitted coordinates outside the dataset");
+
     terra_frame_v1 initial{};
     initial.struct_size = sizeof(initial);
     require_ok(terra_get_frame(context.get(), &initial),
@@ -220,6 +228,30 @@ int main(int argc, char** argv) {
                                  value <= 1.0001F;
                         }),
             "planar texture coordinates are invalid");
+    // Compare interpolated centroids against the real decoded planar mesh.
+    // Queries must not publish a frame or require its position-buffer lifetime.
+    for (const auto& draw : draws) {
+      for (std::size_t i = 0U; i + 2U < indices.size(); i += 59U) {
+        const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
+        if (a == b || a == c || b == c) continue;
+        double u = 0, v = 0, z = 0;
+        for (const auto vertex : {a, b, c}) {
+          const auto offset = (draw.first_vertex + vertex) * 3U;
+          u += (positions[offset] + draw.origin[0]) / 3.0;
+          v += (positions[offset + 1] + draw.origin[1]) / 3.0;
+          z += (positions[offset + 2] + draw.origin[2]) / 3.0;
+        }
+        require_ok(terra_sample_terrain(context.get(), u, v, &query), "real terrain query");
+        require(query.available && query.key.level == 1U && query.data_level == 1U &&
+                query.sample_spacing_metres > 0 && std::abs(query.height_metres - z) < 0.0001,
+                "query differs from decoded triangle or loses real data provenance");
+      }
+    }
+    terra_frame_v1 after_queries{};
+    after_queries.struct_size = sizeof(after_queries);
+    require_ok(terra_get_frame(context.get(), &after_queries), "frame after terrain queries");
+    require(after_queries.sequence == frame.sequence, "terrain query published a frame");
+
     float minimum_height = std::numeric_limits<float>::max();
     float maximum_height = std::numeric_limits<float>::lowest();
     for (std::size_t index = 2U; index < positions.size(); index += 3U) {

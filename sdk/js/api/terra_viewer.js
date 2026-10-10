@@ -1,5 +1,6 @@
 const { ImageryAdapter, createTmsImagerySource, createWmtsImagerySource } = require('../imagery/terra_imagery_adapter')
 const common = require('../core/terra_globe_common')
+const ground = require('../terrain/terra_ground')
 const { TerraInteractionController } = require(
   '../interaction/terra_interaction_controller')
 const { TerraCameraMotionController } = require('../camera/terra_camera_motion')
@@ -538,84 +539,44 @@ class TerraViewer {
     this.updateRendererOverlays()
   }
 
-  surfaceSamples() {
-    const frame = this.runtime.presentedFrame || this.runtime.lastFrame
-    const surface = this.runtime.presentedSurface || this.runtime.lastSurface
-    if (!frame || !surface || (!surface.positions && !surface.resources) || !surface.draws.length) {
-      return []
-    }
-    if (this.surfaceCache && this.surfaceCache.sequence === frame.sequence) {
-      return this.surfaceCache.samples
-    }
-    const samples = []
-    const maximum = 4096
-    const total = surface.draws.reduce((count, draw) => count + draw.vertexCount, 0)
-    const stride = Math.max(1, Math.ceil(total / maximum))
-    surface.draws.forEach((draw) => {
-      const resource = surface.resources && surface.resources.get(draw.resourceId)
-      const positions = resource ? resource.positions : surface.positions
-      const first = resource ? 0 : draw.firstVertex
-      for (let local = 0; local < draw.vertexCount; local += stride) {
-        const index = (first + local) * 3
-        samples.push([
-          positions[index] + draw.origin[0],
-          positions[index + 1] + draw.origin[1],
-          positions[index + 2] + draw.origin[2]
-        ])
+  async sampleTerrain(value) {
+    const input = viewerCall('invalid_coordinate', () => coordinate(value, 'Terrain coordinate'))
+    try {
+      common.invariant(!this.destroyed, 'Viewer is destroyed')
+      return await this.runtime.sampleTerrain(input[0], input[1])
+    } catch (error) { throw viewerError('terrain_query_failed', error) }
+  }
+
+  sampleRenderedSurface(value) {
+    if (this.destroyed) throw new TerraViewerError('surface_query_failed', 'Viewer is destroyed')
+    return viewerCall('invalid_coordinate', () => {
+      const input = coordinate(value, 'Surface coordinate')
+      if (this.mode === 'globe') common.invariant(input[0] >= -180 && input[0] <= 180 &&
+        input[1] >= -90 && input[1] <= 90, 'Surface coordinate is outside globe bounds')
+      const frame = this.runtime.presentedFrame
+      const surface = this.runtime.presentedSurface
+      if (!this.surfaceCache || this.surfaceCache.surface !== surface) {
+        this.surfaceCache = {surface, samples: new Map()}
       }
+      const key = `${input[0]},${input[1]}`
+      let height = this.surfaceCache.samples.get(key)
+      if (height === undefined) {
+        height = ground.surfaceHeight(surface, input,
+          this.mode === 'globe' ? this.runtime.manifest.radius : 0)
+        if (this.surfaceCache.samples.size >= MAXIMUM_ROUTE_POINTS + MAXIMUM_POIS) {
+          this.surfaceCache.samples.clear()
+        }
+        this.surfaceCache.samples.set(key, height)
+      }
+      return {status: height === null ? 'unavailable' : 'approximate',
+        heightMeters: height, revision: frame ? frame.sequence : 0}
     })
-    this.surfaceCache = { sequence: frame.sequence, samples }
-    return samples
-  }
-
-  sampleSurface(value) {
-    return viewerCall('invalid_coordinate', () =>
-      this.sampleSurfaceUnchecked(value))
-  }
-
-  sampleSurfaceUnchecked(value) {
-    const input = coordinate(value, 'Surface coordinate')
-    const samples = this.surfaceSamples()
-    const frame = this.runtime.presentedFrame || this.runtime.lastFrame
-    if (!samples.length || !frame) {
-      return { status: 'unavailable', heightMeters: 0, revision: 0 }
-    }
-    let nearest = null
-    let nearestDistance = Number.POSITIVE_INFINITY
-    if (this.mode === 'planar') {
-      samples.forEach((sample) => {
-        const distance = Math.pow(sample[0] - input[0], 2) +
-          Math.pow(sample[1] - input[1], 2)
-        if (distance < nearestDistance) {
-          nearestDistance = distance
-          nearest = sample[2]
-        }
-      })
-    } else {
-      const target = globeWorld([input[0], input[1], 0], 1)
-      samples.forEach((sample) => {
-        const length = Math.hypot(sample[0], sample[1], sample[2]) || 1
-        const dot = target[0] * sample[0] / length +
-          target[1] * sample[1] / length + target[2] * sample[2] / length
-        const distance = 1 - dot
-        if (distance < nearestDistance) {
-          nearestDistance = distance
-          nearest = length - this.runtime.manifest.radius
-        }
-      })
-    }
-    return {
-      status: frame.requestCount || frame.failedRecordCount
-        ? 'approximate' : 'ready',
-      heightMeters: nearest || 0,
-      revision: frame.sequence
-    }
   }
 
   resolvedCoordinate(value, altitudeMode) {
     const result = value.slice()
     if (altitudeMode === 'surface') {
-      const sample = this.sampleSurface(result)
+      const sample = this.sampleRenderedSurface(result)
       if (sample.status === 'unavailable') return { coordinate: result, sample }
       result[2] = sample.heightMeters + result[2]
       return { coordinate: result, sample }
@@ -863,6 +824,7 @@ class TerraViewer {
   destroy() {
     if (this.destroyed) return
     this.destroyed = true
+    this.surfaceCache = null
     this.interactionController.destroy()
     if (this.motionController) this.motionController.destroy()
     this.events.clear()

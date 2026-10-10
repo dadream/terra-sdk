@@ -99,7 +99,7 @@ ctest --test-dir build --output-on-failure
 
 ## SDK Status
 
-The repository provides a platform-neutral C++14 SDK, C ABI version 1, a
+The repository provides a platform-neutral C++14 SDK, C ABI version 6, a
 reproducible Wasm build, a versioned terrain service, a WebGL 1 renderer, and a
 Mini Program integration sample. Desktop viewer/nav3d remain frozen downstream
 oracles rather than SDK dependencies. See `docs/SDK_RELEASE.md` and

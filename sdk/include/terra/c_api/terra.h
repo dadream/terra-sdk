@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 5U
+#define TERRA_C_API_VERSION 6U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -80,6 +80,19 @@ typedef struct terra_patch_key_v1 {
   int32_t j;
   int32_t k;
 } terra_patch_key_v1;
+
+typedef struct terra_terrain_sample_v1 {
+  uint32_t struct_size;
+  uint32_t api_version;
+  uint32_t available;
+  uint32_t fragment;
+  terra_patch_key_v1 key;
+  uint32_t data_level; /* finest real residual; synthesis does not improve it */
+  uint32_t reserved;
+  double height_metres;
+  double sample_spacing_metres; /* horizontal bound, not vertical accuracy */
+  uint64_t height_revision;
+} terra_terrain_sample_v1;
 
 typedef struct terra_texture_node_v3 {
   uint32_t level;
@@ -155,7 +168,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 5. */
+/* Incremental update record layout; independently versioned within ABI 6. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -356,6 +369,13 @@ terra_status terra_advance_terrain(terra_context* context, float lod_threshold,
                                   const terra_update_budget_v2* budget,
                                   terra_update_state_v2* progress);
 float terra_get_terrain_error(const terra_context* context);
+uint32_t terra_sizeof_terrain_sample_v1(void);
+/* Finest resident reconstructed height at u/v (degrees for cylindrical,
+ * dataset coordinates for planar). No I/O, mesh publication, cache pinning or
+ * LOD mutation. available=0 is a successful query with no resident coverage.
+ * Available samples are interpolations, not guaranteed full dataset precision. */
+terra_status terra_sample_terrain(const terra_context* context, double u, double v,
+                                  terra_terrain_sample_v1* sample);
 uint32_t terra_get_no_data_count(const terra_context* context);
 terra_status terra_get_update_state(const terra_context* context,
                                     terra_update_state_v2* state);

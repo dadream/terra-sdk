@@ -1004,7 +1004,24 @@ async function testContinuousCameraRefresh() {
   } finally { runtime.destroyed = true; runtime.cancelCameraRefresh() }
 }
 
+async function testTerrainQueryOwnership() {
+  const runtime = {destroyed: false, abi: {sampleTerrain: () => new Promise(resolve => resolvers.push(resolve))}}
+  const resolvers = []
+  const query = runtimeModule.TerraGlobeRuntime.prototype.sampleTerrain
+  const requests = Array.from({length: 16}, () => query.call(runtime, 0, 0))
+  await assert.rejects(query.call(runtime, 0, 0), /capacity/)
+  resolvers.splice(0).forEach(resolve => resolve({status: 'available'}))
+  await Promise.all(requests)
+  assert.strictEqual(runtime.pendingTerrainQueries, 0)
+  const stale = query.call(runtime, 0, 0)
+  runtime.abi = {}
+  resolvers.pop()({status: 'available'})
+  await assert.rejects(stale, /replaced/)
+  assert.strictEqual(runtime.pendingTerrainQueries, 0)
+}
+
 async function main() {
+  await testTerrainQueryOwnership()
   await testContinuousCameraRefresh()
   await testWorkerRecoverySchedulesTerrain()
   await testImageryContinuationSurvivesAdmissionChanges()

@@ -134,7 +134,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 5,
+    check('wasm_abi', module.exports.terra_abi_version() === 6,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -288,7 +288,7 @@
       schema: 'terra.web-sdk.planar-evidence.v1',
       passed: checks.every((entry) => entry.passed),
       durationMs: Math.round(performance.now() - startedAt),
-      sdk: { abiVersion: 5, wasmBytes: wasm.byteLength, datasetId: 'ps-1k' },
+      sdk: { abiVersion: 6, wasmBytes: wasm.byteLength, datasetId: 'ps-1k' },
       requests: Array.from(requestCounts.entries()),
       checks,
       captures: captures.map((item) => ({

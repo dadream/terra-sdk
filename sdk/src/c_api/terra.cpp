@@ -8,6 +8,7 @@
 #include <terra/core/wmts.hpp>
 #include <terra/frame/camera.hpp>
 #include <terra/frame/frame_packet.hpp>
+#include <terra/frame/height_query.hpp>
 #include <terra/frame/imagery.hpp>
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
@@ -91,6 +92,8 @@ struct terra_height : terra::codec::height_diamond {
   double maximum_height = 0.0;
   bool range_valid = false;
   std::array<std::uint64_t, 2U> content_revision{{0U, 0U}};
+  std::array<std::uint32_t, 2U> data_level{{0U, 0U}};
+  std::array<double, 2U> data_spacing{{0.0, 0.0}};
   terra_height& operator=(terra::codec::height_diamond&& value) {
     terra::codec::height_diamond::operator=(std::move(value));
     range_valid = false;
@@ -619,6 +622,14 @@ void update_height_range(terra_context& context, const terra_patch_key_v1& key) 
   }
 }
 
+double query_spacing(const terra_context& context,
+                     const terra::core::grid_diamond& diamond, std::size_t fragment) {
+  const auto& m = context.manifest;
+  return terra::frame::height_sample_spacing(diamond, fragment, m.patch_dimension,
+      m.transform == TERRA_TRANSFORM_CYLINDRICAL,
+      terra::core::bounds2d({{m.minimum_u, m.minimum_v}}, {{m.maximum_u, m.maximum_v}}), m.radius);
+}
+
 terra_status prepare_terrain_heights(
     terra_context& context, const terra::frame::lod_cut& cut) {
   context.height_build_count = 0U;
@@ -652,6 +663,9 @@ terra_status prepare_terrain_heights(
       }
       heights[key] = std::move(root);
       heights[key].diamond = to_diamond(request.patch);
+      for (std::size_t f = 0U; f < 2U; ++f) {
+        heights[key].data_spacing[f] = query_spacing(context, heights[key].diamond, f);
+      }
       update_height_range(context, key);
       ++context.height_build_count;
       continue;
@@ -738,6 +752,10 @@ terra_status prepare_terrain_heights(
           child_height.content_revision[child_fragment] = context.height_revision + 1U;
         }
         child_height.diamond = child;
+        child_height.data_level[child_fragment] = procedural
+            ? parent->second.data_level[parent_fragment] : child_key.level;
+        child_height.data_spacing[child_fragment] = procedural
+            ? parent->second.data_spacing[parent_fragment] : query_spacing(context, child, child_fragment);
         child_height.dimension = refinement.dimension;
         child_height.fragment_mask |=
             std::uint8_t(1U) << child_fragment;
@@ -2287,6 +2305,49 @@ float terra_get_terrain_error(const terra_context* context) {
   if (context) for (const auto& patch : context->patches)
     if (patch.visible) error = std::max(error, patch.priority);
   return error;
+}
+
+std::uint32_t terra_sizeof_terrain_sample_v1(void) {
+  return static_cast<std::uint32_t>(sizeof(terra_terrain_sample_v1));
+}
+
+terra_status terra_sample_terrain(const terra_context* context, double u, double v,
+                                  terra_terrain_sample_v1* sample) {
+  if (!context || !valid_input(sample) || !std::isfinite(u) || !std::isfinite(v))
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid terrain query");
+  if (!context->manifest_loaded)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "terrain query requires a manifest");
+  const auto& m = context->manifest;
+  const bool globe = m.transform == TERRA_TRANSFORM_CYLINDRICAL;
+  if (u < (globe ? -180.0 : m.minimum_u) || u > (globe ? 180.0 : m.maximum_u) ||
+      v < (globe ? -90.0 : m.minimum_v) || v > (globe ? 90.0 : m.maximum_v))
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "terrain query outside dataset coordinates");
+  const auto point = terra::frame::height_query_grid(u, v, globe,
+      terra::core::bounds2d({{m.minimum_u, m.minimum_v}}, {{m.maximum_u, m.maximum_v}}));
+  terra_terrain_sample_v1 result{};
+  result.struct_size = sizeof(result);
+  result.api_version = TERRA_C_API_VERSION;
+  result.height_revision = context->height_revision;
+  // This scan is bounded by the existing height-cache capacity. No render
+  // arrays are constructed, transferred or retained for a query.
+  for (const auto& entry : context->heights) {
+    if (result.available && entry.first.level <= result.key.level) continue;
+    for (std::size_t f = 0U; f < 2U; ++f) {
+      double height = 0.0;
+      const auto& h = entry.second;
+      if (!h.has_fragment(f) || !terra::frame::sample_height_fragment(
+          h.diamond, f, h.fragments[f], point, height)) continue;
+      result.available = 1U;
+      result.fragment = static_cast<std::uint32_t>(f);
+      result.key = entry.first;
+      result.height_metres = height * m.height_scale_factor;
+      result.data_level = h.data_level[f];
+      result.sample_spacing_metres = h.data_spacing[f];
+      break;
+    }
+  }
+  *sample = result;
+  return succeed(context);
 }
 
 std::uint32_t terra_get_no_data_count(const terra_context* context) {

@@ -53,15 +53,15 @@ class FakePlanarRuntime {
       cameraPosition: [0, 0, 10]
     }
     this.lastSurface = {
-      draws: [{ firstVertex: 0, vertexCount: 3, origin: [0, 0, 0] }],
-      positions: new Float32Array([
-        -1, -1, 10,
-        0, 0, 20,
-        1, 1, 30
-      ]),
-      textureUv: new Float32Array(6),
-      indices: new Uint16Array(0)
+      draws: [{resourceId: 1, firstIndex: 0, indexCount: 6, vertexCount: 4, origin: [0, 0, 0]}],
+      resources: new Map([[1, {
+        positions: new Float32Array([-1,-1,10, 1,-1,20, 1,1,30, -1,1,20]),
+        textureUv: new Float32Array([0,0, 1,0, 1,1, 0,1])
+      }]]),
+      indices: new Uint16Array([0,1,2, 0,2,3])
     }
+    this.presentedFrame = this.lastFrame
+    this.presentedSurface = this.lastSurface
     this.renderer = new FakeRenderer()
     this.view = {
       schema: 'terra.view-state.v1',
@@ -218,7 +218,7 @@ function testPoisRouteAndSurface() {
   ])
   assert.strictEqual(viewer.projectedPois.length, 2)
   assert.strictEqual(viewer.projectedPois[0].id, 'center')
-  assert.strictEqual(viewer.projectedPois[1].surfaceStatus, 'ready')
+  assert.strictEqual(viewer.projectedPois[1].surfaceStatus, 'approximate')
   assert(positions.length >= 2)
   const picked = viewer.pickPoi({ x: 50, y: 50 })
   assert.strictEqual(picked.featureId, 'center')
@@ -235,12 +235,27 @@ function testPoisRouteAndSurface() {
     id: 'too-many', coordinate: [0, 0]
   })), /at most 256/)
 
-  const ready = viewer.sampleSurface([0, 0, 0])
-  assert.strictEqual(ready.status, 'ready')
+  const display = runtime.presentedSurface
+  runtime.presentedSurface = null
+  assert.strictEqual(viewer.sampleRenderedSurface([0, 0]).status, 'unavailable',
+    'A candidate must not masquerade as an already displayed surface')
+  runtime.presentedSurface = Object.assign({}, display, {
+    draws: display.draws.concat({resourceId: 2, firstIndex: 0, indexCount: 0, origin: [0,0,0]}),
+    resources: new Map([...display.resources, [2, {positions: new Float32Array(0), textureUv: new Float32Array(0)}]])
+  })
+  assert.strictEqual(viewer.sampleRenderedSurface([0,0]).heightMeters, 20,
+    'An empty draw must not hide coverage provided by another mesh')
+  runtime.presentedSurface = display
+  const ready = viewer.sampleRenderedSurface([0, 0, 0])
+  assert.strictEqual(ready.status, 'approximate')
   assert.strictEqual(ready.heightMeters, 20)
+  assert.strictEqual(viewer.sampleRenderedSurface([0.2, 0.3]).heightMeters, 22.5,
+    'Surface query must interpolate a triangle, not choose a nearest vertex')
+  assert.strictEqual(viewer.sampleRenderedSurface([2, 2]).status, 'unavailable',
+    'A distant vertex must not fabricate coverage')
   runtime.lastFrame.requestCount = 1
   viewer.surfaceCache = null
-  assert.strictEqual(viewer.sampleSurface([0, 0, 0]).status, 'approximate')
+  assert.strictEqual(viewer.sampleRenderedSurface([0, 0, 0]).status, 'approximate')
   runtime.lastFrame.requestCount = 0
   assert.throws(() => viewer.getRouteView(),
     (error) => error.code === 'route_unavailable')
@@ -322,12 +337,38 @@ function testPoisRouteAndSurface() {
   assert.strictEqual(runtime.renderer.overlays.slice(-1)[0].points.length, 0)
   viewer.destroy()
   assert.strictEqual(runtime.destroyed, true)
+  assert.strictEqual(viewer.surfaceCache, null, 'Destroyed viewer retained a display mesh through query cache')
+  assert.throws(() => viewer.sampleRenderedSurface([0, 0]), error => error.code === 'surface_query_failed')
 }
 
-function main() {
+async function testResidentQueries() {
+  const runtime = new FakePlanarRuntime()
+  const viewer = new viewerModule.TerraViewer(runtime, {})
+  const expected = {status: 'available', source: 'cbdam-cache', heightMeters: 81.25,
+    sampleSpacingMeters: 30, level: 8, dataLevel: 6, revision: 11}
+  runtime.sampleTerrain = async (u, v) => {
+    assert.deepStrictEqual([u, v], [25, 30])
+    return expected
+  }
+  runtime.lastSurface = null
+  runtime.presentedSurface = null
+  assert.deepStrictEqual(await viewer.sampleTerrain([25, 30]), expected,
+    'Resident data query must not depend on the display mesh')
+  viewer.mode = 'globe'
+  runtime.manifest.radius = 10
+  runtime.presentedSurface = new FakePlanarRuntime().presentedSurface
+  assert.strictEqual(viewer.sampleRenderedSurface([180, 0]).status, 'unavailable',
+    'A back-side triangle cannot provide local globe coverage')
+  await assert.rejects(viewer.sampleTerrain([NaN, 0]), error => error.code === 'invalid_coordinate')
+  viewer.destroy()
+  await assert.rejects(viewer.sampleTerrain([25, 30]), error => error.code === 'terrain_query_failed')
+}
+
+async function main() {
+  await testResidentQueries()
   testProjectionHelpers()
   testPoisRouteAndSurface()
   console.log('Mini Program TerraViewer product facade tests passed.')
 }
 
-main()
+main().catch(error => { console.error(error); process.exitCode = 1 })

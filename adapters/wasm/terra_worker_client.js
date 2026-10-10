@@ -132,6 +132,7 @@ class TerrainWorkerClient {
   failRecord(kind, key) { this.command('failRecord', kind, key) }
   retryRecord(kind, key) { this.command('retryRecord', kind, key) }
   computeAtmosphere(options) { return this.call('computeAtmosphere', options) }
+  sampleTerrain(u, v) { return this.call('sampleTerrain', u, v) }
   getCameraSnapshot() {
     return cameraSnapshot(this.manifest, Object.assign({}, this.camera, this.target), this.viewport)
   }

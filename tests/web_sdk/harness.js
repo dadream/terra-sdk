@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 5,
+    check('wasm_abi', module.exports.terra_abi_version() === 6,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -570,7 +570,7 @@
         contextRecoveryExtension: contextExtension
       },
       sdk: {
-        abiVersion: 5,
+        abiVersion: 6,
         wasmBytes: wasmByteLength,
         datasetId: runtime.state().datasetId
       },
@@ -674,6 +674,11 @@
       'Terrain selection and imagery planning execute in the Worker')
 
     await waitForRenderedFrame(undefined, 4)
+    const terrainSample = await viewer.sampleTerrain([116.4074, 39.9042])
+    check('resident_terrain_query', terrainSample.status === 'available' &&
+      terrainSample.source === 'cbdam-cache' && Number.isFinite(terrainSample.heightMeters) &&
+      terrainSample.sampleSpacingMeters > 0 && terrainSample.dataLevel <= terrainSample.level,
+      JSON.stringify(terrainSample))
     simulatedRetryScheduled = runtime.state().diagnostics.some((entry) =>
       entry.kind === 'terrain_retry')
     check('terrain_retry_scheduled', simulatedRetryScheduled,

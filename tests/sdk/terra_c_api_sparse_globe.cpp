@@ -178,6 +178,17 @@ int main(int argc, char** argv) {
       require(state.topology_node_count <= 64U && state.decoded_record_bytes < 1024U * 1024U &&
               state.height_bytes <= 32U * 1024U * 1024U, "procedural refinement exceeded byte or topology limits");
     }
+    terra_terrain_sample_v1 synthetic_query{};
+    synthetic_query.struct_size = sizeof(synthetic_query);
+    bool queried_descendant = false;
+    for (double lon = -165; lon < 180; lon += 30) {
+      require_ok(terra_sample_terrain(context, lon, 35.0, &synthetic_query), "query zero residual subtree");
+      require(synthetic_query.available && synthetic_query.data_level == 0U &&
+              synthetic_query.sample_spacing_metres > 100000.0,
+              "zero residual synthesis fabricated finer source precision");
+      queried_descendant = queried_descendant || synthetic_query.key.level > 0U;
+    }
+    require(queried_descendant, "procedural query did not exercise a refined cache entry");
     terra_stats_v1 stats{};
     stats.struct_size = sizeof(stats);
     require_ok(terra_get_stats(context, &stats), "read procedural statistics");

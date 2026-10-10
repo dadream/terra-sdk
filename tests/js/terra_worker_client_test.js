@@ -24,7 +24,12 @@ async function main() {
   partitionClient.receive({id: partitionId, value: []})
   assert.strictEqual(await partition.promise, null, 'A late completion overrode explicit cancellation')
   assert.strictEqual(partitionClient.pending.size, 0)
+  const sample = partitionClient.sampleTerrain(116.4, 39.9)
+  const message = sent[sent.length - 1]
+  assert.deepStrictEqual(message.args, [116.4, 39.9])
+  const rejectedQuery = assert.rejects(sample, /destroyed/)
   partitionClient.destroy()
+  await rejectedQuery
   for (const failure of ['timeout', 'error', 'post']) {
     let terminated = 0, failures = 0
     const worker = { postMessage() { if (failure === 'post') throw new Error('post failed') },

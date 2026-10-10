@@ -51,9 +51,20 @@ export interface RouteValue {
   opacity?: number
 }
 
+export interface TerrainSample {
+  status: 'available' | 'unavailable'
+  source: 'cbdam-cache'
+  heightMeters: number | null
+  /** Conservative horizontal spacing of real data, not vertical accuracy. */
+  sampleSpacingMeters: number | null
+  level: number | null
+  dataLevel: number | null
+  revision: number
+}
+
 export interface SurfaceSample {
   status: SurfaceStatus
-  heightMeters: number
+  heightMeters: number | null
   revision: number
 }
 
@@ -252,7 +263,11 @@ export class TerraViewer {
   setRoute(value: RouteValue): void
   clearRoute(): void
   getRouteView(options?: { paddingPixels?: number }): ViewState
-  sampleSurface(coordinate: [number, number] |
+  /** Read resident CBDAM heights; no fetch or display-cut dependency. */
+  sampleTerrain(coordinate: [number, number] |
+    [number, number, number]): Promise<TerrainSample>
+  /** Exact rendered-triangle intersection; terrain precision remains approximate. */
+  sampleRenderedSurface(coordinate: [number, number] |
     [number, number, number]): SurfaceSample
   pickPoi(point: ScreenPoint): PickedPoi | null
   project(coordinate: [number, number] |

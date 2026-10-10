@@ -81,8 +81,9 @@ The desktop viewer/nav3d remains the unchanged regression reference. This change
 adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
 formats and the deployed upstream data services remain unchanged. The unified
-model was introduced in ABI 4; the current ABI 5 adds independent model
-advancement. Development interfaces are replaced without old-ABI compatibility.
+model was introduced in ABI 4; ABI 5 adds independent model
+advancement and the current ABI 6 adds resident terrain queries. Development
+interfaces are replaced without old-ABI compatibility.
 
 The frame scheduler receives an opaque physical resource key from the imagery
 adapter. Refinement and coarsening account for deduplicated images, while nodes
@@ -513,6 +514,43 @@ terrain handoff, persistent planning and total resource admission. Final and
 failed evidence, screenshots and deployment hashes remain under
 `viewer_verify_output/gl_submission/`. Test-owned browser traffic is stopped;
 the user service remains running. No 49-server deployment was performed.
+
+The P3 query foundation now separates two contracts. `sampleTerrain()` crosses
+the Worker/C ABI to query the finest resident reconstructed CBDAM height fragment,
+without constructing a mesh, pinning resources or changing requests/LOD/frame
+sequence. It interpolates the containing grid triangle and returns the real-data
+level and conservative horizontal sample spacing; synthetic zero-residual
+refinement cannot claim new source precision. The scan is bounded by the existing
+height-cache capacity and the runtime admits at most 16 pending queries. Worker
+replacement and destruction invalidate old replies.
+
+`sampleRenderedSurface()` uses the current displayed triangles for surface-bound
+annotations. The former 4096-vertex nearest-neighbour scan and its `ready` claim
+are removed. Missing local coverage returns unavailable, including the opposite
+hemisphere. The desktop reference similarly checks patch containment before a
+local height lookup; the SDK adds interpolated cache queries independent of the
+current representation. Neither contract implies highest dataset precision or
+collision safety. Native cache queries do not trigger demand loading yet.
+
+Validation includes real planar mesh-centroid comparisons, globe poles/seams and
+coverage rejection, zero-residual data provenance, bounded query ownership,
+Worker destruction and rendered-query cache cleanup. The full baseline passed
+using the preceding successful native build; the SDK release gate passed 126
+browser checks. The final empty-draw guard then passed focused and distributed
+facade/runtime tests, followed by Wasm/package/site regeneration. ABI 6 Wasm is
+177,286 bytes; the final core package is 523,534 bytes under the unchanged
+524,288-byte gate, leaving only 754 bytes of headroom. This is not a new hardware
+performance or continuous-flight acceptance result. Evidence remains under
+`viewer_verify_output/terrain_queries/` and `viewer_verify_output/terrain_query_*.log`.
+
+This is partial P3 work: public target height is still dropped by the camera,
+range/clipping semantics still need correction, and independent height demand,
+flight prefetch and pedestrian-height acceptance remain open. The global-view
+terrain limit also remains: the planner imposes separate visible-fragment,
+decoded-record and reconstructed-height budgets. A rendered mesh byte counter
+includes retained resources; it is not the node count or just one visible cut.
+This change does not raise those capacities or claim that the shared resource
+ledger/local handoff work is complete.
 
 The following work remains required:
 

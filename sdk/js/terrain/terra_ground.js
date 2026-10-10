@@ -1,4 +1,5 @@
 const surfacePlan = require('./terra_surface_plan')
+const surfaceBounds = new WeakMap()
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const subtract = (a, b) => a.map((v, i) => v - b[i])
@@ -38,18 +39,35 @@ function boxHit(origin, direction, minimum, maximum) {
 
 // Intersect the triangles of the owned display cut. A nearest vertex sample
 // cannot establish either a drag anchor or clearance above the ground.
-function surfaceHit(surface, ray) {
+function groundModel(resource, surface, draw) {
+  if (!resource.groundModel) resource.groundModel = resource.model
+    ? surfacePlan.attachSurface(resource.model, resource.positions, resource.textureUv,
+      surface.indices, draw.firstIndex, draw.indexCount)
+    : surfacePlan.prepareSurface(resource.positions, resource.textureUv,
+      surface.indices, draw.firstIndex, draw.indexCount)
+  const model = resource.groundModel
+  if (!model.groundBounds) {
+    const bounds = {minimum: [Infinity, Infinity, Infinity], maximum: [-Infinity, -Infinity, -Infinity]}
+    model.blocks.forEach(block => {
+      for (let i = 0; i < 3; ++i) {
+        bounds.minimum[i] = Math.min(bounds.minimum[i], block.minimum[i])
+        bounds.maximum[i] = Math.max(bounds.maximum[i], block.maximum[i])
+      }
+    })
+    model.groundBounds = bounds
+  }
+  return model
+}
+
+function surfaceHit(surface, ray, maximumDistance = Infinity) {
   if (!surface || !surface.resources || !surface.indices) return null
-  let hit = null, distance = Infinity
+  let hit = null, distance = maximumDistance
   for (const draw of surface.draws) {
     const resource = surface.resources.get(draw.resourceId)
     if (!resource) continue
-    if (!resource.groundModel) resource.groundModel = resource.model
-      ? surfacePlan.attachSurface(resource.model, resource.positions, resource.textureUv,
-        surface.indices, draw.firstIndex, draw.indexCount)
-      : surfacePlan.prepareSurface(resource.positions, resource.textureUv,
-        surface.indices, draw.firstIndex, draw.indexCount)
-    const model = resource.groundModel, origin = subtract(ray.origin, draw.origin), direction = ray.direction
+    const model = groundModel(resource, surface, draw)
+    const origin = subtract(ray.origin, draw.origin), direction = ray.direction
+    if (!boxHit(origin, direction, model.groundBounds.minimum, model.groundBounds.maximum)) continue
     for (const block of model.blocks) {
       if (!boxHit(origin, direction, block.minimum, block.maximum)) continue
       for (const f of block.faces) {
@@ -75,6 +93,35 @@ function surfaceHit(surface, ray) {
   return hit
 }
 
+function surfaceHeight(surface, coordinate, radius) {
+  if (!surface || !surface.resources || !surface.indices) return null
+  const lon = coordinate[0] * Math.PI / 180, lat = coordinate[1] * Math.PI / 180
+  const up = radius ? [Math.sin(lon) * Math.cos(lat), Math.sin(lat),
+    Math.cos(lon) * Math.cos(lat)] : [0, 0, 1]
+  let bounds = surfaceBounds.get(surface)
+  if (!bounds) {
+    bounds = {radius: 0, top: -Infinity}
+    for (const draw of surface.draws) {
+      const resource = surface.resources.get(draw.resourceId)
+      if (!resource) continue
+      const model = groundModel(resource, surface, draw)
+      if (!model.blocks.length) continue
+      const b = model.groundBounds
+      bounds.top = Math.max(bounds.top, draw.origin[2] + b.maximum[2])
+      const far = b.minimum.map((v, i) => Math.max(Math.abs(v + draw.origin[i]),
+        Math.abs(b.maximum[i] + draw.origin[i])))
+      bounds.radius = Math.max(bounds.radius, Math.hypot(...far))
+    }
+    surfaceBounds.set(surface, bounds)
+  }
+  const top = radius ? bounds.radius : bounds.top
+  if (!Number.isFinite(top) || radius && top <= 0) return null
+  const origin = radius ? up.map(v => v * (top + 1)) : [coordinate[0], coordinate[1], top + 1]
+  // Stop at the globe centre plane: a back-side mesh is not local coverage.
+  const hit = surfaceHit(surface, {origin, direction: up.map(v => -v)}, radius ? top + 1 : Infinity)
+  return hit ? (radius ? dot(hit, up) - radius : hit[2]) : null
+}
+
 function rotateBetween(point, from, to) {
   const a = unit(from), b = unit(to), axis = cross(a, b), c = dot(a, b)
   if (c < -0.999999) return null
@@ -82,4 +129,4 @@ function rotateBetween(point, from, to) {
   return point.map((v, i) => v + first[i] + second[i] / (1 + c))
 }
 
-module.exports = { cameraRay, sphereHit, surfaceHit, rotateBetween }
+module.exports = { cameraRay, sphereHit, surfaceHit, surfaceHeight, rotateBetween }
