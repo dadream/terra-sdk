@@ -56,3 +56,29 @@ Apache. Adapters depend inward; core code never depends outward.
 `terrain.data`, `terrain.root`, `terrain.xml`, and `victms.xml` are
 compatibility contracts. Their builders, readers, viewer baseline, and service
 checks remain green through every extraction.
+
+## Web SDK imagery boundary (2026-10-10)
+
+The platform-neutral `Terra::core` owns the CBDAM texture spatial model in
+`terra/imagery/model.hpp`: eight 90-degree globe roots (4x2, north-first), or one
+planar root. `terrain_anchor` fixes the relationship between a CBDAM diamond
+fragment and an internal texture node. Terrain mesh creation does not receive
+external source descriptors or choose WMTS tiles.
+
+`Terra::frame` schedules internal nodes with persistent, bounded refinement and
+coarsening. `terra/imagery/adapter.hpp` describes external matrix identifiers,
+resource identity and UV bindings without network dependencies. The Web adapter
+implements geodetic TMS and WMTS request construction, row orientation, shared
+coarse resources and source switching. Only aligned geographic grids are admitted;
+Web Mercator and arbitrary reprojection are outside this implementation.
+
+The Web GPU resource cache is scoped to one source generation. Multiple internal
+roots can refer to one decoded/GPU image; changing sources retires that generation
+without changing terrain anchors. Mesh publication and imagery demand remain
+independent; presented terrain receives its acknowledgement after GPU submission.
+
+The desktop viewer/nav3d remains the unchanged regression reference. This change
+adopts its spatial topology and deterministic diamond correspondence in the SDK;
+it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
+formats and the deployed upstream data services remain unchanged. ABI 3 replaces
+the development SDK interface directly, without old-interface compatibility.

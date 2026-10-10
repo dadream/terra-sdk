@@ -48,6 +48,7 @@ function browserBundle() {
     ['./terra_mesh_frames', 'apps/miniprogram/utils/terra_mesh_frames.js'],
     ['./terra_imagery_pyramid', 'apps/miniprogram/utils/terra_imagery_pyramid.js'],
     ['./terra_imagery_presentation', 'apps/miniprogram/utils/terra_imagery_presentation.js'],
+    ['./terra_imagery_adapter', 'apps/miniprogram/utils/terra_imagery_adapter.js'],
     ['./terra_texture_tiles', 'apps/miniprogram/utils/terra_texture_tiles.js'],
     ['./terra_imagery_frontier', 'apps/miniprogram/utils/terra_imagery_frontier.js'],
     ['./terra_camera_snapshot', 'apps/miniprogram/utils/terra_camera_snapshot.js'],

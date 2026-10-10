@@ -54,6 +54,7 @@ async function main() {
       maximumV: 1025,
       radius: 0,
       texture: {
+        kind: 'planar-tms',
         matrix_level_offset: 0,
         maximum_level: 0,
         minimum_level: 0,

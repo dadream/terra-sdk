@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
         terra_create(), terra_destroy);
     require(context != nullptr, "terra_create failed");
 
-    terra_manifest_v1 manifest{};
+    terra_terrain_manifest_v3 manifest{};
     manifest.struct_size = sizeof(manifest);
     manifest.api_version = TERRA_C_API_VERSION;
     manifest.format_version = 1U;
@@ -87,10 +87,8 @@ int main(int argc, char** argv) {
     manifest.maximum_u = 180.0;
     manifest.maximum_v = 90.0;
     manifest.radius = 6378000.0;
-    manifest.texture_matrix_level_offset = 0U;
-    manifest.texture_maximum_level = 8U;
-    require_ok(terra_load_manifest(context.get(), &manifest),
-               "terra_load_manifest");
+        require_ok(terra_load_terrain_manifest(context.get(), &manifest),
+               "terra_load_terrain_manifest");
     require_ok(terra_set_globe_target(context.get(), 0.0, 0.0),
                "terra_set_globe_target");
 
@@ -240,10 +238,10 @@ int main(int argc, char** argv) {
 
     std::cout << "schema=terra.c_api.parity.v1\n";
     std::cout << "abi=" << terra_abi_version() << '\n';
-    std::cout << "layout=" << terra_sizeof_manifest_v1() << ','
+    std::cout << "layout=" << terra_sizeof_terrain_manifest_v3() << ','
               << terra_sizeof_viewport_v1() << ','
               << terra_sizeof_patch_key_v1() << ','
-              << terra_sizeof_texture_key_v1() << ','
+              << terra_sizeof_texture_node_v3() << ','
               << terra_sizeof_request_v1() << ','
               << terra_sizeof_patch_decision_v1() << ','
               << terra_sizeof_draw_range_v1() << ','
@@ -280,7 +278,7 @@ int main(int argc, char** argv) {
     print_key(draws.front().key);
     std::cout << ',' << draws.front().fragment << ','
               << draws.front().texture.level << ','
-              << draws.front().texture.matrix << ','
+              << draws.front().texture.root << ','
               << draws.front().texture.row << ','
               << draws.front().texture.column << '\n';
     std::cout << "after.position_count=" << positions.size() << '\n';

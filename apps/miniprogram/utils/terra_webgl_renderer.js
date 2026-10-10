@@ -1,3 +1,4 @@
+const { ImageryAdapter } = require('./terra_imagery_adapter')
 const common = require('./terra_globe_common')
 const surfacePlan = require('./terra_surface_plan')
 const { planImageryFrontier } = require('./terra_imagery_frontier')
@@ -1949,7 +1950,9 @@ class TerraWebGlRenderer {
     common.invariant(textureDescriptor &&
       typeof urlForTile === 'function',
       'Imagery texture descriptor and URL resolver are required')
+    const adapter = new ImageryAdapter(textureDescriptor)
     this.options.textureDescriptor = textureDescriptor
+    if (this.current) this.current.draws = this.current.draws.map(draw => adapter.prepareDraw(draw))
     this.options.urlForTile = urlForTile
     if (this.current) this.current.imageryPlan = null
     if (this.current && this.options.workerPlanning) {
@@ -2024,7 +2027,7 @@ class TerraWebGlRenderer {
     const pixels = m.regions ? m.regions.reduce((maximum, region) => {
       const b = region.uv
       return b.maximumU > loU && b.minimumU < hiU && b.maximumV > loV && b.minimumV < hiV
-        ? Math.max(maximum, region.pixelsPerUv) : maximum
+        ? Math.max(maximum, surfacePlan.regionError(region, {minimumU:loU, maximumU:hiU, minimumV:loV, maximumV:hiV})) : maximum
     }, 0) : m.pixelsPerUv
     const error = pixels / ((Number(this.options.textureDescriptor && this.options.textureDescriptor.tile_size) || 256) *
       Math.pow(2, resolvedLevel - source.level))
@@ -2682,7 +2685,8 @@ class TerraWebGlRenderer {
 
   notifyPresented() {
     if (!this.current || !this.current.meshResources ||
-        !this.displaySurface ||
+        !this.displaySurface || this.displaySurface.current !== this.current ||
+        this.submittedSequence !== this.current.frame.sequence ||
         !this.currentGeometryReady() ||
         this.presentedSequence === this.current.frame.sequence) return
     this.presentedSequence = this.current.frame.sequence
@@ -2800,7 +2804,7 @@ class TerraWebGlRenderer {
         previous.workerMeasurements = new Map((measurements || []).map(m => [m.resourceId, m]))
         this.rebuildImageryDraws()
       }
-      this.notifyPresented()
+      this.requestRender()
       return
     }
     this.cameraVersion += 1
@@ -3095,6 +3099,10 @@ class TerraWebGlRenderer {
       resolvedLevelMaximum: Number.isFinite(maximumResolvedLevel)
         ? maximumResolvedLevel : null
     })
+    if (error === gl.NO_ERROR && terrainSubmitted > 0) {
+      this.submittedSequence = surface.current.frame.sequence
+      this.notifyPresented()
+    }
     this.recordRender(startedAt)
     return this.drawStats
   }

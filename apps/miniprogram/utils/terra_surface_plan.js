@@ -224,30 +224,34 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
     return {pixelsPerUv:Infinity,visible:true,centerDistance:0}
   }
   let pixelsPerUv=0,visible=false,centerDistance=Infinity
-  const regions=[], buckets=new Map()
-  // Preserve conservative error bounds without emitting one ABI record per
-  // clipped triangle. Each occupied UV bin holds the union and maximum error.
+  const buckets=new Map()
+  // Bound transfer size while retaining a depth function, not a single near-
+  // plane maximum. Each envelope bounds all piecewise-affine triangles in it.
   const addRegion=region=>{
-    const b=region.uv
-    const bin=v=>Math.max(0,Math.min(7,Math.floor(v*8)))
-    for(let y=bin(b.minimumV);y<=bin(b.maximumV);++y)
-      for(let x=bin(b.minimumU);x<=bin(b.maximumU);++x) {
-        const key=y*8+x
-        const bounds={minimumU:Math.max(b.minimumU,x===0?-Infinity:x/8),
-          maximumU:Math.min(b.maximumU,x===7?Infinity:(x+1)/8),
-          minimumV:Math.max(b.minimumV,y===0?-Infinity:y/8),
-          maximumV:Math.min(b.maximumV,y===7?Infinity:(y+1)/8)}
-        if(bounds.minimumU>=bounds.maximumU || bounds.minimumV>=bounds.maximumV) continue
-        if(!buckets.has(key)) {
-          const item={uv:bounds,pixelsPerUv:region.pixelsPerUv}
-          buckets.set(key,item);regions.push(item)
-        } else {
-          const item=buckets.get(key)
-          Object.keys(bounds).forEach(k=>{item.uv[k]=k.startsWith('minimum')
-            ?Math.min(item.uv[k],bounds[k]):Math.max(item.uv[k],bounds[k])})
-          item.pixelsPerUv=Math.max(item.pixelsPerUv,region.pixelsPerUv)
-        }
-      }
+    const b=region.uv, bounds=surface.bounds
+    const x=Math.max(0,Math.min(7,Math.floor(((b.minimumU+b.maximumU)/2-bounds.minimumU)*8/
+      Math.max(1e-12,bounds.maximumU-bounds.minimumU))))
+    const y=Math.max(0,Math.min(7,Math.floor(((b.minimumV+b.maximumV)/2-bounds.minimumV)*8/
+      Math.max(1e-12,bounds.maximumV-bounds.minimumV))))
+    const key=y*8+x,c=region.projection
+    let bucket=buckets.get(key)
+    if(!bucket) {
+      bucket={uv:Object.assign({},b),pixelsPerUv:0,base:c && c.slice(6),
+        residual:0,numeratorBound:0,projective:!!c}
+      buckets.set(key,bucket)
+    }
+    Object.keys(b).forEach(k=>{bucket.uv[k]=k.startsWith('minimum')
+      ?Math.min(bucket.uv[k],b[k]):Math.max(bucket.uv[k],b[k])})
+    bucket.pixelsPerUv=Math.max(bucket.pixelsPerUv,region.pixelsPerUv)
+    bucket.projective=bucket.projective && !!c
+    if(!bucket.projective) return
+    for(const [u,v] of region.triangle) {
+      const px=c[0]+c[1]*u+c[2]*v,py=c[3]+c[4]*u+c[5]*v,w=c[6]+c[7]*u+c[8]*v
+      bucket.residual=Math.min(bucket.residual,w-bucket.base[0]-bucket.base[1]*u-bucket.base[2]*v)
+      bucket.numeratorBound=Math.max(bucket.numeratorBound,spectral(
+        [c[1]*w-px*c[7],c[2]*w-px*c[8],0],
+        [c[4]*w-py*c[7],c[5]*w-py*c[8],0]))
+    }
   }
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
   for (const block of surface.blocks) {
@@ -301,7 +305,20 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
                 ? spectral([dot(x,du),dot(x,dv),0],[dot(y,du),dot(y,dv),0])/depth : Infinity)
             })
             if(region.uv.maximumU>region.uv.minimumU && region.uv.maximumV>region.uv.minimumV) {
-              visible=true;addRegion(region)
+              visible=true
+              const clip=positions.map(p=>transform(m,p.map((v,j)=>v+origin[j])))
+              const projection=[]
+              ;[[0,context.sx],[1,context.sy],[3,1]].forEach(([axis,scale])=>{
+                const a=clip[0][axis]*scale,b=clip[1][axis]*scale,c=clip[2][axis]*scale
+                const du=((b-a)*v2-(c-a)*v1)/det,dv=((c-a)*u1-(b-a)*u2)/det
+                projection.push(a-du*tex[0][0]-dv*tex[0][1],du,dv)
+              })
+              for(let j=1;j+1<polygon.length;++j) {
+                const triangle=[polygon[0],polygon[j],polygon[j+1]].map(p=>p.slice(4,6))
+                addRegion({uv:{minimumU:Math.min(...triangle.map(p=>p[0])),maximumU:Math.max(...triangle.map(p=>p[0])),
+                  minimumV:Math.min(...triangle.map(p=>p[1])),maximumV:Math.max(...triangle.map(p=>p[1]))},
+                  pixelsPerUv:region.pixelsPerUv,projection,triangle})
+              }
               pixelsPerUv=Math.max(pixelsPerUv,region.pixelsPerUv)
               Object.keys(uv).forEach(key=>{uv[key]=key.startsWith('minimum')
                 ?Math.min(uv[key],region.uv[key]):Math.max(uv[key],region.uv[key])})
@@ -339,8 +356,42 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
     addRegion(region)
     yield
   }
+  const regions=Array.from(buckets.values(),b=>Object.assign({uv:b.uv,pixelsPerUv:b.pixelsPerUv},
+    b.projective ? {projection:[0,0,0,0,0,0,b.base[0]+b.residual,b.base[1],b.base[2]],
+      numeratorBound:b.numeratorBound} : {}))
   return {pixelsPerUv,visible,uv,centerDistance,regions}
 }
+function regionError(region,cell) {
+  const c=region.projection
+  if(!c) return region.pixelsPerUv
+  if(region.numeratorBound>=0) {
+    const u0=Math.max(cell.minimumU,region.uv.minimumU),u1=Math.min(cell.maximumU,region.uv.maximumU)
+    const v0=Math.max(cell.minimumV,region.uv.minimumV),v1=Math.min(cell.maximumV,region.uv.maximumV)
+    if(u0>=u1 || v0>=v1) return 0
+    const w=c[6]+Math.min(c[7]*u0,c[7]*u1)+Math.min(c[8]*v0,c[8]*v1)
+    return Math.min(region.pixelsPerUv,w>0?region.numeratorBound/(w*w):Infinity)
+  }
+  let polygon=region.triangle
+  const bounds=[cell.minimumU,cell.maximumU,cell.minimumV,cell.maximumV]
+  for(let edge=0;edge<4 && polygon.length;++edge) {
+    const axis=Math.floor(edge/2),sign=edge%2?-1:1,bound=bounds[edge],out=[]
+    for(let i=0;i<polygon.length;++i) {
+      const a=polygon[i],b=polygon[(i+1)%polygon.length],da=sign*(a[axis]-bound),db=sign*(b[axis]-bound)
+      if(da>=0) out.push(a)
+      if((da<0)!==(db<0)) {const t=da/(da-db);out.push([a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])])}
+    }
+    polygon=out
+  }
+  let minimumW=Infinity,maximum=0
+  for(const [u,v] of polygon) {
+    const x=c[0]+c[1]*u+c[2]*v,y=c[3]+c[4]*u+c[5]*v,w=c[6]+c[7]*u+c[8]*v
+    minimumW=Math.min(minimumW,w)
+    maximum=Math.max(maximum,spectral([c[1]*w-x*c[7],c[2]*w-x*c[8],0],
+      [c[4]*w-y*c[7],c[5]*w-y*c[8],0]))
+  }
+  return !polygon.length?0:minimumW>0?maximum/(minimumW*minimumW):Infinity
+}
+
 function measureSurface(surface,origin,context) {
   const work=surfaceMeasurements(surface,origin,context)
   let result
@@ -634,4 +685,4 @@ async function fitImageryPartitionBudgetAsync(initial, options, modelFor, yieldW
   return runAsync(fitPartitionSteps(initial, options, modelFor), yieldWork)
 }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }
+module.exports = { regionError, prepareSurface, attachSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }

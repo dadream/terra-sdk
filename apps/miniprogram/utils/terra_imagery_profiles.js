@@ -1,3 +1,4 @@
+const { createTmsImagerySource, createWmtsImagerySource } = require('./terra_imagery_adapter')
 const common = require('./terra_globe_common')
 
 const PLANAR_1K_PROFILE = 'ps-1k'
@@ -214,6 +215,7 @@ function resolveImageryProfile(
 }
 
 module.exports = {
+  createTmsImagerySource, createWmtsImagerySource,
   BLUE_MARBLE_ATTRIBUTION,
   BLUE_MARBLE_TEXTURE,
   BLUE_MARBLE_PROFILE,

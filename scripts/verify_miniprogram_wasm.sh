@@ -137,6 +137,9 @@ set +e
     "${WASM_IMAGE}" \
     node tests/miniprogram/terra_viewer_test.js
 
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/miniprogram/terra_imagery_adapter_test.js
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
@@ -286,6 +289,7 @@ cp "${ROOT_DIR}/apps/miniprogram/utils/terra_viewer.js" \
   "${PACKAGE_DIR}/utils/terra_viewer.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_viewer.d.ts" \
   "${PACKAGE_DIR}/utils/terra_viewer.d.ts"
+cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_adapter.js" "${PACKAGE_DIR}/utils/terra_imagery_adapter.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_imagery_profiles.js" \
   "${PACKAGE_DIR}/utils/terra_imagery_profiles.js"
 cp "${ROOT_DIR}/apps/miniprogram/utils/terra_surface_plan.js" \
@@ -354,7 +358,7 @@ cat > "${PACKAGE_DIR}/release_manifest.json" <<JSON
 {
   "schema": "terra.sdk-package.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 1,
+  "c_abi_version": 3,
   "wasm_size": ${wasm_size},
   "core_size": ${core_size},
   "wasm_sha256": "${wasm_sha256}",

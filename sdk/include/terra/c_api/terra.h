@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 1U
+#define TERRA_C_API_VERSION 3U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -36,7 +36,7 @@ enum {
   TERRA_REQUEST_PATCH = TERRA_REQUEST_DETAIL
 };
 
-typedef struct terra_manifest_v1 {
+typedef struct terra_terrain_manifest_v3 {
   uint32_t struct_size;
   uint32_t api_version;
   uint32_t format_version;
@@ -49,17 +49,7 @@ typedef struct terra_manifest_v1 {
   double maximum_u;
   double maximum_v;
   double radius;
-  uint32_t texture_matrix_level_offset;
-  uint32_t texture_maximum_level;
-  uint32_t texture_tile_size;
-  uint32_t texture_level_zero_columns;
-  uint32_t texture_level_zero_rows;
-  uint32_t texture_minimum_level;
-  double texture_minimum_u;
-  double texture_minimum_v;
-  double texture_maximum_u;
-  double texture_maximum_v;
-} terra_manifest_v1;
+} terra_terrain_manifest_v3;
 
 typedef struct terra_viewport_v1 {
   uint32_t struct_size;
@@ -91,12 +81,12 @@ typedef struct terra_patch_key_v1 {
   int32_t k;
 } terra_patch_key_v1;
 
-typedef struct terra_texture_key_v1 {
+typedef struct terra_texture_node_v3 {
   uint32_t level;
-  int32_t matrix;
+  int32_t root; /* internal root index; rows/columns are flattened, north first */
   int32_t row;
   int32_t column;
-} terra_texture_key_v1;
+} terra_texture_node_v3;
 
 typedef struct terra_request_v1 {
   uint32_t struct_size;
@@ -121,7 +111,7 @@ typedef struct terra_draw_range_v1 {
   uint32_t struct_size;
   uint32_t fragment;
   terra_patch_key_v1 key;
-  terra_texture_key_v1 texture;
+  terra_texture_node_v3 texture;
   uint32_t first_vertex;
   uint32_t vertex_count;
   uint32_t first_index;
@@ -165,7 +155,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Optional incremental update extension; the v1 ABI remains unchanged. */
+/* Incremental update records used by ABI 3. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -215,7 +205,7 @@ typedef struct terra_frame_receipt_v2 {
   uint64_t sequence;
 } terra_frame_receipt_v2;
 
-typedef struct terra_imagery_options_v2 {
+typedef struct terra_imagery_options_v3 {
   uint32_t struct_size;
   uint32_t api_version;
   uint32_t tile_size;
@@ -223,38 +213,41 @@ typedef struct terra_imagery_options_v2 {
   double requested_pixel_error;
   uint32_t maximum_texture_count;
   uint32_t maximum_draw_count;
-} terra_imagery_options_v2;
+} terra_imagery_options_v3;
 
-typedef struct terra_imagery_surface_v2 {
+typedef struct terra_imagery_surface_v3 {
   uint32_t struct_size;
   uint32_t draw_index;
-  terra_texture_key_v1 source;
+  terra_texture_node_v3 source;
   uint32_t first_region;
   uint32_t region_count;
   uint32_t first_hull_point;
   uint32_t hull_point_count;
   uint32_t resource_id;
   uint32_t reserved;
-} terra_imagery_surface_v2;
+} terra_imagery_surface_v3;
 
-typedef struct terra_imagery_region_v2 {
+typedef struct terra_imagery_region_v3 {
   double minimum_u;
   double minimum_v;
   double maximum_u;
   double maximum_v;
   double pixels_per_uv;
-} terra_imagery_region_v2;
+  double projection[9];
+  double triangle_uv[6];
+  double numerator_bound; /* -1: triangle; >=0: compact depth envelope. */
+} terra_imagery_region_v3;
 
-typedef struct terra_imagery_hull_point_v2 { double u; double v; } terra_imagery_hull_point_v2;
+typedef struct terra_imagery_hull_point_v3 { double u; double v; } terra_imagery_hull_point_v3;
 
-typedef struct terra_imagery_draw_v2 {
+typedef struct terra_imagery_draw_v3 {
   uint32_t struct_size;
   uint32_t draw_index;
-  terra_texture_key_v1 texture;
+  terra_texture_node_v3 texture;
   double pixel_error;
-} terra_imagery_draw_v2;
+} terra_imagery_draw_v3;
 
-typedef struct terra_imagery_quality_v2 {
+typedef struct terra_imagery_quality_v3 {
   uint32_t struct_size;
   uint32_t api_version;
   double requested_pixel_error;
@@ -265,7 +258,7 @@ typedef struct terra_imagery_quality_v2 {
   uint32_t cached_node_count;
   uint32_t limit_flags; /* 1: textures, 2: draws, 4: source level, 8: projection,
                            16: partition admission, 32: planning in progress */
-} terra_imagery_quality_v2;
+} terra_imagery_quality_v3;
 
 typedef struct terra_atmosphere_parameters_v1 {
   uint32_t struct_size;
@@ -292,12 +285,12 @@ typedef struct terra_atmosphere_result_v1 {
 } terra_atmosphere_result_v1;
 
 uint32_t terra_abi_version(void);
-uint32_t terra_sizeof_manifest_v1(void);
+uint32_t terra_sizeof_terrain_manifest_v3(void);
 uint32_t terra_sizeof_viewport_v1(void);
 uint32_t terra_sizeof_camera_v1(void);
 uint32_t terra_sizeof_camera_snapshot_v1(void);
 uint32_t terra_sizeof_patch_key_v1(void);
-uint32_t terra_sizeof_texture_key_v1(void);
+uint32_t terra_sizeof_texture_node_v3(void);
 uint32_t terra_sizeof_request_v1(void);
 uint32_t terra_sizeof_patch_decision_v1(void);
 uint32_t terra_sizeof_draw_range_v1(void);
@@ -315,8 +308,8 @@ terra_status terra_compute_atmosphere(
 terra_context* terra_create(void);
 void terra_destroy(terra_context* context);
 
-terra_status terra_load_manifest(terra_context* context,
-                                 const terra_manifest_v1* manifest);
+terra_status terra_load_terrain_manifest(terra_context* context,
+                                 const terra_terrain_manifest_v3* manifest);
 terra_status terra_set_viewport(terra_context* context,
                                 const terra_viewport_v1* viewport);
 terra_status terra_set_camera(terra_context* context,
@@ -333,15 +326,9 @@ terra_status terra_submit_record(terra_context* context,
                                  const terra_patch_key_v1* key,
                                  const uint8_t* data,
                                  size_t data_size);
-terra_status terra_submit_patch(terra_context* context,
-                                const terra_patch_key_v1* key,
-                                const uint8_t* data,
-                                size_t data_size);
 terra_status terra_fail_record(terra_context* context,
                                uint32_t kind,
                                const terra_patch_key_v1* key);
-terra_status terra_fail_patch(terra_context* context,
-                              const terra_patch_key_v1* key);
 /* Confirmed missing detail uses zero residual synthesis, as desktop NULL_DATA.
  * Missing roots and network failures must continue to use terra_fail_record. */
 terra_status terra_no_data_record(terra_context* context,
@@ -375,37 +362,37 @@ const float* terra_get_mesh_texture_view(const terra_context* context,
                                         uint32_t resource_id);
 terra_status terra_present_frame(terra_context* context,
                                  const terra_frame_receipt_v2* receipt);
-size_t terra_sizeof_imagery_options_v2(void);
-size_t terra_sizeof_imagery_surface_v2(void);
-size_t terra_sizeof_imagery_region_v2(void);
-size_t terra_sizeof_imagery_hull_point_v2(void);
-size_t terra_sizeof_imagery_draw_v2(void);
-size_t terra_sizeof_imagery_quality_v2(void);
+size_t terra_sizeof_imagery_options_v3(void);
+size_t terra_sizeof_imagery_surface_v3(void);
+size_t terra_sizeof_imagery_region_v3(void);
+size_t terra_sizeof_imagery_hull_point_v3(void);
+size_t terra_sizeof_imagery_draw_v3(void);
+size_t terra_sizeof_imagery_quality_v3(void);
 terra_status terra_plan_imagery(terra_context* context,
-    const terra_imagery_options_v2* options,
-    const terra_imagery_surface_v2* surfaces, size_t surface_count,
-    const terra_imagery_region_v2* regions, size_t region_count,
-    const terra_imagery_hull_point_v2* hull_points, size_t hull_point_count);
+    const terra_imagery_options_v3* options,
+    const terra_imagery_surface_v3* surfaces, size_t surface_count,
+    const terra_imagery_region_v3* regions, size_t region_count,
+    const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count);
 /* Copy input once, then continue priority work under a bounded budget.
  * Each step publishes a complete-coverage cut; quality bit 32 indicates that
  * planning continues. Complete means admission finished,
  * not that its SSE target fits the capacity or all textures reached the GPU.
  * Existing v2 structure layouts and synchronous planning remain unchanged. */
 terra_status terra_begin_imagery(terra_context* context,
-    const terra_imagery_options_v2* options,
-    const terra_imagery_surface_v2* surfaces, size_t surface_count,
-    const terra_imagery_region_v2* regions, size_t region_count,
-    const terra_imagery_hull_point_v2* hull_points, size_t hull_point_count);
+    const terra_imagery_options_v3* options,
+    const terra_imagery_surface_v3* surfaces, size_t surface_count,
+    const terra_imagery_region_v3* regions, size_t region_count,
+    const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count);
 terra_status terra_step_imagery(terra_context* context, uint32_t maximum_changes,
     uint32_t maximum_priorities, double maximum_milliseconds, uint32_t* complete);
 terra_status terra_get_imagery_draws(const terra_context* context,
-    terra_imagery_draw_v2* draws, size_t capacity, size_t* count);
+    terra_imagery_draw_v3* draws, size_t capacity, size_t* count);
 terra_status terra_get_imagery_quality(const terra_context* context,
-    terra_imagery_quality_v2* quality);
+    terra_imagery_quality_v3* quality);
 /* Empty draws update the resource epoch and resume previously denied demand.
    Nonempty draws feed a partition-admitted cut back into the persistent tree. */
 terra_status terra_accept_imagery(terra_context* context,
-    const terra_imagery_draw_v2* draws, size_t count, uint32_t admission_revision);
+    const terra_imagery_draw_v3* draws, size_t count, uint32_t admission_revision);
 terra_status terra_reset_imagery(terra_context* context);
 
 terra_status terra_get_camera_snapshot(const terra_context* context,

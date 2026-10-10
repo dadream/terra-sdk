@@ -3,6 +3,7 @@
 #include <terra/frame/camera.hpp>
 #include <terra/frame/lod.hpp>
 #include <terra/frame/surface_mesh.hpp>
+#include <terra/core/wmts.hpp>
 
 #include <cmath>
 #include <cstddef>
@@ -53,10 +54,10 @@ void verify_request_contract(const terra::frame::lod_cut& cut,
 void verify_surface(const terra::frame::lod_patch& patch,
                     std::uint8_t fragment,
                     const terra::core::global_geodetic_wmts_selector&
-                        selector) {
+                        /*selector*/) {
   terra::frame::patch_surface_mesh mesh;
   expect(terra::frame::make_cylindrical_patch_surface(
-             patch, fragment, patch_dimension, radius, selector, mesh) ==
+             patch, fragment, patch_dimension, radius, mesh) ==
              terra::frame::surface_mesh_status::ok,
          "unable to build cylindrical patch surface");
   const std::size_t vertex_count =
@@ -67,7 +68,7 @@ void verify_surface(const terra::frame::lod_patch& patch,
          "surface position layout changed");
   expect(mesh.texture_uv.size() == vertex_count * 2U,
          "surface texture layout changed");
-  expect(mesh.texture_tile.is_valid() && mesh.texture_tile.level == 1,
+  expect(mesh.texture_node.is_valid() && mesh.texture_node.level == 0,
          "root fragment selected the wrong texture level");
 
   for (std::size_t vertex = 0U; vertex < vertex_count; ++vertex) {
@@ -89,7 +90,7 @@ void verify_surface(const terra::frame::lod_patch& patch,
 
 void verify_height_surface(
     const terra::frame::lod_patch& patch,
-    const terra::core::global_geodetic_wmts_selector& selector) {
+    const terra::core::global_geodetic_wmts_selector& /*selector*/) {
   terra::codec::height_fragment heights;
   heights.dimension = patch_dimension;
   const std::size_t vertex_count =
@@ -98,7 +99,7 @@ void verify_height_surface(
 
   terra::frame::patch_surface_mesh mesh;
   expect(terra::frame::make_cylindrical_patch_surface(
-             patch, 0U, heights, 0.015625, radius, selector, mesh) ==
+             patch, 0U, heights, 0.015625, radius, mesh) ==
              terra::frame::surface_mesh_status::ok,
          "unable to build elevated cylindrical patch surface");
   for (std::size_t vertex = 0U; vertex < vertex_count; ++vertex) {
@@ -113,7 +114,7 @@ void verify_height_surface(
 
   heights.values.pop_back();
   expect(terra::frame::make_cylindrical_patch_surface(
-             patch, 0U, heights, 0.015625, radius, selector, mesh) ==
+             patch, 0U, heights, 0.015625, radius, mesh) ==
              terra::frame::surface_mesh_status::invalid_height,
          "surface accepted a malformed height fragment");
 }
@@ -166,7 +167,7 @@ int main() {
       terra::frame::patch_surface_mesh mesh;
       expect(terra::frame::make_cylindrical_patch_surface(
                  patch, fragment, patch_dimension, radius,
-                 tianditu_selector, mesh) ==
+                 mesh) ==
                  terra::frame::surface_mesh_status::ok,
              "Beijing zoom surface lost antimeridian texture coverage");
       ++beijing_surface_count;
@@ -184,7 +185,7 @@ int main() {
 
   terra::frame::patch_surface_mesh rejected;
   expect(terra::frame::make_cylindrical_patch_surface(
-             root_cut.patches.front(), 0U, 257U, radius, selector,
+             root_cut.patches.front(), 0U, 257U, radius,
              rejected) == terra::frame::surface_mesh_status::invalid_argument,
          "surface allocation limit changed");
   return 0;

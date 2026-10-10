@@ -7,12 +7,12 @@ async function main() {
   let nextId = 1, entered, planning = 0, begun = 0
   const abi = {
     incrementalLayout: true, imageryLayout: true,
-    setViewport() {}, setCamera() {}, setGlobeTarget() {},
+    setViewport() {}, setCamera() {}, setGlobeTarget() {}, loadManifest() {},
     updateStep() { return { sequence: 1, projectionView: new Float64Array([
       1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]), cameraPosition: [0,0,2] } },
     getUpdateState: () => ({ meshRevision: 1 }),
     getMeshResources: () => [{ resourceId: 1, flags: 0, firstIndex: 0, indexCount: 3,
-      origin: [0,0,0], texture: { level: 0, matrix: 0, row: 0, column: 0 } }],
+      origin: [0,0,0], textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: { level: 0, matrix: 0, row: 0, column: 0 } }],
     copyMeshResource: () => ({ resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
       textureUv: new Float32Array([0,0,1,0,0,1]) }),
     getIndices: () => new Uint16Array([0,1,2]), getRequests: () => [], memoryBytes: () => 0,
@@ -54,8 +54,11 @@ async function main() {
     throw new Error('Worker fixture planning did not finish')
   }
   await send({ type: 'initialize' })
+  // Tests inject a ready ABI; production initializes this from loadManifest.
+  await send({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   scope.onmessage({ data: { type: 'view', revision: 1 } })
-  const imagery = { descriptor: { matrix_level_offset: 0 }, maximumTextures: 32 }
+  const imagery = { descriptor: { kind: 'global-geodetic', matrix_level_offset: 0, maximum_level: 8, minimum_level: 0,
+    tile_size: 256, level_zero_columns: 2, level_zero_rows: 1, bounds: [[-180,-90],[180,90]] }, maximumTextures: 32 }
   const view = { camera: { longitudeDegrees: 0, latitudeDegrees: 0 },
     viewport: { width: 100, height: 100 }, viewRevision: 1 }
   await send(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
@@ -94,6 +97,7 @@ async function main() {
     throw new Error('Host fixture planning did not finish')
   }
   await host.handle({ type: 'initialize' })
+  await host.handle({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await host.handle(Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
   await planHost(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
   assert(host.imageryMeasurements.size > 0)
@@ -189,9 +193,10 @@ async function main() {
     getUpdateState: () => ({meshRevision: 1}),
     getMeshResources: () => Array.from({length: 8}, (_, i) => ({resourceId: i + 1,
       flags: 0, firstIndex: 0, indexCount: 3, origin: [0,0,0],
-      texture: {level: 2, matrix: 2, row: 0, column: i}}))
+      textureNode: {level: 1, root: Math.floor(i/2), row: 0, column: i}, texture: {level: 2, matrix: 2, row: 0, column: i}}))
   })})
   await streaming.handle({type: 'initialize'})
+  await streaming.handle({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await streaming.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
   const realClock = Date.now
   try {
@@ -211,7 +216,7 @@ async function main() {
   } finally { Date.now = realClock; streaming.clearPlanning() }
   let cutRevision = 1, retiredGenerator = false, retiredModel
   const target = id => ({resourceId:id,flags:0,firstIndex:0,indexCount:3,
-    origin:[0,0,0],texture:{level:0,matrix:0,row:0,column:0}})
+    origin:[0,0,0],textureNode:{level:0,root:0,row:0,column:0},texture:{level:1,matrix:1,row:0,column:0}})
   const retiring = new TerrainWorkerHost({abi:Object.assign({},abi,{
     getUpdateState:()=>({meshRevision:cutRevision}),
     getMeshResources:()=>cutRevision===1 ? [target(1)] :
@@ -219,6 +224,7 @@ async function main() {
     planImageryAsync:async draws=>({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
   await retiring.handle({type:'initialize'})
+  await retiring.handle({type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await retiring.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   retiredModel=retiring.frames.resources.get(1).model
   try {
@@ -254,6 +260,7 @@ async function main() {
     }
   })})
   await refining.handle({type: 'initialize'})
+  await refining.handle({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await refining.handle(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
   let refined
   for (let i = 0; i < 100; ++i) {
@@ -275,6 +282,7 @@ async function main() {
     planImageryAsync: async draws => ({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
   await zoom.handle({type:'initialize'})
+  await zoom.handle({type:'call',method:'loadManifest',args:[{radius:6378000}]})
   zoom.manifest = {radius:6371000}
   await zoom.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   const precise = surfacePlan.surfaceMeasurements, clockBeforeZoom = Date.now
@@ -359,6 +367,7 @@ async function main() {
   })})
   let exactVisits = 0, budgetLimit = false, levelLimit = false, genuineLimit = false, unchanged, preciseVisits = 0
   await economical.handle({type:'initialize'})
+  await economical.handle({type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await economical.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   economical.imageryScale = 1
   const coarseRequest = revision => Object.assign({},view,{type:'imagery',sequence:1,imagery,
@@ -417,6 +426,7 @@ async function main() {
       quality:{planningComplete:++backgroundRounds>=40, meetsTarget:backgroundRounds>=40}})
   })})
   await autonomous.handle({type:'initialize'})
+  await autonomous.handle({type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await autonomous.handle(Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   autonomous.yieldWork=async()=>{++yields;return !queued || autonomous.imageryJob.coarsening}
   try {
@@ -472,6 +482,7 @@ async function main() {
   const client = new TerrainWorkerClient(streamWorker, {})
   try {
     await client.send({type: 'initialize'})
+    await client.send({type: 'call',method: 'loadManifest',args: [{radius:6378000}]})
     await client.send(Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
     const request = Object.assign({type: 'imagery', sequence: 1, imagery, stream: true}, view)
     let control

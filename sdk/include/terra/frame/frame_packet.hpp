@@ -1,7 +1,7 @@
 #ifndef TERRA_FRAME_FRAME_PACKET_HPP
 #define TERRA_FRAME_FRAME_PACKET_HPP
 
-#include <terra/core/wmts.hpp>
+#include <terra/imagery/model.hpp>
 #include <terra/frame/camera.hpp>
 #include <terra/frame/lod.hpp>
 
@@ -17,7 +17,7 @@ struct terrain_mesh_packet {
   std::vector<float> positions_xyz;
   std::vector<float> texture_uv;
   std::vector<std::uint16_t> triangle_strip_indices;
-  core::wmts_tile_key texture_tile;
+  imagery::node_key texture_node;
 };
 
 struct frame_packet {
@@ -25,7 +25,7 @@ struct frame_packet {
   camera_snapshot camera;
   bool decisions_complete = false;
   std::vector<lod_patch> patch_decisions;
-  std::vector<core::wmts_tile_key> texture_requests;
+  std::vector<imagery::node_key> texture_requests;
   std::vector<terrain_mesh_packet> meshes;
 };
 
@@ -38,7 +38,7 @@ enum class frame_packet_status {
   invalid_position_layout,
   invalid_texture_layout,
   invalid_index,
-  invalid_texture_tile
+  invalid_texture_node
 };
 
 frame_packet make_frame_packet(std::uint64_t sequence,

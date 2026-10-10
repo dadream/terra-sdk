@@ -40,11 +40,7 @@ int main() {
       throw std::runtime_error("frame decision packet changed");
     }
 
-    const terra::core::global_geodetic_wmts_selector selector(1U, 17U);
-    const terra::core::wmts_tile_key tile = selector.select(
-        terra::core::bounds2d(terra::core::vector2d{{-180.0, -90.0}},
-                              terra::core::vector2d{{0.0, 90.0}}),
-        256U);
+    const terra::imagery::node_key tile(0, 0, 0);
     packet.texture_requests.push_back(tile);
     terra::frame::terrain_mesh_packet mesh;
     mesh.patch = packet.patch_decisions.front();
@@ -52,7 +48,7 @@ int main() {
                           0.0F, 0.0F, 1.0F, 0.0F};
     mesh.texture_uv = {0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F};
     mesh.triangle_strip_indices = {0U, 1U, 2U};
-    mesh.texture_tile = tile;
+    mesh.texture_node = tile;
     packet.meshes.push_back(mesh);
     require_status(packet, terra::frame::frame_packet_status::ok);
 

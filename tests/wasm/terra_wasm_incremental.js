@@ -17,7 +17,7 @@ async function main() {
       formatVersion: 1, patchDimension: 64, transform: 'cylindrical',
       heightScale: 0.001953125, minimumU: -180, minimumV: -90,
       maximumU: 180, maximumV: 90, radius: 6378000,
-      texture: { matrix_level_offset: 0, maximum_level: 8, minimum_level: 0,
+      texture: { kind: 'global-geodetic', matrix_level_offset: 0, maximum_level: 8, minimum_level: 0,
         tile_size: 256, level_zero_columns: 2, level_zero_rows: 1,
         bounds: [[-180, -90], [180, 90]] }
     })
@@ -86,7 +86,8 @@ async function main() {
   try {
     replay.loadManifest({formatVersion: 1, patchDimension: 64, transform: 'cylindrical',
       heightScale: 1, minimumU: -180, minimumV: -90, maximumU: 180, maximumV: 90, radius: 6378000,
-      texture: {matrix_level_offset: 0, maximum_level: 8, bounds: [[-180,-90],[180,90]]}})
+      texture: {kind: 'global-geodetic', matrix_level_offset: 0, maximum_level: 8, minimum_level: 0,
+        tile_size: 256, level_zero_columns: 2, level_zero_rows: 1, bounds: [[-180,-90],[180,90]]}})
     replay.setViewport(640, 360, Math.PI / 4)
     replay.setGlobeTarget(116.4074, 39.9042)
     const detail = fs.readFileSync(path.join(__dirname, '../../testdata/miniprogram/golden/globe_patch_record.bin'))

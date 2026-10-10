@@ -99,7 +99,7 @@ struct terra_height : terra::codec::height_diamond {
 using height_map = std::map<terra_patch_key_v1, terra_height, patch_key_less>;
 
 struct terra_context {
-  terra_manifest_v1 manifest{};
+  terra_terrain_manifest_v3 manifest{};
   terra_viewport_v1 viewport{};
   terra_camera_v1 camera{};
   bool manifest_loaded = false;
@@ -154,19 +154,13 @@ struct terra_context {
   terra_stats_v1 stats{};
   terra::frame::cylindrical_lod_controller globe_lod;
   terra::frame::imagery_controller imagery;
-  std::vector<terra_imagery_draw_v2> imagery_draws;
-  terra_imagery_quality_v2 imagery_quality{};
+  std::vector<terra_imagery_draw_v3> imagery_draws;
+  terra_imagery_quality_v3 imagery_quality{};
   mutable std::string last_error;
 };
 
 namespace {
 
-constexpr std::size_t manifest_v1_base_size =
-    offsetof(terra_manifest_v1, texture_matrix_level_offset);
-constexpr std::size_t manifest_v1_tiled_texture_size =
-    offsetof(terra_manifest_v1, texture_minimum_u);
-constexpr std::size_t frame_v1_base_size =
-    offsetof(terra_frame_v1, draw_count);
 constexpr std::size_t maximum_cached_surface_bytes = 16U * 1024U * 1024U;
 constexpr std::size_t maximum_cached_surface_count = 512U;
 
@@ -267,18 +261,6 @@ const terra_request_v1* find_request(const terra_context& context,
   return recent == context.recent_requests.end() ? nullptr : &*recent;
 }
 
-const terra_request_v1* find_request(const terra_context& context,
-                                     const terra_patch_key_v1& key) {
-  const auto found = std::find_if(
-      context.requests.begin(), context.requests.end(),
-      [&key](const terra_request_v1& request) {
-        return same_key(request.key, key);
-      });
-  if (found != context.requests.end()) return &*found;
-  const auto recent = std::find_if(context.recent_requests.begin(), context.recent_requests.end(),
-      [&key](const terra_request_v1& request) { return same_key(request.key, key); });
-  return recent == context.recent_requests.end() ? nullptr : &*recent;
-}
 
 void remember_request(terra_context& context, const terra_request_v1& request) {
   // An asynchronous result remains authorized after the next cut changes its
@@ -294,7 +276,7 @@ void remember_request(terra_context& context, const terra_request_v1& request) {
 }
 
 
-terra::core::dataset_metadata to_metadata(const terra_manifest_v1& manifest) {
+terra::core::dataset_metadata to_metadata(const terra_terrain_manifest_v3& manifest) {
   terra::core::dataset_metadata metadata;
   metadata.format_version = manifest.format_version;
   metadata.patch_dimension = manifest.patch_dimension;
@@ -900,20 +882,6 @@ terra_status build_render_buffers(
   }
   reserve_frame_output(context.draw_ranges, render_surface_count);
 
-  const terra::core::global_geodetic_wmts_selector selector(
-      static_cast<int>(context.manifest.texture_matrix_level_offset),
-      static_cast<int>(context.manifest.texture_maximum_level));
-  const terra::core::bounds2d texture_bounds(
-      terra::core::vector2d{{context.manifest.texture_minimum_u,
-                             context.manifest.texture_minimum_v}},
-      terra::core::vector2d{{context.manifest.texture_maximum_u,
-                             context.manifest.texture_maximum_v}});
-  const terra::core::planar_tms_selector planar_texture_selector(
-      texture_bounds, context.manifest.texture_tile_size,
-      static_cast<int>(context.manifest.texture_level_zero_columns),
-      static_cast<int>(context.manifest.texture_level_zero_rows),
-      static_cast<int>(context.manifest.texture_matrix_level_offset),
-      static_cast<int>(context.manifest.texture_maximum_level));
   const auto append_surface =
       [&](const terra::frame::lod_patch& patch, std::uint8_t fragment,
           const terra::codec::height_fragment& fragment_heights,
@@ -942,11 +910,11 @@ terra_status build_render_buffers(
                                              context.manifest.minimum_v}},
                       terra::core::vector2d{{context.manifest.maximum_u,
                                              context.manifest.maximum_v}}),
-                  planar_texture_selector, generated)
+                  generated)
             : terra::frame::make_cylindrical_patch_surface(
                   patch, fragment, fragment_heights,
                   context.manifest.height_scale_factor,
-                  context.manifest.radius, selector, generated);
+                  context.manifest.radius, generated);
       if (mesh_status != terra::frame::surface_mesh_status::ok) {
         const terra_status status =
             mesh_status == terra::frame::surface_mesh_status::resource_limit
@@ -993,10 +961,10 @@ terra_status build_render_buffers(
     range.fragment = fragment;
     range.key = to_key(patch);
     range.texture.level =
-        static_cast<std::uint32_t>(mesh.texture_tile.level);
-    range.texture.matrix = mesh.texture_tile.matrix;
-    range.texture.row = mesh.texture_tile.row;
-    range.texture.column = mesh.texture_tile.column;
+        static_cast<std::uint32_t>(mesh.texture_node.level);
+    range.texture.root = mesh.texture_node.root(context.manifest.transform == TERRA_TRANSFORM_CYLINDRICAL);
+    range.texture.row = mesh.texture_node.row;
+    range.texture.column = mesh.texture_node.column;
     range.first_vertex = static_cast<std::uint32_t>(first_vertex);
     range.vertex_count = static_cast<std::uint32_t>(vertex_count);
     range.first_index = 0U;
@@ -1230,7 +1198,7 @@ void reset_runtime_state(terra_context& context) {
   context.globe_lod.clear();
   context.imagery.clear();
   context.imagery_draws.clear();
-  context.imagery_quality = terra_imagery_quality_v2{};
+  context.imagery_quality = terra_imagery_quality_v3{};
   context.render_signature.clear();
   context.loaded_records.clear();
   context.failed_records.clear();
@@ -1325,8 +1293,8 @@ extern "C" {
 
 std::uint32_t terra_abi_version(void) { return TERRA_C_API_VERSION; }
 
-std::uint32_t terra_sizeof_manifest_v1(void) {
-  return static_cast<std::uint32_t>(sizeof(terra_manifest_v1));
+std::uint32_t terra_sizeof_terrain_manifest_v3(void) {
+  return static_cast<std::uint32_t>(sizeof(terra_terrain_manifest_v3));
 }
 
 std::uint32_t terra_sizeof_viewport_v1(void) {
@@ -1345,8 +1313,8 @@ std::uint32_t terra_sizeof_patch_key_v1(void) {
   return static_cast<std::uint32_t>(sizeof(terra_patch_key_v1));
 }
 
-std::uint32_t terra_sizeof_texture_key_v1(void) {
-  return static_cast<std::uint32_t>(sizeof(terra_texture_key_v1));
+std::uint32_t terra_sizeof_texture_node_v3(void) {
+  return static_cast<std::uint32_t>(sizeof(terra_texture_node_v3));
 }
 
 std::uint32_t terra_sizeof_request_v1(void) {
@@ -1446,40 +1414,17 @@ terra_context* terra_create(void) {
 
 void terra_destroy(terra_context* context) { delete context; }
 
-terra_status terra_load_manifest(terra_context* context,
-                                 const terra_manifest_v1* manifest) {
+terra_status terra_load_terrain_manifest(terra_context* context,
+                                 const terra_terrain_manifest_v3* manifest) {
   if (context == nullptr || manifest == nullptr ||
-      manifest->struct_size < manifest_v1_base_size) {
+      manifest->struct_size != sizeof(terra_terrain_manifest_v3)) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
                 "invalid manifest argument");
   }
-  terra_manifest_v1 input{};
+  terra_terrain_manifest_v3 input{};
   std::memcpy(&input, manifest,
               std::min<std::size_t>(manifest->struct_size, sizeof(input)));
   input.struct_size = sizeof(input);
-  if (manifest->struct_size < manifest_v1_tiled_texture_size ||
-      input.texture_tile_size == 0U) {
-    input.texture_tile_size = 256U;
-  }
-  if (input.texture_level_zero_columns == 0U) {
-    input.texture_level_zero_columns =
-        input.transform == TERRA_TRANSFORM_CYLINDRICAL ? 2U : 1U;
-  }
-  if (input.texture_level_zero_rows == 0U) {
-    input.texture_level_zero_rows = 1U;
-  }
-  if (manifest->struct_size < sizeof(terra_manifest_v1) ||
-      !std::isfinite(input.texture_minimum_u) ||
-      !std::isfinite(input.texture_minimum_v) ||
-      !std::isfinite(input.texture_maximum_u) ||
-      !std::isfinite(input.texture_maximum_v) ||
-      input.texture_minimum_u >= input.texture_maximum_u ||
-      input.texture_minimum_v >= input.texture_maximum_v) {
-    input.texture_minimum_u = input.minimum_u;
-    input.texture_minimum_v = input.minimum_v;
-    input.texture_maximum_u = input.maximum_u;
-    input.texture_maximum_v = input.maximum_v;
-  }
   if (input.api_version != TERRA_C_API_VERSION) {
     return fail(context, TERRA_STATUS_UNSUPPORTED,
                 "unsupported C API version");
@@ -1488,15 +1433,6 @@ terra_status terra_load_manifest(terra_context* context,
       input.transform != TERRA_TRANSFORM_CYLINDRICAL) {
     return fail(context, TERRA_STATUS_UNSUPPORTED,
                 "unsupported coordinate transform");
-  }
-  if (input.texture_matrix_level_offset > 28U ||
-      input.texture_maximum_level > 28U ||
-      input.texture_minimum_level != 0U ||
-      input.texture_tile_size > 16384U ||
-      input.texture_level_zero_columns > 1024U ||
-      input.texture_level_zero_rows > 1024U) {
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
-                "invalid texture matrix descriptor");
   }
   TERRA_C_API_TRY {
     const terra::core::metadata_validation validation =
@@ -1683,52 +1619,6 @@ terra_status terra_submit_record(terra_context* context,
   TERRA_C_API_CATCH(context, "unexpected terrain record decode error")
 }
 
-terra_status terra_submit_patch(terra_context* context,
-                                const terra_patch_key_v1* key,
-                                const std::uint8_t* data,
-                                std::size_t data_size) {
-  if (context == nullptr || key == nullptr || data == nullptr ||
-      data_size == 0U || !valid_key(*key)) {
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
-                "invalid patch submission");
-  }
-  if (find_request(*context, TERRA_REQUEST_ROOT, *key) == nullptr &&
-      find_request(*context, TERRA_REQUEST_DETAIL, *key) == nullptr) {
-    return fail(context, TERRA_STATUS_NOT_FOUND,
-                "patch is absent from the current requests");
-  }
-  TERRA_C_API_TRY {
-    terra::codec::height_patch_record decoded;
-    const terra::codec::decode_status decode_status =
-        terra::codec::decode_cbdam_height_record(data, data_size, decoded);
-    if (decode_status != terra::codec::decode_status::ok) {
-      return fail(context, map_decode_status(decode_status),
-                  terra::codec::decode_status_message(decode_status));
-    }
-    if (decoded.has_second) {
-      return fail(context, TERRA_STATUS_DECODE_ERROR,
-                  "terrain record has an unsupported second patch");
-    }
-    const std::uint32_t root_dimension =
-        context->manifest.patch_dimension + 1U;
-    const std::uint32_t detail_dimension =
-        context->manifest.patch_dimension;
-    std::uint32_t kind = 0U;
-    if (decoded.first.rows == root_dimension &&
-        decoded.first.columns == root_dimension) {
-      kind = TERRA_REQUEST_ROOT;
-    } else if (decoded.first.rows == detail_dimension &&
-               decoded.first.columns == detail_dimension) {
-      kind = TERRA_REQUEST_DETAIL;
-    } else {
-      return fail(context, TERRA_STATUS_DECODE_ERROR,
-                  "terrain record shape does not match a patch request");
-    }
-    return terra_submit_record(context, kind, key, data, data_size);
-  }
-  TERRA_C_API_CATCH(context, "unexpected patch decode error")
-}
-
 terra_status terra_fail_record(terra_context* context,
                                std::uint32_t kind,
                                const terra_patch_key_v1* key) {
@@ -1789,20 +1679,6 @@ terra_status terra_retry_record(terra_context* context,
   }
   ++context->record_revision;
   return succeed(context);
-}
-
-terra_status terra_fail_patch(terra_context* context,
-                              const terra_patch_key_v1* key) {
-  if (context == nullptr || key == nullptr || !valid_key(*key)) {
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
-                "invalid failed patch key");
-  }
-  const terra_request_v1* request = find_request(*context, *key);
-  if (request == nullptr) {
-    return fail(context, TERRA_STATUS_NOT_FOUND,
-                "failed patch is absent from the current requests");
-  }
-  return terra_fail_record(context, request->kind, key);
 }
 
 bool detail_height_ready(const terra_context& context, const terra_patch_key_v1& key) {
@@ -2099,19 +1975,19 @@ size_t terra_sizeof_frame_receipt_v2(void) {
   return sizeof(terra_frame_receipt_v2);
 }
 
-size_t terra_sizeof_imagery_options_v2(void) { return sizeof(terra_imagery_options_v2); }
-size_t terra_sizeof_imagery_surface_v2(void) { return sizeof(terra_imagery_surface_v2); }
-size_t terra_sizeof_imagery_region_v2(void) { return sizeof(terra_imagery_region_v2); }
-size_t terra_sizeof_imagery_hull_point_v2(void) { return sizeof(terra_imagery_hull_point_v2); }
-size_t terra_sizeof_imagery_draw_v2(void) { return sizeof(terra_imagery_draw_v2); }
-size_t terra_sizeof_imagery_quality_v2(void) { return sizeof(terra_imagery_quality_v2); }
+size_t terra_sizeof_imagery_options_v3(void) { return sizeof(terra_imagery_options_v3); }
+size_t terra_sizeof_imagery_surface_v3(void) { return sizeof(terra_imagery_surface_v3); }
+size_t terra_sizeof_imagery_region_v3(void) { return sizeof(terra_imagery_region_v3); }
+size_t terra_sizeof_imagery_hull_point_v3(void) { return sizeof(terra_imagery_hull_point_v3); }
+size_t terra_sizeof_imagery_draw_v3(void) { return sizeof(terra_imagery_draw_v3); }
+size_t terra_sizeof_imagery_quality_v3(void) { return sizeof(terra_imagery_quality_v3); }
 
 terra_status terra_reset_imagery(terra_context* context) {
   if (context == nullptr) return TERRA_STATUS_INVALID_ARGUMENT;
   TERRA_C_API_TRY {
     context->imagery.clear();
     context->imagery_draws.clear();
-    context->imagery_quality = terra_imagery_quality_v2{};
+    context->imagery_quality = terra_imagery_quality_v3{};
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected imagery reset error")
@@ -2121,20 +1997,20 @@ static void publish_imagery(terra_context* context, const terra::frame::imagery_
   context->imagery_draws.clear();
   context->imagery_draws.reserve(cut.draws.size());
   for (const auto& draw : cut.draws) {
-    terra_imagery_draw_v2 value{};
+    terra_imagery_draw_v3 value{};
     value.struct_size = sizeof(value);
     value.draw_index = draw.draw_index;
     value.texture.level = draw.tile.level;
-    value.texture.matrix = draw.tile.matrix;
+    value.texture.root = draw.tile.root(context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL);
     value.texture.row = draw.tile.row;
     value.texture.column = draw.tile.column;
     value.pixel_error = draw.pixel_error;
     context->imagery_draws.push_back(value);
   }
   auto& quality = context->imagery_quality;
-  quality = terra_imagery_quality_v2{};
+  quality = terra_imagery_quality_v3{};
   quality.struct_size = sizeof(quality);
-  quality.api_version = TERRA_UPDATE_API_VERSION;
+  quality.api_version = TERRA_C_API_VERSION;
   quality.requested_pixel_error = cut.requested_pixel_error;
   quality.feasible_pixel_error = cut.feasible_pixel_error;
   quality.maximum_pixel_error = cut.maximum_pixel_error;
@@ -2148,11 +2024,11 @@ static void publish_imagery(terra_context* context, const terra::frame::imagery_
 }
 
 static terra_status plan_imagery_internal(terra_context* context,
-    const terra_imagery_options_v2* options,
-    const terra_imagery_surface_v2* surfaces, std::size_t surface_count,
-    const terra_imagery_region_v2* regions, std::size_t region_count,
-    const terra_imagery_hull_point_v2* hull_points, std::size_t hull_point_count, bool begin_only) {
-  if (context == nullptr || !valid_input(options) || options->api_version != TERRA_UPDATE_API_VERSION ||
+    const terra_imagery_options_v3* options,
+    const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
+    const terra_imagery_region_v3* regions, std::size_t region_count,
+    const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count, bool begin_only) {
+  if (context == nullptr || !valid_input(options) || options->api_version != TERRA_C_API_VERSION ||
       surface_count > 65536U || region_count > 1048576U || hull_point_count > 393216U ||
       (surface_count != 0U && surfaces == nullptr) || (region_count != 0U && regions == nullptr) ||
       (hull_point_count != 0U && hull_points == nullptr) ||
@@ -2171,8 +2047,8 @@ static terra_status plan_imagery_internal(terra_context* context,
     input.reserve(surface_count);
     for (std::size_t i = 0U; i < surface_count; ++i) {
       const auto& source = surfaces[i];
-      if (!valid_input(&source) || source.source.level > 28U ||
-          source.source.matrix < static_cast<int>(source.source.level) || source.source.matrix > 56 ||
+      if (!valid_input(&source) || source.source.level > 27U ||
+          source.source.root < 0 || source.source.root > 7 ||
           source.source.row < 0 || source.source.column < 0 ||
           source.first_region > region_count || source.region_count > region_count - source.first_region ||
           source.first_hull_point > hull_point_count ||
@@ -2187,14 +2063,31 @@ static terra_status plan_imagery_internal(terra_context* context,
       }
       terra::frame::imagery_surface value;
       value.draw_index = source.draw_index;
-      value.source = terra::core::wmts_tile_key(static_cast<int>(source.source.level),
-          static_cast<int>(source.source.matrix), static_cast<int>(source.source.row),
+      value.source = terra::imagery::node_key(static_cast<int>(source.source.level),
+          static_cast<int>(source.source.row),
           static_cast<int>(source.source.column));
+      terra::imagery::texture_model model;
+      model.global = context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL;
+      if (!model.contains(value.source) || value.source.root(model.global) != source.source.root) {
+        return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid internal texture anchor");
+      }
       for (std::size_t r = source.first_region; r < source.first_region + source.region_count; ++r) {
         terra::frame::imagery_region region;
         region.uv = terra::core::bounds2d(terra::core::vector2d{{regions[r].minimum_u, regions[r].minimum_v}},
                                         terra::core::vector2d{{regions[r].maximum_u, regions[r].maximum_v}});
         region.pixels_per_uv = regions[r].pixels_per_uv;
+        region.numerator_bound = regions[r].numerator_bound;
+        if (!std::isfinite(region.numerator_bound) || region.numerator_bound < -1.0) {
+          return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery envelope");
+        }
+        for (int j = 0; j < 9; ++j) {
+          if (!std::isfinite(regions[r].projection[j])) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid projective imagery region");
+          region.projection[j] = regions[r].projection[j];
+        }
+        for (int j = 0; j < 3; ++j) {
+          if (!std::isfinite(regions[r].triangle_uv[j*2]) || !std::isfinite(regions[r].triangle_uv[j*2+1])) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid region triangle");
+          region.triangle[j] = {{regions[r].triangle_uv[j*2], regions[r].triangle_uv[j*2+1]}};
+        }
         value.regions.push_back(region);
       }
       for (std::size_t h = source.first_hull_point; h < source.first_hull_point + source.hull_point_count; ++h) {
@@ -2220,19 +2113,19 @@ static terra_status plan_imagery_internal(terra_context* context,
 }
 
 terra_status terra_plan_imagery(terra_context* context,
-    const terra_imagery_options_v2* options,
-    const terra_imagery_surface_v2* surfaces, std::size_t surface_count,
-    const terra_imagery_region_v2* regions, std::size_t region_count,
-    const terra_imagery_hull_point_v2* hull_points, std::size_t hull_point_count) {
+    const terra_imagery_options_v3* options,
+    const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
+    const terra_imagery_region_v3* regions, std::size_t region_count,
+    const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count) {
   return plan_imagery_internal(context, options, surfaces, surface_count,
       regions, region_count, hull_points, hull_point_count, false);
 }
 
 terra_status terra_begin_imagery(terra_context* context,
-    const terra_imagery_options_v2* options,
-    const terra_imagery_surface_v2* surfaces, std::size_t surface_count,
-    const terra_imagery_region_v2* regions, std::size_t region_count,
-    const terra_imagery_hull_point_v2* hull_points, std::size_t hull_point_count) {
+    const terra_imagery_options_v3* options,
+    const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
+    const terra_imagery_region_v3* regions, std::size_t region_count,
+    const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count) {
   return plan_imagery_internal(context, options, surfaces, surface_count,
       regions, region_count, hull_points, hull_point_count, true);
 }
@@ -2254,15 +2147,16 @@ terra_status terra_step_imagery(terra_context* context, uint32_t maximum_changes
 }
 
 terra_status terra_accept_imagery(terra_context* context,
-    const terra_imagery_draw_v2* draws, std::size_t count, uint32_t admission_revision) {
+    const terra_imagery_draw_v3* draws, std::size_t count, uint32_t admission_revision) {
   if (!context || (count && !draws) || count > 65536U) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid accepted imagery cut");
   TERRA_C_API_TRY {
-    std::vector<terra::core::wmts_tile_key> tiles;
+    std::vector<terra::imagery::node_key> tiles;
     for (std::size_t i = 0U; i < count; ++i) {
       if (!valid_input(&draws[i])) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid accepted imagery draw");
       const auto& t = draws[i].texture;
-      terra::core::wmts_tile_key tile(t.level, t.matrix, t.row, t.column);
-      if (!tile.is_valid() || t.level > 28U) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid accepted imagery tile");
+      terra::imagery::node_key tile(t.level, t.row, t.column);
+      if (!tile.is_valid() || t.level > 27U ||
+          tile.root(context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL) != t.root) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid accepted imagery tile");
       tiles.push_back(tile);
     }
     if (!context->imagery.accept_cut(tiles, admission_revision)) return fail(context, TERRA_STATUS_INVALID_STATE, "accepted imagery is not in the current measured tree");
@@ -2272,14 +2166,14 @@ terra_status terra_accept_imagery(terra_context* context,
 }
 
 terra_status terra_get_imagery_draws(const terra_context* context,
-    terra_imagery_draw_v2* draws, std::size_t capacity, std::size_t* count) {
-  return copy_vector(context, context == nullptr ? std::vector<terra_imagery_draw_v2>() : context->imagery_draws,
+    terra_imagery_draw_v3* draws, std::size_t capacity, std::size_t* count) {
+  return copy_vector(context, context == nullptr ? std::vector<terra_imagery_draw_v3>() : context->imagery_draws,
       draws, capacity, count);
 }
 
-terra_status terra_get_imagery_quality(const terra_context* context, terra_imagery_quality_v2* quality) {
+terra_status terra_get_imagery_quality(const terra_context* context, terra_imagery_quality_v3* quality) {
   if (context == nullptr || !valid_input(quality)) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery quality");
-  if (context->imagery_quality.api_version != TERRA_UPDATE_API_VERSION) {
+  if (context->imagery_quality.api_version != TERRA_C_API_VERSION) {
     return fail(context, TERRA_STATUS_INVALID_STATE, "imagery has not been planned");
   }
   *quality = context->imagery_quality;
@@ -2435,8 +2329,7 @@ terra_status terra_get_requests(const terra_context* context,
 
 terra_status terra_get_frame(const terra_context* context,
                              terra_frame_v1* frame) {
-  if (context == nullptr || frame == nullptr ||
-      frame->struct_size < frame_v1_base_size) {
+  if (context == nullptr || !valid_input(frame)) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
                 "invalid frame output");
   }
@@ -2444,9 +2337,7 @@ terra_status terra_get_frame(const terra_context* context,
     return fail(context, TERRA_STATUS_INVALID_STATE,
                 "no frame is available");
   }
-  const std::size_t caller_size = frame->struct_size;
-  std::memcpy(frame, &context->frame,
-              std::min<std::size_t>(caller_size, sizeof(*frame)));
+  *frame = context->frame;
   return succeed(context);
 }
 

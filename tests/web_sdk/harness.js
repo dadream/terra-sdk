@@ -83,6 +83,9 @@
 
   function check(name, passed, detail) {
     checks.push({ name, passed: Boolean(passed), detail: String(detail || '') })
+    // Retain the last completed check even if the outer browser deadline fires.
+    statusElement.textContent = name
+    window.__terraWebProgress = () => ({checks, runtimeState: runtime && runtime.state(), imageryTrace})
     if (!passed) {
       throw new Error(`${name}: ${detail}`)
     }
@@ -239,7 +242,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 1,
+    check('wasm_abi', module.exports.terra_abi_version() === 3,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -555,7 +558,7 @@
         contextRecoveryExtension: contextExtension
       },
       sdk: {
-        abiVersion: 1,
+        abiVersion: 3,
         wasmBytes: wasmByteLength,
         datasetId: runtime.state().datasetId
       },

@@ -2,7 +2,7 @@
 #define TERRA_FRAME_IMAGERY_HPP
 
 #include <terra/core/types.hpp>
-#include <terra/core/wmts.hpp>
+#include <terra/imagery/model.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -15,11 +15,20 @@ namespace frame {
 struct imagery_region {
   core::bounds2d uv;
   double pixels_per_uv = 0.0;
+  // X(u,v), Y(u,v), W(u,v), with X/Y scaled to screen pixels. A positive
+  // W at the triangle enables node-local projective error evaluation.
+  std::array<double, 9> projection{{}};
+  std::array<core::vector2d, 3> triangle{{}};
+  // Nonnegative: projection[6..8] is a lower depth envelope over uv, and this
+  // is an upper spectral norm of all derivative numerators in the region.
+  double numerator_bound = -1.0;
 };
+
+double imagery_region_error(const imagery_region& region, const core::bounds2d& cell);
 
 struct imagery_surface {
   std::uint32_t draw_index = 0U;
-  core::wmts_tile_key source;
+  imagery::node_key source;
   std::vector<imagery_region> regions;
   std::vector<core::vector2d> hull;
 };
@@ -34,7 +43,7 @@ struct imagery_budget {
 
 struct imagery_draw {
   std::uint32_t draw_index = 0U;
-  core::wmts_tile_key tile;
+  imagery::node_key tile;
   double pixel_error = 0.0;
 };
 
@@ -70,7 +79,7 @@ class imagery_controller {
   imagery_cut update_step(std::size_t maximum_changes,
                           std::size_t maximum_priorities,
                           double maximum_milliseconds);
-  bool accept_cut(const std::vector<core::wmts_tile_key>& tiles,
+  bool accept_cut(const std::vector<imagery::node_key>& tiles,
                   std::uint64_t admission_revision);
   imagery_cut plan(const std::vector<imagery_surface>& surfaces,
                    const imagery_budget& budget);

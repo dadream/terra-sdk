@@ -56,7 +56,7 @@ reviewed captures under `testdata/viewer_baseline/globe/`. Follow
 ## Repository Commit Preference
 
 User instruction recorded on 2026-09-11: do not execute preflight in this
-repository. Use ordinary WSL Git commands for commits and pushes. Do not run
+repository. Use ordinary Linux workstation Git commands for commits and pushes. Do not run
 preflight planning, signing, formatting, telemetry, or submission workflows.
 This preference applies to this repository and its worktrees.
 
@@ -66,3 +66,10 @@ Use focused imperative messages such as `build: establish CMake-only baseline`.
 New commits use `dadream <285083020@qq.com>`. Include validation commands in
 pull requests and screenshots for intentional rendering changes. The baseline
 tag is updated only after the complete gate passes and the worktree is clean.
+
+## Development API Policy
+
+User instruction recorded on 2026-10-10: this SDK is in development; do not
+maintain old API compatibility. Replace changed contracts directly, update all
+in-repository callers and packages, and reject mismatched ABI versions. Do not
+add compatibility wrappers or dual runtime paths for the replaced interfaces.

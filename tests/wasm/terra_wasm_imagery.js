@@ -2,12 +2,12 @@ const assert = require('assert')
 const fs = require('fs')
 const loader = require('../../apps/miniprogram/utils/terra_wasm')
 const { TerraAbi } = require('../../apps/miniprogram/utils/terra_globe_runtime')
-const { planImageryFrontier } = require('../../apps/miniprogram/utils/terra_imagery_frontier')
+const { ImageryAdapter } = require('../../apps/miniprogram/utils/terra_imagery_adapter')
 
 async function main() {
   assert(process.argv[2], 'A Wasm build path is required')
   const abi = new TerraAbi(await loader.instantiateTerraWasmBytes(fs.readFileSync(process.argv[2])))
-  const descriptor = { matrix_level_offset: 1, maximum_level: 8, minimum_level: 0,
+  const descriptor = { kind: 'global-geodetic', matrix_level_offset: 1, maximum_level: 8, minimum_level: 0,
     tile_size: 256, level_zero_columns: 2, level_zero_rows: 1, bounds: [[-180, -90], [180, 90]] }
   try {
     abi.loadManifest({ formatVersion: 1, patchDimension: 64, transform: 'cylindrical',
@@ -30,7 +30,9 @@ async function main() {
     let comparisons = 0
     for (const scene of scenes) for (const capacity of [8, 64, 214, 512]) {
       const draws = scene.map((surface, index) => ({ key: { level: 0, i: index, j: 0, k: 0 },
-        fragment: 0, texture: { level: surface.level, matrix: surface.level + 1,
+        fragment: 0, textureNode: {level: surface.level, root: Math.floor(surface.row / 2**surface.level) * 4 +
+          Math.floor(surface.column / 2**surface.level), row: surface.row, column: surface.column},
+        texture: { level: surface.level + 1, matrix: surface.level + 2,
           row: surface.row, column: surface.column }, origin: [0, 0, 0], vertexCount: 3 }))
       const measurements = new Map(draws.map((draw, i) => {
         const source = scene[i], uv = { minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1 }
@@ -45,11 +47,26 @@ async function main() {
       const measure = draw => measurements.get(draw)
       abi.resetImagery()
       const actual = abi.planImagery(draws, measure, options)
-      const legacyOptions = Object.assign({}, options, { measureDraw: measure, previousLevels: new Set() })
-      let expected = planImageryFrontier(null, draws, null, null, {}, descriptor, legacyOptions)
       const signature = result => result.draws.map(draw => [draw.key.i, draw.texture.level,
         draw.texture.matrix, draw.texture.row, draw.texture.column, draw.imageryPixelError].join('/')).sort()
-      assert.deepStrictEqual(signature(actual), signature(expected), `Scene/capacity mismatch at ${comparisons}`)
+      // Independent coverage oracle: every interior surface sample must have
+      // exactly one admitted spatial cell, including bounded and mixed cuts.
+      draws.forEach((draw, index) => {
+        const selected = actual.draws.filter(d => d.key.i === index)
+        for (let y = 0; y < 16; ++y) for (let x = 0; x < 16; ++x) {
+          const u = (x + 0.37) / 16, v = (y + 0.61) / 16
+          const hull = scene[index].hull
+          if (hull.some((a, j) => { const b = hull[(j + 1) % hull.length]
+            return (b[0]-a[0])*(v-a[1]) - (b[1]-a[1])*(u-a[0]) <= 0 })) continue
+          const covers = selected.filter(d => {
+            const scale = 2 ** (d.texture.level - draw.texture.level)
+            return Math.floor((draw.texture.column + u) * scale) === d.texture.column &&
+              Math.floor((draw.texture.row + v) * scale) === d.texture.row
+          })
+          assert.strictEqual(covers.length, 1, `Hole or overlap in scene ${comparisons}`)
+        }
+        assert(selected.every(d => d.textureNode.root === draw.textureNode.root))
+      })
       assert(actual.quality.selectedTextureCount <= capacity)
       assert.strictEqual(actual.quality.targetPixelError, options.targetPixelError)
       assert.strictEqual(actual.quality.planner, 'terra-core')
@@ -61,11 +78,28 @@ async function main() {
       assert.deepStrictEqual(signature(repeated), signature(actual), 'A stable view did not keep its imagery cut')
       comparisons += 1
     }
-    const invalid = { texture: { level: 0, matrix: 1, row: 0, column: 0 } }
+    const adapter = new ImageryAdapter(descriptor)
+    const roots = Array.from({length: 8}, (_, root) => adapter.prepareDraw({
+      textureNode: {level: 0, root, row: root >> 2, column: root % 4}}))
+    abi.resetImagery()
+    const coarse = abi.planImagery(roots, () => ({visible: true, pixelsPerUv: 100,
+      bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}),
+    {descriptor, targetPixelError: 1.25, maximumTextures: 8})
+    assert.strictEqual(coarse.draws.length, 8)
+    assert.strictEqual(coarse.quality.selectedTextureCount, 2, 'Eight roots duplicated shared coarse images')
+    assert(coarse.draws.every(d => d.texture.level === 0 && d.imageryPixelError === 100 / 128))
+    abi.acceptImagery(coarse, 1)
+    // A shared image may cover roots outside the visible cut. Admission must
+    // acknowledge only measured internal nodes, not invent other root demands.
+    abi.resetImagery()
+    const partial = abi.planImagery([roots[0]], () => ({visible: true, pixelsPerUv: 100,
+      bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}), {descriptor})
+    abi.acceptImagery(partial, 2)
+    const invalid = { textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: { level: 0, matrix: 1, row: 0, column: 0 } }
     assert.throws(() => abi.planImagery([invalid], () => ({ visible: true,
       regions: [{ uv: { minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1 }, pixelsPerUv: NaN }] }),
     { descriptor }), /Terra status 1/)
-    console.log(`Wasm/C++ imagery frontier parity passed for ${comparisons} view and budget cases.`)
+    console.log(`Wasm unified imagery coverage, budget and continuation contracts passed for ${comparisons} view and budget cases.`)
   } finally { abi.destroy() }
 }
 

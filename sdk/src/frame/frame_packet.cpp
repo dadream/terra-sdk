@@ -81,9 +81,9 @@ frame_packet_status validate_frame_packet(const frame_packet& packet) {
       return frame_packet_status::invalid_patch_decision;
     }
   }
-  for (const core::wmts_tile_key& tile : packet.texture_requests) {
+  for (const imagery::node_key& tile : packet.texture_requests) {
     if (!tile.is_valid()) {
-      return frame_packet_status::invalid_texture_tile;
+      return frame_packet_status::invalid_texture_node;
     }
   }
   for (const terrain_mesh_packet& mesh : packet.meshes) {
@@ -116,8 +116,8 @@ frame_packet_status validate_frame_packet(const frame_packet& packet) {
         return frame_packet_status::invalid_index;
       }
     }
-    if (!mesh.texture_tile.is_valid()) {
-      return frame_packet_status::invalid_texture_tile;
+    if (!mesh.texture_node.is_valid()) {
+      return frame_packet_status::invalid_texture_node;
     }
   }
   return frame_packet_status::ok;
@@ -141,7 +141,7 @@ const char* frame_packet_status_message(frame_packet_status status) {
       return "invalid texture coordinate buffer";
     case frame_packet_status::invalid_index:
       return "invalid triangle strip index buffer";
-    case frame_packet_status::invalid_texture_tile:
+    case frame_packet_status::invalid_texture_node:
       return "invalid texture tile key";
   }
   return "unknown frame packet status";

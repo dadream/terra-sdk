@@ -15,7 +15,7 @@ void require(bool value, const char* message) {
 terra::frame::imagery_surface surface(std::uint32_t index) {
   terra::frame::imagery_surface value;
   value.draw_index = index;
-  value.source = terra::core::wmts_tile_key(0, 1, 0, 0);
+  value.source = terra::imagery::node_key(0, 0, 0);
   terra::frame::imagery_region region;
   region.uv = terra::core::bounds2d(terra::core::vector2d{{0.0, 0.0}},
                                    terra::core::vector2d{{1.0, 1.0}});
@@ -136,8 +136,8 @@ int main() {
           "a valid coarse parent remeasured its obsolete fine subtree");
   require(tiles(controller.plan({whole}, budget)) == tiles(retained),
           "a zoom reversal resurrected stale splits or lost fine demand");
-  std::vector<terra::core::wmts_tile_key> accepted;
-  accepted.emplace_back(3, 4, 0, 0);
+  std::vector<terra::imagery::node_key> accepted;
+  accepted.emplace_back(3, 0, 0);
   for (const auto& draw : retained.draws) {
     if (draw.tile.row < 2 && draw.tile.column < 2) continue;
     accepted.push_back(draw.tile);

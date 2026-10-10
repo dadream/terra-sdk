@@ -96,13 +96,15 @@ export interface ImagerySource {
     tile_size?: number
     level_zero_columns?: number
     level_zero_rows?: number
-    origin?: 'top-left'
+    origin?: 'top-left' | 'bottom-left'
+    crs?: 'EPSG:4326' | 'EPSG:4490' | 'CRS:84'
+    matrix_ids?: Array<string | number>
     bounds?: [[number, number], [number, number]]
   }
   attribution?: string
   resolveTile(tile: {
     level: number
-    matrix: number
+    matrix: string | number
     row: number
     column: number
   }): string
@@ -199,3 +201,19 @@ export class TerraViewer {
   resume(): void
   destroy(): void
 }
+
+export interface ImagerySourceOptions {
+  id: string
+  url: string
+  attribution?: string
+  texture?: Partial<NonNullable<ImagerySource['texture']>>
+}
+
+export function createTmsImagerySource(options: ImagerySourceOptions): ImagerySource
+export function createWmtsImagerySource(options: ImagerySourceOptions & {
+  layer: string
+  matrixSet: string
+  style?: string
+  format?: string
+  parameters?: Record<string, string | number>
+}): ImagerySource

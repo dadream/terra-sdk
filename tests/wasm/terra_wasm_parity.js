@@ -6,7 +6,7 @@ const loader = require('../../apps/miniprogram/utils/terra_wasm')
 const STATUS_OK = 0
 const STATUS_INVALID_ARGUMENT = 1
 const STATUS_BUFFER_TOO_SMALL = 6
-const API_VERSION = 1
+const API_VERSION = 3
 const INITIAL_MEMORY_BYTES = 16 * 1024 * 1024
 const MAXIMUM_MEMORY_BYTES = 256 * 1024 * 1024
 
@@ -102,8 +102,6 @@ function writeManifest(access, pointer, size) {
   view.setFloat64(pointer + 48, 180.0, true)
   view.setFloat64(pointer + 56, 90.0, true)
   view.setFloat64(pointer + 64, 6378000.0, true)
-  view.setUint32(pointer + 72, 0, true)
-  view.setUint32(pointer + 76, 8, true)
 }
 
 function writeViewport(access, pointer, size) {
@@ -187,11 +185,11 @@ async function main() {
 
   const access = createMemoryAccess(exports)
   const layout = {
-    manifest: exports.terra_sizeof_manifest_v1(),
+    manifest: exports.terra_sizeof_terrain_manifest_v3(),
     viewport: exports.terra_sizeof_viewport_v1(),
     cameraSnapshot: exports.terra_sizeof_camera_snapshot_v1(),
     key: exports.terra_sizeof_patch_key_v1(),
-    texture: exports.terra_sizeof_texture_key_v1(),
+    texture: exports.terra_sizeof_texture_node_v3(),
     request: exports.terra_sizeof_request_v1(),
     decision: exports.terra_sizeof_patch_decision_v1(),
     draw: exports.terra_sizeof_draw_range_v1(),
@@ -202,7 +200,7 @@ async function main() {
   }
   requireCondition(
     `${layout.manifest},${layout.viewport},${layout.cameraSnapshot},${layout.key},${layout.texture},${layout.request},${layout.decision},${layout.draw},${layout.frame},${layout.stats},${layout.atmosphereParameters},${layout.atmosphereResult}` ===
-      '128,24,160,16,16,24,32,88,224,56,32,72',
+      '72,24,160,16,16,24,32,88,224,56,32,72',
     'Wasm ABI structure layout changed'
   )
 
@@ -258,9 +256,9 @@ async function main() {
     const manifestPointer = alloc(layout.manifest)
     writeManifest(access, manifestPointer, layout.manifest)
     requireStatus(
-      exports.terra_load_manifest(context, manifestPointer),
+      exports.terra_load_terrain_manifest(context, manifestPointer),
       STATUS_OK,
-      'terra_load_manifest'
+      'terra_load_terrain_manifest'
     )
     requireCondition(
       typeof exports.terra_set_globe_target === 'function',
@@ -569,7 +567,7 @@ async function main() {
       fragment: view.getUint32(drawsPointer + 4, true),
       texture: {
         level: view.getUint32(drawsPointer + 24, true),
-        matrix: view.getInt32(drawsPointer + 28, true),
+        root: view.getInt32(drawsPointer + 28, true),
         row: view.getInt32(drawsPointer + 32, true),
         column: view.getInt32(drawsPointer + 36, true)
       }
@@ -672,7 +670,7 @@ async function main() {
       `after.loaded_patch_count=${after.loadedPatchCount}`,
       `after.draw_count=${after.drawCount}`,
       `after.vertex_count=${after.vertexCount}`,
-      `after.first_draw=${formatKey(firstDraw.key)},${firstDraw.fragment},${firstDraw.texture.level},${firstDraw.texture.matrix},${firstDraw.texture.row},${firstDraw.texture.column}`,
+      `after.first_draw=${formatKey(firstDraw.key)},${firstDraw.fragment},${firstDraw.texture.level},${firstDraw.texture.root},${firstDraw.texture.row},${firstDraw.texture.column}`,
       `after.position_count=${positionCount}`,
       `after.position_fnv1a32=${positionHash}`,
       `after.texture_count=${textureCount}`,

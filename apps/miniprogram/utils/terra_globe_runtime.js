@@ -1,3 +1,4 @@
+const { ImageryAdapter } = require('./terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const common = require('./terra_globe_common')
 const { TerraWebGlRenderer } = require('./terra_webgl_renderer')
@@ -24,7 +25,7 @@ const DEFAULT_TERRAIN_REFRESH_BATCH_MS = 24
 const DEFAULT_TERRAIN_REFRESH_MAXIMUM_DELAY_MS = 120
 
 const ABI_LAYOUT = {
-  manifest: 128,
+  manifest: 72,
   viewport: 24,
   camera: 32,
   cameraSnapshot: 160,
@@ -129,9 +130,9 @@ function readDraw(view, offset) {
   return {
     fragment: view.getUint32(offset + 4, true),
     key: readKey(view, offset + 8),
-    texture: {
+    textureNode: {
       level: view.getUint32(offset + 24, true),
-      matrix: view.getInt32(offset + 28, true),
+      root: view.getInt32(offset + 28, true),
       row: view.getInt32(offset + 32, true),
       column: view.getInt32(offset + 36, true)
     },
@@ -245,12 +246,12 @@ class TerraAbi {
 
   readLayout() {
     const exported = {
-      manifest: 'terra_sizeof_manifest_v1',
+      manifest: 'terra_sizeof_terrain_manifest_v3',
       viewport: 'terra_sizeof_viewport_v1',
       camera: 'terra_sizeof_camera_v1',
       cameraSnapshot: 'terra_sizeof_camera_snapshot_v1',
       key: 'terra_sizeof_patch_key_v1',
-      texture: 'terra_sizeof_texture_key_v1',
+      texture: 'terra_sizeof_texture_node_v3',
       request: 'terra_sizeof_request_v1',
       decision: 'terra_sizeof_patch_decision_v1',
       draw: 'terra_sizeof_draw_range_v1',
@@ -276,10 +277,10 @@ class TerraAbi {
   }
 
   readImageryLayout() {
-    const sizes = { options: 32, surface: 48, region: 40, hull_point: 16, draw: 32, quality: 48 }
+    const sizes = { options: 32, surface: 48, region: 168, hull_point: 16, draw: 32, quality: 48 }
     if (typeof this.exports.terra_plan_imagery !== 'function') return null
     Object.keys(sizes).forEach(name => common.invariant(
-      this.module.call(`terra_sizeof_imagery_${name}_v2`) === sizes[name],
+      this.module.call(`terra_sizeof_imagery_${name}_v3`) === sizes[name],
       `Unsupported Terra imagery ${name} layout`))
     return sizes
   }
@@ -308,6 +309,7 @@ class TerraAbi {
   *imagerySteps(draws, measureDraw, options) {
     common.invariant(this.imageryLayout, 'Core imagery planning is unavailable')
     const value = options || {}, descriptor = value.descriptor || {}
+    this.imageryAdapter = new ImageryAdapter(descriptor)
     if (value.continuation) return this.continueImagery(draws, value)
     const signature = JSON.stringify(descriptor)
     if (this.imagerySignature !== signature || value.resetHistory) {
@@ -333,28 +335,31 @@ class TerraAbi {
     }
     try {
       const optionPointer = alloc(32), surfacePointer = alloc(surfaces.length * 48)
-      const regionPointer = alloc(regions.length * 40), hullPointer = alloc(hull.length * 16)
+      const regionPointer = alloc(regions.length * 168), hullPointer = alloc(hull.length * 16)
       let view = this.module.refreshMemory().dataView
-      view.setUint32(optionPointer, 32, true); view.setUint32(optionPointer + 4, 2, true)
-      view.setUint32(optionPointer + 8, descriptor.tile_size || 256, true)
-      view.setUint32(optionPointer + 12, descriptor.maximum_level || 0, true)
+      view.setUint32(optionPointer, 32, true); view.setUint32(optionPointer + 4, 3, true)
+      view.setUint32(optionPointer + 8, this.imageryAdapter.tileSize, true)
+      view.setUint32(optionPointer + 12, this.imageryAdapter.maximumDepth, true)
       view.setFloat64(optionPointer + 16, value.targetPixelError || 1.25, true)
       view.setUint32(optionPointer + 24, value.maximumTextures || 214, true)
       view.setUint32(optionPointer + 28, draws.length +
         (Number.isInteger(value.maximumDraws) ? value.maximumDraws : 512), true)
       surfaces.forEach((surface, i) => {
-        const offset = surfacePointer + i * 48, tile = surface.draw.texture
+        const offset = surfacePointer + i * 48, tile = surface.draw.textureNode
         view.setUint32(offset, 48, true); view.setUint32(offset + 4, surface.index, true)
-        view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.matrix, true)
+        view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.root, true)
         view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
         view.setUint32(offset + 24, surface.firstRegion, true); view.setUint32(offset + 28, surface.regionCount, true)
         view.setUint32(offset + 32, surface.firstHull, true); view.setUint32(offset + 36, surface.hullCount, true)
         view.setUint32(offset + 40, value.detached ? 0 : surface.draw.resourceId || 0, true); view.setUint32(offset + 44, 0, true)
       })
       regions.forEach((region, i) => {
-        const offset = regionPointer + i * 40, uv = region.uv
+        const offset = regionPointer + i * 168, uv = region.uv
         ;[uv.minimumU, uv.minimumV, uv.maximumU, uv.maximumV, region.pixelsPerUv]
           .forEach((number, j) => view.setFloat64(offset + j * 8, number, true))
+        ;(region.projection || new Array(9).fill(0)).forEach((n,j) => view.setFloat64(offset + 40 + j*8, n, true))
+        ;(region.triangle || [[0,0],[0,0],[0,0]]).flat().forEach((n,j) => view.setFloat64(offset + 112 + j*8, n, true))
+        view.setFloat64(offset + 160, region.numeratorBound === undefined ? -1 : region.numeratorBound, true)
       })
       hull.forEach((point, i) => {
         view.setFloat64(hullPointer + i * 16, point[0], true)
@@ -395,11 +400,18 @@ class TerraAbi {
       for (let offset = 0; offset < buffer.byteLength; offset += 32) {
         const source = draws[output.getUint32(offset + 4, true)]
         common.invariant(source, 'Core imagery returned an invalid draw index')
-        const tile = { level: output.getUint32(offset + 8, true), matrix: output.getInt32(offset + 12, true),
+        const node = { level: output.getUint32(offset + 8, true), root: output.getInt32(offset + 12, true),
           row: output.getInt32(offset + 16, true), column: output.getInt32(offset + 20, true) }
-        const t = textureCellTransform(source.texture, tile), error = output.getFloat64(offset + 24, true)
+        const nodeError = output.getFloat64(offset + 24, true)
+        const coarseRoot = node.level === 0 && this.imageryAdapter.levelOffset > 0 &&
+          this.imageryAdapter.source.maximum_level >= this.imageryAdapter.levelOffset &&
+          nodeError * Math.pow(2, this.imageryAdapter.levelOffset) <= (value.targetPixelError || 1.25)
+        const binding = this.imageryAdapter.bind(node, coarseRoot ? 0 : undefined)
+        const tile = binding.resource
+        const t = textureCellTransform(source.texture, tile)
+        const error = nodeError * this.imageryAdapter.tileSize / binding.effectivePixels
         selectedLevels.push(tile.level)
-        result.push(Object.assign({}, source, { texture: tile, sourceTexture: source.texture,
+        result.push(Object.assign({}, source, { texture: tile, textureNode: node, binding, sourceTexture: source.texture,
           imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
           imageryClipCell: tile.level > source.texture.level, imageryCoverageDraw: false,
           imageryPixelError: error, imageryPriority: error, imageryDesiredLevel: tile.level }))
@@ -409,9 +421,9 @@ class TerraAbi {
       requireStatus(this.module.call('terra_get_imagery_quality', this.context, qualityPointer), 'terra_get_imagery_quality')
       view = this.module.refreshMemory().dataView
       const requested = view.getFloat64(qualityPointer + 8, true)
-      const feasible = view.getFloat64(qualityPointer + 16, true)
-      const maximum = view.getFloat64(qualityPointer + 24, true)
-      const textureCount = view.getUint32(qualityPointer + 32, true)
+      const maximum = result.reduce((m, draw) => Math.max(m, draw.imageryPixelError), 0)
+      const feasible = Math.max(requested, maximum)
+      const textureCount = new Set(result.map(draw => `${draw.texture.level}/${draw.texture.row}/${draw.texture.column}`)).size
       const flags = view.getUint32(qualityPointer + 44, true)
       result.forEach(draw => { draw.imageryCapacityCoarsened = !!(flags & 19) && draw.imageryPixelError > requested })
       return { draws: result, coverageDraws: [], levels: new Set(), quality: {
@@ -434,14 +446,14 @@ class TerraAbi {
 
   acceptImagery(plan, epoch) {
     if (typeof this.exports.terra_accept_imagery !== 'function') return
-    const tiles = plan ? Array.from(new Map(plan.draws.map(draw => [common.textureKeyString(draw.texture), draw.texture])).values()) : []
+    const tiles = plan ? Array.from(new Map(plan.draws.flatMap(draw => this.imageryAdapter.nodesForResource(draw.texture).filter(node => node.root === draw.textureNode.root)).map(node => [`${node.level}/${node.row}/${node.column}`, node])).values()) : []
     const pointer = tiles.length ? this.alloc(tiles.length * 32) : 0
     try {
       const view = this.module.refreshMemory().dataView
       tiles.forEach((tile, i) => {
         const offset = pointer + i * 32
         view.setUint32(offset, 32, true); view.setUint32(offset + 4, 0, true)
-        view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.matrix, true)
+        view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.root, true)
         view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
         view.setFloat64(offset + 24, 0, true)
       })
@@ -566,11 +578,17 @@ class TerraAbi {
   }
 
   loadManifest(manifest) {
+    common.invariant(manifest.transform === 'cylindrical'
+      ? manifest.texture.kind === 'global-geodetic'
+      : manifest.texture.kind !== 'global-geodetic' && JSON.stringify(manifest.texture.bounds) ===
+        JSON.stringify([[manifest.minimumU, manifest.minimumV], [manifest.maximumU, manifest.maximumV]]),
+    'Imagery coordinate model or extent does not match terrain')
+    this.imageryAdapter = new ImageryAdapter(manifest.texture)
     const pointer = this.alloc(this.layout.manifest)
     try {
       const view = this.module.refreshMemory().dataView
       view.setUint32(pointer, this.layout.manifest, true)
-      view.setUint32(pointer + 4, 1, true)
+      view.setUint32(pointer + 4, 3, true)
       view.setUint32(pointer + 8, manifest.formatVersion, true)
       view.setUint32(pointer + 12, manifest.patchDimension, true)
       view.setUint32(pointer + 16,
@@ -581,22 +599,8 @@ class TerraAbi {
       view.setFloat64(pointer + 48, manifest.maximumU, true)
       view.setFloat64(pointer + 56, manifest.maximumV, true)
       view.setFloat64(pointer + 64, manifest.radius, true)
-      view.setUint32(pointer + 72,
-        manifest.texture.matrix_level_offset, true)
-      view.setUint32(pointer + 76, manifest.texture.maximum_level, true)
-      view.setUint32(pointer + 80, manifest.texture.tile_size, true)
-      view.setUint32(pointer + 84,
-        manifest.texture.level_zero_columns, true)
-      view.setUint32(pointer + 88,
-        manifest.texture.level_zero_rows, true)
-      view.setUint32(pointer + 92,
-        manifest.texture.minimum_level, true)
-      view.setFloat64(pointer + 96, manifest.texture.bounds[0][0], true)
-      view.setFloat64(pointer + 104, manifest.texture.bounds[0][1], true)
-      view.setFloat64(pointer + 112, manifest.texture.bounds[1][0], true)
-      view.setFloat64(pointer + 120, manifest.texture.bounds[1][1], true)
-      requireStatus(this.module.call('terra_load_manifest', this.context, pointer),
-        'terra_load_manifest')
+      requireStatus(this.module.call('terra_load_terrain_manifest', this.context, pointer),
+        'terra_load_terrain_manifest')
     } finally {
       this.free(pointer)
     }
@@ -734,7 +738,7 @@ class TerraAbi {
     const view = new DataView(buffer)
     const result = []
     for (let offset = 0; offset < buffer.byteLength; offset += this.incrementalLayout.mesh) {
-      const draw = readDraw(view, offset + 16)
+      const draw = this.imageryAdapter.prepareDraw(readDraw(view, offset + 16))
       draw.resourceId = view.getUint32(offset + 4, true)
       draw.positionFloatCount = view.getUint32(offset + 8, true)
       draw.textureFloatCount = view.getUint32(offset + 12, true)
@@ -872,7 +876,7 @@ class TerraAbi {
     const view = new DataView(buffer)
     const result = []
     for (let offset = 0; offset < buffer.byteLength; offset += this.layout.draw) {
-      result.push(readDraw(view, offset))
+      result.push(this.imageryAdapter.prepareDraw(readDraw(view, offset)))
     }
     return result
   }
@@ -2630,6 +2634,7 @@ class TerraGlobeRuntime {
   }
 
   textureUrl(tile) {
+    tile = new ImageryAdapter(this.manifest.texture).requestTile(tile)
     const url = this.textureUrlResolver
       ? this.textureUrlResolver(tile)
       : common.replaceTemplate(this.manifest.texture.url_template, {

@@ -1,8 +1,8 @@
+const { ImageryAdapter } = require('./terra_imagery_adapter')
 const loader = require('./terra_wasm')
 const common = require('./terra_globe_common')
 const surfacePlan = require('./terra_surface_plan')
 const { MeshFrames } = require('./terra_mesh_frames')
-const { planImageryFrontier } = require('./terra_imagery_frontier')
 const { parentTextureTile, textureCellTransform } = require('./terra_texture_tiles')
 
 function exportMeasurements(measured) {
@@ -150,11 +150,21 @@ class TerrainWorkerHost {
       const ratio = previous ? scale / previous.scale : 1
       const scaleChanged = ratio >= 4 || ratio <= 0.25 ||
         Date.now() - this.scaleChangedAt >= 160 && (ratio > 1.1 || ratio < 1 / 1.1)
+      const before = previous && previous.message.camera
+      const angle = (a,b) => Math.abs(Math.atan2(Math.sin((a||0)-(b||0)), Math.cos((a||0)-(b||0))))
+      const orientationChanged = before && (angle(before.tiltRadians,message.camera.tiltRadians) > 0.08 ||
+        angle(before.yawRadians,message.camera.yawRadians) > 0.15)
+      const radians = Math.PI / 180
+      const latitude = ((before && before.latitudeDegrees || 0) + (message.camera.latitudeDegrees || 0)) * radians / 2
+      const displacement = before ? Math.hypot(
+        angle((before.longitudeDegrees||0)*radians,(message.camera.longitudeDegrees||0)*radians) * Math.cos(latitude),
+        ((before.latitudeDegrees||0)-(message.camera.latitudeDegrees||0))*radians) * (this.manifest.radius || 0) : 0
+      const footprintChanged = displacement > Math.max(1, range * Math.tan(message.viewport.fovRadians / 2))
       // Keep useful work through small movements, but do not finish a near-ground
       // snapshot after a scale jump. CPU models, partitions and native history
       // remain reusable; only the obsolete camera-dependent work is retired.
       if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
-          previous.viewRevision !== message.viewRevision && scaleChanged)) {
+          previous.viewRevision !== message.viewRevision && (scaleChanged || orientationChanged || footprintChanged))) {
         this.clearPlanning()
       }
       if (!this.imageryJob) {
@@ -306,9 +316,8 @@ class TerrainWorkerHost {
           job.index = 0
           job.boundsIndex = 0
           job.meshRevision = meshRevision
-          job.draws = result.draws.filter(draw => !(draw.flags & 1)).map(draw =>
-            Object.assign({}, draw, {texture: Object.assign({}, draw.texture,
-              {matrix: draw.texture.level + descriptor.matrix_level_offset})}))
+          const adapter = new ImageryAdapter(descriptor)
+          job.draws = result.draws.filter(draw => !(draw.flags & 1)).map(draw => adapter.prepareDraw(draw))
           for (const name of ['work', 'boundsWork']) {
             const id = name === 'work' ? job.resourceId : job.boundsResourceId
             if (job[name] && !job.draws.some(draw => draw.resourceId === id)) {job[name].return(); job[name] = null}
@@ -390,11 +399,9 @@ class TerrainWorkerHost {
       if (this.partitionFit && this.partitionFit.signature !== admission) {
         this.partitionFit.work.return(); this.partitionFit = null
       }
-      plan = this.partitionFit ? this.partitionFit.plan : abi.imageryLayout
-        ? await (abi.planImageryAsync || abi.planImagery).call(abi, sourceDraws, measure,
+      plan = this.partitionFit ? this.partitionFit.plan
+        : await abi.planImageryAsync(sourceDraws, measure,
           Object.assign({}, imagery, { maximumRounds: 1, continuation: same, detached: true, yieldWork }))
-        : planImageryFrontier(frame, sourceDraws, null, null, viewport, descriptor,
-          Object.assign({}, imagery, { previousLevels: this.imageryLevels, measureDraw: measure }))
       if (!this.partitionFit) {
         this.partitionFit = { signature: admission, plan: plan,
           work: surfacePlan.fitPartitionSteps(plan, imagery,

@@ -68,7 +68,7 @@ int main() {
       indices.size() == 24573U;
   const bool c_api_matches =
       terra_abi_version() == TERRA_C_API_VERSION &&
-      terra_sizeof_manifest_v1() == sizeof(terra_manifest_v1);
+      terra_sizeof_terrain_manifest_v3() == sizeof(terra_terrain_manifest_v3);
   return transform_matches && topology_matches && metadata_matches &&
                  texture_selection_matches && camera_matches && codec_matches &&
                  lod_matches && packet_matches && mesh_matches &&

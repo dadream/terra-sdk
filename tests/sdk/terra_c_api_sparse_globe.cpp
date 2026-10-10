@@ -36,8 +36,8 @@ std::vector<std::uint8_t> read_binary(const char* path) {
   return result;
 }
 
-terra_manifest_v1 manifest() {
-  terra_manifest_v1 value{};
+terra_terrain_manifest_v3 manifest() {
+  terra_terrain_manifest_v3 value{};
   value.struct_size = sizeof(value);
   value.api_version = TERRA_C_API_VERSION;
   value.format_version = 1U;
@@ -49,8 +49,6 @@ terra_manifest_v1 manifest() {
   value.maximum_u = 180.0;
   value.maximum_v = 90.0;
   value.radius = 6378000.0;
-  value.texture_matrix_level_offset = 1U;
-  value.texture_maximum_level = 17U;
   return value;
 }
 
@@ -92,8 +90,8 @@ int main(int argc, char** argv) {
   try {
     terra_context* context = terra_create();
     require(context != nullptr, "unable to create sparse globe context");
-    const terra_manifest_v1 dataset = manifest();
-    require_ok(terra_load_manifest(context, &dataset), "load manifest");
+    const terra_terrain_manifest_v3 dataset = manifest();
+    require_ok(terra_load_terrain_manifest(context, &dataset), "load manifest");
     terra_viewport_v1 viewport{};
     viewport.struct_size = sizeof(viewport);
     viewport.width = 1280U;
@@ -153,7 +151,7 @@ int main(int argc, char** argv) {
 
     // Desktop NULL_DATA is a zero residual subtree, distinct from a failed fetch.
     context = terra_create();
-    require_ok(terra_load_manifest(context, &dataset), "load procedural fixture");
+    require_ok(terra_load_terrain_manifest(context, &dataset), "load procedural fixture");
     require_ok(terra_set_viewport(context, &viewport), "set procedural viewport");
     require_ok(terra_update(context, 0.0025F), "request procedural roots");
     for (const auto& request : requests(context)) {
@@ -189,7 +187,7 @@ int main(int argc, char** argv) {
     // A response can arrive while a newer cut is being prepared in the Worker,
     // before that cut's request frontier has reached the main thread.
     context = terra_create();
-    require_ok(terra_load_manifest(context, &dataset), "load late-response manifest");
+    require_ok(terra_load_terrain_manifest(context, &dataset), "load late-response manifest");
     require_ok(terra_set_viewport(context, &viewport), "set late-response viewport");
     require_ok(terra_update(context, 0.0025F), "issue late-response requests");
     const auto issued = requests(context);
@@ -209,7 +207,7 @@ int main(int argc, char** argv) {
     require(terra_submit_record(context, TERRA_REQUEST_DETAIL, &unrequested,
         detail_bytes.data(), detail_bytes.size()) == TERRA_STATUS_NOT_FOUND,
         "unsolicited detail was admitted by request history");
-    require_ok(terra_load_manifest(context, &dataset), "reset late-response dataset");
+    require_ok(terra_load_terrain_manifest(context, &dataset), "reset late-response dataset");
     require(terra_submit_record(context, TERRA_REQUEST_DETAIL, &detail_key,
         detail_bytes.data(), detail_bytes.size()) == TERRA_STATUS_NOT_FOUND,
         "request history survived the dataset reset");
@@ -219,7 +217,7 @@ int main(int argc, char** argv) {
     // coverage remains exported independently for camera previews.
     context = terra_create();
     require(context != nullptr, "unable to create preview coverage context");
-    require_ok(terra_load_manifest(context, &dataset), "load preview manifest");
+    require_ok(terra_load_terrain_manifest(context, &dataset), "load preview manifest");
     require_ok(terra_set_viewport(context, &viewport), "set preview viewport");
     require_ok(terra_update(context, 0.0025F), "initialize preview coverage");
     require_ok(terra_submit_record(context, TERRA_REQUEST_ROOT, &root_key,

@@ -159,9 +159,9 @@ The handle-based ABI begins with:
 
 ```text
 terra_create / terra_destroy
-terra_load_manifest
+terra_load_terrain_manifest
 terra_set_viewport / terra_set_camera
-terra_submit_patch / terra_fail_patch
+terra_submit_record / terra_fail_record
 terra_update
 terra_get_requests / terra_get_frame / terra_get_stats
 terra_get_last_error

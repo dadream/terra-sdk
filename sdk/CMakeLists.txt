@@ -1,4 +1,6 @@
 add_library(terra_core STATIC
+    src/imagery/model.cpp
+    src/imagery/adapter.cpp
     src/core/atmosphere.cpp
     src/core/coordinate_transform.cpp
     src/core/grid.cpp

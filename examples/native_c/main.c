@@ -19,7 +19,7 @@ static int require_ok(terra_context* context,
 }
 
 int main(void) {
-  terra_manifest_v1 manifest;
+  terra_terrain_manifest_v3 manifest;
   terra_viewport_v1 viewport;
   terra_camera_v1 camera;
   terra_frame_v1 frame;
@@ -49,7 +49,6 @@ int main(void) {
   manifest.maximum_u = 180.0;
   manifest.maximum_v = 90.0;
   manifest.radius = 6378000.0;
-  manifest.texture_maximum_level = 8U;
 
   memset(&viewport, 0, sizeof(viewport));
   viewport.struct_size = sizeof(viewport);
@@ -62,7 +61,7 @@ int main(void) {
   camera.distance = 19000000.0;
 
   passed = passed && require_ok(
-      context, terra_load_manifest(context, &manifest), "load manifest");
+      context, terra_load_terrain_manifest(context, &manifest), "load manifest");
   passed = passed && require_ok(
       context, terra_set_viewport(context, &viewport), "set viewport");
   passed = passed && require_ok(

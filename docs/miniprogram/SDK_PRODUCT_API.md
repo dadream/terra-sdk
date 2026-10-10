@@ -100,3 +100,34 @@ V1 错误码包括 `initialization_failed`、`invalid_view`、
 V1 事件为 `interactionstart`、`camerachange`、`interactionend`、
 `camerasettle`、`animationcancel`、`featureclick`、`featureposition` 和
 `surfacechange`。应用在 `camerasettle` 后自行持久化 ViewState。
+
+## Unified Texture Sources
+
+内部纹理节点采用 CBDAM 八根四叉树（平面数据为单根），不使用外部 URL、
+TileMatrix 或 TMS 行号作为节点身份。地形 fragment 的纹理锚点由几何层级确定；
+切换图源不重建地形。当前只接入与该模型对齐的等经纬度图源，原始 Web Mercator
+需先由数据服务重投影，不能仅通过改写 URL 接入。
+
+Web 全局 API 为 `Terra.imagery.createTmsImagerySource` 和
+`Terra.imagery.createWmtsImagerySource`；CommonJS 可从 `terra_viewer` 导入同名工厂。
+两者返回可传给 `TerraViewer.create({imagery})` 或 `viewer.imagery.setSource()` 的对象。
+
+```javascript
+const source = Terra.imagery.createWmtsImagerySource({
+  id: 'geodetic-imagery', url: 'https://example.invalid/imagery/wmts',
+  layer: 'satellite', matrixSet: 'geographic',
+  texture: {
+    maximum_level: 17, matrix_level_offset: 1,
+    origin: 'top-left', crs: 'EPSG:4326'
+  }
+});
+viewer.imagery.setSource(source);
+```
+
+TMS 使用 `{z}/{x}/{y}` URL 模板；`origin: 'bottom-left'` 在请求边界翻转行号。
+WMTS 的 `matrix_ids` 可指定外部字符串矩阵标识，缺省使用层级加
+`matrix_level_offset`。适配层的资源行列始终按北向南用于 UV，图像无需复制或翻转。
+默认全球图源为 2×1 根、256 像素瓦片。内部深度 d 对应此图源层级 d+1；源层级0
+的两张图片可共享覆盖八个内部根。当粗图满足 SSE 时直接使用粗图，无需请求完整祖先链。
+
+SDK C ABI 已升级到3。开发阶段不保留旧 ABI，应用需同时更新 JS 包和 Wasm。

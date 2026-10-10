@@ -17,13 +17,13 @@ namespace terra {
 namespace frame {
 namespace {
 
-std::string tile_key(const core::wmts_tile_key& tile) {
-  return std::to_string(tile.level) + "/" + std::to_string(tile.matrix) +
+std::string tile_key(const imagery::node_key& tile) {
+  return std::to_string(tile.level) +
       "/" + std::to_string(tile.row) + "/" + std::to_string(tile.column);
 }
 
-core::bounds2d cell_bounds(const core::wmts_tile_key& source,
-                          const core::wmts_tile_key& tile) {
+core::bounds2d cell_bounds(const imagery::node_key& source,
+                          const imagery::node_key& tile) {
   const double scale = std::ldexp(1.0, tile.level - source.level);
   const double u = static_cast<double>(tile.column) / scale - source.column;
   const double v = static_cast<double>(tile.row) / scale - source.row;
@@ -63,13 +63,62 @@ double milliseconds() {
 
 }  // namespace
 
+double imagery_region_error(const imagery_region& region, const core::bounds2d& cell) {
+  const auto& c = region.projection;
+  if (c[6] == 0.0 && c[7] == 0.0 && c[8] == 0.0) return region.pixels_per_uv;
+  if (region.numerator_bound >= 0.0) {
+    double minimum_w = c[6];
+    for (int axis = 0; axis < 2; ++axis) {
+      const double lo = std::max(cell.minimum[axis], region.uv.minimum[axis]);
+      const double hi = std::min(cell.maximum[axis], region.uv.maximum[axis]);
+      if (lo >= hi) return 0.0;
+      minimum_w += std::min(c[7 + axis] * lo, c[7 + axis] * hi);
+    }
+    return std::min(region.pixels_per_uv, minimum_w > 0.0 ?
+        region.numerator_bound / (minimum_w * minimum_w) : std::numeric_limits<double>::infinity());
+  }
+  // A triangle clipped by four UV half-planes has at most seven vertices.
+  std::array<core::vector2d, 12> points{}, scratch{};
+  std::copy(region.triangle.begin(), region.triangle.end(), points.begin());
+  std::size_t count = 3;
+  for (int edge = 0; edge < 4 && count; ++edge) {
+    const int axis = edge / 2;
+    const double bound = edge % 2 ? cell.maximum[axis] : cell.minimum[axis];
+    const double sign = edge % 2 ? -1.0 : 1.0;
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto& a = points[i]; const auto& b = points[(i + 1) % count];
+      const double da = sign * (a[axis] - bound), db = sign * (b[axis] - bound);
+      if (da >= 0.0) scratch[next++] = a;
+      if ((da < 0.0) != (db < 0.0)) {
+        const double t = da / (da - db);
+        scratch[next++] = {{a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])}};
+      }
+    }
+    count = next; points.swap(scratch);
+  }
+  double minimum_w = std::numeric_limits<double>::infinity(), maximum = 0.0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const double u = points[i][0], v = points[i][1];
+    const double x = c[0] + c[1] * u + c[2] * v;
+    const double y = c[3] + c[4] * u + c[5] * v;
+    const double w = c[6] + c[7] * u + c[8] * v;
+    minimum_w = std::min(minimum_w, w);
+    const double a = c[1] * w - x * c[7], b = c[2] * w - x * c[8];
+    const double d = c[4] * w - y * c[7], e = c[5] * w - y * c[8];
+    const double aa = a*a + d*d, bb = b*b + e*e, ab = a*b + d*e;
+    maximum = std::max(maximum, std::sqrt(std::max(0.0, 0.5 * (aa + bb + std::hypot(aa - bb, 2.0 * ab)))));
+  }
+  return !count ? 0.0 : minimum_w > 0.0 ? maximum / (minimum_w * minimum_w) : std::numeric_limits<double>::infinity();
+}
+
 struct imagery_controller::implementation {
   struct reference {
     std::size_t surface = 0U;
     std::vector<std::size_t> regions;
   };
   struct node {
-    core::wmts_tile_key tile;
+    imagery::node_key tile;
     std::vector<reference> refs;
     double error = 0.0;
     std::uint64_t revision = 0U;
@@ -125,7 +174,7 @@ struct imagery_controller::implementation {
     coarsening.emplace(value->error, key);
   }
 
-  node& measure(const core::wmts_tile_key& tile, std::vector<reference> refs,
+  node& measure(const imagery::node_key& tile, std::vector<reference> refs,
                 const std::vector<imagery_surface>& surfaces,
                 const imagery_budget& budget) {
     node& result = nodes[tile_key(tile)];
@@ -141,7 +190,7 @@ struct imagery_controller::implementation {
           std::ldexp(1.0, tile.level - surface.source.level);
       for (const auto region : ref.regions) {
         result.error = std::max(result.error,
-            surface.regions[region].pixels_per_uv / divisor);
+            imagery_region_error(surface.regions[region], cell_bounds(surface.source, tile)) / divisor);
       }
     }
     return result;
@@ -157,7 +206,7 @@ struct imagery_controller::implementation {
         parent.tile.row > (std::numeric_limits<int>::max() - 1) / 2) return result;
     for (int row = 0; row < 2; ++row) {
       for (int column = 0; column < 2; ++column) {
-        const core::wmts_tile_key tile(parent.tile.level + 1, parent.tile.matrix + 1,
+        const imagery::node_key tile(parent.tile.level + 1,
             parent.tile.row * 2 + row, parent.tile.column * 2 + column);
         std::vector<reference> refs;
         for (const auto& source_ref : parent.refs) {
@@ -189,7 +238,7 @@ struct imagery_controller::implementation {
     const auto& budget = limits;
     imagery_cut result;
     if (!std::isfinite(budget.requested_pixel_error) || budget.requested_pixel_error <= 0.0 ||
-        budget.tile_size == 0U || budget.maximum_level > 28U ||
+        budget.tile_size == 0U || budget.maximum_level > 27U ||
         budget.maximum_texture_count == 0U || budget.maximum_draw_count == 0U) return false;
     result.requested_pixel_error = budget.requested_pixel_error;
     result.feasible_pixel_error = budget.requested_pixel_error;
@@ -199,12 +248,12 @@ struct imagery_controller::implementation {
     measuring_cut = true;
     roots.clear(); measuring.clear(); measured_leaves.clear(); measured_splits.clear(); measured_draws = 0U;
     this->surfaces = input; this->budget = limits;
-    std::map<std::string, std::pair<core::wmts_tile_key, std::vector<reference>>> root_inputs;
+    std::map<std::string, std::pair<imagery::node_key, std::vector<reference>>> root_inputs;
     for (std::size_t i = 0U; i < surfaces.size(); ++i) {
       const auto& surface = surfaces[i];
-      if (!surface.source.is_valid() || surface.source.level > 28) return false;
+      if (!surface.source.is_valid() || surface.source.level > 27) return false;
       const int divisor = 1 << surface.source.level;
-      const core::wmts_tile_key root(0, surface.source.matrix - surface.source.level,
+      const imagery::node_key root(0,
           surface.source.row / divisor, surface.source.column / divisor);
       reference ref;
       ref.surface = i;
@@ -251,7 +300,7 @@ struct imagery_controller::implementation {
     refresh_coarsening(value.parent);
   }
 
-  bool accept_cut(const std::vector<core::wmts_tile_key>& tiles, std::uint64_t epoch) {
+  bool accept_cut(const std::vector<imagery::node_key>& tiles, std::uint64_t epoch) {
     if (epoch != admission_revision) {
       admission_revision = epoch;
       partition_blocked.clear();
@@ -442,7 +491,7 @@ imagery_cut imagery_controller::update_step(std::size_t maximum_changes,
     std::size_t maximum_priorities, double maximum_milliseconds) {
   return implementation_->step(maximum_changes, maximum_priorities, maximum_milliseconds);
 }
-bool imagery_controller::accept_cut(const std::vector<core::wmts_tile_key>& tiles,
+bool imagery_controller::accept_cut(const std::vector<imagery::node_key>& tiles,
                                     std::uint64_t admission_revision) {
   return implementation_->accept_cut(tiles, admission_revision);
 }

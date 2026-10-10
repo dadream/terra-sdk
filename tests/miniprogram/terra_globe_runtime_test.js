@@ -322,7 +322,7 @@ async function testSuccessfulLoadAndControls() {
   assert.strictEqual(
     result.runtime.state().frame.decisionsComplete, true)
   assert.strictEqual(result.runtime.state().radiusMeters, 6378000)
-  assert.strictEqual(result.runtime.textureUrl({ matrix: 3, row: 4, column: 5 }),
+  assert.strictEqual(result.runtime.textureUrl({ level: 3, matrix: 3, row: 4, column: 5 }),
     'https://tiles.example/3/5/4.jpg')
 
   const initialCamera = Object.assign({}, result.runtime.camera)
@@ -842,7 +842,7 @@ async function testPublicImageryAndLifecycle() {
   assert.strictEqual(abi.loadedManifest.texture.maximum_level, 6)
   assert.strictEqual(result.runtime.textureUrl({
     level: 1, matrix: 2, row: 3, column: 4
-  }), 'https://public.example/2/4/3.png')
+  }), 'https://public.example/1/4/3.png')
   const updateCount = abi.updateCount
   result.runtime.pause()
   result.runtime.panBy({ xPixels: 10, yPixels: 5 })

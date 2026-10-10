@@ -171,13 +171,13 @@ function validateTextureMatrix(texture, terrain, defaults) {
   const origin = texture.origin || 'top-left'
   const bounds = texture.bounds || [[terrain.minimumU, terrain.minimumV],
     [terrain.maximumU, terrain.maximumV]]
-  invariant(minimumLevel === 0, 'Texture minimum level must be zero in V1')
+  invariant(minimumLevel === 0, 'Texture minimum level must be zero')
   invariant(Number.isInteger(tileSize) && tileSize > 0 && tileSize <= 16384,
     'Texture tile size is invalid')
   invariant(Number.isInteger(columns) && columns > 0 && columns <= 1024 &&
     Number.isInteger(rows) && rows > 0 && rows <= 1024,
   'Texture level-zero matrix is invalid')
-  invariant(origin === 'top-left', 'Texture origin must be top-left')
+  invariant(origin === 'top-left' || origin === 'bottom-left', 'Texture origin is invalid')
   invariant(Array.isArray(bounds) && bounds.length === 2 &&
     Array.isArray(bounds[0]) && bounds[0].length === 2 &&
     Array.isArray(bounds[1]) && bounds[1].length === 2,

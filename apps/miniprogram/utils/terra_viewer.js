@@ -1,3 +1,4 @@
+const { ImageryAdapter, createTmsImagerySource, createWmtsImagerySource } = require('./terra_imagery_adapter')
 const common = require('./terra_globe_common')
 const { TerraGlobeRuntime, TerraPlanarRuntime } = require(
   './terra_globe_runtime')
@@ -468,7 +469,7 @@ class TerraViewer {
       Number.isInteger(maximumLevel) && maximumLevel >= minimumLevel &&
       maximumLevel <= 28, 'Imagery level range is invalid')
     common.invariant(minimumLevel === 0,
-      'Imagery minimum level must be zero in V1')
+      'Imagery minimum level must be zero')
     common.invariant(Number.isInteger(matrixLevelOffset) &&
       matrixLevelOffset >= 0 && matrixLevelOffset <= 28,
     'Imagery matrix level offset is invalid')
@@ -476,11 +477,16 @@ class TerraViewer {
       common.invariant(minimumLevel === 0 && maximumLevel === 0,
         'Planar single imagery only supports level zero')
     }
-    this.imagerySource = {
-      id: source.id,
-      attribution: typeof source.attribution === 'string'
-        ? source.attribution : ''
-    }
+    const nextTexture = Object.assign({}, this.runtime.manifest.texture, source.texture || {}, {
+      id: source.id, matrix_level_offset: matrixLevelOffset, maximum_level: maximumLevel})
+    common.invariant(expectedSchemes.includes(nextTexture.kind), 'Imagery coordinate model does not match terrain')
+    const terrain = this.runtime.manifest
+    common.invariant(this.mode === 'globe' || JSON.stringify(nextTexture.bounds) ===
+      JSON.stringify([[terrain.minimumU, terrain.minimumV], [terrain.maximumU, terrain.maximumV]]),
+    'Planar imagery must align with the terrain extent')
+    new ImageryAdapter(nextTexture)
+    this.imagerySource = {id: source.id, attribution: source.attribution || ''}
+    this.runtime.manifest.texture = nextTexture
     this.runtime.textureUrlResolver = source.resolveTile
     this.runtime.manifest.texture.id = source.id
     this.runtime.manifest.texture.matrix_level_offset = matrixLevelOffset
@@ -493,7 +499,7 @@ class TerraViewer {
     if (this.runtime.renderer &&
       typeof this.runtime.renderer.setImagerySource === 'function') {
       this.runtime.renderer.setImagerySource(
-        this.runtime.manifest.texture, source.resolveTile)
+        this.runtime.manifest.texture, tile => this.runtime.textureUrl(tile))
     } else if (this.runtime.renderer && this.runtime.renderer.textures) {
       this.runtime.renderer.textures.clear()
     }
@@ -865,6 +871,8 @@ class TerraViewer {
 }
 
 module.exports = {
+  createTmsImagerySource,
+  createWmtsImagerySource,
   MAXIMUM_POIS,
   MAXIMUM_ROUTE_POINTS,
   TerraViewer,

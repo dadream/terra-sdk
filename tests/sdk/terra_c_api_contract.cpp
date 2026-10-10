@@ -41,8 +41,8 @@ std::vector<std::uint8_t> read_binary(const char* path) {
   return result;
 }
 
-terra_manifest_v1 globe_manifest() {
-  terra_manifest_v1 manifest{};
+terra_terrain_manifest_v3 globe_manifest() {
+  terra_terrain_manifest_v3 manifest{};
   manifest.struct_size = sizeof(manifest);
   manifest.api_version = TERRA_C_API_VERSION;
   manifest.format_version = 1U;
@@ -54,8 +54,6 @@ terra_manifest_v1 globe_manifest() {
   manifest.maximum_u = 180.0;
   manifest.maximum_v = 90.0;
   manifest.radius = 6378000.0;
-  manifest.texture_matrix_level_offset = 0U;
-  manifest.texture_maximum_level = 8U;
   return manifest;
 }
 
@@ -78,14 +76,14 @@ int main(int argc, char** argv) {
   try {
     require(terra_abi_version() == TERRA_C_API_VERSION,
             "ABI version changed");
-    require(terra_sizeof_manifest_v1() == sizeof(terra_manifest_v1) &&
+    require(terra_sizeof_terrain_manifest_v3() == sizeof(terra_terrain_manifest_v3) &&
                 terra_sizeof_viewport_v1() == sizeof(terra_viewport_v1) &&
                 terra_sizeof_camera_v1() == sizeof(terra_camera_v1) &&
                 terra_sizeof_camera_snapshot_v1() ==
                     sizeof(terra_camera_snapshot_v1) &&
                 terra_sizeof_patch_key_v1() == sizeof(terra_patch_key_v1) &&
-                terra_sizeof_texture_key_v1() ==
-                    sizeof(terra_texture_key_v1) &&
+                terra_sizeof_texture_node_v3() ==
+                    sizeof(terra_texture_node_v3) &&
                 terra_sizeof_request_v1() == sizeof(terra_request_v1) &&
                 terra_sizeof_patch_decision_v1() ==
                     sizeof(terra_patch_decision_v1) &&
@@ -116,35 +114,17 @@ int main(int argc, char** argv) {
                 std::string::npos,
             "last error detail changed");
 
-    terra_manifest_v1 legacy_manifest = globe_manifest();
-    legacy_manifest.struct_size =
-        offsetof(terra_manifest_v1, texture_matrix_level_offset);
-    legacy_manifest.texture_matrix_level_offset = 0xffffffffU;
-    legacy_manifest.texture_maximum_level = 0xffffffffU;
-    require_status(terra_load_manifest(context, &legacy_manifest),
-                   TERRA_STATUS_OK, "load base-size v1 manifest");
-    terra_viewport_v1 legacy_viewport = default_viewport();
-    require_status(terra_set_viewport(context, &legacy_viewport),
-                   TERRA_STATUS_OK, "set legacy viewport");
-    require_status(terra_update(context, 0.01F), TERRA_STATUS_OK,
-                   "update legacy frame");
-    terra_frame_v1 legacy_frame{};
-    legacy_frame.struct_size = offsetof(terra_frame_v1, draw_count);
-    legacy_frame.draw_count = 0x11111111U;
-    legacy_frame.vertex_count = 0x22222222U;
-    legacy_frame.position_float_count = 0x33333333U;
-    legacy_frame.texture_float_count = 0x44444444U;
-    require_status(terra_get_frame(context, &legacy_frame), TERRA_STATUS_OK,
-                   "get base-size v1 frame");
-    require(legacy_frame.sequence == 1U &&
-                legacy_frame.draw_count == 0x11111111U &&
-                legacy_frame.vertex_count == 0x22222222U &&
-                legacy_frame.position_float_count == 0x33333333U &&
-                legacy_frame.texture_float_count == 0x44444444U,
-            "v1 tail compatibility changed");
+    terra_terrain_manifest_v3 obsolete = globe_manifest();
+    obsolete.api_version = 1;
+    require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_UNSUPPORTED,
+                   "ABI 3 rejects obsolete manifest versions");
+    obsolete.api_version = TERRA_C_API_VERSION;
+    obsolete.struct_size -= 8;
+    require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_INVALID_ARGUMENT,
+                   "ABI 3 requires its complete terrain descriptor");
 
-    terra_manifest_v1 manifest = globe_manifest();
-    require_status(terra_load_manifest(context, &manifest), TERRA_STATUS_OK,
+    terra_terrain_manifest_v3 manifest = globe_manifest();
+    require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK,
                    "load manifest");
     terra_viewport_v1 viewport = default_viewport();
     require_status(terra_set_viewport(context, &viewport), TERRA_STATUS_OK,
@@ -286,20 +266,20 @@ int main(int argc, char** argv) {
             "initial request frontier bypassed the parent chain");
 
     const std::vector<std::uint8_t> root_record = read_binary(argv[1]);
-    require_status(terra_submit_patch(
-                       context, &root0->key,
+    require_status(terra_submit_record(
+                       context, TERRA_REQUEST_ROOT, &root0->key,
                        root_record.data(), root_record.size()),
-                   TERRA_STATUS_OK, "submit root through compatibility API");
+                   TERRA_STATUS_OK, "submit root with explicit record kind");
 
     const std::vector<std::uint8_t> detail0_record = read_binary(argv[2]);
     const std::vector<std::uint8_t> root3_record = read_binary(argv[3]);
     const std::vector<std::uint8_t> detail3_record = read_binary(argv[4]);
     const std::vector<std::uint8_t> child_record = read_binary(argv[5]);
-    require_status(terra_submit_patch(
-                       context, &root0_detail->key,
+    require_status(terra_submit_record(
+                       context, TERRA_REQUEST_DETAIL, &root0_detail->key,
                        detail0_record.data(), detail0_record.size()),
                    TERRA_STATUS_OK,
-                   "submit detail through compatibility API");
+                   "submit detail with explicit record kind");
     require_status(terra_submit_record(
                        context, root3->kind, &root3->key,
                        root3_record.data(), root3_record.size()),
@@ -403,8 +383,7 @@ int main(int argc, char** argv) {
                   draw.first_index == 0U &&
                   draw.index_count == index_count &&
                   draw.texture.level <= 8U &&
-                  draw.texture.matrix ==
-                      static_cast<std::int32_t>(draw.texture.level) &&
+                  draw.texture.root >= 0 && draw.texture.root < 8 &&
                   draw.texture.row >= 0 && draw.texture.column >= 0 &&
                   (draw.flags == TERRA_DRAW_FLAG_NONE ||
                    draw.flags == TERRA_DRAW_FLAG_COVERAGE) &&
@@ -494,7 +473,7 @@ int main(int argc, char** argv) {
 
     terra_context* coverage_context = terra_create();
     require(coverage_context != nullptr, "coverage terra_create failed");
-    require_status(terra_load_manifest(coverage_context, &manifest),
+    require_status(terra_load_terrain_manifest(coverage_context, &manifest),
                    TERRA_STATUS_OK, "load coverage manifest");
     require_status(terra_set_viewport(coverage_context, &viewport),
                    TERRA_STATUS_OK, "set coverage viewport");
@@ -633,7 +612,7 @@ int main(int argc, char** argv) {
             "a partial camera update rebuilt or released presented geometry");
     require_status(terra_present_frame(coverage_context, &receipt),
                    TERRA_STATUS_INVALID_STATE, "reject a superseded candidate");
-    require_status(terra_load_manifest(coverage_context, &manifest),
+    require_status(terra_load_terrain_manifest(coverage_context, &manifest),
                    TERRA_STATUS_OK, "reset incremental resource ownership");
     require(terra_get_mesh_position_view(coverage_context,
                 resources.front().resource_id) == nullptr,

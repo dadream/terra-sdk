@@ -31,7 +31,7 @@ docker run --rm \
         terra_sdk_codec_tests terra_sdk_frame_tests terra_sdk_c_api_tests \
       --parallel "'"${BUILD_JOBS}"'"
     cd /wksp/build/cmake
-    ctest --output-on-failure -R "^terra_sdk_(core|codec|frame|c_api)_"
+    ctest --output-on-failure -R "^terra_sdk_(core|codec|frame|c_api|imagery)_"
 
     cmake -E remove_directory /wksp/build/miniprogram_sdk_install
     cmake -E remove_directory /wksp/build/miniprogram_sdk_consumer

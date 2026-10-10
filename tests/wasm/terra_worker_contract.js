@@ -28,7 +28,7 @@ async function main() {
   const manifest = { formatVersion: 1, patchDimension: 64, transform: 'cylindrical',
     heightScale: 0.001953125, minimumU: -180, minimumV: -90,
     maximumU: 180, maximumV: 90, radius: 6378000,
-    texture: { matrix_level_offset: 0, maximum_level: 8, minimum_level: 0,
+    texture: { kind: 'global-geodetic', matrix_level_offset: 0, maximum_level: 8, minimum_level: 0,
       tile_size: 256, level_zero_columns: 2, level_zero_rows: 1,
       bounds: [[-180, -90], [180, 90]] } }
   const frames = new MeshFrames()
@@ -63,7 +63,7 @@ async function main() {
       maximumTextures: 64, maximumDraws: 256, devicePixelRatio: 1 }
     // Worker-owned immutable copies outlive Native mesh registry entries.
     // The optional Native resource reference must not invalidate that snapshot.
-    const detachedDraw = {resourceId: 0xfffffffe, texture: {level: 0, matrix: 0, row: 0, column: 0}}
+    const detachedDraw = {resourceId: 0xfffffffe, textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: {level: 0, matrix: 0, row: 0, column: 0}}
     const detachedMeasure = () => ({visible: true, pixelsPerUv: 100,
       bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1},
       model: {hull: [[0,0], [1,0], [0,1]]}})
@@ -127,7 +127,7 @@ async function main() {
     assert.strictEqual(frames.copiedBytes, copied)
     await assert.rejects(planFrame(packet.frame.sequence, Object.assign({}, imagery, {
       descriptor: Object.assign({}, imagery.descriptor, { maximum_level: 29 })
-    })), /imagery cut|terra_(plan|begin)_imagery/)
+    })), /imagery cut|terra_(plan|begin)_imagery|Invalid imagery/)
     packet = await stepFrame()
     frames.adopt(packet)
     await client.presentFrame(packet.frame.sequence)

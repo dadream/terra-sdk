@@ -26,6 +26,7 @@ class FakeRenderer {
 }
 
 class FakePlanarRuntime {
+  textureUrl(tile) { return this.textureUrlResolver(tile) }
   constructor() {
     this.manifest = {
       transform: 'planar',
@@ -34,7 +35,8 @@ class FakePlanarRuntime {
       maximumU: 1,
       maximumV: 1,
       radius: 0,
-      texture: { id: 'planar' }
+      texture: { id: 'planar', kind: 'planar-single', matrix_level_offset: 0, maximum_level: 0, minimum_level: 0,
+        tile_size: 256, level_zero_columns: 1, level_zero_rows: 1, bounds: [[-1,-1],[1,1]] }
     }
     this.budget = {
       physicalWidth: 100,
@@ -278,8 +280,8 @@ function testPoisRouteAndSurface() {
   assert.strictEqual(runtime.renderer.imagerySources.length, 1)
   assert.strictEqual(runtime.renderer.imagerySources[0].descriptor.id,
     'replacement')
-  assert.strictEqual(runtime.renderer.imagerySources[0].resolveTile,
-    replacementResolver)
+  assert.strictEqual(runtime.renderer.imagerySources[0].resolveTile({level: 0, row: 0, column: 0}),
+    replacementResolver())
   assert.strictEqual(runtime.manifest.texture.id, 'replacement')
   assert.strictEqual(viewer.getState().imageryAttribution, 'Example imagery')
   assert.throws(() => viewer.imagery.setSource({ id: 'broken' }),

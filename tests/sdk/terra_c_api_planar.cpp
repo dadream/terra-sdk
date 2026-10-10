@@ -66,8 +66,8 @@ std::vector<value_t> copy_vector(
   return result;
 }
 
-terra_manifest_v1 planar_manifest() {
-  terra_manifest_v1 manifest{};
+terra_terrain_manifest_v3 planar_manifest() {
+  terra_terrain_manifest_v3 manifest{};
   manifest.struct_size = sizeof(manifest);
   manifest.api_version = TERRA_C_API_VERSION;
   manifest.format_version = 1U;
@@ -79,16 +79,6 @@ terra_manifest_v1 planar_manifest() {
   manifest.maximum_u = 1025.0;
   manifest.maximum_v = 1025.0;
   manifest.radius = 0.0;
-  manifest.texture_matrix_level_offset = 0U;
-  manifest.texture_maximum_level = 0U;
-  manifest.texture_tile_size = 256U;
-  manifest.texture_level_zero_columns = 1U;
-  manifest.texture_level_zero_rows = 1U;
-  manifest.texture_minimum_level = 0U;
-  manifest.texture_minimum_u = 0.0;
-  manifest.texture_minimum_v = 0.0;
-  manifest.texture_maximum_u = 1025.0;
-  manifest.texture_maximum_v = 1025.0;
   return manifest;
 }
 
@@ -122,9 +112,9 @@ int main(int argc, char** argv) {
                 TERRA_STATUS_INVALID_STATE,
             "planar target was accepted before manifest");
 
-    terra_manifest_v1 manifest = planar_manifest();
-    require_ok(terra_load_manifest(context.get(), &manifest),
-               "terra_load_manifest planar");
+    terra_terrain_manifest_v3 manifest = planar_manifest();
+    require_ok(terra_load_terrain_manifest(context.get(), &manifest),
+               "terra_load_terrain_manifest planar");
     require_ok(terra_set_planar_level(context.get(), 1U),
                "terra_set_planar_level");
     require(terra_set_planar_level(context.get(), 12U) ==
@@ -217,7 +207,7 @@ int main(int argc, char** argv) {
     require(std::all_of(draws.begin(), draws.end(),
                         [](const terra_draw_range_v1& draw) {
                           return draw.texture.level == 0U &&
-                                 draw.texture.matrix == 0 &&
+                                 draw.texture.root == 0 &&
                                  draw.texture.row == 0 &&
                                  draw.texture.column == 0 &&
                                  draw.vertex_count == 2145U &&

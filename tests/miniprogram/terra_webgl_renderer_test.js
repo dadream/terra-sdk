@@ -354,11 +354,12 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false) {
     renderer.processUploads(Infinity)
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
     assert.strictEqual(renderer.displaySurface, oldDisplay)
-    assert(receipts.includes(5), 'Fine partition preparation blocked the owned terrain receipt')
+    assert(!receipts.includes(5), 'Candidate was acknowledged before reaching the GPU')
     await waitUntil('Fine partitions did not prepare the new terrain', () => {
       renderer.render()
       return renderer.displaySurface.current === renderer.current
     })
+    assert(receipts.includes(5), 'Submitted terrain did not receive its presentation receipt')
     assert(fine.every(key => renderer.presentedTextures.has(key)))
     const stalePlan = {draws: oldDisplay.renderDraws, levels: new Set(),
       quality: {planningComplete: true, targetPixelError: 1.25}}
@@ -719,7 +720,7 @@ async function main() {
   const coverage = rendererModule.globalCoverageTextureTiles({
     kind: 'global-geodetic',
     matrix_level_offset: 1,
-    maximum_level: 17,
+    maximum_level: 17, minimum_level: 0, bounds: [[-180,-90],[180,90]],
     level_zero_columns: 2,
     level_zero_rows: 1
   })
@@ -1783,10 +1784,13 @@ async function main() {
   renderer.textures.prefetchAncestors = true
   const sourceGeneration = renderer.textures.generation
   let invalidSourceTiles = 0
+  renderer.current.draws.forEach(draw => { draw.textureNode = {level: draw.texture.level - 1,
+    root: Math.floor(draw.texture.row / 2**(draw.texture.level-1))*4 +
+      Math.floor(draw.texture.column / 2**(draw.texture.level-1)), row: draw.texture.row, column: draw.texture.column} })
   renderer.setImagerySource({
     kind: 'global-geodetic',
     matrix_level_offset: 1,
-    maximum_level: 17,
+    maximum_level: 17, minimum_level: 0, bounds: [[-180,-90],[180,90]],
     level_zero_columns: 2,
     level_zero_rows: 1,
     tile_size: 256
@@ -1810,10 +1814,13 @@ async function main() {
   assert(canvas.images.slice(7).some((image) =>
     image.src === 'https://new.example/1/0/0.jpg'))
 
+  renderer.current.draws.forEach(draw => { draw.textureNode = {level: draw.texture.level - 1,
+    root: Math.floor(draw.texture.row / 2**(draw.texture.level-1))*4 +
+      Math.floor(draw.texture.column / 2**(draw.texture.level-1)), row: draw.texture.row, column: draw.texture.column} })
   renderer.setImagerySource({
     kind: 'global-geodetic',
     matrix_level_offset: 0,
-    maximum_level: 7,
+    maximum_level: 7, minimum_level: 0, bounds: [[-180,-90],[180,90]],
     level_zero_columns: 2,
     level_zero_rows: 1,
     tile_size: 256
