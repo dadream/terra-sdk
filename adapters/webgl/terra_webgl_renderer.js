@@ -1,6 +1,7 @@
 const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store')
 const { allocateGl, GlAllocationBatch } = require('./gl_allocation')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
+const { createReplacementTask } = require('../../sdk/js/terrain/surface_replacement')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
@@ -1797,6 +1798,83 @@ class TerraWebGlRenderer {
     return true
   }
 
+  clearReplacement() {
+    if (this.replacement && this.replacement.task) this.replacement.task.cancel()
+    this.replacement = null
+  }
+
+  localReplacementSurface() {
+    const displayed = this.displaySurface, current = this.current
+    if (!displayed || displayed.current === current || !this.selectionEvaluated() ||
+        current.frame.coverageComplete === false || displayed.useGeometryCoverage ||
+        !current.meshResources || !displayed.current.meshResources ||
+        current.indices !== displayed.current.indices ||
+        (current.updateState && current.updateState.workerGeneration) !==
+          (displayed.current.updateState && displayed.current.updateState.workerGeneration)) {
+      this.clearReplacement()
+      return displayed
+    }
+    if (!this.replacement || this.replacement.current !== current) {
+      this.clearReplacement()
+      this.replacement = {current, displayed, committed: new Set(), task:
+        createReplacementTask(displayed.current, current,
+          Boolean(this.options.textureDescriptor && this.options.textureDescriptor.kind === 'global-geodetic'))}
+    }
+    const plan = this.replacement
+    if (plan.task) {
+      const result = plan.task.step()
+      if (!result.done) { this.requestRender(); return displayed }
+      plan.groups = result.value; plan.task = null
+    }
+    if (!plan.groups) return displayed
+    const blocked = new Set()
+    ;(this.mode === 'texture' ? this.presentationDraws(this.renderDraws, false) : []).forEach(draw => {
+      const geometry = this.geometry.get(draw.geometryKey)
+      if (!geometry) { blocked.add(draw.geometryKey); return }
+      if (draw.imageryClipCell) {
+        const cell = this.partitionCell(draw)
+        if (!geometry.partitions.has(cell.key)) {
+          blocked.add(draw.geometryKey)
+          this.requestPartitionSet(geometry, [cell], 3)
+        }
+      }
+    })
+    const selected = new Set(plan.committed)
+    plan.groups.forEach((group, index) => {
+      if (selected.has(index) || group.after.some(draw =>
+        !this.geometry.has(draw.geometryKey) || blocked.has(draw.geometryKey))) return
+      const fading = this.presentationBridges.length && group.before.some(draw => {
+        const source = draw.sourceTexture || draw.texture
+        return Array.from(this.presentation.cells.values()).some(state => {
+          const goal = this.presentationBridges.find(tile => textureTileContains(tile, state.cell))
+          return goal && (textureTileContains(source, state.cell) || textureTileContains(state.cell, source)) &&
+            (tileKey(state.a) !== tileKey(goal) || tileKey(state.b) !== tileKey(goal))
+        })
+      })
+      if (!fading) selected.add(index)
+    })
+    if (!selected.size) return displayed
+    const afterKeys = new Set(), beforeKeys = new Set(), draws = []
+    plan.groups.forEach((group, index) => {
+      const next = selected.has(index), keys = next ? afterKeys : beforeKeys
+      const items = next ? group.after : group.before
+      items.forEach(draw => { keys.add(draw.geometryKey); draws.push(draw) })
+    })
+    const renderDraws = displayed.renderDraws.filter(draw => beforeKeys.has(draw.geometryKey))
+      .concat(this.renderDraws.filter(draw => afterKeys.has(draw.geometryKey)))
+    const coverage = displayed.geometryCoverageDraws || []
+    if (!plan.mixed || !plan.proposed || selected.size !== plan.proposed.size ||
+        Array.from(selected).some(index => !plan.proposed.has(index))) {
+      const surfaceDraws = draws.concat(coverage)
+      const resources = new Map(surfaceDraws.map(draw => [draw.resourceId,
+        current.meshResources.get(draw.resourceId) || displayed.current.meshResources.get(draw.resourceId)]))
+      plan.mixed = Object.assign({}, current, {draws: surfaceDraws, meshResources: resources})
+    }
+    plan.proposed = selected
+    return {current: plan.mixed, renderDraws, coverageDraws: [], geometryCoverageDraws: coverage,
+      useGeometryCoverage: false, quality: this.pendingQualityStats, replacement: plan}
+  }
+
   notifyPresented() {
     if (!this.current || !this.current.meshResources ||
         !this.displaySurface || this.displaySurface.current !== this.current ||
@@ -1893,6 +1971,7 @@ class TerraWebGlRenderer {
   }
 
   resetWorker() {
+    this.clearReplacement()
     this.handoff.clear()
     this.current = null
     this.presentedSequence = null
@@ -2043,7 +2122,7 @@ class TerraWebGlRenderer {
     const gl = this.gl
     const current = this.current
     this.promoteCurrentSurfaceIfReady()
-    const surface = this.displaySurface
+    const surface = this.localReplacementSurface()
     const viewFrame = current.frame
     const relative = common.rowMajorToWebGlMatrix(
       common.relativeProjectionView(viewFrame.projectionView,
@@ -2267,7 +2346,19 @@ class TerraWebGlRenderer {
         ? maximumResolvedLevel : null
     })
     if (terrainSubmitted > 0) {
-      this.submittedSequence = surface.current.frame.sequence
+      if (surface.replacement) {
+        surface.replacement.committed = surface.replacement.proposed
+        // The mixed cut now owns display. Retire only the replaced GPU pins;
+        // CPU/native owners still await the complete frame receipt. This frees
+        // admission for the next independent group without increasing capacity.
+        this.displaySurface = surface
+        this.updateGeometryPins()
+      }
+      if (this.lastSubmittedSurface !== surface.current) {
+        this.lastSubmittedSurface = surface.current
+        if (this.options.onSurfaceSubmitted) this.options.onSurfaceSubmitted(surface.current)
+      }
+      if (!surface.replacement) this.submittedSequence = surface.current.frame.sequence
       this.notifyPresented()
     }
     this.recordRender(startedAt)
@@ -2530,6 +2621,7 @@ class TerraWebGlRenderer {
     }
     if (this.contextLost) return
     this.contextLost = true
+    this.clearReplacement()
     this.partitionGeneration += 1
     this.clearPartitionWork()
     this.onContextChange({ lost: true })
@@ -2582,6 +2674,8 @@ class TerraWebGlRenderer {
 
   destroy() {
     this.destroyed = true
+    this.clearReplacement()
+    this.lastSubmittedSurface = null
     if (this.presentation) this.presentation.clear()
     this.partitionGeneration += 1
     this.clearPartitionWork()
@@ -2750,6 +2844,11 @@ class TerraWebGlRenderer {
       },
       transition: {
         handoff: this.handoff.snapshot(),
+        localReplacement: this.replacement ? {
+          preparing: Boolean(this.replacement.task),
+          groups: this.replacement.groups ? this.replacement.groups.length : 0,
+          submitted: this.replacement.committed.size
+        } : null,
         partitions: {
           queuedCells: this.partitionQueue.reduce((n, job) => n + job.cells.length, 0),
           oldestQueuedMs: this.partitionQueue.reduce((n, job) => job.cells.reduce((age, cell) =>

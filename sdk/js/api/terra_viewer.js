@@ -554,7 +554,7 @@ class TerraViewer {
       if (this.mode === 'globe') common.invariant(input[0] >= -180 && input[0] <= 180 &&
         input[1] >= -90 && input[1] <= 90, 'Surface coordinate is outside globe bounds')
       const frame = this.runtime.presentedFrame
-      const surface = this.runtime.presentedSurface
+      const surface = this.runtime.renderedSurface || this.runtime.presentedSurface
       if (!this.surfaceCache || this.surfaceCache.surface !== surface) {
         this.surfaceCache = {surface, samples: new Map()}
       }
@@ -569,7 +569,7 @@ class TerraViewer {
         this.surfaceCache.samples.set(key, height)
       }
       return {status: height === null ? 'unavailable' : 'approximate',
-        heightMeters: height, revision: frame ? frame.sequence : 0}
+        heightMeters: height, revision: surface && surface.revision || (frame ? frame.sequence : 0)}
     })
   }
 
@@ -765,7 +765,8 @@ class TerraViewer {
 
   handleRuntimeState(state) {
     const previousRevision = this.surfaceRevision
-    const nextRevision = state.frame ? state.frame.sequence : 0
+    const nextRevision = this.runtime.renderedSurface ? this.runtime.renderedSurface.revision :
+      this.runtime.presentedFrame ? this.runtime.presentedFrame.sequence : 0
     if (nextRevision !== 0 && nextRevision === previousRevision) {
       return
     }

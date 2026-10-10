@@ -600,6 +600,87 @@ async function testCoarseGeometryAdmission() {
   } finally {renderer.destroy()}
 }
 
+function testLocalGeometryReplacement(coupled = false, changeGeneration = false) {
+  const {patch, surface} = require('./terrain_surface_fixture')
+  const canvas = new FakeCanvas(new FakeGl()), receipts = [], submissions = []
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    mode: 'height', managedResources: true, geometryCacheBytes: 900,
+    urlForTile: () => 'https://tiles.example/0.jpg',
+    onPresented: sequence => receipts.push(sequence),
+    onSurfaceSubmitted: current => submissions.push(current.draws.map(draw => draw.resourceId))
+  })
+  const corners = [[0, 0], [1, 0], [0, 1]]
+  const nextCorners = [[1, 1], [0, 1], [1, 0]]
+  const old = surface([patch(51, corners, undefined, 4), patch(52, nextCorners, undefined, 4)])
+  const raisedInterior = (p, x, y, n) => coupled ? (x + y === n ? 0.1 : 0) :
+    (x > 0 && y > 0 && x + y < n ? 0.1 : 0)
+  const next = surface([patch(53, corners, raisedInterior, 4), patch(54, nextCorners, raisedInterior, 4)])
+  // One patch is 300 bytes. The old cut and one replacement fit, both do not.
+  const publish = (sequence, value) => renderer.setMeshFrame(
+    Object.assign(frame(), {sequence, coverageComplete: true}), value.draws,
+    value.meshResources, old.indices, {meshRevision: sequence, pendingPriorityUpdateCount: 0,
+      workerGeneration: changeGeneration ? sequence : 1})
+  const gl = canvas.gl, bindBuffer = gl.bindBuffer, attrib = gl.vertexAttribPointer, issue = gl.drawElements
+  let bound, position, drawnBuffers = []
+  gl.bindBuffer = function (target, value) {
+    if (target === gl.ARRAY_BUFFER) bound = value
+    bindBuffer.apply(this, arguments)
+  }
+  gl.vertexAttribPointer = function (location) {
+    if (location === 0) position = bound
+    attrib.apply(this, arguments)
+  }
+  gl.drawElements = function () { drawnBuffers.push(position); issue.apply(this, arguments) }
+  try {
+    publish(1, old); renderer.render()
+    assert.deepStrictEqual(receipts, [1])
+    publish(2, next)
+    if (!coupled && !changeGeneration && renderer.localReplacementSurface) {
+      const gl = canvas.gl, drawElements = gl.drawElements
+      let drawing = false
+      renderer.setDebugOptions({webglErrors: true})
+      gl.drawElements = function () { drawElements.apply(this, arguments); drawing = true }
+      gl.getError = () => drawing ? 0x0502 : 0
+      for (let i = 0; i < 30; ++i) { drawing = false; renderer.render() }
+      assert.strictEqual(renderer.stats().transition.localReplacement.submitted, 0,
+        'Rejected GPU submission committed local ownership')
+      assert.deepStrictEqual(submissions, [[51, 52]], 'Rejected partial surface reached ground queries')
+      gl.drawElements = drawElements; gl.getError = () => 0
+      renderer.setDebugOptions({webglErrors: false})
+    }
+    for (let i = 0; i < 30 && !submissions.some(ids => ids.includes(53)); ++i) {
+      drawnBuffers = []; renderer.render()
+    }
+    if (coupled || changeGeneration) {
+      assert.deepStrictEqual(submissions, [[51, 52]], 'A dependent boundary was torn by partial replacement')
+    } else {
+      assert(drawnBuffers.includes(renderer.geometry.get('mesh:53').positionBuffer) &&
+        drawnBuffers.includes(renderer.geometry.get('mesh:52').positionBuffer) &&
+        !drawnBuffers.includes(renderer.geometry.get('mesh:51').positionBuffer),
+      'The ready replacement was uploaded but the renderer continued drawing the complete old cut')
+      assert(submissions.some(ids => ids.includes(53) && ids.includes(52) && !ids.includes(51) && !ids.includes(54)),
+        'An unrelated blocked upload prevented a ready region from replacing its old surface')
+      const submitted = renderer.lastSubmittedSurface
+      const ground = require('../../sdk/js/terrain/terra_ground')
+      const mesh = {draws: submitted.draws, resources: submitted.meshResources, indices: submitted.indices}
+      assert(Math.abs(ground.surfaceHeight(mesh, [0.25, 0.25], 0) - 0.1) < 1e-6)
+      assert.strictEqual(ground.surfaceHeight(mesh, [0.75, 0.75], 0), 0,
+        'The blocked neighbour was reported as already rendered')
+    }
+    assert.deepStrictEqual(receipts, [1], 'Partial rendering prematurely released native frame ownership')
+    if (changeGeneration) assert.strictEqual(renderer.stats().transition.localReplacement, null,
+      'Local surface ownership crossed a Worker resource generation')
+    else assert.strictEqual(renderer.stats().transition.localReplacement.submitted, coupled ? 0 : 1)
+    assert(renderer.geometryPinnedKeys.has('mesh:52'), 'Unsubmitted neighbour lost its GPU ownership')
+    if (coupled || changeGeneration) renderer.geometry.maximumBytes = 1200
+    else assert(!renderer.geometryPinnedKeys.has('mesh:51'), 'A locally replaced mesh still blocks GPU admission')
+    renderer.render()
+    assert.deepStrictEqual(receipts, [1, 2])
+    assert.deepStrictEqual(submissions[submissions.length - 1], [53, 54])
+    assert.strictEqual(renderer.stats().transition.localReplacement, null)
+  } finally { renderer.destroy() }
+}
+
 async function testSameCameraDemandContinuity() {
   const canvas = new FakeCanvas(new FakeGl())
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
@@ -933,6 +1014,9 @@ async function main() {
   await testWorkerFinePresentationContinuity(true)
   await testWorkerFinePresentationContinuity(true, true)
   await testCoarseGeometryAdmission()
+  testLocalGeometryReplacement()
+  testLocalGeometryReplacement(true)
+  testLocalGeometryReplacement(false, true)
   await testSameCameraDemandContinuity()
   await testPanPartitionCoverage()
   assert.strictEqual(rendererModule.isPowerOfTwo(256), true)

@@ -73,6 +73,8 @@ viewer.interaction.cancel()
 `sampleRenderedSurface()` 对当前显示三角形求交，返回 `unavailable|approximate`、
 高度和显示 revision；没有局部覆盖时高度为 `null`。贴地 POI/路线使用这条链路，
 refinement 后会发出 `surfacechange`。显示网格不能证明原始地形数据精度，因此不会返回 `ready`。
+局部地形交接时，查询、贴地要素和 `surfacechange` 跟随实际提交的混合网格更新；
+显示 revision 可以先于整帧 `terrainSelection.presentedSequence` 变化，两者不能互作完成凭证。
 
 `await viewer.sampleTerrain([longitude, latitude])`（planar 为 `[x,y]`）读取 CBDAM
 已重建的高程缓存，独立于显示网格、相机和 GPU。返回 `available|unavailable`、
@@ -204,6 +206,10 @@ used with a newer rendering camera while the next selection progresses. In that
 case `renderer.quality.terrainSelectionCurrent` is false; geometry coverage can
 still be complete. The renderer never rewinds the live camera to a model's old
 selection camera. `presentedSequence` advances only after a GPU submission receipt.
+`renderer.transition.localReplacement` separately reports dependency-group preparation,
+group count and locally submitted groups while that complete-frame receipt is pending.
+Shared boundary changes commit together; independent ready regions can advance and
+release their old GPU pins. Native/CPU ownership still waits for the full receipt.
 
 Navigation reports also include sampled `terrainPublicationCount` and
 `terrainMeshChangeCount`, plus per-sample selection revisions and loaded records.

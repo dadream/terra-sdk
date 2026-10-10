@@ -3,6 +3,7 @@ const fs = require('fs')
 const path = require('path')
 const loader = require('../../adapters/wasm/terra_wasm')
 const { TerraAbi, REQUEST_ROOT } = require('../../adapters/wasm/terra_globe_runtime')
+const { createReplacementTask } = require('../../sdk/js/terrain/surface_replacement')
 
 async function main() {
   const wasmPath = process.argv[2]
@@ -109,11 +110,33 @@ async function main() {
     replay.setViewport(640, 360, Math.PI / 4)
     replay.setGlobeTarget(116.4074, 39.9042)
     const detail = fs.readFileSync(path.join(__dirname, '../../testdata/miniprogram/golden/globe_patch_record.bin'))
+    let previousSurface = null, replacementChecks = 0
     const step = receive => {
       const f = replay.updateStep(0.0018597704681097907, {maximumChangeCount: 16,
         maximumPriorityUpdateCount: 256, maximumElapsedMs: 0, maximumNodeCount: 65536, meshBudgetBytes: 8*1024*1024})
       const requests = replay.getRequests()
       if (receive) requests.forEach(r => replay.submitRecord(r.kind, r.key, r.kind === REQUEST_ROOT ? root : detail))
+      if (f.coverageComplete && replacementChecks < 12) {
+        const draws = replay.getMeshResources()
+        const next = {draws, indices: replay.getIndices(),
+          meshResources: new Map(draws.map(draw => [draw.resourceId, replay.copyMeshResource(draw)]))}
+        if (previousSurface) {
+          const task = createReplacementTask(previousSurface, next, true)
+          let result
+          for (let i = 0; i < 10000; ++i) {
+            result = task.step()
+            if (result.done) break
+          }
+          assert(result.done && result.value, 'Real CBDAM surfaces could not establish replacement dependencies')
+          for (const [key, surface] of [['before', previousSurface], ['after', next]]) {
+            const expected = surface.draws.filter(draw => !(draw.flags & 1)).map(draw => draw.resourceId).sort((a, b) => a - b)
+            const actual = [].concat(...result.value.map(group => group[key])).map(draw => draw.resourceId).sort((a, b) => a - b)
+            assert.deepStrictEqual(actual, expected, 'A native fragment was lost or duplicated by replacement grouping')
+          }
+          ++replacementChecks
+        }
+        previousSurface = next
+      }
       replay.presentFrame(f.sequence)
       return f.decisionsComplete && requests.length === 0
     }
@@ -152,6 +175,7 @@ async function main() {
     let settled = false
     for (let i=0; i<200 && !settled; ++i) settled = step(true)
     assert(settled, 'Returning to a cached view stalled with no request or pending priority work')
+    assert(replacementChecks >= 8, 'Insufficient real CBDAM replacement transitions exercised')
     const state = replay.getUpdateState()
     assert(state.heightBytes <= 32*1024*1024 && state.decodedRecordBytes <= 16*1024*1024)
   } finally { replay.destroy() }

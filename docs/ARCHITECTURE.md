@@ -693,14 +693,98 @@ The deployment hashes, capture and numeric evidence are retained under
 test browsers, containers, profiles and temporary displays exited, with the
 user's local service active and linger enabled. No 49-server deployment occurred.
 
+The next P1 increment introduces local terrain replacement in
+`sdk/js/terrain/surface_replacement.js`. It derives dependencies from the actual
+old/new mesh boundaries in the internal imagery model's coordinates, rather than
+using external source tiles, bounding-box overlap or upload order as topology.
+Collinear boundary segments are swept together, including differing sampling
+densities and the longitude seam. Same-side old/new fragments belong to one
+replacement; an internal edge or a changed boundary polyline also joins the
+adjacent side. Only boundaries whose interpolated world positions agree within
+one micrometre can separate transactions. This is conservative dependency
+grouping, not a new terrain tessellation or a proof of WebGL depth precision.
+
+The dependency scan uses a cancellable cooperative task and persists across
+display callbacks. Invalid or unsupported model coordinates retain whole-cut
+handoff. A Worker generation or index-layout change also retains whole-cut
+handoff; numeric resource IDs from separate owners must never be mixed. Work
+still includes per-patch boundary sorting and per-line event sorting, so the
+complete scan has no claimed hard four-millisecond bound.
+
+The WebGL adapter independently admits each dependency group after its geometry,
+required imagery partitions and existing texture transitions are ready. Until
+then it draws that group's previous fragments. Successful drawing publishes a
+mixed surface and removes GPU pins only for the replaced region; another group
+can then use the same capacity. A failed GL diagnostic or context loss publishes
+no local receipt. Old native/CPU frame ownership still waits for the final frame
+receipt, and the existing independent model advancement remains active behind
+that receipt. Per-region native retirement and admission across all resource
+owners are still required; this increment does not eliminate the full-frame
+CPU publication barrier.
+
+Ground dragging and `sampleRenderedSurface` now read the actually submitted mixed
+surface. Its revision can advance before the native frame receipt; it is not a
+claim that the desired terrain selection is complete. Navigation evidence retains
+`transition.localReplacement` preparation/group/submission counts alongside the
+existing full-frame handoff state. Shared boundary changes remain atomic even
+when one of their replacement meshes has already uploaded.
+
+The focused renderer contract constrains capacity to the old two-patch cut plus
+one replacement. It verifies actual draw buffer bindings, raised interior terrain
+queries, rejected submissions, independent progress and subsequent completion
+without increasing capacity. A second fixture changes the common edge and must
+retain both old patches until both replacements fit. The preceding renderer fails
+the independent-progress assertion because it continues drawing the complete old
+cut. Portable tests cover refinement/coarsening, draw-order independence, seam
+dependencies and cancellation; real-Wasm contracts also partition native CBDAM
+draw sets without losing or duplicating fragments.
+
+Distribution minification now enables Terser's safe compression while retaining
+public property names, function/class names and disabling unsafe transforms. The
+same source contracts execute against the exact distributed modules, including
+local replacement and its renderer integration. The existing package-size limit
+is unchanged. This is a package build change; the workstation browser bundle
+continues to use the source module graph.
+
+This increment passed the complete baseline using the unchanged native build,
+including the SDK and desktop viewer/nav3d gates. The final release gate rebuilt
+Wasm/packages, ran source and distributed contracts, and passed 127 Web checks
+with zero compiler warnings. ABI 7 Wasm remains 177,817 bytes; the compressed core
+is 519,357 bytes under the unchanged 524,288-byte limit. The final facade contract
+also verifies that preparing a frame does not move surface-bound features, while
+a real local submission can update them before the whole-frame receipt.
+
+The local 18766 service was rebuilt and its browser/Worker/Wasm hashes checked.
+Three bounded eight-second Tianditu navigation replays reported no blank or
+missing samples and 69/8/17 terrain publications for roam/flight/oblique. Local
+replacement was observed in four roam samples (up to four of five groups
+submitted) and 21 oblique samples (up to two of three groups submitted). The
+flight samples did not capture local replacements. These are sampled state
+observations, not exhaustive transaction counts or proof of continuous pixel
+quality at every frame.
+
+After restoration to the global view, selection caught up in 1.90 seconds and
+imagery converged in a further 14.97 seconds to 1.2491 px against the 1.25-px goal.
+Terrain remained limited by terrain budget. Flight's maximum sampled whole-frame
+handoff wait was 1.35 seconds; software-GL render P95 was 274 ms and its maximum
+343.2 ms, with allocation validation reaching 331.6 ms. The replay is not a
+controlled performance comparison or industrial smoothness acceptance. Native
+CPU retirement, admission accounting across all owners, long GPU waits and
+near-ground/hardware temporal-continuity acceptance remain open.
+
+Evidence and the preceding-renderer negative control are retained under
+`viewer_verify_output/local_replacement/`. Final control-plane checks found no
+owned browser, automation, profile or temporary display left running; the user
+service remains active with linger enabled. No 49-server deployment occurred.
+
 The following work remains required:
 
 1. P0: extend the public-API trajectories with pedestrian-height hiking using
    accurate independent height demand, network profiles, queue age, GPU timing where available,
    reprojected temporal image continuity and hardware/long-run acceptance.
    Frame phases, input queue latency and bounded percentile telemetry now exist.
-2. P1: build on the shared frame coordinator with explicit desired/prepared/presented state, local
-   replacement transactions and a resource budget ledger spanning CPU, decoded
+2. P1: build on the shared frame coordinator and local GPU replacement with explicit
+   desired/prepared/presented state, per-region native/CPU retirement and a resource budget ledger spanning CPU, decoded
    images, GPU objects and transition reservations. Preserve coverage and retain
    resources until submission receipts permit release.
 3. P2: persistent priority advancement under changing views, hierarchical local

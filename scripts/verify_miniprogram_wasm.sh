@@ -195,6 +195,9 @@ set +e
     "${WASM_IMAGE}" \
     node tests/js/terra_surface_plan_test.js
 
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/surface_replacement_test.js
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
@@ -312,11 +315,11 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -e \
   "require('./workspace_old/package/miniprogram')"
 
-# Reuse source contracts against the exact distributed modules. Lexical name
-# minification must not change public properties, scheduling or rendering.
+# Reuse source contracts against the exact distributed modules. Compression
+# must not change public properties, scheduling or rendering.
 for contract in terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
-  terra_worker_scheduling terra_globe_runtime resource_cache texture_reservation; do
+  terra_worker_scheduling terra_globe_runtime resource_cache texture_reservation surface_replacement; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"

@@ -379,6 +379,12 @@ class TerraGlobeRuntime {
       onDiagnostic: (kind, detail) => this.diagnostic(kind, detail),
       onContextChange: (event) => this.contextChanged(event),
       onPresented: (sequence) => this.presentMeshFrame(sequence),
+      onSurfaceSubmitted: surface => {
+        this.renderedSurface = {draws: surface.draws, resources: surface.meshResources,
+          indices: surface.indices, revision: (this.renderedSurfaceRevision || 0) + 1}
+        this.renderedSurfaceRevision = this.renderedSurface.revision
+        this.clearanceSignature = null
+      },
       createPartitionTask: (this.options.workerUrl &&
         (this.options.workerFactory || typeof Worker !== 'undefined')) ||
         (this.options.abi && this.options.abi.isWorker)
@@ -875,7 +881,7 @@ class TerraGlobeRuntime {
       { width: this.budget.physicalWidth, height: this.budget.physicalHeight, fovRadians: this.fovRadians })
     const ray = (x, y) => ground.cameraRay(snapshot, x, y, width, height, this.fovRadians)
     const globe = this.manifest.transform === 'cylindrical'
-    const hit = r => ground.surfaceHit(this.presentedSurface, r) || (globe
+    const hit = r => ground.surfaceHit(this.renderedSurface || this.presentedSurface, r) || (globe
       ? ground.sphereHit(r, this.manifest.radius + (this.camera.targetHeightMeters || 0))
       : (r.direction[2] < -1e-8 ? r.origin.map((v, i) => v - (r.origin[2] - (this.camera.targetHeightMeters || 0)) / r.direction[2] * r.direction[i]) : null))
     const anchor = hit(ray(width / 2, height / 2))
@@ -911,7 +917,7 @@ class TerraGlobeRuntime {
         width: this.budget.physicalWidth, height: this.budget.physicalHeight, fovRadians: this.fovRadians })
       const radius = this.manifest.radius, length = Math.hypot(...snapshot.cameraPosition)
       const up = snapshot.cameraPosition.map(v => v / length)
-      const surface = ground.surfaceHit(this.presentedSurface,
+      const surface = ground.surfaceHit(this.renderedSurface || this.presentedSurface,
         { origin: up.map(v => v * (radius + 100000)), direction: up.map(v => -v) })
       const elevation = surface ? Math.hypot(...surface) - radius : 0
       this.cameraGround = { eyeHeightMeters: length - radius, terrainHeightMeters: elevation,
@@ -2021,6 +2027,7 @@ class TerraGlobeRuntime {
     this.terrainRetryTimers.clear()
     this.recordCache.clear()
     this.meshFrames.clear()
+    this.renderedSurface = null
     this.terrainEpoch.clear()
     if (this.renderer) {
       this.renderer.destroy()

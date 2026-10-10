@@ -253,6 +253,18 @@ function testPoisRouteAndSurface() {
     'Surface query must interpolate a triangle, not choose a nearest vertex')
   assert.strictEqual(viewer.sampleRenderedSurface([2, 2]).status, 'unavailable',
     'A distant vertex must not fabricate coverage')
+  runtime.renderedSurface = Object.assign({}, display, {revision: 123,
+    draws: display.draws.map(draw => Object.assign({}, draw,
+      {origin: [draw.origin[0], draw.origin[1], draw.origin[2] + 5]}))})
+  assert.deepStrictEqual(viewer.sampleRenderedSurface([0, 0]),
+    {status: 'approximate', heightMeters: 25, revision: 123},
+    'Surface queries ignored a submitted local replacement while awaiting the full frame receipt')
+  viewer.handleRuntimeState(runtime.state())
+  assert.strictEqual(surfaceChanges[surfaceChanges.length - 1].revision, 123,
+    'A local submission did not update surface-bound features before the native frame receipt')
+  runtime.renderedSurface = null
+  viewer.handleRuntimeState(runtime.state())
+  surfaceChanges.length = 0
   runtime.lastFrame.requestCount = 1
   viewer.surfaceCache = null
   assert.strictEqual(viewer.sampleRenderedSurface([0, 0, 0]).status, 'approximate')
@@ -279,6 +291,9 @@ function testPoisRouteAndSurface() {
   }), /2 to 2048/)
 
   runtime.lastFrame = Object.assign({}, runtime.lastFrame, { sequence: 2 })
+  viewer.handleRuntimeState(runtime.state())
+  assert.strictEqual(surfaceChanges.length, 0, 'A prepared frame changed surface-bound features before submission')
+  runtime.presentedFrame = runtime.lastFrame
   viewer.handleRuntimeState(runtime.state())
   assert.strictEqual(surfaceChanges.length, 1)
   assert.strictEqual(surfaceChanges[0].revision, 2)
