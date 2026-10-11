@@ -1,5 +1,7 @@
 #include <terra/frame/surface_replacement.hpp>
+#include "observed_allocations.hpp"
 #include <algorithm>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -45,7 +47,46 @@ groups finish(surface_replacement_plan& plan, std::size_t budget = 1U,
   std::sort(result.begin(), result.end());
   return result;
 }
+void memory_contract() {
+  using namespace test_allocations;
+  constexpr std::size_t surfaces = 256U, dimension = 64U, point_count = 3U * dimension;
+  const auto credit = surface_replacement_plan::payload_bound(surfaces, point_count);
+  for (const bool dense : {false, true}) for (const bool cancel : {false, true}) {
+    live_bytes = peak_bytes = allocations = 0U; measuring = true;
+    {
+      surface_replacement_plan plan(surfaces, point_count, false);
+      for (std::size_t i = 0U; i < surfaces; ++i) {
+        points boundary; boundary.reserve(point_count);
+        const auto origin = static_cast<std::int64_t>(dense ? 0U : i / 2U * 512U);
+        for (std::size_t edge = 0U; edge < 3U; ++edge) for (std::size_t j = 0U; j < dimension; ++j) {
+          const auto t = static_cast<std::int64_t>(j), end = static_cast<std::int64_t>(dimension);
+          const auto x = origin + (edge == 0U ? t : edge == 1U ? end - t : 0);
+          const auto y = origin + (edge == 0U ? 0 : edge == 1U ? t : end - t);
+          boundary.push_back({x,y,{{double(x),double(y),double(x+y)/8.0}}});
+        }
+        expect(plan.add(static_cast<std::uint32_t>(i+1U), i%2U != 0U, std::move(boundary)));
+      }
+      expect(!plan.step(1U));
+      const auto prepared_allocations = allocations;
+      if (!cancel) {
+        while (!plan.step(512U)) expect(plan.last_step_operations() <= 512U);
+        expect(plan.valid() && plan.members().size() == surfaces);
+        expect(plan.last_step_operations() <= 512U);
+        expect(allocations == prepared_allocations); // Reuse sweep space on every line.
+        expect(plan.members().back().group == (dense ? 0U : surfaces/2U-1U));
+      }
+    }
+    measuring = false;
+    std::fprintf(stderr, "boundary memory dense=%d cancel=%d peak=%zu credit=%zu live=%zu\n",
+                 dense, cancel, peak_bytes, credit, live_bytes);
+    expect(live_bytes == 0U && peak_bytes <= credit);
+    // Include temporary input and bookkeeping, not only compact edge payload.
+    // The previous whole-cut sweep reserves exceed this working-set envelope.
+    expect(peak_bytes <= surfaces * point_count * 96U + 65536U);
+  }
+}
 int main() {
+  memory_contract();
   using members = std::vector<terra::frame::replacement_member>;
   const members proof{{0,0,1},{0,0,2},{0,1,3},{1,0,4},{1,1,5},{1,1,6},{2,0,7},{2,1,7}};
   for (unsigned mask = 0U; mask < 4U; ++mask) {

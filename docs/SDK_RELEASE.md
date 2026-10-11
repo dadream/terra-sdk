@@ -46,16 +46,16 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 16 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 17 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v11` initialization handshake, including finite
-  mesh-copy and partition-output credits, model-free projection metadata and exact mixed-cut
+  ends require the `terra.worker.v12` initialization handshake, including finite
+  mesh-copy and partition-output credits, prepared UV cost sampling, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 16.
+  this JavaScript protocol is independent of C ABI 17.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -471,3 +471,25 @@ then verifies group/whole-cut publication, input during preparation, receipt
 ordering and cleanup. Full gate and deployment evidence belongs to
 `viewer_verify_output/geometry_publication_20261011/`; earlier failed captures
 remain in `heap_growth_20261011/` and are not overwritten or treated as passes.
+
+### Boundary workspace admission
+
+Boundary replacement now shares cyclic endpoints and stores event references
+instead of duplicating their coordinates. It reserves one sweep workspace for
+the largest input line and reuses it for subsequent lines, without additional
+scan-time allocations. The owning plan releases its storage at end/cancellation;
+there is no uncharged context cache. The pre-input credit remains a conservative
+upper bound. Boundary tolerance, group completeness and the per-step operation
+limit remain unchanged. This implementation change retains ABI 17 / Worker v12.
+
+Native allocation observation checks a fixed 256-surface, 192-point workload,
+dense and separate lines, completion and cancellation. It includes actual vector
+capacity and map allocations; it does not equate those bytes with process RSS or
+Wasm heap size. The existing native/Wasm replacement contracts still validate
+the produced groups. Final verification evidence is in
+`viewer_verify_output/boundary_workspace_20261011/`.
+
+The legacy concatenated-UV scan used only by frozen test oracles now belongs in
+`tests/js/reference/`; an uncalled texture-path helper is removed. These internal
+helpers are no longer exported by the SDK. Production imagery logic and the
+public facade are unchanged. The original 512 KiB core-package gate is retained.

@@ -1,5 +1,3 @@
-const common = require('../core/terra_globe_common')
-
 function parentTextureTile(tile) {
   if (!tile || tile.level <= 0 || tile.matrix <= 0) {
     return null
@@ -20,10 +18,6 @@ function ancestorTextureTiles(tile) {
     current = parentTextureTile(current)
   }
   return result
-}
-
-function texturePathFromRoot(tile) {
-  return ancestorTextureTiles(tile).reverse().concat([tile])
 }
 
 function globalCoverageTextureTiles(texture, maximumCoverageLevel) {
@@ -101,27 +95,6 @@ function ancestorUvTransform(tile, ancestor) {
   }
 }
 
-function drawUvBounds(draw, textureUv) {
-  let minimumU = Number.POSITIVE_INFINITY
-  let maximumU = Number.NEGATIVE_INFINITY
-  let minimumV = Number.POSITIVE_INFINITY
-  let maximumV = Number.NEGATIVE_INFINITY
-  for (let vertex = 0; vertex < draw.vertexCount; ++vertex) {
-    const offset = (draw.firstVertex + vertex) * 2
-    minimumU = Math.min(minimumU, textureUv[offset])
-    maximumU = Math.max(maximumU, textureUv[offset])
-    minimumV = Math.min(minimumV, textureUv[offset + 1])
-    maximumV = Math.max(maximumV, textureUv[offset + 1])
-  }
-  return {
-    minimumU: common.clamp(minimumU, 0, 1),
-    maximumU: common.clamp(maximumU, 0, 1),
-    minimumV: common.clamp(minimumV, 0, 1),
-    maximumV: common.clamp(maximumV, 0, 1)
-  }
-}
-
-
 function textureTileContains(ancestor, descendant) {
   if (!ancestor || !descendant || ancestor.level > descendant.level) {
     return false
@@ -133,4 +106,4 @@ function textureTileContains(ancestor, descendant) {
 }
 
 module.exports = {
-  textureTileContains, parentTextureTile, ancestorTextureTiles, texturePathFromRoot, globalCoverageTextureTiles, descendantTextureTile, textureTileAtDelta, textureCellTransform, ancestorUvTransform, drawUvBounds }
+  textureTileContains, parentTextureTile, ancestorTextureTiles, globalCoverageTextureTiles, descendantTextureTile, textureTileAtDelta, textureCellTransform, ancestorUvTransform }

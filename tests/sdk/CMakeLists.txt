@@ -318,7 +318,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME terra_sdk_imagery_model COMMAND "$<TARGET_FILE:terra_sdk_imagery_model>")
 
-add_executable(terra_sdk_frame_surface_replacement terra_frame_surface_replacement.cpp)
+add_executable(terra_sdk_frame_surface_replacement terra_frame_surface_replacement.cpp observed_allocations.cpp)
 target_link_libraries(terra_sdk_frame_surface_replacement PRIVATE Terra::frame)
 target_compile_features(terra_sdk_frame_surface_replacement PRIVATE cxx_std_14)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

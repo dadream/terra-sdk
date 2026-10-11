@@ -26,6 +26,8 @@ struct replacement_member {
 // surface. step limits edge/event/active-edge/output operations, including
 // equal-coordinate events and final grouping. Heap and union operations have
 // logarithmic bounds; allocation and one surface's add are not timed by step.
+// Cyclic edges share endpoint storage. Once input is sealed, one sweep workspace
+// sized for its longest line is reused. All working storage belongs to this plan.
 // No partial proof is exposed before completion.
 class surface_replacement_plan {
  public:

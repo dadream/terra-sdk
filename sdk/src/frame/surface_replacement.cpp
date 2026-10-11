@@ -17,15 +17,19 @@ struct line_key {
   }
 };
 struct edge {
-  std::uint32_t node = 0U, next = UINT32_MAX, slot = 0U;
+  std::uint32_t node = 0U, next = UINT32_MAX, slot = 0U, end = 0U;
   int direction = 0;
   std::int64_t lo = 0, hi = 0;
-  core::vector3d a{}, b{};
+  // Cyclic input already stores the next endpoint as the next edge's start.
+  // Keep it once, in perimeter order; direction selects the low/high endpoint.
+  core::vector3d a{};
 };
 struct event {
-  std::int64_t t = 0;
   std::uint32_t edge_id = 0U;
   bool start = false;
+};
+struct line_edges {
+  std::uint32_t head = UINT32_MAX, count = 0U;
 };
 struct node {
   std::uint32_t id = 0U, parent = 0U, group = UINT32_MAX;
@@ -39,12 +43,12 @@ std::int64_t gcd(std::int64_t a, std::int64_t b) {
 }
 
 struct surface_replacement_plan::implementation {
-  std::size_t maximum_surfaces, maximum_points, maximum_edges;
+  std::size_t maximum_surfaces, maximum_points, maximum_line_edges = 0U;
   bool global, valid = true, begun = false, complete = false;
   std::vector<node> nodes;
   std::vector<edge> edges;
-  std::map<line_key, std::uint32_t> lines;
-  std::map<line_key, std::uint32_t>::iterator line;
+  std::map<line_key, line_edges> lines;
+  std::map<line_key, line_edges>::iterator line;
   std::vector<event> events;
   std::vector<std::uint32_t> active;
   std::vector<replacement_member> output;
@@ -60,21 +64,28 @@ struct surface_replacement_plan::implementation {
   direction_state directions[2];
 
   implementation(std::size_t surfaces, std::size_t points, bool globe)
-      : maximum_surfaces(surfaces), maximum_points(points), maximum_edges(surfaces * points), global(globe) {
+      : maximum_surfaces(surfaces), maximum_points(points), global(globe) {
     if (surface_replacement_plan::payload_bound(surfaces, points) == std::numeric_limits<std::size_t>::max()) {
-      valid = false; maximum_surfaces = maximum_points = maximum_edges = 0U; return;
+      valid = false; maximum_surfaces = maximum_points = 0U; return;
     }
-    nodes.reserve(surfaces); edges.reserve(maximum_edges);
-    events.reserve(maximum_edges * 2U); active.reserve(maximum_edges);
+    nodes.reserve(surfaces); edges.reserve(surfaces * points);
     output.reserve(surfaces);
   }
-  static bool later(const event& a, const event& b) { return a.t > b.t; }
+  std::int64_t coordinate(const event& value) const {
+    const auto& segment = edges[value.edge_id];
+    return value.start ? segment.lo : segment.hi;
+  }
+  auto later() const {
+    return [this](const event& a, const event& b) {
+      return coordinate(a) > coordinate(b);
+    };
+  }
   void enqueue(event value) {
     events.push_back(value);
-    std::push_heap(events.begin(), events.end(), later);
+    std::push_heap(events.begin(), events.end(), later());
   }
   event dequeue() {
-    std::pop_heap(events.begin(), events.end(), later);
+    std::pop_heap(events.begin(), events.end(), later());
     const auto value = events.back(); events.pop_back(); return value;
   }
   std::uint32_t root(std::uint32_t id) {
@@ -92,8 +103,10 @@ struct surface_replacement_plan::implementation {
     if (nodes[first].rank == nodes[second].rank) ++nodes[first].rank;
   }
   bool compatible(std::int64_t lo, std::int64_t hi) const {
-    const auto at = [](const edge& value, std::int64_t t, std::size_t axis) {
-      return value.a[axis] + (value.b[axis] - value.a[axis]) *
+    const auto at = [this](const edge& value, std::int64_t t, std::size_t axis) {
+      const auto a = (value.direction > 0 ? value.a : edges[value.end].a)[axis];
+      const auto b = (value.direction > 0 ? edges[value.end].a : value.a)[axis];
+      return a + (b - a) *
           static_cast<double>(t - value.lo) / static_cast<double>(value.hi - value.lo);
     };
     for (const auto& direction : directions) {
@@ -113,19 +126,19 @@ struct surface_replacement_plan::implementation {
       case phase::prepare:
         if (preparing_edge != UINT32_MAX) {
           const auto id = preparing_edge; const auto& value = edges[id];
-          enqueue({value.lo, id, true}); enqueue({value.hi, id, false});
+          enqueue({id, true}); enqueue({id, false});
           preparing_edge = value.next;
         } else {
           stage = phase::events;
-          if (!events.empty()) position = events.front().t;
+          if (!events.empty()) position = coordinate(events.front());
         }
         break;
       case phase::events:
         if (events.empty()) {
           ++line;
           if (line == lines.end()) { stage = phase::groups; cursor = 0U; }
-          else { stage = phase::prepare; preparing_edge = line->second; }
-        } else if (events.front().t == position) {
+          else { stage = phase::prepare; preparing_edge = line->second.head; }
+        } else if (coordinate(events.front()) == position) {
           const auto change = dequeue();
           auto& value = edges[change.edge_id];
           if (change.start) {
@@ -150,8 +163,8 @@ struct surface_replacement_plan::implementation {
           if (nodes[value.node].after) { direction.next_edge = id; ++direction.next_count; }
           else { direction.old_edge = id; ++direction.old_count; }
         } else {
-          stage = compatible(position, events.front().t) ? phase::events : phase::join;
-          position = events.front().t; cursor = 0U;
+          stage = compatible(position, coordinate(events.front())) ? phase::events : phase::join;
+          position = coordinate(events.front()); cursor = 0U;
         }
         break;
       case phase::join:
@@ -174,6 +187,8 @@ std::size_t surface_replacement_plan::payload_bound(std::size_t surfaces, std::s
   // Includes worst-case explicit vector capacity, per-line map payload/headroom,
   // output grouping and one boundary's generation/sort scratch. Allocator and
   // container bookkeeping are conservative allowances, not process RSS.
+  // Sweep arrays actually reserve only the largest line after input is sealed;
+  // this pre-input credit conservatively allows every edge on that line.
   constexpr std::size_t per_edge = sizeof(edge) + 2U * sizeof(event) + sizeof(std::uint32_t);
   constexpr std::size_t per_surface = sizeof(node) + sizeof(replacement_member) + 64U + 3U * 128U;
   const auto limit = std::numeric_limits<std::size_t>::max();
@@ -208,6 +223,7 @@ bool surface_replacement_plan::add(std::uint32_t id, bool after, std::vector<rep
   if (orientation == 0.0) return state.valid = false;
   if (orientation < 0.0) std::reverse(points.begin(), points.end());
   const auto index = static_cast<std::uint32_t>(state.nodes.size());
+  const auto first_edge = static_cast<std::uint32_t>(state.edges.size());
   state.nodes.push_back({id, index, UINT32_MAX, 0U, after});
   for (std::size_t i = 0U; i < points.size(); ++i) {
     const auto& a = points[i]; const auto& b = points[(i + 1U) % points.size()];
@@ -225,14 +241,17 @@ bool surface_replacement_plan::add(std::uint32_t id, bool after, std::vector<rep
     auto found = state.lines.find(key);
     if (found == state.lines.end()) {
       if (state.lines.size() >= state.maximum_surfaces * 3U) return state.valid = false;
-      found = state.lines.emplace(key, UINT32_MAX).first;
+      found = state.lines.emplace(key, line_edges()).first;
     }
     const auto& lo = direction > 0 ? a : b;
     const auto& hi = direction > 0 ? b : a;
     edge value;
-    value.node = index; value.next = found->second; value.direction = direction;
-    value.lo = dx ? lo.u : lo.v; value.hi = dx ? hi.u : hi.v; value.a = lo.world; value.b = hi.world;
-    found->second = static_cast<std::uint32_t>(state.edges.size());
+    value.node = index; value.next = found->second.head; value.direction = direction;
+    value.lo = dx ? lo.u : lo.v; value.hi = dx ? hi.u : hi.v; value.a = a.world;
+    value.end = first_edge + static_cast<std::uint32_t>((i + 1U) % points.size());
+    found->second.head = static_cast<std::uint32_t>(state.edges.size());
+    ++found->second.count;
+    state.maximum_line_edges = std::max(state.maximum_line_edges, std::size_t(found->second.count));
     state.edges.push_back(value);
   }
   return true;
@@ -244,9 +263,11 @@ bool surface_replacement_plan::step(std::size_t maximum_operations) {
   if (!state.valid || state.complete) return true;
   if (!maximum_operations) return false;
   if (!state.begun) {
+    state.events.reserve(state.maximum_line_edges * 2U);
+    state.active.reserve(state.maximum_line_edges);
     state.begun = true; state.line = state.lines.begin();
     if (state.line == state.lines.end()) state.stage = implementation::phase::groups;
-    else state.preparing_edge = state.line->second;
+    else state.preparing_edge = state.line->second.head;
   }
   while (!state.complete && state.last_step_operations < maximum_operations) {
     state.advance(); ++state.last_step_operations;

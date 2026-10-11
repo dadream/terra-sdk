@@ -81,13 +81,12 @@ The desktop viewer/nav3d remains the unchanged regression reference. This change
 adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
 formats and the deployed upstream data services remain unchanged. The unified
-model was introduced in ABI 4; ABI 5 adds independent model
-advancement, ABI 6 adds resident terrain queries, ABI 7 adds
-target elevation and an eye-to-target range contract, and ABI 8 adds
-local mesh retirement after successful submission. The current ABI 11 adds native
-mesh-payload admission; Worker protocol v6 adds shared admission for JS mesh copies.
-Development
-interfaces are replaced without old-ABI compatibility.
+model was introduced in ABI 4. The current C ABI is 17 and the Worker protocol
+is `terra.worker.v12`: immutable mesh preparation, complete boundary groups,
+native/JS/GPU credit before production, exact mixed-cut receipts, and prepared
+UV sampling support the current handoff. Historical increments below describe
+their original versions. Development interfaces are replaced without old-ABI
+compatibility.
 
 The frame scheduler receives an opaque physical resource key from the imagery
 adapter. Refinement and coarsening account for deduplicated images, while nodes
@@ -3692,3 +3691,22 @@ between laps, so these observations establish neither a leak nor a plateau pass.
 Live diagnostics distinguish an idle production-capacity refusal from another
 run's funded, progressing uploads delayed by repeated old-cut draws. Neither
 failure should be generalized into a single cache or network explanation.
+
+Boundary working storage now matches its sweep: cyclic edge starts own each
+world endpoint once, events reference the immutable edge interval, and input
+construction counts each line. The first nonzero step reserves the maximum
+line's event/active capacity once; later lines reuse it without reallocation.
+All storage remains owned by the temporary plan and is destroyed by the existing
+end/cancel path. Pre-input admission still conservatively bounds an entire-cut
+line, using the smaller edge/event types. It is not an allocator/RSS ceiling.
+Heap operations and each comparison/join/output retain their prior step bound;
+initial allocation and a surface's input construction remain synchronous.
+
+An allocation observer runs in the test executable only. With 256 surfaces and
+192 boundary points each, separate-line peak payload drops from 5,741,368 to
+3,185,464 bytes; the conservative credit drops from 5,842,944 to 4,270,080.
+Dense coincident lines peak at 3,481,080 bytes. Completion and cancellation both
+return observed live bytes to zero. These fixed-workload measurements establish
+reduced temporary storage, not a browser heap-plateau or navigation guarantee.
+The former test-only concatenated UV helper also moves out of the SDK graph,
+keeping the package boundary aligned with actual production consumers.

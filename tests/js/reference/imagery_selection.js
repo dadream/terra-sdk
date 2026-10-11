@@ -1,11 +1,12 @@
 // Frozen JavaScript selection oracle. Production selection belongs to the
 // unified native imagery planner; renderer fixtures inject this explicitly.
+const {drawUvBounds} = require('./draw_uv_bounds')
 const common = require('../../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../../sdk/js/terrain/terra_surface_plan')
 const {geometryKey} = require('../../../adapters/webgl/terra_webgl_renderer')
 const tileKey = common.textureKeyString
 const {textureTileContains, parentTextureTile, descendantTextureTile, textureTileAtDelta,
-  textureCellTransform, drawUvBounds} = require('../../../sdk/js/imagery/terra_texture_tiles')
+  textureCellTransform} = require('../../../sdk/js/imagery/terra_texture_tiles')
 function projectedDrawDimensions(frame, draw, positions, viewport) {
   if (!frame || !frame.projectionView || !frame.cameraPosition ||
     !positions || !viewport) {
