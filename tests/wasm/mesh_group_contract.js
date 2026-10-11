@@ -9,6 +9,12 @@ const reference = require('../js/reference/surface_replacement')
 // Flat and mountainous versions of the same real CBDAM records exercise both
 // independent groups and a boundary dependency which cannot be split safely.
 module.exports = async function verifyMeshGroups(abi, worker, ledger) {
+  let boundaryRuns = 0
+  const operation = worker ? 'send' : 'createReplacementTask', original = abi[operation]
+  abi[operation] = function(...args) {
+    if (!worker || args[0].type === 'replacement') ++boundaryRuns
+    return original.apply(this,args)
+  }
   const frames = new MeshFrames(ledger)
   const receipts = new MeshReceipts(frames, () => abi, error => {throw error})
   const budget = {maximumChangeCount: 32, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0}
@@ -69,11 +75,18 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
       assert.strictEqual(old.draws.length,4)
       const size = old.draws[0].vertexCount*20
       await abi.setPlanarLevel(0)
+      let targetIds
       if (!worker) {
         const packet=abi.prepareMeshFrame(0.005,budget), before=surfaceIds(old.draws)
+        assert.strictEqual(abi.reuseReplacementPlan(packet.nativePlan,before),null,
+          'A different target reused an obsolete boundary proof')
         const bytes=abi.replacementWorkBytes(packet.nativePlan,before)
         const proof=await abi.createReplacementTask(packet.nativePlan,before,bytes).run()
         assert.strictEqual(proof.groups.length,flat ? 2 : 1)
+        targetIds=surfaceIds(packet.draws)
+        assert.deepStrictEqual(abi.reuseReplacementPlan(packet.nativePlan,before),proof)
+        assert.throws(()=>abi.reuseReplacementPlan(packet.nativePlan,[0xffffffff]),e=>e.status===2)
+        assert.throws(()=>abi.reuseReplacementPlan(packet.nativePlan,[before[0],before[0]]),e=>e.status===1)
         const payload=abi.meshPayloadBytes(), sequence=abi.getFrame().sequence
         for (const ids of [[],[proof.groups.length],[0,0]])
           assert.throws(()=>abi.selectMeshGroups(packet.nativePlan,ids),e=>e.status===1)
@@ -118,20 +131,19 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
         if (!shared) assert(first.updateState.meshBytes<=budget.maximumMeshBytes)
         assert.strictEqual(frames.ledger.stats().overBudgetBytes,0)
         await verifyProof(first); await verifyImagery(first); await present(first)
-        if (shared && target===1 && !worker) {
-          // With one host copy, this tight budget fits a production group but
-          // not the next full-cut boundary scratch plus its prepared inputs.
-          // Preserve the mixed display and report capacity; never fake readiness.
-          await assert.rejects(read,e=>e.status===9 && /Boundary/.test(e.message))
-          assert.strictEqual(frames.presented,first)
-          assert.strictEqual(frames.candidate,null)
-          break
-        }
+        if (worker) await abi.send({type:'trim-native'})
+        else abi.trimMeshCache()
+        assert.strictEqual(abi.nativeBudget.actual,size*3,
+          'Persistent proof retained retired or unselected native arrays')
+        const scans=boundaryRuns
         const next=await read()
+        assert.strictEqual(boundaryRuns,scans,'A fixed target rescanned complete boundaries after a partial receipt')
         assert.strictEqual(next.updateState.modelRevision,first.updateState.modelRevision)
         assert.strictEqual(next.updateState.pendingMeshGroups,0)
         assert.strictEqual(next.frame.decisionsComplete,true)
         assert.strictEqual(next.draws.length,target===0?2:4)
+        if (!worker && target===0) assert.deepStrictEqual(surfaceIds(next.draws),targetIds,
+          'Metadata continuation changed immutable target IDs after cancellation/cache reclamation')
         if (!shared) assert(next.updateState.meshBytes<=budget.maximumMeshBytes)
         assert.strictEqual(frames.ledger.stats().overBudgetBytes,0)
         await verifyProof(next); await verifyImagery(next); await present(next)
@@ -142,5 +154,5 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
       }
       assert(!frames.ledger.stats().reservedBytes,'Group production retained temporary credit')
     }
-  } finally {frames.clear(); frames.ledger.setLimit(0)}
+  } finally {frames.clear(); frames.ledger.setLimit(0); abi[operation]=original}
 }

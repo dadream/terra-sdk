@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 #include <tuple>
 
 namespace terra {
@@ -220,6 +221,44 @@ bool surface_replacement_plan::step(std::size_t maximum_events) {
 bool surface_replacement_plan::valid() const {return impl_->valid;}
 const std::vector<replacement_member>& surface_replacement_plan::members() const {return impl_->output;}
 std::vector<replacement_member> surface_replacement_plan::take_members() {return std::move(impl_->output);}
+
+bool surface_replacement_plan::rebase(const std::vector<replacement_member>& proof,
+    const std::vector<std::uint32_t>& submitted, std::vector<replacement_member>& rebased) {
+  std::uint32_t groups = 0U, next = 0U;
+  for (const auto& member : proof) {
+    if (member.group >= proof.size() || member.after > 1U || !member.resource_id) return false;
+    groups = std::max(groups, member.group + 1U);
+  }
+  std::vector<std::set<std::uint32_t>> before(groups), after(groups);
+  std::map<std::uint32_t, std::uint32_t> membership;
+  for (const auto& member : proof) {
+    const auto entry = membership.emplace(member.resource_id, member.group);
+    if (entry.first->second != member.group ||
+        !(member.after ? after : before)[member.group].insert(member.resource_id).second) return false;
+  }
+  const std::set<std::uint32_t> displayed(submitted.begin(), submitted.end());
+  if (displayed.size() != submitted.size() || displayed.count(0U)) return false;
+  auto remaining = displayed;
+  std::vector<replacement_member> result;
+  for (std::uint32_t group = 0U; group < groups; ++group) {
+    std::set<std::uint32_t> current;
+    for (const auto* side : {&before[group], &after[group]})
+      for (const auto id : *side) if (displayed.count(id)) current.insert(id);
+    if (current == after[group]) {
+      for (const auto id : current) {
+        result.push_back({next, 0U, id}); result.push_back({next++, 1U, id});
+      }
+    } else if (current == before[group]) {
+      for (const auto id : current) result.push_back({next, 0U, id});
+      for (const auto id : after[group]) result.push_back({next, 1U, id});
+      ++next;
+    } else return false;
+    for (const auto id : current) remaining.erase(id);
+  }
+  if (!remaining.empty()) return false;
+  rebased = std::move(result);
+  return true;
+}
 
 }  // namespace frame
 }  // namespace terra

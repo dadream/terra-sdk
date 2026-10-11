@@ -2460,3 +2460,83 @@ checks found no test-owned browsers, clients, profiles, containers or temporary
 display. No service/application update was deployed to server 49. Evidence is
 under `viewer_verify_output/mesh_groups_20261011/`, including development findings,
 source hashes, release logs, online observations and cleanup. P0–P4 remain open.
+
+## Persistent boundary proof continuation (2026-10-11)
+
+ABI 16 retains a single compact replacement history per native context: desired
+model/height revisions, original target descriptors with weak resource references,
+and the complete boundary member proof. The reusable group predicate belongs to
+`sdk/frame/surface_replacement`; the C bridge validates context/plan versions,
+submitted resource ownership and target identity. It does not add a second scene
+manager to the Web demo.
+
+A submitted cut may reuse the history only when every original dependency group
+contains exactly its complete old side or complete target side. Missing/extra
+regions, partial groups, duplicate ownership and invalid proof records fail the
+predicate. Completed groups become per-resource identities; remaining groups keep
+the original boundary dependency. Failure leaves the output proof unchanged.
+`terra_reuse_mesh_replacement` returns a cache miss for an incompatible valid cut,
+and typed errors for invalid/stale/unowned inputs. The normal credited sweep is
+still required on a miss. `terra_get_mesh_replacement` can read the sealed proof
+after work ends or after successful reuse.
+
+Unchanged target descriptors restore original immutable IDs after cancellation
+or cache reclamation. A restoration map keeps coverage/normal aliases on one
+native object. Histories hold no strong mesh-array reference and never retain
+the boundary sweep workspace. New model or height revisions invalidate reuse;
+a manifest reset clears the history. The `MeshFrames` description path requests
+reuse before boundary work, so both direct Wasm and Worker consume the same
+native proof. The existing Worker v10 wire format already transports prepared
+proofs; it remains unchanged while its bundled C ABI moves to 16.
+
+The former explicit tight-budget stall in `mesh_group_contract.js` is replaced
+with a requirement to finish at the unchanged quota. Direct and Worker tests
+cover fine/coarse continuation, assert zero extra sweeps after partial receipts,
+trim cache to exactly the three displayed arrays, and check identity preservation
+through cancellation/reclamation. Native tests cover every old/new combination of
+independent groups, unchanged groups, appearance/disappearance and invalid input.
+The arbitrary mixed-retention fixture must miss the proof reuse path. Complete
+mesh boundary-oracle comparison and same-model imagery checks remain in place.
+
+This closes repeated whole-cut scratch demand for an unchanged partial target;
+it does not make the first sweep local, reserve downstream GPU/UV outputs, or
+account for all metadata. Rebase and descriptor restoration remain synchronous
+metadata work, proportional to the cut, and changed targets still sweep boundaries.
+The P1/P2 roadmap therefore retains first-sweep work bounds, complete output
+admission and derived-resource accounting. Default memory/precision limits have
+not changed, and no industrial latency or pixel-continuity claim follows from
+these ownership/progress contracts.
+
+Validation for this increment passed the complete build/baseline and release
+gates: 16 baseline CTests, 28 SDK tests, desktop viewer/nav3d and 181 browser
+checks (190.900 seconds), with no compiler warnings. The 37-module Mini Program
+graph plus Wasm is 514,810 bytes, leaving 9,478 bytes below the unchanged 512 KiB
+gate. Wasm is 183,087 bytes; the minified standalone Worker is 115,704 bytes.
+The local service on port 18766 serves matching browser, Worker and ABI 16 Wasm
+artifacts, with Wasm SHA-256
+`e086c7957dd8891efb648d2d39fab18ef0c1fcea6efad4f8237c4f79e96fe13e`.
+
+The bounded actual-Tianditu roam/flight/oblique replay published 22/4/9 terrain
+models and recorded no blank/missing state samples. All 285 managed-payload
+samples stayed within 176,160,768 bytes. It observed 65 prepared plans, 64
+credited materializations, one deliberate capacity refusal, 47 boundary jobs
+and 17 identity materializations. Partial group selection and cached boundary
+proof reuse both remained at zero in this online run. Their correctness and
+progress are established by the real-Wasm/direct/Worker quota contracts above,
+not by claiming this navigation replay exercised them.
+
+Selection caught up 1.623 seconds after stopping; imagery then took another
+16.569 seconds to reach 1.14655px. Terrain remained budget-limited. Camera-to-
+submit P95 was 42/184.5/82.7ms; the flight maximum was 255.3ms, GPU completion
+observation reached 255.8ms and boundary job latency reached 532.3ms. Handoff
+maxima were 0.731/2.938/1.128 seconds. This adaptive software-GL replay is not a
+controlled speedup comparison, a pixel-continuity proof or a hiking acceptance.
+The window resource timings recorded 48 known terrain HTTP errors among 608
+requests (three unknown statuses), and no known imagery HTTP errors among 303
+requests (three unknown). Coverage and upstream errors remain separate evidence.
+
+Control-plane cleanup found no test-owned browser, client, profile, container or
+temporary display. The manual service remains active with linger; server 49 was
+used only as the existing data upstream. Evidence, source hashes, the earlier
+superseded test expectation and all gate/online observations are retained under
+`viewer_verify_output/persistent_groups_20261011/`. P0–P4 remain in progress.

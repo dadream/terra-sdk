@@ -335,7 +335,7 @@ class TerraAbi {
     }
     const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources',
       'terra_materialize_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
-      'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
+      'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retain_meshes']
       .concat(Object.values(BOUNDARY), Object.values(sizes).map(value => value[0]))
@@ -593,6 +593,29 @@ class TerraAbi {
     } finally { this.free(pointer) }
   }
 
+  reuseReplacementPlan(plan, beforeIds) {
+    const pointer = this.alloc(4 + beforeIds.length * 4)
+    try {
+      const view = this.module.refreshMemory().dataView
+      beforeIds.forEach((id, i) => view.setUint32(pointer + 4 + i * 4, id, true))
+      requireStatus(this.nativeCall('terra_reuse_mesh_replacement', this.context, plan.id,
+        pointer + 4, beforeIds.length, pointer), 'terra_reuse_mesh_replacement')
+      return this.module.refreshMemory().dataView.getUint32(pointer, true) ? this.readReplacementPlan(plan) : null
+    } finally { this.free(pointer) }
+  }
+
+  readReplacementPlan(plan) {
+    const bytes = this.copyVector(BOUNDARY.get, 12, [plan.id])
+    const members = new DataView(bytes), groups = []
+    for (let offset = 0; offset < bytes.byteLength; offset += 12) {
+      const id = members.getUint32(offset, true), after = members.getUint32(offset + 4, true)
+      common.invariant(id <= groups.length && after <= 1, 'Invalid boundary member')
+      if (!groups[id]) groups[id] = {before: [], after: []}
+      groups[id][after ? 'after' : 'before'].push(members.getUint32(offset + 8, true))
+    }
+    return {groups}
+  }
+
   replacementWorkBytes(plan, beforeIds) {
     const bytes = this.module.call(BOUNDARY.bytes, this.context, plan.id, beforeIds.length)
     common.invariant(bytes > 0, 'Boundary capacity unavailable')
@@ -618,15 +641,7 @@ class TerraAbi {
         if (this.module.refreshMemory().dataView.getUint32(complete, true)) break
         yield
       }
-      const bytes = this.copyVector(BOUNDARY.get, 12, [plan.id])
-      const members = new DataView(bytes), groups = []
-      for (let offset = 0; offset < bytes.byteLength; offset += 12) {
-        const id = members.getUint32(offset, true), after = members.getUint32(offset + 4, true)
-        common.invariant(id <= groups.length && after <= 1, 'Invalid boundary member')
-        if (!groups[id]) groups[id] = {before: [], after: []}
-        groups[id][after ? 'after' : 'before'].push(members.getUint32(offset + 8, true))
-      }
-      return {groups}
+      return this.readReplacementPlan(plan)
     } finally {
       if (begun) requireStatus(this.nativeCall(BOUNDARY.end, this.context, plan.id),
         BOUNDARY.end, [STATUS_OK, 2])

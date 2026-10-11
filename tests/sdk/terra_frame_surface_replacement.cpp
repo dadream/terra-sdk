@@ -35,6 +35,33 @@ groups finish(surface_replacement_plan& plan) {
   return result;
 }
 int main() {
+  using members = std::vector<terra::frame::replacement_member>;
+  const members proof{{0,0,1},{0,0,2},{0,1,3},{1,0,4},{1,1,5},{1,1,6},{2,0,7},{2,1,7}};
+  for (unsigned mask = 0U; mask < 4U; ++mask) {
+    std::vector<std::uint32_t> displayed{7};
+    const auto first = mask & 1U ? std::vector<std::uint32_t>{3} : std::vector<std::uint32_t>{1,2};
+    const auto second = mask & 2U ? std::vector<std::uint32_t>{5,6} : std::vector<std::uint32_t>{4};
+    displayed.insert(displayed.end(), first.begin(), first.end());
+    displayed.insert(displayed.end(), second.begin(), second.end());
+    members rebased, finished;
+    expect(surface_replacement_plan::rebase(proof, displayed, rebased));
+    expect(surface_replacement_plan::rebase(rebased, {3,5,6,7}, finished));
+    expect(finished.size() == 8U);
+    for (std::size_t i = 0U; i < finished.size(); i += 2U)
+      expect(finished[i].group == finished[i+1U].group && finished[i].after == 0U &&
+        finished[i+1U].after == 1U && finished[i].resource_id == finished[i+1U].resource_id);
+  }
+  members untouched{{0,0,99}};
+  for (const auto& invalid_display : std::vector<std::vector<std::uint32_t>>{
+      {1,3,4,7},{1,2,3,4,7},{3,5,6},{3,5,6,7,8},{3,5,6,7,7},{0,3,5,6,7}}) {
+    expect(!surface_replacement_plan::rebase(proof, invalid_display, untouched));
+    expect(untouched.size() == 1U && untouched[0].resource_id == 99U);
+  }
+  for (const auto& invalid_proof : std::vector<members>{
+      {{UINT32_MAX,0,1}},{{0,2,1}},{{0,0,0}},{{0,0,1},{0,0,1}},{{0,0,1},{1,1,1}}})
+    expect(!surface_replacement_plan::rebase(invalid_proof, {1}, untouched));
+  expect(surface_replacement_plan::rebase({{0,0,8},{1,1,9}}, {}, untouched));
+  expect(untouched.size() == 1U && untouched[0].after == 1U && untouched[0].resource_id == 9U);
   const auto a = triangle(0,0,4,0,0,4), b = triangle(4,4,0,4,4,0);
   surface_replacement_plan reversed(2,6,false);
   auto backwards = a; std::reverse(backwards.begin(), backwards.end());

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 15U
+#define TERRA_C_API_VERSION 16U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 15. */
+/* Incremental update record layout; independently versioned within ABI 16. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -424,6 +424,12 @@ terra_status terra_step_mesh_replacement(terra_context* context, uint32_t plan_i
 terra_status terra_get_mesh_replacement(const terra_context* context, uint32_t plan_id,
     terra_replacement_member_v1* members, size_t capacity, size_t* count);
 terra_status terra_end_mesh_replacement(terra_context* context, uint32_t plan_id);
+/* Rebase the last completed proof on a submitted cut made of whole old/new
+ * groups. A cache miss returns OK with reused=0; callers then plan boundaries.
+ * A hit seals a proof readable by get_mesh_replacement, without mesh generation
+ * or boundary scratch. before_ids is the complete sorted non-coverage cut. */
+terra_status terra_reuse_mesh_replacement(terra_context* context, uint32_t plan_id,
+    const uint32_t* before_ids, size_t count, uint32_t* reused);
 /* Select complete dependency groups after ending boundary work. Unselected
  * groups keep their presented resources. Repeated selection replaces the prior
  * selection against the same original target; it does not produce arrays.

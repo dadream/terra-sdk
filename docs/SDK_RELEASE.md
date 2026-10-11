@@ -46,7 +46,7 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 15 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 16 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
@@ -55,7 +55,7 @@ must contain no `warning:` match.
   ends require the `terra.worker.v10` initialization handshake, including finite
   mesh-copy and partition-output credits, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 15.
+  this JavaScript protocol is independent of C ABI 16.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -301,3 +301,24 @@ per-resource identity proofs. Boundary scratch still covers the complete cut;
 GPU/partition outputs and untracked derived models are not part of this one
 production transaction. Very tight budgets can therefore retain coverage while
 waiting even when one group's mesh arrays alone would fit.
+
+### Persistent boundary continuation (ABI 16 / Worker v10)
+
+`terra_reuse_mesh_replacement(context, plan_id, before_ids, count, reused)` checks
+whether the last complete proof still applies to the prepared target and exact
+submitted non-coverage cut. Model and height revisions must match. Each original
+group must contain its complete old side or complete target side; a partial
+mixture, missing region or extra resource is a miss. Invalid/unowned inputs are
+errors. On a hit `terra_get_mesh_replacement` reads the rebased sealed proof;
+finished groups become per-resource identities. On a miss callers use the normal
+credited boundary task. Worker protocol remains v10 because prepared proofs and
+group selection already have that protocol's wire contract.
+
+The native context retains one compact target/proof history with weak array
+references, and restores target IDs after cancellation or idle-cache reclamation.
+Coverage aliases restore one native allocation per ID. It does not retain the
+boundary sweep workspace or unselected arrays. A partial publication can therefore
+continue the same target without another complete sweep or its scratch credit.
+Changed targets still require planning; metadata/rebase allocations are not yet
+included in the shared payload ledger. This is not a total process-memory or
+first-sweep latency guarantee.

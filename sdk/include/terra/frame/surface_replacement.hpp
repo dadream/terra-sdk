@@ -28,6 +28,12 @@ struct replacement_member {
 class surface_replacement_plan {
  public:
   static std::size_t payload_bound(std::size_t surfaces, std::size_t points_per_surface);
+  // Reuse a complete proof only when every displayed region is a whole before
+  // or after group. Finished groups become resource identities. Invalid input
+  // leaves rebased unchanged; this operation does not sample mesh boundaries.
+  static bool rebase(const std::vector<replacement_member>& proof,
+                     const std::vector<std::uint32_t>& displayed,
+                     std::vector<replacement_member>& rebased);
   surface_replacement_plan(std::size_t surfaces, std::size_t points_per_surface,
                            bool global);
   ~surface_replacement_plan();

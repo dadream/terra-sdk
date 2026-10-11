@@ -98,7 +98,8 @@ class MeshFrames {
   describe(abi, threshold, budget) {
     common.invariant(!this.candidate, 'A mesh frame is awaiting presentation')
     const packet = abi.prepareMeshFrame(threshold, budget)
-    if (this.presented) packet.replacementPlan = identityReplacementPlan(this.presented.draws, packet.draws)
+    if (this.presented) packet.replacementPlan = identityReplacementPlan(this.presented.draws, packet.draws) ||
+      abi.reuseReplacementPlan(packet.nativePlan, surfaceIds(this.presented.draws))
     return packet
   }
 
