@@ -2,6 +2,7 @@ const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const loader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const { surfaceIds } = require('../../sdk/js/terrain/surface_replacement')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { holdMeshes, ownMeshWork } = require('../../sdk/js/resources/mesh_ownership')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
@@ -118,9 +119,12 @@ class TerrainWorkerHost {
           else await new Promise(resolve => setTimeout(resolve, 0))
           result = this.frames.describe(this.abi, message.threshold, message.budget)
         }
-        this.pendingMesh = {result, message}
+        const beforeIds = displayed ? surfaceIds(displayed.draws) : []
+        const boundaryBytes = beforeIds.length ? this.abi.replacementWorkBytes(result.nativePlan, beforeIds) : 0
+        this.pendingMesh = {result, message, beforeIds}
+        result.boundaryBytes = boundaryBytes
         this.terrainEpoch.finish(result.updateState)
-        return {sequence: result.frame.sequence, nativePlan: result.nativePlan,
+        return {sequence: result.frame.sequence, nativePlan: result.nativePlan, boundaryBytes: result.boundaryBytes,
           draws: result.draws, requests: this.abi.getRequests(),
           missing: this.frames.missing(result.draws).map(draw => draw.resourceId)}
       } catch (error) {
@@ -129,11 +133,25 @@ class TerrainWorkerHost {
         throw error
       }
     }
+    if (message.type === 'replacement') {
+      const pending = this.pendingMesh
+      common.invariant(pending && pending.result.nativePlan.id === message.planId &&
+        message.maximumBytes >= pending.result.boundaryBytes, 'Stale or uncredited boundary plan')
+      const task = this.abi.createReplacementTask(pending.result.nativePlan, pending.beforeIds, message.maximumBytes)
+      try {
+        const proof = await task.run(this.yieldWork)
+        common.invariant(this.pendingMesh === pending && proof, 'Boundary planning was cancelled')
+        pending.result.replacementPlan = proof
+        return true
+      } finally { task.cancel() }
+    }
     if (message.type === 'materialize') {
       const pending = this.pendingMesh
       common.invariant(pending && pending.result.frame.sequence === message.sequence &&
         pending.result.nativePlan.id === message.planId,
         'Stale mesh transfer')
+      common.invariant(!pending.result.boundaryBytes || pending.result.replacementPlan,
+        'Boundary proof must precede mesh production')
       const missing = this.frames.missing(pending.result.draws)
       const credits = new Map(message.credits)
       common.invariant(credits.size === missing.length && missing.every(draw =>
@@ -172,7 +190,7 @@ class TerrainWorkerHost {
           projectionView: result.frame.projectionView.slice(), cameraPosition: result.frame.cameraPosition.slice() })
         // Publish terrain and its I/O immediately. Imagery has its own bounded
         // continuation and must not hold up a display receipt or data request.
-        return { frame, draws: result.draws, updateState: result.updateState,
+        return { frame, draws: result.draws, updateState: result.updateState, replacementPlan: result.replacementPlan,
           selectionViewRevision: message.viewRevision,
           requests: this.abi.getRequests(), additions,
           indices: message.needsIndices ? result.indices.slice() : null,
@@ -678,7 +696,7 @@ function install(scope, options) {
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
     } catch (error) {
-      if (['step', 'materialize'].includes(message.type) && !previousCandidate) host.discardFailedStep()
+      if (['step', 'replacement', 'materialize'].includes(message.type) && !previousCandidate) host.discardFailedStep()
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
@@ -713,7 +731,7 @@ function install(scope, options) {
       while (work.length || controls.length) {
         await drainControls()
         if (work.length) {
-          const isTerrain = m => m.type === 'step' || m.type === 'advance' || m.type === 'materialize'
+          const isTerrain = m => m.type === 'step' || m.type === 'advance' || m.type === 'replacement' || m.type === 'materialize'
           const terrain = work.findIndex(isTerrain)
           const background = work.findIndex(m => !isTerrain(m))
           const index = terrain >= 0 && (!host.backgroundTurn || background < 0) ? terrain :

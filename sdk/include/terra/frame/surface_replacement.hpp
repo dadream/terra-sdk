@@ -1,0 +1,47 @@
+#ifndef TERRA_FRAME_SURFACE_REPLACEMENT_HPP
+#define TERRA_FRAME_SURFACE_REPLACEMENT_HPP
+
+#include <terra/core/types.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace terra {
+namespace frame {
+
+struct replacement_point {
+  std::int64_t u = 0, v = 0;
+  core::vector3d world{{0.0, 0.0, 0.0}};
+};
+struct replacement_member {
+  std::uint32_t group = 0U;
+  std::uint32_t after = 0U;
+  std::uint32_t resource_id = 0U;
+};
+
+// Inputs are triangle edge samples in cyclic perimeter order, not complete mesh
+// arrays. Either winding is accepted. The caller retains their
+// immutable source model until completion/cancellation. Each add handles one
+// surface; step enqueues and consumes bounded batches of line events. All
+// events at an identical coordinate form one indivisible boundary comparison.
+class surface_replacement_plan {
+ public:
+  static std::size_t payload_bound(std::size_t surfaces, std::size_t points_per_surface);
+  surface_replacement_plan(std::size_t surfaces, std::size_t points_per_surface,
+                           bool global);
+  ~surface_replacement_plan();
+  surface_replacement_plan(const surface_replacement_plan&) = delete;
+  surface_replacement_plan& operator=(const surface_replacement_plan&) = delete;
+  bool add(std::uint32_t resource_id, bool after, std::vector<replacement_point> points);
+  bool step(std::size_t maximum_events);
+  bool valid() const;
+  const std::vector<replacement_member>& members() const;
+ private:
+  struct implementation;
+  std::unique_ptr<implementation> impl_;
+};
+
+}  // namespace frame
+}  // namespace terra
+#endif

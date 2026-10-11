@@ -1,7 +1,8 @@
 // Resumable CPU work owns its iterator until completion/cancellation. A slice
 // returns to its scheduler; yielding to the host alone is not task fairness.
 class CooperativeTask {
-  constructor(iterator) {
+  constructor(iterator, maximumSteps = 8) {
+    this.maximumSteps = maximumSteps
     this.iterator = iterator
     this.done = false
     this.value = null
@@ -15,7 +16,7 @@ class CooperativeTask {
       do {
         result = this.iterator.next()
         ++steps
-      } while (!result.done && steps < 8 && Date.now() - started < 4)
+      } while (!result.done && steps < this.maximumSteps && Date.now() - started < 4)
       if (result.done) {
         this.done = true
         this.value = result.value

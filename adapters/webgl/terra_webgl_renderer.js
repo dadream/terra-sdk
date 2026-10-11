@@ -3,7 +3,7 @@ const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
-const { createReplacementTask } = require('../../sdk/js/terrain/surface_replacement')
+const { bindReplacementPlan } = require('../../sdk/js/terrain/surface_replacement')
 const { renderedSurface } = require('../../sdk/js/terrain/rendered_surface')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
@@ -1961,7 +1961,6 @@ class TerraWebGlRenderer {
   }
 
   clearReplacement() {
-    if (this.replacement && this.replacement.task) this.replacement.task.cancel()
     this.replacement = null
   }
 
@@ -1979,25 +1978,10 @@ class TerraWebGlRenderer {
     }
     if (!this.replacement || this.replacement.current !== current) {
       this.clearReplacement()
-      this.replacement = {current, committed: new Set(), task:
-        createReplacementTask(displayed.current, current,
-          Boolean(this.options.textureDescriptor && this.options.textureDescriptor.kind === 'global-geodetic'))}
-      const plan = this.replacement
-      // Preparing a boundary transaction must progress while the GPU is busy.
-      // Selection freshness describes demand, not the validity of this retained
-      // immutable cut. Only the actual old/new boundaries authorize mixing.
-      plan.task.run().then(groups => {
-        if (this.replacement !== plan) return
-        plan.groups = groups; plan.task = null
-        this.requestRender()
-      }, error => {
-        if (this.replacement !== plan) return
-        plan.task = null
-        this.onDiagnostic('surface_replacement_failed', {message: error.message})
-      })
+      this.replacement = {current, committed: new Set(),
+        groups: bindReplacementPlan(current.replacementPlan, displayed.current, current)}
     }
     const plan = this.replacement
-    if (plan.task) return displayed
     if (!plan.groups) return displayed
     const blocked = new Set()
     ;(this.mode === 'texture' ? this.presentationDraws(this.renderDraws, false) : []).forEach(draw => {
@@ -2196,6 +2180,7 @@ class TerraWebGlRenderer {
     this.handoff.prepare(frame.sequence)
     const selectionFrame = frame
     const selectionCurrent = !presentation || presentation.selectionCurrent
+    const replacementPlan = presentation && presentation.replacementPlan
     if (presentation) frame = Object.assign({}, frame, presentation.camera)
     const previous = this.current
     const sameCamera = previous && frame.projectionView.every((v, i) =>
@@ -2216,6 +2201,7 @@ class TerraWebGlRenderer {
       previous.selectionFrame = selectionFrame
       previous.selectionCurrent = selectionCurrent
       previous.updateState = updateState
+      previous.replacementPlan = replacementPlan
       // Mesh identity does not imply imagery identity. A background planner can
       // finish refinement on this same cut while terrain I/O is stalled.
       const samePlan = imageryPlan === previous.imageryPlan || (imageryPlan &&
@@ -2234,7 +2220,7 @@ class TerraWebGlRenderer {
     for(const id of knownMeasurements.keys()) if(!currentIds.has(id)) knownMeasurements.delete(id)
     this.cameraVersion += 1
     this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState, imageryPlan, planningSignature,
-      workerMeasurements: knownMeasurements }
+      replacementPlan, workerMeasurements: knownMeasurements }
     let startedAt = monotonicNow()
     this.enqueueGeometry(draws)
     this.updateGeometryPins()

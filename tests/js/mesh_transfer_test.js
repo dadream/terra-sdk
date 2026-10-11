@@ -9,7 +9,7 @@ const {WORKER_PROTOCOL} = require('../../adapters/wasm/worker_protocol')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 
 async function main() {
-  const ledger = new ResourceLedger(120), frames = new MeshFrames(ledger)
+  const ledger = new ResourceLedger(124), frames = new MeshFrames(ledger)
   const channel = new MessageChannel()
   let productions = 0
   let copies = 0, sequence = 0, ids = [1], failCopy = 0, failTransfer = false
@@ -22,6 +22,8 @@ async function main() {
     },
     materializeMeshFrame(packet) { ++productions; packet.nativePlan = null },
     discardMeshPlan() {},
+    replacementWorkBytes() { return 4 },
+    createReplacementTask() { return {async run() { return {groups: []} }, cancel() {}} },
     updateStep: () => ({sequence: ++sequence, projectionView: new Float64Array(16), cameraPosition: [0,0,2]}),
     getUpdateState: () => ({modelRevision: sequence}),
     getMeshResources: () => ids.map(resourceId => ({resourceId, vertexCount: 3,

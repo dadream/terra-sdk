@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 12,
+    check('wasm_abi', module.exports.terra_abi_version() === 13,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -581,10 +581,20 @@
       resource:{resourceId:id, positions:new Float32Array(points.flatMap((p,i)=>
         [p[0]*1.6-0.8,p[1]*1.6-0.8,i ? 0 : height])), textureUv:new Float32Array(points.flat())}}
     }
-    const publish = (sequence, patches) => renderer.setMeshFrame({sequence,coverageComplete:true,
-      projectionView:new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),cameraPosition:[10,20,30]},
-      patches.map(p=>p.draw),new Map(patches.map(p=>[p.draw.resourceId,p.resource])),indices,
-      {modelRevision:sequence,workerGeneration:1,pendingPriorityUpdateCount:1})
+    // These synthetic triangles only change their interior height. Their exact
+    // boundary proof has one independent replacement per unchanged footprint.
+    // Real native proofs are compared against full arrays in Wasm/Worker tests.
+    const publish = (sequence, patches) => {
+      const before = renderer.displaySurface && renderer.displaySurface.current
+      const replacementPlan = before ? {groups: patches.map(patch => ({
+        before: before.draws.filter(draw => draw.fragment === patch.draw.fragment).map(draw => draw.resourceId),
+        after: [patch.draw.resourceId]}))} : null
+      renderer.setMeshFrame({sequence,coverageComplete:true,
+        projectionView:new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),cameraPosition:[10,20,30]},
+        patches.map(p=>p.draw),new Map(patches.map(p=>[p.draw.resourceId,p.resource])),indices,
+        {modelRevision:sequence,workerGeneration:1,pendingPriorityUpdateCount:1}, null, [],
+        {replacementPlan,selectionCurrent:true,camera:{}})
+    }
     const pixel = (x,y) => {const p=new Uint8Array(4);gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);return Array.from(p)}
     try {
       publish(1,[patch(1,false,0),patch(2,true,0)])
@@ -594,13 +604,13 @@
       check('retained_cut_geometry_ready', !renderer.displaySurface.useGeometryCoverage &&
         !renderer.currentSelectionReady(), 'Resident geometry stays usable while terrain priorities remain pending')
       publish(2,[patch(3,false,0.3),patch(4,true,0.3)])
-      await waitFor('boundary task started',()=>{renderer.render();return renderer.replacement && renderer.replacement.task},10000)
+      await waitFor('boundary proof bound',()=>{renderer.render();return renderer.replacement && renderer.replacement.groups},10000)
       held=true
       const beforeDraws=draws, plan=renderer.replacement
-      await waitFor('boundary task while GPU pending',()=>!plan.task,10000)
+      for (let i=0;i<3;++i) { renderer.render(); await new Promise(resolve=>setTimeout(resolve,0)) }
       check('local_preparation_without_gpu',draws===beforeDraws && renderer.pendingSubmission &&
         plan.groups.length===2 && local.length===0 && receipts.length===1,
-        'CPU dependencies completed behind an unfinished submission without issuing draws or receipts')
+        'Prepared dependencies bound behind an unfinished submission without issuing draws or receipts')
       held=false
       await waitFor('local group submitted',()=>{const result=renderer.render();return result && local.length},10000)
       const lower=pixel(96,96), upper=pixel(160,160)
@@ -640,7 +650,7 @@
       gl.clientWaitSync=waitSync;gl.drawElements=drawElements
       renderer.destroy()
       check('local_preparation_cleanup',!renderer.replacement && !renderer.pendingSubmission &&
-        renderer.resourceLedger.stats().bytes===0,'Boundary tasks and GPU resources were released')
+        renderer.resourceLedger.stats().bytes===0,'Boundary proofs and GPU resources were released')
       const lose=gl.getExtension('WEBGL_lose_context');if(lose)lose.loseContext()
       surface.remove()
     }

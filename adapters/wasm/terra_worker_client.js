@@ -195,11 +195,27 @@ class TerrainWorkerClient {
       (Number(workerIds.has(draw.resourceId)) + Number(!frames.resources.has(draw.resourceId))), 0)
     const capacityRevision = frames.ledger.availabilityRevision
     const native = selected.nativePlan
-    const reservation = native.residentBytes + native.additionalBytes - native.reclaimableBytes <= native.maximumBytes &&
-      frames.ledger.reserve('mesh-transfer', bytes)
+    if (native.residentBytes + native.additionalBytes - native.reclaimableBytes > native.maximumBytes) {
+      await this.send({type: 'discard-plan', planId: native.id})
+      throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision})
+    }
+    if (selected.boundaryBytes) {
+      const scratch = frames.ledger.reserve('terrain-boundary-work', selected.boundaryBytes)
+      try {
+        if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
+          {status: 9, requests: selected.requests, capacityRevision})
+        await this.send({type: 'replacement', planId: native.id, maximumBytes: scratch.bytes})
+      } catch (error) {
+        if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
+        throw error
+      } finally { if (scratch) scratch.release() }
+    }
+    // Our completed scratch release cannot wake a refused mesh transfer again.
+    const copyCapacityRevision = frames.ledger.availabilityRevision
+    const reservation = frames.ledger.reserve('mesh-transfer', bytes)
     if (!reservation) {
       await this.send({type: 'discard-plan', planId: native.id})
-      throw Object.assign(new Error('Mesh transfer capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision})
+      throw Object.assign(new Error('Mesh transfer capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision: copyCapacityRevision})
     }
     let result
     try {

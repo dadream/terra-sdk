@@ -105,6 +105,8 @@ class FakeAbi {
     }
     materializeMeshFrame(packet) { packet.nativePlan = null }
     discardMeshPlan() {}
+    replacementWorkBytes() { return 4 }
+    createReplacementTask() { return {async run() { return {groups: []} }, cancel() {}} }
 
   updateStep() {
     this.updateCount += 1
@@ -691,6 +693,36 @@ async function testResourceContract() {
   }
 }
 
+async function testDirectPreparationLifecycle() {
+  for (const action of ['pause', 'destroy']) {
+    const abi = new FakeAbi(); abi.getRequests = () => []
+    const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+    await settle(3)
+    if (runtime.meshFrames.candidate) await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
+    const read = runtime.meshFrames.read.bind(runtime.meshFrames)
+    let release, entered
+    const ready = new Promise(resolve => {entered = resolve})
+    const gate = new Promise(resolve => {release = resolve})
+    runtime.meshFrames.read = async (...args) => {entered(); await gate; return read(...args)}
+    const refresh = runtime.refresh()
+    await ready
+    const displayed = renderer.frames.length, cameraCalls = abi.cameras.length
+    runtime[action]()
+    if (action === 'destroy') runtime.meshFrames.read = read
+    // Simulate cancellation before any access to the destroyed native context.
+    if (action === 'destroy') abi.prepareMeshFrame = () => {throw new Error('cancelled boundary')}
+    release(); await refresh
+    assert.strictEqual(renderer.frames.length, displayed, 'Late direct preparation reached the renderer')
+    assert.strictEqual(runtime.meshFrames.candidate, null, 'Pause retained a late candidate')
+    if (action === 'destroy') {
+      assert.strictEqual(abi.cameras.length, cameraCalls, 'Completion touched a destroyed native camera')
+      assert(!runtime.state().diagnostics.some(d => d.kind === 'runtime_refresh_failed'),
+        'Expected destruction was reported as a refresh failure')
+    }
+    runtime.destroy()
+  }
+}
+
 async function testMeshCapacityBackpressure() {
   const abi = new FakeAbi()
   abi.getRequests = () => []
@@ -1271,6 +1303,7 @@ async function main() {
   await testCloseRangePanUsesSurfaceScale()
   await testFailedWorkerAdoption()
   await testResourceContract()
+  await testDirectPreparationLifecycle()
   await testMeshCapacityBackpressure()
   await testCandidateReplacement()
   await testIncrementalConvergence()
@@ -1313,7 +1346,10 @@ async function testWorkerRecoverySchedulesTerrain() {
   runtime.destroy()
 }
 
+const deadline = setTimeout(() => {
+  console.error('Runtime lifecycle test did not finish'); process.exit(1)
+}, 10000)
 main().catch((error) => {
   console.error(error.stack || error.message || String(error))
   process.exitCode = 1
-})
+}).finally(() => clearTimeout(deadline))

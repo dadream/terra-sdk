@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {createReplacementTask} = require('../../sdk/js/terrain/surface_replacement')
+const {createReplacementTask} = require('./reference/surface_replacement')
 const {patch, surface} = require('./terrain_surface_fixture')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
@@ -61,3 +61,28 @@ for (const cancel of [true, false]) {
   assert.strictEqual(ledger.bytes, 0, 'Finished boundary scan retained its input')
 }
 console.log('Terrain surface replacement tests passed.')
+
+const {bindReplacementPlan} = require('../../sdk/js/terrain/surface_replacement')
+const oldCut = surface([a,b]), newCut = surface([changedA,changedB])
+const proof = {groups: [{before:[1,2],after:[3,4]}]}
+assert.strictEqual(bindReplacementPlan(proof, oldCut, newCut).length, 1)
+for (const bad of [null, {groups:[]}, {groups:[{before:[1],after:[3,4]}]},
+  {groups:[{before:[1,2,2],after:[3,4]}]}, {groups:[{before:[1,2],after:[3,9]}]},
+  {groups:[{before:[1,2],after:[3,4]}, {before:[],after:[]}]}])
+  assert.strictEqual(bindReplacementPlan(bad, oldCut, newCut), null,
+    'Malformed or stale native proof authorized partial display')
+assert.strictEqual(bindReplacementPlan(proof, newCut, oldCut), null)
+
+// Native calls are short bounded units: spend up to the same 4ms slice instead
+// of paying one clamped browser timer after every eight units.
+const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
+const originalClock = Date.now
+try {
+  let steps = 0, ticks = 0
+  Date.now = () => 0
+  const task = new CooperativeTask((function* () {for (;;) {++steps; yield}})(), 64)
+  task.step(); assert.strictEqual(steps, 64); task.cancel()
+  steps = 0; Date.now = () => ticks++
+  const timed = new CooperativeTask((function* () {for (;;) {++steps; yield}})(), 64)
+  timed.step(); assert.strictEqual(steps, 4, 'Native slice ignored its time bound'); timed.cancel()
+} finally {Date.now = originalClock}

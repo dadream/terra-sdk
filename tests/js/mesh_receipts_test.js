@@ -25,7 +25,7 @@ const deferred = () => {
   return {promise, resolve, reject}
 }
 
-function testAdmission() {
+async function testAdmission() {
   const frames = new MeshFrames()
   frames.adopt(packet(1, [1])); frames.present(1)
   const displayed = frames.presented, mesh = frames.resources.get(1), indices = frames.indices
@@ -53,6 +53,8 @@ function testAdmission() {
     },
     materializeMeshFrame(packet) { packet.nativePlan = null },
     discardMeshPlan() {},
+    replacementWorkBytes() { return 128 },
+    createReplacementTask() { return {async run() { return {groups: []} }, cancel() {}} },
     updateStep: () => next.frame, getUpdateState: () => ({}),
     getMeshResources: () => next.draws,
     copyMeshResource(draw) {
@@ -61,12 +63,23 @@ function testAdmission() {
     },
     getIndices() { throw new Error('Existing indices should be reused') }
   }
-  assert.throws(() => frames.read(abi, 1, {}), /mesh copy failed/)
+  await assert.rejects(frames.read(abi, 1, {}), /mesh copy failed/)
   unchanged()
+  const wait = deferred()
+  const cancelledFrames = new MeshFrames()
+  cancelledFrames.adopt(packet(1, [1])); cancelledFrames.present(1)
+  const cancellable = Object.assign({}, abi, {createReplacementTask() {
+    return {run: () => wait.promise, cancel: () => wait.resolve(null)}
+  }})
+  const pending = cancelledFrames.read(cancellable, 1, {})
+  assert.strictEqual(cancelledFrames.ledger.stats().owners['terrain-boundary-work'].reserved, 128)
+  cancelledFrames.clear()
+  await assert.rejects(pending, /cancelled/)
+  assert.strictEqual(cancelledFrames.ledger.bytes, 0, 'Clear leaked suspended native scratch')
   let copies = 0
   abi.copyMeshResource = draw => { ++copies; return Object.assign({}, next.additions.find(value => value.resourceId === draw.resourceId)) }
   next.draws.push({resourceId: 2, vertexCount: 3})
-  const accepted = frames.read(abi, 1, {})
+  const accepted = await frames.read(abi, 1, {})
   assert.strictEqual(copies, 2, 'Repeated draws copied the same resource again')
   assert.strictEqual(accepted.resources.get(1), mesh)
   assert.strictEqual(accepted.indices, indices)
@@ -76,7 +89,7 @@ function testAdmission() {
 }
 
 async function main() {
-  testAdmission()
+  await testAdmission()
   const ledger = new ResourceLedger(60), bounded = new MeshFrames(ledger)
   const source = packet(1, [1,2]), initial = packet(1, [1])
   let copies = 0
@@ -87,10 +100,12 @@ async function main() {
     },
     materializeMeshFrame(packet) { packet.nativePlan = null },
     discardMeshPlan() {},
+    replacementWorkBytes() { return 128 },
+    createReplacementTask() { return {async run() { return {groups: []} }, cancel() {}} },
     updateStep: () => source.frame, getUpdateState: () => ({}),
     getMeshResources: () => source.draws, getIndices: () => source.indices, getRequests: () => [],
     copyMeshResource(draw) { ++copies; return Object.assign({}, source.additions.find(r => r.resourceId === draw.resourceId)) }}
-  assert.throws(() => bounded.read(producer, 1), error => error.status === 9)
+  await assert.rejects(bounded.read(producer, 1), error => error.status === 9)
   assert.strictEqual(copies, 0, 'Direct Wasm copied part of a refused publication')
   assert.strictEqual(ledger.bytes, 0)
   bounded.adopt(initial); bounded.present(1)

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 12U
+#define TERRA_C_API_VERSION 13U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 12. */
+/* Incremental update record layout; independently versioned within ABI 13. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -224,6 +224,12 @@ typedef struct terra_mesh_plan_v1 {
   terra_frame_v1 frame;
   terra_update_state_v2 state;
 } terra_mesh_plan_v1;
+
+typedef struct terra_replacement_member_v1 {
+  uint32_t group;
+  uint32_t after;
+  uint32_t resource_id;
+} terra_replacement_member_v1;
 
 typedef struct terra_mesh_resource_v2 {
   uint32_t struct_size;
@@ -396,6 +402,20 @@ terra_status terra_get_prepared_mesh_resources(const terra_context* context,
 terra_status terra_materialize_mesh_frame(terra_context* context, uint32_t plan_id,
     uint32_t maximum_new_bytes);
 terra_status terra_discard_mesh_plan(terra_context* context, uint32_t plan_id);
+/* Native boundary planning uses only edge samples of the prepared target and
+ * submitted old IDs. Obtain/credit the bounded work payload before begin. Step
+ * does not generate full arrays or publish. End releases scratch on every path;
+ * it preserves the metadata plan. Materialization requires ending this work. */
+uint32_t terra_mesh_replacement_work_bytes(const terra_context* context, uint32_t plan_id,
+    uint32_t before_count);
+terra_status terra_begin_mesh_replacement(terra_context* context, uint32_t plan_id,
+    const uint32_t* before_ids, size_t count, uint32_t maximum_work_bytes);
+terra_status terra_step_mesh_replacement(terra_context* context, uint32_t plan_id,
+    uint32_t maximum_events, uint32_t* complete);
+terra_status terra_get_mesh_replacement(const terra_context* context, uint32_t plan_id,
+    terra_replacement_member_v1* members, size_t capacity, size_t* count);
+terra_status terra_end_mesh_replacement(terra_context* context, uint32_t plan_id);
+size_t terra_sizeof_replacement_member_v1(void);
 /* Advance CBDAM selection, height preparation and the request frontier without
  * publishing a mesh frame. The current candidate's arrays, sequence and receipt
  * remain valid. progress reports model work; its memory counters are not filled.

@@ -13,6 +13,7 @@
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
 #include <terra/frame/surface_mesh.hpp>
+#include <terra/frame/surface_replacement.hpp>
 #include <terra/imagery/adapter.hpp>
 
 #include <algorithm>
@@ -109,11 +110,20 @@ struct terra_mesh_output {
   std::vector<terra_mesh_resource_v2> mesh_resources;
 };
 
+struct terra_replacement_input {
+  std::shared_ptr<terra_mesh_resource> resource;
+  bool after = false;
+};
+
 struct terra_prepared_mesh_frame {
   terra_mesh_plan_v1 description{};
   terra_mesh_output output;
   std::vector<terra_patch_decision_v1> patches;
   std::uint64_t height_revision = 0U;
+  std::vector<terra_replacement_input> replacement_inputs;
+  std::unique_ptr<terra::frame::surface_replacement_plan> replacement;
+  std::size_t replacement_cursor = 0U;
+  bool replacement_complete = false;
 };
 
 struct terra_context {
@@ -1086,6 +1096,7 @@ terra_status build_mesh_plan(
 
 terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit) {
   auto& plan = *context.prepared_mesh;
+  if (plan.replacement) return fail(&context, TERRA_STATUS_INVALID_STATE, "boundary work is active");
   if (plan.description.state.model_revision != context.model_revision ||
       plan.height_revision != context.height_revision)
     return fail(&context, TERRA_STATUS_INVALID_STATE, "mesh plan inputs changed");
@@ -2339,6 +2350,154 @@ terra_status terra_discard_mesh_plan(terra_context* context, std::uint32_t plan_
   if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id)
     return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh plan");
   context->prepared_mesh.reset();
+  return succeed(context);
+}
+
+size_t terra_sizeof_replacement_member_v1(void) { return sizeof(terra_replacement_member_v1); }
+
+static bool current_mesh_plan(const terra_context* context, std::uint32_t id) {
+  return context && context->prepared_mesh && context->prepared_mesh->description.plan_id == id &&
+      context->prepared_mesh->description.state.model_revision == context->model_revision &&
+      context->prepared_mesh->height_revision == context->height_revision;
+}
+
+std::uint32_t terra_mesh_replacement_work_bytes(const terra_context* context, std::uint32_t id,
+                                               std::uint32_t before_count) {
+  if (!current_mesh_plan(context, id)) return 0U;
+  std::size_t count = before_count;
+  for (const auto& draw : context->prepared_mesh->output.mesh_resources)
+    if (!(draw.draw.flags & TERRA_DRAW_FLAG_COVERAGE)) ++count;
+  const auto bytes = terra::frame::surface_replacement_plan::payload_bound(
+      count, 3U * context->manifest.patch_dimension);
+  return bytes <= UINT32_MAX ? static_cast<std::uint32_t>(bytes) : 0U;
+}
+
+terra_status terra_begin_mesh_replacement(terra_context* context, std::uint32_t id,
+    const std::uint32_t* before, std::size_t count, std::uint32_t credit) {
+  if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary plan");
+  auto& plan = *context->prepared_mesh;
+  if (plan.replacement || (count && !before) || count > context->presented_surfaces.size())
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary owners");
+  const auto bytes = terra_mesh_replacement_work_bytes(context, id, static_cast<std::uint32_t>(count));
+  if (!bytes || credit < bytes) return fail(context, TERRA_STATUS_CAPACITY_PENDING, "insufficient boundary credit");
+  TERRA_C_API_TRY {
+    std::vector<terra_replacement_input> inputs;
+    inputs.reserve(count + plan.output.frame_surfaces.size());
+    for (std::size_t i = 0U; i < count; ++i) {
+      if (!before[i] || (i && before[i - 1U] >= before[i]))
+        return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary owners");
+      const auto found = std::find_if(context->presented_surfaces.begin(), context->presented_surfaces.end(),
+          [&](const std::shared_ptr<terra_mesh_resource>& resource) {return resource->id == before[i];});
+      if (found == context->presented_surfaces.end())
+        return fail(context, TERRA_STATUS_INVALID_STATE, "unowned boundary input");
+      inputs.push_back({*found, false});
+    }
+    for (std::size_t i = 0U; i < plan.output.mesh_resources.size(); ++i)
+      if (!(plan.output.mesh_resources[i].draw.flags & TERRA_DRAW_FLAG_COVERAGE))
+        inputs.push_back({plan.output.frame_surfaces[i], true});
+    std::unique_ptr<terra::frame::surface_replacement_plan> work(new terra::frame::surface_replacement_plan(
+        inputs.size(), 3U * context->manifest.patch_dimension,
+        context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL));
+    plan.replacement_inputs = std::move(inputs);
+    plan.replacement = std::move(work);
+    plan.replacement_cursor = 0U;
+    plan.replacement_complete = false;
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "boundary allocation failed")
+}
+
+static terra_status mesh_boundary(terra_context& context, const terra_mesh_resource& resource,
+                                  std::vector<terra::frame::replacement_point>& points) {
+  const auto& source = resource.mesh;
+  const auto& m = context.manifest;
+  terra::frame::patch_surface_mesh generated;
+  const auto* mesh = &source;
+  const bool full = !source.positions_xyz.empty();
+  if (!full) {
+    const auto height = context.heights.find(to_key(source.patch));
+    if (height == context.heights.end() || !height->second.has_fragment(source.fragment))
+      return fail(&context, TERRA_STATUS_INVALID_STATE, "missing boundary height");
+    const auto& input = height->second.fragments[source.fragment];
+    const auto status = m.transform == TERRA_TRANSFORM_CYLINDRICAL
+        ? terra::frame::make_cylindrical_patch_boundary(source.patch, source.fragment, input,
+            m.height_scale_factor, m.radius, generated)
+        : terra::frame::make_planar_patch_boundary(source.patch, source.fragment, input,
+            m.height_scale_factor, terra::core::bounds2d({{m.minimum_u, m.minimum_v}},
+            {{m.maximum_u, m.maximum_v}}), generated);
+    if (status != terra::frame::surface_mesh_status::ok)
+      return fail(&context, TERRA_STATUS_INTERNAL_ERROR, terra::frame::surface_mesh_status_message(status));
+    mesh = &generated;
+  }
+  points.resize(m.patch_dimension * 3U);
+  const auto scale = std::ldexp(1.0, 28 - static_cast<int>(source.texture_node.level));
+  std::size_t vertex = 0U, boundary = 0U;
+  for (std::uint32_t y = 0U; y <= m.patch_dimension; ++y) {
+    for (std::uint32_t x = 0U; x <= m.patch_dimension - y; ++x, ++vertex) {
+      if (x && y && x + y != m.patch_dimension) continue;
+      const auto index = full ? vertex : boundary;
+      ++boundary;
+      const double u = (source.texture_node.column + static_cast<double>(mesh->texture_uv[index * 2U])) * scale;
+      const double v = (source.texture_node.row + static_cast<double>(mesh->texture_uv[index * 2U + 1U])) * scale;
+      if (!std::isfinite(u) || !std::isfinite(v) || u < 0.0 || v < 0.0 || u > 1073741824.0 ||
+          v > 1073741824.0 || std::floor(u) != u || std::floor(v) != v)
+        return fail(&context, TERRA_STATUS_UNSUPPORTED, "inexact boundary coordinates");
+      terra::frame::replacement_point point;
+      point.u = static_cast<std::int64_t>(u); point.v = static_cast<std::int64_t>(v);
+      for (std::size_t axis = 0U; axis < 3U; ++axis)
+        point.world[axis] = source.origin[axis] + mesh->positions_xyz[index * 3U + axis];
+      const auto perimeter = y == 0U ? x : (x + y == m.patch_dimension
+          ? m.patch_dimension + y : 3U * m.patch_dimension - y);
+      points[perimeter] = point;
+    }
+  }
+  return TERRA_STATUS_OK;
+}
+
+terra_status terra_step_mesh_replacement(terra_context* context, std::uint32_t id,
+    std::uint32_t maximum_events, std::uint32_t* complete) {
+  if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary plan");
+  auto& plan = *context->prepared_mesh;
+  if (!complete || !maximum_events || !plan.replacement)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary continuation");
+  TERRA_C_API_TRY {
+    *complete = 0U;
+    std::uint32_t surfaces = 0U;
+    while (plan.replacement_cursor < plan.replacement_inputs.size() && surfaces < std::min(4U, maximum_events)) {
+      const auto& input = plan.replacement_inputs[plan.replacement_cursor];
+      std::vector<terra::frame::replacement_point> points;
+      const auto status = mesh_boundary(*context, *input.resource, points);
+      if (status != TERRA_STATUS_OK) return status;
+      if (!plan.replacement->add(input.resource->id, input.after, std::move(points)))
+        return fail(context, TERRA_STATUS_UNSUPPORTED, "invalid CBDAM boundary");
+      ++plan.replacement_cursor; ++surfaces;
+    }
+    if (surfaces) return succeed(context);
+    plan.replacement_complete = plan.replacement->step(maximum_events);
+    *complete = plan.replacement_complete ? 1U : 0U;
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "boundary continuation failed")
+}
+
+terra_status terra_get_mesh_replacement(const terra_context* context, std::uint32_t id,
+    terra_replacement_member_v1* members, std::size_t capacity, std::size_t* count) {
+  if (!current_mesh_plan(context, id) || !context->prepared_mesh->replacement_complete)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "incomplete boundary plan");
+  const auto& values = context->prepared_mesh->replacement->members();
+  if (!count || (!members && capacity)) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary output");
+  *count = values.size();
+  if (capacity < values.size()) return fail(context, TERRA_STATUS_BUFFER_TOO_SMALL, "boundary output too small");
+  for (std::size_t i = 0U; i < values.size(); ++i)
+    members[i] = {values[i].group, values[i].after, values[i].resource_id};
+  return succeed(context);
+}
+
+terra_status terra_end_mesh_replacement(terra_context* context, std::uint32_t id) {
+  if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != id)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary plan");
+  auto& plan = *context->prepared_mesh;
+  plan.replacement.reset();
+  std::vector<terra_replacement_input>().swap(plan.replacement_inputs);
+  plan.replacement_complete = false;
   return succeed(context);
 }
 

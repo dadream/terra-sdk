@@ -18,7 +18,23 @@ module.exports = async function verifyRetention(abi, worker) {
   abi.setPlanarTarget(600, 400); abi.setViewport(640, 360, Math.PI / 6)
   abi.setCamera({distance: 3000, tiltRadians: -0.3, yawRadians: 0})
   const budget = {maximumChangeCount: 32, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0}
-  const read = async () => worker ? await abi.step(0.005, budget, frames) : frames.read(abi, 0.005, budget)
+  const read = async () => {
+    const before = frames.presented
+    const packet = worker ? await abi.step(0.005, budget, frames) : await frames.read(abi, 0.005, budget)
+    if (before && before.draws.some(draw => !(draw.flags & 1))) {
+      const surface = value => Object.assign({}, value, {meshResources: value.resources})
+      const task = require('../js/reference/surface_replacement').createReplacementTask(surface(before), surface(packet), false)
+      const reference = await task.run()
+      const normalize = groups => groups.map(g => [g.before.slice().sort((a,b)=>a-b),
+        g.after.slice().sort((a,b)=>a-b)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))
+      assert(packet.replacementPlan && reference, 'Planar mesh publication lost its boundary proof')
+      assert.deepStrictEqual(normalize(packet.replacementPlan.groups), normalize(reference.map(g => ({
+        before:g.before.map(d=>d.resourceId), after:g.after.map(d=>d.resourceId)}))),
+      'Planar or mixed native cut differs from full-mesh boundary reference')
+    }
+    assert(!frames.ledger.stats().owners['terrain-boundary-work'], 'Mesh publication retained planning credit')
+    return packet
+  }
   for (let i = 0; i < 4; ++i) {
     const cut = await read()
     const requests = worker ? cut.requests : abi.getRequests()

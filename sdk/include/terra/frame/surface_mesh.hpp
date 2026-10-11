@@ -57,6 +57,16 @@ surface_mesh_status make_planar_patch_surface(
     const codec::height_fragment& heights, double height_scale,
     const core::bounds2d& bounds, patch_surface_mesh& output);
 
+// Same Float32 vertex arithmetic as a full mesh, evaluated on its three edges.
+surface_mesh_status make_cylindrical_patch_boundary(
+    const lod_patch& patch, std::uint8_t fragment,
+    const codec::height_fragment& heights, double height_scale,
+    double radius, patch_surface_mesh& output);
+surface_mesh_status make_planar_patch_boundary(
+    const lod_patch& patch, std::uint8_t fragment,
+    const codec::height_fragment& heights, double height_scale,
+    const core::bounds2d& bounds, patch_surface_mesh& output);
+
 const char* surface_mesh_status_message(surface_mesh_status status);
 
 }  // namespace frame

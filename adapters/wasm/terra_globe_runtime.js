@@ -1506,14 +1506,7 @@ class TerraGlobeRuntime {
         const packet = await this.abi.step(this.budget.lodThreshold,
           updateBudget, this.meshFrames,
           this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
-        if (this.destroyed) return
         if (packet.superseded) { this.refreshPending = true; return }
-        if (this.paused) {
-          await this.abi.discardFrame(packet.frame.sequence)
-          this.meshFrames.discard(packet.frame.sequence)
-          this.refreshPending = true
-          return
-        }
         meshFrame = packet
         // Selection and presentation have separate cameras. A late immutable
         // model still advances terrain and I/O; it never moves the live camera.
@@ -1525,13 +1518,20 @@ class TerraGlobeRuntime {
           viewRevision: revision, threshold: this.budget.lodThreshold})
         try {
           this.applyAbiCamera(selection.camera, selection.viewport)
-          meshFrame = this.meshFrames.read(this.abi, selection.threshold, updateBudget)
+          meshFrame = await this.meshFrames.read(this.abi, selection.threshold, updateBudget)
           meshFrame.selectionViewRevision = selection.viewRevision
           this.terrainEpoch.finish(meshFrame.updateState)
         } finally {
-          this.applyAbiCamera(this.camera, viewport)
+          if (!this.destroyed) this.applyAbiCamera(this.camera, viewport)
         }
         if (meshFrame.selectionViewRevision !== revision) this.refreshPending = true
+      }
+      if (this.destroyed) return
+      if (this.paused) {
+        if (this.abi.isWorker) await this.abi.discardFrame(meshFrame.frame.sequence)
+        this.meshFrames.discard(meshFrame.frame.sequence)
+        this.refreshPending = true
+        return
       }
       const frame = meshFrame.frame
       recordTiming(this.performanceStats.lodUpdate,
@@ -1545,6 +1545,7 @@ class TerraGlobeRuntime {
       this.lastSurface = {selectionViewRevision: meshFrame.selectionViewRevision, updateState: meshFrame.updateState}
       phaseStartedAt = monotonicNow()
       const presentation = {
+        replacementPlan: meshFrame.replacementPlan,
         camera: this.abi.getCameraSnapshot(),
         selectionCurrent: meshFrame.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : revision)
       }
@@ -1569,6 +1570,7 @@ class TerraGlobeRuntime {
       }
       this.publishState()
     } catch (error) {
+      if (this.destroyed) return
       recordTiming(this.performanceStats.fullUpdate,
         monotonicNow() - startedAt)
       this.terrainEpoch.clear()

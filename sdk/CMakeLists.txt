@@ -57,6 +57,7 @@ add_library(terra_frame STATIC
     src/frame/frame_packet.cpp
     src/frame/lod.cpp
     src/frame/mesh.cpp
+    src/frame/surface_replacement.cpp
     src/frame/surface_mesh.cpp
     src/frame/height_query.cpp
     include/terra/frame/camera.hpp
@@ -64,6 +65,7 @@ add_library(terra_frame STATIC
     include/terra/frame/frame_packet.hpp
     include/terra/frame/lod.hpp
     include/terra/frame/mesh.hpp
+    include/terra/frame/surface_replacement.hpp
     include/terra/frame/surface_mesh.hpp)
 add_library(Terra::frame ALIAS terra_frame)
 

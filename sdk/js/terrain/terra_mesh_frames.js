@@ -1,5 +1,6 @@
 const common = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
+const {surfaceIds} = require('./surface_replacement')
 const {ownMesh} = require('../resources/mesh_ownership')
 
 // CPU copies are owned resources, rather than slices of a concatenated frame.
@@ -17,7 +18,7 @@ class MeshFrames {
     this.retiredBytes = 0
   }
 
-  read(abi, threshold, budget) {
+  async read(abi, threshold, budget) {
     let credit, packet
     const leases = new Map()
     try {
@@ -25,6 +26,18 @@ class MeshFrames {
       const plan = packet.nativePlan
       if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes)
         throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9})
+      const beforeIds = this.presented ? surfaceIds(this.presented.draws) : []
+      if (beforeIds.length) {
+        const bytes = abi.replacementWorkBytes(plan, beforeIds)
+        const scratch = this.ledger.reserve('terrain-boundary-work', bytes)
+        if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'), {status: 9})
+        let task
+        try {
+          task = this.replacementTask = abi.createReplacementTask(plan, beforeIds, bytes)
+          packet.replacementPlan = await task.run()
+          common.invariant(this.replacementTask === task && packet.replacementPlan, 'Boundary planning was cancelled')
+        } finally { if (this.replacementTask === task) this.replacementTask = null; scratch.release() }
+      }
       const missing = this.missing(packet.draws)
       credit = this.reserve(missing.reduce((n, draw) => n + draw.vertexCount * 20, 0))
       missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20)))
@@ -176,6 +189,8 @@ class MeshFrames {
   }
 
   clear() {
+    if (this.replacementTask) this.replacementTask.cancel()
+    this.replacementTask = null
     this.resources.forEach(resource => resource.ownership.retire())
     this.resources.clear()
     this.indices = null

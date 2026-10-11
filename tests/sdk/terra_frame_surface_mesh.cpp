@@ -113,6 +113,21 @@ void verify_height_surface(
            "surface vertex ignored the decoded height");
   }
 
+  terra::frame::patch_surface_mesh boundary;
+  expect(terra::frame::make_cylindrical_patch_boundary(patch, 0U, heights, 0.015625, radius, boundary) ==
+      terra::frame::surface_mesh_status::ok, "boundary generation failed");
+  expect(boundary.origin == mesh.origin && boundary.texture_uv.size() == 6U * patch_dimension,
+      "boundary layout is not edge-only");
+  std::size_t index = 0U, edge = 0U;
+  for (std::uint32_t y = 0U; y <= patch_dimension; ++y)
+    for (std::uint32_t x = 0U; x <= patch_dimension-y; ++x, ++index) {
+      if (x && y && x+y != patch_dimension) continue;
+      for (std::size_t axis = 0U; axis < 3U; ++axis)
+        expect(boundary.positions_xyz[edge*3U+axis] == mesh.positions_xyz[index*3U+axis], "boundary position mismatch");
+      for (std::size_t axis = 0U; axis < 2U; ++axis)
+        expect(boundary.texture_uv[edge*2U+axis] == mesh.texture_uv[index*2U+axis], "boundary UV mismatch");
+      ++edge;
+    }
   heights.values.pop_back();
   expect(terra::frame::make_cylindrical_patch_surface(
              patch, 0U, heights, 0.015625, radius, mesh) ==

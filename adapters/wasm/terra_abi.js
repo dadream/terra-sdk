@@ -1,8 +1,13 @@
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
+const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
+const BOUNDARY = {
+  bytes: 'terra_mesh_replacement_work_bytes', begin: 'terra_begin_mesh_replacement',
+  step: 'terra_step_mesh_replacement', get: 'terra_get_mesh_replacement', end: 'terra_end_mesh_replacement'
+}
 const STATUS_OK = 0
 const STATUS_BUFFER_TOO_SMALL = 6
 const TRANSFORM_PLANAR = 1
@@ -324,13 +329,14 @@ class TerraAbi {
       state: ['terra_sizeof_update_state_v2', 104],
       plan: ['terra_sizeof_mesh_plan_v1', 368],
       mesh: ['terra_sizeof_mesh_resource_v2', 104],
-      receipt: ['terra_sizeof_frame_receipt_v2', 16]
+      receipt: ['terra_sizeof_frame_receipt_v2', 16],
+      replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
     const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources',
       'terra_materialize_mesh_frame', 'terra_discard_mesh_plan', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retain_meshes']
-      .concat(Object.values(sizes).map(value => value[0]))
+      .concat(Object.values(BOUNDARY), Object.values(sizes).map(value => value[0]))
     functions.forEach(name => common.invariant(typeof this.exports[name] === 'function',
       `Missing Terra incremental ABI function: ${name}`))
     const result = {}
@@ -535,6 +541,47 @@ class TerraAbi {
           draws: this.getMeshResources(nativePlan.id)}
       } catch (error) { this.discardMeshPlan(nativePlan); throw error }
     } finally { this.free(pointer) }
+  }
+
+  replacementWorkBytes(plan, beforeIds) {
+    const bytes = this.module.call(BOUNDARY.bytes, this.context, plan.id, beforeIds.length)
+    common.invariant(bytes > 0, 'Boundary capacity unavailable')
+    return bytes
+  }
+
+  createReplacementTask(plan, beforeIds, maximumBytes) {
+    return new CooperativeTask(this.replacementSteps(plan, beforeIds, maximumBytes), 64)
+  }
+
+  *replacementSteps(plan, beforeIds, maximumBytes) {
+    const pointer = this.alloc(Math.max(4, beforeIds.length * 4)), complete = this.alloc(4)
+    let begun = false
+    try {
+      const view = this.module.refreshMemory().dataView
+      beforeIds.forEach((id, i) => view.setUint32(pointer + i * 4, id, true))
+      requireStatus(this.module.call(BOUNDARY.begin, this.context,
+        plan.id, pointer, beforeIds.length, maximumBytes), BOUNDARY.begin)
+      begun = true
+      for (;;) {
+        requireStatus(this.module.call(BOUNDARY.step, this.context,
+          plan.id, 512, complete), BOUNDARY.step)
+        if (this.module.refreshMemory().dataView.getUint32(complete, true)) break
+        yield
+      }
+      const bytes = this.copyVector(BOUNDARY.get, 12, [plan.id])
+      const members = new DataView(bytes), groups = []
+      for (let offset = 0; offset < bytes.byteLength; offset += 12) {
+        const id = members.getUint32(offset, true), after = members.getUint32(offset + 4, true)
+        common.invariant(id <= groups.length && after <= 1, 'Invalid boundary member')
+        if (!groups[id]) groups[id] = {before: [], after: []}
+        groups[id][after ? 'after' : 'before'].push(members.getUint32(offset + 8, true))
+      }
+      return {groups}
+    } finally {
+      if (begun) requireStatus(this.module.call(BOUNDARY.end, this.context, plan.id),
+        BOUNDARY.end, [STATUS_OK, 2])
+      this.free(complete); this.free(pointer)
+    }
   }
 
   materializeMeshFrame(packet) {

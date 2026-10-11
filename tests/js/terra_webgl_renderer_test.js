@@ -1,3 +1,16 @@
+function replacementPresentation(renderer, after) {
+  const before = renderer.displaySurface && renderer.displaySurface.current
+  let replacementPlan = null
+  if (before) {
+    const task = require('./reference/surface_replacement').createReplacementTask(before, after, false)
+    let result
+    do { result = task.step() } while (!result.done)
+    if (result.value) replacementPlan = {groups: result.value.map(group => ({
+      before: group.before.map(draw => draw.resourceId), after: group.after.map(draw => draw.resourceId)}))}
+  }
+  return {replacementPlan, selectionCurrent: true, camera: {}}
+}
+
 const assert = require('assert')
 
 const rendererModule = require('../../adapters/webgl/terra_webgl_renderer')
@@ -772,7 +785,7 @@ async function testLocalGeometryReplacement(coupled = false, changeGeneration = 
   const publish = (sequence, value) => renderer.setMeshFrame(
     Object.assign(frame(), {sequence, coverageComplete: true}), value.draws,
     value.meshResources, old.indices, {modelRevision: sequence, pendingPriorityUpdateCount: scanning ? 1 : 0,
-      workerGeneration: changeGeneration ? sequence : 1})
+      workerGeneration: changeGeneration ? sequence : 1}, null, [], replacementPresentation(renderer, value))
   const gl = canvas.gl, bindBuffer = gl.bindBuffer, attrib = gl.vertexAttribPointer, issue = gl.drawElements
   let bound, position, drawnBuffers = []
   gl.bindBuffer = function (target, value) {
@@ -831,6 +844,19 @@ async function testLocalGeometryReplacement(coupled = false, changeGeneration = 
       'Local surface ownership crossed a Worker resource generation')
     else assert.strictEqual(renderer.stats().transition.localReplacement.submitted, coupled ? 0 : 1)
     assert(renderer.geometryPinnedKeys.has('mesh:52'), 'Unsubmitted neighbour lost its GPU ownership')
+    if (!coupled && !changeGeneration) {
+      // A same-model refresh still has a new old-cut proof after partial display.
+      const presentation = replacementPresentation(renderer, next)
+      renderer.plannedCameraVersion = renderer.cameraVersion
+      const snapshot = renderer.current
+      renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
+        next.draws, next.meshResources, old.indices,
+        {modelRevision: 2, workerGeneration: 1, pendingPriorityUpdateCount: scanning ? 1 : 0},
+        null, [], presentation)
+      assert.strictEqual(renderer.current, snapshot, 'Fixture did not exercise same-model reuse')
+      assert.strictEqual(renderer.current.replacementPlan, presentation.replacementPlan,
+        'Same-model reuse kept a proof for an obsolete displayed cut')
+    }
     if (coupled || changeGeneration) renderer.geometry.maximumBytes = 1200
     else assert(!renderer.geometryPinnedKeys.has('mesh:51'), 'A locally replaced mesh still blocks GPU admission')
     renderer.render()
@@ -1420,7 +1446,8 @@ async function testReplacementPreparation() {
     })
     const publish = (sequence, value) => renderer.setMeshFrame(Object.assign(frame(), {
       sequence, coverageComplete: true}), value.draws, value.meshResources, old.indices,
-      {modelRevision: sequence, workerGeneration: 1, pendingPriorityUpdateCount: 1})
+      {modelRevision: sequence, workerGeneration: 1, pendingPriorityUpdateCount: 1},
+      null, [], replacementPresentation(renderer, value))
     try {
       publish(1, old)
       await waitUntil('Initial cut did not submit', () => {
@@ -1428,21 +1455,20 @@ async function testReplacementPreparation() {
         return receipts.includes(1)
       })
       publish(2, next); gl.complete(); renderer.render(false)
-      const plan = renderer.replacement, task = plan && plan.task, commands = gl.calls.length
-      assert(task && renderer.pendingSubmission)
+      const plan = renderer.replacement, commands = gl.calls.length
+      assert(plan && plan.groups && renderer.pendingSubmission)
       const replace = ['supersede', 'refused', 'refused-loss'].includes(cancel)
       if (cancel && !replace) {
-        // A cooperative continuation must not resurrect a cancelled plan.
+        // An admitted native proof must not outlive the owning candidate.
         if (cancel === 'pause') renderer.setPaused(true)
         else if (cancel === 'reset') renderer.resetWorker()
         else if (cancel === 'loss') renderer.contextWasLost()
         else renderer.destroy()
-        assert(task.done && !renderer.replacement, 'Cancellation retained boundary ownership')
+        assert(!renderer.replacement, 'Cancellation retained boundary ownership')
         await settle()
         assert.strictEqual(renderer.replacement, null, 'A cancelled result was adopted')
         if (cancel === 'loss') gl.syncs.clear() // Browser invalidates context handles.
       } else {
-        await waitUntil('Boundary preparation waited for an unfinished GPU submission', () => !plan.task)
         assert.strictEqual(gl.calls.length, commands, 'Boundary preparation issued GL work')
         assert.strictEqual(plan.groups.length, 2)
         assert.deepStrictEqual(receipts, [1], 'Preparation falsely acknowledged display')

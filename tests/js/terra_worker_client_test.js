@@ -29,6 +29,42 @@ async function main() {
     assert.strictEqual(failedMessages[3].sequence, 7, 'Failed preparation left the producer candidate held')
     assert.strictEqual(receiver.pending.size, 0)
   } finally { receiver.destroy() }
+  // Boundary scratch is admitted separately, before any mesh copies, and lives
+  // until its Worker operation has ended or the Worker has been terminated.
+  for (const outcome of ['capacity', 'copy-capacity', 'error', 'destroy', 'success']) {
+    const frames = new MeshFrames(), events = []
+    frames.ledger.setLimit(outcome === 'capacity' ? 127 : 128)
+    let workerClient, terminated = false
+    const worker = {terminate() {terminated = true}, postMessage(message) {
+      events.push(message.type)
+      if (message.type === 'replacement') {
+        assert.strictEqual(frames.ledger.stats().owners['terrain-boundary-work'].reserved, 128)
+        assert.strictEqual(frames.ledger.bytes, 128)
+        if (outcome === 'destroy') { workerClient.destroy(); return }
+      }
+      if (message.type === 'materialize') assert.strictEqual(frames.ledger.bytes, 0,
+        'Mesh generation overlapped boundary scratch credit')
+      Promise.resolve().then(() => workerClient.receive(message.type === 'replacement' && outcome === 'error'
+        ? {id: message.id, error: 'boundary failed'}
+        : {id: message.id, value: message.type === 'step'
+          ? {sequence: 1, draws: outcome === 'copy-capacity' ? [{resourceId: 1, vertexCount: 9}] : [],
+            missing: outcome === 'copy-capacity' ? [1] : [], boundaryBytes: 128, requests: [],
+            nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 100}}
+          : message.type === 'materialize' ? {frame: {sequence: 1}, updateState: {}, draws: [],
+            additions: [], indices: new Uint16Array([0,1,2])} : true}))
+    }}
+    workerClient = new TerrainWorkerClient(worker)
+    try {
+      if (outcome === 'success') await workerClient.step(1, {}, frames)
+      else await assert.rejects(workerClient.step(1, {}, frames), outcome.includes('capacity')
+        ? error => error.status === 9 && Array.isArray(error.requests) &&
+          error.capacityRevision === frames.ledger.availabilityRevision : undefined)
+      assert.strictEqual(frames.ledger.bytes, 0, 'Finished boundary work leaked credit')
+      assert.strictEqual(events.includes('materialize'), outcome === 'success')
+      assert.strictEqual(events.includes('replacement'), outcome !== 'capacity')
+      if (outcome === 'destroy') assert(terminated)
+    } finally {workerClient.destroy(); frames.clear()}
+  }
   const sent = []
   const partitionClient = new TerrainWorkerClient({postMessage: message => sent.push(message), terminate() {}})
   assert.throws(() => partitionClient.createPartitionTask(1, []), /credit is required/)

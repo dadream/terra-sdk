@@ -86,7 +86,7 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
     std::uint32_t patch_dimension,
     const codec::height_fragment* heights, double height_scale,
     double radius,
-    patch_surface_mesh& output) {
+    patch_surface_mesh& output, bool boundary_only = false) {
   output = patch_surface_mesh();
   if (patch_dimension == 0U || patch_dimension > maximum_patch_dimension ||
       !std::isfinite(radius) || radius <= 0.0) {
@@ -121,8 +121,9 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
     const auto described = describe_patch_surface(patch, fragment, patch_dimension,
         true, radius, core::bounds2d(), output);
     if (described != surface_mesh_status::ok) return described;
-    output.positions_xyz.reserve(vertex_count * 3U);
-    output.texture_uv.reserve(vertex_count * 2U);
+    const auto output_vertices = boundary_only ? patch_dimension * 3U : vertex_count;
+    output.positions_xyz.reserve(output_vertices * 3U);
+    output.texture_uv.reserve(output_vertices * 2U);
     const core::coordinate_transform transform = core::coordinate_transform::cylindrical(radius);
 
     const std::size_t first = (1U + 2U * fragment) % 4U;
@@ -135,6 +136,7 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
     std::size_t vertex = 0U;
     for (std::uint32_t y = 0U; y <= patch_dimension; ++y) {
       for (std::uint32_t x = 0U; x <= patch_dimension - y; ++x) {
+        if (boundary_only && x && y && x + y != patch_dimension) { ++vertex; continue; }
         const core::grid_point grid = interpolated_grid_point(
             gp0, gp1, gp2, x, y, patch_dimension);
         core::vector3d uvh = uvh_from_grid(grid);
@@ -176,7 +178,7 @@ surface_mesh_status make_planar_patch_surface_impl(
     std::uint32_t patch_dimension,
     const codec::height_fragment* heights, double height_scale,
     const core::bounds2d& bounds,
-    patch_surface_mesh& output) {
+    patch_surface_mesh& output, bool boundary_only = false) {
   output = patch_surface_mesh();
   const double width = bounds.maximum[0] - bounds.minimum[0];
   const double height = bounds.maximum[1] - bounds.minimum[1];
@@ -218,8 +220,9 @@ surface_mesh_status make_planar_patch_surface_impl(
     const auto described = describe_patch_surface(patch, fragment, patch_dimension,
         false, 0.0, bounds, output);
     if (described != surface_mesh_status::ok) return described;
-    output.positions_xyz.reserve(vertex_count * 3U);
-    output.texture_uv.reserve(vertex_count * 2U);
+    const auto output_vertices = boundary_only ? patch_dimension * 3U : vertex_count;
+    output.positions_xyz.reserve(output_vertices * 3U);
+    output.texture_uv.reserve(output_vertices * 2U);
 
     const std::size_t first = (1U + 2U * fragment) % 4U;
     const std::size_t second = (2U + 2U * fragment) % 4U;
@@ -231,6 +234,7 @@ surface_mesh_status make_planar_patch_surface_impl(
     std::size_t vertex = 0U;
     for (std::uint32_t y = 0U; y <= patch_dimension; ++y) {
       for (std::uint32_t x = 0U; x <= patch_dimension - y; ++x) {
+        if (boundary_only && x && y && x + y != patch_dimension) { ++vertex; continue; }
         const core::grid_point grid = interpolated_grid_point(
             gp0, gp1, gp2, x, y, patch_dimension);
         core::vector3d uvh = planar_uvh_from_grid(grid, bounds);
@@ -312,6 +316,21 @@ surface_mesh_status make_planar_patch_surface(
     const codec::height_fragment& heights, double height_scale,
     const core::bounds2d& bounds, patch_surface_mesh& output) {
   return make_planar_patch_surface_impl(patch, fragment, heights.dimension, &heights, height_scale, bounds, output);
+}
+
+surface_mesh_status make_cylindrical_patch_boundary(
+    const lod_patch& patch, std::uint8_t fragment,
+    const codec::height_fragment& heights, double height_scale,
+    double radius, patch_surface_mesh& output) {
+  return make_cylindrical_patch_surface_impl(patch, fragment, heights.dimension, &heights,
+      height_scale, radius, output, true);
+}
+surface_mesh_status make_planar_patch_boundary(
+    const lod_patch& patch, std::uint8_t fragment,
+    const codec::height_fragment& heights, double height_scale,
+    const core::bounds2d& bounds, patch_surface_mesh& output) {
+  return make_planar_patch_surface_impl(patch, fragment, heights.dimension, &heights,
+      height_scale, bounds, output, true);
 }
 
 const char* surface_mesh_status_message(surface_mesh_status status) {

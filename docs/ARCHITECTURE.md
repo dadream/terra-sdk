@@ -2115,3 +2115,99 @@ The user service is active with linger enabled; all test browsers, temporary
 clients, containers, profiles and temporary display were closed and checked via
 the local control plane. No deployment to 49 occurred. Evidence:
 `viewer_verify_output/mesh_plan_20261011_0751/`. P0–P4 remain open.
+
+## Native boundary planning before mesh production (2026-10-11)
+
+ABI 13 / Worker v8 move replacement dependency preparation ahead of full target
+mesh construction. `terra::frame::surface_replacement_plan` consumes only cyclic
+edge samples. CBDAM grid coordinates determine perimeter order; winding uses
+local integer differences, avoiding angle sorting and large-coordinate loss.
+Generation shares the full mesh's origin, height and Float32 serialization. A
+line-event heap supports bounded enqueue/consume batches. Opposite sides remain
+independent only when the old/new world-space polylines agree; changed heights,
+tessellation and the longitude seam preserve the complete dependency group.
+
+Worker and direct Wasm first reserve `terrain-boundary-work` in the shared ledger.
+The native plan's conservative bound includes explicit vectors, line containers,
+input references, output and per-boundary scratch. The native task is ended before
+that credit is released, and before complete Worker/host mesh-copy admission.
+Cancellation, model invalidation, reset and Worker termination close that owner.
+A failed copy admission records capacity after scratch release, so returning its
+own temporary bytes cannot create an immediate planning/rejection loop.
+
+The renderer now checks immutable resource membership and Worker generation, then
+binds the native proof to draw objects. It no longer scans full position/UV arrays
+to reconstruct dependencies on the UI thread. Same-model publication refreshes the
+proof too: partial presentation may already have changed its old cut. Missing,
+stale or malformed proof cannot authorize partial promotion. The full-array JS
+algorithm lives only in `tests/js/reference` as an independent numerical oracle.
+
+Remaining limits are explicit. Target meshes still materialize as a complete
+candidate; native/shared quota negotiation and production by safe groups are not
+implemented by this increment. Equal-coordinate edge comparisons, final grouping,
+metadata preparation and complete materialization are not hard real-time slices.
+Scratch allowances and the native mesh cap are not a process/RSS ceiling, and
+persistent proof/derived-model metadata still need fuller accounting. A large
+indivisible dependency group can still exceed the available budget.
+
+The Wasm distribution now compiles/links with `-Oz`; native optimization is
+unchanged. The 512 KiB package budget and existing numerical/navigation gates
+remain mandatory. Package growth needs platform dependency work before further
+features; a successful size gate alone says nothing about interaction latency.
+
+The first live replay exposed excessive continuation latency: 58 boundary plans
+used 14.245 seconds of wall time in total, with a 697ms maximum, and the stopped
+view failed to provide two stable samples within the unchanged 20-second window.
+Native boundary tasks now permit up to 64 short native calls inside the existing
+4ms cooperative slice; other tasks retain their eight-call default. This removes
+unnecessary timer yields while preserving the time bound and control checkpoints.
+Direct Wasm pause/destroy now obey the same late-publication rules as Worker
+execution. Runtime tests have a completion watchdog so suspended fixture promises
+cannot silently exit with an apparent success.
+
+Final validation passed the full native build (16 CTests, zero compiler warnings),
+28 SDK tests, native/Wasm numerical parity, installed consumers, desktop baseline
+and release gates. Both source and distributed runtime suites reached their final
+completion message. Native and real-Wasm tests compare edge-only dependency groups
+against the test-only full-mesh oracle, including mixed retained cuts, refinement,
+coarsening, changed heights, winding and the longitude seam. Credit refusal,
+cancellation, paused/destroyed direct runtimes and same-model proof replacement
+retain explicit regression coverage.
+
+The final distributed Worker passed 181 browser checks in 191.732 seconds. Wasm is
+190,035 bytes (SHA-256
+`38b52fe19c96fb94f83cf0f8ea2b6e06e053a53d4c856c08f080f51dd0d71e11`);
+Mini Program core is 524,229 bytes, only 59 bytes below the unchanged 512 KiB gate.
+Standalone Worker is 109,063 bytes; combined platform payload is 657,431 bytes.
+Further capability growth needs a reviewed platform dependency/packaging split,
+not repeated byte shaving or an unreviewed increase of the size budget.
+
+The bounded deployed Tianditu replay observed 63 native plans, 62 materializations
+and one capacity cancellation. Every materialization followed credited boundary
+planning and Worker/host copy admission. All 62 boundary tasks completed, with no
+pending plan or scratch owner left. Their total wall time was 8.763 seconds,
+median 69.8ms and maximum 578.2ms; the largest scratch grant was 17,077,456 bytes.
+These whole-operation durations include cooperative yields and queueing; they are
+not measurements of an uninterrupted CPU step. Compared with the first failed
+replay, continuation wait decreased in this sample, but different adaptive work
+and upstream timing prevent claiming a controlled performance improvement.
+
+Roam/flight/oblique published 21/7/10 candidates and nine candidates were superseded.
+No blank/missing state samples or allocation/retention/refresh failures occurred.
+All 289 managed-payload samples balanced within budget, with a high-water mark of
+176,160,311 of 176,160,768 bytes. Dependent admission reclaimed 9,512,772 bytes while
+retaining display. A one-byte native cap preserved display and sequence, refused
+once and resumed after restoration. Selection caught up in 1.921 seconds and
+imagery converged in another 16.254 seconds to 1.24914px against the 1.25px target.
+Terrain remained budget-limited. Camera-to-submit P95 was 41.5/164.2/52.8ms,
+with a 297.1ms flight maximum; GPU submission wait peaked at 298ms. Handoff maxima
+were 1.636/2.258/1.439 seconds. Resource timings recorded 133 HTTP errors among 738
+terrain requests and no known errors among 345 imagery requests (17 unknown).
+These software-GL, instrumented observations establish ordering and sampled
+coverage, not pixel continuity, true walking support or industrial readiness.
+
+The local service on port 18766 serves the exact verified browser/Worker/Wasm
+artifacts and remains active with linger enabled. Test browsers, temporary clients,
+containers, profiles and display were closed and checked through the local control
+plane. No service was deployed to 49. Evidence, including the first failures:
+`viewer_verify_output/replacement_plan_20261011_0818/`. P0–P4 remain open.

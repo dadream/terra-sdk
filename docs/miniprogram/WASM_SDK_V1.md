@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 12 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 13 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -93,7 +93,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 12; older binaries are rejected.
+This development release requires ABI 13; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -102,7 +102,7 @@ prepared model revision; memory counters are not populated. `terra_get_update_st
 describes the published candidate (with current owned-memory accounting). Model
 progress is not a presentation receipt. The candidate's mesh IDs, positions, UVs,
 frame and receipt sequence remain valid while the model advances. Only
-`terra_update_step` publishes another frame. ABI 12 replaces `mesh_revision` with
+`terra_update_step` publishes another frame. ABI 13 replaces `mesh_revision` with
 `model_revision` at the same offset: visible topology, fragment height content
 and coverage dependencies change it, without constructing mesh buffers. The
 published state retains the revision used to generate its candidate. Repeated
@@ -119,7 +119,7 @@ bytes; query their sizes before use. Persistent refinement and coarsening sets
 retain unfinished work. A capacity prediction chooses one feasible LOD threshold
 for the whole view, including coarsening hysteresis. State reports requested and
 feasible thresholds, topology count, decoded/height/mesh bytes, and work remaining.
-ABI 12's budget field at offset 28 is `maximum_mesh_bytes`; zero selects 64 MiB.
+ABI 13's budget field at offset 28 is `maximum_mesh_bytes`; zero selects 64 MiB.
 State offset 40 reports the limit used for that publication/model. Admission
 counts unique native position/UV allocations across cache, current candidate,
 mixed display and construction. On status 9 (`TERRA_STATUS_CAPACITY_PENDING`),
@@ -131,11 +131,11 @@ Web runtime reports `terrain-memory` and parks rather than spinning.
 IDs. Position/UV views are local to each resource; `first_vertex` gives the
 cumulative logical offset for statistics and consumer-side reconstruction, not
 an offset into those local views. Copy a new resource once. The former native
-concatenated position/UV buffers and separate draw query are removed in ABI 12.
+concatenated position/UV buffers and separate draw query are removed in ABI 13.
 After its complete cut reaches the GPU, acknowledge the current sequence with
 `terra_present_frame` (16-byte receipt). The previous presented cut remains
 referenced until then, except when a local retention receipt replaces that owner
-with the exact mixed display under ABI 12. Borrowed views require a live current/presented resource;
+with the exact mixed display under ABI 13. Borrowed views require a live current/presented resource;
 hosts must not retain views into freed or grown Wasm memory. The Web host allows
 one candidate and discards obsolete camera/source results before adoption.
 
@@ -387,7 +387,7 @@ old camera layout or globe-centre-distance adapter is retained. Native and
 immediate JavaScript camera snapshots share the same clipping policy; camera
 height participates in Worker view revision and projection invalidation.
 
-### Prepared native mesh transaction (ABI 12)
+### Prepared native mesh transaction (ABI 13)
 
 `terra_prepare_mesh_frame` returns metadata and costs without position/UV arrays.
 `terra_get_prepared_mesh_resources` reads descriptors by independent plan ID;
@@ -398,4 +398,27 @@ Changing the CBDAM model or height inputs invalidates old production plans.
 The synchronous native update APIs use the same transaction internally. Both
 Worker and direct Wasm reserve JS payload before native production. Native and
 JS/GPU caps remain separate; this is not yet local-group production or a total
-SDK memory limit. Worker protocol v7 is required, with no earlier protocol path.
+SDK memory limit. Worker protocol v8 is required, with no earlier protocol path.
+
+### Boundary planning before mesh production (ABI 13 / Worker v8)
+
+`terra_mesh_replacement_work_bytes` reports conservative planning scratch for a
+prepared native plan and a count of old non-coverage resource IDs. Reserve this
+amount before `terra_begin_mesh_replacement`; old IDs must be sorted, unique and
+owned by the native presented cut. `terra_step_mesh_replacement` samples at most
+four triangle boundaries per call and processes bounded event batches. Once
+complete, `terra_get_mesh_replacement` returns 12-byte `{group, after, resource_id}`
+records. `terra_end_mesh_replacement` releases scratch without consuming the mesh
+plan; ending work is required before materialization. Discard/reset also frees it.
+
+The shared ledger owns `terrain-boundary-work` credit until the task ends (or its
+Worker terminates). No new full position/UV arrays or publication is needed to
+compute these dependencies. The renderer binds the proof only to the exact old
+and new non-coverage cuts in the same Worker generation. Missing or stale proof
+cannot authorize partial promotion. The complete mesh algorithm is a test oracle,
+not a second production implementation.
+
+This is not yet group-wise mesh generation or a unified native/shared memory cap.
+The event heap is built/consumed in batches. Equal-coordinate comparisons and
+final grouping remain indivisible;
+container allowances measure explicit work, not allocator/process RSS.

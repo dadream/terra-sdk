@@ -62,6 +62,8 @@ class FakeAbi {
     }
     materializeMeshFrame(packet) { packet.nativePlan = null }
     discardMeshPlan() {}
+    replacementWorkBytes() { return 4 }
+    createReplacementTask() { return {async run() { return {groups: []} }, cancel() {}} }
 
   updateStep() {
     return {

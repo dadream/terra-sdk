@@ -3,7 +3,7 @@ const fs = require('fs')
 const path = require('path')
 const loader = require('../../adapters/wasm/terra_wasm')
 const { TerraAbi, REQUEST_ROOT } = require('../../adapters/wasm/terra_globe_runtime')
-const { createReplacementTask } = require('../../sdk/js/terrain/surface_replacement')
+const { createReplacementTask } = require('../js/reference/surface_replacement')
 
 async function main() {
   const wasmPath = process.argv[2]
@@ -136,8 +136,25 @@ async function main() {
     const detail = fs.readFileSync(path.join(__dirname, '../../testdata/miniprogram/golden/globe_patch_record.bin'))
     let previousSurface = null, replacementChecks = 0
     const step = receive => {
-      const f = replay.updateStep(0.0018597704681097907, {maximumChangeCount: 16,
+      const packet = replay.prepareMeshFrame(0.0018597704681097907, {maximumChangeCount: 16,
         maximumPriorityUpdateCount: 256, maximumElapsedMs: 0, maximumNodeCount: 65536, meshBudgetBytes: 8*1024*1024})
+      const f = packet.frame, nativeBytes = previousSurface ? replay.getUpdateState().meshBytes : 0
+      let nativeProof = null
+      if (previousSurface && f.coverageComplete && replacementChecks < 12) {
+        const beforeIds = require('../../sdk/js/terrain/surface_replacement').surfaceIds(previousSurface.draws)
+        const bytes = replay.replacementWorkBytes(packet.nativePlan, beforeIds)
+        const denied = replay.createReplacementTask(packet.nativePlan, beforeIds, bytes - 1)
+        assert.throws(() => denied.step(), error => error.status === 9)
+        const cancelled = replay.createReplacementTask(packet.nativePlan, beforeIds, bytes)
+        cancelled.step(); cancelled.cancel()
+        const task = replay.createReplacementTask(packet.nativePlan, beforeIds, bytes)
+        let result, count = 0
+        do { result = task.step(); assert(++count < 10000) } while (!result.done)
+        nativeProof = result.value
+        assert.strictEqual(replay.getUpdateState().meshBytes, nativeBytes,
+          'Boundary planning generated a full target mesh')
+      }
+      replay.materializeMeshFrame(packet)
       const requests = replay.getRequests()
       if (receive) requests.forEach(r => replay.submitRecord(r.kind, r.key, r.kind === REQUEST_ROOT ? root : detail))
       if (f.coverageComplete && replacementChecks < 12) {
@@ -157,6 +174,12 @@ async function main() {
             const actual = [].concat(...result.value.map(group => group[key])).map(draw => draw.resourceId).sort((a, b) => a - b)
             assert.deepStrictEqual(actual, expected, 'A native fragment was lost or duplicated by replacement grouping')
           }
+          const normalize = proof => proof.map(group => [group.before.slice().sort((a,b)=>a-b),
+            group.after.slice().sort((a,b)=>a-b)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))
+          const reference = result.value.map(group => ({before: group.before.map(draw => draw.resourceId),
+            after: group.after.map(draw => draw.resourceId)}))
+          assert.deepStrictEqual(normalize(nativeProof.groups), normalize(reference),
+            'Pre-generation native boundary proof differs from the complete Float32 mesh oracle')
           ++replacementChecks
         }
         previousSurface = next
