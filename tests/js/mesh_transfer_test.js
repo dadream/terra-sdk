@@ -1,3 +1,4 @@
+const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
 const {MessageChannel} = require('worker_threads')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
@@ -12,9 +13,11 @@ async function main() {
   const ledger = new ResourceLedger(124), frames = new MeshFrames(ledger)
   const channel = new MessageChannel()
   let productions = 0
+  let boundaries = 0
   let copies = 0, sequence = 0, ids = [1], failCopy = 0, failTransfer = false
   const abi = {
     incrementalLayout: true, setViewport() {}, setCamera() {}, setGlobeTarget() {},
+    ...nativeFixture,
     prepareMeshFrame(threshold, budget) {
       const frame = this.updateStep(threshold, budget)
       return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
@@ -22,7 +25,7 @@ async function main() {
     },
     materializeMeshFrame(packet) { ++productions; packet.nativePlan = null },
     discardMeshPlan() {},
-    replacementWorkBytes() { return 4 },
+    replacementWorkBytes() { ++boundaries; return 4 },
     createReplacementTask() { return {async run() { return {groups: []} }, cancel() {}} },
     updateStep: () => ({sequence: ++sequence, projectionView: new Float64Array(16), cameraPosition: [0,0,2]}),
     getUpdateState: () => ({modelRevision: sequence}),
@@ -67,10 +70,13 @@ async function main() {
     const first = frames.presented
     await read(); await present()
     assert.strictEqual(copies, 1, 'A reused immutable mesh was copied again')
+    assert.strictEqual(boundaries, 0, 'An unchanged cut allocated a full native boundary task')
+    assert.deepStrictEqual(frames.presented.replacementPlan, {groups: [{before: [1], after: [1]}]})
     releaseOld = holdMeshes(first.resources.values())
     const beforeProduction = productions
     ids = [2]
     await assert.rejects(read, error => error.status === 9 && error.requests.length === 1)
+    assert.strictEqual(boundaries, 1, 'A changed cut bypassed native boundary proof')
     assert.strictEqual(copies, 1, 'Denied transfer allocated a Worker payload')
     assert.strictEqual(productions, beforeProduction, 'Denied transfer generated native arrays')
     assert.strictEqual(ledger.bytes, 120)

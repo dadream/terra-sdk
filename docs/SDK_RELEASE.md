@@ -46,16 +46,16 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 11 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 14 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v8` initialization handshake, including finite
+  ends require the `terra.worker.v9` initialization handshake, including finite
   mesh-copy and partition-output credits, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 13.
+  this JavaScript protocol is independent of C ABI 14.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -78,7 +78,7 @@ re-admitted by a retention receipt. JavaScript `retainMeshes` carries the actual
 draw descriptors; the Wasm adapter deduplicates and sorts their resource IDs.
 The preceding retirement API and Worker protocol are removed, without aliases.
 
-ABI 13's `model_revision` identifies prepared model content independently of
+ABI 14's `model_revision` identifies prepared model content independently of
 publication. JavaScript uses `modelRevision`; the preceding mesh revision name
 is removed. Runtime state exposes `terrainSelection.presentedModelRevision`.
 The renderer accepts immutable mesh resources through `setMeshFrame` only;
@@ -87,12 +87,13 @@ the former concatenated-array `setFrame` entry point and corresponding
 per-resource position/UV views; the concatenated position/UV and separate draw
 queries are removed. Test-only reconstruction keeps existing parity hashes.
 
-ABI 13 uses the last 32-bit budget field for `maximum_mesh_bytes` (JavaScript
+ABI 14 uses the last 32-bit budget field for `maximum_mesh_bytes` (JavaScript
 `maximumMeshBytes`); zero selects 64 MiB. It admits unique native position/UV
 payload before construction, including cache, candidate and mixed display.
 State offset 40 now reports that publication's `maximum_mesh_bytes`, replacing
-the removed concatenated-buffer statistic. This is a native payload bound,
-separate from the managed JS/GPU ledger and from total process memory.
+the removed concatenated-buffer statistic. This remains an additional native
+payload sublimit; managed runtimes also charge those allocations to the shared
+ledger. Neither limit measures total process memory.
 `TERRA_STATUS_CAPACITY_PENDING` (9) retains the published output and its receipt.
 The Worker preserves this typed status and the new request frontier; runtime
 parks instead of treating capacity pressure as an ordinary retryable failure.
@@ -100,18 +101,18 @@ parks instead of treating capacity pressure as an ordinary retryable failure.
 expose the condition. Demand/data/ownership changes can wake work; a budget too
 small for the retained display and a successor can remain limited.
 
-Worker v8 prepares a native cut and sends metadata-only descriptors first. The UI reserves the
-combined missing Worker and host position/UV payload in the shared ledger before
+Worker v9 prepares a native cut and sends metadata-only descriptors first. The UI reserves the
+combined new native, missing Worker and host position/UV payload in the shared ledger before
 authorizing materialization. Intermediate native selection batches create no
 JS mesh copies. `TerrainWorkerClient.step` adopts the validated result into its
 supplied `MeshFrames`; callers must not adopt it a second time. Direct Wasm also
-reserves the complete missing payload before copying. `mesh-host`, `mesh-worker`
+reserves the complete missing payload before copying. `mesh-native`, `mesh-host`, `mesh-worker`
 and in-flight `mesh-transfer` are separate ledger owners. Renderer/cache/query
 and background-job borrowers retain the same allocation; frame retirement marks
 it retired until its last borrower releases it. Worker termination releases
 remote allocations without releasing retained host display copies.
 
-ABI 13 adds `terra_prepare_mesh_frame`, `terra_get_prepared_mesh_resources`,
+ABI 14 exposes `terra_prepare_mesh_frame`, `terra_get_prepared_mesh_resources`,
 `terra_materialize_mesh_frame` and `terra_discard_mesh_plan`. A 368-byte
 `terra_mesh_plan_v1` contains its independent plan ID, unique resident/additional/
 reclaimable native payload counts, frozen frame metadata and selection state.
@@ -123,19 +124,34 @@ publication and proposed cache victims. Cancellation and replacement release
 plan ownership without reusing its ID, even when the next publication sequence
 has not changed. Partial generation failure may retain accounted cache payload.
 
-Worker v8 obtains combined JS copy credit before native materialization as well
-as before copying. Direct Wasm uses the same ordering. Native synchronous
+Worker v9 obtains combined native and JS copy credit before native materialization
+and copying. Direct Wasm uses the same ordering. Native synchronous
 `terra_update`/`terra_update_step` prepare and materialize in one call through
-this same implementation. Native and JS remain separate payload limits; the
-additional-byte grant is not yet a reservation in the shared JS/GPU ledger.
+this same implementation. A managed `TerraAbi` requires the prepare/materialize
+path; its low-level synchronous update helpers reject bypassing the shared ledger.
 Complete-candidate production and boundary planning still need local-group
 streaming before a retained display plus one replacement group's space suffices.
 
 Capacity refusal parks work; changes to shared availability wake it through the
-normal frame coordinator. Native mesh arrays still have their separate ABI 13
-limit. Derived model metadata, topology indices, native heights/records, network
+normal frame coordinator. Native mesh arrays also retain the ABI 14 sublimit.
+Derived model metadata, topology indices, native heights/records, network
 copies and auxiliary GL allocations are not covered by these mesh-copy leases.
 The ledger is not a measurement of process memory or GC/driver residency.
+
+`terra_mesh_payload_bytes` reports unique live native position/UV bytes even
+before the first frame. `terra_trim_mesh_cache` releases only cache-exclusive
+resources; the reported target is not a promise of how much can be released.
+Worker v9 includes actual native bytes on successful and failed replies. The UI
+keeps `mesh-native` production credit until the reply, reconciles surviving cache
+allocations on failure and refunds only observed releases. Trim replies are
+awaited before retrying admission. Worker termination closes native ownership;
+retained host display copies keep their own leases. Direct Wasm follows the same
+rules around mutating calls and destroys a context that exceeds its credit.
+Changing ledgers is allowed only for an empty native owner with no production
+credit (and no outstanding Worker mesh-copy leases). Normal runtimes bind their
+ledger before loading data. The shared cap is unchanged; accounting more payload
+can reveal capacity limits that were previously hidden. Local-group production
+remains necessary to progress under a retained-display-plus-one-group budget.
 
 The combined distribution includes the standalone `terra_worker.js` Web Worker.
 The browser UI bundle excludes Worker execution modules. Mini Program staging
@@ -169,9 +185,9 @@ deterministic automated path.
 
 `getState().resourceMemory` reports shared admission for record-cache copies,
 geometry GPU buffers, decoded imagery/GPU textures, GPU partitions, partition
-output arrays and Worker/host mesh position/UV copies. Reserved, resident and retired phases describe SDK ownership,
+output arrays and native/Worker/host mesh position/UV allocations. Reserved, resident and retired phases describe SDK ownership,
 not physical residency. The envelope sums the existing cache allowances;
-native meshes, derived caches, scratch, other network/submission copies,
+native heights/indices/metadata, derived caches, scratch, other network/submission copies,
 auxiliary GL resources and browser/driver overhead remain outside this ledger.
 It must not be presented as total process memory or a complete memory limit.
 
@@ -187,9 +203,9 @@ payload refunds through ledger admission, not process-memory measurements.
 
 GPU partition producers protect their geometry's lease while obtaining output
 space. Incorrect disposal declarations fail before a new allocation is admitted;
-unfunded transactions leave all proposed victims intact. Native/shared quota
-negotiation and progress with only one local replacement group's spare capacity
-remain separate, unfinished work.
+unfunded transactions leave all proposed victims intact. Native mesh payload now
+participates in shared admission. Progress with only one local replacement group's
+spare capacity remains unfinished work.
 
 ## Support Boundary
 
@@ -227,7 +243,7 @@ bash scripts/verify_miniprogram_device_evidence.sh \
 Until that sign-off is supplied, the SDK may be marked engineering-complete,
 but production Mini Program release approval remains pending.
 
-### Boundary planning before mesh production (ABI 13 / Worker v8)
+### Boundary planning before mesh production (ABI 14 / Worker v9)
 
 `terra_mesh_replacement_work_bytes` reports conservative planning scratch for a
 prepared native plan and a count of old non-coverage resource IDs. Reserve this
@@ -245,7 +261,11 @@ and new non-coverage cuts in the same Worker generation. Missing or stale proof
 cannot authorize partial promotion. The complete mesh algorithm is a test oracle,
 not a second production implementation.
 
-This is not yet group-wise mesh generation or a unified native/shared memory cap.
+This is not yet group-wise mesh generation or a process memory cap.
+An exactly unchanged cut within one native context is proven by equality of its
+complete immutable non-coverage ID sets, without edge scanning or boundary work
+credit. Any changed ID retains the full native dependency proof, including its
+unchanged neighbours.
 The event heap is built/consumed in batches. Equal-coordinate comparisons and
 final grouping remain indivisible;
 container allowances measure explicit work, not allocator/process RSS.

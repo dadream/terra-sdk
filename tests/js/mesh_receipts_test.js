@@ -1,3 +1,4 @@
+const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
@@ -46,6 +47,7 @@ async function testAdmission() {
   for (const value of invalid) { assert.throws(() => frames.adopt(value)); unchanged() }
   const next = packet(2, [1, 2, 3], [2, 3])
   const abi = {
+    ...nativeFixture,
     prepareMeshFrame(threshold, budget) {
       const frame = this.updateStep(threshold, budget)
       return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
@@ -68,7 +70,7 @@ async function testAdmission() {
   const wait = deferred()
   const cancelledFrames = new MeshFrames()
   cancelledFrames.adopt(packet(1, [1])); cancelledFrames.present(1)
-  const cancellable = Object.assign({}, abi, {createReplacementTask() {
+  const cancellable = Object.assign({}, abi, {nativeBudget: null, createReplacementTask() {
     return {run: () => wait.promise, cancel: () => wait.resolve(null)}
   }})
   const pending = cancelledFrames.read(cancellable, 1, {})
@@ -93,7 +95,8 @@ async function main() {
   const ledger = new ResourceLedger(60), bounded = new MeshFrames(ledger)
   const source = packet(1, [1,2]), initial = packet(1, [1])
   let copies = 0
-  const producer = {prepareMeshFrame(threshold, budget) {
+  const producer = {...nativeFixture,
+    prepareMeshFrame(threshold, budget) {
       const frame = this.updateStep(threshold, budget)
       return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
         nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}

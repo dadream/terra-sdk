@@ -152,6 +152,7 @@ class FakeAbi {
   }
 
   destroy() {
+    if (this.nativeBudget) this.nativeBudget.close()
     this.destroyed = true
   }
 }
@@ -209,6 +210,7 @@ class FakeRenderer {
   }
 
   destroy() {
+    if (this.nativeBudget) this.nativeBudget.close()
     this.destroyed = true
   }
 }
@@ -1349,6 +1351,8 @@ async function testWorkerRecoverySchedulesTerrain() {
 const deadline = setTimeout(() => {
   console.error('Runtime lifecycle test did not finish'); process.exit(1)
 }, 10000)
+Object.assign(FakeAbi.prototype, require('./reference/native_mesh_fixture'))
+
 main().catch((error) => {
   console.error(error.stack || error.message || String(error))
   process.exitCode = 1

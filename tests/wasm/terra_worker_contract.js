@@ -38,11 +38,11 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v8', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v9', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const verifyRetention = require('./mesh_retention_contract')
     await verifyRetention(oracle, false)
-    await verifyRetention(client, true)
+    await verifyRetention(client, true, frames.ledger)
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
     client.setViewport(1280, 720, Math.PI / 6)

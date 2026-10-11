@@ -5,8 +5,8 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
 
 // The same real mesh lifetime contract runs directly in Wasm and over a Worker.
-module.exports = async function verifyRetention(abi, worker) {
-  const frames = new MeshFrames(), errors = []
+module.exports = async function verifyRetention(abi, worker, ledger) {
+  const frames = new MeshFrames(ledger), errors = []
   const receipts = new MeshReceipts(frames, () => abi, e => errors.push(e))
   const manifest = {formatVersion: 1, patchDimension: 64, transform: 'planar',
     heightScale: 0.0000976563, minimumU: 0, minimumV: 0, maximumU: 1025, maximumV: 1025,
@@ -113,8 +113,19 @@ module.exports = async function verifyRetention(abi, worker) {
   // treating duplicated candidate/display ownership as duplicate arrays.
   budget.maximumMeshBytes = Array.from(frames.resources.values()).reduce((n, r) =>
     n + r.positions.byteLength + r.textureUv.byteLength, 0)
+  assert(abi.nativeBudget.actual > budget.maximumMeshBytes, 'Fixture lacks idle native cache')
+  if (worker) await abi.send({type: 'trim-native'})
+  else abi.trimMeshCache()
+  assert.strictEqual(abi.nativeBudget.actual, budget.maximumMeshBytes,
+    'Acknowledged idle native reclamation did not refund the shared ledger')
   const compact = await read()
   assert.strictEqual(compact.updateState.meshBytes, budget.maximumMeshBytes)
   assert.strictEqual(compact.additions.length, 0)
   assert(await receipts.present(compact.frame.sequence))
+  assert.strictEqual(frames.ledger.stats().owners['mesh-native'].resident, budget.maximumMeshBytes)
+  if (worker) await abi.send({type: 'trim-native'})
+  else abi.trimMeshCache()
+  assert.strictEqual(abi.nativeBudget.actual, budget.maximumMeshBytes,
+    'Cache trim released presented native resources')
+  frames.clear()
 }

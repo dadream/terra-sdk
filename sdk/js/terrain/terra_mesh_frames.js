@@ -1,6 +1,6 @@
 const common = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
-const {surfaceIds} = require('./surface_replacement')
+const {surfaceIds, identityReplacementPlan} = require('./surface_replacement')
 const {ownMesh} = require('../resources/mesh_ownership')
 
 // CPU copies are owned resources, rather than slices of a concatenated frame.
@@ -19,17 +19,18 @@ class MeshFrames {
   }
 
   async read(abi, threshold, budget) {
-    let credit, packet
+    let credit, packet, native
     const leases = new Map()
     try {
+      native = abi.setResourceLedger(this.ledger)
       packet = this.describe(abi, threshold, budget)
       const plan = packet.nativePlan
       if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes)
         throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9})
       const beforeIds = this.presented ? surfaceIds(this.presented.draws) : []
-      if (beforeIds.length) {
+      if (beforeIds.length && !packet.replacementPlan) {
         const bytes = abi.replacementWorkBytes(plan, beforeIds)
-        const scratch = this.ledger.reserve('terrain-boundary-work', bytes)
+        const scratch = this.reserveNativeWork(abi, 'terrain-boundary-work', bytes)
         if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'), {status: 9})
         let task
         try {
@@ -39,29 +40,43 @@ class MeshFrames {
         } finally { if (this.replacementTask === task) this.replacementTask = null; scratch.release() }
       }
       const missing = this.missing(packet.draws)
-      credit = this.reserve(missing.reduce((n, draw) => n + draw.vertexCount * 20, 0))
-      missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20)))
+      credit = this.reserveNativeWork(abi, 'mesh-transfer', plan.additionalBytes +
+        missing.reduce((n, draw) => n + draw.vertexCount * 20, 0))
+      if (!credit) throw Object.assign(new Error('Mesh production capacity is occupied'), {status: 9})
+      native.begin(credit.split(plan.additionalBytes, 'reserved', 'mesh-native'))
+      missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20, 'reserved', this.owner)))
       return this.copy(abi, packet, leases)
     } catch (error) {
       if (error.status === 9) error.requests = abi.getRequests()
       throw error
     } finally {
-      if (packet) abi.discardMeshPlan(packet.nativePlan)
-      if (credit) credit.release()
-      leases.forEach(lease => lease.release())
+      try { if (packet) abi.discardMeshPlan(packet.nativePlan) }
+      finally {
+        if (native) native.finish()
+        if (credit) credit.release()
+        leases.forEach(lease => lease.release())
+      }
     }
+  }
+
+  reserveNativeWork(abi, owner, bytes) {
+    let lease = this.ledger.reserve(owner, bytes)
+    if (!lease) { abi.trimMeshCache(); lease = this.ledger.reserve(owner, bytes) }
+    return lease
   }
 
   describe(abi, threshold, budget) {
     common.invariant(!this.candidate, 'A mesh frame is awaiting presentation')
-    return abi.prepareMeshFrame(threshold, budget)
+    const packet = abi.prepareMeshFrame(threshold, budget)
+    if (this.presented) packet.replacementPlan = identityReplacementPlan(this.presented.draws, packet.draws)
+    return packet
   }
 
-  copy(abi, packet, leases) {
+  copy(abi, packet, leases, maximumNativeBytes) {
     const draws = packet.draws
     const additions = new Map()
     try {
-      abi.materializeMeshFrame(packet)
+      abi.materializeMeshFrame(packet, maximumNativeBytes)
       for (const draw of draws) {
         if (this.resources.has(draw.resourceId) || additions.has(draw.resourceId)) continue
         const lease = leases.get(draw.resourceId)

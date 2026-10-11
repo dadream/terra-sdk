@@ -143,6 +143,14 @@ class ResourceLedger {
         lease.bytes -= value; ledger.bytes -= value
         return ledger.create(nextOwner, value, nextPhase)
       },
+      merge(other) {
+        if (other === lease || !ledger.leases.has(lease) || !ledger.leases.has(other) ||
+            other.owner !== lease.owner) throw new Error('Invalid resource merge')
+        lease.bytes += other.bytes
+        other.bytes = 0
+        ledger.leases.delete(other)
+        ++ledger.revision
+      },
       release() {
         if (!ledger.leases.delete(lease)) return false
         ledger.bytes -= lease.bytes; lease.bytes = 0

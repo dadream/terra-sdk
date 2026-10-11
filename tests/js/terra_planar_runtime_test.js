@@ -104,7 +104,7 @@ class FakeAbi {
   submitRecord() { this.submitted = true }
   failRecord() {}
   retryRecord() {}
-  destroy() { this.destroyed = true }
+  destroy() { this.destroyed = true; if (this.nativeBudget) this.nativeBudget.close() }
 }
 
 class FakeRenderer {
@@ -126,7 +126,7 @@ class FakeRenderer {
   setCameraFrame(snapshot) { this.cameraFrame = snapshot }
   render() { return { submitted: 0, queued: 0 } }
   setMode(mode) { this.mode = mode }
-  destroy() { this.destroyed = true }
+  destroy() { this.destroyed = true; if (this.nativeBudget) this.nativeBudget.close() }
   stats() {
     return {
       geometry: { entries: 0, bytes: 0 },
@@ -285,6 +285,8 @@ async function main() {
   assert.strictEqual(renderer.destroyed, true)
   console.log('Mini Program planar runtime tests passed.')
 }
+
+Object.assign(FakeAbi.prototype, require('./reference/native_mesh_fixture'))
 
 main().catch((error) => {
   console.error(error.stack || error.message || String(error))

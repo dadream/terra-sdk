@@ -2,6 +2,7 @@ const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
+const { NativeMeshBudget } = require('../../sdk/js/resources/native_mesh_budget')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const BOUNDARY = {
@@ -333,7 +334,8 @@ class TerraAbi {
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
     const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources',
-      'terra_materialize_mesh_frame', 'terra_discard_mesh_plan', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
+      'terra_materialize_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
+      'terra_trim_mesh_cache', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retain_meshes']
       .concat(Object.values(BOUNDARY), Object.values(sizes).map(value => value[0]))
@@ -350,6 +352,35 @@ class TerraAbi {
 
   free(pointer) {
     this.module.free(pointer)
+  }
+
+  setResourceLedger(ledger) {
+    if (this.nativeBudget && this.nativeBudget.ledger !== ledger) {
+      common.invariant(!this.nativeBudget.actual && !this.nativeBudget.credit,
+        'Native mesh ledger cannot change while occupied')
+      this.nativeBudget.close(); this.nativeBudget = null
+    }
+    if (!this.nativeBudget) this.nativeBudget = new NativeMeshBudget(ledger, this.meshPayloadBytes())
+    common.invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
+    return this.nativeBudget
+  }
+
+  meshPayloadBytes() {
+    return this.context ? this.module.call('terra_mesh_payload_bytes', this.context) >>> 0 : 0
+  }
+
+  nativeCall(name, ...args) {
+    try { return this.module.call(name, ...args) }
+    finally {
+      if (this.nativeBudget) {
+        try { this.nativeBudget.observe(this.meshPayloadBytes()) }
+        catch (error) { this.destroy(); throw error }
+      }
+    }
+  }
+
+  trimMeshCache() {
+    requireStatus(this.nativeCall('terra_trim_mesh_cache', this.context, 0), 'terra_trim_mesh_cache')
   }
 
   lastError() {
@@ -459,7 +490,7 @@ class TerraAbi {
       view.setFloat64(pointer + 48, manifest.maximumU, true)
       view.setFloat64(pointer + 56, manifest.maximumV, true)
       view.setFloat64(pointer + 64, manifest.radius, true)
-      requireStatus(this.module.call('terra_load_terrain_manifest', this.context, pointer),
+      requireStatus(this.nativeCall('terra_load_terrain_manifest', this.context, pointer),
         'terra_load_terrain_manifest')
     } finally {
       this.free(pointer)
@@ -508,11 +539,12 @@ class TerraAbi {
   }
 
   setPlanarLevel(targetLevel) {
-    requireStatus(this.module.call('terra_set_planar_level', this.context,
+    requireStatus(this.nativeCall('terra_set_planar_level', this.context,
       targetLevel), 'terra_set_planar_level')
   }
 
   update(lodThreshold) {
+    common.invariant(!this.nativeBudget, 'Managed meshes require prepare/materialize')
     const status = this.module.call('terra_update', this.context, lodThreshold)
     if (status !== STATUS_OK) {
       throw statusError('terra_update', status, this.lastError())
@@ -521,6 +553,7 @@ class TerraAbi {
   }
 
   updateStep(lodThreshold, options) {
+    common.invariant(!this.nativeBudget, 'Managed meshes require prepare/materialize')
     this.runTerrainStep('terra_update_step', lodThreshold, options)
     return this.getFrame()
   }
@@ -578,17 +611,21 @@ class TerraAbi {
       }
       return {groups}
     } finally {
-      if (begun) requireStatus(this.module.call(BOUNDARY.end, this.context, plan.id),
+      if (begun) requireStatus(this.nativeCall(BOUNDARY.end, this.context, plan.id),
         BOUNDARY.end, [STATUS_OK, 2])
       this.free(complete); this.free(pointer)
     }
   }
 
-  materializeMeshFrame(packet) {
+  materializeMeshFrame(packet, maximumBytes) {
     const plan = packet.nativePlan
     common.invariant(plan && Number.isInteger(plan.additionalBytes) && plan.additionalBytes <= 0xffffffff,
       'Native mesh production credit is invalid')
-    const status = this.module.call('terra_materialize_mesh_frame', this.context, plan.id, plan.additionalBytes)
+    const credit = this.nativeBudget && this.nativeBudget.credit
+    if (this.nativeBudget) common.invariant(credit && credit.bytes >= plan.additionalBytes,
+      'Native mesh production is not credited')
+    const bytes = maximumBytes === undefined ? plan.additionalBytes : maximumBytes
+    const status = this.nativeCall('terra_materialize_mesh_frame', this.context, plan.id, bytes)
     if (status !== STATUS_OK) {
       const error = statusError('terra_materialize_mesh_frame', status, this.lastError())
       if (status === 9) error.requests = this.getRequests()
@@ -599,7 +636,7 @@ class TerraAbi {
   }
 
   discardMeshPlan(plan) {
-    if (plan) requireStatus(this.module.call('terra_discard_mesh_plan', this.context, plan.id),
+    if (plan && this.context) requireStatus(this.nativeCall('terra_discard_mesh_plan', this.context, plan.id),
       'terra_discard_mesh_plan', [STATUS_OK, 2])
   }
 
@@ -640,7 +677,7 @@ class TerraAbi {
       view.setFloat64(pointer + 16, milliseconds, true)
       view.setUint32(pointer + 24, nodes, true)
       view.setUint32(pointer + 28, meshBytes, true)
-      const status = this.module.call(method, this.context, lodThreshold, pointer, progress)
+      const status = this.nativeCall(method, this.context, lodThreshold, pointer, progress)
       if (status !== STATUS_OK) {
         const error = statusError(method, status, this.lastError())
         if (status === 9) error.requests = this.getRequests()
@@ -754,7 +791,7 @@ class TerraAbi {
       view.setUint32(pointer + 12, Math.floor(sequence / 4294967296), true)
       const idPointer = pointer + this.incrementalLayout.receipt
       ids.forEach((id, i) => view.setUint32(idPointer + i * 4, id, true))
-      requireStatus(this.module.call(name, this.context, pointer, idPointer, ids.length), name)
+      requireStatus(this.nativeCall(name, this.context, pointer, idPointer, ids.length), name)
     } finally {
       this.free(pointer)
     }
@@ -871,7 +908,7 @@ class TerraAbi {
       let memory = this.module.refreshMemory()
       writeKey(memory.dataView, keyPointer, key)
       memory.bytes.set(bytes, dataPointer)
-      requireStatus(this.module.call('terra_submit_record', this.context, kind,
+      requireStatus(this.nativeCall('terra_submit_record', this.context, kind,
         keyPointer, dataPointer, bytes.byteLength), 'terra_submit_record')
     } finally {
       this.free(dataPointer)
@@ -894,7 +931,7 @@ class TerraAbi {
     const pointer = this.alloc(this.layout.key)
     try {
       writeKey(this.module.refreshMemory().dataView, pointer, key)
-      requireStatus(this.module.call('terra_no_data_record', this.context, pointer), 'terra_no_data_record')
+      requireStatus(this.nativeCall('terra_no_data_record', this.context, pointer), 'terra_no_data_record')
     } finally { this.free(pointer) }
   }
 
@@ -952,6 +989,7 @@ class TerraAbi {
     if (this.context) {
       this.module.call('terra_destroy', this.context)
       this.context = 0
+      if (this.nativeBudget) this.nativeBudget.close()
     }
   }
 }

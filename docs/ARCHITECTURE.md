@@ -2272,3 +2272,105 @@ no test-owned browser, container, profile, client or temporary display remaining
 No deployment to 49 occurred. Evidence:
 `viewer_verify_output/platform_entries_20261011_0924/`. The full P0–P4 objective
 remains active.
+
+## Shared native mesh production credit (2026-10-11)
+
+ABI 14 / Worker v9 add native position/UV allocations to the existing shared
+resource ledger. The native 64 MiB sublimit remains in force. Prepared metadata
+still precedes boundary planning and full materialization; native new payload,
+Worker copies and host copies now require one combined admission before any of
+those arrays are produced. Direct Wasm follows the same contract. Managed ABIs
+reject the synchronous update paths that bypass this admission.
+
+`terra_mesh_payload_bytes` reports unique live arrays across cache, prepared,
+candidate and displayed owners, including before first publication and after
+failed production. `terra_trim_mesh_cache` releases only cache-exclusive arrays;
+it cannot invalidate plan inputs or displayed resources. A refused shared
+reservation may request trimming and retry once after the acknowledged actual
+size. A request to free memory is never treated as released capacity.
+
+`NativeMeshBudget` keeps resident ownership and in-flight production credit
+separate. Progress reports retain the full grant until the operation completes;
+success and failure both reconcile against actual allocation. The grant merges
+into resident ownership without another admission, even if the limit was lowered
+while work was in flight. Valid arrays surviving a partial failure remain charged.
+Every Worker RPC result, including errors and continuations, carries actual native
+bytes. A missing/invalid report, allocation beyond credit or timed-out owner
+terminates the Worker before refunding its arrays. The direct path destroys its
+context on an accounting violation. Main-thread borrowed arrays retain their own
+ownership until their consumers release them. Changing ledgers while occupied is
+rejected; an empty ABI can be rebound without retaining a stale account.
+
+The new contract tests cover delayed trimming replies, partial failure, lowering
+a limit, foreign credits, uncredited allocation, communication timeout and final
+destruction. Real Wasm/Worker retention contracts verify that trimming removes
+idle caches but preserves exact mixed-display resources. Runtime diagnostics read
+the latest acknowledged native payload rather than the previous published count.
+
+The first live replay failed its oblique terrain-progress assertion: five
+publications kept model revision 162 unchanged. Full boundary operations still
+ran for identical cuts and took up to 659.1ms. Shared `MeshFrames.describe` now
+recognizes equality of both complete immutable non-coverage ID sets in the same
+context. That identity itself proves an unchanged cut; it needs no native edge
+scan or boundary scratch. One changed/missing ID uses the existing native proof,
+including dependencies of every otherwise unchanged neighbour. Tests check both
+paths and keep the trajectory progress requirement intact. The failed evidence
+is retained under `first_live_failure/`; no capacities or timeouts were raised.
+
+The identity path preserves the native/full-mesh oracle's per-resource groups;
+an initial single-group representation failed that contract and was corrected.
+A subsequent browser gate waited for a transient `coarsening` hint even though
+the latest view had already settled with complete coverage, levels 0–1 and
+1.23894px error. That gate now requires actual display levels below the preceding
+fine display, latest-view measurement and terrain selection, complete coverage
+and `targetMet`, all within the unchanged four-second deadline. The hint remains
+diagnostic. `identity_web_failure/` preserves the original report; no failed run
+has been relabelled as a passing run.
+
+This closes the native/shared production-accounting gap. It does not remove the
+complete-candidate production barrier: GPU output remains separately admitted,
+and native heights, indices, metadata, active measurement scratch and other
+unmanaged domains still prevent treating the ledger as a process/RSS ceiling.
+Accurate accounting can refuse a candidate that formerly hid its native cost;
+default limits and quality targets have not been raised. Safe dependency-group
+production remains necessary to progress with old coverage plus one replacement
+group, and input latency and real hiking acceptance remain open P0–P4 work.
+
+The full native build passed 16 CTests with zero warnings. The final baseline
+reused that unchanged build and passed the 28-test SDK suite, native/Wasm parity,
+source/distributed JavaScript contracts and desktop viewer/nav3d verification.
+After correcting the browser predicate, only the remaining release stages were
+rerun: all 181 browser checks passed in 191.974 seconds, followed by installed
+consumer/package and product-site verification. Rapid zoom received latest-view
+imagery measurements 203ms after motion ended; displayed maximum level changed
+from 4 to 1 with 1.23894px error inside the original four-second deadline.
+
+The Mini Program's 37-module graph plus Wasm is 519,304 bytes, leaving 4,984 bytes
+under the unchanged 512 KiB cap. Worker is 112,693 bytes; the combined platform
+payload is 666,582 bytes. ABI 14 Wasm is 190,214 bytes, reproducible SHA-256
+`949d783c0331b29b3aeb30de2de793c0d54bf47ba7960ff1af15033dad9a4a75`.
+
+The final bounded Tianditu replay passed. Roam/flight/oblique recorded 17/2/8
+actual model changes and no blank/missing state samples. All 274 ledger samples
+stayed within 176,160,768 bytes; final unique native payload was 17,717,700 bytes
+with no native reservation left. All 61 materializations had shared native and
+copy credit. Of 22 identical plans, 21 materialized without boundary work and one
+was deliberately refused by the one-byte native-cap probe; its display/sequence
+were retained, exactly one attempt occurred, and restoring the cap recovered.
+The other 39 credited boundary tasks completed and released their scratch.
+Dependent reclamation also preserved display while admitting a successor.
+
+Selection caught up in 5.362 seconds; imagery converged in another 11.617 seconds
+to 1.14655px. Terrain remained budget-limited. Camera-to-submit P95 was
+37.4/37.2/60.3ms, with a 695.8ms flight maximum and GPU completion-observation wait
+up to 693.9ms. Handoff maxima were 1.335/2.157/1.453 seconds; changed-cut boundary
+work still reached 645ms. Network timings recorded 39 known terrain HTTP errors
+among 660 requests (three unknown), and no known imagery errors among 309
+requests (four unknown). These adaptive software-GL observations prove sampled
+progress, accounting and recovery, not pixel continuity or industrial latency.
+
+The local service on port 18766 serves matching browser/Worker/Wasm hashes and
+remains active with linger. Control-plane checks found no test-owned browser,
+client, container, profile or temporary display. No deployment to 49 occurred.
+Evidence, including all first failures and their corrections:
+`viewer_verify_output/native_quota_20261011_0948/`. P0–P4 remain in progress.

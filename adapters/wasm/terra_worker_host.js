@@ -120,7 +120,8 @@ class TerrainWorkerHost {
           result = this.frames.describe(this.abi, message.threshold, message.budget)
         }
         const beforeIds = displayed ? surfaceIds(displayed.draws) : []
-        const boundaryBytes = beforeIds.length ? this.abi.replacementWorkBytes(result.nativePlan, beforeIds) : 0
+        const boundaryBytes = beforeIds.length && !result.replacementPlan
+          ? this.abi.replacementWorkBytes(result.nativePlan, beforeIds) : 0
         this.pendingMesh = {result, message, beforeIds}
         result.boundaryBytes = boundaryBytes
         this.terrainEpoch.finish(result.updateState)
@@ -152,6 +153,9 @@ class TerrainWorkerHost {
         'Stale mesh transfer')
       common.invariant(!pending.result.boundaryBytes || pending.result.replacementPlan,
         'Boundary proof must precede mesh production')
+      common.invariant(Number.isSafeInteger(message.maximumNativeBytes) &&
+        message.maximumNativeBytes >= pending.result.nativePlan.additionalBytes &&
+        message.maximumNativeBytes <= 0xffffffff, 'Native mesh production is not credited')
       const missing = this.frames.missing(pending.result.draws)
       const credits = new Map(message.credits)
       common.invariant(credits.size === missing.length && missing.every(draw =>
@@ -160,7 +164,7 @@ class TerrainWorkerHost {
       const leases = new Map(missing.map(draw => [draw.resourceId,
         this.meshLease(credits.get(draw.resourceId), draw.vertexCount * 20)]))
       try {
-        const result = this.frames.copy(this.abi, pending.result, leases)
+        const result = this.frames.copy(this.abi, pending.result, leases, message.maximumNativeBytes)
         this.pendingMesh = null
         message = pending.message
         const resident = new Set(message.residentIds)
@@ -337,6 +341,7 @@ class TerrainWorkerHost {
       this.pendingMesh = null
       return true
     }
+    if (message.type === 'trim-native') { this.abi.trimMeshCache(); return true }
     if (message.type === 'discard') {
       if (this.planSequence === message.sequence && !this.imageryJob) this.clearPlanning()
       return this.frames.discard(message.sequence)
@@ -672,6 +677,7 @@ function install(scope, options) {
       release() { if (!released) { released = true; notifyOwnership(id, null) } }}
   }
   let running = false, draining = false
+  const nativeBytes = () => host.abi && !host.destroyed ? host.abi.meshPayloadBytes() : 0
   const streams = new Map(), partitions = new Map()
   const respond = async message => {
     const previousCandidate = host.frames.candidate
@@ -692,7 +698,7 @@ function install(scope, options) {
       }
       const progress = Boolean(!message.cancelled && value &&
         (message.type === 'partition' ? value.pending : message.stream && (value.pending || value.continuation)))
-      scope.postMessage({ id: message.id, value, progress }, transferList(value))
+      scope.postMessage({ id: message.id, value, progress, nativeBytes: nativeBytes() }, transferList(value))
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
     } catch (error) {
@@ -700,9 +706,9 @@ function install(scope, options) {
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
-        ? { id: message.id, value: { superseded: true } }
+        ? { id: message.id, value: { superseded: true }, nativeBytes: nativeBytes() }
         : { id: message.id, error: common.redactSensitiveText(error.message || String(error)),
-          status: error.status, requests: error.requests })
+          status: error.status, requests: error.requests, nativeBytes: nativeBytes() })
     }
   }
   const drainControls = async () => {

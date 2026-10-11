@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 13U
+#define TERRA_C_API_VERSION 14U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 13. */
+/* Incremental update record layout; independently versioned within ABI 14. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -402,6 +402,13 @@ terra_status terra_get_prepared_mesh_resources(const terra_context* context,
 terra_status terra_materialize_mesh_frame(terra_context* context, uint32_t plan_id,
     uint32_t maximum_new_bytes);
 terra_status terra_discard_mesh_plan(terra_context* context, uint32_t plan_id);
+/* Unique live position/UV allocation bytes, including cached, prepared and
+ * presented owners. Available before the first publication. Not Wasm heap size. */
+uint32_t terra_mesh_payload_bytes(const terra_context* context);
+/* Releases only cache-exclusive meshes. Prepared/displayed resources remain
+ * valid; success need not reach the target. Query actual bytes after completion,
+ * including on failure, before refunding external production credit. */
+terra_status terra_trim_mesh_cache(terra_context* context, uint32_t maximum_bytes);
 /* Native boundary planning uses only edge samples of the prepared target and
  * submitted old IDs. Obtain/credit the bounded work payload before begin. Step
  * does not generate full arrays or publish. End releases scratch on every path;

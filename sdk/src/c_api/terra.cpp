@@ -533,6 +533,15 @@ std::size_t surface_mesh_bytes(
          sizeof(float);
 }
 
+std::size_t mesh_payload_bytes(const terra_context& context) {
+  std::size_t bytes = 0U;
+  for (const auto& entry : context.mesh_registry) {
+    const auto resource = entry.second.lock();
+    if (resource) bytes += surface_mesh_bytes(resource->mesh);
+  }
+  return bytes;
+}
+
 bool prune_surface_cache(terra_context& context,
                          std::size_t incoming_bytes) {
   if (incoming_bytes > maximum_cached_surface_bytes) {
@@ -847,13 +856,9 @@ void update_model_revision(terra_context& context, const terra::frame::lod_cut& 
 
 void describe_mesh_costs(const terra_context& context, terra_prepared_mesh_frame& plan) {
   auto& description = plan.description;
-  description.resident_mesh_bytes = 0U;
+  description.resident_mesh_bytes = mesh_payload_bytes(context);
   description.additional_mesh_bytes = 0U;
   description.reclaimable_mesh_bytes = 0U;
-  for (const auto& entry : context.mesh_registry) {
-    const auto resource = entry.second.lock();
-    if (resource) description.resident_mesh_bytes += surface_mesh_bytes(resource->mesh);
-  }
   std::set<std::uint32_t> counted;
   const auto dimension = context.manifest.patch_dimension;
   const std::size_t bytes = (dimension + 1U) * (dimension + 2U) / 2U * 5U * sizeof(float);
@@ -2355,6 +2360,22 @@ terra_status terra_discard_mesh_plan(terra_context* context, std::uint32_t plan_
 
 size_t terra_sizeof_replacement_member_v1(void) { return sizeof(terra_replacement_member_v1); }
 
+std::uint32_t terra_mesh_payload_bytes(const terra_context* context) {
+  return context ? static_cast<std::uint32_t>(mesh_payload_bytes(*context)) : 0U;
+}
+
+terra_status terra_trim_mesh_cache(terra_context* context, std::uint32_t maximum_bytes) {
+  if (!context) return TERRA_STATUS_INVALID_ARGUMENT;
+  auto bytes = mesh_payload_bytes(*context);
+  for (auto it = context->surface_cache.begin(); it != context->surface_cache.end() && bytes > maximum_bytes;) {
+    if (it->second.resource.use_count() != 1) { ++it; continue; }
+    bytes -= it->second.byte_size;
+    context->surface_cache_bytes -= it->second.byte_size;
+    it = context->surface_cache.erase(it);
+  }
+  return succeed(context);
+}
+
 static bool current_mesh_plan(const terra_context* context, std::uint32_t id) {
   return context && context->prepared_mesh && context->prepared_mesh->description.plan_id == id &&
       context->prepared_mesh->description.state.model_revision == context->model_revision &&
@@ -2573,10 +2594,7 @@ terra_status terra_get_update_state(const terra_context* context,
     return fail(context, TERRA_STATUS_INVALID_STATE, "no update is available");
   }
   *state = context->update_state;
-  for (const auto& entry : context->mesh_registry) {
-    const auto resource = entry.second.lock();
-    if (resource) state->mesh_bytes += surface_mesh_bytes(resource->mesh);
-  }
+  state->mesh_bytes = mesh_payload_bytes(*context);
   for (const auto& record : context->loaded_records) {
     state->decoded_record_bytes += record.values.values.capacity() *
         sizeof(record.values.values[0]);

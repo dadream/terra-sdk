@@ -2,6 +2,7 @@ const common = require('../../sdk/js/core/terra_globe_common')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
+const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 let nextGeneration = 1
 
@@ -65,6 +66,7 @@ class TerrainWorkerClient {
   }
 
   receive(message) {
+    if (this.destroyed) return
     if (message.type === 'mesh-ownership') {
       for (const [id, phase] of message.changes) {
         const lease = this.meshCredits.get(id)
@@ -76,6 +78,11 @@ class TerrainWorkerClient {
     }
     const pending = this.pending.get(message.id)
     if (!pending) return
+    if (this.nativeBudget) {
+      try { this.nativeBudget.observe(message.nativeBytes) }
+      catch (error) { this.crash(error); return }
+    }
+    if (message.nativeBytes !== undefined) this.nativeBytes = message.nativeBytes
     if (pending.type === 'imagery' && message.value && message.value.measurementHistory) {
       this.measurementHistory = message.value.measurementHistory
     }
@@ -184,6 +191,7 @@ class TerrainWorkerClient {
   }
 
   async step(threshold, budget, frames, imagery) {
+    this.setResourceLedger(frames.ledger)
     const selected = await this.send({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       generation: this.generation,
@@ -200,10 +208,11 @@ class TerrainWorkerClient {
       throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision})
     }
     if (selected.boundaryBytes) {
-      const scratch = frames.ledger.reserve('terrain-boundary-work', selected.boundaryBytes)
+      let scratch
       try {
+        scratch = await this.reserveNativeWork('terrain-boundary-work', selected.boundaryBytes)
         if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
-          {status: 9, requests: selected.requests, capacityRevision})
+          {status: 9, requests: selected.requests, capacityRevision: frames.ledger.availabilityRevision})
         await this.send({type: 'replacement', planId: native.id, maximumBytes: scratch.bytes})
       } catch (error) {
         if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
@@ -211,14 +220,21 @@ class TerrainWorkerClient {
       } finally { if (scratch) scratch.release() }
     }
     // Our completed scratch release cannot wake a refused mesh transfer again.
-    const copyCapacityRevision = frames.ledger.availabilityRevision
-    const reservation = frames.ledger.reserve('mesh-transfer', bytes)
+    let reservation
+    try { reservation = await this.reserveNativeWork('mesh-transfer', bytes + native.additionalBytes) }
+    catch (error) {
+      if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
+      throw error
+    }
     if (!reservation) {
       await this.send({type: 'discard-plan', planId: native.id})
-      throw Object.assign(new Error('Mesh transfer capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision: copyCapacityRevision})
+      throw Object.assign(new Error('Mesh transfer capacity is occupied'), {status: 9, requests: selected.requests,
+        capacityRevision: frames.ledger.availabilityRevision})
     }
     let result
+    let failure
     try {
+      this.nativeBudget.begin(reservation.split(native.additionalBytes, 'reserved', 'mesh-native'))
       unique.forEach(draw => {
         const size = draw.vertexCount * 20
         if (workerIds.has(draw.resourceId)) {
@@ -229,7 +245,8 @@ class TerrainWorkerClient {
         if (!frames.resources.has(draw.resourceId)) host.set(draw.resourceId,
           reservation.split(size, 'reserved', 'mesh-host'))
       })
-      result = await this.send({type: 'materialize', sequence: selected.sequence, planId: native.id, credits})
+      result = await this.send({type: 'materialize', sequence: selected.sequence, planId: native.id,
+        maximumNativeBytes: native.additionalBytes, credits})
       const indices = result.indices || frames.indices
       result.additions.forEach(resource => {
         const lease = host.get(resource.resourceId)
@@ -246,6 +263,7 @@ class TerrainWorkerClient {
       result.updateState.workerGeneration = this.generation
       return frames.adopt(result)
     } catch (error) {
+      failure = error
       owned.forEach(resource => resource.ownership.retire())
       if (!this.destroyed) {
         await this.send({type: 'discard-plan', planId: native.id})
@@ -257,14 +275,34 @@ class TerrainWorkerClient {
       })
       throw error
     } finally {
+      this.nativeBudget.finish()
       reservation.release()
       host.forEach(lease => lease.release())
+      if (failure && failure.status === 9) failure.capacityRevision = frames.ledger.availabilityRevision
     }
+  }
+
+  setResourceLedger(ledger) {
+    if (this.nativeBudget && this.nativeBudget.ledger !== ledger) {
+      common.invariant(!this.nativeBudget.actual && !this.nativeBudget.credit && !this.meshCredits.size,
+        'Native mesh ledger cannot change while occupied')
+      this.nativeBudget.close(); this.nativeBudget = null
+    }
+    if (!this.nativeBudget) this.nativeBudget = new NativeMeshBudget(ledger, this.nativeBytes || 0)
+    common.invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
+  }
+
+  async reserveNativeWork(owner, bytes) {
+    const ledger = this.nativeBudget.ledger
+    let lease = ledger.reserve(owner, bytes)
+    if (!lease) { await this.send({type: 'trim-native'}); lease = ledger.reserve(owner, bytes) }
+    return lease
   }
 
   clearMeshCredits() {
     this.meshCredits.forEach(lease => lease.release())
     this.meshCredits.clear()
+    if (this.nativeBudget) this.nativeBudget.close()
   }
 
   async advanceTerrain(threshold, budget) {

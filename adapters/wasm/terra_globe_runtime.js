@@ -479,6 +479,7 @@ class TerraGlobeRuntime {
     abiMethods.forEach((name) => invariant(
       this.abi && typeof this.abi[name] === 'function',
       `Terra ABI is missing ${name}`))
+    this.abi.setResourceLedger(this.resourceLedger)
     await this.abi.loadManifest(this.manifest)
     this.abi.setViewport(this.budget.physicalWidth, this.budget.physicalHeight,
       this.fovRadians)
@@ -533,6 +534,7 @@ class TerraGlobeRuntime {
         if (this.destroyed) return
         try {
           next = await this.createWorker(old.wasmBytes)
+          next.setResourceLedger(this.resourceLedger)
           await next.loadManifest(this.manifest)
           break
         } catch (failure) {
@@ -596,11 +598,11 @@ class TerraGlobeRuntime {
 
   requiredAbiMethods() {
     if (this.abi && this.abi.isWorker) {
-      return ['loadManifest', 'setViewport', 'setCamera', 'step', 'getCameraSnapshot',
+      return ['setResourceLedger', 'loadManifest', 'setViewport', 'setCamera', 'step', 'getCameraSnapshot',
         'advanceTerrain', 'submitRecord', 'failRecord', 'retryRecord', 'destroy',
         'retainMeshes', 'presentFrame', 'discardFrame']
     }
-    const methods = ['loadManifest', 'setViewport', 'setCamera', 'prepareMeshFrame',
+    const methods = ['setResourceLedger', 'loadManifest', 'setViewport', 'setCamera', 'prepareMeshFrame',
       'materializeMeshFrame', 'discardMeshPlan',
       'getUpdateState', 'getMeshResources', 'copyMeshResource', 'getRequests',
       'getIndices', 'getCameraSnapshot', 'submitRecord', 'failRecord',
@@ -1986,7 +1988,8 @@ class TerraGlobeRuntime {
       cameraGround: this.cameraGround || null,
       view: this.camera && this.getView(),
       budget: this.budget,
-      resources: this.lastSurface && this.lastSurface.updateState || null,
+      resources: this.lastSurface ? Object.assign({}, this.lastSurface.updateState,
+        this.abi && this.abi.nativeBudget ? {meshBytes: this.abi.nativeBudget.actual} : null) : null,
       resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
         meshCapacityBlocked: this.meshCapacityBlocked,

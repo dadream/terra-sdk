@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 13,
+    check('wasm_abi', module.exports.terra_abi_version() === 14,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -849,7 +849,7 @@
       resources.textures.bytes + resources.textures.reservedBytes +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
       resources.performance.partitionCpuBytes
-    const meshBytes = ['mesh-host', 'mesh-worker', 'mesh-transfer'].reduce((n, owner) => {
+    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-worker', 'mesh-transfer'].reduce((n, owner) => {
       const value = memory.owners[owner]
       return n + (value ? value.reserved + value.resident + value.retired : 0)
     }, 0)
@@ -1215,6 +1215,7 @@
     check('interaction_pan_target', panDisplacement > 0.01,
       `Continuous pan crosses ${panDisplacement.toFixed(2)} geographic degrees`)
     const beforeBurst = runtime.state().frame.sequence
+    const fineLevelBeforeZoom = Math.max(...Array.from(runtime.renderer.presentedTextures.values(), tile => tile.level))
     const zoomView = viewer.camera.getView()
     // Pan can cross different synthetic mountains. Reuse the original target
     // so the existing near-DEM clearance contract measures the same fixture.
@@ -1224,13 +1225,13 @@
     viewer.camera.setView(zoomView)
     let minimumRange = Infinity, maximumRange = 0, minimumClearance = Infinity
     const zoomPlanner = runtime.abi.planImagery
-    let latestZoomRevision = -1, latestZoomAt = 0, coarseUpdates = 0
+    let latestZoomRevision = -1, latestZoomAt = 0, coarseHints = 0, coarseDisplay = null
     runtime.abi.planImagery = async function (sequence, options, onProgress) {
       const observe = result => {
         if (result.imageryPlan && result.measurements && result.measurements.length &&
             result.viewRevision === this.viewRevision) {
           latestZoomRevision = result.viewRevision; latestZoomAt = performance.now()
-          if (result.imageryPlan.quality.coarsening) ++coarseUpdates
+          if (result.imageryPlan.quality.coarsening) ++coarseHints
         }
       }
       // Measurements are deltas: a usable coarse snapshot can arrive through
@@ -1256,16 +1257,24 @@
         }
       }
       finalMotionAt = performance.now()
-      // A current-view measurement may precede the asynchronous coarse cut.
-      // Both guarantees share the original deadline; observing the first one
-      // must not prematurely end observation of the other.
-      await waitFor('latest scale coverage and coarsening', () =>
-        latestZoomRevision === runtime.abi.viewRevision && coarseUpdates > 0, 4000)
+      // Accept actual current-view coarse display and target precision within
+      // the same deadline. A changed terrain cut can finish coarsening without
+      // emitting the transient same-mesh scheduling hint.
+      await waitFor('latest scale coverage and coarsening', () => {
+        const quality = runtime.state().renderer.quality
+        if (latestZoomRevision !== runtime.abi.viewRevision || !quality.cameraCurrent ||
+            !quality.terrainSelectionCurrent || !quality.targetMet || !quality.geometryCoverageReady ||
+            quality.missingCount !== 0 || !(quality.resolvedLevelMaximum < fineLevelBeforeZoom)) return false
+        coarseDisplay = quality
+        return true
+      }, 4000)
     } finally { runtime.abi.planImagery = zoomPlanner }
     check('rapid_zoom_latest_imagery', Math.max(0,latestZoomAt-finalMotionAt) < 4000,
       `Latest camera received usable imagery after ${Math.round(Math.max(0,latestZoomAt-finalMotionAt))}ms`)
-    check('rapid_zoom_coarsening', coarseUpdates > 0,
-      `${coarseUpdates} latest-camera coarse coverage updates during large scale changes`)
+    check('rapid_zoom_coarsening', coarseDisplay && coarseDisplay.targetMet &&
+      coarseDisplay.resolvedLevelMaximum < fineLevelBeforeZoom,
+      `Displayed level ${fineLevelBeforeZoom} -> ${coarseDisplay.resolvedLevelMaximum}; ` +
+      `error ${coarseDisplay.resolvedMaxPixelError}px; ${coarseHints} scheduling hints`)
     const afterBurst = await waitForRenderedFrame(beforeBurst, 1, progressiveImagery)
     // The synthetic mountain fixture can force a higher range than sea-level
     // minimum. Verify approach to the actual DEM as well as wide ascent.
