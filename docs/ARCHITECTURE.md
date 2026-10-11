@@ -3803,3 +3803,29 @@ The allowance remains a topology work bound, not a proof that every dependency
 group fits the shared byte budget. Joint CPU/GPU admission, immutable boundary
 proofs, held display ownership and local safe groups remain mandatory. There is
 no threshold relaxation, larger memory limit or change to ABI 17 / Worker v12.
+
+
+### Terrain mutation accounting
+
+ABI 18 defines the former reserved update-state word at offset 60 as the actual
+per-call topology change count. The CBDAM `lod_cut::change_count` already counts
+splits/coarsenings on retained as well as completed cuts; the adapter exposes it
+as `topologyChangeCount`. Worker v13 carries the same state without estimating
+work from model revisions or node-count differences. Opposite topology changes
+can have zero net node growth, so neither alternative is a valid work counter.
+
+Runtime accumulates these counts while a candidate waits for publication and
+passes only the remaining allowance to each background call. Priority/height
+preparation that reports zero changes keeps that allowance. A call can continue
+when its time/priorities ran out and topology credit remains; after the credit
+is spent only priority/camera/data events may advance it. The successor consumes
+the already-advanced cut with zero further topology changes. A native exception
+has unknown partial work and closes the allowance, as does a capacity refusal;
+retry cannot silently expand the blocked candidate. Reset occurs after successful
+candidate admission or recovery into a new native context.
+
+This supersedes the preceding one-call lookahead window without increasing its
+maximum number of topology mutations. It remains independent of exact CPU/GPU
+production credit: topology operations alone do not bound every visibility change,
+height update or UV footprint. Shared byte admission and safe boundary groups
+remain authoritative for allocating and publishing resources.

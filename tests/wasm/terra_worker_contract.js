@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v12', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v13', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./prepared_uv_contract').bootstrapWorker(client, manifest, fs.readFileSync(path.join(__dirname,
       '../../testdata/miniprogram/golden/globe_root_0_record.bin')), frames.ledger)
@@ -151,6 +151,9 @@ async function main() {
       const advancement = await client.advanceTerrain(1, budget)
       modelWork += advancement.progress.priorityUpdateCount
       assert(advancement.progress.priorityUpdateCount <= 2)
+      assert(Number.isInteger(advancement.progress.topologyChangeCount) &&
+        advancement.progress.topologyChangeCount <= budget.maximumChangeCount,
+        'Worker omitted or exceeded native topology change accounting')
       assert.strictEqual(advancement.progress.sequence, packet.frame.sequence)
       assert.strictEqual(advancement.frame, undefined, 'Model work published another frame')
       assert.strictEqual(advancement.additions, undefined, 'Model work transferred mesh content')

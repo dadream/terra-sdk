@@ -21,9 +21,14 @@ async function run(mod, window) {
   }
   assert(rounds<400,'fixture failed to refine')
   const before=surfaceIds(packet.draws),states=[]
+  let changes = 0
   for(let i=0;i<20;++i){
-   const b=window&&i?Object.assign({},budget,{maximumChangeCount:0}):budget
-   states.push(abi.advanceTerrain(0.00125,b));receive()
+   const allowance = !window ? 32 : window === 'changes' ? 32 - changes : i ? 0 : 32
+   const b = Object.assign({},budget,{maximumChangeCount:allowance})
+   const state = abi.advanceTerrain(0.00125,b)
+   assert(Number.isInteger(state.topologyChangeCount) && state.topologyChangeCount <= allowance)
+   changes += state.topologyChangeCount
+   states.push(state);receive()
   }
   const target=abi.prepareMeshFrame(0.00125,window?Object.assign({},budget,{maximumChangeCount:0}):budget)
   const additional = target.nativePlan.additionalBytes
@@ -35,7 +40,8 @@ async function run(mod, window) {
   // after publication the next window must resume real refinement.
   if (window) {
    const nodes = states[0].topologyNodeCount
-   assert(states.every(state => state.topologyNodeCount === nodes), 'Deferred topology kept growing')
+   if (window === 'calls') assert(states.every(state => state.topologyNodeCount === nodes), 'Deferred topology kept growing')
+   assert(changes <= 32, 'Background work exceeded the cumulative publication allowance')
    assert.strictEqual(states[states.length - 1].pendingPriorityUpdateCount, 0)
    abi.materializeMeshFrame(target); abi.presentFrame(target.frame.sequence)
    let changed = false
@@ -46,7 +52,7 @@ async function run(mod, window) {
    }
    assert(changed, 'Publishing the deferred cut failed to resume refinement')
   }
-  return {window,rounds,before:before.length,after:surfaceIds(target.draws).length,
+  return {window,rounds,changes,before:before.length,after:surfaceIds(target.draws).length,
    beforeModel:packet.updateState.modelRevision,afterModel:target.updateState.modelRevision,
    additional,groups,
    states:states.map(s=>({revision:s.modelRevision,nodes:s.topologyNodeCount,pending:s.pendingPriorityUpdateCount}))}
@@ -55,10 +61,15 @@ async function run(mod, window) {
 // The checked-in records are reused as synthetic global heights. This tests
 // CBDAM publication cost and continuity, not the accuracy of a real global DEM.
 module.exports = async function verifyTerrainPublicationWindow(mod) {
- const before = await run(mod, false), after = await run(mod, true)
+ const before = await run(mod, false), conservative = await run(mod, 'calls'), after = await run(mod, 'changes')
  const largest = value => Math.max(...value.groups.map(g => g.new))
  assert(largest(before) > 128, 'Fixture did not accumulate a large boundary dependency')
  assert(largest(after) < largest(before), 'One pending topology batch did not bound the successor')
  assert(after.additional < before.additional)
- console.log('Wasm publication window, deferred priorities and resumed refinement passed')
+ assert.strictEqual(conservative.changes, 0, 'Fixture should begin with height/priority preparation only')
+ assert.strictEqual(after.changes, 32, 'Available topology allowance did not survive preparation-only calls')
+ assert(after.afterModel > conservative.afterModel, 'Actual credit did not advance the pending model')
+ console.log('Wasm actual topology credit, deferred priorities and resumed refinement passed',
+   JSON.stringify([before, conservative, after].map(r => ({mode:r.window, changes:r.changes,
+    newMeshes:largest(r), additionalNativeBytes:r.additional, before:r.before, after:r.after}))))
 }

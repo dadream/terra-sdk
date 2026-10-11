@@ -2021,6 +2021,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
         : static_cast<std::uint32_t>(budget->maximum_node_count);
     model_state.limited_by_capacity = cut.limited_by_capacity ? 1U : 0U;
     model_state.priority_update_count = cut.priority_update_count;
+    model_state.topology_change_count = static_cast<std::uint32_t>(cut.change_count);
     model_state.pending_priority_update_count = cut.pending_priority_update_count + (height_pending ? 1U : 0U);
     model_state.budget_exhausted = cut.budget_exhausted || height_pending ? 1U : 0U;
     if (progress) {

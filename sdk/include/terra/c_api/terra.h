@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 17U
+#define TERRA_C_API_VERSION 18U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 17. */
+/* Incremental update record layout; independently versioned within ABI 18. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -200,7 +200,9 @@ typedef struct terra_update_state_v2 {
   uint32_t priority_update_count;
   uint32_t pending_priority_update_count;
   uint32_t budget_exhausted;
-  uint32_t reserved;
+  /* Actual splits/coarsenings in this step, including dependency work whose
+   * priority scan has not yet produced a new visible cut. */
+  uint32_t topology_change_count;
   uint64_t height_bytes;
   uint32_t height_build_count;
   uint32_t reserved_height;

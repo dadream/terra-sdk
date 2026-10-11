@@ -572,7 +572,7 @@ class TerraGlobeRuntime {
       this.meshFrames.clear()
       this.terrainEpoch.clear()
       this.terrainProgress = null
-      this.terrainAhead = false
+      this.terrainChanges = undefined
       this.presentedFrame = null; this.presentedSurface = null
       this.lastFrame = null; this.lastSurface = null
       this.failedRequests.clear(); this.failureExpiry.clear(); this.retries.clear()
@@ -1531,7 +1531,7 @@ class TerraGlobeRuntime {
         this.budget, this.options.terrainUpdateBudget)
       // Publish the bounded lookahead before advancing another topology batch.
       // A failed admission retains this window, so retry cannot enlarge it.
-      if (this.terrainAhead) updateBudget.maximumChangeCount = 0
+      if (this.terrainChanges !== undefined) updateBudget.maximumChangeCount = 0
       if (this.abi.isWorker) {
         const packet = await this.abi.step(this.budget.lodThreshold,
           updateBudget, this.meshFrames,
@@ -1597,7 +1597,7 @@ class TerraGlobeRuntime {
       this.cameraPreviewDirty = meshFrame.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : revision)
       this.syncTerrainRequests(requests)
       this.meshCapacityBlocked = false
-      this.terrainAhead = false
+      this.terrainChanges = undefined
       this.lastError = ''
       this.consecutiveRefreshFailures = 0
       recordTiming(this.performanceStats.fullUpdate,
@@ -1615,7 +1615,7 @@ class TerraGlobeRuntime {
         monotonicNow() - startedAt)
       this.terrainEpoch.clear()
       if (error.status === 9) {
-        this.terrainAhead = true
+        this.terrainChanges = Infinity
         this.meshCapacityBlocked = true
         this.meshCapacityRevision = error.capacityRevision === undefined
           ? this.resourceLedger.availabilityRevision : error.capacityRevision
@@ -1661,10 +1661,12 @@ class TerraGlobeRuntime {
       this.applyNativeCamera()
       const budget = common.terrainResourceBudget(this.manifest.patchDimension,
         this.budget, this.options.terrainUpdateBudget)
-      // Only one topology batch may run ahead of an admitted candidate. Keep
-      // processing priorities, camera changes and data while its GPU work waits.
-      if (this.terrainAhead) budget.maximumChangeCount = 0
-      this.terrainAhead = true
+      // Charge actual native mutations across continuations. Priority-only and
+      // height-preparation calls do not spend the pending publication's credit.
+      const maximum = budget.maximumChangeCount === undefined ? 32 : budget.maximumChangeCount
+      const used = this.terrainChanges || 0
+      budget.maximumChangeCount = Math.max(0, maximum - used)
+      this.terrainChanges = Infinity // A failed call may have mutated native state.
       let result
       if (this.abi.isWorker) {
         result = await this.abi.advanceTerrain(this.budget.lodThreshold, budget)
@@ -1680,11 +1682,16 @@ class TerraGlobeRuntime {
           result = {progress, selectionViewRevision: selection.viewRevision, requests: this.abi.getRequests()}
         } finally { this.applyAbiCamera(this.camera, viewport) }
       }
+      const changes = result.progress.topologyChangeCount
+      common.invariant(Number.isInteger(changes) && changes >= 0 && changes <= budget.maximumChangeCount,
+        'Invalid terrain topology change count')
+      this.terrainChanges = used + changes
       if (this.destroyed || this.paused) return
       this.terrainProgress = {workerGeneration: this.abi.generation || 0,
         viewRevision: result.selectionViewRevision, progress: result.progress}
       this.syncTerrainRequests(result.requests)
       continueModel = result.progress.pendingPriorityUpdateCount > 0 ||
+        result.progress.budgetExhausted && !result.progress.limitedByCapacity && this.terrainChanges < maximum ||
         result.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)
       this.publishState()
       return true

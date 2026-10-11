@@ -128,7 +128,7 @@ class FakeAbi {
     return this.submissions.length ? [] : [recordRequest]
   }
 
-  getUpdateState() { return {modelRevision: 1, pendingPriorityUpdateCount: 0, budgetExhausted: false} }
+  getUpdateState() { return {modelRevision: 1, topologyChangeCount: 0, pendingPriorityUpdateCount: 0, budgetExhausted: false} }
   advanceTerrain() { return this.getUpdateState() }
   getMeshResources() { return [] }
   copyMeshResource() { throw new Error('No mesh resources in this fixture') }
@@ -601,7 +601,7 @@ async function testCandidateReplacement() {
   abi.nextModel = 1
   const baseUpdate = abi.updateStep.bind(abi)
   abi.updateStep = () => { abi.model = abi.nextModel; return Object.assign(baseUpdate(), {drawCount: 1, coverageComplete: true}) }
-  const state = revision => ({modelRevision: revision, pendingPriorityUpdateCount: 0, budgetExhausted: true})
+  const state = revision => ({modelRevision: revision, topologyChangeCount: 0, pendingPriorityUpdateCount: 0, budgetExhausted: true})
   abi.getUpdateState = () => state(abi.model)
   abi.advanceTerrain = () => state(abi.nextModel)
   abi.getRequests = () => []
@@ -705,7 +705,7 @@ async function testSameViewCandidateProgress() {
   let nextModel = 1, advances = 0
   const advanceBudgets = [], publicationBudgets = []
   const update = abi.updateStep.bind(abi)
-  const state = revision => ({modelRevision: revision, pendingPriorityUpdateCount: 0, budgetExhausted: false})
+  const state = revision => ({modelRevision: revision, topologyChangeCount: 0, pendingPriorityUpdateCount: 0, budgetExhausted: false})
   abi.updateStep = (threshold, budget) => {
     publicationBudgets.push(budget)
     abi.model = nextModel; return Object.assign(update(), {drawCount: 1, coverageComplete: true})
@@ -713,7 +713,8 @@ async function testSameViewCandidateProgress() {
   abi.getUpdateState = () => state(abi.model)
   abi.advanceTerrain = (threshold, budget) => {
     ++advances; advanceBudgets.push(budget)
-    return Object.assign(state(nextModel), {budgetExhausted: true})
+    return Object.assign(state(nextModel), {budgetExhausted: true,
+      topologyChangeCount: [0, 0, 3, 5, 24][advances - 1] || 0})
   }
   abi.getRequests = () => []
   abi.getMeshResources = () => [{resourceId: abi.model, vertexCount: 3}]
@@ -741,14 +742,16 @@ async function testSameViewCandidateProgress() {
     const candidate = runtime.meshFrames.candidate, output = outputs[1]
     assert(!output.released)
     for (nextModel = 3; nextModel <= 20; ++nextModel) {
+      runtime.frameClock.work.clear() // This explicit refresh consumes the queued continuation.
       await runtime.refresh()
       assert.strictEqual(runtime.meshFrames.candidate, candidate, 'Newer same-view work starved a pending handoff')
       assert(!output.released, 'Background refinement invalidated admitted partition work')
     }
     assert.strictEqual(advances, 18, 'Waiting for presentation stopped background terrain work')
-    assert(advanceBudgets[0].maximumChangeCount !== 0, 'The first background batch cannot refine')
-    assert(advanceBudgets.slice(1).every(b => b.maximumChangeCount === 0),
-      'A pending handoff accumulated additional topology batches')
+    assert.deepStrictEqual(advanceBudgets.slice(0, 6).map(b => b.maximumChangeCount),
+      [32, 32, 32, 29, 24, 0], 'Priority-only work spent topology credit or changes were not charged')
+    assert(advanceBudgets.slice(5).every(b => b.maximumChangeCount === 0),
+      'A pending handoff exceeded its cumulative topology credit')
     assert(!runtime.frameClock.work.has('terrain'), 'Deferred topology kept scheduling itself without a receipt')
     assert.strictEqual(abi.updateCount, 2, 'Intermediate models were materialized without presentation progress')
     assert(runtime.refreshPending)

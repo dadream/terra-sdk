@@ -47,16 +47,16 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 17 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 18 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v12` initialization handshake, including finite
+  ends require the `terra.worker.v13` initialization handshake, including finite
   mesh-copy and partition-output credits, prepared UV cost sampling, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 17.
+  this JavaScript protocol is independent of C ABI 18.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -562,3 +562,38 @@ checks passed. Full Web remains 138/140 because the replay heap plateau fails
 out in preparation before motion. Neither showed mesh-production admission
 refusals in this capture, but continued progress is not scenario acceptance.
 The core package is 524,192 bytes; the local manual service remains on 18766.
+
+
+### Actual topology change credits (ABI 18 / Worker v13)
+
+The update-state word at byte 60 now reports `topology_change_count`: actual
+splits and coarsenings performed by that native call, including dependency changes
+before a complete priority scan publishes a new cut. Struct sizes and the
+independently versioned incremental layout remain unchanged. The global ABI and
+Worker handshake reject prior bundles; no legacy optional-export fallbacks are
+retained for the required imagery, terrain-budget and quality functions.
+
+A pending publication receives one cumulative topology allowance. Only reported
+mutations spend it; height preparation and priority-only work retain the unused
+allowance across asynchronous continuations. Once spent, camera/data/priority
+work can continue with zero changes, and the next candidate consumes this model
+without adding a batch. Unknown failed native work and capacity refusals close
+the window conservatively. Successful admission and Worker recovery reset it.
+This replaces the earlier one-call window. It does not replace byte admission
+or prove that every indivisible boundary group fits the total memory limit.
+
+Verification: a fresh native baseline, reproducible Wasm, real Worker contracts,
+standalone release consumers, product site and planar Web checks passed without
+compiler warnings. Core size is 524,169 bytes (512 KiB limit); Wasm is 188,702
+bytes. Full Web remains 138/140: the replay heap plateau and its aggregate fail
+(128 KiB between lap peaks). The overall release gate has not passed.
+
+After local deployment on port 18766, one live run per scenario retained the
+30-second preparation deadline. Roam passed with 72 motion samples and no sampled
+blank/missing textures. Flight timed out before motion: imagery met 1.25px at the
+deadline, but GPU/frame work had not stabilized. Oblique also timed out before
+motion: GPU/UV queues were idle while an imagery measurement job was still active
+at 18,334ms age; 56 currently desired terrain requests had returned HTTP 404.
+Neither failed scenario recorded mesh-production admission refusal. These results
+do not establish complete flight/oblique acceptance or continuous pixel coverage.
+Evidence and cleanup proof: `viewer_verify_output/terrain_change_credit_20261012/`.

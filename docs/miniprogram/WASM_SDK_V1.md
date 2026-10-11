@@ -616,3 +616,14 @@ Textured standalone renderers must receive a prepared imagery plan, a synchronou
 `planImagery` provider, or explicit Worker-planning previews. Non-textured geometry
 can render without an imagery provider. The SDK facade supplies the unified native
 planner on both supported runtime paths; the demo does not implement selection.
+
+
+### Actual terrain mutation reporting (ABI 18 / Worker v13)
+
+`terra_update_state_v2.topology_change_count` occupies the former reserved word
+at byte 60. It reports splits/coarsenings in that call, including unpublished
+dependency work; priority-only and height-only preparation report zero. The JS
+adapter exposes `topologyChangeCount`. Runtime charges a cumulative allowance
+across background calls instead of treating every call as a full topology batch.
+The state size remains 104 bytes; all consumers must use ABI 18 and Worker v13.
+Prior bundles are rejected, rather than assigned an assumed zero change count.

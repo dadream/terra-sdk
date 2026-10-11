@@ -658,6 +658,7 @@ int main(int argc, char** argv) {
                    TERRA_STATUS_OK, "get bounded camera update state");
     require(moving_state.budget_exhausted == 1U &&
                 moving_state.priority_update_count == 1U &&
+                moving_state.topology_change_count == 0U &&
                 moving_state.pending_priority_update_count > 0U &&
                 moving_state.model_revision == update_state.model_revision &&
                 terra_get_mesh_position_view(coverage_context,
@@ -680,7 +681,8 @@ int main(int argc, char** argv) {
     for (unsigned int turn = 0U; turn < 8U; ++turn) {
       require_status(terra_advance_terrain(coverage_context, 0.005F, &update_budget, &progress),
                      TERRA_STATUS_OK, "advance model while GPU candidate is held");
-      require(progress.sequence == pending_frame.sequence && progress.priority_update_count <= 1U,
+      require(progress.sequence == pending_frame.sequence && progress.priority_update_count <= 1U &&
+                  progress.topology_change_count <= update_budget.maximum_change_count,
               "background model work changed publication identity or exceeded its work limit");
       background_priority_count += progress.priority_update_count;
     }

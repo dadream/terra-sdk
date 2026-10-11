@@ -132,7 +132,6 @@ class TerraAbi {
 
   readImageryLayout() {
     const sizes = { options: 48, surface: 48, region: 168, hull_point: 16, draw: 32, quality: 48 }
-    if (typeof this.exports.terra_plan_imagery !== 'function') return null
     Object.keys(sizes).forEach(name => common.invariant(
       this.module.call(`terra_sizeof_imagery_${name}_v${name === 'options' ? 4 : 3}`) === sizes[name],
       `Unsupported Terra imagery ${name} layout`))
@@ -147,7 +146,6 @@ class TerraAbi {
   }
 
   async planImageryAsync(draws, measureDraw, options) {
-    if (typeof this.exports.terra_begin_imagery !== 'function') return this.planImagery(draws, measureDraw, options)
     const steps = this.imagerySteps(draws, measureDraw, Object.assign({}, options, { incremental: true }))
     try {
       let result = steps.next()
@@ -305,7 +303,6 @@ class TerraAbi {
   }
 
   acceptImagery(plan, epoch) {
-    if (typeof this.exports.terra_accept_imagery !== 'function') return
     const tiles = plan ? Array.from(new Map(plan.draws.flatMap(draw => this.imageryAdapter.nodesForResource(draw.texture).filter(node => node.root === draw.textureNode.root)).map(node => [`${node.level}/${node.row}/${node.column}`, node])).values()) : []
     const pointer = tiles.length ? this.alloc(tiles.length * 32) : 0
     try {
@@ -688,7 +685,7 @@ class TerraAbi {
 
   runTerrainStep(method, lodThreshold, options, progress = 0) {
     const value = options || {}
-    if (value.meshBudgetBytes && typeof this.exports.terra_set_terrain_mesh_budget === 'function') {
+    if (value.meshBudgetBytes) {
       requireStatus(this.module.call('terra_set_terrain_mesh_budget', this.context,
         value.meshBudgetBytes), 'terra_set_terrain_mesh_budget')
     }
@@ -726,7 +723,6 @@ class TerraAbi {
   }
 
   getUpdateState() {
-    if (!this.incrementalLayout) return null
     const pointer = this.alloc(this.incrementalLayout.state)
     try {
       let view = this.module.refreshMemory().dataView
@@ -750,6 +746,7 @@ class TerraAbi {
       priorityUpdateCount: view.getUint32(pointer + 48, true),
       pendingPriorityUpdateCount: view.getUint32(pointer + 52, true),
       budgetExhausted: view.getUint32(pointer + 56, true) !== 0,
+      topologyChangeCount: view.getUint32(pointer + 60, true),
       heightBytes: readU64(view, pointer + 64),
       heightBuildCount: view.getUint32(pointer + 72, true),
       requestedLodThreshold: view.getFloat32(pointer + 80, true),
@@ -758,10 +755,9 @@ class TerraAbi {
       maximumTopologyNodeCount: view.getUint32(pointer + 92, true),
       limitedByCapacity: view.getUint32(pointer + 96, true) !== 0,
       pendingMeshGroups: view.getUint32(pointer + 100, true),
-      achievedLodError: published && typeof this.exports.terra_get_terrain_error === 'function'
+      achievedLodError: published
         ? this.module.call('terra_get_terrain_error', this.context) : null,
-      noDataRecordCount: typeof this.exports.terra_get_no_data_count === 'function'
-        ? this.module.call('terra_get_no_data_count', this.context) : 0
+      noDataRecordCount: this.module.call('terra_get_no_data_count', this.context)
     }
   }
 

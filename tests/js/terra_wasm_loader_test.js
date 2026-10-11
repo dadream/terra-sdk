@@ -79,6 +79,8 @@ async function main() {
   terra.free(pointer)
   assert.throws(() => terra.alloc(0), /must be positive/)
   assert.throws(() => terra.call('missing'), /export is missing/)
+  exports.terra_abi_version = () => loader.TERRA_ABI_VERSION - 1
+  await assert.rejects(loader.instantiateTerraWasm(), /ABI version is unsupported/)
   delete global.WXWebAssembly
   console.log('Mini Program Terra Wasm loader tests passed.')
 }
