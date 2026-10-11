@@ -583,6 +583,35 @@
       gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,back)
       check('terrain_frontface_restored', Array.from(back).every((value,i) => value === right[i]),
         'Restoring the exterior view renders the same resident terrain pixels')
+      await waitFor('texture pump fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
+      const image = document.createElement('canvas')
+      image.width = image.height = 256
+      image.getContext('2d').fillRect(0,0,256,256)
+      const store = renderer.textures, children = [0,1,2,3].map(i =>
+        ({level: 1, matrix: 1, row: i >> 1, column: i & 1}))
+      renderer.uploadTexture(image,256,256,texture => {
+        store.cache.set('0/0/0/0',{image,texture,width:256,height:256},349524)
+      }, () => {})
+      store.buildRequirementTree(children.map(texture => ({texture})))
+      store.recomputeAvailability()
+      children.forEach(tile => store.cache.set(`1/1/${tile.row}/${tile.column}`,
+        {image,texture:null,width:256,height:256},349524))
+      store.scheduler.resume(); store.advance()
+      const beforeUploads = draws
+      let partialUploads = 0, presentations = 0
+      await waitFor('texture group upload without terrain redraw', () => {
+        const submitted = renderer.render(false)
+        if (submitted && submitted.submitted) ++presentations
+        const ready = children.filter(tile => store.gpuReady(`1/1/${tile.row}/${tile.column}`)).length
+        if (ready > 0 && ready < 4) {
+          ++partialUploads
+          if (draws !== beforeUploads) throw new Error('Unchanged terrain redrawn for a partial image group')
+        }
+        return ready === 4 && presentations > 0
+      }, 10000)
+      check('texture_upload_without_redraw', partialUploads > 0 && presentations === 1 &&
+        children.every(tile => store.gpuReady(`1/1/${tile.row}/${tile.column}`)),
+        JSON.stringify({partialUploads, presentations, terrainDraws:draws-beforeUploads}))
     } finally {
       gl.clientWaitSync = waitSync; gl.drawElements = drawElements; gl.getError = getError
       renderer.destroy()

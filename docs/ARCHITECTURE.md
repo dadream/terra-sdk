@@ -3356,3 +3356,87 @@ oracle; use the captured phase state. Cleanup found no owned browsers, container
 automation, profiles or temporary display. Manual service PID 2540081 remains
 active with linger enabled. Deployment of the verification tool succeeded;
 neither the release gate nor the full live-navigation acceptance passed.
+
+## Resource wakes without unchanged terrain draws (2026-10-11)
+
+A bounded capture of the failed flight preparation found seven admitted sibling
+groups with no remaining download requests, but thirteen staged cached images
+awaiting complete GPU readiness. Other groups waited for their staging allowance.
+Available images kept increasing; this was not proof of a fixed group deadlock.
+Many submissions contained only one 349,524-byte 256-square mipmapped texture,
+with observed completion waits around 300–550ms. Each image upload was coupled
+to another complete terrain draw even though a partially uploaded sibling group
+could not yet change the displayed image cut.
+
+`TextureStore.advance` used to invalidate the picture unconditionally. Decode
+completion, resource availability notifications and upload allowance deferral
+therefore redrew unchanged geometry. `TerraWebGlRenderer.requestResources` now
+requests a resource pump independently of `requestRender`. The existing frame
+coordinator wakes both and returns a submission receipt only for an actual draw.
+Both kinds of work still share exactly one in-flight WebGL2 submission; an
+upload-only fence does not permit camera draws to accumulate behind it. The
+same byte/object/time allowances and allocation validation apply.
+
+Image availability changes invalidate the picture. Restored uploaded textures
+already referenced by presentation also invalidate it even when absent from the
+current demand cut. Other GPU resource publications invalidate only when accepted;
+rejected publication and allowance deferral request resource work. Camera, style
+and fade invalidations remain picture requests. Resource-only work neither clears
+the default framebuffer nor changes the terrain receipt/query snapshot. Context,
+pause and destruction retain the existing cancellation/ownership paths.
+
+The deterministic asynchronous-GL regression fails on the preceding renderer:
+an incomplete image group produces an extra terrain draw. The new implementation
+uploads four siblings within separate bounded submissions without drawing for
+the first three, then wakes one presentation after all four become available.
+Polling cannot queue more GPU work, and final cleanup releases fences and leases.
+The real-browser GPU admission fixture also exercises this path. A separate
+compositor comparison checks the displayed canvas against its saved rendered
+reference with `preserveDrawingBuffer=false`; raw results are kept under
+`viewer_verify_output/navigation_groups_20261011/`.
+
+This borrows the desktop separation of fetched images, quadtree refinement and
+drawing, rather than copying Qt/OpenGL scheduling. It does not fix physical
+texture/terrain capacity limits, establish hardware frame-rate guarantees or
+remove per-model projection/partition costs. Full navigation acceptance remains
+a separate requirement.
+
+The standalone compositor check passed: with one sibling deliberately withheld,
+three real images uploaded without a terrain draw. After several display
+callbacks, all 65,536 compared RGB pixels matched the saved reference exactly
+with `preserveDrawingBuffer=false`. This verifies retained composition for the
+controlled fixture, not continuous pixel quality throughout a global flight.
+Its browser, context, profile and temporary server were closed. The first two
+aggregate browser attempts exposed fixture assertions: a presentation can issue
+several terrain draw calls, and its demand rebuild can remove manually seeded
+test siblings from the availability cut. The test now counts real presentation
+returns and GPU residency; the independent offline test retains atomic group
+availability assertions. SDK implementation was unchanged between these attempts.
+
+Final baseline, source/distributed JS contracts, reproducible Wasm, SDK package
+consumer and product-site checks passed with zero compiler warnings. Core is
+523,053 bytes under the unchanged 512 KiB limit; Wasm remains 188,118 bytes,
+ABI 17, with the preceding SHA-256. The aggregate browser run passed 176 checks,
+including upload-only pumping, local handoffs and context image restoration,
+then failed navigation preparation's imagery-target condition. Its final fixture
+snapshot reports the source's level-8 ceiling and `source-level`; this is not a
+passing scene/release gate. Failure evidence remains in `release_failure.json`.
+All 26 planar checks passed in 1.137s.
+
+The rebuilt service's live replay failed roam preparation at 30.004s. At that
+point all 59 requested images were GPU-ready, with no active/queued requests,
+staged tiles or texture-capacity blocks. Terrain publication, however, remained
+at model 60/sequence 36 while preparation advanced to model 113/sequence 61;
+33 candidate supersessions and repeated partition preparation were recorded.
+The final display still used transitional geometry. This run cannot establish
+an end-to-end speedup; it did not enter roam motion, flight or oblique. Persistent
+candidate progress through UV preparation and presentation is the next issue,
+separate from the verified removal of unchanged draws during image upload.
+
+The ledger peak was 91,413,437 of 176,160,768 bytes, with no over-budget charge;
+unmanaged allocations remain additional. All six deployed script/binary assets
+matched the worktree. Failure download and idle controls were verified. Test
+browsers, containers, automation, profiles and temporary display/server resources
+were cleaned up; manual service PID 2564356 remains active with linger enabled.
+Local deployment succeeded; release and industrial navigation acceptance remain
+incomplete.

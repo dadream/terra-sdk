@@ -451,6 +451,7 @@ class TextureStore {
 
   advance() {
     if (this.disposed || this.scheduler.paused) return
+    const previous = this.availableKeys
     this.recomputeAvailability()
     this.refreshProtection()
     const admission = [this.cache.revision, this.cache.ledger.availabilityRevision, this.cache.maximumBytes,
@@ -461,7 +462,9 @@ class TextureStore {
     }
     this.scheduleFrontier()
     this.blockedByCapacity = this.blockedByCapacity || this.admissionBlocked.size > 0
-    this.renderer.requestRender()
+    if (previous.size !== this.availableKeys.size ||
+        Array.from(previous).some(key => !this.availableKeys.has(key))) this.renderer.requestRender()
+    this.renderer.requestResources()
   }
 
   scheduleAdvance() {
@@ -598,7 +601,7 @@ class TextureStore {
         if (!terminal && attempt <= this.maximumRetries) {
           this.scheduleRetry(key, tile, attempt)
           this.onDiagnostic('texture_retry', { key, attempt, message })
-          this.renderer.requestRender()
+          this.renderer.requestResources()
           return
         }
         this.failed.set(key, tile)
@@ -701,12 +704,13 @@ class TextureStore {
         if (this.cache.entries.get(key) !== entry) { release(); return false }
         asset.texture = texture
         release()
+        if (this.renderer.presentedTextures.has(key)) this.renderer.requestRender()
       }, release)
       if (accepted === false) { pending = true; break }
       uploaded = true
     }
     if (uploaded && !this.renderer.uploadBatch) this.advance()
-    if (pending) this.renderer.requestRender()
+    if (pending) this.renderer.requestResources()
   }
 
   beginFrame() {

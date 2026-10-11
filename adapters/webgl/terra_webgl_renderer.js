@@ -377,7 +377,7 @@ class TerraWebGlRenderer {
     this.updateResourceLimit()
     this.releaseMemoryListener = this.resourceLedger.subscribe(() => {
       this.resourceAdmissionDirty = true
-      if (!this.destroyed && !this.paused) this.requestRender()
+      if (!this.destroyed && !this.paused) this.requestResources()
     })
     this.handleContextLost = (event) => this.contextWasLost(event)
     this.handleContextRestored = () => this.contextWasRestored()
@@ -519,15 +519,20 @@ class TerraWebGlRenderer {
       recordTiming(this.performanceStats.allocationValidation, elapsed))
   }
 
-  stageResources(label, cost, build, publish, cancel = () => {}) {
+  stageResources(label, cost, build, publish, cancel = () => {}, redraw = true) {
+    const commit = value => {
+      const accepted = publish(value)
+      if (accepted !== false && redraw) this.requestRender()
+      return accepted
+    }
     if (this.uploadBatch) {
-      const accepted = this.uploadBatch.stage(label, build, publish, cancel, cost)
-      if (!accepted) this.requestRender()
+      const accepted = this.uploadBatch.stage(label, build, commit, cancel, cost)
+      if (!accepted) this.requestResources()
       return accepted
     }
     const batch = new GlSubmission(this.gl, elapsed =>
       recordTiming(this.performanceStats.allocationValidation, elapsed))
-    try { batch.stage(label, build, publish, cancel); batch.commit(); return true }
+    try { batch.stage(label, build, commit, cancel); batch.commit(); return true }
     catch (error) { batch.cancel(); throw error }
   }
 
@@ -1919,6 +1924,11 @@ class TerraWebGlRenderer {
     this.requestRenderCallback()
   }
 
+  requestResources() {
+    this.resourcesRequested = true
+    this.requestRenderCallback()
+  }
+
   render(force = true) {
     if (!this.gl || this.paused || this.checkContextLoss() || !this.current) return null
     if (force) this.renderRequested = true
@@ -1944,7 +1954,10 @@ class TerraWebGlRenderer {
         this.textures.advance()
       }
     }
-    if (!this.renderRequested) return null
+    if (!this.renderRequested) {
+      if (this.resourcesRequested) this.updateGpuResources()
+      return null
+    }
     this.renderRequested = false
     try {
       if (!this.asyncGpu) this.updateGpuResources()
@@ -1957,6 +1970,7 @@ class TerraWebGlRenderer {
   }
 
   updateGpuResources(drawn = false) {
+    this.resourcesRequested = false
     const uploadDeadline = monotonicNow() + (this.options.uploadBudgetMs || 6)
     const batch = new GlSubmission(this.gl, elapsed =>
       recordTiming(this.performanceStats.allocationValidation, elapsed),
@@ -2583,7 +2597,7 @@ class TerraWebGlRenderer {
       if (mipmapped) {
         gl.generateMipmap(gl.TEXTURE_2D)
       }
-    }, textureByteSize(width, height)), publish, cancel)
+    }, textureByteSize(width, height)), publish, cancel, false)
   }
 
   contextWasLost(event) {

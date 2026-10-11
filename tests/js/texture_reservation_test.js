@@ -5,7 +5,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 function testAvailabilityIndependentOfGeometry() {
   const displayed = {level: 1, matrix: 1, row: 0, column: 0}
   const children = [0, 1].map(column => ({level: 2, matrix: 2, row: 0, column}))
-  const renderer = {canvas: {}, gl: {deleteTexture() {}}, options: {}, requestRender() {},
+  const renderer = {canvas: {}, gl: {deleteTexture() {}}, options: {}, requestRender() {}, requestResources() {},
     presentedTextures: new Map([['1/1/0/0', displayed]]),
     get current() { throw new Error('Image availability read a terrain candidate') },
     imageryGroupReady() { throw new Error('Image availability waited for a mesh partition') }}
@@ -48,7 +48,7 @@ async function main() {
     options: {managedResources: true, fetchTextures: async () => {
       ++requests
       return {ok: true, blob: async () => ({})}
-    }}, requestRender() {}}
+    }}, requestRender() {}, requestResources() {}}
   const store = new TextureStore(renderer, {urlForTile: () => 'https://tiles.example/image',
     maximumBytes: 611668, maximumEntries: 1, maximumConcurrent: 3,
     maximumRetries: 0, prefetchAncestors: false})

@@ -1594,6 +1594,55 @@ function testBoundedGpuFrames() {
   assert.strictEqual(gl.syncs.size, 0, 'Destroy retained a frame-only completion handle')
 }
 
+async function testTextureUploadWithoutRedraw() {
+  const keyOf = tile => [tile.level, tile.matrix, tile.row, tile.column].join('/')
+  const gl = new AsyncGl(), canvas = new FakeCanvas(gl)
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    mode: 'height', urlForTile: () => 'unused', uploadBudgetBytes: 350000,
+    textureCacheBytes: 32 * 611668, maximumTextureEntries: 32
+  })
+  try {
+    publishFrame(renderer, frame(), [draw(0)], new Float32Array([0,0,0, 1,0,0, 0,1,0]),
+      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,1,2]))
+    renderer.render()
+    for (let i = 0; i < 8; ++i) { gl.complete(); renderer.render(false) }
+    assert.strictEqual(renderer.pendingSubmission, null)
+    const store = renderer.textures
+    const children = [0,1,2,3].map(i => ({level: 1, matrix: 2, row: i >> 1, column: i & 1}))
+    store.cache.set('0/1/0/0', {image: {}, texture: {}, width: 256, height: 256}, 349524)
+    store.buildRequirementTree(children.map(texture => ({texture})))
+    store.recomputeAvailability()
+    children.forEach(tile => store.cache.set(keyOf(tile),
+      {image: {}, texture: null, width: 256, height: 256}, 349524))
+    store.advance()
+    const draws = () => gl.calls.filter(call => call.name === 'drawElements').length
+    const before = draws()
+    for (let i = 0; i < 4; ++i) {
+      assert.strictEqual(renderer.render(false), null, 'An incomplete image group redrew unchanged terrain')
+      assert.strictEqual(gl.syncs.size, 1)
+      assert.strictEqual(renderer.pendingSubmission.items.length, 1, 'Upload allowance was bypassed')
+      for (let poll = 0; poll < 3; ++poll) renderer.render(false)
+      assert.strictEqual(draws(), before, 'Polling an upload-only fence issued terrain commands')
+      assert.strictEqual(gl.syncs.size, 1, 'Resource pumping exceeded the single submission bound')
+      gl.complete()
+      if (i < 3) {
+        // Polling commits one image and starts the next bounded resource batch.
+        assert.strictEqual(renderer.render(false), null)
+        assert.strictEqual(store.availableKeys.has(keyOf(children[i])), false)
+      }
+    }
+    assert(renderer.render(false).submitted > 0, 'The ready sibling group did not wake presentation')
+    assert.strictEqual(draws(), before + 1)
+    assert(children.every(tile => store.availableKeys.has(keyOf(tile))))
+    gl.complete(); renderer.render(false)
+    assert.strictEqual(gl.syncs.size, 0)
+    assert.strictEqual(store.cache.stats().retainedEntries, 0)
+  } finally { renderer.destroy() }
+  assert.strictEqual(gl.syncs.size, 0)
+  await settle()
+  assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
+}
+
 async function testReplacementPreparation() {
   const {patch, surface} = require('./terrain_surface_fixture')
   const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
@@ -2010,6 +2059,7 @@ async function main() {
   await testQueuedMeshOwnership()
   await testDependentMeshReclamation()
   testBoundedGpuFrames()
+  await testTextureUploadWithoutRedraw()
   await testReplacementPreparation()
   await testRetiredCandidateDestinations()
   await testIndependentImageryRoots(true)
