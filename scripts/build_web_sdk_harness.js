@@ -48,6 +48,7 @@ const copies = [
   ['tests/web_sdk/index.html', 'index.html'],
   ['tests/web_sdk/harness.js', 'harness.js'],
   ['tests/web_sdk/surface_facing.js', 'surface_facing.js'],
+  ['tests/web_sdk/gpu_progress.js', 'gpu_progress.js'],
   ['tests/web_sdk/readback.js', 'readback.js'],
   ['apps/site/demo/navigation_scenarios.js', 'navigation_scenarios.js'],
   ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',

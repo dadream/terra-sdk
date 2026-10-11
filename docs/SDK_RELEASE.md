@@ -809,3 +809,33 @@ partition cells queued; its capture retains large low-detail areas. Neither fail
 preparation entered its motion phase. This increment does not establish industrial
 navigation readiness or a controlled speedup. Test-owned resources are closed,
 manual service stays running, server 49 is unchanged, and P0–P4 remain incomplete.
+
+### GPU resource progress during texture transitions (ABI 20 unchanged)
+
+Fades and pending terrain handoffs now share the existing 16ms resource
+coalescing window when the current camera is already presented. New camera/model
+versions, explicit draws and ready geometry groups retain priority. This avoids
+inserting full old-terrain draws before uploads needed to finish a transition;
+one GPU fence, upload limits, memory budgets and quality targets are unchanged.
+The window is not a hard limit on GPU completion time. Deterministic lifecycle
+tests and an actual WebGL2 pixel/fence test cover this arbitration; the old
+renderer fails the new regression.
+
+Evidence: `viewer_verify_output/gpu_progress_20261012/`. Desktop baseline,
+native/Wasm, source/minified contracts, package consumers and 26 planar checks
+pass without compiler warnings. Unchanged C++ builds are reused. Core size is
+523,864/524,288 bytes; Wasm remains 189,099 bytes. Full release remains failed:
+140/142 recorded Web checks pass, heap plateau grows 196,608 bytes on the second
+lap, and later sections do not execute. Successful packaging is not acceptance.
+
+Local 18766 is updated. Flight/roam preparation takes 26.31/8.61s and post-motion
+settlement 2.60/3.45s, with terrain publication and zero sampled blanks/missing
+coverage. Both endpoints meet the imagery target; the flight start is terrain-
+budget limited. Camera-to-submit P95 is 337.5/74.7ms under software GL. Oblique
+preparation fails at 30.00s before motion: work is idle and target images are all
+available, but the capacity-limited cut reaches 2.883px rather than 1.25px.
+It has 51,214 measurement regions and 134 selected textures, with the shared
+ledger near its limit. These live runs are not a controlled speed comparison.
+Quality allocation, retirement ownership, heap plateau and full P0–P4 acceptance
+remain open. All test-owned resources are closed; the manual service stays
+running and server 49 is unchanged.

@@ -4071,3 +4071,51 @@ All test automation, browsers, profiles and temporary services are closed; the
 manual background service remains active with linger. No server-49 deployment
 occurred. Joint replacement admission, upload/retirement progress, heap plateau
 and P0–P4 acceptance remain open.
+
+
+### Resource progress while fading or awaiting terrain handoff
+
+Resource coalescing previously required both a submitted candidate sequence and
+no active fade. A pending handoff or transition therefore repeatedly put full
+terrain draws ahead of bounded uploads needed for that same operation. The prior
+oblique trace recorded 172ms draw-wait P95 versus 16ms resource-wait P95. Partition
+CPU work already overlaps one in-flight upload; widening that queue is not the
+first remedy for this submission ordering.
+
+A presented camera now permits the existing 16ms resource window through fades
+and pending handoffs. New camera/model versions, explicit draws, and newly ready
+geometry groups keep presentation priority. Ready geometry can release old owners.
+At the deadline, drawing takes the next opportunity after the one pending GPU
+submission completes; this does not impose a 16ms hard driver/GPU time limit.
+Upload, memory and quality budgets are unchanged; ABI 20 and Worker v14 remain.
+
+Deterministic tests cover held candidates, active fades, deadlines, camera and
+mesh changes, validation cost, context loss and destruction. An actual WebGL2
+fixture tests red-to-blue coarse fading during unrelated resource uploads. Its
+controlled display clock preserves expected half-way, deadline and final pixels,
+with one live fence and complete teardown. The fixture runs before the main
+runtime, uses only generated images, and restores the clock on failure. Evidence
+is in `viewer_verify_output/gpu_progress_20261012/`. Single-draw GPU cost, joint
+replacement admission, active measurement memory and full P0–P4 remain open.
+
+The complete desktop baseline (unchanged C++ build reused), native/Wasm and
+source/minified contracts, packaging, and 26 planar checks pass with no compiler
+warnings. The actual WebGL fade check passes. Full release still fails heap
+plateau: 140/142 recorded Web checks pass, second-lap peak grows 196,608 bytes,
+and later sections do not run. Core size is 523,864/524,288 bytes; Wasm remains
+189,099 bytes with ABI 20.
+
+Local service 18766 serves matching final assets. Flight and roam pass bounded
+navigation checks: preparation takes 26.31/8.61s and post-motion settlement
+2.60/3.45s, with terrain publication and zero sampled blanks/missing coverage.
+Flight preparation is terrain-budget limited. Software-GL camera-to-submit P95
+is 337.5/74.7ms; neither this nor sampled coverage proves smooth navigation.
+Oblique preparation still times out at 30.00s before motion. Its terminal state
+now has no partition, upload, GPU or request work and no missing target images:
+51,214 measurement regions select 134 textures at 2.883px rather than 1.25px,
+with terrain/texture budget limitations. Accounted memory is 176,111,664 of
+176,160,768 bytes, including 2,831,400 retired bytes. This terminal failure is
+not an unfinished image download. Fixed-snapshot quality/allocation and ownership
+analysis is still required; these individual live runs are not a controlled
+performance comparison. All test-owned resources are closed, manual service
+remains, and no server-49 deployment occurred.

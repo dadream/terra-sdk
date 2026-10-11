@@ -1964,13 +1964,14 @@ class TerraWebGlRenderer {
     // Uploaded geometry is preparation, not necessarily a changed display.
     // Evaluate complete boundary groups (and start their required partitions)
     // without putting another draw of the old cut ahead of every upload batch.
+    let geometryChanged = false
     if (this.geometryPublicationPending) {
       this.geometryPublicationPending = false
       const previous = this.displaySurface
       this.promoteCurrentSurfaceIfReady()
       const surface = this.localReplacementSurface()
-      if (previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface)
-        this.renderRequested = true
+      geometryChanged = previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface
+      if (geometryChanged) this.renderRequested = true
       if (this.partitionPublication.advance()) this.renderRequested = true
     }
     if (!this.renderRequested) {
@@ -1979,11 +1980,13 @@ class TerraWebGlRenderer {
     }
     // Coalesce resource-only changes for at most one display interval. Uploads
     // can complete several local groups without each group putting another
-    // full terrain draw ahead of the remaining uploads. Camera changes, mesh
-    // publication and running fades keep priority; there is still one fence.
-    if (!force && this.asyncGpu && this.resourcesRequested &&
-        this.presentedCameraVersion === this.cameraVersion &&
-        this.submittedSequence === this.current.frame.sequence && !this.presentation.active) {
+    // full terrain draw ahead of the remaining uploads. A waiting mesh handoff
+    // and running fades share this bounded window: neither may block uploads
+    // needed to finish that handoff or transition. New camera/mesh versions,
+    // ready geometry groups and explicit redraws keep priority; there is still
+    // one fence. Publishing ready geometry can release old resource owners.
+    if (!force && !geometryChanged && this.asyncGpu && this.resourcesRequested &&
+        this.presentedCameraVersion === this.cameraVersion) {
       if (this.resourcePresentationDeadline === undefined) this.resourcePresentationDeadline = startedAt + 16
       if (monotonicNow() < this.resourcePresentationDeadline) {
         this.updateGpuResources()

@@ -1097,6 +1097,8 @@
       'WebAssembly global is available')
     installBrowserCanvasAdapter()
     const wasm = await instantiateWasm()
+    const gpuProgress = await window.verifyGpuProgress(sdk)
+    check('gpu_progress_during_fade', gpuProgress.maximumFences === 1, JSON.stringify(gpuProgress))
     viewer = await sdk.viewer.TerraViewer.create({
       mode: 'globe',
       canvas,
