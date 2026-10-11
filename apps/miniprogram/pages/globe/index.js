@@ -1,5 +1,5 @@
 const runtimeConfig = require('../../config/runtime')
-const { TerraViewer } = require('../../vendor/terra/adapters/webgl/terra_viewer')
+const { TerraViewer } = require('../../vendor/terra/adapters/miniprogram/terra_viewer')
 const imageryProfiles = require('../../vendor/terra/sdk/js/imagery/terra_imagery_profiles')
 const { createCloudbaseRequest } = require(
   '../../vendor/terra/adapters/miniprogram/terra_cloudbase_transport')

@@ -111,9 +111,12 @@ The active SDK JavaScript sources live in `sdk/js/`, grouped into portable
 `api`, `core`, `camera`, `diagnostics`, `imagery`, `interaction`, `math`, `resources`, `runtime`,
 and `terrain` modules.
 These modules may depend only on other portable SDK modules. The public facade
-accepts a runtime factory; `adapters/webgl/terra_viewer.js` composes the default
-Wasm/WebGL runtime. Platform integration belongs to `adapters/wasm/`,
-`adapters/webgl/`, and `adapters/miniprogram/`. The Wasm ABI reader is independent
+accepts a runtime factory; `adapters/browser/terra_viewer.js` and
+`adapters/miniprogram/terra_viewer.js` compose the appropriate Wasm/WebGL runtime.
+The browser entry supplies Worker creation; the shared runtime owns its lifecycle
+and recovery without importing the browser client. Platform integration belongs
+to `adapters/browser/`, `adapters/wasm/`, `adapters/webgl/`, and
+`adapters/miniprogram/`. The Wasm ABI reader is independent
 of the UI runtime. A Worker bundle contains only its transitive computation and
 data dependencies, never a renderer or viewer.
 
@@ -2211,3 +2214,61 @@ artifacts and remains active with linger enabled. Test browsers, temporary clien
 containers, profiles and display were closed and checked through the local control
 plane. No service was deployed to 49. Evidence, including the first failures:
 `viewer_verify_output/replacement_plan_20261011_0818/`. P0–P4 remain open.
+
+## Platform entry dependency separation (2026-10-11)
+
+The former combined facade pulled `TerrainWorkerClient` and the browser protocol
+into Mini Program through the shared runtime, even though that host uses direct
+Wasm. Browser and Mini Program now have explicit entries under their adapter
+directories. Browser creation supplies the Worker factory; runtime initialization,
+partition routing and imagery planning use one consistent capability decision.
+Injected direct ABIs take precedence over Worker URL options. Worker failures
+still use the shared bounded recovery path and the same injected factory.
+
+The combined package's CommonJS `main` selects the Mini Program entry; its
+`browser` field and generated browser bundle select the browser entry. Mini
+Program staging removes browser-only modules and the retired combined generated
+entry. The complete distribution retains both entries and the standalone Worker.
+Dependency tests load an isolated staged package, verify that its actual files
+equal the core size manifest and check that the Mini Program import does not load
+Worker client/protocol modules. No old entry wrapper or duplicate runtime is kept.
+
+The actual 36-module Mini Program graph plus unchanged Wasm is 515,710 bytes,
+8,519 bytes below the previous increment and 8,578 bytes below the unchanged
+512 KiB gate. The complete multi-platform payload is 657,705 bytes and the
+standalone Worker remains 109,063 bytes. This is a dependency boundary improvement,
+not a terrain/imagery scheduling optimization; native/shared quota negotiation and
+production by dependency groups remain the next P1 work.
+
+The full baseline passed with 16 native CTests, 28 SDK tests and zero compiler
+warnings. Release verification passed installed consumers and all 181 browser
+checks in 189.463 seconds, including Worker execution, failure display retention,
+reconstruction and resumed publication. Source and distributed runtime suites
+both reached their completion messages. The local sandbox could not spawn the
+isolated Node consumer (`EPERM`); that unchanged contract passed in the canonical
+build container. No test limits or numerical references changed.
+
+The local service was rebuilt and its served browser, Worker and Wasm hashes
+matched the verified inputs. The bounded live replay observed 52 metadata plans,
+51 credited boundary operations/materializations, one capacity cancellation and
+no pending plan. All 289 managed-payload samples remained within budget, with
+zero blank/missing state samples or allocation/retention/refresh errors. The
+one-byte native-cap refusal and dependent reclamation tests preserved display.
+Selection caught up in 1.947 seconds and imagery converged in another 17.158
+seconds to 1.24914px; terrain remained budget-limited.
+
+Latency remains an open requirement. Roam/flight/oblique camera-to-submit P95 was
+58/34.8/111ms; flight maximum was 1,064.4ms and GPU completion-observation wait
+peaked at 1,059.9ms. Oblique handoff wait reached 4.856 seconds. Boundary-operation
+wall time had a 71.3ms median and 607ms maximum. Resource timings recorded 26 known
+terrain HTTP errors among 619 requests (one unknown), and no known imagery errors
+among 234 requests (three unknown). These adaptive, software-GL runs are not a
+controlled performance comparison; neither their passing state assertions nor
+their final image proves smooth interaction. Single-frame work, local production
+and genuine device acceptance remain required.
+
+Control-plane verification confirmed the manual service active with linger and
+no test-owned browser, container, profile, client or temporary display remaining.
+No deployment to 49 occurred. Evidence:
+`viewer_verify_output/platform_entries_20261011_0924/`. The full P0–P4 objective
+remains active.

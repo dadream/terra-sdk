@@ -3,7 +3,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const vm = require('vm')
-const { moduleGraph, browserExports, workerExports, browserBundle, workerBundle, stageModules } = require('../../scripts/sdk_modules')
+const { moduleGraph, browserExports, workerExports, miniprogramEntries, browserBundle, workerBundle, stageModules } = require('../../scripts/sdk_modules')
 const root = path.resolve(__dirname, '../..')
 const worker = moduleGraph(root, workerExports)
 assert(!Array.from(worker.keys()).some(name => name.includes('webgl') || name.includes('globe_runtime') || name.includes('terra_viewer')),
@@ -11,6 +11,12 @@ assert(!Array.from(worker.keys()).some(name => name.includes('webgl') || name.in
 const browserScope = {}
 vm.runInNewContext(browserBundle(root), { self: browserScope })
 assert(!moduleGraph(root, browserExports).has(workerExports.worker), 'The UI bundle includes Worker execution')
+const miniGraph = moduleGraph(root, miniprogramEntries)
+assert(!Array.from(miniGraph.keys()).some(file => file.startsWith('adapters/browser/') ||
+  /terra_worker_|worker_protocol/.test(file)), 'Mini Program includes browser Worker code')
+assert(miniGraph.has('adapters/wasm/terra_abi.js'), 'Mini Program lost direct Wasm execution')
+assert(moduleGraph(root, browserExports).has('adapters/wasm/terra_worker_client.js'),
+  'Browser entry lost Worker execution and recovery')
 assert.strictEqual(typeof browserScope.TerraWebSdk.viewer.TerraViewer.create, 'function')
 const workerScope = { postMessage() {} }
 vm.runInNewContext(workerBundle(root), { self: workerScope })
@@ -27,6 +33,9 @@ function removeTree(directory) {
 }
 try {
   stageModules(root, temporary)
+  const metadata = JSON.parse(fs.readFileSync(path.join(temporary, 'package.json')))
+  assert.strictEqual(metadata.main, miniprogramEntries.viewer)
+  assert.strictEqual(metadata.browser, browserExports.viewer)
   const distributedWorker = {postMessage() {}}
   vm.runInNewContext(fs.readFileSync(path.join(temporary, 'terra_worker.js'), 'utf8'), {self: distributedWorker})
   assert.strictEqual(typeof distributedWorker.onmessage, 'function')
@@ -37,6 +46,8 @@ try {
   for (const file of Object.keys(require.cache)) {
     if (!loadedBefore.has(file)) {
       assert(file.startsWith(temporary + path.sep), 'Distributed package must not import repository files: ' + file)
+      assert(!/adapters\/browser|terra_worker_|worker_protocol/.test(file),
+        'Default Mini Program package entry imported browser dependencies')
       delete require.cache[file]
     }
   }
@@ -50,7 +61,14 @@ try {
   })
   assert.deepStrictEqual(listJs(path.join(temporary, 'sdk')).concat(listJs(path.join(temporary, 'adapters'))).sort(), coreFiles.sort(),
     'Core size manifest differs from the actual staged Mini Program graph')
-  assert.strictEqual(typeof require(temporary).TerraViewer.create, 'function')
+  // Node caches package main resolution. Inspect the restaged platform in a
+  // fresh consumer so a previous all-platform load cannot hide a wrong entry.
+  require('child_process').execFileSync(process.execPath, ['-e', `
+    const assert = require('assert')
+    const sdk = require(process.argv[1])
+    assert.strictEqual(typeof sdk.TerraViewer.create, 'function')
+    assert(!Object.keys(require.cache).some(file => /adapters\\/browser|terra_worker_|worker_protocol/.test(file)))
+  `, temporary])
   fs.writeFileSync(path.join(temporary, 'sdk/js/forbidden.js'), "require('../../adapters/webgl/terra_webgl_renderer')")
   assert.throws(() => moduleGraph(temporary, { invalid: 'sdk/js/forbidden.js' }), /Portable SDK must not depend on adapters/)
 } finally { removeTree(temporary) }

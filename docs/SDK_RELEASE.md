@@ -146,6 +146,17 @@ Worker and the complete multi-platform JS/Wasm payload; these are not hidden in
 the Mini Program core measurement. The browser gate executes the distributed,
 minified Worker asset.
 
+The CommonJS package `main` is the Mini Program entry in
+`adapters/miniprogram/terra_viewer.js`; it uses direct Wasm and does not import the
+browser Worker client or its protocol. The combined package's `browser` field
+selects `adapters/browser/terra_viewer.js`, which supplies Worker creation and
+recovery to the shared runtime. The generated browser bundle selects that same
+entry explicitly. Low-level runtime consumers that request Worker execution must
+supply its `createWorker` factory; normal browser facade consumers need no extra
+configuration. Mini Program staging removes browser-only modules, while the
+combined distribution retains both entries and the standalone Worker. The size
+manifest measures the complete transitive graph of the actual Mini Program entry.
+
 ## Cache And Network Policy
 
 The runtime bounds terrain, decoded geometry, texture, and GPU caches and

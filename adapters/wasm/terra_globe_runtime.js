@@ -379,6 +379,9 @@ class TerraGlobeRuntime {
   }
 
   async initialize() {
+    this.workerEnabled = Boolean(this.options.abi ? this.options.abi.isWorker :
+      this.options.workerUrl && this.options.createWorker &&
+      (this.options.workerFactory || typeof Worker !== 'undefined'))
     const rawManifest = this.options.manifest || await this.fetchManifest()
     this.manifest = this.validateRuntimeManifest(rawManifest)
     const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
@@ -402,9 +405,7 @@ class TerraGlobeRuntime {
       onSurfaceSubmitted: (surface, partial) => {
         if (partial) this.meshReceipts.retain(surface.frame.sequence, surface.draws)
       },
-      createPartitionTask: (this.options.workerUrl &&
-        (this.options.workerFactory || typeof Worker !== 'undefined')) ||
-        (this.options.abi && this.options.abi.isWorker)
+      createPartitionTask: this.workerEnabled
         ? (resourceId, cells, geometry, maximumBytes) => {
           let task, cancelled = false
           const local = () => {
@@ -427,9 +428,7 @@ class TerraGlobeRuntime {
       geometryCacheBytes: this.budget.geometryCacheBytes,
       partitionCacheBytes: this.budget.partitionCacheBytes,
       managedResources: true,
-      workerPlanning: Boolean(this.options.workerUrl &&
-        (this.options.workerFactory || typeof Worker !== 'undefined') ||
-        this.options.abi && this.options.abi.isWorker),
+      workerPlanning: this.workerEnabled,
       fetchTextures: this.options.fetchTextures,
       textureCacheBytes: this.budget.textureCacheBytes,
       maximumTextureEntries: this.budget.maximumTextureEntries,
@@ -468,8 +467,7 @@ class TerraGlobeRuntime {
     this.renderer.resize(this.budget.physicalWidth, this.budget.physicalHeight)
     if (this.options.abi) {
       this.abi = this.options.abi
-    } else if (this.options.workerUrl &&
-        (this.options.workerFactory || typeof Worker !== 'undefined')) {
+    } else if (this.workerEnabled) {
       this.abi = await this.createWorker()
     } else {
       const module = this.options.terraModule || (this.options.wasmUrl
@@ -491,7 +489,7 @@ class TerraGlobeRuntime {
   }
 
   createWorker(wasmBytes) {
-    return require('./terra_worker_client').TerrainWorkerClient.create({
+    return this.options.createWorker({
       workerUrl: this.options.workerUrl, wasmUrl: this.options.wasmUrl,
       workerFactory: this.options.workerFactory,
       workerTimeoutMs: this.options.workerTimeoutMs,

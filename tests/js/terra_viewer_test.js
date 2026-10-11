@@ -1,7 +1,7 @@
 const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
 const assert = require('assert')
 
-const viewerModule = require('../../adapters/webgl/terra_viewer')
+const viewerModule = require('../../adapters/browser/terra_viewer')
 
 function identityWithDepthScale() {
   return new Float64Array([
@@ -395,6 +395,18 @@ async function testResidentQueries() {
 }
 
 async function main() {
+  // The same facade can be installed in both hosts. Only the browser entry
+  // supplies the Worker constructor; custom runtime factories see that policy.
+  const mini = require('../../adapters/miniprogram/terra_viewer')
+  const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
+  for (const entry of [viewerModule, mini]) {
+    let configuration
+    const viewer = await entry.TerraViewer.create({mode: 'planar',
+      createRuntime: async options => { configuration = options; return new FakePlanarRuntime() }})
+    assert.strictEqual(configuration.createWorker,
+      entry === viewerModule ? TerrainWorkerClient.create : undefined)
+    viewer.destroy()
+  }
   await testResidentQueries()
   testProjectionHelpers()
   testPoisRouteAndSurface()

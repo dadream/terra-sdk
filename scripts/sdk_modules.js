@@ -2,7 +2,7 @@ const fs = require('fs')
 const path = require('path')
 
 const browserExports = Object.freeze({
-  viewer: 'adapters/webgl/terra_viewer.js',
+  viewer: 'adapters/browser/terra_viewer.js',
   wasm: 'adapters/wasm/terra_wasm.js',
   runtime: 'adapters/wasm/terra_globe_runtime.js',
   webgl: 'adapters/webgl/terra_webgl_renderer.js',
@@ -11,6 +11,7 @@ const browserExports = Object.freeze({
 })
 const workerExports = Object.freeze({ worker: 'adapters/wasm/terra_worker_host.js' })
 const miniprogramEntries = Object.freeze(Object.assign({}, browserExports, {
+  viewer: 'adapters/miniprogram/terra_viewer.js',
   interaction: 'adapters/miniprogram/terra_miniprogram_interaction.js',
   transport: 'adapters/miniprogram/terra_cloudbase_transport.js'
 }))
@@ -72,16 +73,22 @@ function workerBundle(root) {
 
 function stageModules(root, output, platform = 'all') {
   if (!['all', 'miniprogram'].includes(platform)) throw new Error('Unknown SDK platform')
-  const entries = platform === 'all' ? Object.assign({}, miniprogramEntries, workerExports) : miniprogramEntries
+  const allEntries = Object.assign({}, browserExports, workerExports,
+    { miniprogram: miniprogramEntries.viewer,
+      interaction: miniprogramEntries.interaction, transport: miniprogramEntries.transport })
+  const entries = platform === 'all' ? allEntries : miniprogramEntries
   const files = Array.from(moduleGraph(root, entries).keys()).concat('sdk/js/api/terra_viewer.d.ts')
   // These generated files were owned by the former combined platform graph.
   // Remove only its excluded modules when staging the actual Mini Program app.
   if (platform === 'miniprogram') {
-    for (const file of moduleGraph(root, Object.assign({}, miniprogramEntries, workerExports)).keys()) {
+    for (const file of moduleGraph(root, allEntries).keys()) {
       const destination = path.join(output, file)
       if (!files.includes(file) && fs.existsSync(destination)) fs.unlinkSync(destination)
     }
   }
+  // Retire the former combined generated entry after the source split.
+  const formerEntry = path.join(output, 'adapters/webgl/terra_viewer.js')
+  if (fs.existsSync(formerEntry)) fs.unlinkSync(formerEntry)
   for (const file of files) {
     const destination = path.join(output, file)
     fs.mkdirSync(path.dirname(destination), { recursive: true })
@@ -89,7 +96,8 @@ function stageModules(root, output, platform = 'all') {
   }
   const version = /project\(TerraSdk VERSION ([^ )]+)/.exec(fs.readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8'))[1]
   fs.writeFileSync(path.join(output, 'package.json'), JSON.stringify({
-    name: '@terra/sdk', version, main: browserExports.viewer,
+    name: '@terra/sdk', version, main: miniprogramEntries.viewer,
+    browser: platform === 'all' ? browserExports.viewer : undefined,
     types: 'sdk/js/api/terra_viewer.d.ts', license: 'SEE LICENSE IN licenses/LICENSE'
   }, null, 2) + '\n')
   if (platform === 'all') fs.writeFileSync(path.join(output, 'terra_worker.js'), workerBundle(root))
