@@ -38,73 +38,28 @@ void (async function () {
     const reports = [], result = document.createElement('pre')
     result.id = 'navigation-evidence'; result.hidden = true
     document.body.appendChild(result)
-    for (const name of ['roam', 'flight', 'oblique']) {
+    const selected = new URLSearchParams(location.search).get('testScenario')
+    const names = selected ? [selected] : ['roam', 'flight', 'oblique']
+    for (const name of names) {
       document.getElementById('scenario-name').value = name
       const report = await demo.runScenario(name)
       reports.push(report)
-      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v2', reports})
+      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v3', reports})
+      if (!report || report.schema !== 'terra.navigation-evidence.v3' || report.status !== 'complete' ||
+          report.preparation.status !== 'stable' || report.settlement.status !== 'stable' ||
+          !report.preparation.final.quality.targetMet || !report.settlement.final.quality.targetMet ||
+          report.preparation.final.gpu.pending || report.settlement.final.gpu.pending ||
+          JSON.stringify(report.finalView) !== JSON.stringify(report.settlement.final.view)) {
+        throw new Error(name + ': endpoint conditioning failed')
+      }
       if (!report || report.blankSamples || report.missingSamples ||
           report.performance.runtime.frameCoordinator.submit.count < 4) throw new Error(name + ': deployed navigation coverage failed')
       if (!report.performance.runtime.fullUpdate.count || !report.terrainPublicationCount || !report.terrainMeshChangeCount) {
         throw new Error(name + ': terrain updates starved during deployed navigation')
       }
     }
-    const settleStarted = performance.now(), settleDeadline = settleStarted + 10000
-    const settleSamples = []
-    let finalState, selectionCaughtUp = false
-    do {
-      await wait(100)
-      finalState = demo.viewer.getState()
-      const selection = finalState.terrainSelection
-      selectionCaughtUp = finalState.renderer.quality.terrainSelectionCurrent &&
-        selection.presentedViewRevision === selection.desiredViewRevision
-      if (!settleSamples.length || performance.now() - settleStarted - settleSamples[settleSamples.length - 1].timeMs >= 500) {
-        const runtime = demo.viewer.runtime
-        settleSamples.push({timeMs: performance.now() - settleStarted, selection,
-          handoff: finalState.renderer.transition.handoff,
-          partitions: finalState.renderer.transition.partitions,
-          gpuSubmission: finalState.renderer.transition.gpuSubmission,
-          resourceMemory: finalState.resourceMemory,
-          textureReservations: finalState.renderer.textures.reservedBytes,
-          resources: finalState.resources, error: finalState.error,
-          refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
-          candidateSequence: runtime.meshFrames.candidate && runtime.meshFrames.candidate.frame.sequence,
-          workerPending: Array.from(runtime.abi.pending || [], ([id, job]) => ({id, type: job.type}))})
-      }
-    } while (!selectionCaughtUp && performance.now() < settleDeadline)
-    result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v2', reports,
-      finalSelection: finalState.terrainSelection, finalQuality: finalState.renderer.quality,
-      settleDurationMs: performance.now() - settleStarted, settleSamples, finalState})
-    if (!selectionCaughtUp) throw new Error('Stopped camera selection did not catch up')
-    const selectionDurationMs = performance.now() - settleStarted
-    const convergenceStarted = performance.now(), convergenceDeadline = convergenceStarted + 20000
-    const convergenceSamples = []
-    let stableSamples = 0
-    do {
-      await wait(200)
-      finalState = demo.viewer.getState()
-      const runtime = demo.viewer.runtime, renderer = finalState.renderer
-      const quality = renderer.quality, selection = finalState.terrainSelection
-      const measured = Number.isFinite(quality.resolvedMaxPixelError)
-      const admitted = quality.state === 'limited' && quality.limitationReasons.length > 0 &&
-        measured && quality.resolvedMaxPixelError <= quality.feasiblePixelError * 1.001
-      const converged = quality.covered && quality.quiescent && measured &&
-        (quality.ready || admitted) && selection.presentedViewRevision === selection.desiredViewRevision &&
-        !runtime.refreshing && !runtime.meshFrames.candidate && !finalState.error
-      stableSamples = converged ? stableSamples + 1 : 0
-      convergenceSamples.push({timeMs: performance.now() - convergenceStarted, selection, quality,
-        textures: renderer.textures, handoff: renderer.transition.handoff,
-        partitions: renderer.transition.partitions, resources: finalState.resources,
-        gpuSubmission: renderer.transition.gpuSubmission,
-        resourceMemory: finalState.resourceMemory,
-        terrain: finalState.terrain, terrainProgress: finalState.terrainProgress,
-        refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
-        workerPending: Array.from(runtime.abi.pending || [], ([id, job]) => ({id, type: job.type}))})
-      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v2', reports,
-        finalSelection: selection, finalQuality: quality, settleDurationMs: selectionDurationMs, settleSamples,
-        convergenceDurationMs: performance.now() - convergenceStarted, convergenceSamples, finalState})
-    } while (stableSamples < 2 && performance.now() < convergenceDeadline)
-    if (stableSamples < 2) throw new Error('Stopped camera imagery did not converge')
+    result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v3', reports,
+      endpointObservedBeforeRestore: true, comparison: 'live network and retained caches; not a fixed-workload benchmark'})
     const panel = document.getElementById('scenario-controls')
     if (panel.hidden || document.getElementById('scenario-report').disabled) throw new Error('Scenario controls did not complete')
     demo.viewer.pause()
@@ -116,7 +71,11 @@ void (async function () {
       const runtime = demo.viewer.runtime, renderer = runtime && runtime.renderer
       const details = document.createElement('pre')
       details.id = 'navigation-failure'; details.hidden = true
-      details.textContent = JSON.stringify({state: demo.viewer.getState(), runtime: runtime && {
+      details.textContent = JSON.stringify({report: error.report || null,
+        failureReportAvailable: !document.getElementById('scenario-report').disabled,
+        controlsIdle: !document.getElementById('scenario-run').disabled && document.getElementById('scenario-stop').disabled,
+        phaseLabel: (document.getElementById('scenario-status') || {}).textContent,
+        state: demo.viewer.getState(), runtime: runtime && {
         refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
         interactionActive: runtime.interactionActive, cameraPreviewDirty: runtime.cameraPreviewDirty,
         presentingSequence: runtime.presentingSequence,

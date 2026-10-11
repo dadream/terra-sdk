@@ -3287,3 +3287,72 @@ publication/upload/draw latency remain necessary. After 18.450s stopped, imagery
 reached 1.242px, while terrain stayed budget-limited and overall ready was false.
 The accounted peak was 176,159,529 of 176,160,768 bytes without over-budget
 charges; unmanaged allocations remain additional.
+
+## Conditioned navigation evidence (2026-10-11)
+
+The public demo trajectory helper previously set the start pose and immediately
+reset metrics/start motion. Inherited terrain, upload and GPU work consequently
+entered motion timings. It also restored the original view before the external
+driver observed convergence, so that observation did not describe the trajectory
+endpoint. Earlier restored-view observations must not be interpreted as flight
+endpoint acceptance.
+
+`apps/site/demo/navigation_scenarios.js` now emits
+`terra.navigation-evidence.v3` with preparation, motion and settlement phases.
+Each stationary phase has a 30-second default bound and requires 250ms of stable
+sampling: visible submitted coverage, imagery target met, current terrain/view
+revisions, no pending mesh/priority work or terrain requests, presented handoff,
+empty UV work, completed GPU submission and idle frame coordinator. Stability
+tracks both the pose and immutable presented model/sequence. Terrain limited by
+capacity can be idle, but retains `targetReady=false` and limitation reasons.
+Readiness and stable scheduling are distinct claims.
+
+Only a prepared start resets diagnostics and publication counters. Motion stores
+its own snapshot; settlement observes the actual endpoint before optional view
+restoration. `performanceAfterSettlement` is cumulative motion plus settlement,
+not a settlement-only interval. The metric rings still expose recent-window
+percentiles with `count` and `windowCount`; they are not whole-run percentiles
+when the ring truncates. Live network and retained caches remain variable. This
+fixes phase contamination, not fixed-workload benchmark reproducibility.
+
+Phase reports retain bounded state samples and explicit pending reasons. Timeout,
+configuration change, stalled display clock and cancellation reject with a report;
+the demo restores controls and permits its download. Per-phase frame/timer/abort
+handles are released on every exit, and stale callbacks cannot restart sampling.
+No scenario runs without an explicit user action or injected test driver.
+
+Bounded diagnostics exposed preparation exceeding 30 seconds. Model revisions
+continued to advance, while successive measurement/partition/handoff rounds each
+consumed seconds. This suggests serial per-model publication costs; it does not
+prove a permanent deadlock or identify a single stalled measurement cursor. Raw
+failures and bounded worker progress are retained under
+`viewer_verify_output/navigation_phases_20261011/`. Scene acceptance remains
+open; the condition is not relaxed to make existing behavior pass. Next work must
+separate readily drawable terrain coverage from fine imagery preparation and
+measure publication-to-presentation stages against controlled data/workloads.
+
+The full CMake/desktop baseline passed, reusing the unchanged root build; focused
+phase tests and 26 planar checks passed with no compiler warnings. The SDK Web
+release gate failed after 149 passing checks, before entering the navigation
+helper: reset-frame readback timed out with complete coverage, `texture-budget`
+and 1.57588px imagery error against the 1.25px target. This is a separate failed
+acceptance result, retained as `release_failure.json`/`.html`; it is not reported
+as a successful release, nor retried with a relaxed target. The SDK/Wasm sources
+and ABI 17 binary are unchanged by this verification-tool increment.
+
+Local service 18766 was rebuilt with all six checked script/binary assets matching
+the worktree. The deployed roam prepared in 24.767s, ran 8.002s and settled at its
+actual endpoint in 9.160s (1.22461px); both endpoints reported target ready and
+motion sampled zero blanks/missing tiles. Flight preparation failed at 30.090s,
+so flight motion and the subsequent oblique test did not run. Its planned cut
+was texture-limited to 1.38468px, while displayed error was 243.197px with 70
+ancestor fallbacks and 12 capacity-blocked groups. Target allowance alone does
+not explain that large displayed deficit. Group progress, resource holds and
+retirement/reclamation require further diagnosis alongside per-model work.
+
+Failure report download availability, phase text and restored idle controls were
+verified. The final screenshot is taken after restoration and is not an endpoint
+oracle; use the captured phase state. Cleanup found no owned browsers, containers,
+automation, profiles or temporary display. Manual service PID 2540081 remains
+active with linger enabled. Deployment of the verification tool succeeded;
+neither the release gate nor the full live-navigation acceptance passed.

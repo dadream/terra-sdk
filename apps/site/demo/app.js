@@ -22,6 +22,7 @@
     scenarioRun: document.getElementById('scenario-run'),
     scenarioStop: document.getElementById('scenario-stop'),
     scenarioReport: document.getElementById('scenario-report'),
+    scenarioStatus: document.getElementById('scenario-status'),
     error: document.getElementById('error-banner'),
     imagery: document.getElementById('imagery-profile'),
     reset: document.getElementById('reset-view'),
@@ -62,6 +63,7 @@
   }
 
   function updateStaticLabels() {
+    if (state.scenarioPhase) elements.scenarioStatus.textContent = text('demo.scenario.' + state.scenarioPhase)
     elements.mode.textContent = isGlobe
       ? text('demo.globe') : text('demo.planar')
     const resetLabel = text(isGlobe ? 'demo.globe' : 'demo.reset')
@@ -539,11 +541,23 @@
     state.scenarioController = controller
     elements.scenarioRun.disabled = true
     elements.scenarioStop.disabled = false
+    elements.scenarioReport.disabled = true
+    state.scenarioResult = null
     try {
-      const report = await window.TerraNavigationScenarios.run(state.viewer, name, { signal: controller.signal })
+      const report = await window.TerraNavigationScenarios.run(state.viewer, name, {
+        signal: controller.signal,
+        onPhase(phase) {
+          state.scenarioPhase = phase
+          elements.scenarioStatus.textContent = text('demo.scenario.' + phase)
+        }
+      })
       state.scenarioResult = report
       elements.scenarioReport.disabled = false
       return report
+    } catch (error) {
+      state.scenarioResult = error.report || null
+      elements.scenarioReport.disabled = !state.scenarioResult
+      throw error
     } finally {
       state.scenarioController = null
       elements.scenarioRun.disabled = false
