@@ -1,3 +1,4 @@
+const partitionSurface = require('./reference/partition_surface')
 const assert = require('assert')
 const plan = require('../../sdk/js/terrain/terra_surface_plan')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
@@ -93,7 +94,7 @@ assert(localError>900 && localError<1000,
 const cells=[]
 for(let y=0;y<4;y++) for(let x=0;x<4;x++) cells.push({key:x+'/'+y,
   bounds:{minimumU:x/4,maximumU:(x+1)/4,minimumV:y/4,maximumV:(y+1)/4}})
-const parts=plan.partitionSurface(model,cells)
+const parts=partitionSurface(model,cells)
 const cachedBefore = plan.partitionCacheStats()
 const uvPlan = plan.createUvPartitionPlanTask(uv, model.faces, cells)
 let uvResult
@@ -150,11 +151,11 @@ parts.forEach(part=>{
     j=>[uv[2*j],uv[2*j+1]]))
 })
 assert(Math.abs(area-1)<1e-8,'Partitions must cover the original domain exactly once')
-const whole=plan.partitionSurface(model,[{key:'whole',
+const whole=partitionSurface(model,[{key:'whole',
   bounds:{minimumU:0,maximumU:1,minimumV:0,maximumV:1}}])[0]
 assert.strictEqual(whole.positions.length,0,'Interior triangles must reuse existing vertices')
 assert.strictEqual(whole.indices.length,6)
-assert.deepStrictEqual(plan.partitionSurface(Object.assign({},model,{blocks:null}),cells),parts,
+assert.deepStrictEqual(partitionSurface(Object.assign({},model,{blocks:null}),cells),parts,
   'UV spatial filtering changed the exact clipped topology')
 const triangular = plan.prepareSurface(positions, uv, indices, 0, 3)
 assert.strictEqual(plan.intersectsCell(triangular.hull, 0.75, 0.75, 1, 1), false,

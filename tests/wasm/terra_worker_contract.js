@@ -1,3 +1,4 @@
+const partitionSurface = require('../js/reference/partition_surface')
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
@@ -193,7 +194,7 @@ async function main() {
       { key: 'left', bounds: { minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 1 } },
       { key: 'right', bounds: { minimumU: 0.5, maximumU: 1, minimumV: 0, maximumV: 1 } }
     ]
-    const expectedParts = surfacePlan.partitionSurface(resource.model, cells)
+    const expectedParts = partitionSurface(resource.model, cells)
     const costs = await client.createPartitionPlanTask(resource.resourceId, cells).promise
     assert.deepStrictEqual(costs, cells.map(cell => {
       const part = expectedParts.find(part => part.cell.key === cell.key)

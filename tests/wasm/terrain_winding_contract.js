@@ -1,3 +1,4 @@
+const partitionSurface = require('../js/reference/partition_surface')
 const assert = require('assert')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 
@@ -33,7 +34,7 @@ module.exports = function terrainWinding(abi, globe) {
     const b = model.bounds, width=b.maximumU-b.minimumU, height=b.maximumV-b.minimumV
     const cells=[{key:'winding',bounds:{minimumU:b.minimumU+width*.173,maximumU:b.minimumU+width*.781,
       minimumV:b.minimumV+height*.219,maximumV:b.minimumV+height*.873}}]
-    for (const part of surface.partitionSurface(model,cells)) {
+    for (const part of partitionSurface(model,cells)) {
       check(mesh.positions,part.indices,draw.origin)
       check(part.positions,null,draw.origin)
       clipped+=part.positions.length;indexed+=part.indices.length

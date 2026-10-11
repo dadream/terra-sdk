@@ -15,9 +15,10 @@ must initialize every versioned structure's `struct_size` and `api_version`
 where present. Wasm exports the same ABI. JavaScript and Mini Program modules
 are CommonJS and require the checked-in loader.
 
-Distribution minification may rename module-local functions and bindings;
-`Function.name` and stack-frame spelling are not API contracts. Public property
-names, class names and explicit error identities are retained, with unsafe
+Distribution minification may rename module-local functions, internal constructors
+and bindings, and compress module-local top-level code. Internal `Function.name`
+and stack-frame spelling are not API contracts. Public property names, the typed
+facade classes `TerraViewer`/`TerraViewerError`, and explicit error identities are retained, with unsafe
 transforms disabled. The gate runs source contracts against the exact compressed
 modules. The 524,288-byte core limit is unchanged.
 
@@ -472,15 +473,25 @@ ordering and cleanup. Full gate and deployment evidence belongs to
 `viewer_verify_output/geometry_publication_20261011/`; earlier failed captures
 remain in `heap_growth_20261011/` and are not overwritten or treated as passes.
 
-### Partition task publication
+### Partition group publication
 
 UV output tasks can span several GPU batches under the shared upload allowance.
-An intermediate batch commits its buffers and wakes resource processing; it
-does not request another draw of the unchanged terrain. The task's final batch
-(or a proven-empty result) wakes presentation. Camera/explicit draws and active
-fades keep their existing scheduling. This is task-level coalescing, not a
-global barrier or a GPU latency guarantee. Regression covers multi-batch output,
-camera input between uploads, pending destruction and destination cleanup.
+Completions commit buffers and wake resource processing. The WebGL adapter's
+`PartitionPublication` records dependencies of the current display cut: every
+mesh fragment in a world imagery group, each mesh's complete UV footprint, and
+its resident target images. It requests drawing only when a pending group can
+advance; independent ready groups do not wait for the whole view. Terrain handoff
+uses the existing boundary proof and display receipt. Camera/explicit draws and
+active fades keep their own scheduling. The single GPU submission bound and
+16ms resource coalescing window are unchanged.
+
+Dependency metadata shares the mesh grouping used by partition preparation. It
+does not own mesh payload or GPU handles; camera/plan changes, pause, source reset
+and destruction clear it. Tests cover multi-mesh groups, independent progress,
+camera input while production waits, resource loss, generations and cleanup.
+Unused UV output no longer redraws a height-only view. The texture level-delta
+reference helper and synchronous partition oracle are test-only; runtime keeps
+the cooperative partition interface.
 
 The display receipt also releases the fixed imagery footprint used to admit a
 terrain handoff. Releasing the active plan requests one presentation update so

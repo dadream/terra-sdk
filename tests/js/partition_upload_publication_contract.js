@@ -40,13 +40,12 @@ module.exports = async function verifyPartitionPublication({Renderer, AsyncGl, F
           }
           renderer.render(false)
           assert(geometry.partitions.has(cells[i].key))
-          if (i === cells.length - 1) ++expected
           assert.strictEqual(draws(), expected,
             'An incomplete partition task inserted unchanged terrain before its remaining uploads')
-          assert.strictEqual(gl.syncs.size, 1, 'Partition uploads exceeded one GPU submission')
+          assert.strictEqual(gl.syncs.size, Number(i < cells.length - 1), 'Partition uploads exceeded one GPU submission')
           if (interrupt === 'destroy') break
           // A camera draw may share the following resource submission.
-          if (renderer.pendingSubmission.drawn && i < cells.length - 1)
+          if (renderer.pendingSubmission && renderer.pendingSubmission.drawn && i < cells.length - 1)
             assert.strictEqual(interrupt, 'camera')
         }
         if (interrupt !== 'destroy') {

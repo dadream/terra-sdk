@@ -708,7 +708,6 @@ function* partitionSteps(surface, cells, maximumBytes = Infinity) {
   }
   return output
 }
-function partitionSurface(surface, cells) { return drain(partitionSteps(surface, cells)) }
 function createPartitionTask(surface, cells, maximumBytes) { return new CooperativeTask(partitionSteps(surface, cells, maximumBytes)) }
 function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) {
   return Object.assign({}, summary, { positions, uv,
@@ -870,4 +869,4 @@ function* fitPartitionSteps(initial, options, modelFor) {
 }
 function fitImageryPartitionBudget(initial, options, modelFor) { return drain(fitPartitionSteps(initial, options, modelFor)) }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, surfaceMeasurements, measurementRefinements, projectionContext, partitionSurface, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionCacheStats, fitImageryPartitionBudget, fitPartitionSteps, intersectsCell }
+module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, surfaceMeasurements, measurementRefinements, projectionContext, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionCacheStats, fitImageryPartitionBudget, fitPartitionSteps, intersectsCell }

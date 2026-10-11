@@ -4,6 +4,7 @@ const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const { OutputTransaction } = require('../../sdk/js/resources/output_transaction')
 const {MeshOutputPlan} = require('./mesh_output_plan')
+const {PartitionPublication} = require('./partition_publication')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
 const { bindReplacementPlan } = require('../../sdk/js/terrain/surface_replacement')
 const { renderedSurface } = require('../../sdk/js/terrain/rendered_surface')
@@ -299,6 +300,8 @@ class TerraWebGlRenderer {
     this.handoff = new SurfaceHandoff()
     this.presentedTextures = new Map()
     this.presentation = new ImageryPresentation(this.options.textureTransitionMs)
+    this.partitionPublication = new PartitionPublication(id => this.geometry.get(id),
+      key => this.textures.gpuReady(key), draw => this.presentation.group(draw.texture, draw.imageryTarget))
     this.presentationBridges = []
     this.imageryLevels = new Map()
     this.cameraVersion = 0
@@ -612,6 +615,7 @@ class TerraWebGlRenderer {
     invariant(mode === 'texture' || mode === 'height',
       'Renderer mode is unsupported')
     this.mode = mode
+    this.partitionPublication.clear()
     this.requestRender()
   }
 
@@ -702,7 +706,7 @@ class TerraWebGlRenderer {
 
   setPaused(paused) {
     this.paused = Boolean(paused)
-    if (this.paused) { this.cancelPartitionTask(); this.clearReplacement() }
+    if (this.paused) { this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
     if (!this.paused) this.requestRender()
   }
@@ -757,7 +761,6 @@ class TerraWebGlRenderer {
   presentationDraws(draws, prepare = true) {
     if (this.meshOutputPlan && this.meshOutputPlan.valid()) {
       const cells = this.meshOutputPlan.draws(draws)
-      this.presentationReady = null
       return prepare ? this.preparePartitions(cells) : cells
     }
     const handover = this.capacityHandover || (this.capacityHandover = new Map())
@@ -863,18 +866,6 @@ class TerraWebGlRenderer {
           imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
           imageryCellOffsetY: t.offsetY, imageryClipCell: tile.level > source.level}))
       })
-    })
-    // A visible sibling group starts together, including every mesh fragment
-    // intersecting it. Readiness is local; an unrelated slow group cannot stall
-    // the rest of the view. Existing submitted cuts stay valid until then.
-    this.presentationReady = new Map()
-    cells.forEach(draw => {
-      if (!draw.imageryTarget) return
-      const group = this.presentation.group(draw.texture, draw.imageryTarget)
-      const geometry = this.geometry.get(draw.geometryKey)
-      const ready = geometry && (!draw.imageryClipCell ||
-        geometry.partitions.has(tileKey(draw.texture)))
-      this.presentationReady.set(group, this.presentationReady.get(group) !== false && Boolean(ready))
     })
     return this.preparePartitions(cells)
   }
@@ -1007,7 +998,8 @@ class TerraWebGlRenderer {
           job.geometry.partitions.set(cell.key, {vertexCount: 0, indexCount: 0, byteSize: 0})
           job.geometry.partitionPending.delete(cell.key)
         })
-        this.requestRender()
+        this.geometryPublicationPending = true
+        this.requestResources()
         return
       }
       job.output.input.mark('resident')
@@ -1066,6 +1058,7 @@ class TerraWebGlRenderer {
   }
 
   clearPartitionWork() {
+    this.partitionPublication.clear()
     if (this.meshOutputPlan) this.meshOutputPlan.release()
     this.cancelPartitionTask()
     this.partitionQueue.concat(this.partitionUploads).forEach(job => {
@@ -1185,9 +1178,9 @@ class TerraWebGlRenderer {
             geometry.partitionPending.delete(cell.key)
           })
           this.performanceStats.partitionBuilds += uploaded.length ? 1 : 0
-          // Partial uploads cannot replace this task's complete UV footprint.
-          // Keep pumping resources; wake display once all its cells are ready.
-          this.requestRender()
+          // A completed task may still be only part of a visible group.
+          this.geometryPublicationPending = true
+          this.requestResources()
         }
       }, () => {
         if (valid()) { release(true); this.partitionUploads.unshift(job) }
@@ -1240,11 +1233,7 @@ class TerraWebGlRenderer {
   }
 
   preparePartitions(draws) {
-    const groups = new Map()
-    draws.forEach(draw => {
-      if (!groups.has(draw.geometryKey)) groups.set(draw.geometryKey, [])
-      groups.get(draw.geometryKey).push(draw)
-    })
+    const groups = this.partitionPublication.prepare(draws)
     const result = []
     groups.forEach((items, key) => {
       const geometry = this.geometry.get(key)
@@ -1290,6 +1279,7 @@ class TerraWebGlRenderer {
   }
 
   rebuildImageryDraws() {
+    this.partitionPublication.clear()
     if (!this.current) return
     const descriptor = this.options.textureDescriptor
     const matrixLevelOffset = Number.isInteger(
@@ -1911,6 +1901,7 @@ class TerraWebGlRenderer {
     invariant(this.current && snapshot && snapshot.cameraPosition &&
       snapshot.projectionView, 'Renderer camera snapshot is incomplete')
     this.cameraVersion += 1
+    this.partitionPublication.clear()
     this.current.selectionCurrent = false
     this.measurements.clear()
     this.current.frame = Object.assign({}, this.current.frame, {
@@ -1980,6 +1971,7 @@ class TerraWebGlRenderer {
       const surface = this.localReplacementSurface()
       if (previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface)
         this.renderRequested = true
+      if (this.partitionPublication.advance()) this.renderRequested = true
     }
     if (!this.renderRequested) {
       if (this.resourcesRequested) this.updateGpuResources()
@@ -2181,8 +2173,7 @@ class TerraWebGlRenderer {
       if (binding.resolvedTile && !(draw.flags & DRAW_FLAG_COVERAGE)) {
         const state = this.presentation.resolve(draw.texture, binding.resolvedTile,
           tile => this.textures.gpuReady(tileKey(tile)),
-          !this.presentationReady || this.presentationReady.get(
-            this.presentation.group(draw.texture, binding.resolvedTile)) !== false)
+          this.partitionPublication.ready(this.presentation.group(draw.texture, binding.resolvedTile)))
         binding = this.textures.binding(draw.texture, state.b)
         oldBinding = this.textures.binding(draw.texture, state.a)
         alpha = state.alpha

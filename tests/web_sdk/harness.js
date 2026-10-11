@@ -639,15 +639,21 @@
       check('partition_upload_without_redraw', draws === beforePartition &&
         renderer.stats().transition.gpuSubmission.kind === 'resource',
         'Completed CPU output uploads without queuing unchanged terrain ahead of it')
-      // Read inside the publication-triggered frame, before the default
-      // framebuffer can be discarded. Do not force an unrelated redraw.
+      await waitFor('unused partition output becomes resident', () => {
+        renderer.render(false)
+        return geometry.partitions.has(cell.key) && !renderer.pendingSubmission
+      },10000)
+      check('partition_unused_output_without_redraw', draws === beforePartition,
+        'UV output outside the display cut consumes no terrain draw')
+      // Explicit input still draws; read before the default buffer is discarded.
       const partitionPixel = new Uint8Array(4)
-      await waitFor('partition publication wakes presentation', () => {
+      renderer.requestRender()
+      await waitFor('explicit display after unused partition output', () => {
         const submitted = renderer.render(false)
         if (submitted) gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,partitionPixel)
         return submitted
       },10000)
-      check('partition_publication_pixels', draws === beforePartition + 1 &&
+      check('partition_unused_output_pixels', draws === beforePartition + 1 &&
         geometry.partitions.has(cell.key) && Array.from(partitionPixel).every((v,i) => v === right[i]),
         JSON.stringify({terrainDraws:draws-beforePartition,pixel:Array.from(partitionPixel)}))
     } finally {

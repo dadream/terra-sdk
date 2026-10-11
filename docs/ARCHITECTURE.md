@@ -3738,3 +3738,13 @@ an idle renderer showing the handoff's coarse image despite resident finer goals
 The wake requires a live matching plan; repeat disposal and invalid lifecycle
 states remain silent. Removing redundant internal test-only async wrappers keeps
 cooperative tasks as the single scheduling interface for those operations.
+
+The subsequent `PartitionPublication` adapter replaces task-level draw wakes
+with dependencies for the currently prepared display cut. It shares mesh
+partition grouping instead of building a second mesh index. A world imagery
+sibling group depends on every intersecting mesh's complete UV footprint and
+resident targets; unrelated groups may advance independently. This metadata
+holds draw descriptors, not payload ownership or GPU handles, and is replaced
+when preparing a new display cut and cleared with view/plan/lifecycle changes.
+Resource completions also evaluate the existing terrain boundary groups before
+requesting a draw. They neither issue early receipts nor increase GPU overlap.

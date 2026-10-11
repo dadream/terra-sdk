@@ -1832,7 +1832,7 @@ async function testPartitionPreparationWithoutRedraw() {
         assert.strictEqual(draws(), before, 'Pending partition upload redrew terrain')
         gl.complete(); renderer.render(false)
       }
-      assert.strictEqual(draws(), before + 1, 'Ready or proven-empty partitions failed to wake presentation')
+      assert.strictEqual(draws(), before, 'Unused UV output redrew a height-only view')
       assert(geometry.partitions.has(cell.key))
       gl.complete(); renderer.render(false)
       assert.strictEqual(renderer.pendingSubmission, null)
@@ -2256,6 +2256,7 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  require('./partition_publication_contract')()
   await testMeshOwnership()
   await testQueuedMeshOwnership()
   await testDependentMeshReclamation()
@@ -2264,6 +2265,7 @@ async function main() {
     AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await testGeometryUploadWithoutRedraw()
   await testTextureUploadWithoutRedraw()
+  await require('./partition_group_publication_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw})
   await testPartitionPreparationWithoutRedraw()
   await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, frame, draw, publishFrame, stagePartitionJob, settle})

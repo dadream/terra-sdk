@@ -1,3 +1,4 @@
+const partitionSurface = require('../js/reference/partition_surface')
 const assert = require('assert')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 const {preparedPartitionBytes} = require('../../adapters/wasm/prepared_partitions')
@@ -74,7 +75,7 @@ async function verify(abi, packet, sampled, prepared) {
     const planned = await surface.createUvPartitionPlanTask(uv, model.faces, cells).run()
     assert.deepStrictEqual(surface.partitionCacheStats(), before, 'Prepared UV escaped into persistent cache')
     if (prepared) assert.deepStrictEqual(prepared.get(id), planned, 'Prepared strip cost differs from resident topology')
-    const parts = surface.partitionSurface(model, cells)
+    const parts = partitionSurface(model, cells)
     assert.deepStrictEqual(planned, cells.map(cell => ({key: cell.key,
       bytes: parts.filter(part => part.cell.key === cell.key).reduce((sum, part) =>
         sum + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0)})))

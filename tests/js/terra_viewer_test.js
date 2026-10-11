@@ -2,6 +2,8 @@ const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
 const assert = require('assert')
 
 const viewerModule = require('../../adapters/browser/terra_viewer')
+assert.strictEqual(viewerModule.TerraViewer.name, 'TerraViewer')
+assert.strictEqual(viewerModule.TerraViewerError.name, 'TerraViewerError')
 
 function identityWithDepthScale() {
   return new Float64Array([

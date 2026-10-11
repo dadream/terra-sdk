@@ -58,20 +58,6 @@ function descendantTextureTile(tile, levelDelta, row, column) {
   }
 }
 
-function textureTileAtDelta(tile, levelDelta, row, column) {
-  if (levelDelta >= 0) {
-    return descendantTextureTile(tile, levelDelta, row || 0, column || 0)
-  }
-  const amount = Math.min(tile.level, -levelDelta)
-  const divisor = Math.pow(2, amount)
-  return {
-    level: tile.level - amount,
-    matrix: tile.matrix - amount,
-    row: Math.floor(tile.row / divisor),
-    column: Math.floor(tile.column / divisor)
-  }
-}
-
 function textureCellTransform(source, target) {
   const delta = target.level - source.level
   if (delta >= 0) {
@@ -106,4 +92,4 @@ function textureTileContains(ancestor, descendant) {
 }
 
 module.exports = {
-  textureTileContains, parentTextureTile, ancestorTextureTiles, globalCoverageTextureTiles, descendantTextureTile, textureTileAtDelta, textureCellTransform, ancestorUvTransform }
+  textureTileContains, parentTextureTile, ancestorTextureTiles, globalCoverageTextureTiles, descendantTextureTile, textureCellTransform, ancestorUvTransform }

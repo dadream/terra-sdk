@@ -1,0 +1,93 @@
+const assert = require('assert')
+const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
+const {descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
+const surface = require('../../sdk/js/terrain/terra_surface_plan')
+
+module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, frame, draw}) {
+  const originalPerformance = global.performance
+  let clock = 1000
+  global.performance = {now: () => clock}
+  const gl = new AsyncGl(), jobs = []
+  const renderer = new Renderer(new FakeCanvas(gl), {mode: 'height', workerPlanning: true,
+    textureTransitionMs: 0, urlForTile: () => 'unused', uploadBudgetObjects: 3,
+    createPartitionTask(id, cells, geometry, maximumBytes) {
+      const work = surface.createPartitionTask(geometry.model, cells, maximumBytes)
+      let finish
+      const gate = new Promise(resolve => { finish = resolve })
+      jobs.push({id, cells, finish})
+      return {promise: gate.then(() => work.run()), cancel() {work.cancel(); finish()}}
+    }})
+  const tick = async () => {
+    clock += 40; gl.complete(); renderer.render(false)
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  const until = async (predicate, message) => {
+    for (let i = 0; i < 80 && !predicate(); ++i) await tick()
+    assert(predicate(), message)
+  }
+  let displays = 0
+  const render = renderer.renderSurface.bind(renderer)
+  renderer.renderSurface = () => {++displays; return render()}
+  try {
+    const roots = [0,1,0].map(column => ({level: 0, matrix: 0, row: 0, column}))
+    const draws = roots.map((texture, i) => Object.assign(draw(0), {
+      resourceId: 101+i, texture, origin: [0,0,0], vertexCount: 4, indexCount: 4}))
+    const resources = new Map(draws.map(d => [d.resourceId, {resourceId: d.resourceId,
+      positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]))
+    const seed = tile => renderer.textures.cache.has(key(tile)) || renderer.textures.cache.set(key(tile),
+      {image: {}, texture: gl.createTexture(), width: 256, height: 256}, 349524)
+    roots.forEach(seed)
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
+      draws, resources, new Uint16Array([0,1,2,3]), {modelRevision: 1})
+    await until(() => renderer.displaySurface && !renderer.pendingSubmission && !renderer.renderRequested,
+      'Initial geometry did not publish')
+    const measured = draws.map(d => ({resourceId: d.resourceId, pixelsPerUv: 512, visible: true, centerDistance: 0}))
+    const plan = planned => ({draws: planned, levels: new Set(), quality: {
+      planningComplete: true, cameraCurrent: true, spatialCut: true, targetPixelError: 1.25}})
+    renderer.setMode('texture')
+    renderer.setImageryPlan(1, plan(renderer.current.draws), measured)
+    await until(() => !renderer.pendingSubmission && !renderer.renderRequested, 'Coarse view did not settle')
+    const fine = []
+    renderer.current.draws.forEach(d => {
+      for (let i = 0; i < 4; ++i) {
+        const texture = descendantTextureTile(d.texture, 1, i >> 1, i & 1)
+        seed(texture)
+        const t = textureCellTransform(d.texture, texture)
+        fine.push(Object.assign({}, d, {texture, sourceTexture: d.texture, imageryClipCell: true,
+          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY}))
+      }
+    })
+    renderer.setImageryPlan(1, plan(fine), measured)
+    await until(() => jobs.length === 1 && !renderer.pendingSubmission, 'Fine UV producer did not start')
+    const start = displays
+    assert.strictEqual(jobs[0].id, 101)
+    jobs[0].finish()
+    await until(() => jobs.length === 2 && !renderer.pendingSubmission, 'First mesh UV output did not complete')
+    assert.strictEqual(displays, start, 'One mesh of an incomplete world group redrew unchanged terrain')
+    assert.strictEqual(jobs[1].id, 102)
+    jobs[1].finish()
+    await until(() => jobs.length === 3 && !renderer.pendingSubmission, 'Independent group did not complete')
+    assert.strictEqual(displays, start + 1, 'A stalled world group blocked independent ready imagery')
+    assert(Array.from(renderer.presentation.cells.values()).some(s => s.cell.column >= 2 && s.b.level === 1))
+    assert(Array.from(renderer.presentation.cells.values()).filter(s => s.cell.column < 2).every(s => s.b.level === 0),
+      'A shared world group started before all mesh footprints were ready')
+    assert.strictEqual(jobs[2].id, 103)
+    renderer.setCameraFrame(Object.assign(frame(), {cameraPosition: [11,20,30]}))
+    await until(() => !renderer.pendingSubmission && !renderer.renderRequested,
+      'An unfinished UV producer delayed camera presentation')
+    assert.strictEqual(displays, start + 2, 'Camera input did not draw the intact old group immediately')
+    jobs[2].finish()
+    await until(() => !renderer.partitionActive && !renderer.partitionUploads.length &&
+      !renderer.pendingSubmission && !renderer.renderRequested, 'Final world group did not publish')
+    assert.strictEqual(displays, start + 3, 'The completed shared group did not cause exactly one display update')
+    assert(Array.from(renderer.presentation.cells.values()).every(s => s.b.level === 1))
+    assert.strictEqual(renderer.partitionCpuBytes + renderer.partitionReservedBytes, 0)
+  } finally {
+    renderer.destroy()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    global.performance = originalPerformance
+  }
+  assert.strictEqual(gl.syncs.size, 0)
+  assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
+}
