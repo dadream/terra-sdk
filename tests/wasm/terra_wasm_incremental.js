@@ -234,6 +234,7 @@ async function main() {
     const state = replay.getUpdateState()
     assert(state.heightBytes <= 32*1024*1024 && state.decodedRecordBytes <= 16*1024*1024)
   } finally { replay.destroy() }
+  await require('./terrain_publication_window_contract')(module)
   process.stdout.write('Wasm incremental update and resource lifetime contracts passed.\n')
 }
 

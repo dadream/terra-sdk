@@ -601,7 +601,7 @@ async function testCandidateReplacement() {
   abi.nextModel = 1
   const baseUpdate = abi.updateStep.bind(abi)
   abi.updateStep = () => { abi.model = abi.nextModel; return Object.assign(baseUpdate(), {drawCount: 1, coverageComplete: true}) }
-  const state = revision => ({modelRevision: revision, pendingPriorityUpdateCount: 0, budgetExhausted: false})
+  const state = revision => ({modelRevision: revision, pendingPriorityUpdateCount: 0, budgetExhausted: true})
   abi.getUpdateState = () => state(abi.model)
   abi.advanceTerrain = () => state(abi.nextModel)
   abi.getRequests = () => []
@@ -676,14 +676,21 @@ async function testCandidateReplacement() {
     abi.nextModel = 6
     runtime.camera.longitudeDegrees += 1
     const update = abi.updateStep
-    abi.updateStep = () => { throw Object.assign(new Error('capacity fixture'), {status: 9, requests: []}) }
+    abi.updateStep = (threshold, budget) => {
+      assert.strictEqual(budget.maximumChangeCount, 0, 'A replaced candidate reopened topology before admission')
+      throw Object.assign(new Error('capacity fixture'), {status: 9, requests: []})
+    }
     await runtime.refresh()
     assert.strictEqual(runtime.meshFrames.candidate, null)
     assert(runtime.meshFrames.presented.resources.has(5), 'Refusal lost acknowledged mixed display')
     assert.strictEqual(releases[releases.length - 1], true, 'Refusal resumed the discarded renderer candidate')
     assert(runtime.meshCapacityBlocked && !renderer.held)
-    abi.updateStep = update
+    abi.updateStep = (threshold, budget) => {
+      assert.strictEqual(budget.maximumChangeCount, 0, 'Capacity retry enlarged the blocked candidate')
+      return update()
+    }
     await runtime.refresh()
+    abi.updateStep = update
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 6)
     abi.nextModel = 7
     runtime.camera.longitudeDegrees += 1
@@ -696,11 +703,18 @@ async function testCandidateReplacement() {
 async function testSameViewCandidateProgress() {
   const abi = new FakeAbi(), outputs = []
   let nextModel = 1, advances = 0
+  const advanceBudgets = [], publicationBudgets = []
   const update = abi.updateStep.bind(abi)
   const state = revision => ({modelRevision: revision, pendingPriorityUpdateCount: 0, budgetExhausted: false})
-  abi.updateStep = () => { abi.model = nextModel; return Object.assign(update(), {drawCount: 1, coverageComplete: true}) }
+  abi.updateStep = (threshold, budget) => {
+    publicationBudgets.push(budget)
+    abi.model = nextModel; return Object.assign(update(), {drawCount: 1, coverageComplete: true})
+  }
   abi.getUpdateState = () => state(abi.model)
-  abi.advanceTerrain = () => { ++advances; return state(nextModel) }
+  abi.advanceTerrain = (threshold, budget) => {
+    ++advances; advanceBudgets.push(budget)
+    return Object.assign(state(nextModel), {budgetExhausted: true})
+  }
   abi.getRequests = () => []
   abi.getMeshResources = () => [{resourceId: abi.model, vertexCount: 3}]
   abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
@@ -732,6 +746,10 @@ async function testSameViewCandidateProgress() {
       assert(!output.released, 'Background refinement invalidated admitted partition work')
     }
     assert.strictEqual(advances, 18, 'Waiting for presentation stopped background terrain work')
+    assert(advanceBudgets[0].maximumChangeCount !== 0, 'The first background batch cannot refine')
+    assert(advanceBudgets.slice(1).every(b => b.maximumChangeCount === 0),
+      'A pending handoff accumulated additional topology batches')
+    assert(!runtime.frameClock.work.has('terrain'), 'Deferred topology kept scheduling itself without a receipt')
     assert.strictEqual(abi.updateCount, 2, 'Intermediate models were materialized without presentation progress')
     assert(runtime.refreshPending)
     await runtime.presentMeshFrame(candidate.frame.sequence)
@@ -740,7 +758,12 @@ async function testSameViewCandidateProgress() {
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 21,
       'Presentation replayed intermediate models instead of coalescing to the latest')
     assert.strictEqual(abi.updateCount, 3)
+    assert.strictEqual(publicationBudgets[2].maximumChangeCount, 0,
+      'Publication added another topology batch before consuming background progress')
     assert(!outputs[2].released)
+    await runtime.refresh()
+    assert(advanceBudgets[advanceBudgets.length - 1].maximumChangeCount !== 0,
+      'A new publication did not reopen the background topology window')
   } finally { runtime.destroy() }
   assert(outputs.every(output => output.released), 'Destroy retained handoff destinations')
 }
@@ -889,7 +912,10 @@ async function testMeshCapacityBackpressure() {
     assert(runtime.state().renderer.quality.limitationReasons.includes('terrain-memory'))
     assert.strictEqual(quality.ready, true, 'State reporting mutated renderer quality')
     assert(!runtime.state().diagnostics.some(d => d.kind === 'runtime_refresh_failed'))
-    abi.updateStep = update
+    abi.updateStep = (threshold, budget) => {
+      assert.strictEqual(budget.maximumChangeCount, 0, 'Initial refusal allowed retry to grow topology')
+      return update()
+    }
     occupied.release(); await settle(2)
     assert(runtime.frameClock.work.has('terrain'), 'Released capacity did not wake terrain work')
     runtime.frameClock.tick(); await settle(8)

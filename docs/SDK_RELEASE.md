@@ -543,3 +543,22 @@ The legacy concatenated-UV scan used only by frozen test oracles now belongs in
 `tests/js/reference/`; an uncalled texture-path helper is removed. These internal
 helpers are no longer exported by the SDK. Production imagery logic and the
 public facade are unchanged. The original 512 KiB core-package gate is retained.
+
+
+### Bounded terrain lookahead
+
+A candidate waiting for GPU publication admits only one background topology
+batch. Priority/camera/data work continues with zero additional topology changes
+until the prepared result is consumed by the next publication. Refused production
+keeps this window closed; a successful admission or Worker recovery reopens it.
+Obsolete-view replacement requires a coherent cut and the existing ownership
+receipt, not completion of all future refinement. Pixel targets, memory limits,
+C ABI 17 and Worker v12 remain unchanged. Full evidence and known failures are
+recorded in `viewer_verify_output/terrain_publication_window_20261012/`.
+
+Validation: baseline, native/Wasm/Worker contracts, release packaging and planar
+checks passed. Full Web remains 138/140 because the replay heap plateau fails
+(256 KiB between lap peaks). Live roam completed; flight and oblique each timed
+out in preparation before motion. Neither showed mesh-production admission
+refusals in this capture, but continued progress is not scenario acceptance.
+The core package is 524,192 bytes; the local manual service remains on 18766.

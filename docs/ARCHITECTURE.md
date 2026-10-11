@@ -3779,3 +3779,27 @@ and merge work. This closes one synchronous loop, not a hard wall-clock bound
 for every step: hull construction, sorting, garbage collection and transport
 remain separate costs. It changes neither the measurement schema nor the
 conservative upper bounds, UV coverage or triangle-local clipping equations.
+
+
+### Terrain publication work window
+
+Background terrain still processes camera epochs, priority scans and arriving
+records while a candidate waits for upload/presentation. It may advance one
+bounded topology batch ahead of that candidate. Later continuations set the
+existing native change allowance to zero until this work is admitted as the next
+candidate; publication consumes the prepared topology without adding a batch.
+A capacity refusal closes the same window even when it occurred on the initial
+preparation. Worker recovery starts a fresh window with its fresh native model.
+
+This bounds accumulation across slow GPU handoffs rather than only bounding each
+native call. Deferred topology does not schedule itself; pending priorities and
+new camera/data events still do. A coherent changed model can replace an obsolete
+candidate after the existing mixed-display ownership receipt, even when the
+original refinement goal has more pending work. Waiting for that entire goal
+would prevent the bounded intermediate cut from publishing. Same-view candidates
+retain their admitted imagery footprint and finish their handoff.
+
+The allowance remains a topology work bound, not a proof that every dependency
+group fits the shared byte budget. Joint CPU/GPU admission, immutable boundary
+proofs, held display ownership and local safe groups remain mandatory. There is
+no threshold relaxation, larger memory limit or change to ABI 17 / Worker v12.
