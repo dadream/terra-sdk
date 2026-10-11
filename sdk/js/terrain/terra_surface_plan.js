@@ -294,13 +294,17 @@ function* visibleFaces(surface,block,origin,context) {
 // Unmergeable regions retain their projective triangle for node-local clipping.
 function* compactRegions(input) {
   const result = [], unique = new Map()
+  let processed = 0
   for (const region of input) {
-    if (!region.projection) { result.push(region); continue }
-    const key = region.triangle.map(p => p.join(',')).sort().join(';') + ':' + region.projection.join(',')
-    if (!unique.has(key)) unique.set(key, region)
+    if (!region.projection) result.push(region)
+    else {
+      const key = region.triangle.map(p => p.join(',')).sort().join(';') + ':' + region.projection.join(',')
+      if (!unique.has(key)) unique.set(key, region)
+    }
+    if (++processed%64===0) yield
   }
   const items = []
-  let processed = 0
+  processed = 0
   for (const region of unique.values()) {
     const c = region.projection
     let minW = Infinity, maxW = 0, maxN = 0, deviation = 0, reference
@@ -371,6 +375,7 @@ function* compactRegions(input) {
 
 function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=false) {
   const m=context.matrix,rx=Array.from(m.slice(0,3)),ry=Array.from(m.slice(4,7)),rw=Array.from(m.slice(12,15))
+  const positionValues=surface.positions,textureValues=surface.uv,faces=surface.faces
   if(surface.faces.length && !surface.blocks.length) {
     return {pixelsPerUv:Infinity,visible:true,centerDistance:0}
   }
@@ -393,10 +398,13 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
     if (!boundsOnly && block.faces && (!shallow || tight)) {
       let index=0,blockError=0
       for (const f of shallow ? block.faces : visibleFaces(surface,block,origin,context)) {
-        const ids=Array.from(surface.faces.slice(f,f+3))
-        const positions=ids.map(i=>Array.from(surface.positions.slice(i*3,i*3+3)))
-        const tex=ids.map(i=>Array.from(surface.uv.slice(i*2,i*2+2)))
-        let polygon=positions.map((p,i)=>transform(m,p.map((v,j)=>v+origin[j])).concat(tex[i]))
+        // Read immutable input directly: typed-array slice/Array.from would
+        // allocate seven copied buffers for every measured triangle.
+        const ids=[faces[f],faces[f+1],faces[f+2]]
+        const positions=ids.map(i=>{const j=i*3;return [positionValues[j],positionValues[j+1],positionValues[j+2]]})
+        const tex=ids.map(i=>[textureValues[i*2],textureValues[i*2+1]])
+        const clip=positions.map((p,i)=>transform(m,p.map((v,j)=>v+origin[j])).concat(tex[i]))
+        let polygon=clip
         if(!shallow) for (const plane of PLANES) {
           const clipped=[]
           for(let j=0;j<polygon.length;++j) {
@@ -430,7 +438,6 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
               visible=true
               if(shallow) blockError=Math.max(blockError,region.pixelsPerUv)
               else {
-                const clip=positions.map(p=>transform(m,p.map((v,j)=>v+origin[j])))
                 const projection=[]
                 ;[[0,context.sx],[1,context.sy],[3,1]].forEach(([axis,scale])=>{
                   const a=clip[0][axis]*scale,b=clip[1][axis]*scale,c=clip[2][axis]*scale

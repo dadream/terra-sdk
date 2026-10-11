@@ -3763,3 +3763,19 @@ with an unowned `AbortError` must retry or reach the existing terminal-failure
 recording path, never disappear while its terrain frame still awaits data.
 This fixes the demo deadline/SDK cancellation ambiguity without polling idle
 frames, changing terrain completion flags or extending timeouts.
+
+### Projection measurement scratch
+
+Exact visible-surface measurement reads each triangle's immutable position/UV
+components directly. It no longer allocates seven typed-array slice buffers per
+triangle before creating arithmetic scratch. The original clip coordinates are
+reused to form the local projective coefficients after clipping, rather than
+projecting the same vertices twice. Clipping constructs new polygons and does
+not mutate the original points. No per-triangle derivative cache or unaccounted
+per-view array is retained by this optimization.
+
+Region deduplication yields after each 64 inputs, before the existing lower-bound
+and merge work. This closes one synchronous loop, not a hard wall-clock bound
+for every step: hull construction, sorting, garbage collection and transport
+remain separate costs. It changes neither the measurement schema nor the
+conservative upper bounds, UV coverage or triangle-local clipping equations.

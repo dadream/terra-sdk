@@ -183,6 +183,12 @@ cancellation instead of guessing from error names or messages. A transport abort
 that the scheduler did not request follows the normal bounded retry/failure path.
 This browser module is excluded from the Mini Program dependency graph.
 
+Exact surface measurement reads immutable position/UV components without
+per-triangle typed-array copies and reuses original clip coordinates. Region
+deduplication yields in batches of 64 inputs. These changes add no retained
+projection cache and preserve measurement outputs and quality thresholds; they
+do not by themselves bound the total oblique-view region count or planning time.
+
 ## Cache And Network Policy
 
 The runtime bounds terrain, decoded geometry, texture, and GPU caches and
