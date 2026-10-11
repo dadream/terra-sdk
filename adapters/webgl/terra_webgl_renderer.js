@@ -356,7 +356,8 @@ class TerraWebGlRenderer {
       dispose: (value) => this.disposeGeometry(value),
       canEvict: (key) => !this.geometryPinnedKeys.has(key)
     })
-    this.textures = new TextureStore(this, {
+    const createTextures = this.options.createTextureStore || ((renderer, options) => new TextureStore(renderer, options))
+    this.textures = createTextures(this, {
       urlForTile: this.options.urlForTile,
       onDiagnostic: this.onDiagnostic,
       maximumConcurrent: this.options.maximumTextureRequests || 3,

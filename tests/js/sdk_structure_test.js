@@ -19,6 +19,8 @@ assert(!miniGraph.has('adapters/wasm/imagery_view_change.js') && worker.has('ada
   'Worker view-rebase policy leaked into the direct runtime')
 assert(moduleGraph(root, browserExports).has('adapters/wasm/terra_worker_client.js'),
   'Browser entry lost Worker execution and recovery')
+assert(moduleGraph(root, browserExports).has('adapters/browser/encoded_texture_store.js'),
+  'Browser entry lost encoded imagery recovery')
 assert.strictEqual(typeof browserScope.TerraWebSdk.viewer.TerraViewer.create, 'function')
 const workerScope = { postMessage() {} }
 vm.runInNewContext(workerBundle(root), { self: workerScope })

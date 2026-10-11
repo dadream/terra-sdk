@@ -35,6 +35,7 @@ fs.mkdirSync(fixtures, { recursive: true })
 
 const { browserBundle, browserExports } = require('./sdk_modules')
 const bundle = browserBundle(root, {...browserExports,
+  testEncoded: 'adapters/browser/encoded_texture_store.js',
   testSurface: 'sdk/js/terrain/terra_surface_plan.js',
   testMatrix: 'sdk/js/math/matrix.js',
   testFacing: 'sdk/js/terrain/surface_facing.js'})
@@ -49,6 +50,7 @@ const copies = [
   ['tests/web_sdk/harness.js', 'harness.js'],
   ['tests/web_sdk/surface_facing.js', 'surface_facing.js'],
   ['tests/web_sdk/gpu_progress.js', 'gpu_progress.js'],
+  ['tests/web_sdk/encoded_residency.js', 'encoded_residency.js'],
   ['tests/web_sdk/readback.js', 'readback.js'],
   ['apps/site/demo/navigation_scenarios.js', 'navigation_scenarios.js'],
   ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',

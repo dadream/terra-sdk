@@ -873,3 +873,41 @@ the budget-limited cut reaches 2.932px rather than 1.25px. These live runs do no
 establish a controlled speedup or industrial navigation readiness. All test-owned
 resources are closed, the manual service remains running, and server 49 is
 unchanged. Heap stability, quality allocation and full P0–P4 remain incomplete.
+
+### Browser encoded imagery residency (ABI 20 unchanged)
+
+Fixed-size globe tiles now retain encoded Blob content and mipmapped GPU data;
+CPU bitmaps close after the upload receipt. Bounded fetch/decode admission and
+atomic resident credit cover source changes, cancellation, failure and offline
+context recovery. Only one recovery decoder runs at a time. Browser composition
+owns this policy; Mini Program and planar images keep their canvas backend.
+Imagery/shared budgets remain 96/168 MiB. The browser module is excluded from the
+Mini Program graph, and there is no second imagery planner.
+
+Evidence: `viewer_verify_output/encoded_residency_20261012/`. Desktop baseline
+(reusing the unchanged main CMake build), native/Wasm parity/reproducibility,
+source/minified contracts, package consumers and 26 planar checks pass without
+compiler warnings. Planar checks now use the public browser Viewer entry. The
+real WebGL2 PNG fixture preserves north/south pixels across context loss with one
+HTTP request total; its resident charge is 351,237 bytes instead of 611,668 bytes.
+This is a per-resource result, not a process-memory or navigation speed claim.
+Wasm remains 188,029 bytes; core size is 523,589/524,288 bytes. Full release remains
+failed: 141/143 recorded Web checks pass, the second-lap heap plateau grows
+327,680 bytes, and later sections do not execute. No quality or timeout gate was
+relaxed.
+
+Local 18766 is updated. The recorded live run passes roam with zero sampled
+blanks/missing coverage, 15.51s preparation and 5.61s post-motion settlement;
+endpoint imagery reaches 1.225px. It publishes seven terrain updates; software-GL
+camera-to-submit P95 is 106.3ms. Flight and oblique fail the unchanged 30s
+preparation deadline before motion. Flight still has terrain requests and
+geometry/texture uploads pending. Oblique has 32 unready target images; GPU and
+partition work continues, with available targets increasing 159 to 183 during
+the final 2.5s. Larger texture capacity does not establish coordinated convergence
+or a deadlock. These trajectories precede the planar-only factory guard; their
+source hashes and deployed bundle are retained, while final globe contracts,
+public planar checks and deployed assets are verified separately.
+
+Test-owned resources are closed and the manual service remains running. Server
+49 is unchanged. Bounded unpublished work, terrain/texture quality allocation,
+heap stability and full P0–P4 acceptance remain open.

@@ -31,6 +31,19 @@ class ResourceCache {
 
   has(key) { return this.entries.has(key) }
 
+  resize(key, byteSize, expected = this.entries.get(key)) {
+    const entry = this.entries.get(key), size = this.size(byteSize)
+    if (!entry || entry !== expected) return false
+    if (size === entry.byteSize) return true
+    const victims = size < entry.byteSize ? [] : this.makeRoom(key, this.bytes + this.reservedBytes + size - entry.byteSize,
+      this.entries.size + this.retained.size + this.reservations.size)
+    if (!victims || !entry.lease.resize(size, victims)) return false
+    this.bytes += size - entry.byteSize
+    entry.byteSize = size
+    this.changed()
+    return true
+  }
+
   size(value) {
     if (!Number.isSafeInteger(value) || value < 0) throw new Error('Resource byte size must be a nonnegative safe integer')
     return value

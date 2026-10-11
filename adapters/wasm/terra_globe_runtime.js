@@ -466,6 +466,7 @@ class TerraGlobeRuntime {
       managedResources: true,
       workerPlanning: this.workerEnabled,
       fetchTextures: this.options.fetchTextures,
+      createTextureStore: this.options.createTextureStore,
       textureCacheBytes: this.budget.textureCacheBytes,
       maximumTextureEntries: this.budget.maximumTextureEntries,
       uploadBudgetMs: this.budget.uploadBudgetMs,

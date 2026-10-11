@@ -153,6 +153,35 @@ handoff.clear()
 assert.strictEqual(handoff.snapshot().phase, 'idle')
 console.log('Resource reservations, cancellation, generation ownership and submission transactions passed')
 
+// Encoded recovery grows a resident lease before decode, then shrinks it after
+// the GPU receipt. Failure must preserve all candidates and pinned content.
+{
+  const ledger = new ResourceLedger(16), freed = []
+  const cache = new ResourceCache({ledger, maximumBytes: 16, canEvict: key => key !== 'display',
+    dispose: value => freed.push(value)})
+  cache.trySet('display', 'pixels', 8); cache.trySet('idle', 'idle', 8)
+  const entry = cache.entries.get('display'), hold = cache.retain('display')
+  assert.strictEqual(cache.resize('display', 17, entry), false)
+  assert.deepStrictEqual(freed, [])
+  assert.strictEqual(cache.bytes, 16)
+  assert(cache.resize('display', 12, entry))
+  assert.deepStrictEqual(freed, ['idle'])
+  assert.strictEqual(cache.bytes, 12)
+  assert.strictEqual(ledger.bytes, 12)
+  ledger.setLimit(4); cache.maximumBytes = 4
+  assert(cache.resize('display', 6, entry), 'Over-budget ownership cannot shrink')
+  assert.strictEqual(ledger.bytes, 6)
+  cache.delete('display')
+  assert.strictEqual(cache.resize('display', 0, entry), false, 'A retired producer changed its charge')
+  hold()
+  assert.strictEqual(ledger.bytes, 0)
+  assert(cache.trySet('display', 'replacement', 4))
+  assert.strictEqual(cache.resize('display', 0, entry), false, 'A stale receipt shrank a newer generation')
+  assert.strictEqual(cache.bytes, 4)
+  cache.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
 // Notifications cannot re-enter a half-finished cache transaction. Coalesce
 // refunds and remove subscriptions before queued callbacks are delivered.
 Promise.resolve().then(async () => {

@@ -19,6 +19,7 @@
   const captures = []
   const requestCounts = new Map()
   let runtime = null
+  let viewer = null
 
   const manifest = {
     schema: 'terra.dataset-manifest',
@@ -233,7 +234,8 @@
       'Terra browser bundle loaded')
     installBrowserCanvasAdapter()
     const wasm = await instantiateWasm()
-    runtime = await sdk.runtime.TerraPlanarRuntime.create({
+    viewer = await sdk.viewer.TerraViewer.create({
+      mode: 'planar',
       canvas,
       manifest,
       serviceOrigin: window.location.origin,
@@ -245,6 +247,7 @@
       maximumTerrainRetries: 0,
       maximumTextureRetries: 0
     })
+    runtime = viewer.runtime
     await waitForRenderedFrame()
     const initial = await capture('initial_45_texture')
     check('initial_counts', initial.state.frame.drawCount === 4 &&
@@ -301,7 +304,7 @@
         framebuffer: item.framebuffer
       }))
     })
-    runtime.destroy()
+    viewer.destroy()
   }
 
   run().catch((error) => {
@@ -322,6 +325,6 @@
         framebuffer: item.framebuffer
       }))
     })
-    if (runtime) runtime.destroy()
+    if (viewer) viewer.destroy()
   })
 })()

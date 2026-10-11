@@ -539,6 +539,18 @@ class TextureStore {
     return this.requiredPriorities.get(key) || 0
   }
 
+  requestBytes() { return Math.ceil(this.estimatedTileBytes) }
+
+  requestAsset(url) {
+    const task = imageTask(this.canvas, url, 15000, this.renderer.options.fetchTextures)
+    return {abort: task.abort, promise: task.promise.then(image => ({image, texture: null,
+      width: Number(image.width) || 1, height: Number(image.height) || 1, url}))}
+  }
+
+  assetBytes(asset) { return this.resourceBytes(asset.width, asset.height) }
+  prepareAsset() { return true }
+  uploadedAsset() {}
+
   schedule(key, tile, priority) {
     if (this.disposed || this.admissionBlocked.has(key)) return
     const generation = this.generation
@@ -546,7 +558,7 @@ class TextureStore {
       // Reserve decoded-image and mipmapped GPU capacity before starting I/O.
       // The lease remains charged through fetch/decode, then becomes the cache
       // entry without a second allocation window.
-      const reservation = this.cache.reserve(key, Math.ceil(this.estimatedTileBytes))
+      const reservation = this.cache.reserve(key, this.requestBytes())
       if (!reservation) {
         this.admissionBlocked.add(key)
         this.blockedByCapacity = true
@@ -556,7 +568,7 @@ class TextureStore {
       let task
       try {
         url = this.urlForTile(tile)
-        task = imageTask(this.canvas, url, 15000, this.renderer.options.fetchTextures)
+        task = this.requestAsset(url)
       } catch (error) {
         reservation.cancel()
         this.failed.set(key, tile)
@@ -569,53 +581,25 @@ class TextureStore {
           abort() {}
         }
       }
-      const promise = task.promise.then((image) => {
+      const promise = task.promise.then((asset) => {
         if (generation !== this.generation || !this.isWanted(key)) {
-          if (typeof image.close === 'function') image.close()
+          this.disposeAsset(asset)
           return
         }
-        const asset = {
-          image,
-          texture: null,
-          width: Number(image.width) || 1,
-          height: Number(image.height) || 1,
-          url
-        }
-        const bytes = this.resourceBytes(asset.width, asset.height)
+        const bytes = this.resourceBytes(asset.width, asset.height, asset)
         if (bytes > this.estimatedTileBytes) {
           this.estimatedTileBytes = bytes
           if (this.renderer.options.onImageryCapacityChange) this.renderer.options.onImageryCapacityChange()
         }
         this.retries.delete(key)
         this.failed.delete(key)
-        if (!reservation.resize(bytes) || !reservation.commit(asset)) {
+        if (!reservation.resize(this.assetBytes(asset)) || !reservation.commit(asset)) {
           this.admissionBlocked.add(key)
           this.disposeAsset(asset)
           this.onDiagnostic('texture_admission_blocked', { key })
         }
         this.scheduleAdvance()
-      }).catch((error) => {
-        if (generation !== this.generation) {
-          return
-        }
-        const message = error.message || String(error)
-        if (/cancelled/.test(message) || error.name === 'AbortError' || !this.isWanted(key)) {
-          return
-        }
-        const terminal = error.status === 404 || error.status === 410
-        const attempt = (this.retries.get(key) || 0) + 1
-        this.retries.set(key, attempt)
-        if (!terminal && attempt <= this.maximumRetries) {
-          this.scheduleRetry(key, tile, attempt)
-          this.onDiagnostic('texture_retry', { key, attempt, message })
-          this.renderer.requestResources()
-          return
-        }
-        this.failed.set(key, tile)
-        this.failureExpiry.set(key, terminal ? Infinity : Date.now() + 30000)
-        this.onDiagnostic('texture_load_failed', { key, message })
-        this.scheduleAdvance()
-      }).finally(() => {
+      }).catch(error => this.requestFailed(key, tile, error, generation)).finally(() => {
         const released = reservation.cancel()
         if (released) this.scheduleAdvance()
       })
@@ -625,6 +609,25 @@ class TextureStore {
         // the reservation stays charged until that work actually stops.
       }}
     }, priority)
+  }
+
+  requestFailed(key, tile, error, generation) {
+    const message = error.message || String(error)
+    if (generation !== this.generation || /cancelled/.test(message) ||
+        error.name === 'AbortError' || !this.isWanted(key)) return
+    const terminal = error.status === 404 || error.status === 410
+    const attempt = (this.retries.get(key) || 0) + 1
+    this.retries.set(key, attempt)
+    if (!terminal && attempt <= this.maximumRetries) {
+      this.scheduleRetry(key, tile, attempt)
+      this.onDiagnostic('texture_retry', { key, attempt, message })
+      this.renderer.requestResources()
+    } else {
+      this.failed.set(key, tile)
+      this.failureExpiry.set(key, terminal ? Infinity : Date.now() + 30000)
+      this.onDiagnostic('texture_load_failed', { key, message })
+      this.scheduleAdvance()
+    }
   }
 
   scheduleRetry(key, tile, attempt) {
@@ -705,11 +708,13 @@ class TextureStore {
       const entry = this.cache.entries.get(key)
       if (!entry || entry.value.texture) continue
       if (monotonicNow() >= deadline) { pending = true; continue }
+      if (!this.prepareAsset(key, entry)) continue
       const asset = entry.value
       const release = this.cache.retain(key)
       const accepted = this.renderer.uploadTexture(asset.image, asset.width, asset.height, texture => {
         if (this.cache.entries.get(key) !== entry) { release(); return false }
         asset.texture = texture
+        this.uploadedAsset(key, entry)
         release()
         if (this.renderer.presentedTextures.has(key)) this.renderer.requestRender()
       }, release)

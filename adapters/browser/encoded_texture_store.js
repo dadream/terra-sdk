@@ -1,0 +1,155 @@
+const { TextureStore, textureByteSize } = require('../webgl/texture_store')
+
+// Keep recoverable encoded content with each GPU asset. Decoded bitmaps belong
+// only to initial staging or one bounded context-recovery task.
+class EncodedTextureStore extends TextureStore {
+  constructor(renderer, options) {
+    super(renderer, options)
+    this.resourceBytes = (width, height, asset) => textureByteSize(width, height) + (asset && asset.blob ? asset.blob.size : 0)
+    this.cache.owner = 'imagery-encoded-and-gpu'
+    this.preparing = null
+    this.configureDimensions()
+  }
+
+  configureDimensions() {
+    const descriptor = this.renderer.options.textureDescriptor
+    this.tileSize = Number(descriptor && descriptor.tile_size) || 256
+    this.decodeBytes = this.tileSize * this.tileSize * 4
+    this.encodedLimit = Math.max(65536, this.decodeBytes * 2)
+    this.estimatedTileBytes = this.resourceBytes(this.tileSize, this.tileSize)
+  }
+
+  setSource(urlForTile, coverageTiles) {
+    super.setSource(urlForTile, coverageTiles)
+    this.configureDimensions()
+  }
+
+  requestBytes() {
+    // Stream chunks and the resulting Blob may coexist until body assembly
+    // ends. Reserve both, the decoder output and the GPU destination first.
+    return textureByteSize(this.tileSize, this.tileSize) + this.decodeBytes + this.encodedLimit * 2
+  }
+
+  assetBytes(asset) {
+    return this.resourceBytes(asset.width, asset.height, asset) + (asset.image ? asset.width * asset.height * 4 : 0)
+  }
+
+  validateImage(image, tileSize) {
+    if (image.width === tileSize && image.height === tileSize) return image
+    image.close()
+    throw new Error('Texture dimensions differ from the imagery descriptor')
+  }
+
+  requestAsset(url) {
+    const {tileSize, encodedLimit} = this
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, 15000)
+    const request = typeof this.renderer.options.fetchTextures === 'function' ? this.renderer.options.fetchTextures : fetch
+    const promise = Promise.resolve().then(() => request(url, {signal: controller.signal})).then(async response => {
+      if (!response.ok) {
+        if (response.body) await response.body.cancel().catch(() => {})
+        throw Object.assign(new Error(`Texture returned HTTP ${response.status}`), {status: response.status})
+      }
+      if (!response.body || typeof response.body.getReader !== 'function') throw new Error('Texture response requires a readable body')
+      const reader = response.body.getReader(), chunks = []
+      let size = 0, complete = false
+      try {
+        for (;;) {
+          const next = await reader.read()
+          if (controller.signal.aborted) throw Object.assign(new Error('Texture request cancelled'), {name: 'AbortError'})
+          if (next.done) { complete = true; break }
+          size += next.value.byteLength
+          if (size > encodedLimit) throw new Error('Encoded texture exceeds the bounded tile input')
+          chunks.push(next.value)
+        }
+      } finally {
+        if (!complete) await reader.cancel().catch(() => {})
+        reader.releaseLock()
+      }
+      return new Blob(chunks, {type: response.headers.get('content-type') || ''})
+    }).then(async blob => {
+      const image = this.validateImage(await createImageBitmap(blob), tileSize)
+      if (controller.signal.aborted) {
+        image.close()
+        throw Object.assign(new Error('Texture request cancelled'), {name: 'AbortError'})
+      }
+      return {blob, image, texture: null, width: image.width, height: image.height, url}
+    }).catch(error => {
+      if (timedOut) throw new Error('Texture image request timed out')
+      throw error
+    }).finally(() => clearTimeout(timer))
+    return {promise, abort: () => controller.abort()}
+  }
+
+  uploadedAsset(key, entry) {
+    const asset = entry.value
+    if (!asset.blob) return // Externally supplied images remain their own recovery source.
+    asset.image.close()
+    asset.image = null
+    this.cache.resize(key, this.assetBytes(asset), entry)
+  }
+
+  prepareAsset(key, entry) {
+    const asset = entry.value
+    if (asset.image) return true
+    if (this.preparing || !asset.blob ||
+        !this.cache.resize(key, this.assetBytes(asset) + asset.width * asset.height * 4, entry)) return false
+    const release = this.cache.retain(key), generation = this.generation
+    const task = {cancelled: false}
+    this.preparing = task
+    const current = () => !task.cancelled && generation === this.generation && this.cache.entries.get(key) === entry
+    task.promise = Promise.resolve().then(() => createImageBitmap(asset.blob)).then(image => {
+      if (!current()) { image.close(); return }
+      asset.image = this.validateImage(image, asset.width)
+    }).catch(error => {
+      if (!current()) return
+      const tile = this.desired.get(key) || this.renderer.presentedTextures.get(key)
+      this.cache.delete(key)
+      if (tile) this.requestFailed(key, tile, error, generation)
+    }).finally(() => {
+      this.preparing = null
+      release()
+      if (!this.disposed) {
+        this.scheduleAdvance()
+        this.renderer.requestResources()
+      }
+    })
+    return false
+  }
+
+  clear() {
+    if (this.preparing) this.preparing.cancelled = true
+    super.clear()
+  }
+
+  disposeAsset(asset) {
+    super.disposeAsset(asset)
+    if (asset) asset.blob = asset.image = null
+  }
+
+  stats() {
+    const result = super.stats()
+    let encodedBytes = 0, decodedBytes = 0
+    for (const entry of [...this.cache.entries.values(), ...this.cache.retained]) {
+      if (entry.value.blob) encodedBytes += entry.value.blob.size
+      if (entry.value.image) decodedBytes += entry.value.width * entry.value.height * 4
+    }
+    result.encodedBytes = encodedBytes
+    result.decodedBytes = decodedBytes
+    result.preparingImages = this.preparing ? 1 : 0
+    return result
+  }
+}
+
+function createTextureStore(renderer, options) {
+  const descriptor = renderer.options.textureDescriptor
+  // Globe tiles have a fixed declared pixel size. Planar single images may be
+  // arbitrary rectangles and keep their canvas image ownership contract.
+  return descriptor && descriptor.kind === 'global-geodetic' &&
+    renderer.options.fetchTextures !== false && renderer.canvas.ownerDocument &&
+    typeof createImageBitmap === 'function' && typeof Blob === 'function' && typeof fetch === 'function'
+    ? new EncodedTextureStore(renderer, options) : new TextureStore(renderer, options)
+}
+
+module.exports = { EncodedTextureStore, createTextureStore }

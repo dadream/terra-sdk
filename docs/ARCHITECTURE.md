@@ -4167,3 +4167,71 @@ have different worksets and are not controlled speed comparisons. Test-owned
 resources are closed, the manual service stays running, and server 49 is unchanged.
 Image/GPU residency, retirement ownership, quality allocation and full P0–P4
 acceptance remain open.
+
+### Browser encoded imagery residency (ABI 20 unchanged)
+
+For fixed-size globe tiles, the browser facade injects
+`adapters/browser/encoded_texture_store.js` into the
+WebGL texture scheduler. Platform selection stays outside `sdk/js`: the shared
+cache owns credit and retirement, the WebGL store owns demand, retry and upload
+receipts, and the browser adapter owns bounded response reading, Blob retention
+and bitmap decoding. The Mini Program graph excludes this browser module and
+keeps its canvas image recovery path. Planar sources retain that policy as well:
+a single planar image need not have square tile dimensions. The planar Web
+harness now enters through the public browser facade to verify that boundary.
+There is one imagery planner and one
+request scheduler per renderer; this change introduces no second selection tree.
+
+Previously each 256-square resident image kept 262,144 decoded CPU bytes plus
+349,524 mipmapped GPU bytes. Browser residency now retains the actual encoded
+Blob plus those GPU bytes, closing the ImageBitmap only after the GPU upload
+receipt. Request credit includes bounded input chunks, the assembled encoded
+Blob, decoder output and GPU destination before I/O. The encoded body limit is
+`max(64 KiB, 2 * tile_size² * 4)`; oversized bodies are cancelled, and decoded
+dimensions must match the source descriptor. This bounds SDK-owned payload, not
+all browser networking/decoder/driver memory. Capacity uses the largest observed
+encoded-plus-GPU resident cost; it remains an estimate, with actual-byte admission
+authoritative. Imagery 96 MiB and shared 168 MiB limits are unchanged.
+
+Context recovery retains the displayed cut, admits additional pixel credit, then
+decodes at most one retained Blob at a time without a new HTTP request. Uploads
+retain their input through completion or cancellation. Source replacement retires
+running decoders until they settle; late completion closes the bitmap and releases
+only its own generation. Decoder failure enters the existing retry/failure policy.
+A smaller budget can block new recovery work, but cannot retroactively refund
+owned content. Source changes reset descriptor dimensions and resident estimates.
+
+This borrows the desktop separation of encoded image storage and GPU residency.
+It does not claim that desktop patch accessors universally discard decoded images,
+or equate desktop GPU cache counters with exact mipmapped memory ownership. The
+change reduces recoverability overhead; it does not solve native heap stability,
+UV partition cost, terrain capacity, hard driver-call latency or hiking navigation.
+
+Tests cover atomic resident-lease resize, pressure, source generations, decode
+failure, bounded body input and bitmap lifetime, on source and compressed modules.
+A real WebGL2 PNG fixture validates source-row orientation, GPU pixels and offline
+context recovery; the existing geographic SVG replay explicitly keeps its canvas
+fixture path. Evidence is recorded in
+`viewer_verify_output/encoded_residency_20261012/`.
+
+Final engineering checks pass for the desktop baseline, native/Wasm parity and
+reproducibility, source/minified ownership contracts, package consumers and 26
+public-entry planar checks, without compiler warnings. C ABI 20/Wasm 188,029
+bytes remain unchanged; the core is 523,589/524,288 bytes. Full release records
+141/143 passing Web checks and fails the unchanged heap plateau assertion by
+327,680 bytes; later checks are not executed. The PNG fixture needs one HTTP
+request across context loss, preserves pixel orientation and drops its charge
+from 611,668 to 351,237 bytes after upload.
+
+The bounded live run passes roam (15.51s preparation, 5.61s settlement, 1.225px
+endpoint, seven terrain publications, zero sampled blank/missing coverage).
+Flight and oblique both fail 30s preparation before any motion. Flight still has
+terrain requests, retired host ownership and uploads pending. Oblique's planned
+cut selects 214 textures at 2.014px, but actual presentation has 32 unready target
+images and cannot yet report a final resolved error. Over its last 2.5s, ready
+targets rise from 159 to 183: this is evidence of ongoing work, not a deadlock.
+These results do not prove faster navigation; saved scene hashes/bundle precede
+the planar-only composition guard. Final globe contracts and public planar
+checks cover that guard separately. Service 18766 serves final verified assets;
+test clients are stopped and server 49 is unchanged. Quality/work admission and
+heap stability still prevent P0–P4 acceptance.

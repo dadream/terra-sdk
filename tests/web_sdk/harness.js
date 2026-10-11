@@ -1099,6 +1099,8 @@
     const wasm = await instantiateWasm()
     const gpuProgress = await window.verifyGpuProgress(sdk)
     check('gpu_progress_during_fade', gpuProgress.maximumFences === 1, JSON.stringify(gpuProgress))
+    const encoded = await window.verifyEncodedResidency(sdk)
+    check('encoded_imagery_offline_recovery', encoded.recovered, JSON.stringify(encoded))
     viewer = await sdk.viewer.TerraViewer.create({
       mode: 'globe',
       canvas,
@@ -1113,6 +1115,9 @@
       maximumTerrainRetries: 1,
       terrainRetryDelayMs: 10,
       maximumTextureRetries: 0,
+      // The geographic SVG fixture uses HTMLImageElement; the separate PNG
+      // WebGL fixture above exercises browser encoded residency and recovery.
+      fetchTextures: false,
       initialTarget: {
         longitudeDegrees: 116.4074,
         latitudeDegrees: 39.9042
