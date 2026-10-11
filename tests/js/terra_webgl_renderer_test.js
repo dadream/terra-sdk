@@ -1417,6 +1417,27 @@ function testStandaloneGeometryAdmission() {
   assert.strictEqual(renderer.resourceLedger.bytes, 0)
 }
 
+function testDirectMeasurementRefinement() {
+  const fixture=require('./reference/measurement_fixture')()
+  const canvas=new FakeCanvas(new FakeGl()); canvas.width=canvas.height=400
+  const observed=[]
+  const renderer=new Renderer(canvas,{fetchTextures:false,urlForTile:()=>'',
+    planImagery(draws,measure) {
+      const error=measure(draws[0]).pixelsPerUv/256
+      observed.push(error)
+      return {draws:draws.map(d=>Object.assign({},d,{imageryPixelError:error})),
+        levels:new Map(),quality:{targetPixelError:1.25,meetsTarget:error<=1.25}}
+    }})
+  try {
+    const source=Object.assign(draw(0),{origin:[0,0,0],vertexCount:fixture.positions.length/3,
+      indexCount:fixture.indices.length})
+    publishFrame(renderer,frame(),[source],fixture.positions,fixture.uv,fixture.indices)
+    assert(observed.length===2 && observed[0]>1.25 && observed[1]<1.25,
+      'Direct rendering must tighten a false capacity limit before publishing its plan')
+    assert(Math.abs(observed[1]-1.09375)<0.00001)
+  } finally {renderer.destroy()}
+}
+
 function testProjectionEnvelope() {
   const source = Object.assign(draw(0), {texture: {level: 0, matrix: 0, row: 0, column: 0}})
   const measured = {visible: true, pixelsPerUv: 1024, centerDistance: 0,
@@ -2068,6 +2089,7 @@ async function main() {
   await testIndependentImageryRoots(false)
   testSubmittedSurfaceClipping()
   testProjectionEnvelope()
+  testDirectMeasurementRefinement()
   testStandaloneGeometryAdmission()
   await testUploadBudget()
   testAsynchronousUploads()

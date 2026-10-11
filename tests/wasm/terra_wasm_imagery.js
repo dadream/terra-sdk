@@ -14,6 +14,8 @@ async function main() {
       heightScale: 1, minimumU: -180, minimumV: -90, maximumU: 180, maximumV: 90,
       radius: 6378000, texture: descriptor })
     assert(abi.imageryLayout, 'Core imagery exports are missing')
+    await require('./measurement_refinement_contract')(abi,descriptor)
+    abi.resetImagery()
     const square = [[0, 0], [1, 0], [1, 1], [0, 1]]
     const triangle = [[0, 0], [1, 0], [0, 1]]
     const scenes = [

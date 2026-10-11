@@ -1,0 +1,38 @@
+const assert=require('assert')
+const surface=require('../../sdk/js/terrain/terra_surface_plan')
+const {TerrainWorkerHost}=require('../../adapters/wasm/terra_worker_host')
+
+module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
+  const fixture=require('../js/reference/measurement_fixture')()
+  const model=surface.prepareSurface(fixture.positions,fixture.uv,fixture.indices,0,fixture.indices.length)
+  const frame={sequence:1,projectionView:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],cameraPosition:[0,0,0]}
+  const viewport={width:400,height:400,devicePixelRatio:1}
+  const draw={resourceId:1,textureNode:{level:0,root:0,row:0,column:0},
+    texture:{level:1,matrix:2,row:0,column:0},origin:[0,0,0],flags:0}
+  const options={descriptor,maximumTextures:1,maximumDraws:1024,targetPixelError:1.25,detached:true}
+  const measure=tight=>Object.assign(surface.measureSurface(model,draw.origin,
+    surface.projectionContext(frame,viewport,frame.projectionView),tight),{bounds:model.bounds,hull:model.hull})
+  abi.resetImagery()
+  assert(abi.planImagery([draw],()=>measure(false),options).quality.limitedByTextureBudget,
+    'Fixture must reproduce a false budget limitation from the cheap bound')
+  const host=new TerrainWorkerHost()
+  host.abi=abi
+  host.imageryJob={coarsening:false,exact:new Set(),precise:new Set(),releaseMeshes() {}}
+  const packet={frame,draws:[draw],resources:new Map([[1,{model}]]),updateState:{modelRevision:1},meshIdentity:1}
+  const message={imagery:options,viewport,camera:{distance:1}}
+  let result,rounds=0
+  try {
+    do {
+      result=await host.planImagery(packet,message)
+      assert(++rounds<128,'Precision refinement failed to converge')
+    } while(result.pending || result.continuation || !result.imageryPlan.quality.planningComplete)
+    assert(result.imageryPlan.quality.meetsTarget && result.imageryPlan.quality.selectedTextureCount===1)
+    assert(host.imageryJob.precise.has(1),'Worker never requested the tight bound')
+    assert.strictEqual(host.imageryMeasurements.get(1).refinable,false)
+    assert.strictEqual(host.imageryMeasurements.get(1).regions.length,model.blocks.length)
+    const again=await host.planImagery(packet,message)
+    assert.strictEqual(again.imageryPlan,result.imageryPlan,'Stable exact work was restarted')
+    assert(Array.from(host.measurementHistory.views.values()).every(v=>!v.values.get(1).refinable),
+      'Reusing this view can silently restore the loose bound')
+  } finally {host.clearPlanning()}
+}

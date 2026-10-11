@@ -276,7 +276,7 @@ class TerrainWorkerHost {
           result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
           releaseMeshes: holdMeshes(result.resources.values()),
           message: Object.assign({}, message, {viewRevision: undefined}),
-          viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(),
+          viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(), precise: new Set(),
           coarsening: (projectedChange && projectedChange.coarsening !== null
             ? projectedChange.coarsening : scale > (this.imageryScale || scale) * 1.1) ||
             this.coarseningRevision != null && this.coarseningRevision === message.viewRevision
@@ -533,7 +533,7 @@ class TerrainWorkerHost {
           if (!job.work) {
             if (coarse) epoch.exact.add(id)
             job.resourceId = id
-            job.work = ownMeshWork(surfacePlan.surfaceMeasurements(model, draw.origin, job.context),
+            job.work = ownMeshWork(surfacePlan.surfaceMeasurements(model, draw.origin, job.context, false, epoch.precise.has(id)),
               [resources.get(id)])
           }
           const next = job.work.next()
@@ -604,6 +604,15 @@ class TerrainWorkerHost {
           this.measurementMeshRevision = this.planningSignature = null
           return {pending: true}
         }
+      }
+      const refinements=surfacePlan.measurementRefinements(plan,measure)
+      if(refinements.length) {
+        for(const draw of refinements) {
+          epoch.exact.add(draw.resourceId); epoch.precise.add(draw.resourceId)
+          measured.delete(draw.resourceId)
+        }
+        this.measurementMeshRevision=this.planningSignature=null
+        return {pending:true}
       }
       if (plan.quality.planningComplete !== false && abi.acceptImagery) {
         abi.acceptImagery(plan, this.admissionEpoch)

@@ -263,7 +263,6 @@ function prepareSurface(positions, uv, indices, firstIndex, indexCount) {
     hull: uvHull(uv, faces.boundary) }
 }
 const measurementTrees=new WeakMap()
-const derivativeCache=new WeakMap()
 function faceTree(surface,faces) {
   const node={minimum:[Infinity,Infinity,Infinity],maximum:[-Infinity,-Infinity,-Infinity]}
   faces.forEach(f=>{
@@ -370,12 +369,12 @@ function* compactRegions(input) {
   return result
 }
 
-function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
+function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=false) {
   const m=context.matrix,rx=Array.from(m.slice(0,3)),ry=Array.from(m.slice(4,7)),rw=Array.from(m.slice(12,15))
   if(surface.faces.length && !surface.blocks.length) {
     return {pixelsPerUv:Infinity,visible:true,centerDistance:0}
   }
-  let pixelsPerUv=0,visible=false,centerDistance=Infinity
+  let pixelsPerUv=0,visible=false,centerDistance=Infinity,refinable=false
   const inputRegions=[]
   const addRegion=region=>inputRegions.push(region)
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
@@ -390,14 +389,15 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
     })
     const minDepth=Math.min(...points.map(p=>p[3]))
     const maxDepth=Math.max(...points.map(p=>p[3]))
-    if (!boundsOnly && block.faces && (!complete || !(minDepth>0) || maxDepth>minDepth*1.2)) {
-      let index=0
-      for (const f of visibleFaces(surface,block,origin,context)) {
+    const shallow=complete && minDepth>0 && maxDepth<=minDepth*1.2
+    if (!boundsOnly && block.faces && (!shallow || tight)) {
+      let index=0,blockError=0
+      for (const f of shallow ? block.faces : visibleFaces(surface,block,origin,context)) {
         const ids=Array.from(surface.faces.slice(f,f+3))
         const positions=ids.map(i=>Array.from(surface.positions.slice(i*3,i*3+3)))
         const tex=ids.map(i=>Array.from(surface.uv.slice(i*2,i*2+2)))
         let polygon=positions.map((p,i)=>transform(m,p.map((v,j)=>v+origin[j])).concat(tex[i]))
-        for (const plane of PLANES) {
+        if(!shallow) for (const plane of PLANES) {
           const clipped=[]
           for(let j=0;j<polygon.length;++j) {
             const a=polygon[j],b=polygon[(j+1)%polygon.length],da=plane(a),db=plane(b)
@@ -411,13 +411,10 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
           const u1=tex[1][0]-tex[0][0],v1=tex[1][1]-tex[0][1]
           const u2=tex[2][0]-tex[0][0],v2=tex[2][1]-tex[0][1],det=u1*v2-u2*v1
           if(Math.abs(det)>=1e-16) {
-            if(!derivativeCache.has(surface)) derivativeCache.set(surface,new Map())
-            const cache=derivativeCache.get(surface)
-            if(!cache.has(f)) {
-              const a=positions[1].map((v,i)=>v-positions[0][i]),b=positions[2].map((v,i)=>v-positions[0][i])
-              cache.set(f,[a.map((v,i)=>(v*v2-b[i]*v1)/det),a.map((v,i)=>(b[i]*u1-v*u2)/det)])
-            }
-            const [du,dv]=cache.get(f)
+            // Derivatives are cheap scratch. Keeping two arrays per triangle
+            // across views made precise measurement retain unbounded JS data.
+            const a=positions[1].map((v,i)=>v-positions[0][i]),b=positions[2].map((v,i)=>v-positions[0][i])
+            const du=a.map((v,i)=>(v*v2-b[i]*v1)/det),dv=a.map((v,i)=>(b[i]*u1-v*u2)/det)
             const depth=Math.min(...polygon.map(p=>p[3]))
             const region={uv:{minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity},pixelsPerUv:0}
             polygon.forEach(p=>{
@@ -431,18 +428,21 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
             })
             if(region.uv.maximumU>region.uv.minimumU && region.uv.maximumV>region.uv.minimumV) {
               visible=true
-              const clip=positions.map(p=>transform(m,p.map((v,j)=>v+origin[j])))
-              const projection=[]
-              ;[[0,context.sx],[1,context.sy],[3,1]].forEach(([axis,scale])=>{
-                const a=clip[0][axis]*scale,b=clip[1][axis]*scale,c=clip[2][axis]*scale
-                const du=((b-a)*v2-(c-a)*v1)/det,dv=((c-a)*u1-(b-a)*u2)/det
-                projection.push(a-du*tex[0][0]-dv*tex[0][1],du,dv)
-              })
-              for(let j=1;j+1<polygon.length;++j) {
-                const triangle=[polygon[0],polygon[j],polygon[j+1]].map(p=>p.slice(4,6))
-                addRegion({uv:{minimumU:Math.min(...triangle.map(p=>p[0])),maximumU:Math.max(...triangle.map(p=>p[0])),
-                  minimumV:Math.min(...triangle.map(p=>p[1])),maximumV:Math.max(...triangle.map(p=>p[1]))},
-                  pixelsPerUv:region.pixelsPerUv,projection,triangle})
+              if(shallow) blockError=Math.max(blockError,region.pixelsPerUv)
+              else {
+                const clip=positions.map(p=>transform(m,p.map((v,j)=>v+origin[j])))
+                const projection=[]
+                ;[[0,context.sx],[1,context.sy],[3,1]].forEach(([axis,scale])=>{
+                  const a=clip[0][axis]*scale,b=clip[1][axis]*scale,c=clip[2][axis]*scale
+                  const du=((b-a)*v2-(c-a)*v1)/det,dv=((c-a)*u1-(b-a)*u2)/det
+                  projection.push(a-du*tex[0][0]-dv*tex[0][1],du,dv)
+                })
+                for(let j=1;j+1<polygon.length;++j) {
+                  const triangle=[polygon[0],polygon[j],polygon[j+1]].map(p=>p.slice(4,6))
+                  addRegion({uv:{minimumU:Math.min(...triangle.map(p=>p[0])),maximumU:Math.max(...triangle.map(p=>p[0])),
+                    minimumV:Math.min(...triangle.map(p=>p[1])),maximumV:Math.max(...triangle.map(p=>p[1]))},
+                    pixelsPerUv:region.pixelsPerUv,projection,triangle})
+                }
               }
               pixelsPerUv=Math.max(pixelsPerUv,region.pixelsPerUv)
               Object.keys(uv).forEach(key=>{uv[key]=key.startsWith('minimum')
@@ -452,9 +452,13 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
         }
         if(++index%64===0) yield
       }
+      // Tighten the existing bound without exporting thousands of extra
+      // triangles. Partially clipped/deep blocks retain local projective data.
+      if(shallow) addRegion({uv:block.uv,pixelsPerUv:blockError})
       yield
       continue
     }
+    refinable=refinable || !tight && Boolean(block.faces && block.faces.length)
     visible=true
     Object.keys(uv).forEach(key=>{
       uv[key]=key.startsWith('minimum')?Math.min(uv[key],block.uv[key]):Math.max(uv[key],block.uv[key])
@@ -482,7 +486,15 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false) {
     yield
   }
   const regions=boundsOnly?inputRegions:yield* compactRegions(inputRegions)
-  return {pixelsPerUv,visible,uv,centerDistance,regions}
+  return {pixelsPerUv,visible,uv,centerDistance,regions,refinable}
+}
+
+function measurementRefinements(plan,measure) {
+  if(plan.quality.planningComplete===false || plan.quality.meetsTarget!==false) return []
+  const possible=plan.draws.filter(draw=>(measure(draw)||{}).refinable)
+  const urgent=possible.filter(draw=>draw.imageryPixelError>plan.quality.targetPixelError)
+  // A bound that already passes can still occupy another region's quota.
+  return urgent.length?urgent:possible
 }
 function regionError(region,cell) {
   const c=region.projection
@@ -540,8 +552,8 @@ function regionError(region,cell) {
   return maximum
 }
 
-function measureSurface(surface,origin,context) {
-  const work=surfaceMeasurements(surface,origin,context)
+function measureSurface(surface,origin,context,tight=false) {
+  const work=surfaceMeasurements(surface,origin,context,false,tight)
   let result
   do { result=work.next() } while(!result.done)
   return result.value
@@ -863,8 +875,5 @@ function* fitPartitionSteps(initial, options, modelFor) {
   return result
 }
 function fitImageryPartitionBudget(initial, options, modelFor) { return drain(fitPartitionSteps(initial, options, modelFor)) }
-async function fitImageryPartitionBudgetAsync(initial, options, modelFor, yieldWork) {
-  return runAsync(fitPartitionSteps(initial, options, modelFor), yieldWork)
-}
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }
+module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, measurementRefinements, projectionContext, partitionSurface, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitPartitionSteps, intersectsCell }

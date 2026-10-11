@@ -3440,3 +3440,65 @@ browsers, containers, automation, profiles and temporary display/server resource
 were cleaned up; manual service PID 2564356 remains active with linger enabled.
 Local deployment succeeded; release and industrial navigation acceptance remain
 incomplete.
+
+
+## Refining conservative imagery measurements (2026-10-11)
+
+Surface measurement now distinguishes a fast bound from a bound that has scanned
+its actual triangles. Fully visible shallow blocks retain the cheap derivative
+bound initially. When a completed native plan misses its target, the shared
+`measurementRefinements` policy first chooses failing resources with refinable
+bounds. If needed it then includes other refinable contributors to the shared
+quota. A passing overestimate can still consume the quota of another region.
+
+Worker epochs retain precise resource IDs and resume through existing measurement
+checkpoints; each resource is tightened at most once in that view. Numeric history
+retains the refinable flag, so restoring a view cannot mistake a cheap bound for
+a final one. Direct Wasm rendering uses the same rule synchronously; a hard CPU
+work limit for that platform remains separate work. A completed genuinely limited
+plan is still published after its measurements have no remaining refinement.
+
+Tight measurement scans the actual derivatives of each triangle in a shallow
+block and emits one scalar region for that block. Partially visible/deep blocks
+retain their clipped projective regions. This avoids turning precision recovery
+into a much larger native input. Per-triangle derivative arrays are now scratch,
+not a persistent map on each live mesh. This removes that retained-object source;
+it does not account for all active scratch, trees or JavaScript object overhead.
+
+A captured real flight-preparation input reproduces a 1.3020708px plan with 132
+images under the unchanged 134-image allowance. Refining twelve resources through
+the production measurement code produces 1.2453101px with the same image count
+and 67,755 regions. An independent piecewise-linear fixture has maximum slope 1.4:
+its 400px viewport needs 280px per UV unit, below 1.25px per 256px texture, while
+the old bound falsely exceeds that target. Native Wasm/Worker and direct renderer
+contracts check recovery, bounded repetition and history reuse. No source schema,
+CBDAM topology, target error or resource quota changed. Evidence belongs to
+`viewer_verify_output/visible_demand_20261011/`; static correctness does not establish
+industrial motion latency or complete P0–P4 acceptance.
+
+
+Frozen-source baseline, native/Wasm and source/distributed JavaScript contracts,
+package consumers, product site and planar checks passed without compiler warnings.
+ABI-17 Wasm remains 188,163 bytes with the preceding hash. Core is 524,268 bytes,
+only 20 below the unchanged 512 KiB limit. The browser passed 176 checks, including
+rapid ascent (displayed level 7 to 2, 1.168685px, latest-view imagery after 516ms),
+then failed synthetic flight settlement at 2.077316px with 62 planned textures and
+terrain/texture capacity limits. All endpoint I/O, GPU and partition queues were
+empty. The release gate remains failed; no target or timeout was relaxed.
+
+The rebuilt local service's six assets matched the worktree. Live Tianditu roam
+prepared in 12.153s and settled in 6.795s at 1.224611px, with zero sampled blanks or
+missing imagery and one in-motion mesh change. Flight preparation still timed out
+at 30.013s: its 134-image plan reached 1.245310px, but nine staged target tiles had
+not completed presentation (seven still lacked GPU readiness), with nineteen
+fallbacks and two terrain coverage draws. Available images continued from 130 to
+155 near the deadline; this is progress, not evidence of a permanent deadlock.
+Flight motion and oblique acceptance were not reached. Planned precision does not
+establish displayed precision or end-to-end speedup. The next diagnosis must split
+measurement completion, GPU submission waits and group presentation latency.
+
+Ledger peak was 176,159,840 of 176,160,768 bytes, excluding unmanaged allocations.
+Test containers, browsers, automation, temporary services/displays and profiles
+were stopped; manual service PID 2697526 remains active with linger enabled. Local
+deployment succeeded; no 49-server deployment occurred. Full navigation and P0–P4
+acceptance remain open.

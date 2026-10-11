@@ -53,7 +53,7 @@ class SurfaceMeasurementCache {
       // temporary diagnostics or a view-dependent memo to its active result.
       view.values.set(id, {pixelsPerUv: value.pixelsPerUv, visible: value.visible,
         centerDistance: value.centerDistance, bounds: value.bounds, hull: value.hull,
-        regions: value.regions})
+        regions: value.regions, refinable: value.refinable})
       view.costs.set(id, bytes); view.bytes += bytes
       view.regions += (value.regions || []).length
     }

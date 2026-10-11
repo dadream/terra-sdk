@@ -1,11 +1,36 @@
 const assert = require('assert')
 const plan = require('../../sdk/js/terrain/terra_surface_plan')
+const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
 const { invertMatrix4 } = require('../../adapters/webgl/terra_webgl_renderer')
 const positions = new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0])
 const uv = new Float32Array([0,0,1,0,0,1,1,1])
 const indices = new Uint16Array([0,1,2,3])
 const model = plan.prepareSurface(positions, uv, indices, 0, 4)
 const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
+{
+  const f=require('./reference/measurement_fixture')()
+  const surface=plan.prepareSurface(f.positions,f.uv,f.indices,0,f.indices.length)
+  const context=plan.projectionContext({projectionView:identity},{width:400,height:400},identity)
+  const fast=plan.measureSurface(surface,[0,0,0],context)
+  const work=plan.surfaceMeasurements(surface,[0,0,0],context,false,true)
+  let result,steps=0
+  do {result=work.next();++steps} while(!result.done)
+  const tight=result.value
+  assert(fast.refinable && !tight.refinable)
+  assert(fast.pixelsPerUv/256>1.25 && tight.pixelsPerUv/256<1.25,
+    'A loose derivative bound consumed unneeded texture resolution')
+  assert(Math.abs(tight.pixelsPerUv-280)<0.001,
+    'Tightened bound must agree with the independent maximum slope of 1.4')
+  assert.strictEqual(tight.regions.length,fast.regions.length,
+    'Precision refinement exported per-triangle data for a shallow block')
+  assert(steps>1,'Precision refinement did not yield between blocks')
+  const draws=[{resourceId:1,imageryPixelError:2},{resourceId:2,imageryPixelError:1}]
+  const p={quality:{meetsTarget:false,targetPixelError:1.25},draws}
+  assert.deepStrictEqual(plan.measurementRefinements(p,()=>fast),[draws[0]])
+  assert.deepStrictEqual(plan.measurementRefinements(p,d=>d.resourceId===1?tight:fast),[draws[1]],
+    'A passing upper bound may still consume the limited shared budget')
+  assert.deepStrictEqual(plan.measurementRefinements(p,()=>tight),[])
+}
 function measure(model, matrix) {
   const frame = { projectionView: new Float64Array(matrix) }
   return plan.measureSurface(model, [0,0,0], plan.projectionContext(frame,
@@ -249,8 +274,8 @@ plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
     const stats=plan.partitionCacheStats()
     assert(stats.bytes>=0 && stats.bytes<=2*1024*1024,'Template eviction broke bounded accounting')
   }
-  const asynchronous=await plan.fitImageryPartitionBudgetAsync(initial,{
-    maximumPartitionBytes:priced.quality.partitionBytes-1,targetPixelError:1.25},()=>model)
+  const asynchronous=await new CooperativeTask(plan.fitPartitionSteps(initial,{
+    maximumPartitionBytes:priced.quality.partitionBytes-1,targetPixelError:1.25},()=>model)).run()
   assert.deepStrictEqual(asynchronous,fitted,'Resumable admission changed the accepted cut')
   console.log('Surface projection and partition contracts passed.')
 }).catch(error=>{console.error(error);process.exitCode=1})

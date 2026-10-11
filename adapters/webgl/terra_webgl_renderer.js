@@ -711,9 +711,9 @@ class TerraWebGlRenderer {
     return this.geometry.get(key) || this.uploadQueue.find(item => item.key === key)
   }
 
-  measureDraw(draw) {
+  measureDraw(draw, tight = false) {
     const key = draw.geometryKey || geometryKey(draw)
-    if (this.measurements.has(key)) return this.measurements.get(key)
+    if (this.measurements.has(key) && (!tight || !this.measurements.get(key).refinable)) return this.measurements.get(key)
     const geometry = this.geometryForDraw(draw)
     const fromWorker = this.current && this.current.workerMeasurements &&
       this.current.workerMeasurements.get(draw.resourceId)
@@ -722,7 +722,7 @@ class TerraWebGlRenderer {
       ? this.terrainBoundImagery ? {pixelsPerUv:Infinity,visible:true,centerDistance:0} :
         surfacePlan.previewSurface(geometry && geometry.model, draw.origin, this.projectionContext) :
       fromWorker ? Object.assign({}, fromWorker) : geometry && geometry.model && this.projectionContext
-      ? surfacePlan.measureSurface(geometry.model, draw.origin, this.projectionContext)
+      ? surfacePlan.measureSurface(geometry.model, draw.origin, this.projectionContext, tight)
       : { pixelsPerUv: Infinity, visible: true, centerDistance: 0 }
     if (geometry && geometry.model) {
       measured.bounds = geometry.model.bounds
@@ -1311,8 +1311,14 @@ class TerraWebGlRenderer {
       width: this.canvas.width, height: this.canvas.height,
       devicePixelRatio: this.options.devicePixelRatio || 1
     }, invertMatrix4(this.current.frame.projectionView))
-    const corePlan = this.mode === 'texture' && !this.current.imageryPlan && this.options.planImagery &&
+    let corePlan = this.mode === 'texture' && !this.current.imageryPlan && this.options.planImagery &&
       this.options.planImagery(targetDraws, draw => this.measureDraw(draw), this.imageryPlanningOptions())
+    while(corePlan) {
+      const refine=surfacePlan.measurementRefinements(corePlan,draw=>this.measureDraw(draw))
+      if(!refine.length) break
+      refine.forEach(draw=>this.measureDraw(draw,true))
+      corePlan=this.options.planImagery(targetDraws,draw=>this.measureDraw(draw),this.imageryPlanningOptions())
+    }
     const provisional = this.options.workerPlanning && !this.terrainBoundImagery && !this.current.imageryPlan ? {
       draws: targetDraws.map(draw => this.rootImageryDraw(draw)),
       levels: new Map(), quality: { targetPixelError: this.options.imageryPixelError || 1.25,

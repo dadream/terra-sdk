@@ -19,12 +19,13 @@ const handle = (host, message) => publish(value => host.handle(value), message)
 
 function testMeasurementHistory() {
   const cache = new SurfaceMeasurementCache(464, 2)
-  const value = {pixelsPerUv: 256, visible: true, centerDistance: 0,
+  const value = {pixelsPerUv: 256, visible: true, centerDistance: 0, refinable:true,
     bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}, regions: [{}]}
   const resources = new Map([[1, true], [2, true], [3, true]])
   cache.remember('a', new Map([[1, value]]), resources)
   cache.remember('b', new Map([[2, value]]), resources)
   const borrowed = cache.get('a')
+  assert.strictEqual(borrowed.get(1).refinable,true,'History lost measurement precision metadata')
   cache.remember('c', new Map([[3, value]]), resources)
   assert.strictEqual(cache.get('b'), null, 'A history read did not protect the recently reused view')
   assert.strictEqual(cache.stats().numericPayloadBytes, 464)
@@ -595,7 +596,7 @@ async function main() {
     const limited=await finish(coarseRequest(4))
     assert(limited.imageryPlan.quality.planningComplete && limited.imageryPlan.quality.limitedByBudget &&
       !limited.imageryPlan.quality.meetsTarget,'Genuine capacity limits must remain visible')
-    assert.strictEqual(exactVisits,2,'A genuine precision limit restarted exact measurement indefinitely')
+    assert.strictEqual(exactVisits,4,'A genuine limit must finish both measurement tiers exactly once')
     assert.strictEqual(economical.coarseningRevision,4,
       'Completing one mesh cut lost coarse intent before later terrain batches')
     const pan=await handle(economical, Object.assign(coarseRequest(5),{
