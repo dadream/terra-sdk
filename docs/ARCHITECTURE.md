@@ -3007,3 +3007,63 @@ not total process/GPU memory. The screenshot has debug boundaries and missing CJ
 fonts in the test container and cannot prove pixel continuity. These remaining
 flight latency, capacity and precision results must drive the next P1/P2 work,
 rather than reporting the passing coverage probe as final scene acceptance.
+
+## Terrain exterior rasterization (2026-10-11)
+
+A subsequent bounded diagnostic of the same deployed revision found no observed
+main-thread task over 50ms, while high-altitude flight submitted roughly 260–395
+terrain fragments and had long GPU completion waits. With a stopped-view interval,
+imagery reached its 1.25px target after 21.486s. Idle GPU geometry and its dependent
+retired host arrays remained reclaimable. Thus the earlier recovery screenshot
+was a capacity-limited observation, not proof of permanent deadlock or final
+precision; neither short run establishes leak freedom or device performance.
+The diagnostic and cleanup proof are in `submission_diagnosis_20261011/` under
+`viewer_verify_output/`.
+
+Desktop `opengl_cached_data_renderer::draw_begin` culls back faces with clockwise
+front faces. The WebGL adapter had disabled culling and still declared a cell
+discard branch that all draw calls disabled. Terrain now explicitly uses CW/back
+culling; atmosphere and overlays retain separate state. UV partitions already
+clip cells geometrically, so the obsolete fragment-discard path is removed. This
+preserves selection accuracy, data requests and the single in-flight GPU bound.
+It avoids rasterizing hidden terrain backs and leaves depth rejection to the
+driver; it is not a guarantee of a particular early-Z implementation or frame rate.
+
+Actual Wasm contracts check outward winding for all globe root fragments, refined
+globe terrain and planar terrain, including original strips, indexed partitions
+and newly interpolated boundary triangles. Browser fixtures use the same clockwise
+contract. Pixel checks reflect a fixed camera to verify that backs disappear and
+restore the exterior view without replacing resources. The existing near-ground,
+local-handoff, context-restore and planar pixel gates still apply. Evidence for
+this increment belongs to `viewer_verify_output/terrain_facing_20261011/`.
+
+The full baseline and release gates passed without compiler warnings. Globe
+evidence passed 183 checks in 192.948s; planar passed 26 in 1.160s. The Mini Program
+core decreased to 519,196 bytes; the Wasm ABI, binary and Worker protocol did not
+change. Local service 18766 was rebuilt/restarted and served asset hashes matched
+the worktree/package. Test clients were closed. The last cleanup check initially
+had a syntax error in its profile-list expression; after correcting that reporting
+script, control-plane inspection again verified zero remaining test processes,
+containers, profiles or display, with the manual service active and linger enabled.
+
+The live replay had no sampled blank/missing states and reached 1.218px imagery
+error after a 15.651s stopped interval. However, roam/flight/oblique camera-to-submit
+P95 was 82.6/242.5/139.7ms, versus 50.4/346.4/57.5ms in the preceding diagnostic.
+These are not equivalent rendered workloads: terrain publications were 15/5/0
+versus 7/2/10, and flight reached 706 submitted draws versus 395. In the oblique
+track, production stayed capacity-blocked for much of the interval and later
+queued 111 missing geometry uploads; no terrain publication completed within its
+eight seconds. This scene-progress result remains unacceptable for P1/P2 even
+though the raster and existing release contracts pass. Accounted memory peaked at
+176,159,080 of 176,160,768 bytes; derived/unmanaged allocations remain additional.
+
+To separate raster cost from those scheduling differences, a second bounded probe
+froze one settled scene and alternated the previous fragment shader with culling
+disabled against the new shader/CW culling. After warmup, each path measured twelve
+frames in alternating batches. Both submitted the same 391 draws; completion-time
+medians were 374.35ms before and 323.45ms after (about 13.6% lower). Of 1,125,120
+pixels, two changed and one differed by more than eight color levels. This is
+evidence of reduced raster cost on this software-GL workstation, not a device
+frame-rate claim. It neither removes the high triangle workload nor resolves
+capacity-blocked terrain publication. Follow-up work must address those causes
+and validate progress throughout movement, not just stopped-view convergence.

@@ -30,7 +30,6 @@ const VERTEX_SHADER = [
   'uniform vec2 u_uv_offset;',
   'uniform vec2 u_old_uv_scale;',
   'uniform vec2 u_old_uv_offset;',
-  'uniform float u_clip_cell;',
   'uniform float u_debug_mode;',
   'uniform float u_texture_state;',
   'uniform float u_fog_density;',
@@ -57,7 +56,6 @@ const FRAGMENT_SHADER = [
   'uniform float u_texture_mix;',
   'uniform float u_render_mode;',
   'uniform vec2 u_height_range;',
-  'uniform float u_clip_cell;',
   'uniform float u_debug_mode;',
   'uniform float u_texture_state;',
   'uniform vec3 u_fog_color;',
@@ -76,9 +74,6 @@ const FRAGMENT_SHADER = [
   '    gl_FragColor = vec4(value < 0.5 ? mix(low, middle, value * 2.0) :',
   '      mix(middle, high, (value - 0.5) * 2.0), 1.0);',
   '  } else {',
-  '    if (u_clip_cell > 0.5 && (v_cell_uv.x < -0.0001 ||',
-  '      v_cell_uv.x > 1.0001 || v_cell_uv.y < -0.0001 ||',
-  '      v_cell_uv.y > 1.0001)) discard;',
   '    vec4 color = texture2D(u_texture, v_uv);',
   '    if (u_texture_mix < 1.0) color = mix(',
   '      texture2D(u_old_texture, v_old_uv), color, u_texture_mix);',
@@ -429,7 +424,6 @@ class TerraWebGlRenderer {
       cellUvOffset: gl.getUniformLocation(this.program, 'u_cell_uv_offset'),
       uvScale: gl.getUniformLocation(this.program, 'u_uv_scale'),
       uvOffset: gl.getUniformLocation(this.program, 'u_uv_offset'),
-      clipCell: gl.getUniformLocation(this.program, 'u_clip_cell'),
       texture: gl.getUniformLocation(this.program, 'u_texture'),
       oldTexture: gl.getUniformLocation(this.program, 'u_old_texture'),
       oldUvScale: gl.getUniformLocation(this.program, 'u_old_uv_scale'),
@@ -486,7 +480,7 @@ class TerraWebGlRenderer {
       this.uniforms.projectionView && this.uniforms.origin &&
       this.uniforms.heightOrigin && this.uniforms.uvScale &&
       this.uniforms.cellUvScale && this.uniforms.cellUvOffset &&
-      this.uniforms.uvOffset && this.uniforms.clipCell &&
+      this.uniforms.uvOffset &&
       this.uniforms.texture &&
       this.uniforms.renderMode && this.uniforms.heightRange &&
       this.uniforms.fogDensity && this.uniforms.fogColor,
@@ -2027,6 +2021,12 @@ class TerraWebGlRenderer {
       this.drawStats = { submitted: 0, queued: this.uploadQueue.length }
       return this.drawStats
     }
+    // CBDAM exterior triangles are clockwise in both coordinate transforms.
+    // UV partitions preserve that order. Cull before fragment shading, as the
+    // desktop renderer does; atmosphere and overlays keep separate GL state.
+    gl.enable(gl.CULL_FACE)
+    gl.cullFace(gl.BACK)
+    gl.frontFace(gl.CW)
     gl.useProgram(this.program)
     gl.uniformMatrix4fv(this.uniforms.projectionView, false, relative)
     gl.uniform1i(this.uniforms.texture, 0)
@@ -2111,8 +2111,6 @@ class TerraWebGlRenderer {
         draw.imageryCellScale || 1, draw.imageryCellScale || 1)
       gl.uniform2f(this.uniforms.cellUvOffset,
         draw.imageryCellOffsetX || 0, draw.imageryCellOffsetY || 0)
-      gl.uniform1f(this.uniforms.clipCell,
-        0)
       const candidate = draw.imageryHandover && this.textures.binding(draw.texture, draw.imageryTarget) ||
         this.textures.get(draw.imageryTarget &&
         textureTileContains(draw.imageryTarget, draw.texture) ? draw.imageryTarget : draw.texture, false)
@@ -2183,6 +2181,7 @@ class TerraWebGlRenderer {
       if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
     }
     if (previewCoverage && stencil) gl.disable(gl.STENCIL_TEST)
+    gl.disable(gl.CULL_FACE)
     const terrainSubmitted = submitted
     submitted += this.renderOverlays(relative, viewFrame.cameraPosition)
     // A submission receipt records issued commands, not GPU completion. WebGL

@@ -217,6 +217,14 @@ The index generator follows the legacy CBDAM triangle order and uses explicit
 degenerate stitching instead of depending on SL's greedy stripifier. This keeps
 the triangle set and winding deterministic across native and Wasm.
 
+Terrain exterior faces are clockwise in both planar and cylindrical coordinates.
+The WebGL adapter uses `frontFace(CW)` and back-face culling for terrain, including
+indexed and interpolated UV partitions. Atmosphere and overlays do not inherit
+that raster state. Custom renderer fixtures must follow the same mesh contract;
+the SDK does not provide double-sided terrain or an underground interior view.
+Texture cell boundaries are clipped geometrically before upload; the terrain
+fragment shader has no legacy cell-discard path.
+
 ## Memory And Host Loader
 
 The module starts at 16 MiB, may grow, and is capped at 256 MiB. Filesystem and

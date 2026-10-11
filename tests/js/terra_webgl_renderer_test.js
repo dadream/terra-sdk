@@ -56,6 +56,8 @@ class FakeGl {
     this.DEPTH_TEST = 0x0b71
     this.LEQUAL = 0x0203
     this.CULL_FACE = 0x0b44
+    this.BACK = 0x0405
+    this.CW = 0x0900
     this.BLEND = 0x0be2
     this.SRC_ALPHA = 0x0302
     this.ONE_MINUS_SRC_ALPHA = 0x0303
@@ -123,6 +125,8 @@ class FakeGl {
   getUniformLocation(program, name) { return { name } }
   createBuffer() { return this.object('buffer') }
   enable() { this.record('enable', arguments) }
+  cullFace() { this.record('cullFace', arguments) }
+  frontFace() { this.record('frontFace', arguments) }
   stencilMask() { this.record('stencilMask', arguments) }
   clearStencil() { this.record('clearStencil', arguments) }
   stencilFunc() { this.record('stencilFunc', arguments) }

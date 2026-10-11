@@ -92,6 +92,7 @@ async function main() {
       fixtureBytes(process.argv[4]))
     frame = abi.update(0.005)
     const draws = abi.getMeshResources()
+    require('./terrain_winding_contract')(abi, false)
     const positions = new Float32Array(frame.positionFloatCount)
     const textureUv = new Float32Array(frame.textureFloatCount)
     draws.forEach(draw => {

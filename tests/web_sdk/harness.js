@@ -491,7 +491,7 @@
         renderer.setMeshFrame(Object.assign({sequence,coverageComplete:true},camera), [target],
           new Map([[sequence,{resourceId:sequence,
             positions:new Float32Array([-10,-10,0,10,-10,0,-10,10,0,10,10,0]),
-            textureUv:new Float32Array([0,0,1,0,0,1,1,1])}]]), new Uint16Array([0,1,2,3]),
+            textureUv:new Float32Array([0,0,1,0,0,1,1,1])}]]), new Uint16Array([1,0,3,2]),
           {modelRevision:sequence,pendingPriorityUpdateCount:0})
         await waitFor('near-ground target pixel', () => {
           if (!renderer.render()) return false
@@ -534,7 +534,7 @@
       renderer.setMeshFrame({sequence: 1, coverageComplete: true, projectionView, cameraPosition},
         [target], new Map([[1, {resourceId: 1,
           positions: new Float32Array([-0.5,-0.5,0, 0.5,-0.5,0, -0.5,0.5,0, 0.5,0.5,0]),
-          textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
+          textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([1,0,3,2]),
         {modelRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('GPU admission fixture upload', () => {renderer.render(); return renderer.geometry.entries.size === 1}, 10000)
       await waitFor('GPU admission fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
@@ -568,6 +568,21 @@
       }
       check('gpu_idle_no_draws', draws === idleDraws && checks === validations && !renderer.pendingSubmission,
         'Completion checks stop without extra draws or GL error queries when the view is unchanged')
+      // Reflect only the camera projection to expose the same triangles' backs.
+      // The resource, texture and GPU buffers stay unchanged.
+      const reflected = projectionView.slice(); reflected[0] = -1; reflected[3] = 0.5
+      renderer.setCameraFrame({projectionView: reflected, cameraPosition})
+      await renderForReadback(renderer)
+      const back = new Uint8Array(4)
+      gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,back)
+      check('terrain_backface_pixel', Array.from(back).every((value,i) => value === background[i]),
+        JSON.stringify({back:Array.from(back), background:Array.from(background)}))
+      reflected[0] = 1
+      renderer.setCameraFrame({projectionView: reflected, cameraPosition})
+      await renderForReadback(renderer)
+      gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,back)
+      check('terrain_frontface_restored', Array.from(back).every((value,i) => value === right[i]),
+        'Restoring the exterior view renders the same resident terrain pixels')
     } finally {
       gl.clientWaitSync = waitSync; gl.drawElements = drawElements; gl.getError = getError
       renderer.destroy()
@@ -723,7 +738,7 @@
         projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
         cameraPosition: [10,20,30]}, [target], new Map([[1, {resourceId: 1,
         positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
-        textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
+        textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([1,0,3,2]),
         {modelRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('independent regional GPU refinement', () => {
         renderer.render()
@@ -782,7 +797,7 @@
         positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
         textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}], [2, {resourceId: 2,
         positions: new Float32Array([-1,-1,0.5, 1,-1,0.5, -1,1,0.5, 1,1,0.5]),
-        textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([0,1,2,3]),
+        textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([1,0,3,2]),
         {modelRevision: 1, pendingPriorityUpdateCount: 0})
       await waitFor('pixel pan fixture', () => {renderer.render(); return renderer.stats().quality.ready}, 10000)
       const draws = renderer.renderDraws.slice(), geometry = renderer.geometry.get(draws[0].geometryKey)

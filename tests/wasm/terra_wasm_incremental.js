@@ -87,6 +87,7 @@ async function main() {
       assert.strictEqual(copied.get(draw.resourceId).textureUv.length, draw.vertexCount * 2)
     })
     assert.strictEqual(copied.size, 16, 'Root coverage and visible draws must share content IDs')
+    require('./terrain_winding_contract')(abi, true)
     assert(abi.getUpdateState().meshBytes <= abi.getUpdateState().maximumMeshBytes)
     const revision = abi.getUpdateState().modelRevision
     abi.presentFrame(frame.sequence)
@@ -197,6 +198,7 @@ async function main() {
     const heldFrame = replay.updateStep(0.0018597704681097907, {maximumChangeCount: 1,
       maximumPriorityUpdateCount: 2, maximumElapsedMs: 0})
     const heldMeshes = replay.getMeshResources()
+    require('./terrain_winding_contract')(replay, true)
     const heldContent = new Map(heldMeshes.map(draw => [draw.resourceId, replay.copyMeshResource(draw)]))
     replay.setCamera({distance: 500, tiltRadians: -1, yawRadians: 0.5})
     let builtHeights = 0, newRequests = 0
