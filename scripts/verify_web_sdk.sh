@@ -12,6 +12,8 @@ BROWSER_BIN=${WEB_SDK_BROWSER_BIN:-}
 SERVER_PID=
 BROWSER_PROFILE=
 
+"${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/readback_test.js"
+
 case "${OUTPUT_DIR}" in
   "${ALLOWED_OUTPUT_ROOT}"/*) ;;
   *)

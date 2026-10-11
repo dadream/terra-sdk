@@ -37,7 +37,7 @@ class MeshOutputPlan {
   }
 
   draws(draws) {
-    const result = [], seen = new Set()
+    const r = this.renderer, result = [], seen = new Set()
     for (const draw of draws) {
       const id = this.geometryKey(draw)
       if (seen.has(id) || draw.flags & 1) continue
@@ -53,10 +53,14 @@ class MeshOutputPlan {
         for (let parent = tile; parent && !state; parent = parentTextureTile(parent)) state = this.states.get(key(parent))
         const textures = this.renderer.textures
         let target
-        // Ready ancestors can fade on the fixed footprint. New descendants
-        // wait for the next handoff instead of increasing this one's cost.
+        // A provisional root is coverage, not permission to discard detail.
+        // Coarsening needs current-view error proof on this geometry. Finer
+        // goals outside the fixed footprint wait for the next handoff.
         for (let parent = tile; parent && !target; parent = parentTextureTile(parent))
-          if (textures.targetDesired.has(key(parent)) && textures.gpuReady(key(parent))) target = parent
+          if (textures.targetDesired.has(key(parent)) && textures.gpuReady(key(parent)) &&
+              (!state || parent.level >= Math.max(state.a.level, state.b.level) ||
+                r.plannedCameraVersion === r.cameraVersion &&
+                r.measureTextureDraw(draw, parent.level) <= (r.options.imageryPixelError || 1.25))) target = parent
         target = target || (state ? state.b : textures.presentationTileFor(tile))
         const t = textureCellTransform(source, tile)
         result.push(Object.assign({}, draw, {geometryKey: id, sourceTexture: source, texture: tile,

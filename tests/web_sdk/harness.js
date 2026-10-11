@@ -370,7 +370,7 @@
     // Pending WebGL2 work retains the composed canvas but does not issue a
     // new draw. Yield to the browser until an actual submission before reading
     // the default framebuffer; never force the fence with finish/wait timeouts.
-    return waitFor('submitted readback frame', () => renderer.render(), 10000)
+    return window.TerraReadback(renderer, {drive: !runtime || renderer !== runtime.renderer})
   }
 
   async function verifyTextureBlend(renderer, surface, fineDraws) {
@@ -1459,6 +1459,14 @@
     check('capture_set', captures.length === expectedCaptures.length &&
       expectedCaptures.every((name, index) => captures[index].name === name),
     captures.map((item) => item.name).join(','))
+    // The geographic SVG fixture above can render every requested depth. The
+    // legacy level-8 descriptor suffices for the world captures, but cannot
+    // satisfy the near-ground trajectories' unchanged screen-error target.
+    viewer.imagery.setSource(sdk.viewer.createTmsImagerySource({
+      id: 'navigation-geographic-fixture',
+      url: 'https://tiles.example/{z}/{x}/{y}.png',
+      texture: {maximum_level: 17}
+    }))
     // Public application trajectories run on actual display callbacks. Never
     // invoke renderer.render() or rewrite internal planner state in these cases.
     for (const name of window.TerraNavigationScenarios.names) {
@@ -1489,6 +1497,8 @@
       passed: false,
       durationMs: Math.round(performance.now() - startedAt),
       checks,
+      navigationScenarios,
+      navigationFailure: error && error.report || null,
       runtimeState: runtime ? runtime.state() : null,
       requestAttempts: Array.from(requestAttempts.entries()),
       captures: captures.map((item) => ({

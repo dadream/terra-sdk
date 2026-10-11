@@ -1489,7 +1489,10 @@ class TerraGlobeRuntime {
       if (this.presentingSequence === candidate.frame.sequence) return
       if (!await this.advanceTerrain()) return
       const model = this.terrainProgress && this.terrainProgress.progress
+      // Refine in the background, but finish the admitted handoff for this
+      // view. A newer model alone must not restart its partition/upload work.
       if (this.destroyed || this.paused || this.refreshing || this.meshFrames.candidate !== candidate ||
+          candidate.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision) ||
           this.presentingSequence || !model || model.pendingPriorityUpdateCount > 0 ||
           model.budgetExhausted && !model.limitedByCapacity ||
           !(model.modelRevision > candidate.updateState.modelRevision)) return
@@ -1574,10 +1577,15 @@ class TerraGlobeRuntime {
         camera: this.abi.getCameraSnapshot(),
         selectionCurrent: meshFrame.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : revision)
       }
+      // MeshFrames owns fixed imagery footprints and unclaimed destinations
+      // until the presentation receipt (or discard), not just frame transfer.
       try {
         this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
           meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements, presentation)
-      } finally { if (meshFrame.outputs) meshFrame.outputs.release() }
+      } catch (error) {
+        if (meshFrame.outputs) meshFrame.outputs.release()
+        throw error
+      }
       this.lastFrame = Object.assign({}, frame, presentation.camera)
       if (draws.length === 0) this.presentMeshFrame(frame.sequence)
       if (this.abi.isWorker && this.renderer.setImageryPlan) this.imageryRefreshPending = true

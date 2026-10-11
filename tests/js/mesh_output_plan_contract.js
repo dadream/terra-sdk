@@ -39,10 +39,17 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     const ready = r.textures.gpuReady
     r.textures.targetDesired.set(key(tile), tile)
     r.textures.gpuReady = id => id === key(tile)
+    const measure = r.measureTextureDraw
+    r.measureTextureDraw = () => 8
+    r.cameraVersion = 2; r.plannedCameraVersion = 1
+    assert.deepStrictEqual(plan.draws(packet.draws), frozen, 'Stale preview discarded fine handoff imagery')
+    r.plannedCameraVersion = 2
+    assert.deepStrictEqual(plan.draws(packet.draws), frozen, 'An unqualified ancestor discarded visible detail')
+    r.measureTextureDraw = () => 1.2
     const coarse = plan.draws(packet.draws)
     assert.deepStrictEqual(coarse.map(d => d.texture), frozen.map(d => d.texture))
     assert(coarse.every(d => key(d.imageryTarget) === key(tile)), 'Frozen footprints prevented a ready coarsening fade')
-    r.textures.targetDesired.clear(); r.textures.gpuReady = ready
+    r.textures.targetDesired.clear(); r.textures.gpuReady = ready; r.measureTextureDraw = measure
     ledger.setLimit(707)
     assert.strictEqual(plan.reserve(packet, 60), null, 'UV destination omitted from joint admission')
     assert.strictEqual(ledger.bytes, 60)

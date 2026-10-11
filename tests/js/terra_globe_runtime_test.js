@@ -634,6 +634,7 @@ async function testCandidateReplacement() {
     abi.nextModel = 2; await runtime.refresh()
     const candidate = runtime.meshFrames.candidate
     abi.nextModel = 3
+    runtime.camera.longitudeDegrees += 1
     let entered = beginReceipt(), replacing = runtime.refresh()
     await entered
     assert(renderer.held && runtime.meshFrames.candidate === candidate)
@@ -656,6 +657,7 @@ async function testCandidateReplacement() {
     assert.strictEqual(abi.updateCount, publications, 'An unchanged model kept replacing itself')
 
     abi.nextModel = 5
+    runtime.camera.longitudeDegrees += 1
     entered = beginReceipt(); replacing = runtime.refresh(); await entered
     release.reject(new Error('injected receipt failure')); await replacing
     assert.strictEqual(abi.updateCount, publications, 'Failed retention discarded the pending candidate')
@@ -672,6 +674,7 @@ async function testCandidateReplacement() {
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 5)
     assert.strictEqual(runtime.state().terrainSelection.supersededCandidateCount, 2)
     abi.nextModel = 6
+    runtime.camera.longitudeDegrees += 1
     const update = abi.updateStep
     abi.updateStep = () => { throw Object.assign(new Error('capacity fixture'), {status: 9, requests: []}) }
     await runtime.refresh()
@@ -683,10 +686,128 @@ async function testCandidateReplacement() {
     await runtime.refresh()
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 6)
     abi.nextModel = 7
+    runtime.camera.longitudeDegrees += 1
     entered = beginReceipt(); replacing = runtime.refresh(); await entered
     runtime.destroy(); release.resolve(); await replacing
     assert.strictEqual(runtime.meshFrames.resources.size, 0, 'Late retention resurrected destroyed resources')
   } finally { runtime.destroy() }
+}
+
+async function testSameViewCandidateProgress() {
+  const abi = new FakeAbi(), outputs = []
+  let nextModel = 1, advances = 0
+  const update = abi.updateStep.bind(abi)
+  const state = revision => ({modelRevision: revision, pendingPriorityUpdateCount: 0, budgetExhausted: false})
+  abi.updateStep = () => { abi.model = nextModel; return Object.assign(update(), {drawCount: 1, coverageComplete: true}) }
+  abi.getUpdateState = () => state(abi.model)
+  abi.advanceTerrain = () => { ++advances; return state(nextModel) }
+  abi.getRequests = () => []
+  abi.getMeshResources = () => [{resourceId: abi.model, vertexCount: 3}]
+  abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
+    positions: new Float32Array(9), textureUv: new Float32Array(6)})
+  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1},
+    rendererFactory(node, options) {
+      const renderer = new FakeRenderer(options)
+      renderer.reserveMeshOutputs = (packet, bytes) => {
+        const credit = options.resourceLedger.reserve('mesh-transfer', bytes)
+        if (!credit) return null
+        const output = {credit, released: false, valid: () => !output.released,
+          release() { output.released = true }}
+        outputs.push(output)
+        return output
+      }
+      renderer.holdCandidate = () => { throw new Error('A current-view candidate was superseded') }
+      return renderer
+    }})
+  try {
+    assert(!outputs[0].released, 'Frame transfer released the handoff plan before its first draw')
+    await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
+    assert(outputs[0].released)
+    nextModel = 2; await runtime.refresh()
+    const candidate = runtime.meshFrames.candidate, output = outputs[1]
+    assert(!output.released)
+    for (nextModel = 3; nextModel <= 20; ++nextModel) {
+      await runtime.refresh()
+      assert.strictEqual(runtime.meshFrames.candidate, candidate, 'Newer same-view work starved a pending handoff')
+      assert(!output.released, 'Background refinement invalidated admitted partition work')
+    }
+    assert.strictEqual(advances, 18, 'Waiting for presentation stopped background terrain work')
+    assert.strictEqual(abi.updateCount, 2, 'Intermediate models were materialized without presentation progress')
+    assert(runtime.refreshPending)
+    await runtime.presentMeshFrame(candidate.frame.sequence)
+    assert(output.released, 'Presentation did not release the handoff destinations')
+    await runtime.refresh()
+    assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 21,
+      'Presentation replayed intermediate models instead of coalescing to the latest')
+    assert.strictEqual(abi.updateCount, 3)
+    assert(!outputs[2].released)
+  } finally { runtime.destroy() }
+  assert(outputs.every(output => output.released), 'Destroy retained handoff destinations')
+}
+
+async function testHandoffPlanLifetime() {
+  const {MeshOutputPlan} = require('../../adapters/webgl/mesh_output_plan')
+  const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
+  const abi = new FakeAbi(), plans = []
+  const tile = {level: 0, matrix: 0, row: 0, column: 0}
+  const leaf = {level: 1, matrix: 1, row: 0, column: 0}
+  const key = common.textureKeyString
+  const update = abi.updateStep.bind(abi)
+  abi.updateStep = () => Object.assign(update(), {drawCount: 1, coverageComplete: true})
+  abi.getRequests = () => []
+  abi.getMeshResources = () => [{resourceId: abi.updateCount, vertexCount: 3, texture: tile}]
+  abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
+    positions: new Float32Array(9), textureUv: new Float32Array(6)})
+  let renderer, acknowledge
+  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1},
+    rendererFactory(node, options) {
+      renderer = new FakeRenderer(options)
+      renderer.geometry = new ResourceCache({ledger: options.resourceLedger, owner: 'geometry'})
+      const images = new ResourceCache({ledger: options.resourceLedger, owner: 'images'})
+      images.set(key(tile), {}, 1); images.set(key(leaf), {}, 1)
+      renderer.textures = {cache: images, targetDesired: new Map(), gpuReady: () => false,
+        presentationTileFor: () => tile}
+      renderer.presentation = {cells: new Map([[key(leaf), {cell: leaf, a: tile, b: leaf}]])}
+      renderer.partitionCapacityBytes = 10000
+      renderer.partitionBytes = renderer.partitionReservedBytes = renderer.partitionCpuBytes = 0
+      renderer.prunePartitions = () => {}
+      renderer.partitionCell = draw => ({key: key(draw.texture)})
+      options.createPreparedPartitionTask = (id, draw, cells) => ({
+        promise: Promise.resolve(cells.map(cell => ({key: cell.key, bytes: 66}))), cancel() {}})
+      renderer.prepareMeshOutputs = packet => {
+        const plan = new MeshOutputPlan(renderer, packet, draw => `mesh:${draw.resourceId}`)
+        renderer.meshOutputPlan = plan; plans.push(plan)
+        return plan
+      }
+      const destroy = renderer.destroy.bind(renderer)
+      renderer.destroy = () => { renderer.geometry.clear(); images.clear(); destroy() }
+      return renderer
+    }})
+  try {
+    for (let attempt = 0; attempt < 20 && !runtime.meshFrames.candidate && !runtime.lastError; ++attempt) await settle()
+    assert(runtime.meshFrames.candidate, runtime.lastError || 'Prepared handoff did not reach the renderer')
+    const plan = plans[0], candidate = runtime.meshFrames.candidate
+    assert(plan.valid(), 'Runtime closed the fixed handoff before asynchronous work could consume it')
+    assert.strictEqual(renderer.partitionReservedBytes, 264)
+    assert.strictEqual(renderer.partitionCpuBytes, 264)
+    assert.strictEqual(renderer.geometry.reservedBytes, 60)
+    assert.strictEqual(renderer.textures.cache.entries.get(key(leaf)).holds, 1)
+    const footprint = plan.draws(candidate.draws)
+    renderer.presentation.cells.clear()
+    assert.deepStrictEqual(plan.draws(candidate.draws), footprint, 'Handoff followed mutable imagery history')
+    abi.presentFrame = () => new Promise(resolve => { acknowledge = resolve })
+    const receipt = runtime.presentMeshFrame(candidate.frame.sequence)
+    await Promise.resolve()
+    assert(acknowledge && plan.valid(), 'A sent receipt released resources before its acknowledgement')
+    acknowledge(); await receipt
+    assert(plan.closed)
+    assert.strictEqual(renderer.partitionReservedBytes + renderer.partitionCpuBytes + renderer.geometry.reservedBytes, 0)
+    assert.strictEqual(renderer.textures.cache.entries.get(key(leaf)).holds, 0)
+    await runtime.refresh()
+    assert(plans[1].valid())
+  } finally { runtime.destroy() }
+  assert(plans.every(plan => plan.closed))
+  assert.strictEqual(runtime.resourceLedger.bytes, 0, 'Handoff lifecycle leaked reservations or image holds')
 }
 
 async function testResourceContract() {
@@ -1346,6 +1467,8 @@ async function main() {
   await testDirectPreparationLifecycle()
   await testMeshCapacityBackpressure()
   await testCandidateReplacement()
+  await testSameViewCandidateProgress()
+  await testHandoffPlanLifetime()
   await testIncrementalConvergence()
   await testNetworkWaitDoesNotSpin()
   await testTerrainResponsesAreBatched()
