@@ -455,3 +455,19 @@ handoff. Reduced measurement work does not establish end-to-end improvement.
 Flight motion was not reached. The Web plateau and shared-resource handoff remain
 open acceptance failures. Automation was cleaned up; the manual service remains
 active. No server-49 deployment occurred.
+
+### Geometry preparation without redundant draws
+
+Geometry GPU completion now wakes the resource pump and evaluates whether a
+complete candidate or independent boundary group can actually change display.
+Preparing an incomplete group does not put another old-cut draw ahead of its
+remaining uploads. Required UV preparation still advances; camera input,
+explicit redraw and active fades remain independent. Pin release wakes resource
+work. The GPU submission limit, pixel targets, capacity and scenario deadlines
+are unchanged. No C ABI, Worker message or public API change is introduced.
+
+The focused async GL test first fails against the preceding implementation and
+then verifies group/whole-cut publication, input during preparation, receipt
+ordering and cleanup. Full gate and deployment evidence belongs to
+`viewer_verify_output/geometry_publication_20261011/`; earlier failed captures
+remain in `heap_growth_20261011/` and are not overwritten or treated as passes.

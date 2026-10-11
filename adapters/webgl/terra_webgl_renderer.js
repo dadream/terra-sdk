@@ -1467,7 +1467,7 @@ class TerraWebGlRenderer {
     }
     this.geometry.evict()
     if (this.uploadQueue.length && (previousPins.size !== pinned.size ||
-        Array.from(previousPins).some(key => !pinned.has(key)))) this.requestRender()
+        Array.from(previousPins).some(key => !pinned.has(key)))) this.requestResources()
     if (this.partitionBudgetLimited && this.partitionNotifiedRevision !== this.partitionAdmissionRevision &&
         this.options.onImageryCapacityChange) {
       this.partitionNotifiedRevision = this.partitionAdmissionRevision
@@ -1964,6 +1964,17 @@ class TerraWebGlRenderer {
         this.ensureCurrentGeometryQueued()
         this.textures.advance()
       }
+    }
+    // Uploaded geometry is preparation, not necessarily a changed display.
+    // Evaluate complete boundary groups (and start their required partitions)
+    // without putting another draw of the old cut ahead of every upload batch.
+    if (this.geometryPublicationPending) {
+      this.geometryPublicationPending = false
+      const previous = this.displaySurface
+      this.promoteCurrentSurfaceIfReady()
+      const surface = this.localReplacementSurface()
+      if (previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface)
+        this.renderRequested = true
     }
     if (!this.renderRequested) {
       if (this.resourcesRequested) this.updateGpuResources()
@@ -2548,7 +2559,11 @@ class TerraWebGlRenderer {
         Object.assign(asset, buffers)
         asset.releaseMesh.ownedBy(reservation.lease)
         const committed = reservation.commit(asset)
-        if (committed) this.resourceLedger.available()
+        if (committed) {
+          this.geometryPublicationPending = true
+          this.requestResources()
+          this.resourceLedger.available()
+        }
         if (!committed) asset.releaseMesh()
         return committed
       }, () => {
@@ -2556,7 +2571,7 @@ class TerraWebGlRenderer {
         if (!this.contextLost && !this.destroyed && reservation.valid() && this.currentGeometryKeys().has(item.key)) {
           this.uploadQueue.unshift(item)
         } else { reservation.cancel(); asset.releaseMesh() }
-      })
+      }, false)
       if (!accepted) break
     }
     if (!this.uploadBatch) this.ensureCurrentGeometryQueued()

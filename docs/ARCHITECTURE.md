@@ -3673,3 +3673,22 @@ not identical and presentation has not passed. The next ownership work must
 coordinate complete local replacement groups across old coverage, new geometry,
 partitions and transition textures; efficient demand generation alone cannot
 prove progress. Heap growth also requires attribution, without relaxing the gate.
+
+Geometry upload completion now schedules preparation rather than an unconditional
+draw. After the bounded submission commits, the renderer evaluates its existing
+coverage and complete-boundary-group rules and starts required UV work. Only a
+changed display cut wakes drawing. Releasing old geometry pins likewise wakes
+the resource pump. Camera changes, explicit redraws and texture transitions keep
+their existing draw path; the single in-flight submission rule remains intact.
+This avoids repeatedly rendering an unchanged old cut between small geometry
+batches, while still presenting independent groups before the whole candidate.
+The async GL contract covers both valid local proof and whole-cut fallback,
+camera input during preparation, receipts and cleanup. This is a scheduling
+contract, not a solution to every admission refusal or GPU throughput limit.
+
+Diagnostic evidence in `heap_growth_20261011/` separately attributes 13 observed
+Wasm heap expansions to boundary-work creation. Replay mesh identities differ
+between laps, so these observations establish neither a leak nor a plateau pass.
+Live diagnostics distinguish an idle production-capacity refusal from another
+run's funded, progressing uploads delayed by repeated old-cut draws. Neither
+failure should be generalized into a single cache or network explanation.

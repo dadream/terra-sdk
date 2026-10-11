@@ -1623,6 +1623,64 @@ function testBoundedGpuFrames() {
   assert.strictEqual(gl.syncs.size, 0, 'Destroy retained a frame-only completion handle')
 }
 
+async function testGeometryUploadWithoutRedraw() {
+  const {patch, surface} = require('./terrain_surface_fixture')
+  for (const proof of [true, false]) {
+    const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
+    const old = surface([patch(51, lower), patch(52, upper)])
+    const next = surface([
+      patch(61, [[0,0], [.5,0], [0,.5]]), patch(62, [[.5,0], [1,0], [.5,.5]]),
+      patch(63, [[0,.5], [.5,.5], [0,1]]), patch(64, [[.5,0], [.5,.5], [0,.5]]),
+      patch(65, [[1,1], [0,1], [.5,.5]]), patch(66, [[1,1], [.5,.5], [1,0]])])
+    const gl = new AsyncGl(), receipts = [], submitted = []
+    const renderer = new Renderer(new FakeCanvas(gl), {
+      mode: 'height', urlForTile: () => 'unused', uploadBudgetObjects: 2,
+      onPresented: sequence => receipts.push(sequence),
+      onSurfaceSubmitted: value => submitted.push(value.draws.map(d => d.resourceId))
+    })
+    const publish = (sequence, value, replacementPlan) => renderer.setMeshFrame(
+      Object.assign(frame(), {sequence, coverageComplete: true}), value.draws, value.meshResources,
+      old.indices, {modelRevision: sequence, workerGeneration: 1, pendingPriorityUpdateCount: 1},
+      null, [], {replacementPlan, selectionCurrent: true, camera: {}})
+    const draws = () => gl.calls.filter(call => call.name === 'clear').length
+    try {
+      publish(1, old)
+      for (let i = 0; i < 12; ++i) { gl.complete(); renderer.render(false) }
+      assert.deepStrictEqual(receipts, [1])
+      publish(2, next, proof ? {groups: [
+        {before: [51], after: [61,62,63,64]}, {before: [52], after: [65,66]}]} : null)
+      renderer.render(false)
+      let count = draws()
+      for (let uploaded = 1; uploaded <= 6; ++uploaded) {
+        gl.complete(); renderer.render(false)
+        const changed = uploaded === 6 || proof && uploaded === 4
+        assert.strictEqual(draws(), count + Number(changed),
+          `Geometry completion ${uploaded} (proof ${proof}) must redraw only a complete publishable cut or independent group`)
+        count = draws()
+        if (uploaded === 1) {
+          // An input is independent of resource preparation and must still draw
+          // the newest camera using the intact old surface.
+          renderer.setCameraFrame(Object.assign(frame(), {cameraPosition: [11,21,31]}))
+          gl.complete(); renderer.render(false)
+          assert.strictEqual(draws(), count + 1, 'Preparation delayed a camera update')
+          count = draws()
+          ++uploaded // This pump also completed the second geometry upload.
+        }
+        if (uploaded < 6) assert.deepStrictEqual(receipts, [1], 'An incomplete cut received a receipt')
+      }
+      assert.deepStrictEqual(receipts, [1,2])
+      assert.deepStrictEqual(submitted, proof ? [[51,52], [61,62,63,64,52], [61,62,63,64,65,66]]
+        : [[51,52], [61,62,63,64,65,66]])
+      gl.complete(); renderer.render(false)
+      assert.strictEqual(renderer.pendingSubmission, null)
+      assert.strictEqual(renderer.uploadQueue.length, 0)
+    } finally { renderer.destroy() }
+    await settle()
+    assert.strictEqual(gl.syncs.size, 0)
+    assert.strictEqual(renderer.resourceLedger.bytes, 0)
+  }
+}
+
 async function testTextureUploadWithoutRedraw() {
   const performance = global.performance
   let clock = 1000
@@ -2175,6 +2233,7 @@ async function main() {
   testBoundedGpuFrames()
   await require('./gpu_resource_presentation_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
+  await testGeometryUploadWithoutRedraw()
   await testTextureUploadWithoutRedraw()
   await testPartitionPreparationWithoutRedraw()
   await testReplacementPreparation()
