@@ -33,7 +33,7 @@ async function verifyDemandMeasurements() {
         return {draws: planned.concat(planned[0]), levels: new Set(), quality: {planningComplete: true,
           targetPixelError: 1.25, meetsTarget, limitedByBudget: !meetsTarget}}
       }}
-      host.imageryJob = {coarsening, exact: new Set(), precise: new Set(), releaseMeshes() {}}
+      host.imageryJob = {coarsening, exact: new Set(), precise: new Map(), releaseMeshes() {}}
       let result
       try {
         for (let round = 0; round < 100; ++round) {

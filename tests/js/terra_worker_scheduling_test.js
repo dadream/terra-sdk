@@ -55,6 +55,7 @@ function testMeasurementHistory() {
 
 async function main() {
   testMeasurementHistory()
+  require('./measurement_refinement_test')()
   await require('./worker_turn_test')()
   await require('./imagery_measurement_demand_test')()
   // These scheduling fixtures deliberately need exact, resumable work. An

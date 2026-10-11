@@ -9,6 +9,7 @@ const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const { WorkerTurn } = require('./worker_turn')
+const { refineMeasurements } = require('./measurement_refinement')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
 function partitionWork(type) { return type === 'partition' || type === 'partition-plan' || type === 'prepared-partition-plan' }
@@ -277,7 +278,7 @@ class TerrainWorkerHost {
           result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
           releaseMeshes: holdMeshes(result.resources.values()),
           message: Object.assign({}, message, {viewRevision: undefined}),
-          viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(), precise: new Set(),
+          viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(), precise: new Map(),
           coarsening: (projectedChange && projectedChange.coarsening !== null
             ? projectedChange.coarsening : scale > (this.imageryScale || scale) * 1.1) ||
             this.coarseningRevision != null && this.coarseningRevision === message.viewRevision
@@ -534,12 +535,15 @@ class TerrainWorkerHost {
           if (!job.work) {
             if (coarse) epoch.exact.add(id)
             job.resourceId = id
-            job.work = ownMeshWork(surfacePlan.surfaceMeasurements(model, draw.origin, job.context, false, epoch.precise.has(id)),
-              [resources.get(id)])
+            const previous = epoch.precise.get(id)
+            job.work = ownMeshWork(previous
+              ? refineMeasurements(model, draw.origin, job.context, previous)
+              : surfacePlan.surfaceMeasurements(model, draw.origin, job.context, false, epoch.precise.has(id)), [resources.get(id)])
           }
           const next = job.work.next()
           if (next.done) {
             measured.set(id, Object.assign(next.value, { bounds: model.bounds, hull: model.hull }))
+            if (epoch.precise.has(id)) epoch.precise.set(id, null)
             job.work = null; ++job.index
           }
           if (expired()) {
@@ -598,7 +602,7 @@ class TerrainWorkerHost {
       if(refinements.length) {
         for(const draw of refinements) {
           if (!measured.has(draw.resourceId)) continue
-          if (!measured.get(draw.resourceId).conservative) epoch.precise.add(draw.resourceId)
+          if (!measured.get(draw.resourceId).conservative) epoch.precise.set(draw.resourceId, measured.get(draw.resourceId))
           epoch.exact.add(draw.resourceId)
           measured.delete(draw.resourceId)
         }

@@ -17,7 +17,7 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
     'Fixture must reproduce a false budget limitation from the cheap bound')
   const host=new TerrainWorkerHost()
   host.abi=abi
-  host.imageryJob={coarsening:false,exact:new Set(),precise:new Set(),releaseMeshes() {}}
+  host.imageryJob={coarsening:false,exact:new Set(),precise:new Map(),releaseMeshes() {}}
   const packet={frame,draws:[draw],resources:new Map([[1,{model}]]),updateState:{modelRevision:1},meshIdentity:1}
   const message={imagery:options,viewport,camera:{distance:1}}
   let result,rounds=0
@@ -29,6 +29,7 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
     assert(result.imageryPlan.quality.meetsTarget && result.imageryPlan.quality.selectedTextureCount===1)
     assert(host.imageryJob.precise.has(1),'Worker never requested the tight bound')
     assert.strictEqual(host.imageryMeasurements.get(1).refinable,false)
+    assert.strictEqual(host.imageryJob.precise.get(1),null,'Completed tightening retained the old measurement')
     assert.strictEqual(host.imageryMeasurements.get(1).regions.length,model.blocks.length)
     // A renderer may retain its old demand/measurements while a provisional
     // cut is streamed. Completion must carry the measurements that actually
@@ -42,13 +43,30 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
     assert(Array.from(host.measurementHistory.views.values()).every(v=>!v.values.get(1).refinable),
       'Reusing this view can silently restore the loose bound')
   } finally {host.clearPlanning()}
+  // Mixed blocks retain exactly the same projective regions and Native cut
+  // while tightening only the remaining derivative summaries.
+  const matrix=[1,0,0,0,0,1,0,0,0,0,1,0,0.8,0,0,1]
+  const context=surface.projectionContext({projectionView:matrix},viewport,
+    require('../../sdk/js/math/matrix').invertMatrix4(matrix))
+  const drain=work=>{let next;do{next=work.next()}while(!next.done);return next.value}
+  const before=surface.measureSurface(model,draw.origin,context)
+  const refined=drain(require('../../adapters/wasm/measurement_refinement').refineMeasurements(model,draw.origin,context,before))
+  const complete=drain(surface.surfaceMeasurements(model,draw.origin,context,false,true))
+  for(const maximumTextures of [1,64]) {
+    const plan=value=>{
+      abi.resetImagery()
+      return abi.planImagery([draw],()=>Object.assign({},value,{bounds:model.bounds,hull:model.hull}),
+        {...options,maximumTextures})
+    }
+    assert.deepStrictEqual(plan(refined),plan(complete),'Reusing projective regions changed the Native cut')
+  }
   // Finite upper bounds are valid demand in both zoom directions. With enough
   // capacity the real Native planner proves the cut without any triangle pass.
   for (const coarsening of [false, true]) {
     abi.resetImagery()
     const bounded = new TerrainWorkerHost()
     bounded.abi = abi
-    bounded.imageryJob = {coarsening, exact:new Set(), precise:new Set(), releaseMeshes() {}}
+    bounded.imageryJob = {coarsening, exact:new Set(), precise:new Map(), releaseMeshes() {}}
     try {
       let value
       for (let round=0;round<128;++round) {

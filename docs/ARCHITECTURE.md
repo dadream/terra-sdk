@@ -3848,3 +3848,19 @@ to the adapter, not the CBDAM/imagery model or the Web demo.
 This removes avoidable inter-slice waiting; it does not reduce the number of
 triangles measured, cap every generator operation, or prove fast convergence
 for all oblique views. Those remain separate work-volume and admission concerns.
+
+### Local measurement refinement
+
+The Worker tightens only unresolved whole-block derivative bounds. A previous
+measurement of the same immutable mesh/view already contains the clipped and
+compacted projective regions; these are reused without rescanning their triangles
+or compacting them again. Region UV identity identifies the remaining blocks.
+Foreign summaries take the full measurement path so reuse cannot omit a block.
+
+The refinement result replaces the loose summaries and retains the existing
+projective output objects. SSE uses these regions unchanged; the aggregate error
+is their upper bound and center distance remains a conservative ordering hint.
+No second persistent triangle cache, geometry copy or extra mesh owner is added.
+The epoch holds a prior measurement only until that mesh finishes tightening,
+then keeps a null precision marker. View invalidation and cancellation retain the
+existing planning/ownership cleanup paths. ABI 18 and Worker v13 are unchanged.

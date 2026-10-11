@@ -628,3 +628,36 @@ by capacity. Its shared ledger held 8.3 MiB of retired mesh payload; 56 desired
 terrain requests returned 404. No mesh-production admission refusals occurred.
 Local deployment is verified on 18766; all test-owned access is stopped. These
 results require further work on measurement volume and resource-holding lifetimes.
+
+### Block-local measurement refinement
+
+The Worker now reuses already measured projective regions when tightening the
+remaining whole-block bounds of an immutable mesh/view. UV identity guards reuse;
+foreign summaries fall back to full measurement. Published metadata is immutable,
+and old measurement references are dropped as each mesh completes. No persistent
+triangle cache, extra geometry copy or mesh owner is introduced. ABI 18 / Worker
+v13 and the precision/resource limits are unchanged.
+
+All 104,603 SSE regions in the 374-mesh saved snapshot match full remeasurement;
+101,784 projective objects are reused. The complete Worker/Wasm replay decreased
+from 8.87s to 7.15s with identical final quality and capacity limitation. Its
+2.8827px achievable error remains above the requested 1.25px; this is not a target
+quality pass. Evidence: `viewer_verify_output/imagery_epoch_20261012/`.
+
+The fresh native/desktop baseline, actual Wasm/Worker contracts, package/site
+checks and 26 planar checks passed with zero compiler warnings. Full Web still
+failed the existing heap-plateau gate (138/140 checks; lap peaks differ by
+128 KiB). Core size is 524,169 bytes, standalone Worker 121,765 bytes and Wasm
+188,702 bytes. These are built development artifacts, not a passed release gate.
+
+Each deployed live scenario ran once with its original deadlines. Roam passed
+with 70 motion samples and zero sampled blank/missing textures; preparation,
+motion and settlement took 12.41s, 8.01s and 5.53s. Flight reached motion after
+26.12s preparation but failed settlement at 30.01s, leaving root coverage after
+seven boundary/mesh capacity refusals. Oblique timed out in preparation at
+30.10s with ongoing measurement, queued UV output and capacity-blocked texture
+groups; 7,507,500 bytes of retired host mesh payload remained held. The live
+working sets differ across runs, so their timings are not a controlled comparison.
+Visible replacement progress, full memory ownership and heap plateau remain
+open. Local assets on 18766 match this build; test-owned browsers, profiles,
+servers and containers are closed, and the manual background service remains.
