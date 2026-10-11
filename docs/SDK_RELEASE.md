@@ -597,3 +597,34 @@ at 18,334ms age; 56 currently desired terrain requests had returned HTTP 404.
 Neither failed scenario recorded mesh-production admission refusal. These results
 do not establish complete flight/oblique acceptance or continuous pixel coverage.
 Evidence and cleanup proof: `viewer_verify_output/terrain_change_credit_20261012/`.
+
+### Worker task dispatch
+
+Worker work slices now yield through an owned MessageChannel where available,
+with timer tasks for hosts lacking that capability. Channels are created lazily,
+reused during active work and closed when the pump exits, including cancellation
+and failure. Work limits, control priority, fairness and ABI 18 / Worker v13 are
+unchanged. No dispatcher lives in the demo and no idle timer or port is retained.
+
+The saved 374-mesh oblique snapshot produced the same 104,603 regions and result
+digest in all initial browser comparisons: timer runs took 11.67s and 11.55s,
+versus 4.75s with message tasks. This is an isolated measurement comparison, not
+end-to-end navigation acceptance. Evidence: `viewer_verify_output/measurement_dispatch_20261012/`.
+
+The production dispatcher replay took 5.01s versus 12.11s with the timer control,
+with identical steps, regions and digest. The largest observed generator step
+was 21.3ms, so the 4ms checkpoints are not a hard bound on every operation.
+Native/desktop baseline, reproducible Wasm, real Worker, package/site and 26
+planar checks passed without compiler warnings. Core size remains 524,169 bytes;
+the standalone Worker is 120,850 bytes. Full Web remains 138/140 because its
+replay heap plateau fails (192 KiB between lap peaks); release acceptance fails.
+
+One live run per scenario followed the unchanged deadlines. Roam passed with
+70 motion samples and no sampled blank/missing textures. Flight and oblique
+timed out before motion. Flight still awaited geometry/GPU publication after
+imagery planning completed. Oblique retained an active 17.9s measurement job,
+seven queued UV partitions, 19 staged transition textures and five groups blocked
+by capacity. Its shared ledger held 8.3 MiB of retired mesh payload; 56 desired
+terrain requests returned 404. No mesh-production admission refusals occurred.
+Local deployment is verified on 18766; all test-owned access is stopped. These
+results require further work on measurement volume and resource-holding lifetimes.

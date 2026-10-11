@@ -8,6 +8,7 @@ const { holdMeshes, ownMeshWork } = require('../../sdk/js/resources/mesh_ownersh
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
+const { WorkerTurn } = require('./worker_turn')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
 function partitionWork(type) { return type === 'partition' || type === 'partition-plan' || type === 'prepared-partition-plan' }
@@ -689,6 +690,7 @@ function transferList(value) {
 
 function install(scope, options) {
   const host = new TerrainWorkerHost(options), controls = [], work = []
+  const turn = new WorkerTurn(scope)
   const ownership = new Map()
   let ownershipPending = false
   const notifyOwnership = (id, phase) => {
@@ -755,7 +757,7 @@ function install(scope, options) {
     } finally { draining = false }
   }
   host.yieldWork = async () => {
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await turn.wait()
     await drainControls()
     // Coarsening owns a bounded turn even with same-view work queued. New
     // camera notifications still interrupt it at the next slice boundary.
@@ -777,10 +779,10 @@ function install(scope, options) {
           await respond(work.splice(index, 1)[0])
           // A stream owns no timer when idle. Between bounded batches allow
           // view notifications, receipts and new work to enter the queue.
-          if (work.length) await new Promise(resolve => setTimeout(resolve, 0))
+          if (work.length) await turn.wait()
         }
       }
-    } finally { running = false }
+    } finally { running = false; turn.close() }
   }
   scope.onmessage = event => {
     const message = event.data

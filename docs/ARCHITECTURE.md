@@ -3829,3 +3829,22 @@ maximum number of topology mutations. It remains independent of exact CPU/GPU
 production credit: topology operations alone do not bound every visibility change,
 height update or UV footprint. Shared byte admission and safe boundary groups
 remain authoritative for allocating and publishing resources.
+
+### Worker task dispatch
+
+The Worker pump owns a `WorkerTurn` adapter. With MessageChannel support, a
+posted message yields to the host between the existing bounded work slices.
+It does not use a resolved Promise as a yield: control messages must be able to
+enter the queue. Receipt priority, terrain/background alternation, native work
+limits and the 4ms measurement slice stay unchanged. Platforms without this
+capability use a timer task.
+
+The channel is lazy, reused while the pump is busy, and closes both ports in
+the pump's `finally` path, including failure and cancellation. Concurrent waits
+share one wakeup; closing a suspended dispatcher settles its pending wait.
+An idle Worker owns no dispatch ports or periodic timer. This ownership belongs
+to the adapter, not the CBDAM/imagery model or the Web demo.
+
+This removes avoidable inter-slice waiting; it does not reduce the number of
+triangles measured, cap every generator operation, or prove fast convergence
+for all oblique views. Those remain separate work-volume and admission concerns.

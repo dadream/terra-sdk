@@ -15,8 +15,8 @@ async function main() {
   const wasmBytes = fs.readFileSync(process.argv[2])
   const hostPath = path.resolve(__dirname, '../../adapters/wasm/terra_worker_host.js')
   const thread = new Worker(`
-    const { parentPort } = require('worker_threads')
-    const scope = { postMessage: (value, transfer) => parentPort.postMessage(value, transfer) }
+    const { parentPort, MessageChannel } = require('worker_threads')
+    const scope = { MessageChannel, postMessage: (value, transfer) => parentPort.postMessage(value, transfer) }
     require(${JSON.stringify(hostPath)}).install(scope)
     parentPort.on('message', value => scope.onmessage({ data: value }))
   `, { eval: true })

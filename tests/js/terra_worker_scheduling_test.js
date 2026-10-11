@@ -55,6 +55,7 @@ function testMeasurementHistory() {
 
 async function main() {
   testMeasurementHistory()
+  await require('./worker_turn_test')()
   await require('./imagery_measurement_demand_test')()
   // These scheduling fixtures deliberately need exact, resumable work. An
   // inconclusive near-plane bound must not take the safe-bound fast path.
@@ -670,7 +671,21 @@ async function main() {
         planningComplete: ++streamRounds >= targetRounds, meetsTarget: streamRounds >= targetRounds}}
     }
   })
-  const streamScope = {postMessage: message => streamWorker.onmessage({data: message})}
+  const ports = new Set()
+  let channelCount = 0
+  class ObservedChannel {
+    constructor() {
+      ++channelCount
+      const channel = new (require('worker_threads').MessageChannel)()
+      for (const name of ['port1', 'port2']) {
+        const port = this[name] = channel[name], close = port.close.bind(port)
+        ports.add(port)
+        port.close = () => { ports.delete(port); close() }
+      }
+    }
+  }
+  const streamScope = {MessageChannel: ObservedChannel,
+    postMessage: message => streamWorker.onmessage({data: message})}
   const streamWorker = {postMessage: message => streamScope.onmessage({data: message}), terminate() {}}
   install(streamScope, {abi: streamAbi})
   const client = new TerrainWorkerClient(streamWorker, {})
@@ -689,6 +704,8 @@ async function main() {
     const completed = streamRounds
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.strictEqual(streamRounds, completed, 'Completed stream kept computing while idle')
+    assert(channelCount > 0, 'Worker ignored the available task dispatcher')
+    assert.strictEqual(ports.size, 0, 'Idle Worker retained dispatch ports')
     targetRounds = 10000
     const cancelled = await client.send(Object.assign({}, request, {
       imagery: Object.assign({}, imagery, {maximumTextures: 96})}), [], () => client.cancelImagery())
@@ -697,7 +714,17 @@ async function main() {
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.strictEqual(streamRounds, stopped, 'Cancelled stream kept running after pause')
     assert.strictEqual(client.pending.size, 0)
-  } finally { client.destroy() }
+    assert.strictEqual(ports.size, 0, 'Cancelled stream retained dispatch ports')
+    let attempts = 0
+    streamAbi.planImageryAsync = async draws => {
+      if (++attempts > 1) throw new Error('Injected planning failure')
+      return {draws, levels: new Set(), quality: {planningComplete: false}}
+    }
+    await assert.rejects(client.send(Object.assign({}, request, {
+      imagery: Object.assign({}, imagery, {maximumTextures: 128})})), /Injected planning failure/)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.strictEqual(ports.size, 0, 'Failed stream retained dispatch ports')
+  } finally { client.destroy(); for (const port of ports) port.close() }
   console.log('Worker checkpoints, receipt priority, and latest-camera contracts passed.')
 }
 const deadline = setTimeout(() => {console.error('Worker scheduling test did not finish'); process.exit(1)}, 10000)
