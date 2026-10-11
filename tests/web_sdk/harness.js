@@ -615,6 +615,41 @@
       check('texture_upload_without_redraw', partialUploads > 0 && presentations === 1 &&
         children.every(tile => store.gpuReady(`1/1/${tile.row}/${tile.column}`)),
         JSON.stringify({partialUploads, presentations, terrainDraws:draws-beforeUploads}))
+      await waitFor('partition fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
+      let finishPlan, finishPartition
+      renderer.options.createPartitionPlanTask = () => ({cancel() {},
+        promise: new Promise(resolve => {finishPlan = resolve})})
+      renderer.options.createPartitionTask = () => ({cancel() {},
+        promise: new Promise(resolve => {finishPartition = resolve})})
+      const geometry = renderer.geometry.values()[0], cell = {key: 'preparation-fixture', bounds: {
+        minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}}
+      const beforePartition = draws
+      renderer.requestPartitionSet(geometry, [cell])
+      await waitFor('partition pricing starts', () => {renderer.render(false); return finishPlan}, 5000)
+      finishPlan([{key:cell.key,bytes:12}])
+      await waitFor('partition producer starts', () => {renderer.render(false); return finishPartition}, 5000)
+      for (let i = 0; i < 4; ++i) {renderer.render(false); await wait(16)}
+      check('partition_prepare_without_redraw', draws === beforePartition && !renderer.pendingSubmission,
+        'Partition enqueue, pricing and delayed production leave the submitted terrain alone')
+      finishPartition([{cell, indices:new Uint16Array([1,0,3,3,0,2]),
+        positions:new Float32Array(0), uv:new Float32Array(0)}])
+      await waitFor('partition resource submission', () => {
+        renderer.render(false); return renderer.pendingSubmission
+      },5000)
+      check('partition_upload_without_redraw', draws === beforePartition &&
+        renderer.stats().transition.gpuSubmission.kind === 'resource',
+        'Completed CPU output uploads without queuing unchanged terrain ahead of it')
+      // Read inside the publication-triggered frame, before the default
+      // framebuffer can be discarded. Do not force an unrelated redraw.
+      const partitionPixel = new Uint8Array(4)
+      await waitFor('partition publication wakes presentation', () => {
+        const submitted = renderer.render(false)
+        if (submitted) gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,partitionPixel)
+        return submitted
+      },10000)
+      check('partition_publication_pixels', draws === beforePartition + 1 &&
+        geometry.partitions.has(cell.key) && Array.from(partitionPixel).every((v,i) => v === right[i]),
+        JSON.stringify({terrainDraws:draws-beforePartition,pixel:Array.from(partitionPixel)}))
     } finally {
       gl.clientWaitSync = waitSync; gl.drawElements = drawElements; gl.getError = getError
       renderer.destroy()

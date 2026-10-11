@@ -628,7 +628,11 @@ class TerrainWorkerHost {
     this.lastMeasurements = this.imageryMeasurements ? exportMeasurements(this.imageryMeasurements) : measurements
     if (coarse && plan && plan.quality.planningComplete === false &&
         plan.quality.meetsTarget === false) return {pending: true}
-    return { imageryPlan: plan, measurements }
+    // Preview deltas are not consumer receipts: the renderer can retain an old
+    // cut and its measurements instead. Publish completed demand with its full
+    // supporting snapshot, including revisions of already-known resource IDs.
+    return { imageryPlan: plan, measurements: plan && plan.quality.planningComplete !== false
+      ? this.lastMeasurements : measurements }
   }
 
   partialImagery(plan, measured) {

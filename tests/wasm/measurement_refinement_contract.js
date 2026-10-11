@@ -30,6 +30,13 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
     assert(host.imageryJob.precise.has(1),'Worker never requested the tight bound')
     assert.strictEqual(host.imageryMeasurements.get(1).refinable,false)
     assert.strictEqual(host.imageryMeasurements.get(1).regions.length,model.blocks.length)
+    // A renderer may retain its old demand/measurements while a provisional
+    // cut is streamed. Completion must carry the measurements that actually
+    // justify the new cut, even when their IDs were sent in a prior delta.
+    assert.deepStrictEqual(result.measurements.map(m=>m.resourceId),[1],
+      'Completed demand omitted a measurement already streamed in a preview')
+    assert.strictEqual(result.measurements[0].pixelsPerUv,host.imageryMeasurements.get(1).pixelsPerUv)
+    assert.deepStrictEqual(result.measurements[0].regions,host.imageryMeasurements.get(1).regions)
     const again=await host.planImagery(packet,message)
     assert.strictEqual(again.imageryPlan,result.imageryPlan,'Stable exact work was restarted')
     assert(Array.from(host.measurementHistory.views.values()).every(v=>!v.values.get(1).refinable),

@@ -484,6 +484,11 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       'A same-view measurement preview cancelled already planned imagery demand')
     assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv, 1024,
       'A preview replaced the measurement supporting the retained precision cut')
+    renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
+      planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
+      [{resourceId: 51, pixelsPerUv: 768, visible: true, centerDistance: 0}])
+    assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv, 768,
+      'Completed demand retained the old measurement for an already-known resource ID')
     renderer.setImageryPlan(1, {draws: [], levels: new Set(), quality: {
       planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
       [{resourceId: 51, pixelsPerUv: 0, visible: false, centerDistance: 0}])
@@ -1693,6 +1698,65 @@ async function testTextureUploadWithoutRedraw() {
   assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
 }
 
+async function testPartitionPreparationWithoutRedraw() {
+  const gl = new AsyncGl(), plans = [], outputs = []
+  const task = queue => {
+    const value = {cancel() {}}
+    value.promise = new Promise(resolve => { value.finish = resolve })
+    queue.push(value)
+    return value
+  }
+  // Drive the normal render/resource pump, without the legacy fixture's
+  // automatic synchronous uploads in settle().
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+  const renderer = new Renderer(new FakeCanvas(gl), {
+    mode: 'height', urlForTile: () => 'unused',
+    createPartitionPlanTask: () => task(plans),
+    createPartitionTask: () => task(outputs)
+  })
+  try {
+    publishFrame(renderer, frame(), [draw(0)], new Float32Array([0,0,0, 1,0,0, 0,1,0]),
+      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,1,2]))
+    renderer.render()
+    for (let i = 0; i < 8; ++i) { gl.complete(); renderer.render(false) }
+    const draws = () => gl.calls.filter(call => call.name === 'drawElements').length
+    const geometry = renderer.geometry.values()[0]
+    for (const empty of [false, true]) {
+      const before = draws(), index = plans.length
+      const cell = {key: empty ? 'empty' : 'visible', bounds: {
+        minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}
+      renderer.requestPartitionSet(geometry, [cell])
+      renderer.render(false); await tick()
+      assert.strictEqual(plans.length, index + 1, 'A resource wake failed to start partition planning')
+      assert.strictEqual(draws(), before, 'Enqueuing partition work redrew unchanged terrain')
+      assert.strictEqual(renderer.pendingSubmission, null)
+      plans[index].finish([{key: cell.key, bytes: empty ? 0 : 6}]); await tick()
+      assert.strictEqual(outputs.length, index + 1)
+      for (let i = 0; i < 4; ++i) renderer.render(false)
+      assert.strictEqual(draws(), before, 'Waiting for CPU partition output redrew terrain')
+      outputs[index].finish(empty ? [] : [{cell, indices: new Uint16Array([0,1,2]),
+        positions: new Float32Array(0), uv: new Float32Array(0)}])
+      await tick()
+      renderer.render(false)
+      if (!empty) {
+        assert.strictEqual(draws(), before, 'CPU completion drew before its GPU resources were usable')
+        assert.strictEqual(renderer.pendingSubmission.drawn, false)
+        for (let i = 0; i < 4; ++i) renderer.render(false)
+        assert.strictEqual(draws(), before, 'Pending partition upload redrew terrain')
+        gl.complete(); renderer.render(false)
+      }
+      assert.strictEqual(draws(), before + 1, 'Ready or proven-empty partitions failed to wake presentation')
+      assert(geometry.partitions.has(cell.key))
+      gl.complete(); renderer.render(false)
+      assert.strictEqual(renderer.pendingSubmission, null)
+      assert.strictEqual(renderer.partitionCpuBytes + renderer.partitionReservedBytes, 0)
+    }
+  } finally { renderer.destroy() }
+  await tick()
+  assert.strictEqual(gl.syncs.size, 0)
+  assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
+}
+
 async function testReplacementPreparation() {
   const {patch, surface} = require('./terrain_surface_fixture')
   const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
@@ -2112,6 +2176,7 @@ async function main() {
   await require('./gpu_resource_presentation_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await testTextureUploadWithoutRedraw()
+  await testPartitionPreparationWithoutRedraw()
   await testReplacementPreparation()
   await testRetiredCandidateDestinations()
   await testIndependentImageryRoots(true)

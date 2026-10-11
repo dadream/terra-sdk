@@ -219,6 +219,14 @@ The renderer prefers WebGL2 for asynchronous checked submissions. One frame's
 draws and bounded uploads share a single in-flight submission, including frames
 without uploads. Later display callbacks poll with zero timeout and coalesce
 camera revisions; a completion check alone does not redraw an unchanged view.
+Partition enqueue, CPU production and upload backpressure wake resource work,
+not frame drawing. Validated GPU publication wakes presentation; proven empty
+partitions also wake it without an upload. Camera updates and active fades retain
+their normal draw invalidation. Pending geometry uploads use the same resource
+wake contract rather than putting unchanged terrain ahead of their next batch.
+Completed Worker imagery plans include their full supporting measurement
+snapshot. Intermediate deltas may be ignored while retaining an older cut;
+sending a delta is not acknowledgment that its revision reached the renderer.
 WebGL1 retains checked synchronous uploads without equivalent queue guarantees.
 Diagnostics schema `terra.performance.v3` exposes `drawSubmissionWait` for
 submissions containing frame drawing (including clears/background and uploads),

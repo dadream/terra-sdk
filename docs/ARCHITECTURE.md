@@ -3571,3 +3571,81 @@ was 176,160,748 of 176,160,768 bytes, excluding unmanaged allocations. All owned
 automation, browsers, containers, profiles and temporary services were stopped.
 Manual service PID 2721810 remains active with linger enabled; no 49-server
 deployment occurred. Full navigation and the P0–P4 upgrade remain incomplete.
+
+
+### Resource preparation does not invalidate the submitted picture
+
+Partition enqueue and asynchronous production previously called `requestRender`
+even though no new partition could be drawn. Upload allowance deferral and an
+unexhausted geometry upload queue did likewise. This queued unchanged terrain
+ahead of useful resource work. A controlled regression fails on the preceding
+commit as soon as a partition is enqueued (two draws instead of one).
+
+These events now call `requestResources`. They advance the existing resource
+pump, ownership transactions and bounded submission queue without clearing or
+drawing the canvas. Successful GPU validation/publication still invalidates
+presentation. A proven empty partition publishes immediately and explicitly
+wakes presentation despite requiring no GPU submission. Camera changes and
+active fades retain their existing draw behavior; there is no global wait for
+all queued partitions. The tests cover delayed pricing/production, incomplete
+fences, empty publication, one redraw on readiness and eventual resource release.
+An actual WebGL check also observes the resource-only submission and reads the
+publication frame before default-framebuffer discard.
+
+This is the existing desktop preparation/publication separation applied to the
+Web adapter's wake-up contract. It does not reduce the geometric accuracy target,
+expand memory or increase GPU concurrency. The frozen flight fixture contains
+374 terrain fragments and 1,650,462 base-strip indices; the source audit does not
+prove that all its drawing is redundant or that this change removes its per-frame
+software-GL cost. Full navigation acceptance and P0–P4 remain separate requirements.
+Evidence: `viewer_verify_output/resource_wake_20261011/`.
+
+
+The first local deployment check exposed an additional convergence inconsistency:
+roam preparation had no pending network/partition/GPU work, a 1.224611px plan,
+but a retained 1.626645px presentation result. A subsequent diagnostic roam passed;
+it does not erase the first failure. Replanning the failed consumer measurements
+produced a different 134-image/1.308833px result rather than the reported
+83-image/1.224611px cut. This points to snapshot delivery as well as wake-up rules.
+
+Worker measurement deltas previously treated emission as delivery. The renderer
+can intentionally ignore preview measurements to preserve the old precise cut;
+an updated measurement of an already-known resource ID was then absent from the
+completed plan's delta. Presence of that ID alone cannot establish consistency.
+The actual Wasm refinement contract now reproduces this: a completed tight plan
+returned an empty measurement list after streaming the refinement earlier.
+
+A completed imagery plan now carries its full supporting measurement snapshot,
+reusing the existing `lastMeasurements` array; intermediate messages retain delta
+transport. The consumer replaces known IDs from the completed snapshot while
+keeping its existing preview-retention rule. Tests assert both tight measurement
+regions in the completion and replacement of a consumer's old value. No message
+shape or compatibility path is added. Completed messages carry more data than an
+empty delta; derived memory and transport accounting remain separate P1 work.
+This closes a proved delivery gap, without claiming that one intermittent live
+failure or full industrial navigation is completely explained or accepted.
+
+
+Final validation: native/Wasm, Worker, source/distributed JavaScript, desktop
+baseline, packages, product site and planar passed with zero compiler warnings.
+Web passed 179 checks, including all three new real-WebGL checks; its full gate
+still failed synthetic flight settlement at 30.112s. The plan was 2.077316px/62
+images under terrain/texture limits; partitions were drained, GPU and quality
+work were not. This remains a failed release gate.
+
+On the final local deployment, roam prepared in 12.159s and settled in 4.495s
+with matching planned/displayed 1.224611px, zero sampled blanks/missing imagery
+and three in-motion terrain publications/mesh changes. Flight preparation failed
+at 30.066s: the 134-image plan reached 1.247671px, all target images were available,
+and network/partition work was drained. Eight cells had just begun fading; the
+1.302071px display and a draw-only pending submission had not converged. Its final
+precision plan only completed around 28.3s, so this is not merely network delay
+or isolated draw latency. Flight motion and oblique were not reached.
+
+Core is 523,865 bytes (423 below 512 KiB), Worker 122,007 bytes; ABI-17 Wasm remains
+188,163 bytes with the unchanged hash. Six deployed assets matched the worktree.
+Ledger peak was 176,160,158/176,160,768 bytes, excluding unmanaged allocations.
+All owned automation, containers, profiles and temporary services were stopped;
+manual service PID 2764056 remains active with linger enabled on port 18766. No
+server-49 deployment occurred. The completion snapshot and wake contracts are
+verified increments; full navigation and P0–P4 acceptance remain incomplete.

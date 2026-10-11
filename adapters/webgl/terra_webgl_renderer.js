@@ -912,7 +912,9 @@ class TerraWebGlRenderer {
     if (!missing.length) return
     if (queued) queued.cells.push(...missing)
     else this.partitionQueue.push({ geometry, cells: missing, generation: this.partitionGeneration })
-    this.requestRender()
+    // Preparation changes no pixels. Wake the resource pump; publication of
+    // usable partitions (including empty intersections) wakes presentation.
+    this.requestResources()
   }
 
   pumpPartitionRequests() {
@@ -1005,6 +1007,7 @@ class TerraWebGlRenderer {
           job.geometry.partitions.set(cell.key, {vertexCount: 0, indexCount: 0, byteSize: 0})
           job.geometry.partitionPending.delete(cell.key)
         })
+        this.requestRender()
         return
       }
       job.output.input.mark('resident')
@@ -1021,7 +1024,7 @@ class TerraWebGlRenderer {
       if (job.blocked) this.blockPartitionJob(job)
       recordTiming(this.performanceStats.partitionTask, monotonicNow() - job.startedAt)
       if (this.partitionActive === job) this.partitionActive = null
-      if (!this.paused && !this.contextLost && !this.destroyed) this.requestRender()
+      if (!this.paused && !this.contextLost && !this.destroyed) this.requestResources()
     })
   }
 
@@ -1117,7 +1120,7 @@ class TerraWebGlRenderer {
         parts.push(part); bytes += size; objects += count
       }
       if (!parts.length) {
-        this.partitionUploads.unshift(job); this.requestRender(); break
+        this.partitionUploads.unshift(job); this.requestResources(); break
       }
       invariant(job.output && job.output.output.bytes >= bytes, 'Partition GPU output was not admitted')
       const allocation = job.output.takeOutput(bytes)
@@ -2558,7 +2561,7 @@ class TerraWebGlRenderer {
     }
     if (!this.uploadBatch) this.ensureCurrentGeometryQueued()
     if (this.uploadQueue.length && !this.geometryBudgetLimited) {
-      this.requestRender()
+      this.requestResources()
     }
   }
 
