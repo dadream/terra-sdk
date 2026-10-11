@@ -32,9 +32,57 @@ std::set<std::string> tiles(const terra::frame::imagery_cut& cut) {
   return result;
 }
 
+void verify_target_priority(bool constrain_draws) {
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.requested_pixel_error = 1.25;
+  budget.maximum_texture_count = constrain_draws ? 512U : 17U;
+  budget.maximum_draw_count = constrain_draws ? 17U : 512U;
+  auto quiet = surface(0U), urgent = surface(1U);
+  urgent.source.column = 1;
+  quiet.regions[0].pixels_per_uv = 1.3 * 256.0;
+  require(controller.plan({quiet}, budget).selected_texture_count == 4U,
+          "target-priority fixture did not retain a fine region");
+  quiet.regions[0].pixels_per_uv = 1.2 * 256.0;
+  urgent.regions[0].pixels_per_uv = 2.8 * 256.0;
+  require(controller.begin({quiet, urgent}, budget), "target-priority planning failed");
+  terra::frame::imagery_cut cut;
+  std::size_t rounds = 0U;
+  do {
+    cut = controller.update_step(1U, 1U, 0.0);
+    require(cut.complete && cut.change_count <= 1U && cut.priority_update_count <= 1U &&
+                cut.selected_texture_count <= budget.maximum_texture_count &&
+                cut.draws.size() <= budget.maximum_draw_count,
+            "target-priority replacement exceeded a bounded work or capacity limit");
+    require(++rounds < 128U, "target-priority replacement did not converge");
+  } while (!cut.decisions_complete);
+  require(cut.maximum_pixel_error <= budget.requested_pixel_error &&
+              cut.selected_texture_count == 17U && !cut.limited_by_texture_budget &&
+              !cut.limited_by_draw_budget,
+          "retained sub-target detail blocked a feasible requested-quality cut");
+  std::size_t quiet_count = 0U;
+  for (const auto& draw : cut.draws) if (draw.draw_index == 0U) ++quiet_count;
+  require(quiet_count == 1U, "replacement did not release the redundant fine region");
+  const auto admitted = tiles(cut);
+  for (double error : {1.21, 1.24, 1.2}) {
+    quiet.regions[0].pixels_per_uv = error * 256.0;
+    cut = controller.plan({quiet, urgent}, budget);
+    require(tiles(cut) == admitted && cut.change_count == 0U,
+            "sub-target camera jitter churned the quality-prioritized cut");
+  }
+  quiet.regions[0].pixels_per_uv = 1.26 * 256.0;
+  controller.clear();
+  cut = controller.plan({quiet, urgent}, budget);
+  require(cut.maximum_pixel_error > budget.requested_pixel_error &&
+              (constrain_draws ? cut.limited_by_draw_budget : cut.limited_by_texture_budget),
+          "a truly insufficient budget was reported as meeting requested quality");
+}
+
 }  // namespace
 
 int main() {
+  verify_target_priority(false);
+  verify_target_priority(true);
   terra::frame::imagery_region projected;
   projected.projection = {{0, 1, 0, 0, 0, 1, 1, 0, 99}};
   projected.triangle = {{{{0, 0}}, {{0.001, 0}}, {{0, 1}}}};

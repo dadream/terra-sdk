@@ -463,10 +463,13 @@ struct imagery_controller::implementation {
       const bool textures_fit = split_resource_count(value, children_of_node) <= budget.maximum_texture_count;
       const bool draws_fit = next_draws <= budget.maximum_draw_count;
       if (!textures_fit || !draws_fit) {
-        // Restore coverage first, then give scarce slots to the region with
-        // greater error. Coarsening is a local transaction, never a view reset.
+        // Target quality outranks retained surplus detail. The normal 20%
+        // hysteresis must not strand a feasible cut just above its target.
+        // Otherwise retain the margin against churn between limited regions.
         if (std::isfinite(value.error) && !coarsening.empty() &&
-            coarsening.begin()->first < value.error * 0.8) {
+            ((value.error > budget.requested_pixel_error &&
+              coarsening.begin()->first <= budget.requested_pixel_error) ||
+             coarsening.begin()->first < value.error * 0.8)) {
           node& coarse = nodes.at(coarsening.begin()->second);
           coarsening.erase(coarsening.begin());
           collapse(coarse);

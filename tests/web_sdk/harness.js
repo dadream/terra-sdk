@@ -38,7 +38,9 @@
     dataset_id: 'globe-web-evidence',
     format_version: 1,
     patch_dim: 64,
-    height_scale: 1,
+    // These records use the reviewed globe_terrain.xml quantization (1/64 m).
+    // Treating raw heights as metres fabricates relief and texture demand.
+    height_scale: 0.015625,
     transform: {
       kind: 'cylindrical',
       bounds: [[-180, -90], [180, 90]],
@@ -1289,7 +1291,7 @@
     check('interaction_pan_target', panDisplacement > 0.01,
       `Continuous pan crosses ${panDisplacement.toFixed(2)} geographic degrees`)
     const beforeBurst = runtime.state().frame.sequence
-    const fineLevelBeforeZoom = Math.max(...Array.from(runtime.renderer.presentedTextures.values(), tile => tile.level))
+    let finestLevelDuringZoom = Math.max(...Array.from(runtime.renderer.presentedTextures.values(), tile => tile.level))
     const zoomView = viewer.camera.getView()
     // Pan can cross different synthetic mountains. Reuse the original target
     // so the existing near-DEM clearance contract measures the same fixture.
@@ -1320,14 +1322,22 @@
     let finalMotionAt
     try {
       for (const direction of [-1, 1, -1, 1]) {
+        // Reach a real global endpoint independently of DEM clearance clamps
+        // during descent. Inverting the descent factor need not reach space.
+        const factor = direction < 0 ? Math.exp(-0.288) :
+          Math.pow(manifest.transform.radius * 4 / viewer.camera.getView().rangeMeters, 1 / 30)
         for (let i = 0; i < 30; ++i) {
-          viewer.camera.zoomBy(Math.exp(direction * 0.288))
+          viewer.camera.zoomBy(factor)
           const range = viewer.camera.getView().rangeMeters
           minimumRange = Math.min(minimumRange, range); maximumRange = Math.max(maximumRange, range)
           const ground = runtime.state().cameraGround
           if (ground && ground.terrainSampleAvailable) minimumClearance = Math.min(minimumClearance,
             ground.eyeHeightMeters - ground.terrainHeightMeters)
           await wait(25)
+          // The preceding pan starts from a global view. Compare the ascent
+          // with detail actually displayed during this descent, not that view.
+          finestLevelDuringZoom = Math.max(finestLevelDuringZoom,
+            ...Array.from(runtime.renderer.presentedTextures.values(), tile => tile.level))
         }
       }
       finalMotionAt = performance.now()
@@ -1338,7 +1348,7 @@
         const quality = runtime.state().renderer.quality
         if (latestZoomRevision !== runtime.abi.viewRevision || !quality.cameraCurrent ||
             !quality.terrainSelectionCurrent || !quality.targetMet || !quality.geometryCoverageReady ||
-            quality.missingCount !== 0 || !(quality.resolvedLevelMaximum < fineLevelBeforeZoom)) return false
+            quality.missingCount !== 0 || !(quality.resolvedLevelMaximum < finestLevelDuringZoom)) return false
         coarseDisplay = quality
         return true
       }, 4000)
@@ -1346,8 +1356,8 @@
     check('rapid_zoom_latest_imagery', Math.max(0,latestZoomAt-finalMotionAt) < 4000,
       `Latest camera received usable imagery after ${Math.round(Math.max(0,latestZoomAt-finalMotionAt))}ms`)
     check('rapid_zoom_coarsening', coarseDisplay && coarseDisplay.targetMet &&
-      coarseDisplay.resolvedLevelMaximum < fineLevelBeforeZoom,
-      `Displayed level ${fineLevelBeforeZoom} -> ${coarseDisplay.resolvedLevelMaximum}; ` +
+      coarseDisplay.resolvedLevelMaximum < finestLevelDuringZoom,
+      `Displayed level ${finestLevelDuringZoom} -> ${coarseDisplay.resolvedLevelMaximum}; ` +
       `error ${coarseDisplay.resolvedMaxPixelError}px; ${coarseHints} scheduling hints`)
     const afterBurst = await waitForRenderedFrame(beforeBurst, 1, progressiveImagery)
     // The synthetic mountain fixture can force a higher range than sea-level
