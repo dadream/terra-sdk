@@ -1,5 +1,5 @@
 const assert = require('assert')
-const { planImageryFrontier } = require('../../adapters/webgl/terra_webgl_renderer')
+const { planImageryFrontier } = require('./reference/imagery_frontier')
 const tileKey = t => [t.level, t.row, t.column].join('/')
 const bounds = (u0, u1, v0 = 0, v1 = 1) => ({ minimumU: u0, maximumU: u1, minimumV: v0, maximumV: v1 })
 const source = { level: 0, matrix: 1, row: 0, column: 0 }

@@ -1,6 +1,7 @@
-const common = require('../core/terra_globe_common')
-const surfacePlan = require('../terrain/terra_surface_plan')
-const { textureTileAtDelta, textureCellTransform, descendantTextureTile, drawUvBounds } = require('./terra_texture_tiles')
+// Test oracle; production uses the native unified imagery planner.
+const common = require('../../../sdk/js/core/terra_globe_common')
+const surfacePlan = require('../../../sdk/js/terrain/terra_surface_plan')
+const { textureTileAtDelta, textureCellTransform, descendantTextureTile, drawUvBounds } = require('../../../sdk/js/imagery/terra_texture_tiles')
 
 function planImageryFrontier(frame, draws, positions, textureUv, viewport, descriptor, options) {
   const value = options || {}

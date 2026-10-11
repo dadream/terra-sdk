@@ -38,8 +38,10 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v11', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v12', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
+    await require('./prepared_uv_contract').bootstrapWorker(client, manifest, fs.readFileSync(path.join(__dirname,
+      '../../testdata/miniprogram/golden/globe_root_0_record.bin')), frames.ledger)
     const verifyRetention = require('./mesh_retention_contract')
     await verifyRetention(oracle, false)
     await verifyRetention(client, true, frames.ledger)
@@ -245,6 +247,7 @@ async function main() {
       rendererFactory: (canvas, options) => {
         renderer = { frames: [], previews: [], capabilities: () => ({}),
           resize() {}, setBudget() {},
+          prepareMeshOutputs() { return null },
           reserveMeshOutputs(packet, bytes) {
             const credit = options.resourceLedger.reserve('mesh-transfer', bytes)
             return credit && {credit, valid: () => true, release() {}}

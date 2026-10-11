@@ -17,10 +17,11 @@ class MeshFrames {
     this.retiredCount = 0
     this.retiredBytes = 0
     this.reserveOutputs = null // A headless owner has no renderer destination.
+    this.prepareOutputs = null
   }
 
   async read(abi, threshold, budget) {
-    let credit, packet, native, outputs
+    let credit, packet, native, outputs, failure
     const leases = new Map()
     try {
       native = abi.setResourceLedger(this.ledger)
@@ -53,6 +54,7 @@ class MeshFrames {
       outputs = null // The candidate now owns every unclaimed destination.
       return result
     } catch (error) {
+      failure = error
       if (error.status === 9) error.requests = abi.getRequests()
       throw error
     } finally {
@@ -62,6 +64,8 @@ class MeshFrames {
         if (credit) credit.release()
         if (outputs) outputs.release()
         leases.forEach(lease => lease.release())
+        // Refunds from this failed attempt must not wake the same refusal.
+        if (failure && failure.status === 9) failure.capacityRevision = this.ledger.availabilityRevision
       }
     }
   }
@@ -74,37 +78,42 @@ class MeshFrames {
 
   async admitProduction(packet, copyBytes, reserve, select) {
     let outputs
-    const tryReserve = value => {
-      outputs = undefined
-      const plan = value.nativePlan
-      if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes) return null
-      const bytes = plan.additionalBytes + copyBytes(value)
-      const acquire = this.reserveOutputs ? () => {
-        outputs = this.reserveOutputs(value, bytes)
-        return outputs && outputs.credit
-      } : undefined
-      return reserve(bytes, acquire)
-    }
-    let credit = await tryReserve(packet)
-    if (credit) return {packet, credit, outputs}
-    const proof = packet.replacementPlan
-    if (this.presented && this.presented.frame.coverageComplete !== false &&
-        packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && proof) {
-      const draws = new Map(packet.draws.map(draw => [draw.resourceId, draw]))
-      const groups = proof.groups.map((group, index) => ({group, index}))
-        .filter(({group}) => group.before.length !== group.after.length ||
-          group.after.some(id => !group.before.includes(id)))
-        .sort((a, b) => a.group.after.reduce((n, id) => n + draws.get(id).vertexCount, 0) -
-          b.group.after.reduce((n, id) => n + draws.get(id).vertexCount, 0))
-      for (const {index} of groups) {
-        const mixed = await select(index)
-        mixed.replacementPlan = selectReplacementGroups(proof, [index])
-        credit = await tryReserve(mixed)
-        if (credit) return {packet: mixed, credit, outputs}
+    const preparation = this.prepareOutputs && this.prepareOutputs(packet)
+    let transferred = false
+    try {
+      const tryReserve = async value => {
+        outputs = undefined
+        const plan = value.nativePlan
+        if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes) return null
+        const bytes = plan.additionalBytes + copyBytes(value)
+        if (preparation && !await preparation.prepare(value)) return null
+        const acquire = preparation || this.reserveOutputs ? () => {
+          outputs = preparation ? preparation.reserve(value, bytes) : this.reserveOutputs(value, bytes)
+          return outputs && outputs.credit
+        } : undefined
+        return reserve(bytes, acquire)
       }
-    }
-    throw Object.assign(new Error('Mesh production capacity is occupied'),
-      {status: 9, capacityRevision: this.ledger.availabilityRevision})
+      let credit = await tryReserve(packet)
+      if (credit) { transferred = true; return {packet, credit, outputs} }
+      const proof = packet.replacementPlan
+      if (this.presented && this.presented.frame.coverageComplete !== false &&
+          packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && proof) {
+        const draws = new Map(packet.draws.map(draw => [draw.resourceId, draw]))
+        const groups = proof.groups.map((group, index) => ({group, index}))
+          .filter(({group}) => group.before.length !== group.after.length ||
+            group.after.some(id => !group.before.includes(id)))
+          .sort((a, b) => a.group.after.reduce((n, id) => n + draws.get(id).vertexCount, 0) -
+            b.group.after.reduce((n, id) => n + draws.get(id).vertexCount, 0))
+        for (const {index} of groups) {
+          const mixed = await select(index)
+          mixed.replacementPlan = selectReplacementGroups(proof, [index])
+          credit = await tryReserve(mixed)
+          if (credit) { transferred = true; return {packet: mixed, credit, outputs} }
+        }
+      }
+      throw Object.assign(new Error('Mesh production capacity is occupied'),
+        {status: 9, capacityRevision: this.ledger.availabilityRevision})
+    } finally { if (preparation && !transferred) preparation.release() }
   }
 
   describe(abi, threshold, budget) {

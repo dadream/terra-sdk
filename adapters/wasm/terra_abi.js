@@ -4,6 +4,7 @@ const common = require('../../sdk/js/core/terra_globe_common')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
 const { NativeMeshBudget } = require('../../sdk/js/resources/native_mesh_budget')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const {createPreparedPartitionTask} = require('./prepared_partitions')
 const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const BOUNDARY = {
   bytes: 'terra_mesh_replacement_work_bytes', begin: 'terra_begin_mesh_replacement',
@@ -567,6 +568,10 @@ class TerraAbi {
     } finally { this.free(pointer) }
   }
 
+  createPreparedPartitionTask(planId, draw, cells, indices, maximumBytes) {
+    return createPreparedPartitionTask(this, planId, draw, cells, indices, maximumBytes)
+  }
+
   readMeshPlan(pointer) {
     const view = this.module.refreshMemory().dataView
     const nativePlan = {id: view.getUint32(pointer + 8, true),
@@ -930,8 +935,8 @@ class TerraAbi {
     return result
   }
 
-  getIndices() {
-    return new Uint16Array(this.copyVector('terra_get_index_buffer', 2))
+  getIndices(maximumCount) {
+    return new Uint16Array(this.copyVector('terra_get_index_buffer', 2, [], maximumCount))
   }
 
   submitRecord(kind, key, bytes) {
@@ -989,7 +994,7 @@ class TerraAbi {
     return 0
   }
 
-  copyVector(functionName, elementSize, prefix = []) {
+  copyVector(functionName, elementSize, prefix = [], maximumCount = Infinity) {
     const countPointer = this.alloc(4)
     try {
       let memory = this.module.refreshMemory()
@@ -1000,6 +1005,7 @@ class TerraAbi {
         [STATUS_OK, STATUS_BUFFER_TOO_SMALL])
       memory = this.module.refreshMemory()
       const count = memory.dataView.getUint32(countPointer, true)
+      common.invariant(count <= maximumCount, 'Native vector exceeds its credited size')
       if (count === 0) {
         return new ArrayBuffer(0)
       }

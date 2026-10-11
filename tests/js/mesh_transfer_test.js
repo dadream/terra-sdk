@@ -138,6 +138,19 @@ async function main() {
     if (releaseLast) releaseLast()
     client.destroy(); frames.clear()
   }
+  const directLedger = new ResourceLedger(59), direct = new MeshFrames(directLedger)
+  const directAbi = Object.assign({}, abi, {nativeBudget: null})
+  direct.prepareOutputs = () => {
+    const held = directLedger.reserve('handoff', 8)
+    return {prepare: async () => true, reserve: () => null, release: () => held.release()}
+  }
+  let refused
+  try { await direct.read(directAbi, 1, {}) } catch (error) { refused = error }
+  assert(refused && refused.status === 9)
+  assert.strictEqual(refused.capacityRevision, directLedger.availabilityRevision,
+    'Direct handoff cleanup woke its own unchanged-capacity refusal')
+  assert.strictEqual(directLedger.bytes, 0)
+  directAbi.nativeBudget.close(); direct.clear()
   console.log('Mesh credit before copy, transfer failure, retirement and cross-generation ownership passed')
 }
 main().catch(error => {console.error(error.stack); process.exitCode = 1})

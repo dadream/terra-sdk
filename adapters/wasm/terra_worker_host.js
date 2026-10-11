@@ -10,7 +10,7 @@ const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measur
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
-function partitionWork(type) { return type === 'partition' || type === 'partition-plan' }
+function partitionWork(type) { return type === 'partition' || type === 'partition-plan' || type === 'prepared-partition-plan' }
 
 function exportMeasurements(measured) {
   return Array.from(measured, ([resourceId, m]) => ({resourceId,
@@ -334,13 +334,22 @@ class TerrainWorkerHost {
         'Partition output credit is required')
       let job = this.partitionJobs.get(message.id)
       if (!job) {
-        const resource = this.frames.resources.get(message.resourceId)
-        // A started job owns its immutable model across terrain publications.
-        // A not-yet-started retired model can be prepared by its renderer owner.
-        if (!resource || !resource.model) return null
-        job = message.type === 'partition-plan' ? surfacePlan.createPartitionPlanTask(resource.model, message.cells)
-          : surfacePlan.createPartitionTask(resource.model, message.cells, message.maximumBytes)
-        job.releaseMeshes = holdMeshes([resource])
+        if (message.type === 'prepared-partition-plan') {
+          const pending = this.pendingMesh
+          const draw = pending && pending.result.draws.find(draw => draw.resourceId === message.resourceId)
+          common.invariant(draw && pending.result.nativePlan.id === message.planId, 'Stale prepared partition plan')
+          job = this.abi.createPreparedPartitionTask(message.planId, draw, message.cells,
+            this.frames.indices, message.maximumBytes)
+          job.releaseMeshes = () => {} // Native plan owns metadata; this task owns only its scratch.
+        } else {
+          const resource = this.frames.resources.get(message.resourceId)
+          // A started job owns its immutable model across terrain publications.
+          // A not-yet-started retired model can be prepared by its renderer owner.
+          if (!resource || !resource.model) return null
+          job = message.type === 'partition-plan' ? surfacePlan.createPartitionPlanTask(resource.model, message.cells)
+            : surfacePlan.createPartitionTask(resource.model, message.cells, message.maximumBytes)
+          job.releaseMeshes = holdMeshes([resource])
+        }
         this.partitionJobs.set(message.id, job)
       }
       try {

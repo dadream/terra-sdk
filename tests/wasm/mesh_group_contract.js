@@ -8,6 +8,8 @@ const reference = require('../js/reference/surface_replacement')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const preparedUv = require('./prepared_uv_contract')
+const {preparedPartitionBytes} = require('../../adapters/wasm/prepared_partitions')
+const surface = require('../../sdk/js/terrain/terra_surface_plan')
 
 // Flat and mountainous versions of the same real CBDAM records exercise both
 // independent groups and a boundary dependency which cannot be split safely.
@@ -143,6 +145,47 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         }
         abi.discardMeshPlan(packet.nativePlan)
         assert.throws(()=>abi.selectMeshGroups(packet.nativePlan,[0]),e=>e.status===2)
+      }
+      if (worker && !shared && flat) {
+        // Exercise the real prepare protocol while the native plan is pending.
+        // Reject admission afterwards: pricing/cancellation cannot publish it.
+        const oldBytes = abi.nativeBudget.actual, prices = new Map()
+        let released = false
+        frames.prepareOutputs = packet => ({
+          async prepare(value) {
+            for (const draw of value.draws) {
+              if (prices.has(draw.resourceId)) continue
+              const bytes = preparedPartitionBytes(draw)
+              const lease = await abi.reserveNativeWork('prepared-partition-work', bytes)
+              assert(lease)
+              try {
+                const cancelled = abi.createPreparedPartitionTask(packet.nativePlan.id, draw,
+                  preparedUv.cells, frames.indices, bytes)
+                cancelled.cancel(); await cancelled.promise
+                const task = abi.createPreparedPartitionTask(packet.nativePlan.id, draw,
+                  preparedUv.cells, frames.indices, bytes)
+                prices.set(draw.resourceId, await task.promise)
+                assert.strictEqual(abi.nativeBudget.actual, oldBytes)
+              } finally { lease.release() }
+            }
+            return false
+          },
+          reserve() { assert.fail('Rejected prepared work reached materialization') },
+          release() { released = true }
+        })
+        try { await assert.rejects(read, e => e.status === 9) }
+        finally { frames.prepareOutputs = null }
+        assert(released && prices.size >= 2)
+        assert.strictEqual(frames.presented, old)
+        // Existing old members in mixed groups must also sample their real UV.
+        for (const draw of old.draws) if (prices.has(draw.resourceId)) {
+          const mesh = old.resources.get(draw.resourceId)
+          const model = surface.prepareSurface(mesh.positions, mesh.textureUv,
+            frames.indices, draw.firstIndex, draw.indexCount)
+          assert.deepStrictEqual(prices.get(draw.resourceId),
+            await surface.createPartitionPlanTask(model, preparedUv.cells).run())
+        }
+        assert.strictEqual(frames.ledger.stats().reservedBytes, 0)
       }
       if (gpuOutputs) gpu.maximumBytes=size*4
       else budget.maximumMeshBytes=size*4

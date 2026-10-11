@@ -73,7 +73,7 @@ class ResourceCache {
 
   // One producer must be able to finish every destination in its replacement
   // group. Cached destinations are borrowed until the receiver pins them.
-  reserveBatch(requests, producerBytes, producerOwner) {
+  reserveBatch(requests, producerBytes, producerOwner, keep = []) {
     this.size(producerBytes)
     const wanted = new Map(), existing = new Map()
     for (const [key, bytes] of requests) {
@@ -89,7 +89,7 @@ class ResourceCache {
       this.entries.size + this.retained.size + this.reservations.size + wanted.size, new Set(existing.keys()))
     if (!victims) return null
     const credit = this.ledger.reserve(producerOwner, producerBytes + total,
-      victims, Array.from(existing.values(), entry => entry.lease))
+      victims, Array.from(existing.values(), entry => entry.lease).concat(keep))
     if (!credit) return null
     const held = Array.from(existing.keys(), key => this.retain(key)), pending = new Map()
     wanted.forEach((size, key) => pending.set(key,

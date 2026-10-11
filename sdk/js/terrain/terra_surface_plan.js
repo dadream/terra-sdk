@@ -572,6 +572,16 @@ let partitionCacheBytes = 0, partitionCacheHits = 0
 const PARTITION_CACHE_LIMIT = 2 * 1024 * 1024
 const indexedPartitionFaces = new WeakMap()
 function* partitionFaces(surface, bounds) {
+  if (surface.uvBlocks) {
+    const blocks = surface.uvBlocks
+    for (let i = 0; i < blocks.length; i += 4) {
+      if (blocks[i+2] <= bounds.minimumU || blocks[i] >= bounds.maximumU ||
+          blocks[i+3] <= bounds.minimumV || blocks[i+1] >= bounds.maximumV) continue
+      const first = i / 4 * 192, end = Math.min(first + 192, surface.faces.length)
+      for (let f = first; f < end; f += 3) yield f
+    }
+    return
+  }
   if (!indexedPartitionFaces.has(surface)) indexedPartitionFaces.set(surface,
     !!surface.blocks && surface.blocks.every(b => b.faces) &&
     surface.blocks.reduce((count, b) => count + b.faces.length, 0) * 3 === surface.faces.length)
@@ -741,8 +751,24 @@ function* partitionPlanSteps(surface, cells, cache = true) {
 function createPartitionPlanTask(surface, cells) { return new CooperativeTask(partitionPlanSteps(surface, cells)) }
 // Prepared UV scratch belongs to the caller. Never retain it in the topology
 // cache beyond this task, including cancellation. No positions are required.
+function* uvPartitionSteps(uv, faces, cells) {
+  // CBDAM strips have local face order. Fixed blocks reject unrelated cells
+  // without a persistent cache or one full triangle scan per imagery tile.
+  const blocks = new Float64Array(Math.ceil(faces.length / 192) * 4)
+  for (let first = 0; first < faces.length; first += 192) {
+    let loU = Infinity, loV = Infinity, hiU = -Infinity, hiV = -Infinity
+    for (let f = first; f < Math.min(first + 192, faces.length); ++f) {
+      const index = faces[f] * 2, u = uv[index], v = uv[index + 1]
+      loU = Math.min(loU, u); hiU = Math.max(hiU, u)
+      loV = Math.min(loV, v); hiV = Math.max(hiV, v)
+    }
+    blocks.set([loU, loV, hiU, hiV], first / 192 * 4)
+    yield
+  }
+  return yield* partitionPlanSteps({uv, faces, uvBlocks: blocks}, cells, false)
+}
 function createUvPartitionPlanTask(uv, faces, cells) {
-  return new CooperativeTask(partitionPlanSteps({uv, faces}, cells, false))
+  return new CooperativeTask(uvPartitionSteps(uv, faces, cells))
 }
 function partitionByteEstimate(surface, cells) { return drain(partitionCost(surface, cells)) }
 function* fitPartitionSteps(initial, options, modelFor) {

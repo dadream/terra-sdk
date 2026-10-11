@@ -6,6 +6,7 @@ const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
+const {preparedPartitionBytes} = require('./prepared_partitions')
 const { invariant, finiteNumber } = common
 const { TerraWebGlRenderer } = require('../webgl/terra_webgl_renderer')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
@@ -425,6 +426,21 @@ class TerraGlobeRuntime {
         ? (id, cells, geometry) => partitionTask(true, id, cells, geometry) : null,
       createPartitionTask: this.workerEnabled
         ? (id, cells, geometry, maximumBytes) => partitionTask(false, id, cells, geometry, maximumBytes) : null,
+      createPreparedPartitionTask: (planId, draw, cells) => {
+        let task, cancelled = false
+        const promise = (async () => {
+          const bytes = preparedPartitionBytes(draw, !this.meshFrames.indices), owner = 'prepared-partition-work'
+          const lease = this.abi.isWorker ? await this.abi.reserveNativeWork(owner, bytes) :
+            await this.meshFrames.reserveNativeWork(this.abi, owner, bytes)
+          if (!lease) return null
+          try {
+            if (cancelled) return null
+            task = this.abi.createPreparedPartitionTask(planId, draw, cells, this.meshFrames.indices, bytes)
+            return await (task.promise || task.run())
+          } finally { lease.release() }
+        })()
+        return {promise, cancel: () => { cancelled = true; if (task) task.cancel() }}
+      },
       planImagery: (draws, measure, options) => this.abi && this.abi.imageryLayout && !this.abi.isWorker
         ? this.abi.planImagery(draws, measure, options) : null,
       requestRender: () => this.scheduleRender(),
@@ -441,7 +457,7 @@ class TerraGlobeRuntime {
       textureDescriptor: this.manifest.texture,
       devicePixelRatio: this.budget.devicePixelRatio,
       imageryPixelError: this.imageryPixelError,
-      terrainBoundImagery: this.options.terrainBoundImagery === true,
+      terrainBoundImagery: false,
       maximumImagerySubdivisionLevels:
         this.options.maximumImagerySubdivisionLevels,
       maximumImageryDraws: this.options.maximumImageryDraws,
@@ -459,11 +475,12 @@ class TerraGlobeRuntime {
       ((canvas, options) => new TerraWebGlRenderer(canvas, options))
     this.renderer = rendererFactory(this.canvas, rendererOptions)
     const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render',
-      'holdCandidate', 'releaseCandidate', 'reserveMeshOutputs', 'stats', 'destroy']
+      'holdCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs', 'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
       `Terra renderer is missing ${name}`))
     this.meshFrames.reserveOutputs = (packet, bytes) => this.renderer.reserveMeshOutputs(packet, bytes)
+    this.meshFrames.prepareOutputs = packet => this.renderer.prepareMeshOutputs(packet)
     this.budget = common.deriveFrameBudget(viewport,
       this.renderer.capabilities(), this.frameQuality)
     this.applyBudget()

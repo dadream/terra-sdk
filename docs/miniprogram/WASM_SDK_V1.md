@@ -585,3 +585,23 @@ publication cannot keep replacing a partially measured target. The next epoch
 adopts new meshes, and major projection/source changes still invalidate obsolete
 work. Completed results keep their original mesh/view identity so a stale
 snapshot cannot claim current-view precision.
+
+### Prepared terrain/UV output admission (ABI 17 / Worker v12)
+
+Worker v12 adds `prepared-partition-plan` for a current native mesh plan and one
+of its selected resources. The request carries a credited scratch bound and
+returns exact clipped-output costs; it does not produce terrain positions or
+publish a frame. Cancellation uses the existing partition acknowledgement path.
+Old Worker/host protocol pairs are rejected.
+
+The runtime renderer contract now includes `prepareMeshOutputs(packet)`. A returned
+plan prices the fixed imagery footprints before `MeshFrames` admits native/JS mesh
+payload, base GPU geometry and CPU/GPU partition destinations together. Reused
+parts stay borrowed through the terrain receipt. Claimed work keeps its credit
+until its own completion, even after the enclosing plan is cancelled.
+
+Production WebGL does not include an independent JavaScript imagery selector.
+Textured standalone renderers must receive a prepared imagery plan, a synchronous
+`planImagery` provider, or explicit Worker-planning previews. Non-textured geometry
+can render without an imagery provider. The SDK facade supplies the unified native
+planner on both supported runtime paths; the demo does not implement selection.

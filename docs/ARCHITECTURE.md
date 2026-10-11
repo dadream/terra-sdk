@@ -2923,3 +2923,87 @@ unavailable in the test container. Control-plane inspection confirmed all test
 browsers, temporary servers/clients, profiles, containers and display were gone;
 the user background service remains active with linger. Nothing was deployed to
 server 49. Complete group UV admission and P0–P4 acceptance remain unfinished.
+
+
+## Joint terrain/UV handoff admission (2026-10-11, Worker v12)
+
+`adapters/webgl/mesh_output_plan.js` now owns the fixed imagery footprint inherited
+by a prepared terrain publication. `MeshFrames` calls its prepare/reserve/release
+contract without importing a renderer. Each direct or Worker cost task acquires
+credit for a 1,024-vertex native slice, temporary UVs, expanded strip indices and compact UV block bounds
+before sampling ABI-17 metadata. One mesh task prices all inherited cells, rejecting
+unrelated face blocks rather than repeating full-mesh sampling/scanning per batch. It uses the existing exact clipping cost task,
+never materializes positions and never retains temporary UVs in the template cache.
+The task validates native plan membership between slices, and its work credit is
+released only after completion or cancellation acknowledgement. Worker recovery
+can price its first plan while the old display survives: missing indices are copied
+inside additional scratch credit, with a native vector-length check before allocation.
+UV tasks keep the shared 4ms check while admitting more small blocks per slice,
+avoiding timer-clamp overhead from prematurely yielding nearly empty slices.
+
+Native and JS mesh payload, base GPU geometry and both CPU/GPU UV output are admitted
+together. Full-target refusal can select a native safe group; immutable prices are
+reused across trials. Resident partitions are borrowed, while new outputs are split
+from the grant at production and upload, with no second admission. Uploaded parts
+remain protected until the terrain receipt. Cancelling the plan refunds unclaimed
+credits; claimed producer/upload leases keep their independent lifetime. The same
+rules apply to pause, source change and context invalidation.
+
+Fixed spatial prerequisites do not freeze texture colors: a ready desired ancestor
+may fade over the existing footprints. Settled coarsening no longer inherits old
+child footprints in the next plan. Finer new imagery waits until the fixed handoff
+has completed; it cannot indefinitely enlarge the pending terrain prerequisites.
+This does not establish a hard computation deadline for a large inherited cut, or
+guarantee that an indivisible boundary group fits every memory policy.
+
+The renderer's two synchronous JavaScript imagery selectors have moved to test
+reference modules. The production dependency graph uses the unified native planner
+and the explicit Worker coarse preview; missing synchronous planner output fails
+rather than silently selecting with another algorithm. Renderer fixtures inject
+reference selection explicitly. The facade always uses spatial imagery planning;
+the old unadvertised per-terrain selection option no longer changes that path.
+This removes competing runtime policy and reduces the shipped graph without
+relaxing the 512 KiB Mini Program gate.
+
+New contracts exercise actual Wasm cost equality, stale/cancelled reads, real Worker
+preparation/cancel without native materialization, frozen footprints, coarsening
+within them, total CPU/GPU pressure, reuse and post-upload protection, and independent
+ownership after cancellation. Full gate and deployment evidence belongs to
+`viewer_verify_output/mesh_uv_admission_20261011/`. P0–P4 remain active: temporary and
+derived metadata, scheduling worst cases, weak networks, walking elevation demand,
+reprojection continuity and device acceptance are separate unfinished requirements.
+
+The frozen implementation passed the full baseline, actual Wasm/Worker contracts
+and automated release gate without compiler warnings. The globe browser gate
+passed 181 checks in 205.103s; the extra planar gate passed 26 in 1.204s. The Mini
+Program core is 519,446 bytes, 4,842 below the unchanged 512 KiB gate; Wasm remains
+185,551 bytes with the ABI-17 hash recorded above. Early evidence retains the
+failed naive full-scan pricing and overly short work slices; the final gates use
+spatial block rejection and a larger operation ceiling with the same 4ms check,
+without relaxing the rapid-zoom deadline or browser assertions.
+
+Local service 18766 was rebuilt/restarted, and served browser, Worker, demo and
+Wasm assets matched the frozen inputs. Three eight-second tracks against the real
+Tianditu upstream exercised 37 handoff preparations, 15 mesh price tasks, 35
+successful admissions and 14 refusals across repeated attempts. The probe observed
+33 native productions with prior output credit and 48 credited partition tasks.
+All tracks had zero sampled blank/missing states, with 18/2/10 terrain publications
+for roam/flight/oblique. A stopped view published its requested terrain revision.
+An induced Worker failure recovered covered terrain in generation 2 with no
+accounted budget overrun. That particular recovery did not need index-bootstrap
+pricing; the separate real Worker contract exercises that path before first
+materialization. Cleanup inspection found no test browser, client, temporary server,
+container, profile or display; the manual service remains active with linger.
+Nothing was deployed to server 49.
+
+This live check validates admission, coverage-state continuity and recovery, not
+target imagery precision or industrial motion quality. Camera-to-submit P95 was
+35.1ms/300.1ms/50.8ms for roam/flight/oblique; maximum handoff waits were
+922ms/2,639.9ms/1,285.9ms. No moving track reached the target imagery error. At the
+stopped-terrain checkpoint imagery was still refining; the post-recovery screenshot
+shows complete coarse coverage with a capacity-limited 4.64px error against the
+1.25px target. Accounted memory peaked at 176,156,808 of 176,160,768 bytes, which is
+not total process/GPU memory. The screenshot has debug boundaries and missing CJK
+fonts in the test container and cannot prove pixel continuity. These remaining
+flight latency, capacity and precision results must drive the next P1/P2 work,
+rather than reporting the passing coverage probe as final scene acceptance.

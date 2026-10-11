@@ -85,6 +85,26 @@ cancelledUvPlan.cancel()
 assert.strictEqual(cancelledUvPlan.iterator, null)
 assert.deepStrictEqual(plan.partitionCacheStats(), cachedBefore,
   'Cancelled prepared UV costing changed the persistent cache')
+// Sparse imagery cells should not rescan every triangle of a prepared mesh.
+{
+  const gridUv = new Float32Array(65*65*2), gridFaces = []
+  for (let y=0;y<=64;++y) for (let x=0;x<=64;++x) gridUv.set([x/64,y/64],(y*65+x)*2)
+  for (let y=0;y<64;++y) for (let x=0;x<64;++x) {
+    const a=y*65+x; gridFaces.push(a,a+1,a+65,a+1,a+66,a+65)
+  }
+  const sparse = Array.from({length:8},(_,i)=>({key:String(i),bounds:{
+    minimumU:i/8,maximumU:i/8+1/64,minimumV:0.5,maximumV:0.5+1/64}}))
+  let reads=0
+  const counted = new Proxy(gridUv,{get(target,key) {
+    if (/^\d+$/.test(String(key))) ++reads
+    return Reflect.get(target,key,target)
+  }})
+  const task = plan.createUvPartitionPlanTask(counted,new Uint16Array(gridFaces),sparse)
+  let result
+  do {result=task.step()} while (!result.done)
+  assert.deepStrictEqual(result.value,sparse.map(c=>({key:c.key,bytes:12})))
+  assert(reads < gridFaces.length*4, 'Sparse prepared costs scanned the full mesh for every cell')
+}
 assert.strictEqual(plan.partitionByteEstimate(model, cells), parts.reduce((n, part) =>
   n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0),
   'Admission estimates must match clipped GPU buffer sizes')
@@ -113,7 +133,7 @@ const triangular = plan.prepareSurface(positions, uv, indices, 0, 3)
 assert.strictEqual(plan.intersectsCell(triangular.hull, 0.75, 0.75, 1, 1), false,
   'Empty cells outside a triangular patch must not consume texture budget')
 assert.strictEqual(plan.intersectsCell(triangular.hull, 0, 0, 0.25, 0.25), true)
-const frontier=require('../../sdk/js/imagery/terra_imagery_frontier').planImageryFrontier
+const frontier=require('./reference/imagery_frontier').planImageryFrontier
 const descriptor={maximum_level:8,tile_size:256}
 const budgetDraws=[0,1].map(column=>({geometryKey:'budget-'+column,
   texture:{level:0,matrix:1,row:0,column}}))

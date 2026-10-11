@@ -66,8 +66,9 @@ async function main() {
         const sampled = preparedUv.read(abi, replacement)
         assert.strictEqual(module.call('terra_get_prepared_mesh_uv', abi.context, cancelled.id,
           replacement.draws[0].resourceId, 0, 0, 0), 2)
+        const prices = await preparedUv.plan(abi, replacement)
         abi.materializeMeshFrame(replacement)
-        await preparedUv.verify(abi, replacement, sampled)
+        await preparedUv.verify(abi, replacement, sampled, prices)
         assert.strictEqual(replacement.nativePlan, null)
         assert(abi.getUpdateState().meshBytes > beforeMeshBytes)
         frame = abi.getFrame()

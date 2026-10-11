@@ -440,6 +440,28 @@
     delete renderer.options.textureClock
   }
 
+  // These synthetic pixel fixtures specify their cut explicitly. Selection
+  // belongs to the native SDK planner, exercised by the main runtime below.
+  const fixtureImagery = depth => (draws, measure, options) => {
+    const result = [], scale = Math.pow(2, depth)
+    let error = 0
+    draws.forEach(draw => {
+      const pixels = measure(draw).pixelsPerUv
+      error = Math.max(error, Number.isFinite(pixels) ? pixels / (256*scale) : 0)
+      for (let row=0; row<scale; ++row) for (let column=0; column<scale; ++column) {
+        result.push(Object.assign({},draw, {
+          sourceTexture: draw.texture,
+          texture: sdk.webgl.descendantTextureTile(draw.texture,depth,row,column),
+          imageryCellScale: scale, imageryCellOffsetX: -column, imageryCellOffsetY: -row,
+          imageryClipCell: depth>0, imageryPixelError: error
+        }))
+      }
+    })
+    return {draws: result, levels: new Set(), quality: {planningComplete: true, spatialCut: true,
+      targetPixelError: options.targetPixelError, measuredMaxPixelError: error,
+      sourceDrawCount: draws.length, renderedDrawCount: result.length}}
+  }
+
   async function verifyNearCameraPixels(module, contextType = 'webgl2') {
     const surface = document.createElement('canvas')
     surface.width = surface.height = 128
@@ -448,6 +470,7 @@
     const descriptor = {kind:'global-geodetic', matrix_level_offset:1, maximum_level:1,
       level_zero_columns:2, level_zero_rows:1, tile_size:256}
     const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {
+      planImagery: fixtureImagery(0),
       gl: surface.getContext(contextType, {alpha: false, depth: true, stencil: true}),
       urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.png`,
       textureDescriptor:descriptor, terrainBoundImagery:false, maximumTextureEntries:16,
@@ -669,6 +692,7 @@
     const coarse = await new Promise(resolve => color.toBlob(resolve))
     let releaseRoot, attempts = 0
     const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {
+      planImagery: fixtureImagery(0),
       gl: surface.getContext(contextType, {alpha: false, depth: true, stencil: true}),
       urlForTile: tile => `https://controlled.invalid/${tile.level}/${tile.column}/${tile.row}`,
       fetchTextures: (url, options) => {
@@ -739,6 +763,7 @@
     surface.width = surface.height = 1024
     surface.createImage = canvas.createImage
     const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {
+      planImagery: fixtureImagery(2),
       urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.png`,
       textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
         maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},

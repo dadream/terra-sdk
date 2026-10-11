@@ -27,7 +27,18 @@ function stagePartitionJob(renderer, geometry, cells, parts) {
 
 const rendererModule = require('../../adapters/webgl/terra_webgl_renderer')
 const textureUploadRenderers = new Set()
-const Renderer = rendererModule.TerraWebGlRenderer
+const imageryReference = require('./reference/imagery_selection')
+const {planImageryFrontier} = require('./reference/imagery_frontier')
+const RawRenderer = rendererModule.TerraWebGlRenderer
+class Renderer extends RawRenderer {
+  constructor(canvas, options) {
+    super(canvas, options)
+    if (!this.options.planImagery) this.options.planImagery = (draws, measureDraw, settings) =>
+      (this.terrainBoundImagery ? imageryReference.refineImageryDraws : planImageryFrontier)(
+        this.current.frame, draws, null, null, {width: canvas.width, height: canvas.height},
+        settings.descriptor, Object.assign({}, settings, {measureDraw, previousLevels: this.imageryLevels}))
+  }
+}
 rendererModule.TerraWebGlRenderer = class extends Renderer {
   constructor(canvas, options) {
     super(canvas, Object.assign({textureTransitionMs: 0}, options))
@@ -1174,7 +1185,7 @@ async function testPartitionOutputAdmission() {
 function testGeometryOutputAdmission() {
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
   const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
-  const ledger = new ResourceLedger(), renderer = new Renderer(new FakeCanvas(new FakeGl()), {
+  const ledger = new ResourceLedger(), renderer = new RawRenderer(new FakeCanvas(new FakeGl()), {
     resourceLedger: ledger, geometryCacheBytes: 120, mode: 'height', urlForTile: () => ''})
   let output, resource
   try {
@@ -1400,7 +1411,7 @@ function testProjectionEnvelope() {
   const measured = {visible: true, pixelsPerUv: 1024, centerDistance: 0,
     bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1},
     hull: [[0,0], [1,0], [0,1]]}
-  for (const plan of [rendererModule.refineImageryDraws, rendererModule.planImageryFrontier]) {
+  for (const plan of [imageryReference.refineImageryDraws, planImageryFrontier]) {
     const result = plan(frame(), [source], null, null, {width: 256, height: 256},
       {tile_size: 256, maximum_level: 4}, {measureDraw: () => measured,
         maximumTextures: 64, maximumDraws: 64, targetPixelError: 1.25})
@@ -1918,6 +1929,7 @@ async function main() {
   testGeometryOutputAdmission()
   await testPartitionPriorityAndCancellation()
   await testPartitionOutputAdmission()
+  await require('./mesh_output_plan_contract')(Renderer, new FakeCanvas(new FakeGl()), settle)
   await testWorkerFinePresentationContinuity()
   await testWorkerFinePresentationContinuity(true)
   await testWorkerFinePresentationContinuity(true, true)
@@ -1985,7 +1997,7 @@ async function main() {
     0, 1,
     1, 1
   ])
-  const refined = rendererModule.refineImageryDraws(frame(), [qualityDraw],
+  const refined = imageryReference.refineImageryDraws(frame(), [qualityDraw],
     qualityPositions, qualityUv,
     { width: 1024, height: 1024, devicePixelRatio: 1 }, {
       tile_size: 256,
@@ -2013,7 +2025,7 @@ async function main() {
     0.75, 1, 0,
     2.75, 1, 0
   ])
-  const edgeRefined = rendererModule.refineImageryDraws(frame(), [qualityDraw],
+  const edgeRefined = imageryReference.refineImageryDraws(frame(), [qualityDraw],
     edgePositions, qualityUv,
     { width: 1024, height: 1024, devicePixelRatio: 1 }, {
       tile_size: 256,
@@ -2026,7 +2038,7 @@ async function main() {
     refined.quality.selectedLevelMaximum)
   assert.strictEqual(edgeRefined.quality.measuredMaxPixelError,
     refined.quality.measuredMaxPixelError)
-  const terrainBound = rendererModule.refineImageryDraws(frame(),
+  const terrainBound = imageryReference.refineImageryDraws(frame(),
     [qualityDraw], qualityPositions, qualityUv,
     { width: 1024, height: 1024, devicePixelRatio: 1 }, {
       tile_size: 256,
@@ -2044,7 +2056,7 @@ async function main() {
   const terrainRefinedDraw = Object.assign({}, qualityDraw, {
     key: Object.assign({}, qualityDraw.key, { level: 8 })
   })
-  assert.strictEqual(rendererModule.maximumTerrainTextureLevel(
+  assert.strictEqual(imageryReference.maximumTerrainTextureLevel(
     terrainRefinedDraw, [terrainRefinedDraw]), 4)
   const terrainCoarseDraw = Object.assign({}, qualityDraw, {
     key: Object.assign({}, qualityDraw.key, { level: 0 }),
@@ -2054,9 +2066,9 @@ async function main() {
     key: Object.assign({}, qualityDraw.key, { level: 8 }),
     texture: { level: 4, matrix: 4, row: 3, column: 19 }
   })
-  assert.strictEqual(rendererModule.maximumTerrainTextureLevel(
+  assert.strictEqual(imageryReference.maximumTerrainTextureLevel(
     terrainCoarseDraw, [terrainCoarseDraw, terrainDescendantDraw]), 4)
-  const terrainRefined = rendererModule.refineImageryDraws(frame(),
+  const terrainRefined = imageryReference.refineImageryDraws(frame(),
     [terrainRefinedDraw], qualityPositions, qualityUv,
     { width: 1024, height: 1024, devicePixelRatio: 1 }, {
       tile_size: 256,
@@ -2068,7 +2080,7 @@ async function main() {
     })
   assert.strictEqual(terrainRefined.draws.length, 16)
   assert.strictEqual(terrainRefined.quality.meetsTarget, true)
-  const budgetLimited = rendererModule.refineImageryDraws(frame(),
+  const budgetLimited = imageryReference.refineImageryDraws(frame(),
     [qualityDraw], qualityPositions, qualityUv,
     { width: 1024, height: 1024, devicePixelRatio: 1 }, {
       tile_size: 256,
@@ -2083,7 +2095,7 @@ async function main() {
     item.texture = { level: 3, matrix: 4, row: 0, column: index * 2 }
     return item
   })
-  const capacityLimited = rendererModule.refineImageryDraws(frame(),
+  const capacityLimited = imageryReference.refineImageryDraws(frame(),
     capacityDraws, qualityPositions, qualityUv,
     { width: 1024, height: 1024, devicePixelRatio: 1 }, {
       tile_size: 256,
@@ -2111,7 +2123,7 @@ async function main() {
     0.25, 0.5,
     0.5, 0.5
   ])
-  const partial = rendererModule.refineImageryDraws(frame(), [qualityDraw],
+  const partial = imageryReference.refineImageryDraws(frame(), [qualityDraw],
     qualityPositions, partialUv,
     { width: 1024, height: 1024, devicePixelRatio: 1 }, {
       tile_size: 256,
@@ -2122,7 +2134,7 @@ async function main() {
   assert.strictEqual(partial.quality.meetsTarget, true)
   assert.strictEqual(partial.coverageDraws.length, 1)
   assert.strictEqual(partial.quality.coverageGuaranteed, true)
-  const distant = rendererModule.refineImageryDraws(frame(), [qualityDraw],
+  const distant = imageryReference.refineImageryDraws(frame(), [qualityDraw],
     qualityPositions, qualityUv,
     { width: 64, height: 64, devicePixelRatio: 1 }, {
       tile_size: 256,

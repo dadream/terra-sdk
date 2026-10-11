@@ -173,6 +173,10 @@ class TerrainWorkerClient {
   createPartitionPlanTask(resourceId, cells) {
     return this.partitionTask({type: 'partition-plan', resourceId, cells})
   }
+  createPreparedPartitionTask(planId, draw, cells, indices, maximumBytes) {
+    return this.partitionTask({type: 'prepared-partition-plan', planId,
+      resourceId: draw.resourceId, cells, maximumBytes})
+  }
   partitionTask(message) {
     const id = this.nextId
     let cancelled = false
@@ -222,6 +226,7 @@ class TerrainWorkerClient {
       } finally { if (scratch) scratch.release() }
     }
     // Our completed scratch release cannot wake a refused mesh transfer again.
+    selected.draws.forEach(draw => { draw.workerGeneration = this.generation })
     let reservation, outputs
     try {
       const admitted = await frames.admitProduction(selected, value => {
