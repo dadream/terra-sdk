@@ -1761,6 +1761,7 @@ class TerraWebGlRenderer {
   currentGeometryReady() {
     if (!this.current || this.current.draws.length === 0) return false
     if (this.geometryCoverageDraws.length > 0 && (!this.displaySurface ||
+        !(this.current.updateState && this.current.updateState.pendingMeshGroups) &&
         this.pendingQualityStats.coarsening && this.plannedCameraVersion === this.cameraVersion &&
         this.geometryCoverageDraws.every(draw => !this.measureDraw(draw).visible ||
           this.textures.presentationKeyFor(draw.texture)))) {
@@ -1771,7 +1772,8 @@ class TerraWebGlRenderer {
   }
 
   currentSelectionReady() {
-    return this.selectionEvaluated() && this.current.selectionCurrent !== false
+    return this.selectionEvaluated() && this.current.selectionCurrent !== false &&
+      !(this.current.updateState && this.current.updateState.pendingMeshGroups)
   }
 
   selectionEvaluated() {
@@ -2188,8 +2190,9 @@ class TerraWebGlRenderer {
       v === previous.frame.cameraPosition[i])
     const sameWorker = previous && previous.updateState && updateState &&
       previous.updateState.workerGeneration === updateState.workerGeneration
-    const sameGeometry = sameWorker &&
-      previous.updateState.modelRevision === updateState.modelRevision
+    const sameGeometry = sameWorker && previous.updateState.modelRevision === updateState.modelRevision &&
+      previous.draws.length === draws.length &&
+      previous.draws.every((draw, i) => draw.resourceId === draws[i].resourceId && draw.flags === draws[i].flags)
     const planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))
     const retainPlan = !imageryPlan && sameCamera && sameWorker && previous.imageryPlan &&
       !previous.imageryPlan.quality.provisional &&

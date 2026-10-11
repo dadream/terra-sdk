@@ -2374,3 +2374,89 @@ remains active with linger. Control-plane checks found no test-owned browser,
 client, container, profile or temporary display. No deployment to 49 occurred.
 Evidence, including all first failures and their corrections:
 `viewer_verify_output/native_quota_20261011_0948/`. P0–P4 remain in progress.
+
+## Safe group mesh production (2026-10-11)
+
+ABI 15 / Worker v10 connect the existing boundary proof to native generation and
+cross-thread transfer. `terra_select_mesh_groups` selects complete groups from
+the original sealed proof without producing arrays. A mixed metadata plan keeps
+selected target meshes and presented meshes for every unselected region. It
+reports actual unique native costs; idle unselected target arrays are weakly
+referenced, so cache trimming can reclaim them. The model/height revision must
+still match before generation. Group trials cannot publish or consume a receipt.
+
+`MeshFrames.admitProduction` is the common direct/Worker decision point. It tries
+the full candidate first, then whole changed groups ordered by target vertex
+count. Native plus required Worker/host copies use one production reservation;
+only accepted target arrays are generated and transferred. The existing complete
+candidate/receipt mechanism publishes the mixed set. Unchanged regions use
+per-resource identity proofs, while changed boundaries remain indivisible.
+A selected plan cannot restart its boundary transaction against a different cut.
+
+The last update-state field now reports `pendingMeshGroups`; partial candidates
+clear `decisionsComplete`, continue after presentation, and cannot claim current
+selection or use the global coarsening coverage shortcut. The native same-model
+output shortcut also excludes these partial candidates. Model revision remains
+the desired CBDAM model's identity. Actual mesh ID sets separately key Worker
+measurement/planning reuse and imagery-result validation. Renderer reuse also
+checks draw IDs/flags, preventing the next mixed set at the same model revision
+from being mistaken for unchanged geometry. Existing camera and ownership checks
+remain in force.
+
+`tests/wasm/mesh_group_contract.js` runs through direct Wasm and a real Worker.
+The same CBDAM fixture with near-zero heights produces independent groups; its
+original mountainous heights produce an indivisible boundary group. It verifies
+native and shared admission, no generation during trial selection, invalid/stale
+IDs, exact complete-mesh boundary-oracle agreement, fine/coarse group progress,
+presentation ownership, same-model imagery remeasurement and capacity refusal.
+The renderer and runtime contracts also cover same-model changed geometry,
+incomplete-selection diagnostics and continuation after a partial receipt.
+
+This does not close P1. The direct shared-quota fixture explicitly records a
+case where mesh production fits but the following complete-cut boundary scratch
+plus required inputs does not: it retains the mixed display and waits instead of
+claiming convergence. Remaining work includes persistent/local boundary planning,
+necessary GPU/UV output admission before production, accounting for derived
+models/metadata, and independently bounded synchronous steps. One accepted mesh
+group does not yet prove end-to-end GPU/imagery forward progress under every
+supported memory profile. Default capacities and target precision are unchanged.
+
+The Wasm distribution now uses link-time optimization along with `-Oz`, retaining
+all exports and platform features under the existing 512 KiB Mini Program core
+budget. Native/Wasm parity and the distributed package contracts validate this
+binary; no desktop build flags or serialized dataset formats changed.
+
+Validation and deployment: the full native build passed 16 baseline CTests,
+28 SDK tests, desktop viewer/nav3d and package consumers with no compiler
+warnings. All 181 Web checks passed in 188.690 seconds. Mini Program core is
+510,035 bytes (14,253 bytes under 512 KiB); Worker is 115,171 bytes; combined
+platform payload is 660,676 bytes. Wasm is 178,845 bytes, SHA-256
+`4b9d5dad34da5154dc9fbf2c9a2f1bab16499716dd492cb4d29c6a164e04cadc`.
+
+The bounded local Tianditu replay passed with 24/5/6 actual model changes for
+roam/flight/oblique and no blank/missing state samples. All 281 memory samples
+stayed within the unchanged 176,160,768-byte ledger limit. There were 69 plans,
+68 credited materializations and one deliberate capacity refusal, recovered
+without repeated attempts or lost display. All 50 changed-cut boundary tasks
+released scratch; 18 unchanged materializations used identity proofs. This live
+run did **not** trigger group fallback (`groupSelections=0`); the actual partial
+production path is covered by the real-Wasm direct/Worker quota contracts above,
+not inferred from this navigation replay.
+
+After the camera stopped, selection caught up in 1.224 seconds and imagery took
+another 15.484 seconds to reach 1.21768px. Terrain remained budget-limited.
+Camera-to-submit P95 was 66/194.4/56.6ms; flight maximum was 303.7ms, with GPU
+completion observation up to 300.1ms. Boundary work reached 526.5ms; handoff maxima
+were 0.679/2.394/1.699 seconds. These values still fall short of smooth industrial
+navigation. The adaptive software-GL run is not a controlled speedup comparison
+with previous runs and does not prove pixel continuity or hiking clearance.
+Network timings recorded 93 known terrain HTTP errors among 604 requests (six
+unknown statuses), and zero known imagery errors among 410 requests (nine
+unknown). Upstream terrain availability remains part of scenario acceptance.
+
+Local service `terra-sdk-web-local.service` on port 18766 serves matching
+browser/Worker/Wasm assets and remains active with linger. Post-test control-plane
+checks found no test-owned browsers, clients, profiles, containers or temporary
+display. No service/application update was deployed to server 49. Evidence is
+under `viewer_verify_output/mesh_groups_20261011/`, including development findings,
+source hashes, release logs, online observations and cleanup. P0–P4 remain open.

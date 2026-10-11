@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 14U
+#define TERRA_C_API_VERSION 15U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 14. */
+/* Incremental update record layout; independently versioned within ABI 15. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -190,8 +190,9 @@ typedef struct terra_update_state_v2 {
   uint32_t struct_size;
   uint32_t api_version;
   uint64_t sequence;
-  /* Prepared content revision in advance_terrain; candidate's content revision
-   * in get_update_state. Advancing a model never changes published resources. */
+  /* Desired model revision, not the identity of a partially produced mesh set.
+   * Multiple mixed candidates can share it. Advancing the model never changes
+   * published resources; compare immutable mesh IDs for render/imagery reuse. */
   uint64_t model_revision;
   uint64_t mesh_bytes;
   uint64_t decoded_record_bytes;
@@ -208,7 +209,8 @@ typedef struct terra_update_state_v2 {
   uint32_t topology_node_count;
   uint32_t maximum_topology_node_count;
   uint32_t limited_by_capacity;
-  uint32_t reserved_capacity;
+  /* Unselected boundary dependency groups still retaining old geometry. */
+  uint32_t pending_mesh_group_count;
 } terra_update_state_v2;
 
 /* One metadata-only prepared candidate. Nested frame/state describe this plan,
@@ -422,6 +424,12 @@ terra_status terra_step_mesh_replacement(terra_context* context, uint32_t plan_i
 terra_status terra_get_mesh_replacement(const terra_context* context, uint32_t plan_id,
     terra_replacement_member_v1* members, size_t capacity, size_t* count);
 terra_status terra_end_mesh_replacement(terra_context* context, uint32_t plan_id);
+/* Select complete dependency groups after ending boundary work. Unselected
+ * groups keep their presented resources. Repeated selection replaces the prior
+ * selection against the same original target; it does not produce arrays.
+ * The returned plan reports the mixed candidate's actual production costs. */
+terra_status terra_select_mesh_groups(terra_context* context, uint32_t plan_id,
+    const uint32_t* groups, size_t count, terra_mesh_plan_v1* plan);
 size_t terra_sizeof_replacement_member_v1(void);
 /* Advance CBDAM selection, height preparation and the request frontier without
  * publishing a mesh frame. The current candidate's arrays, sequence and receipt

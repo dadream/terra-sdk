@@ -885,7 +885,7 @@ async function testSameCameraDemandContinuity() {
     const indices = new Uint16Array([0,1,2,3])
     const publish = (sequence, generation, targets = [target, coverage]) => {
       renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true}),
-        targets, resources, indices, {modelRevision: sequence, workerGeneration: generation})
+        targets, resources, indices, {modelRevision: 1, workerGeneration: generation})
     }
     publish(1, 1)
     renderer.render()
@@ -3096,6 +3096,12 @@ async function main() {
   assert.strictEqual(meshRenderer.stats().quality.terrainSelectionCurrent, false)
   assert.strictEqual(meshRenderer.stats().quality.geometryTargetComplete, false)
   assert(receipts.includes(31), 'A safe display receipt must not wait for unfinished terrain priorities')
+  meshRenderer.current.updateState.pendingPriorityUpdateCount = 0
+  meshRenderer.current.updateState.pendingMeshGroups = 1
+  assert.strictEqual(meshRenderer.stats().quality.terrainSelectionCurrent, false,
+    'Pending production groups claimed current target geometry')
+  meshRenderer.current.updateState.pendingMeshGroups = 0
+
   meshRenderer.measureDraw = originalMeasure
   meshRenderer.setMeshFrame(Object.assign(frame(), {sequence: 3, cameraPosition: [11, 21, 31]}),
     [meshDraw], resources, indices, meshState)

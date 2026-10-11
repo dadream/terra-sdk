@@ -2,7 +2,7 @@ const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const loader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
-const { surfaceIds } = require('../../sdk/js/terrain/surface_replacement')
+const { surfaceIds, selectReplacementGroups } = require('../../sdk/js/terrain/surface_replacement')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { holdMeshes, ownMeshWork } = require('../../sdk/js/resources/mesh_ownership')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
@@ -54,6 +54,16 @@ class TerrainWorkerHost {
     this.measurementHistory = new SurfaceMeasurementCache()
     this.publishedMeasurements = new Map()
     this.partitionJobs = new Map()
+  }
+
+  describePendingMesh() {
+    const result = this.pendingMesh.result
+    return {sequence: result.frame.sequence,
+      frame: {coverageComplete: result.frame.coverageComplete, omittedDrawCount: result.frame.omittedDrawCount},
+      nativePlan: result.nativePlan,
+      boundaryBytes: result.boundaryBytes, replacementPlan: result.replacementPlan,
+      draws: result.draws, requests: this.abi.getRequests(),
+      missing: this.frames.missing(result.draws).map(draw => draw.resourceId)}
   }
 
   async handle(message) {
@@ -125,9 +135,7 @@ class TerrainWorkerHost {
         this.pendingMesh = {result, message, beforeIds}
         result.boundaryBytes = boundaryBytes
         this.terrainEpoch.finish(result.updateState)
-        return {sequence: result.frame.sequence, nativePlan: result.nativePlan, boundaryBytes: result.boundaryBytes,
-          draws: result.draws, requests: this.abi.getRequests(),
-          missing: this.frames.missing(result.draws).map(draw => draw.resourceId)}
+        return this.describePendingMesh()
       } catch (error) {
         this.terrainEpoch.clear()
         if (!previousCandidate) this.discardFailedStep()
@@ -143,8 +151,18 @@ class TerrainWorkerHost {
         const proof = await task.run(this.yieldWork)
         common.invariant(this.pendingMesh === pending && proof, 'Boundary planning was cancelled')
         pending.result.replacementPlan = proof
-        return true
+        return proof
       } finally { task.cancel() }
+    }
+    if (message.type === 'select-groups') {
+      const pending = this.pendingMesh
+      common.invariant(pending && pending.result.nativePlan.id === message.planId && pending.result.replacementPlan,
+        'Stale mesh group selection')
+      if (!pending.proof) pending.proof = pending.result.replacementPlan
+      const result = this.abi.selectMeshGroups(pending.result.nativePlan, message.groups)
+      result.replacementPlan = selectReplacementGroups(pending.proof, message.groups)
+      pending.result = result
+      return this.describePendingMesh()
     }
     if (message.type === 'materialize') {
       const pending = this.pendingMesh
@@ -269,7 +287,8 @@ class TerrainWorkerHost {
       const job = this.imageryJob
       // A coarse epoch finishes its fixed cut instead of chasing retiring fine
       // models. Refinement follows newly available terrain to publish its demand.
-      if (!job.coarsening && this.measurementJob && job.result.updateState.modelRevision !== result.updateState.modelRevision) {
+      if (!job.coarsening && this.measurementJob && (job.result.meshIdentity !== result.meshIdentity ||
+          job.result.updateState.modelRevision !== result.updateState.modelRevision)) {
         const release = holdMeshes(result.resources.values())
         job.releaseMeshes()
         job.releaseMeshes = release
@@ -295,7 +314,7 @@ class TerrainWorkerHost {
         return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
           measurementHistory: this.measurementHistory.stats(),
           cameraPlanAgeMs: Date.now() - job.started,
-          modelRevision: job.result.updateState.modelRevision}, plan, plan.pending ? {
+          modelRevision: job.result.updateState.modelRevision, meshIdentity: job.result.meshIdentity}, plan, plan.pending ? {
           progress: m ? {stage: bounds ? 'coverage' : 'measurement',
             index: bounds ? m.boundsIndex : m.index, measured: m.measured.size} : {stage: 'partition-budget'}
         } : null)
@@ -407,9 +426,10 @@ class TerrainWorkerHost {
     }
     const { imagery, camera, viewport } = message, { frame, resources } = result
     const modelRevision = result.updateState.modelRevision
+    const meshIdentity = result.meshIdentity
     const modelFor = draw => resources.get(draw.resourceId).model
     const epoch = this.imageryJob, coarse = epoch.coarsening, abi = this.abi
-    const signature = JSON.stringify([modelRevision, camera, viewport,
+    const signature = JSON.stringify([modelRevision, meshIdentity, camera, viewport,
       imagery && [imagery.descriptor, imagery.devicePixelRatio, imagery.maximumTextures,
         imagery.maximumDraws, imagery.targetPixelError, imagery.resetHistory, imagery.terrainBound]])
     if (imagery && !imagery.terrainBound) {
@@ -425,7 +445,7 @@ class TerrainWorkerHost {
       const measurementSignature = JSON.stringify([camera,
         viewport, descriptor, imagery.devicePixelRatio])
       if (this.measurementJob || measurementSignature !== this.measurementSignature ||
-          modelRevision !== this.measurementMeshRevision) {
+          modelRevision !== this.measurementMeshRevision || meshIdentity !== this.measurementMeshIdentity) {
         if (!this.measurementJob || this.measurementJob.signature !== measurementSignature) {
           if (this.measurementJob) for (const key of ['work', 'boundsWork']) {
             if (this.measurementJob[key]) this.measurementJob[key].return()
@@ -448,10 +468,11 @@ class TerrainWorkerHost {
         for (const values of [measured, job.bounds]) {
           for (const id of values.keys()) if (!resources.has(id)) values.delete(id)
         }
-        if (!job.draws || job.modelRevision !== modelRevision) {
+        if (!job.draws || job.modelRevision !== modelRevision || job.meshIdentity !== meshIdentity) {
           job.index = 0
           job.boundsIndex = 0
           job.modelRevision = modelRevision
+          job.meshIdentity = meshIdentity
           const adapter = new ImageryAdapter(descriptor)
           job.draws = result.draws.filter(draw => !(draw.flags & 1)).map(draw => adapter.prepareDraw(draw))
           for (const name of ['work', 'boundsWork']) {
@@ -528,6 +549,7 @@ class TerrainWorkerHost {
         this.measurementJob = null
         this.imagerySourceDraws = sourceDraws
         this.measurementMeshRevision = modelRevision
+        this.measurementMeshIdentity = meshIdentity
         this.rememberMeasurements(measurementSignature, measured, resources)
       }
       if (admissionChanged) {

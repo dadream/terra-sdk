@@ -1290,7 +1290,28 @@ function testElevatedViewContract() {
   }
 }
 
+async function testPartialMeshReceiptContinues() {
+  const abi = new FakeAbi()
+  abi.getRequests = () => []
+  abi.getMeshResources = () => [{resourceId: 1, vertexCount: 3}]
+  abi.copyMeshResource = () => ({resourceId: 1, positions: new Float32Array(9), textureUv: new Float32Array(6)})
+  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  try {
+    const candidate = runtime.meshFrames.candidate
+    assert(candidate)
+    candidate.updateState.pendingMeshGroups = 1
+    candidate.frame.decisionsComplete = false
+    runtime.refreshPending = false
+    let scheduled = 0
+    runtime.scheduleRefresh = () => {++scheduled}
+    await runtime.presentMeshFrame(candidate.frame.sequence)
+    assert.strictEqual(runtime.meshFrames.presented, candidate)
+    assert.strictEqual(scheduled, 1, 'An acknowledged partial cut did not continue its remaining groups')
+  } finally {runtime.destroy()}
+}
+
 async function main() {
+  await testPartialMeshReceiptContinues()
   await testSubmittedClearanceScheduling()
   testElevatedViewContract()
   await testTerrainQueryOwnership()

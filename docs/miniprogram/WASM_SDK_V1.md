@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 14 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 15 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -93,7 +93,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 14; older binaries are rejected.
+This development release requires ABI 15; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -447,3 +447,30 @@ mutations synchronously and closes an invalid owner before refunding. Native's
 The new `mesh-native` owner measures payload, not the Wasm heap. Metadata, heights,
 indices and allocator overhead still require separate accounting. Full candidate
 production remains; this increment does not establish progress for every budget.
+
+### Local group production (ABI 15 / Worker v10)
+
+`terra_end_mesh_replacement` now retains the completed compact member proof
+while releasing boundary scratch. `terra_select_mesh_groups(context, plan_id,
+groups, count, output_plan)` selects sorted unique complete group IDs from that
+proof. It creates descriptors only: selected groups use target meshes and all
+others keep presented meshes. Repeated trials select against the original
+target; expired cached arrays may be regenerated under fresh production credit.
+Invalid/stale groups cannot publish content, and a selected plan cannot start a
+second boundary transaction. Model and height revisions must remain valid.
+
+The last 32-bit field of `terra_update_state_v2` (offset 100, size still 104) is
+`pending_mesh_group_count`; JS exposes `pendingMeshGroups`. A nonzero value also
+clears `frame.decisions_complete`. After its presentation receipt the runtime
+continues remaining work. `model_revision` identifies the desired model, so
+actual immutable mesh ID sets also participate in renderer reuse, Worker
+measurement/planning identities and imagery-result validation.
+
+Both direct Wasm and Worker try the full target first, then whole safe groups
+when native or shared payload admission fails. Original native/Worker/host
+production credit and receipt ownership apply to the complete mixed candidate.
+Unselected arrays are neither produced nor copied. Unchanged regions receive
+per-resource identity proofs. Boundary scratch still covers the complete cut;
+GPU/partition outputs and untracked derived models are not part of this one
+production transaction. Very tight budgets can therefore retain coverage while
+waiting even when one group's mesh arrays alone would fit.

@@ -1412,7 +1412,8 @@ class TerraGlobeRuntime {
       // every current immutable resource before calling that plan complete.
       const currentView = currentCamera && (quality.coarsening ||
         (surface === currentSurface || result.sequence === currentSurface.frame.sequence) &&
-        (result.modelRevision === undefined || result.modelRevision === currentSurface.updateState.modelRevision))
+        (result.modelRevision === undefined || result.modelRevision === currentSurface.updateState.modelRevision)) &&
+        (result.meshIdentity === undefined || result.meshIdentity === currentSurface.meshIdentity)
       const plan = Object.assign({}, nativePlan, {
         draws: currentView ? nativePlan.draws : nativePlan.draws.map(draw =>
           Object.assign({}, draw, {imageryCapacityCoarsened: false})),
@@ -1565,7 +1566,8 @@ class TerraGlobeRuntime {
         monotonicNow() - startedAt)
       this.scheduleRender()
       if (frame.decisionsComplete === false && (requests.length === 0 ||
-        (meshFrame.updateState.pendingPriorityUpdateCount > 0 || meshFrame.updateState.budgetExhausted))) {
+        (meshFrame.updateState.pendingPriorityUpdateCount > 0 || meshFrame.updateState.pendingMeshGroups > 0 ||
+          meshFrame.updateState.budgetExhausted))) {
         this.scheduleRefresh()
       }
       this.publishState()
@@ -1677,7 +1679,7 @@ class TerraGlobeRuntime {
         this.presentedFrame, this.abi.getCameraSnapshot())
       this.presentedSurface = {selectionViewRevision: this.meshFrames.presented.selectionViewRevision,
         updateState: this.meshFrames.presented.updateState}
-      if (this.refreshPending) {
+      if (this.refreshPending || this.meshFrames.presented.updateState.pendingMeshGroups > 0) {
         this.refreshPending = false
         this.scheduleRefresh()
       }

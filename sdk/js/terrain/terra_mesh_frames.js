@@ -1,6 +1,6 @@
 const common = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
-const {surfaceIds, identityReplacementPlan} = require('./surface_replacement')
+const {surfaceIds, identityReplacementPlan, selectReplacementGroups} = require('./surface_replacement')
 const {ownMesh} = require('../resources/mesh_ownership')
 
 // CPU copies are owned resources, rather than slices of a concatenated frame.
@@ -25,7 +25,7 @@ class MeshFrames {
       native = abi.setResourceLedger(this.ledger)
       packet = this.describe(abi, threshold, budget)
       const plan = packet.nativePlan
-      if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes)
+      if (plan.residentBytes - plan.reclaimableBytes > plan.maximumBytes)
         throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9})
       const beforeIds = this.presented ? surfaceIds(this.presented.draws) : []
       if (beforeIds.length && !packet.replacementPlan) {
@@ -39,11 +39,13 @@ class MeshFrames {
           common.invariant(this.replacementTask === task && packet.replacementPlan, 'Boundary planning was cancelled')
         } finally { if (this.replacementTask === task) this.replacementTask = null; scratch.release() }
       }
+      const admitted = await this.admitProduction(packet,
+        value => this.missing(value.draws).reduce((n, draw) => n + draw.vertexCount * 20, 0),
+        bytes => this.reserveNativeWork(abi, 'mesh-transfer', bytes),
+        group => abi.selectMeshGroups(plan, [group]))
+      packet = admitted.packet; credit = admitted.credit
       const missing = this.missing(packet.draws)
-      credit = this.reserveNativeWork(abi, 'mesh-transfer', plan.additionalBytes +
-        missing.reduce((n, draw) => n + draw.vertexCount * 20, 0))
-      if (!credit) throw Object.assign(new Error('Mesh production capacity is occupied'), {status: 9})
-      native.begin(credit.split(plan.additionalBytes, 'reserved', 'mesh-native'))
+      native.begin(credit.split(packet.nativePlan.additionalBytes, 'reserved', 'mesh-native'))
       missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20, 'reserved', this.owner)))
       return this.copy(abi, packet, leases)
     } catch (error) {
@@ -63,6 +65,34 @@ class MeshFrames {
     let lease = this.ledger.reserve(owner, bytes)
     if (!lease) { abi.trimMeshCache(); lease = this.ledger.reserve(owner, bytes) }
     return lease
+  }
+
+  async admitProduction(packet, copyBytes, reserve, select) {
+    const tryReserve = value => {
+      const plan = value.nativePlan
+      return plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes
+        ? null : reserve(plan.additionalBytes + copyBytes(value))
+    }
+    let credit = await tryReserve(packet)
+    if (credit) return {packet, credit}
+    const proof = packet.replacementPlan
+    if (this.presented && this.presented.frame.coverageComplete !== false &&
+        packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && proof) {
+      const draws = new Map(packet.draws.map(draw => [draw.resourceId, draw]))
+      const groups = proof.groups.map((group, index) => ({group, index}))
+        .filter(({group}) => group.before.length !== group.after.length ||
+          group.after.some(id => !group.before.includes(id)))
+        .sort((a, b) => a.group.after.reduce((n, id) => n + draws.get(id).vertexCount, 0) -
+          b.group.after.reduce((n, id) => n + draws.get(id).vertexCount, 0))
+      for (const {index} of groups) {
+        const mixed = await select(index)
+        mixed.replacementPlan = selectReplacementGroups(proof, [index])
+        credit = await tryReserve(mixed)
+        if (credit) return {packet: mixed, credit}
+      }
+    }
+    throw Object.assign(new Error('Mesh production capacity is occupied'),
+      {status: 9, capacityRevision: this.ledger.availabilityRevision})
   }
 
   describe(abi, threshold, budget) {
@@ -123,7 +153,7 @@ class MeshFrames {
       resources.set(id, resource)
     })
     return {candidate, surface: Object.assign({}, candidate, {
-      draws: draws.slice(), resources, additions: [], partial: true})}
+      draws: draws.slice(), meshIdentity: surfaceIds(draws).join(','), resources, additions: [], partial: true})}
   }
 
   commitRetention(prepared) {
@@ -166,7 +196,7 @@ class MeshFrames {
     }))
     // Validation and copying must finish before any owner changes. A failed
     // read/transfer cannot replace displayed content or retain partial additions.
-    const candidate = Object.assign({}, packet, { resources, indices })
+    const candidate = Object.assign({}, packet, {resources, indices, meshIdentity: surfaceIds(packet.draws).join(',')})
     const owned = []
     try {
       additions.forEach(resource => {

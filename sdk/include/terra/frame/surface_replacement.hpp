@@ -37,6 +37,7 @@ class surface_replacement_plan {
   bool step(std::size_t maximum_events);
   bool valid() const;
   const std::vector<replacement_member>& members() const;
+  std::vector<replacement_member> take_members();
  private:
   struct implementation;
   std::unique_ptr<implementation> impl_;

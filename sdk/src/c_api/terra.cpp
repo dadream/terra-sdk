@@ -115,6 +115,12 @@ struct terra_replacement_input {
   bool after = false;
 };
 
+struct terra_mesh_target {
+  terra_mesh_resource_v2 description{};
+  terra::frame::lod_patch patch;
+  std::weak_ptr<terra_mesh_resource> resource;
+};
+
 struct terra_prepared_mesh_frame {
   terra_mesh_plan_v1 description{};
   terra_mesh_output output;
@@ -124,6 +130,9 @@ struct terra_prepared_mesh_frame {
   std::unique_ptr<terra::frame::surface_replacement_plan> replacement;
   std::size_t replacement_cursor = 0U;
   bool replacement_complete = false;
+  std::vector<terra::frame::replacement_member> replacement_members;
+  std::vector<terra_mesh_target> target;
+  terra_frame_v1 target_frame{};
 };
 
 struct terra_context {
@@ -895,7 +904,7 @@ terra_status build_mesh_plan(
     std::uint32_t& coverage_draw_count,
     std::uint32_t& coverage_complete) {
   height_map& heights = context.heights;
-  if (context.model_revision == context.update_state.model_revision) {
+  if (context.model_revision == context.update_state.model_revision && !context.update_state.pending_mesh_group_count) {
     expected_draw_count = context.frame.expected_draw_count;
     omitted_draw_count = context.frame.omitted_draw_count;
     coverage_draw_count = context.frame.coverage_draw_count;
@@ -2397,7 +2406,7 @@ terra_status terra_begin_mesh_replacement(terra_context* context, std::uint32_t 
     const std::uint32_t* before, std::size_t count, std::uint32_t credit) {
   if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary plan");
   auto& plan = *context->prepared_mesh;
-  if (plan.replacement || (count && !before) || count > context->presented_surfaces.size())
+  if (plan.replacement || !plan.target.empty() || (count && !before) || count > context->presented_surfaces.size())
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary owners");
   const auto bytes = terra_mesh_replacement_work_bytes(context, id, static_cast<std::uint32_t>(count));
   if (!bytes || credit < bytes) return fail(context, TERRA_STATUS_CAPACITY_PENDING, "insufficient boundary credit");
@@ -2421,6 +2430,7 @@ terra_status terra_begin_mesh_replacement(terra_context* context, std::uint32_t 
         context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL));
     plan.replacement_inputs = std::move(inputs);
     plan.replacement = std::move(work);
+    plan.replacement_members.clear();
     plan.replacement_cursor = 0U;
     plan.replacement_complete = false;
     return succeed(context);
@@ -2516,10 +2526,112 @@ terra_status terra_end_mesh_replacement(terra_context* context, std::uint32_t id
   if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != id)
     return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary plan");
   auto& plan = *context->prepared_mesh;
+  if (plan.replacement_complete && plan.replacement)
+    plan.replacement_members = plan.replacement->take_members();
   plan.replacement.reset();
   std::vector<terra_replacement_input>().swap(plan.replacement_inputs);
   plan.replacement_complete = false;
   return succeed(context);
+}
+
+terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
+    const std::uint32_t* groups, std::size_t count, terra_mesh_plan_v1* description) {
+  if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh group plan");
+  auto& plan = *context->prepared_mesh;
+  if (!valid_input(description) || !count || !groups || plan.replacement || plan.replacement_members.empty() ||
+      !plan.description.frame.coverage_complete || plan.description.frame.omitted_draw_count)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh group selection");
+  const auto& members = plan.replacement_members;
+  std::uint32_t group_count = 0U;
+  for (const auto& member : members) group_count = std::max(group_count, member.group + 1U);
+  if (count > group_count) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh group count");
+  for (std::size_t i = 0U; i < count; ++i)
+    if (groups[i] >= group_count || (i && groups[i - 1U] >= groups[i]))
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh group IDs");
+  TERRA_C_API_TRY {
+    std::map<std::uint32_t, std::shared_ptr<terra_mesh_resource>> old;
+    for (const auto& resource : context->presented_surfaces) old.emplace(resource->id, resource);
+    std::vector<std::set<std::uint32_t>> before(group_count), after(group_count);
+    std::set<std::uint32_t> keep;
+    for (const auto& member : members) {
+      (member.after ? after : before)[member.group].insert(member.resource_id);
+      if (!member.after && !old.count(member.resource_id))
+        return fail(context, TERRA_STATUS_INVALID_STATE, "mesh group input was retired");
+      const bool selected = std::binary_search(groups, groups + count, member.group);
+      if (selected == (member.after != 0U)) keep.insert(member.resource_id);
+    }
+    std::uint32_t pending = 0U;
+    for (std::uint32_t group = 0U; group < group_count; ++group)
+      if (!std::binary_search(groups, groups + count, group) && before[group] != after[group]) ++pending;
+    if (plan.target.empty()) {
+      std::vector<terra_mesh_target> target;
+      target.reserve(plan.output.mesh_resources.size());
+      for (std::size_t i = 0U; i < plan.output.mesh_resources.size(); ++i)
+        target.push_back({plan.output.mesh_resources[i], plan.output.frame_surfaces[i]->mesh.patch,
+          plan.output.frame_surfaces[i]});
+      plan.target = std::move(target);
+      plan.target_frame = plan.description.frame;
+    }
+    terra_mesh_output output;
+    const auto append = [&](const std::shared_ptr<terra_mesh_resource>& resource, terra_mesh_resource_v2 value) {
+      value.draw.first_vertex = static_cast<std::uint32_t>(output.position_float_count / 3U);
+      output.position_float_count += value.position_float_count;
+      output.texture_float_count += value.texture_float_count;
+      output.frame_surfaces.push_back(resource);
+      output.mesh_resources.push_back(value);
+    };
+    for (auto& target : plan.target) {
+      const auto& value = target.description;
+      if (!(value.draw.flags & TERRA_DRAW_FLAG_COVERAGE) && !keep.erase(value.resource_id)) continue;
+      auto resource = target.resource.lock();
+      if (!resource) {
+        // A different trial group may have released an idle cached target. Its
+        // immutable descriptor and unchanged height revision permit regeneration
+        // under fresh credit; unselected targets need no array ownership.
+        resource = std::make_shared<terra_mesh_resource>();
+        resource->id = value.resource_id;
+        resource->mesh.patch = target.patch;
+        resource->mesh.fragment = static_cast<std::uint8_t>(value.draw.fragment);
+        resource->mesh.texture_node = terra::imagery::node_key(value.draw.texture.level,
+            value.draw.texture.row, value.draw.texture.column);
+        std::copy(value.draw.origin, value.draw.origin + 3U, resource->mesh.origin.begin());
+        target.resource = resource;
+      }
+      append(resource, value);
+    }
+    for (const auto resource_id : keep) {
+      const auto found = old.find(resource_id);
+      if (found == old.end()) return fail(context, TERRA_STATUS_INVALID_STATE, "missing mesh group input");
+      const auto& resource = found->second;
+      const auto& mesh = resource->mesh;
+      terra_mesh_resource_v2 value{};
+      value.struct_size = sizeof(value); value.resource_id = resource_id;
+      value.position_float_count = static_cast<std::uint32_t>(mesh.positions_xyz.size());
+      value.texture_float_count = static_cast<std::uint32_t>(mesh.texture_uv.size());
+      auto& draw = value.draw;
+      draw.struct_size = sizeof(draw); draw.fragment = mesh.fragment; draw.key = to_key(mesh.patch);
+      draw.texture = {static_cast<std::uint32_t>(mesh.texture_node.level),
+        static_cast<std::int32_t>(mesh.texture_node.root(context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL)),
+        static_cast<std::int32_t>(mesh.texture_node.row), static_cast<std::int32_t>(mesh.texture_node.column)};
+      draw.vertex_count = value.position_float_count / 3U;
+      draw.index_count = static_cast<std::uint32_t>(context->index_buffer.size());
+      std::copy(mesh.origin.begin(), mesh.origin.end(), draw.origin);
+      append(resource, value);
+    }
+    auto frame = plan.target_frame;
+    frame.draw_count = static_cast<std::uint32_t>(output.mesh_resources.size());
+    frame.vertex_count = static_cast<std::uint32_t>(output.position_float_count / 3U);
+    frame.position_float_count = static_cast<std::uint32_t>(output.position_float_count);
+    frame.texture_float_count = static_cast<std::uint32_t>(output.texture_float_count);
+    frame.expected_draw_count = frame.draw_count - frame.coverage_draw_count;
+    if (pending) frame.decisions_complete = 0U;
+    plan.output = std::move(output);
+    plan.description.frame = frame;
+    plan.description.state.pending_mesh_group_count = pending;
+    describe_mesh_costs(*context, plan);
+    *description = plan.description;
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "mesh group selection failed")
 }
 
 terra_status terra_advance_terrain(terra_context* context, float lod_threshold,

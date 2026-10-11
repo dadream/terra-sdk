@@ -219,6 +219,7 @@ bool surface_replacement_plan::step(std::size_t maximum_events) {
 }
 bool surface_replacement_plan::valid() const {return impl_->valid;}
 const std::vector<replacement_member>& surface_replacement_plan::members() const {return impl_->output;}
+std::vector<replacement_member> surface_replacement_plan::take_members() {return std::move(impl_->output);}
 
 }  // namespace frame
 }  // namespace terra

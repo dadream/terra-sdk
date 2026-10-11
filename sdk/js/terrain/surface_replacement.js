@@ -15,6 +15,12 @@ function identityReplacementPlan(before, after) {
     ? {groups: oldIds.map(id => ({before: [id], after: [id]}))} : null
 }
 
+function selectReplacementGroups(proof, selected) {
+  const groups = new Set(selected)
+  return {groups: proof.groups.flatMap((group, i) => groups.has(i) ? [group] :
+    group.before.map(id => ({before: [id], after: [id]})))}
+}
+
 function bindReplacementPlan(proof, before, after) {
   if (!proof || !Array.isArray(proof.groups)) return null
   const maps = [before, after].map(surface => new Map(surface.draws
@@ -35,4 +41,4 @@ function bindReplacementPlan(proof, before, after) {
   return maps.every((map, i) => map.size === seen[i].size) ? result : null
 }
 
-module.exports = {surfaceIds, identityReplacementPlan, bindReplacementPlan}
+module.exports = {surfaceIds, identityReplacementPlan, selectReplacementGroups, bindReplacementPlan}

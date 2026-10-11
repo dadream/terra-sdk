@@ -335,7 +335,7 @@ class TerraAbi {
     }
     const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources',
       'terra_materialize_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
-      'terra_trim_mesh_cache', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
+      'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retain_meshes']
       .concat(Object.values(BOUNDARY), Object.values(sizes).map(value => value[0]))
@@ -563,16 +563,33 @@ class TerraAbi {
     try {
       this.module.refreshMemory().dataView.setUint32(pointer, this.incrementalLayout.plan, true)
       this.runTerrainStep('terra_prepare_mesh_frame', lodThreshold, options, pointer)
+      return this.readMeshPlan(pointer)
+    } finally { this.free(pointer) }
+  }
+
+  readMeshPlan(pointer) {
+    const view = this.module.refreshMemory().dataView
+    const nativePlan = {id: view.getUint32(pointer + 8, true),
+      residentBytes: readU64(view, pointer + 16), additionalBytes: readU64(view, pointer + 24),
+      reclaimableBytes: readU64(view, pointer + 32)}
+    try {
+      const updateState = this.readUpdateState(pointer + 264, false)
+      nativePlan.maximumBytes = updateState.maximumMeshBytes
+      return {nativePlan, frame: this.readFrame(pointer + 40), updateState,
+        draws: this.getMeshResources(nativePlan.id)}
+    } catch (error) { this.discardMeshPlan(nativePlan); throw error }
+  }
+
+  selectMeshGroups(plan, groups) {
+    const pointer = this.alloc(this.incrementalLayout.plan + groups.length * 4)
+    try {
       const view = this.module.refreshMemory().dataView
-      const nativePlan = {id: view.getUint32(pointer + 8, true),
-        residentBytes: readU64(view, pointer + 16), additionalBytes: readU64(view, pointer + 24),
-        reclaimableBytes: readU64(view, pointer + 32)}
-      try {
-        const updateState = this.readUpdateState(pointer + 264, false)
-        nativePlan.maximumBytes = updateState.maximumMeshBytes
-        return {nativePlan, frame: this.readFrame(pointer + 40), updateState,
-          draws: this.getMeshResources(nativePlan.id)}
-      } catch (error) { this.discardMeshPlan(nativePlan); throw error }
+      view.setUint32(pointer, this.incrementalLayout.plan, true)
+      const ids = pointer + this.incrementalLayout.plan
+      groups.forEach((id, i) => view.setUint32(ids + i * 4, id, true))
+      requireStatus(this.nativeCall('terra_select_mesh_groups', this.context, plan.id,
+        ids, groups.length, pointer), 'terra_select_mesh_groups')
+      return this.readMeshPlan(pointer)
     } finally { this.free(pointer) }
   }
 
@@ -720,6 +737,7 @@ class TerraAbi {
       topologyNodeCount: view.getUint32(pointer + 88, true),
       maximumTopologyNodeCount: view.getUint32(pointer + 92, true),
       limitedByCapacity: view.getUint32(pointer + 96, true) !== 0,
+      pendingMeshGroups: view.getUint32(pointer + 100, true),
       achievedLodError: published && typeof this.exports.terra_get_terrain_error === 'function'
         ? this.module.call('terra_get_terrain_error', this.context) : null,
       noDataRecordCount: typeof this.exports.terra_get_no_data_count === 'function'

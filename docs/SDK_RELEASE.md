@@ -46,16 +46,16 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 14 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 15 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v9` initialization handshake, including finite
+  ends require the `terra.worker.v10` initialization handshake, including finite
   mesh-copy and partition-output credits, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 14.
+  this JavaScript protocol is independent of C ABI 15.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -274,3 +274,30 @@ The Wasm release compiles and links with `-Oz` to retain the 512 KiB Mini Progra
 core limit. Native builds are unchanged. Numerical parity, distributed-module
 contracts and the existing navigation deadlines apply to this binary; the size
 optimization alone is not evidence of a runtime speed improvement.
+
+### Local group production (ABI 15 / Worker v10)
+
+`terra_end_mesh_replacement` now retains the completed compact member proof
+while releasing boundary scratch. `terra_select_mesh_groups(context, plan_id,
+groups, count, output_plan)` selects sorted unique complete group IDs from that
+proof. It creates descriptors only: selected groups use target meshes and all
+others keep presented meshes. Repeated trials select against the original
+target; expired cached arrays may be regenerated under fresh production credit.
+Invalid/stale groups cannot publish content, and a selected plan cannot start a
+second boundary transaction. Model and height revisions must remain valid.
+
+The last 32-bit field of `terra_update_state_v2` (offset 100, size still 104) is
+`pending_mesh_group_count`; JS exposes `pendingMeshGroups`. A nonzero value also
+clears `frame.decisions_complete`. After its presentation receipt the runtime
+continues remaining work. `model_revision` identifies the desired model, so
+actual immutable mesh ID sets also participate in renderer reuse, Worker
+measurement/planning identities and imagery-result validation.
+
+Both direct Wasm and Worker try the full target first, then whole safe groups
+when native or shared payload admission fails. Original native/Worker/host
+production credit and receipt ownership apply to the complete mixed candidate.
+Unselected arrays are neither produced nor copied. Unchanged regions receive
+per-resource identity proofs. Boundary scratch still covers the complete cut;
+GPU/partition outputs and untracked derived models are not part of this one
+production transaction. Very tight budgets can therefore retain coverage while
+waiting even when one group's mesh arrays alone would fit.

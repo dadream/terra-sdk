@@ -192,18 +192,14 @@ class TerrainWorkerClient {
 
   async step(threshold, budget, frames, imagery) {
     this.setResourceLedger(frames.ledger)
-    const selected = await this.send({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
+    let selected = await this.send({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       generation: this.generation,
       residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
     if (selected.superseded) return selected
-    const workerIds = new Set(selected.missing), credits = [], host = new Map(), owned = []
-    const unique = Array.from(new Map(selected.draws.map(draw => [draw.resourceId, draw])).values())
-    const bytes = unique.reduce((n, draw) => n + draw.vertexCount * 20 *
-      (Number(workerIds.has(draw.resourceId)) + Number(!frames.resources.has(draw.resourceId))), 0)
     const capacityRevision = frames.ledger.availabilityRevision
-    const native = selected.nativePlan
-    if (native.residentBytes + native.additionalBytes - native.reclaimableBytes > native.maximumBytes) {
+    let native = selected.nativePlan
+    if (native.residentBytes - native.reclaimableBytes > native.maximumBytes) {
       await this.send({type: 'discard-plan', planId: native.id})
       throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision})
     }
@@ -213,7 +209,7 @@ class TerrainWorkerClient {
         scratch = await this.reserveNativeWork('terrain-boundary-work', selected.boundaryBytes)
         if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
           {status: 9, requests: selected.requests, capacityRevision: frames.ledger.availabilityRevision})
-        await this.send({type: 'replacement', planId: native.id, maximumBytes: scratch.bytes})
+        selected.replacementPlan = await this.send({type: 'replacement', planId: native.id, maximumBytes: scratch.bytes})
       } catch (error) {
         if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
         throw error
@@ -221,16 +217,23 @@ class TerrainWorkerClient {
     }
     // Our completed scratch release cannot wake a refused mesh transfer again.
     let reservation
-    try { reservation = await this.reserveNativeWork('mesh-transfer', bytes + native.additionalBytes) }
+    try {
+      const admitted = await frames.admitProduction(selected, value => {
+        const missing = new Set(value.missing)
+        return Array.from(new Map(value.draws.map(draw => [draw.resourceId, draw])).values())
+          .reduce((n, draw) => n + draw.vertexCount * 20 *
+            (Number(missing.has(draw.resourceId)) + Number(!frames.resources.has(draw.resourceId))), 0)
+      }, bytes => this.reserveNativeWork('mesh-transfer', bytes),
+      index => this.send({type: 'select-groups', planId: native.id, groups: [index]}))
+      selected = admitted.packet; reservation = admitted.credit; native = selected.nativePlan
+    }
     catch (error) {
       if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
+      if (error.status === 9) { error.requests = selected.requests; error.capacityRevision = frames.ledger.availabilityRevision }
       throw error
     }
-    if (!reservation) {
-      await this.send({type: 'discard-plan', planId: native.id})
-      throw Object.assign(new Error('Mesh transfer capacity is occupied'), {status: 9, requests: selected.requests,
-        capacityRevision: frames.ledger.availabilityRevision})
-    }
+    const workerIds = new Set(selected.missing), credits = [], host = new Map(), owned = []
+    const unique = Array.from(new Map(selected.draws.map(draw => [draw.resourceId, draw])).values())
     let result
     let failure
     try {
