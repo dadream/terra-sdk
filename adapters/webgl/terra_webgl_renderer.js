@@ -1958,6 +1958,20 @@ class TerraWebGlRenderer {
       if (this.resourcesRequested) this.updateGpuResources()
       return null
     }
+    // Coalesce resource-only changes for at most one display interval. Uploads
+    // can complete several local groups without each group putting another
+    // full terrain draw ahead of the remaining uploads. Camera changes, mesh
+    // publication and running fades keep priority; there is still one fence.
+    if (!force && this.asyncGpu && this.resourcesRequested &&
+        this.presentedCameraVersion === this.cameraVersion &&
+        this.submittedSequence === this.current.frame.sequence && !this.presentation.active) {
+      if (this.resourcePresentationDeadline === undefined) this.resourcePresentationDeadline = startedAt + 16
+      if (monotonicNow() < this.resourcePresentationDeadline) {
+        this.updateGpuResources()
+        if (this.pendingSubmission) return null
+      }
+    }
+    this.resourcePresentationDeadline = undefined
     this.renderRequested = false
     try {
       if (!this.asyncGpu) this.updateGpuResources()

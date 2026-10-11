@@ -2059,6 +2059,8 @@ async function main() {
   await testQueuedMeshOwnership()
   await testDependentMeshReclamation()
   testBoundedGpuFrames()
+  await require('./gpu_resource_presentation_contract')({Renderer: rendererModule.TerraWebGlRenderer,
+    AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await testTextureUploadWithoutRedraw()
   await testReplacementPreparation()
   await testRetiredCandidateDestinations()
