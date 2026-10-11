@@ -10,6 +10,8 @@ window.verifyEncodedResidency = async function (sdk) {
   const gl = canvas.getContext('webgl2', {antialias: false})
   const lose = gl.getExtension('WEBGL_lose_context')
   let renderer, requests = 0, frameBuffer, maximumDecodedBytes = 0
+  let releaseDownloads
+  const downloadsReady = new Promise(resolve => { releaseDownloads = resolve })
   const clientWait = gl.clientWaitSync.bind(gl)
   const require = (value, message) => { if (!value) throw Error(message) }
   const until = async (predicate, message) => {
@@ -44,7 +46,10 @@ window.verifyEncodedResidency = async function (sdk) {
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true, prefetchTextureAncestors: false,
       textureCacheBytes: 4*1024*1024, maximumTextureEntries: 16,
       urlForTile: () => 'https://fixture.invalid/imagery.png',
-      fetchTextures: async () => { ++requests; return new Response(blob, {headers: {'content-type': 'image/png'}}) }})
+      fetchTextures: async () => {
+        ++requests; await downloadsReady
+        return new Response(blob, {headers: {'content-type': 'image/png'}})
+      }})
     const store = renderer.textures
     require(store instanceof sdk.testEncoded.EncodedTextureStore, 'Browser factory bypassed encoded residency')
     renderer.setMeshFrame({sequence: 1, coverageComplete: true,
@@ -55,8 +60,22 @@ window.verifyEncodedResidency = async function (sdk) {
       positions: new Float32Array([i-1,-1,0,i,-1,0,i-1,1,0,i,1,0]),
       textureUv: new Float32Array([0,0,1,0,0,1,1,1])}])), new Uint16Array([1,0,3,2]), {modelRevision: 1})
     store.sync([{texture: tile}, {texture: second}], [])
+    await until(() => requests === 2, 'Encoded downloads did not start')
+    await until(() => { pump(); return renderer.pendingSubmission && renderer.pendingSubmission.drawn },
+      'Terrain draw did not enter a GPU submission')
+    const drawSubmission = renderer.pendingSubmission
+    require(!drawSubmission.items.some(item => item.label === 'imagery texture'), 'Draw already uploaded an image')
+    gl.clientWaitSync = () => gl.TIMEOUT_EXPIRED
+    releaseDownloads()
     await until(() => store.cache.entries.size === 2, 'Encoded downloads did not complete')
     require(store.stats().decodedBytes === 0 && !store.preparing, 'Downloads ran the decoder ahead of uploads')
+    await until(() => { pump(); return store.preparing && store.preparing.ready },
+      'Image decoding waited for an unrelated GPU draw receipt')
+    for (let i = 0; i < 8; ++i) { pump(); await new Promise(resolve => setTimeout(resolve, 5)) }
+    require(renderer.pendingSubmission === drawSubmission && !store.gpuReady(key) && !store.gpuReady(secondKey),
+      'CPU preparation bypassed the GPU submission gate')
+    require(store.stats().decodedBytes === 262144, 'Pending draw allowed more than one prepared bitmap')
+    gl.clientWaitSync = clientWait
     await until(() => {
       pump()
       return renderer.pendingSubmission && renderer.pendingSubmission.items.some(item => item.label === 'imagery texture')
@@ -84,13 +103,16 @@ window.verifyEncodedResidency = async function (sdk) {
     require(!entry.value.image && entry.byteSize === bytes && requests === fetched, 'Recovery retained pixels or used HTTP')
     require(gl.getError() === gl.NO_ERROR, 'Encoded recovery produced a GL error')
     require(maximumDecodedBytes <= 524288, 'Decode/upload overlap exceeded two bitmaps')
-    return {recovered: true, requests, imageCount: 2, maximumDecodedBytes, encodedBytes: blob.size, residentBytes: bytes, pixels}
+    return {recovered: true, preparedDuringDraw: true, requests, imageCount: 2, maximumDecodedBytes,
+      encodedBytes: blob.size, residentBytes: bytes, pixels}
   } finally {
+    releaseDownloads()
     gl.clientWaitSync = clientWait
     if (frameBuffer) gl.deleteFramebuffer(frameBuffer)
     if (renderer) renderer.destroy()
     if (lose && !gl.isContextLost()) lose.loseContext()
     canvas.remove(); source.remove()
-    if (renderer) require(renderer.resourceLedger.bytes === 0, 'Encoded fixture left resource ownership after teardown')
+    if (renderer) await until(() => renderer.resourceLedger.bytes === 0,
+      'Encoded fixture left resource ownership after teardown')
   }
 }

@@ -994,3 +994,43 @@ Test-owned automation is closed, the manual background service remains running,
 and server 49 is unchanged. Coordinated quality/work admission, native cache and
 heap stability, independent hiking/elevation, weak-network and real-device
 acceptance remain open. The full P0–P4 objective is not complete.
+
+
+### Prepare CPU resources while GPU submissions complete (ABI 20 unchanged)
+
+Browser image decoding and UV partition preparation now run on resource wakes
+before the renderer polls a pending GPU submission. One decode/ready slot and
+one partition production/ready job bound CPU work ahead of uploads; all existing
+resource credit, generation and cancellation rules remain in force. GPU drawing
+and uploads still share one in-flight submission. The canvas backend and
+CBDAM/imagery model, source adapters and quality limits are unchanged.
+
+Evidence: `viewer_verify_output/cpu_gpu_overlap_20261012/`. The old renderer
+fails the blocked-draw partition regression. The real WebGL2 fixture receives
+images during an unrelated draw, prepares exactly one bitmap while that draw is
+held, and uploads only after its receipt. Two-image upload overlap stays within
+524,288 decoded bytes; orientation and offline restoration pass with two HTTP
+fixture requests total. This proves the dependency and staging bounds, not a
+navigation speedup or browser process-memory ceiling.
+
+
+Desktop baseline (unchanged main CMake artifacts), native/Wasm parity and
+reproducibility, source/minified contracts, package consumers and 26 planar
+checks pass with no compiler warnings. Wasm stays at 188,318 bytes; Mini Program
+core is 524,203/524,288 bytes. Full Web release remains failed at 141/143 checks:
+the second navigation lap grows Wasm heap by 393,216 bytes, blocking later checks.
+No quality, heap or deadline threshold was relaxed.
+
+Local flight/roam pass with zero sampled blank/missing coverage, 24.58/14.45s
+preparation and 3.42/4.73s settlement; final imagery errors are 1.090/1.225px.
+Software-GL camera-to-submit P95 is 337.3/70.4ms, not a device acceptance result.
+Oblique fails at 30.14s before motion. Its partition work is drained at the last
+observation, but image uploads/transitions and terrain/texture capacity limits
+remain; the 214-texture plan reaches 2.014px rather than the 1.25px target.
+Sampled decoded pixels stay within 512 KiB in all three scenes. Actual traces
+confirm preparation during GPU waits, but do not prove a controlled speedup.
+
+The final bundle is deployed to local 18766; test-owned resources are stopped
+and the manual service remains running. Server 49 is unchanged. Quality/work
+allocation, heap stability, hiking/elevation, weak-network and real-device
+acceptance remain open; P0–P4 are not complete.

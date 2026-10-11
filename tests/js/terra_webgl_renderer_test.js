@@ -1844,6 +1844,57 @@ async function testPartitionPreparationWithoutRedraw() {
   assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
 }
 
+async function testPartitionPreparationDuringGpuWait() {
+  const gl = new AsyncGl(), plans = [], outputs = []
+  const task = queue => {
+    const value = {cancel() { this.finish(null) }}
+    value.promise = new Promise(resolve => { value.finish = resolve })
+    queue.push(value)
+    return value
+  }
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+  const renderer = new Renderer(new FakeCanvas(gl), {
+    mode: 'height', urlForTile: () => 'unused',
+    createPartitionPlanTask: () => task(plans),
+    createPartitionTask: () => task(outputs)
+  })
+  try {
+    publishFrame(renderer, frame(), [draw(0)], new Float32Array([0,0,0, 1,0,0, 0,1,0]),
+      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,2,1]))
+    renderer.render()
+    for (let i = 0; i < 8; ++i) { gl.complete(); renderer.render(false) }
+    renderer.render()
+    const submission = renderer.pendingSubmission
+    assert(submission && submission.drawn)
+    const uploads = () => gl.calls.filter(call => call.name === 'bufferData').length
+    const before = uploads(), geometry = renderer.geometry.values()[0]
+    const cells = Array.from({length: 9}, (_,i) => ({key: 'prepared-' + i, bounds: {
+      minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}))
+    renderer.requestPartitionSet(geometry, cells)
+    for (let i = 0; i < 4; ++i) { renderer.render(false); await tick() }
+    assert.strictEqual(plans.length, 1, 'CPU partition planning waited for an unrelated GPU receipt')
+    const admitted = renderer.partitionActive.cells
+    assert.strictEqual(admitted.length, 8)
+    plans[0].finish(admitted.map(cell => ({key: cell.key, bytes: 6}))); await tick()
+    assert.strictEqual(outputs.length, 1)
+    assert.strictEqual(renderer.partitionCpuBytes + renderer.partitionReservedBytes, 96,
+      'Preparation bypassed the joint CPU/GPU output credit')
+    outputs[0].finish(admitted.map(cell => ({cell, indices: new Uint16Array([0,2,1]),
+      positions: new Float32Array(0), uv: new Float32Array(0)}))); await tick()
+    for (let i = 0; i < 4; ++i) { renderer.render(false); await tick() }
+    assert.strictEqual(renderer.pendingSubmission, submission)
+    assert.strictEqual(uploads(), before, 'Preparation submitted GPU work before the previous receipt')
+    assert.strictEqual(plans.length, 1, 'A full CPU ready slot admitted another partition task')
+    assert.strictEqual(renderer.partitionUploads.length, 1)
+    gl.complete(); renderer.render(false); await tick()
+    assert(uploads() > before, 'The released GPU lane did not consume the prepared output')
+    assert.strictEqual(gl.syncs.size, 1, 'Preparation bypassed the single GPU submission limit')
+  } finally { renderer.destroy() }
+  await tick()
+  assert.strictEqual(gl.syncs.size, 0)
+  assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
+}
+
 async function testReplacementPreparation() {
   const {patch, surface} = require('./terrain_surface_fixture')
   const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
@@ -2267,6 +2318,7 @@ async function main() {
   await testTextureUploadWithoutRedraw()
   await require('./partition_group_publication_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw})
   await testPartitionPreparationWithoutRedraw()
+  await testPartitionPreparationDuringGpuWait()
   await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, frame, draw, publishFrame, stagePartitionJob, settle})
   await testReplacementPreparation()

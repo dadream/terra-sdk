@@ -1944,6 +1944,12 @@ class TerraWebGlRenderer {
       this.resourceAdmissionDirty = false
       this.textures.advance()
     }
+    // CPU preparation does not depend on a previous GPU receipt. Its own
+    // active/ready slots and output credit bound work ahead of the upload lane.
+    if (this.resourcesRequested) {
+      this.textures.prepareUploads()
+      if (!this.heldCandidate) this.pumpPartitionRequests()
+    }
     if (this.pendingSubmission) {
       const batch = this.pendingSubmission
       const uploaded = batch.items.length > 0

@@ -136,8 +136,9 @@ class EncodedTextureStore extends TextureStore {
     task.release()
   }
 
-  processUploads(deadline) {
-    const keys = this.uploadKeys(), task = this.preparing
+  prepareUploads(keys = this.uploadKeys()) {
+    if (this.disposed || this.renderer.contextLost || this.scheduler.paused) return
+    const task = this.preparing
     // An obsolete prepared image must not monopolize the lane. An in-flight
     // GPU submission owns another hold and keeps its input until its receipt.
     if (task && task.ready && !keys.has(task.key) && task.entry.holds === 1) {
@@ -146,6 +147,20 @@ class EncodedTextureStore extends TextureStore {
       this.cache.resize(task.key, this.assetBytes(asset), task.entry)
       this.finishPreparation(task)
     }
+    // CPU preparation may run while an earlier draw waits for its GPU
+    // receipt. Keep exactly one decode/ready slot, charged before decoding.
+    if (this.preparing) return
+    for (const key of keys) {
+      const entry = this.cache.entries.get(key)
+      if (!entry || entry.value.texture || entry.value.uploading || entry.value.image) continue
+      this.prepareAsset(key, entry)
+      if (this.preparing) break
+    }
+  }
+
+  processUploads(deadline) {
+    const keys = this.uploadKeys()
+    this.prepareUploads(keys)
     super.processUploads(deadline, keys)
   }
 

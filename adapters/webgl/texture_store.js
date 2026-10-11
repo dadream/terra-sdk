@@ -548,6 +548,7 @@ class TextureStore {
   }
 
   assetBytes(asset) { return this.resourceBytes(asset.width, asset.height) }
+  prepareUploads() {}
   prepareAsset() { return true }
   uploadingAsset() {}
   cancelledAsset() {}

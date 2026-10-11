@@ -4360,3 +4360,63 @@ These scene results are not a controlled performance comparison. Local service
 18766 serves final assets; test-owned automation is closed and server 49 is
 unchanged. Coordinated terrain/imagery work admission, heap stability and P0–P4
 acceptance remain open.
+
+
+### CPU preparation across a pending GPU submission
+
+The renderer previously returned on an unsignalled GPU fence before starting
+image decoding or a queued UV partition job. Data arriving during a long draw
+therefore waited for that draw even when the CPU preparation slot was free.
+Partition preparation already overlapped accepted partition uploads; this change
+closes the separate gap before the first task starts during another submission.
+It does not remove the one-submission GPU limit or make GL allocation concurrent.
+
+A resource wake now pumps `TextureStore.prepareUploads()` and the existing
+partition task lane before checking the fence. Browser encoded residency uses
+that hook to admit one demanded decode; its ready image occupies the same slot
+until an upload takes ownership. The canvas backend needs no separate decode
+hook. Partition pricing/production retains its existing active/ready limit,
+geometry holds, generation checks and joint CPU/GPU output reservation. A held
+terrain candidate still defers partition preparation. Upload and publication
+continue only after the prior GPU receipt; cancellation keeps owned input charged
+until its actual completion. No extra timer, queue, target LOD or budget is added.
+
+The desktop reference separates background progress from rendering:
+`ratman/ratman/src/vic/cbdam/base/terrain_model.cpp` runs refinement in the model
+thread, and `ratman/ratman/src/vic/ratman/decorated_terrain_view.cpp` runs
+`async_update()` in its own thread. The SDK borrows that separation of concerns,
+while keeping browser-specific bounded slots and explicit GPU receipts; it does
+not claim the desktop uses this WebGL submission protocol.
+
+Evidence is under `viewer_verify_output/cpu_gpu_overlap_20261012/`. The previous
+renderer fails the blocked-draw partition test. The new test checks preparation
+before the draw receipt, no early GPU uploads, one ready partition job, joint
+output credit and zero ownership after teardown. Browser PNG checks also hold a
+terrain draw while downloads finish, require one decoded image before releasing
+the draw, and retain the two-image upload overlap and offline-recovery checks.
+
+
+Desktop baseline (unchanged main CMake artifacts), native/Wasm parity and
+reproducibility, source/minified contracts, package consumers and 26 planar
+checks pass without compiler warnings. Full Web release still fails at 141/143:
+second-lap Wasm heap capacity grows by 393,216 bytes, preventing later harness
+sections from running. The unchanged Wasm is 188,318 bytes; Mini Program core
+is 524,203/524,288 bytes, leaving only 85 bytes under its existing cap.
+
+Final local checks pass flight/roam with zero sampled blank/missing coverage,
+24.58/14.45s preparation and 3.42/4.73s settlement. Endpoint image errors are
+1.090/1.225px; flight starts terrain-budget limited. Software-GL input-to-submit
+P95 is 337.3/70.4ms. The trace records 36/105 image decodes and 35/53 partition
+jobs starting during draw waits. This verifies actual overlap, not a controlled
+navigation speedup or an industrial frame-latency pass.
+
+Oblique fails the unchanged 30s preparation limit at 30.14s, before motion.
+Its partition queue/active/upload counts are zero at the final observation, but
+images and transitions remain pending; the 214-texture plan is budget-limited
+to 2.014px instead of 1.25px. Terrain is also capacity-limited with two coverage
+patches, so no final resolved image error is available. Ready demand images
+increase 192 to 210 in the last 1.65s, and 31 decodes/6 partition jobs start
+during draw waits. All three scenes keep sampled decoded pixels within 512 KiB.
+Local service 18766 serves the final assets, test automation is stopped, and
+server 49 is unchanged. Quality/capacity allocation, heap stability and the
+remaining P0–P4 acceptance work are still open.
