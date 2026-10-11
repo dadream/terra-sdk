@@ -10,6 +10,8 @@ const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measur
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
+function partitionWork(type) { return type === 'partition' || type === 'partition-plan' }
+
 function exportMeasurements(measured) {
   return Array.from(measured, ([resourceId, m]) => ({resourceId,
     pixelsPerUv: m.pixelsPerUv, visible: m.visible, centerDistance: m.centerDistance,
@@ -333,8 +335,8 @@ class TerrainWorkerHost {
       this.frames.present(message.sequence)
       return true
     }
-    if (message.type === 'partition') {
-      common.invariant(Number.isSafeInteger(message.maximumBytes) && message.maximumBytes >= 0,
+    if (partitionWork(message.type)) {
+      if (message.type === 'partition') common.invariant(Number.isSafeInteger(message.maximumBytes) && message.maximumBytes >= 0,
         'Partition output credit is required')
       let job = this.partitionJobs.get(message.id)
       if (!job) {
@@ -342,7 +344,8 @@ class TerrainWorkerHost {
         // A started job owns its immutable model across terrain publications.
         // A not-yet-started retired model can be prepared by its renderer owner.
         if (!resource || !resource.model) return null
-        job = surfacePlan.createPartitionTask(resource.model, message.cells, message.maximumBytes)
+        job = message.type === 'partition-plan' ? surfacePlan.createPartitionPlanTask(resource.model, message.cells)
+          : surfacePlan.createPartitionTask(resource.model, message.cells, message.maximumBytes)
         job.releaseMeshes = holdMeshes([resource])
         this.partitionJobs.set(message.id, job)
       }
@@ -714,12 +717,12 @@ function install(scope, options) {
       let value
       if (!message.cancelled) value = await host.handle(message)
       if (message.cancelled) {
-        if (message.type === 'partition') host.cancelPartition(message.id)
+        if (partitionWork(message.type)) host.cancelPartition(message.id)
         else host.clearPlanning()
         value = {superseded: true}
       }
       const progress = Boolean(!message.cancelled && value &&
-        (message.type === 'partition' ? value.pending : message.stream && (value.pending || value.continuation)))
+        (partitionWork(message.type) ? value.pending : message.stream && (value.pending || value.continuation)))
       scope.postMessage({ id: message.id, value, progress, nativeBytes: nativeBytes() }, transferList(value))
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
@@ -785,7 +788,7 @@ function install(scope, options) {
       if (job) { job.cancelled = true; host.cancelPartition(message.id) }
       return
     }
-    if (message.type === 'partition') partitions.set(message.id, message)
+    if (partitionWork(message.type)) partitions.set(message.id, message)
     if (message.stream) streams.set(message.id, message)
     if (message.type === 'view') {
       host.latestViewRevision = Math.max(host.latestViewRevision, message.revision)

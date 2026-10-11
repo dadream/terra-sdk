@@ -13,6 +13,18 @@ function replacementPresentation(renderer, after) {
 
 const assert = require('assert')
 
+const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
+function stagePartitionJob(renderer, geometry, cells, parts) {
+  const bytes = parts.reduce((n, p) => n+p.positions.byteLength+p.uv.byteLength+p.indices.byteLength, 0)
+  const output = OutputTransaction.reserve(renderer.resourceLedger, bytes, bytes, 'partition-output', 'partition-gpu')
+  assert(output, 'Fixture partition output was not admitted')
+  output.input.mark('resident')
+  renderer.partitionCpuBytes += bytes; renderer.partitionReservedBytes += bytes
+  geometry.partitionPending = new Set(cells.map(cell => cell.key))
+  renderer.partitionUploads.push({geometry, cells, parts, output, cpuBytes: bytes,
+    releaseMesh() {}, generation: renderer.partitionGeneration})
+}
+
 const rendererModule = require('../../adapters/webgl/terra_webgl_renderer')
 const textureUploadRenderers = new Set()
 const Renderer = rendererModule.TerraWebGlRenderer
@@ -1026,6 +1038,9 @@ async function testPanPartitionCoverage() {
 async function testPartitionPriorityAndCancellation() {
   const canvas = new FakeCanvas(new FakeGl()), tasks = []
   const renderer = new Renderer(canvas, {fetchTextures: false, urlForTile: () => '',
+    createPartitionPlanTask(id, cells) {
+      return {promise: Promise.resolve(cells.map(cell => ({key:cell.key,bytes:66}))), cancel() {}}
+    },
     createPartitionTask(resourceId, cells, geometry, maximumBytes) {
       const task = {resourceId, cells, maximumBytes, cancelled: false}
       task.promise = new Promise(resolve => { task.finish = resolve })
@@ -1043,12 +1058,13 @@ async function testPartitionPriorityAndCancellation() {
     renderer.requestPartitionSet(b, [cell('ordinary'), cell('handoff'), cell('handoff')])
     renderer.requestPartitionSet(b, [cell('handoff')], 3)
     renderer.pumpPartitionRequests()
-    await Promise.resolve()
+    await settle()
     assert.deepStrictEqual(tasks[0].cells.map(value => value.key), ['handoff'],
       'Handoff priority did not overtake older work, or promoted unrelated cells')
     const charged = renderer.partitionCpuBytes
     assert(charged > 0 && charged === tasks[0].maximumBytes)
     assert.strictEqual(renderer.resourceLedger.stats().owners['partition-output'].reserved, charged)
+    assert.strictEqual(renderer.resourceLedger.stats().owners['partition-gpu'].reserved, charged)
     renderer.setPaused(true)
     assert(tasks[0].cancelled, 'Pausing retained partition CPU work')
     assert(!b.partitionPending.has('handoff'))
@@ -1062,7 +1078,7 @@ async function testPartitionPriorityAndCancellation() {
     renderer.setPaused(false)
     renderer.requestPartitionSet(b, [cell('handoff')], 3)
     renderer.pumpPartitionRequests()
-    await Promise.resolve()
+    await settle()
     assert.strictEqual(tasks[1].cells[0].key, 'handoff', 'Cancelled work could not be requested again')
     renderer.resetWorker()
     assert(tasks[1].cancelled)
@@ -1075,17 +1091,84 @@ async function testPartitionPriorityAndCancellation() {
     renderer.geometryPinnedKeys.add(a.key)
     renderer.requestPartitionSet(a, [cell('limited')])
     renderer.pumpPartitionRequests()
-    await Promise.resolve()
+    await settle()
     tasks[2].finish({limited: true, requiredBytes: tasks[2].maximumBytes + 1})
     await settle()
     assert.strictEqual(renderer.partitionCpuBytes, 0)
     assert(a.partitionBlocked.has('limited'))
     renderer.requestPartitionSet(a, [cell('limited')])
     renderer.pumpPartitionRequests()
-    await Promise.resolve()
+    await settle()
     assert.strictEqual(tasks.length, 3, 'Refunding rejected output caused an unbounded admission retry loop')
   } finally { renderer.destroy() }
   assert.strictEqual(renderer.resourceLedger.bytes, 0, 'Destroyed renderer retained shared allocations')
+}
+
+async function testPartitionOutputAdmission() {
+  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const ledger = new ResourceLedger(132), plans = [], outputs = [], diagnostics = []
+  const renderer = new Renderer(new FakeCanvas(new FakeGl()), {resourceLedger: ledger, partitionCacheBytes: 180,
+    urlForTile: () => '', onDiagnostic: (kind, detail) => diagnostics.push({kind, detail}),
+    createPartitionPlanTask(id, cells) {
+      const task = {cells, cancelled: false, cancel() { this.cancelled = true }}
+      task.promise = new Promise(resolve => { task.finish = resolve })
+      plans.push(task); return task
+    },
+    createPartitionTask(id, cells, geometry, maximumBytes) {
+      assert.strictEqual(maximumBytes, 66)
+      assert.strictEqual(ledger.bytes, 132)
+      assert.strictEqual(ledger.reserve('competitor', 1), null, 'GPU destination was not protected during production')
+      const task = {cells, cancel() {}}
+      task.promise = new Promise(resolve => { task.finish = resolve })
+      outputs.push(task); return task
+    }})
+  const geometry = {key: 'held', resourceId: 1, partitions: new Map()}
+  const cell = {key: 'region', bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}}
+  let occupied
+  try {
+    ledger.setLimit(132) // Constructor derives its normal aggregate capacity first.
+    renderer.geometry.set(geometry.key, geometry, 0)
+    renderer.geometryPinnedKeys.add(geometry.key)
+    const request = async () => {
+      renderer.requestPartitionSet(geometry, [cell]); renderer.pumpPartitionRequests(); await settle()
+    }
+    await request()
+    assert.strictEqual(ledger.bytes, 0, 'Cost-only planning allocated producer output')
+    renderer.setPaused(true)
+    assert(plans[0].cancelled)
+    plans[0].finish([{key: cell.key, bytes: 66}]); await settle()
+    assert.strictEqual(outputs.length, 0, 'Cancelled plan started production')
+    renderer.setPaused(false)
+    occupied = ledger.reserve('display', 66)
+    await request()
+    plans[1].finish([{key: cell.key, bytes: 66}]); await settle()
+    assert.strictEqual(outputs.length, 0, 'CPU-only space admitted work with no GPU destination')
+    assert.strictEqual(ledger.bytes, 66)
+    assert(geometry.partitionBlocked && geometry.partitionBlocked.has(cell.key), JSON.stringify({diagnostics, plans: plans.length, active: Boolean(renderer.partitionActive), pins: Array.from(renderer.geometryPinnedKeys)}))
+    await request()
+    assert.strictEqual(plans.length, 2, 'Capacity refusal caused an unchanged-capacity retry loop')
+    occupied.release(); occupied = null
+    await request()
+    plans[2].finish([{key: cell.key, bytes: 66}]); await settle()
+    assert.strictEqual(outputs.length, 1, 'Capacity change failed to wake blocked work')
+    // Equal aggregate bytes must not permit an output for a different cell.
+    outputs[0].finish([{cell: {key: 'wrong'}, positions: new Float32Array(9),
+      uv: new Float32Array(6), indices: new Uint16Array(3)}]); await settle()
+    assert.strictEqual(ledger.bytes, 0)
+    assert(!renderer.partitionUploads.length && !geometry.partitions.size)
+    assert(diagnostics.some(d => d.kind === 'partition_prepare_failed' && /admitted plan/.test(d.detail.message)))
+    renderer.options.createPartitionTask = (id, cells, model, bytes) => {
+      assert.strictEqual(bytes, 0)
+      return {promise: Promise.resolve([]), cancel() {}}
+    }
+    await request()
+    plans[3].finish([{key: cell.key, bytes: 0}]); await settle()
+    assert.strictEqual(geometry.partitions.get(cell.key).indexCount, 0)
+    assert(!renderer.partitionActive && !renderer.partitionUploads.length && !geometry.partitionPending.size,
+      'Empty intersections waited forever for a nonempty GPU batch')
+    assert.strictEqual(ledger.bytes, 0)
+  } finally { if (occupied) occupied.release(); renderer.destroy() }
+  assert.strictEqual(ledger.bytes, 0)
 }
 
 function testGlAllocationAndSubmission() {
@@ -1182,23 +1265,21 @@ function testGlAllocationAndSubmission() {
     assert(!gl.calls.some(call => call.name === 'deleteBuffer' && call.args[0] === oldIndices))
 
     const geometry = renderer.geometry.get('mesh:51'), cell = {key: '2/2/0/0'}
-    geometry.partitionPending = new Set([cell.key])
-    renderer.partitionUploads.push({geometry, generation: renderer.partitionGeneration,
-      cells: [cell], parts: [{cell, positions, uv: textureUv, indices}]})
+    stagePartitionJob(renderer, geometry, [cell], [{cell, positions, uv: textureUv, indices}])
     nextError = 0x0505
     assert.throws(() => renderer.processPartitionUploads(Infinity), /allocation failed/)
     assert(!geometry.partitions.has(cell.key))
     assert.strictEqual(renderer.partitionBytes, 0)
     assert.strictEqual(renderer.partitionUploads.length, 1, 'Failed partition lost its retry input')
+    assert.strictEqual(renderer.partitionReservedBytes, 66, 'Failed upload lost its destination credit')
+    assert.strictEqual(renderer.resourceLedger.stats().owners['partition-gpu'].reserved, 66)
     renderer.processPartitionUploads(Infinity)
     assert(geometry.partitions.has(cell.key))
 
     // Repeated cells can share the same geometry/tile key. Replacing one must
     // retire its previous buffers and charge, even within a single GPU batch.
     const duplicate = {cell, positions, uv: textureUv, indices}
-    geometry.partitionPending.add(cell.key)
-    renderer.partitionUploads.push({geometry, generation: renderer.partitionGeneration,
-      cells: [cell], parts: [duplicate, duplicate]})
+    stagePartitionJob(renderer, geometry, [cell], [duplicate, duplicate])
     renderer.processPartitionUploads(Infinity)
     const partitionBytes = positions.byteLength + textureUv.byteLength + indices.byteLength
     assert.strictEqual(renderer.partitionBytes, partitionBytes)
@@ -1278,7 +1359,7 @@ function testProjectionEnvelope() {
   }
 }
 
-function testUploadBudget() {
+async function testUploadBudget() {
   const {UploadBudget, GlSubmission} = require('../../adapters/webgl/gl_allocation')
   for (const limits of [[0, 8], [128, 0], [Infinity, 8], [128, 1.5]]) {
     assert.throws(() => new UploadBudget(...limits), /positive integers/)
@@ -1329,18 +1410,27 @@ function testUploadBudget() {
     assert(renderer.overlayBuffer && renderer.uploadedIndices === indices)
 
     const geometry = renderer.geometry.get(draws[0].geometryKey)
-    const cells = Array.from({length: 8}, (_, i) => ({key: 'part-' + i}))
-    const cpuLease = renderer.resourceLedger.reserve('partition-output', 528)
-    cpuLease.mark('resident'); renderer.partitionCpuBytes += 528
-    geometry.partitionPending = new Set(cells.map(cell => cell.key))
-    renderer.partitionUploads.push({geometry, cells, cpuLease, cpuBytes: 528, releaseMesh() {},
-      generation: renderer.partitionGeneration, parts: cells.map(cell => ({cell, positions, uv, indices}))})
-    for (let i = 0; i < 12; ++i) {
-      renderer.render()
-      assert(renderer.partitionBytes + renderer.partitionCpuBytes <= 600)
+    const cells = Array.from({length: 8}, (_, i) => ({key: 'part-' + i,
+      bounds: {minimumU:0,maximumU:1,minimumV:0,maximumV:1}}))
+    renderer.options.createPartitionPlanTask = (id, wanted) => ({
+      promise: Promise.resolve(wanted.map(cell => ({key:cell.key,bytes:66}))), cancel() {}})
+    renderer.options.createPartitionTask = (id, wanted, source, maximumBytes) => {
+      assert(renderer.resourceLedger.stats().owners['partition-gpu'].reserved >= maximumBytes,
+        'Partition producer started without its GPU capacity')
+      return {promise: Promise.resolve(wanted.map(cell => ({cell,positions,uv,indices}))), cancel() {}}
     }
+    renderer.textures.frontierKeys = new Set(cells.map(cell => cell.key))
+    renderer.requestPartitionSet(geometry, cells)
+    await waitUntil('A jointly admitted partition prefix did not progress', () => {
+      // Normal imagery presentation reasserts demand when upload receipts
+      // change capacity. Height mode needs that demand supplied by this fixture.
+      renderer.requestPartitionSet(geometry, cells)
+      renderer.render()
+      assert(renderer.partitionBytes + renderer.partitionCpuBytes + renderer.partitionReservedBytes <= 600)
+      return geometry.partitions.size === 8
+    })
     assert.strictEqual(geometry.partitions.size, 8,
-      'A partition prefix that fits was rejected because the whole GPU output did not fit')
+      'Joint CPU/GPU admission failed to progress through affordable prefixes')
     assert.strictEqual(renderer.partitionCpuBytes, 0)
     assert.strictEqual(renderer.partitionUploads.length, 0)
     assert.strictEqual(renderer.partitionReservedBytes, 0)
@@ -1551,12 +1641,8 @@ function testAsynchronousUploads() {
     assert.strictEqual(renderer.geometry.reservedBytes, 0)
     assert(renderer.geometry.has('mesh:1'))
     const geometry = renderer.geometry.get('mesh:1'), cell = {key: 'retired-cell'}
-    geometry.partitionPending = new Set([cell.key])
-    const cpuLease = renderer.resourceLedger.reserve('partition-output', 66)
-    cpuLease.mark('resident'); renderer.partitionCpuBytes += 66
-    renderer.partitionUploads.push({geometry, cells: [cell], generation: renderer.partitionGeneration,
-      cpuLease, cpuBytes: 66,
-      parts: [{cell, positions: new Float32Array(9), uv: new Float32Array(6), indices: new Uint16Array([0,1,2])}]})
+    stagePartitionJob(renderer, geometry, [cell],
+      [{cell, positions: new Float32Array(9), uv: new Float32Array(6), indices: new Uint16Array([0,1,2])}])
     nextFrame()
     assert.strictEqual(renderer.partitionReservedBytes, 66)
     assert.strictEqual(renderer.partitionBytes, 0)
@@ -1776,10 +1862,11 @@ async function main() {
   testSubmittedSurfaceClipping()
   testProjectionEnvelope()
   testStandaloneGeometryAdmission()
-  testUploadBudget()
+  await testUploadBudget()
   testAsynchronousUploads()
   testGlAllocationAndSubmission()
   await testPartitionPriorityAndCancellation()
+  await testPartitionOutputAdmission()
   await testWorkerFinePresentationContinuity()
   await testWorkerFinePresentationContinuity(true)
   await testWorkerFinePresentationContinuity(true, true)

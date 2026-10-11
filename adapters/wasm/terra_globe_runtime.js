@@ -388,6 +388,22 @@ class TerraGlobeRuntime {
     this.budget = common.deriveFrameBudget(viewport, {}, this.frameQuality)
     this.canvas.width = this.budget.physicalWidth
     this.canvas.height = this.budget.physicalHeight
+    const partitionTask = (planning, resourceId, cells, geometry, maximumBytes) => {
+      let task, cancelled = false
+      const method = planning ? 'createPartitionPlanTask' : 'createPartitionTask'
+      const local = () => {
+        task = surfacePlan[method](geometry.model, cells, maximumBytes)
+        return task.run()
+      }
+      const retired = this.abi.generation !== undefined &&
+        (geometry.key !== `mesh:${this.abi.generation}:${resourceId}` ||
+          !this.meshFrames.resources.has(resourceId))
+      const promise = retired ? local() : (() => {
+        task = this.abi[method](resourceId, cells, maximumBytes)
+        return task.promise.then(parts => cancelled ? null : parts || local())
+      })()
+      return {promise, cancel: () => { cancelled = true; task.cancel() }}
+    }
     const rendererOptions = {
       resourceLedger: this.resourceLedger,
       additionalResourceBytes: this.recordCache.maximumBytes,
@@ -405,22 +421,10 @@ class TerraGlobeRuntime {
       onSurfaceSubmitted: (surface, partial) => {
         if (partial) this.meshReceipts.retain(surface.frame.sequence, surface.draws)
       },
+      createPartitionPlanTask: this.workerEnabled
+        ? (id, cells, geometry) => partitionTask(true, id, cells, geometry) : null,
       createPartitionTask: this.workerEnabled
-        ? (resourceId, cells, geometry, maximumBytes) => {
-          let task, cancelled = false
-          const local = () => {
-            task = surfacePlan.createPartitionTask(geometry.model, cells, maximumBytes)
-            return task.run()
-          }
-          const retired = this.abi.generation !== undefined &&
-            (geometry.key !== `mesh:${this.abi.generation}:${resourceId}` ||
-              !this.meshFrames.resources.has(resourceId))
-          const promise = retired ? local() : (() => {
-            task = this.abi.createPartitionTask(resourceId, cells, maximumBytes)
-            return task.promise.then(parts => cancelled ? null : parts || local())
-          })()
-          return {promise, cancel: () => { cancelled = true; task.cancel() }}
-        } : null,
+        ? (id, cells, geometry, maximumBytes) => partitionTask(false, id, cells, geometry, maximumBytes) : null,
       planImagery: (draws, measure, options) => this.abi && this.abi.imageryLayout && !this.abi.isWorker
         ? this.abi.planImagery(draws, measure, options) : null,
       requestRender: () => this.scheduleRender(),

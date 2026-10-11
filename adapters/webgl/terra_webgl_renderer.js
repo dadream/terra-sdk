@@ -2,6 +2,7 @@ const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store
 const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const { OutputTransaction } = require('../../sdk/js/resources/output_transaction')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
 const { bindReplacementPlan } = require('../../sdk/js/terrain/surface_replacement')
 const { renderedSurface } = require('../../sdk/js/terrain/rendered_surface')
@@ -1310,45 +1311,74 @@ class TerraWebGlRenderer {
       this.partitionQueue.push(Object.assign({}, job, { cells: job.cells.slice(count) }))
       job.cells = job.cells.slice(0, count)
     }
-    const maximum = Math.floor(this.partitionCapacityBytes / 3)
-    this.prunePartitions(maximum, this.partitionCapacityBytes, job)
-    const allowance = Math.max(0, Math.min(maximum, this.partitionCapacityBytes -
-      this.partitionBytes - this.partitionReservedBytes - this.partitionCpuBytes))
-    job.cpuLease = allowance && this.resourceLedger.reserve('partition-output', allowance)
-    if (!job.cpuLease) { this.blockPartitionJob(job); return }
-    job.cpuBytes = allowance
     job.releaseMesh = holdMeshes([job.geometry.resource])
-    this.partitionCpuBytes += allowance
+    job.owner = this.geometry.entries.get(job.geometry.key)
     job.startedAt = monotonicNow()
     recordTiming(this.performanceStats.partitionQueueWait, job.startedAt - job.cells[0].queuedAt)
     this.partitionActive = job
-    const prepare = () => {
-      if (job.cancelled || job.generation !== this.partitionGeneration ||
-          !this.geometryPinnedKeys.has(job.geometry.key)) return null
-      const task = this.options.createPartitionTask && job.geometry.resourceId
-        ? this.options.createPartitionTask(job.geometry.resourceId, job.cells, job.geometry, allowance)
-        : surfacePlan.createPartitionTask(job.geometry.model, job.cells, allowance)
+    const valid = () => !job.cancelled && job.generation === this.partitionGeneration &&
+      this.geometryPinnedKeys.has(job.geometry.key) && this.geometry.entries.get(job.geometry.key) === job.owner
+    const run = planning => {
+      const method = planning ? 'createPartitionPlanTask' : 'createPartitionTask'
+      const task = this.options[method] && job.geometry.resourceId
+        ? this.options[method](job.geometry.resourceId, job.cells, job.geometry, job.cpuBytes)
+        : surfacePlan[method](job.geometry.model, job.cells, job.cpuBytes)
       job.cancel = () => task.cancel()
       return task.promise || task.run()
     }
-    // A single bounded job is in flight. Its results are immutable per mesh and
-    // tile; a newer camera may safely reuse them without accepting an old frame.
-    Promise.resolve().then(prepare).then(parts => {
-      if (job.cancelled) return
+    // First price immutable UV topology, without allocating output arrays.
+    // Then admit CPU and GPU payload together, including shared-ledger pressure.
+    Promise.resolve().then(() => valid() ? run(true) : null).then(plan => {
+      if (!valid() || !plan) return null
+      invariant(Array.isArray(plan) && plan.length === job.cells.length && plan.every((item, i) =>
+        item.key === job.cells[i].key && Number.isSafeInteger(item.bytes) && item.bytes >= 0),
+      'Invalid partition output plan')
+      let count = plan.length, bytes = plan.reduce((n, item) => n + item.bytes, 0)
+      while (count) {
+        if (2 * bytes <= this.partitionCapacityBytes) {
+          this.prunePartitions(2 * bytes, this.partitionCapacityBytes, job)
+          if (this.partitionBytes + this.partitionReservedBytes + this.partitionCpuBytes + 2 * bytes <= this.partitionCapacityBytes)
+            job.output = OutputTransaction.reserve(this.resourceLedger, bytes, bytes,
+              'partition-output', 'partition-gpu', [job.owner.lease])
+          if (job.output) break
+        }
+        bytes -= plan[--count].bytes
+      }
+      if (!job.output) { job.blocked = true; return null }
+      if (count < job.cells.length) this.partitionQueue.unshift({geometry: job.geometry,
+        generation: job.generation, cells: job.cells.slice(count)})
+      job.cells = job.cells.slice(0, count)
+      job.outputPlan = new Map(plan.slice(0, count).filter(item => item.bytes).map(item => [item.key, item.bytes]))
+      job.cpuBytes = bytes
+      this.partitionCpuBytes += bytes
+      this.partitionReservedBytes += bytes
+      return run(false)
+    }).then(parts => {
+      if (!valid()) return
       if (!parts) {
-        job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
+        if (!job.blocked) job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
         return
       }
       if (parts.limited) { job.blocked = true; return }
-      const bytes = parts.reduce((n, part) => n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0)
-      invariant(bytes <= allowance, 'Partition producer exceeded its output credit')
-      this.resizePartitionInput(job, bytes)
-      job.cpuLease.mark('resident')
-      if (job.generation === this.partitionGeneration &&
-          this.geometry.values().includes(job.geometry)) {
-        job.queued = true
-        this.partitionUploads.push(Object.assign(job, { parts }))
+      invariant(Array.isArray(parts), 'Invalid partition output')
+      const expected = new Map(job.outputPlan)
+      for (const part of parts) {
+        invariant(part.cell && expected.get(part.cell.key) === partitionByteSize(part),
+          'Partition output differs from its admitted plan')
+        expected.delete(part.cell.key)
       }
+      invariant(!expected.size, 'Partition output omitted an admitted cell')
+      if (!parts.length) {
+        // A proven empty intersection needs no GL submission or upload slot.
+        job.cells.forEach(cell => {
+          job.geometry.partitions.set(cell.key, {vertexCount: 0, indexCount: 0, byteSize: 0})
+          job.geometry.partitionPending.delete(cell.key)
+        })
+        return
+      }
+      job.output.input.mark('resident')
+      job.queued = true
+      this.partitionUploads.push(Object.assign(job, {parts}))
     }).catch(error => {
       if (job.cancelled) return
       job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
@@ -1376,17 +1406,19 @@ class TerraWebGlRenderer {
   }
 
   resizePartitionInput(job, bytes) {
-    if (!job.cpuLease) return
     this.partitionCpuBytes += bytes - job.cpuBytes
     job.cpuBytes = bytes
-    invariant(job.cpuLease.resize(bytes), 'Partition output reservation expired')
+    invariant(job.output.input.resize(bytes), 'Partition output reservation expired')
   }
 
   releasePartitionInput(job) {
-    if (!job.cpuLease) return
-    this.partitionCpuBytes -= job.cpuBytes
-    job.cpuLease.release(); job.cpuLease = null; job.cpuBytes = 0
-    job.releaseMesh()
+    if (job.output) {
+      this.partitionCpuBytes -= job.cpuBytes
+      this.partitionReservedBytes -= job.output.output.bytes
+      job.output.release(); job.output = null; job.cpuBytes = 0
+    }
+    if (job.releaseMesh) { job.releaseMesh(); job.releaseMesh = null }
+    job.outputPlan = null
     job.parts = null
   }
 
@@ -1394,7 +1426,7 @@ class TerraWebGlRenderer {
     const job = this.partitionActive
     if (!job || job.cancelled || geometry && job.geometry !== geometry) return
     job.cancelled = true
-    if (job.cpuLease) job.cpuLease.mark('retired')
+    if (job.output) job.output.retire()
     job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
     if (job.cancel) job.cancel()
   }
@@ -1455,30 +1487,19 @@ class TerraWebGlRenderer {
       if (!parts.length) {
         this.partitionUploads.unshift(job); this.requestRender(); break
       }
-      const budget = this.partitionCapacityBytes
-      let allocation
-      while (parts.length) {
-        this.prunePartitions(bytes, budget, job)
-        allocation = this.partitionBytes + this.partitionReservedBytes + this.partitionCpuBytes + bytes <= budget &&
-          this.resourceLedger.reserve('partition-gpu', bytes, [], [owner.lease])
-        if (allocation) break
-        const size = partitionByteSize(parts.pop())
-        bytes -= size; objects -= size ? 3 : 0
-      }
-      if (!allocation) {
-        this.releasePartitionInput(job)
-        this.blockPartitionJob(job)
-        continue
-      }
+      invariant(job.output && job.output.output.bytes >= bytes, 'Partition GPU output was not admitted')
+      const allocation = job.output.takeOutput(bytes)
       const gl = this.gl
       const pending = geometry.partitionPending
       const valid = () => !this.destroyed && !this.contextLost && job.generation === this.partitionGeneration &&
         geometry.partitionPending === pending && this.geometry.entries.get(geometry.key) === owner
       const clear = () => job.cells.forEach(cell => pending.delete(cell.key))
-      this.partitionReservedBytes += bytes
       let reserved = true
-      const release = () => {
-        if (reserved) { reserved = false; this.partitionReservedBytes -= bytes; allocation.release() }
+      const release = (retry = false) => {
+        if (!reserved) return
+        reserved = false
+        if (retry) job.output.returnOutput(allocation)
+        else { this.partitionReservedBytes -= bytes; allocation.release() }
       }
       this.stageResources('partition', {bytes, objects}, resources => {
         const uploaded = []
@@ -1498,7 +1519,7 @@ class TerraWebGlRenderer {
         if (!valid()) { release(); clear(); this.releasePartitionInput(job); return false }
         const actual = uploaded.reduce((n, item) => n + item.asset.byteSize, 0)
         if (this.partitionBytes + actual > this.partitionCapacityBytes) {
-          release(); this.partitionUploads.unshift(job); return false
+          release(true); this.partitionUploads.unshift(job); return false
         }
         uploaded.forEach(({key, asset}) => {
           this.releasePartition(geometry, key)
@@ -1528,9 +1549,8 @@ class TerraWebGlRenderer {
           this.performanceStats.partitionBuilds += uploaded.length ? 1 : 0
         }
       }, () => {
-        release()
-        if (valid()) this.partitionUploads.unshift(job)
-        else { clear(); this.releasePartitionInput(job) }
+        if (valid()) { release(true); this.partitionUploads.unshift(job) }
+        else { release(); clear(); this.releasePartitionInput(job) }
       })
       // Keep one partition job admitted at a time until its byte charge commits.
       break

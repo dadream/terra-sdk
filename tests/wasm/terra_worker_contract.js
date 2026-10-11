@@ -38,7 +38,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v10', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v11', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const verifyRetention = require('./mesh_retention_contract')
     await verifyRetention(oracle, false)
@@ -190,6 +190,14 @@ async function main() {
       { key: 'right', bounds: { minimumU: 0.5, maximumU: 1, minimumV: 0, maximumV: 1 } }
     ]
     const expectedParts = surfacePlan.partitionSurface(resource.model, cells)
+    const costs = await client.createPartitionPlanTask(resource.resourceId, cells).promise
+    assert.deepStrictEqual(costs, cells.map(cell => {
+      const part = expectedParts.find(part => part.cell.key === cell.key)
+      return {key: cell.key, bytes: part ? part.positions.byteLength + part.uv.byteLength + part.indices.byteLength : 0}
+    }), 'Worker cost-only plan differs from actual immutable output')
+    const cancelledPlan = client.createPartitionPlanTask(resource.resourceId, cells)
+    cancelledPlan.cancel()
+    assert.strictEqual(await cancelledPlan.promise, null, 'Cancelled cost plan was published')
     const requiredBytes = expectedParts.reduce((n, part) => n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0)
     assert.deepStrictEqual(await client.createPartitionTask(resource.resourceId, cells, requiredBytes - 1).promise,
       {limited: true, requiredBytes}, 'Worker allocated output beyond the receiver credit')

@@ -168,9 +168,15 @@ class TerrainWorkerClient {
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
   createPartitionTask(resourceId, cells, maximumBytes) {
     common.invariant(Number.isSafeInteger(maximumBytes) && maximumBytes >= 0, 'Partition output credit is required')
+    return this.partitionTask({type: 'partition', resourceId, cells, maximumBytes})
+  }
+  createPartitionPlanTask(resourceId, cells) {
+    return this.partitionTask({type: 'partition-plan', resourceId, cells})
+  }
+  partitionTask(message) {
     const id = this.nextId
     let cancelled = false
-    const promise = this.send({ type: 'partition', resourceId, cells, maximumBytes })
+    const promise = this.send(message)
       .then(result => cancelled || result && result.superseded ? null : result)
     return {promise, cancel: () => {
       cancelled = true

@@ -52,7 +52,7 @@ must contain no `warning:` match.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v10` initialization handshake, including finite
+  ends require the `terra.worker.v11` initialization handshake, including finite
   mesh-copy and partition-output credits, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
   this JavaScript protocol is independent of C ABI 16.
@@ -342,3 +342,30 @@ metadata validation, proof rebasing, and allocator/host scheduling are not cover
 by a hard elapsed-time deadline. The first sweep still reserves complete-cut
 workspace; this change does not replace local dependencies or downstream output
 admission.
+
+
+### Joint partition output admission (ABI 16 / Worker v11)
+
+Worker v11 adds `partition-plan`: a cancellable, resumable cost-only request
+against immutable mesh content. It returns exact per-cell output payload sizes;
+it does not allocate output position/UV/index arrays. The host admits CPU output
+and its GPU destination in one ledger transaction before sending `partition` with
+that exact credit. Host and Worker must both use v11; the C ABI remains 16.
+
+Admission selects an affordable prefix of at most eight same-priority cells and
+keeps the suffix queued. The producer no longer rejects an individually affordable
+cell solely because it exceeds one third of the local partition cache. The overall
+imagery planning policy and all capacity/precision limits remain unchanged.
+Each result must match its admitted cell identity and byte count. Proven empty
+intersections complete without waiting for a GPU upload batch.
+
+GPU staging consumes previously reserved destination credit. Allocation failure
+returns that credit to the same job for retry; cancellation cannot refund an
+active producer or submitted upload before its completion/rollback receipt.
+Unavailable capacity parks demand until its admission revision changes.
+
+This closes the UV-partition producer/upload transaction only. Native group
+production still needs admission covering necessary GPU geometry, UV outputs and
+derived models before materialization. Cost-planning metadata, cached clipping
+topology and other untracked temporary allocations remain outside this payload
+transaction; it is not a process-memory or driver-residency guarantee.

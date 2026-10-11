@@ -2639,3 +2639,96 @@ found no remaining test-owned browser, client, container, profile or temporary
 display; the manual service remains active with linger. No deployment was made to
 server 49. Source hashes, gate logs, profiles and online/cleanup observations are
 in `viewer_verify_output/boundary_steps_20261011/`.
+
+
+## Joint partition output admission (2026-10-11)
+
+Worker v11 adds `partition-plan`: a cancellable, resumable cost-only request
+against immutable mesh content. It returns exact per-cell output payload sizes;
+it does not allocate output position/UV/index arrays. The host admits CPU output
+and its GPU destination in one ledger transaction before sending `partition` with
+that exact credit. Host and Worker must both use v11; the C ABI remains 16.
+
+Admission selects an affordable prefix of at most eight same-priority cells and
+keeps the suffix queued. The producer no longer rejects an individually affordable
+cell solely because it exceeds one third of the local partition cache. The overall
+imagery planning policy and all capacity/precision limits remain unchanged.
+Each result must match its admitted cell identity and byte count. Proven empty
+intersections complete without waiting for a GPU upload batch.
+
+GPU staging consumes previously reserved destination credit. Allocation failure
+returns that credit to the same job for retry; cancellation cannot refund an
+active producer or submitted upload before its completion/rollback receipt.
+Unavailable capacity parks demand until its admission revision changes.
+
+This closes the UV-partition producer/upload transaction only. Native group
+production still needs admission covering necessary GPU geometry, UV outputs and
+derived models before materialization. Cost-planning metadata, cached clipping
+topology and other untracked temporary allocations remain outside this payload
+transaction; it is not a process-memory or driver-residency guarantee.
+
+
+The renderer's new per-cell cost phase and `sdk/js/resources/output_transaction`
+reserve the producer/destination pair atomically. Destination children claimed by
+an in-flight upload remain independently owned even if the parent transaction is
+retired. Successful batches transfer their credit to resident GL partitions;
+remaining CPU arrays and destination credit stay with the job. No second ledger
+admission is required after successful production.
+
+Deterministic contracts cover CPU-only capacity refusal, no retry while capacity
+is unchanged, resumption after release, a competitor unable to steal the GPU
+reservation, per-cell identity validation despite equal total bytes, and empty
+intersections. Eight target cells progress under a 600-byte local partition limit
+while upload batches are limited to 70 bytes and three objects. Cancellation is
+covered during planning and production; allocation rollback retains destination
+credit, and late GPU completion is covered after Worker reset. Worker cost-only
+work yields to display receipts and is cancelled by explicit cancellation or
+dataset replacement. The real-Wasm Worker contract compares planned cell bytes
+with actual immutable output and rejects cancelled plans.
+
+The tight-budget fixture applies its shared limit after renderer initialization,
+which normally derives the aggregate envelope. Its height-mode driver reasserts
+imagery demand on capacity changes, as the production imagery presentation path
+does. Earlier fixture failures are retained under
+`viewer_verify_output/partition_outputs_20261011/`; no timeout, package ceiling,
+precision target or resource limit was relaxed.
+
+
+The full baseline and SDK release gates passed: 16 baseline CTests, 28 SDK
+tests, desktop viewer/nav3d startup and interaction, and 181 browser checks in
+197.799 seconds, with no compiler warnings. Wasm remains 183,860 bytes with
+SHA-256 `4469edde2f4e2fbf42ba70fd4e0ced428c06a27777cfecaf0b07610ede69043d`.
+The 38-module Mini Program graph plus Wasm is 517,195 bytes, leaving 7,093 bytes
+under the unchanged 512 KiB gate. The local service on 18766 serves matching
+browser, Worker v11 and Wasm artifacts; source hashes were checked after gates.
+
+The actual Tianditu roam/flight/oblique replay observed 45 cost-planning starts
+and 40 producers. Every observed producer held exact CPU and GPU destination
+credit before allocating output; 36 completed and four were cancelled. The
+largest admitted producer payload was 31,872 bytes. All 280 managed-payload
+samples stayed within 176,160,768 bytes, with a high-water of 176,160,506 bytes;
+final producer/upload reservations were zero. This ledger excludes the previously
+listed temporary, derived, network and driver allocations.
+
+The three trajectories published 25/4/13 terrain models with no blank/missing
+state samples. Native admission observed 68 plans, 67 credited materializations,
+44 boundary tasks, 21 identity materializations and one deliberate capacity
+refusal. Partial native group selection and persistent proof reuse were not
+triggered by this online run; their real-Wasm contracts remain the evidence.
+After stopping, selection caught up in 1.646s and imagery then took 14.605s to
+reach 1.16031px. Terrain remained budget-limited.
+
+Input-to-submit P95 was 68.6/34.9/52.6ms. The flight maximum was 916.7ms and GPU
+completion observation reached 913.6ms. This run therefore does not establish
+industrial smoothness or a speedup; different adaptive work, software GL, host
+scheduling and network conditions prevent causal comparison with the preceding
+run. The final screenshot was inspected for rendered coverage, not used as a
+proof of continuous pixel coverage, hardware performance or hiking clearance.
+Window timings recorded 28 known terrain HTTP errors among 662 requests and no
+known imagery HTTP errors among 345 requests (ten unknown statuses).
+
+Control-plane cleanup found no test-owned browser, client, container, profile or
+temporary display; the manual background service remains active with linger.
+No deployment was made to server 49. Gate logs, earlier fixture observations,
+source hashes, online reports, the screenshot and cleanup proof are retained in
+`viewer_verify_output/partition_outputs_20261011/`. P0–P4 remain in progress.

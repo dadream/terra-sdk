@@ -188,6 +188,11 @@ plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
   assert.deepStrictEqual(await plan.createPartitionTask(big, bigCells).run(), first,
     'Resuming partition work changed its final topology')
   const before=plan.partitionCacheStats()
+  const outputPlan = await plan.createPartitionPlanTask(big,bigCells).run()
+  assert.deepStrictEqual(outputPlan, bigCells.map(cell => ({key:cell.key,
+    bytes:first.filter(part=>part.cell.key===cell.key).reduce((n,part)=>
+      n+part.positions.byteLength+part.uv.byteLength+part.indices.byteLength,0)})),
+  'Cost-only planning differs from actual CPU/GPU output')
   const again=await plan.partitionSurfaceAsync(big,bigCells)
   assert.deepStrictEqual(again,first,'Cached UV topology changed the geometry')
   assert(plan.partitionCacheStats().hits>before.hits,'Repeated partitions did not reuse their topology')

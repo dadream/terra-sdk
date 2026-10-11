@@ -730,6 +730,15 @@ function* partitionCost(surface, cells) {
   }
   return bytes
 }
+function* partitionPlanSteps(surface, cells) {
+  const plan = []
+  for (const cell of cells) {
+    plan.push({key: cell.key, bytes: yield* partitionCost(surface, [cell])})
+    yield
+  }
+  return plan
+}
+function createPartitionPlanTask(surface, cells) { return new CooperativeTask(partitionPlanSteps(surface, cells)) }
 function partitionByteEstimate(surface, cells) { return drain(partitionCost(surface, cells)) }
 function* fitPartitionSteps(initial, options, modelFor) {
   if (!(options.maximumPartitionBytes > 0)) return initial
@@ -827,4 +836,4 @@ async function fitImageryPartitionBudgetAsync(initial, options, modelFor, yieldW
   return runAsync(fitPartitionSteps(initial, options, modelFor), yieldWork)
 }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, createPartitionTask, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }
+module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, createPartitionPlanTask, createPartitionTask, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }
