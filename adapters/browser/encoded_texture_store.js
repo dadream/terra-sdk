@@ -1,7 +1,7 @@
 const { TextureStore, textureByteSize } = require('../webgl/texture_store')
 
-// Keep recoverable encoded content with each GPU asset. Decoded bitmaps belong
-// only to initial staging or one bounded context-recovery task.
+// Network completion publishes encoded content. One decode lane feeds the
+// bounded GPU upload batch; each stage holds its pixels through its receipt.
 class EncodedTextureStore extends TextureStore {
   constructor(renderer, options) {
     super(renderer, options)
@@ -26,8 +26,9 @@ class EncodedTextureStore extends TextureStore {
 
   requestBytes() {
     // Stream chunks and the resulting Blob may coexist until body assembly
-    // ends. Reserve both, the decoder output and the GPU destination first.
-    return textureByteSize(this.tileSize, this.tileSize) + this.decodeBytes + this.encodedLimit * 2
+    // ends. Reserve both and the GPU destination first; decoding has separate
+    // admission when the upload lane can consume this image.
+    return textureByteSize(this.tileSize, this.tileSize) + this.encodedLimit * 2
   }
 
   assetBytes(asset) {
@@ -68,14 +69,7 @@ class EncodedTextureStore extends TextureStore {
         reader.releaseLock()
       }
       return new Blob(chunks, {type: response.headers.get('content-type') || ''})
-    }).then(async blob => {
-      const image = this.validateImage(await createImageBitmap(blob), tileSize)
-      if (controller.signal.aborted) {
-        image.close()
-        throw Object.assign(new Error('Texture request cancelled'), {name: 'AbortError'})
-      }
-      return {blob, image, texture: null, width: image.width, height: image.height, url}
-    }).catch(error => {
+    }).then(blob => ({blob, image: null, texture: null, width: tileSize, height: tileSize, url})).catch(error => {
       if (timedOut) throw new Error('Texture image request timed out')
       throw error
     }).finally(() => clearTimeout(timer))
@@ -88,6 +82,25 @@ class EncodedTextureStore extends TextureStore {
     asset.image.close()
     asset.image = null
     this.cache.resize(key, this.assetBytes(asset), entry)
+    this.uploadingAsset(key, entry)
+  }
+
+  uploadingAsset(key, entry) {
+    // The accepted upload has its own cache hold. Decode one next image while
+    // that GPU batch runs; a rejected upload keeps the ready slot occupied.
+    if (this.preparing && this.preparing.entry === entry) this.finishPreparation(this.preparing)
+  }
+
+  cancelledAsset(key, entry) {
+    // Rejection before staging leaves the ready slot intact. Once staging has
+    // taken ownership, a cancellation receipt drops its pixels instead of
+    // leaving an untracked decoded entry behind a newer view's decode slot.
+    if (this.preparing && this.preparing.entry === entry) return
+    const asset = entry.value
+    if (asset.blob && asset.image) {
+      asset.image.close(); asset.image = null
+      this.cache.resize(key, this.assetBytes(asset), entry)
+    }
   }
 
   prepareAsset(key, entry) {
@@ -96,20 +109,20 @@ class EncodedTextureStore extends TextureStore {
     if (this.preparing || !asset.blob ||
         !this.cache.resize(key, this.assetBytes(asset) + asset.width * asset.height * 4, entry)) return false
     const release = this.cache.retain(key), generation = this.generation
-    const task = {cancelled: false}
+    const task = {key, entry, release, cancelled: false, ready: false}
     this.preparing = task
     const current = () => !task.cancelled && generation === this.generation && this.cache.entries.get(key) === entry
     task.promise = Promise.resolve().then(() => createImageBitmap(asset.blob)).then(image => {
       if (!current()) { image.close(); return }
       asset.image = this.validateImage(image, asset.width)
+      task.ready = true
     }).catch(error => {
       if (!current()) return
       const tile = this.desired.get(key) || this.renderer.presentedTextures.get(key)
       this.cache.delete(key)
       if (tile) this.requestFailed(key, tile, error, generation)
     }).finally(() => {
-      this.preparing = null
-      release()
+      if (!task.ready) this.finishPreparation(task)
       if (!this.disposed) {
         this.scheduleAdvance()
         this.renderer.requestResources()
@@ -118,8 +131,29 @@ class EncodedTextureStore extends TextureStore {
     return false
   }
 
+  finishPreparation(task) {
+    if (this.preparing === task) this.preparing = null
+    task.release()
+  }
+
+  processUploads(deadline) {
+    const keys = this.uploadKeys(), task = this.preparing
+    // An obsolete prepared image must not monopolize the lane. An in-flight
+    // GPU submission owns another hold and keeps its input until its receipt.
+    if (task && task.ready && !keys.has(task.key) && task.entry.holds === 1) {
+      const asset = task.entry.value
+      asset.image.close(); asset.image = null
+      this.cache.resize(task.key, this.assetBytes(asset), task.entry)
+      this.finishPreparation(task)
+    }
+    super.processUploads(deadline, keys)
+  }
+
   clear() {
-    if (this.preparing) this.preparing.cancelled = true
+    if (this.preparing) {
+      this.preparing.cancelled = true
+      if (this.preparing.ready) this.finishPreparation(this.preparing)
+    }
     super.clear()
   }
 
@@ -137,7 +171,8 @@ class EncodedTextureStore extends TextureStore {
     }
     result.encodedBytes = encodedBytes
     result.decodedBytes = decodedBytes
-    result.preparingImages = this.preparing ? 1 : 0
+    result.preparingImages = this.preparing && !this.preparing.ready ? 1 : 0
+    result.decodePhase = this.preparing ? this.preparing.ready ? 'upload' : 'decode' : 'idle'
     return result
   }
 }

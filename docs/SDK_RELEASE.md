@@ -911,3 +911,46 @@ public planar checks and deployed assets are verified separately.
 Test-owned resources are closed and the manual service remains running. Server
 49 is unchanged. Bounded unpublished work, terrain/texture quality allocation,
 heap stability and full P0–P4 acceptance remain open.
+
+### Bound browser decoding by GPU demand (ABI 20 unchanged)
+
+Browser globe downloads now publish encoded content without eagerly decoding.
+One decode/ready slot feeds the admitted GPU batch and overlaps the next decode
+with an accepted upload. Upload rejection retains the ready slot; cancellation
+after staging closes that input without affecting the next image. Each asset
+permits only one outstanding upload. Obsolete unsubmitted pixels close while
+their Blob remains reusable. Source changes and context recovery preserve receipt
+ownership. The imagery model, source adapters and memory/quality limits are
+unchanged; the Mini Program canvas backend does not acquire browser decoders.
+
+Evidence: `viewer_verify_output/presentation_work_20261012/`. An eight-image
+download backlog with a stalled GPU keeps only its upload input and the next
+decoded image. The former implementation fails before an upload consumer exists.
+Real WebGL2 confirms two-image overlap bounded at 524,288 decoded bytes, correct
+pixels and offline restoration with two requests total for two images. This is
+an input-payload bound at the default batch size, not a browser process-memory
+bound or proof of faster navigation. Larger configured batches retain their own
+byte/object limits.
+
+Desktop baseline (unchanged main CMake build reused), native/Wasm contracts,
+source/minified tests, release consumers and 26 public planar checks pass without
+compiler warnings. Wasm remains 188,029 bytes; core size is 523,789/524,288 bytes.
+Full release remains failed: 141/143 recorded Web checks pass, repeated-navigation
+Wasm heap grows 262,144 bytes on the second lap, and subsequent harness sections
+do not execute. No heap, quality or time threshold is relaxed.
+
+Local 18766 serves the verified final bundle. Bounded live flight and roam pass
+with zero sampled blank/missing coverage, respectively 23.15/15.71s preparation
+and 2.83/4.39s post-motion settlement. Their final imagery errors are 1.090/1.225px;
+flight starts terrain-budget limited. Software-GL camera-to-submit P95 is
+318.9/71.5ms, not a device acceptance result. Oblique fails preparation at 30.11s
+before motion: the 214-texture plan is budget-limited to 2.125px, with image
+uploads and transitions still pending. Over the last 2.1s, ready demand images
+increase from 171 to 193; sampled decoded pixels stay at or below 524,288 bytes
+in all three runs. This bounds staging but does not establish complete quality
+convergence, lack of flicker, or a controlled speedup over prior runs.
+
+All test-owned automation is stopped; the manual background service remains
+running and server 49 is unchanged. Quality/work allocation, heap stability,
+independent hiking/elevation, weak-network and real-device acceptance remain
+open; the overall P0–P4 goal is not complete.

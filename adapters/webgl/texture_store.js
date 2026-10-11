@@ -549,6 +549,8 @@ class TextureStore {
 
   assetBytes(asset) { return this.resourceBytes(asset.width, asset.height) }
   prepareAsset() { return true }
+  uploadingAsset() {}
+  cancelledAsset() {}
   uploadedAsset() {}
 
   schedule(key, tile, priority) {
@@ -692,8 +694,7 @@ class TextureStore {
     return !!(entry && entry.value.texture && !this.renderer.contextLost)
   }
 
-  processUploads(deadline) {
-    if (this.renderer.contextLost) return
+  uploadKeys() {
     const keys = new Set(this.currentRoots.keys())
     // Context recovery must restore the actual displayed cut, including fine
     // tiles retained beneath coarser planning targets. Keep uploads bounded.
@@ -702,23 +703,31 @@ class TextureStore {
       if (group.parentKey && !this.transitionGroupParents.has(group.parentKey)) return
       ;(group.allChildren || group.children).forEach((tile, key) => keys.add(key))
     })
+    return keys
+  }
+
+  processUploads(deadline, keys = this.uploadKeys()) {
+    if (this.renderer.contextLost) return
     let uploaded = false
     let pending = false
     for (const key of keys) {
       const entry = this.cache.entries.get(key)
-      if (!entry || entry.value.texture) continue
+      if (!entry || entry.value.texture || entry.value.uploading) continue
       if (monotonicNow() >= deadline) { pending = true; continue }
       if (!this.prepareAsset(key, entry)) continue
       const asset = entry.value
       const release = this.cache.retain(key)
+      asset.uploading = true
       const accepted = this.renderer.uploadTexture(asset.image, asset.width, asset.height, texture => {
+        asset.uploading = false
         if (this.cache.entries.get(key) !== entry) { release(); return false }
         asset.texture = texture
         this.uploadedAsset(key, entry)
         release()
         if (this.renderer.presentedTextures.has(key)) this.renderer.requestRender()
-      }, release)
+      }, () => { asset.uploading = false; this.cancelledAsset(key, entry); release() })
       if (accepted === false) { pending = true; break }
+      this.uploadingAsset(key, entry)
       uploaded = true
     }
     if (uploaded && !this.renderer.uploadBatch) this.advance()

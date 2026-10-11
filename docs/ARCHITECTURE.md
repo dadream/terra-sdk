@@ -4235,3 +4235,69 @@ the planar-only composition guard. Final globe contracts and public planar
 checks cover that guard separately. Service 18766 serves final verified assets;
 test clients are stopped and server 49 is unchanged. Quality/work admission and
 heap stability still prevent P0–P4 acceptance.
+
+### Decode admission follows GPU demand
+
+A bounded 30s oblique diagnosis records 287 draw submissions, 27 with identical
+GL commands. Redundant presentation is real but is not the majority of this
+trace. The earlier oblique failure also retained 7,864,320 decoded image bytes
+behind GPU work. Network completion still decoded all admitted images, even
+though the renderer normally uploaded one 256-square image per 512 KiB batch.
+Encoded residency alone did not bound the decoded backlog.
+
+`EncodedTextureStore` now publishes only a Blob and its descriptor dimensions
+when a request completes. Request credit covers bounded body assembly and the
+GPU destination. The renderer's current upload keys decide which encoded image
+may obtain pixel credit; one decode/ready slot feeds the existing bounded upload
+batch. Successful staging transfers the input hold to the GPU submission, allowing
+one next decoder to overlap that submission. Upload rejection keeps the ready slot
+occupied. Thus decoded backlog follows the actual upload batch plus one next
+image, rather than network concurrency or the entire frontier. The default batch
+fits one 256-square mipmapped texture, so steady staging is at most two 256-square
+bitmaps (512 KiB), with retired work still explicitly charged until its receipt.
+Configured larger batches remain bounded by their own upload byte/object limits;
+this is not an unconditional two-image bound for arbitrary configuration.
+
+Each image has one outstanding upload. Repeated resource wakes skip it until its
+receipt; otherwise a rejected duplicate attempt could release the original
+submission's pixels. Cancelling an accepted upload closes its bitmap and keeps
+the Blob for another bounded decode, without closing the next ready image.
+An immediate admission rejection keeps that next image's ready slot instead.
+
+The same path restores encoded images after context loss. Leaving a view closes
+an unsubmitted prepared bitmap when its key leaves upload demand, retaining the
+encoded content for reuse. Source change and destruction keep active decoders and
+submitted uploads charged until completion/cancellation; late results cannot own
+new-generation content. Invalid dimensions and decode failures enter the existing
+retry policy. No extra request queue, imagery tree, polling loop, relaxed quality
+threshold or larger cache is introduced. A native browser decoder cannot be
+forcibly interrupted; cancelling its demand does not pretend to free its memory.
+The 15s request timeout now covers fetching/body reading; it is not a decode-time
+guarantee.
+
+Regression evidence is under `viewer_verify_output/presentation_work_20261012/`.
+The former implementation fails the download-without-upload-consumer assertion.
+Deterministic tests fill eight encoded entries, stall the GPU, and verify that
+only its input plus the next image has decoded pixels; they cover offline reuse,
+source/descriptor replacement, bad dimensions, cancellation and cleanup. The
+real WebGL fixture uses two independently demanded meshes, retains its upload
+fence deliberately, and checks bounded overlap, orientation and offline recovery.
+Its first draft incorrectly gave the second texture no matching mesh demand;
+that fixture failure is preserved separately, not reported as SDK acceptance.
+
+Final source/minified, native/Wasm, desktop baseline and 26 public planar checks
+pass without compiler warnings. The real PNG fixture peaks at 524,288 decoded
+bytes and restores both images offline, preserving orientation. Full release
+still fails (141/143 recorded Web checks): the second repeated-navigation lap
+grows Wasm memory by 262,144 bytes, so later harness sections do not execute.
+
+After local deployment, flight/roam pass bounded scene checks with no sampled
+blank or missing coverage and 2.83/4.39s post-motion settlement. Initial preparation
+still takes 23.15/15.71s; flight initially reports a terrain budget limit. Oblique
+fails the unchanged 30s preparation deadline before motion: its 214-image plan
+reaches only 2.125px, and available demand images continue rising 171 to 193 over
+the last 2.1s. Every scene samples at most 524,288 decoded bytes. The remaining
+problem therefore includes quality/capacity allocation and GPU/display progress,
+not just decoded backlog. The software-GL runs do not prove a controlled speedup
+or industrial frame latency. Service 18766 serves final assets, test automation is
+closed, and server 49 is unchanged. P0–P4 remain incomplete.

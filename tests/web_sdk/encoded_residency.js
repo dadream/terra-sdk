@@ -9,7 +9,8 @@ window.verifyEncodedResidency = async function (sdk) {
   const blob = await new Promise(resolve => source.toBlob(resolve, 'image/png'))
   const gl = canvas.getContext('webgl2', {antialias: false})
   const lose = gl.getExtension('WEBGL_lose_context')
-  let renderer, requests = 0, frameBuffer
+  let renderer, requests = 0, frameBuffer, maximumDecodedBytes = 0
+  const clientWait = gl.clientWaitSync.bind(gl)
   const require = (value, message) => { if (!value) throw Error(message) }
   const until = async (predicate, message) => {
     const deadline = performance.now() + 10000
@@ -20,6 +21,11 @@ window.verifyEncodedResidency = async function (sdk) {
     throw Error(message)
   }
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, key = '0/0/0/0'
+  const second = {...tile, column: 1}, secondKey = '0/0/0/1'
+  const pump = () => {
+    renderer.render(false)
+    maximumDecodedBytes = Math.max(maximumDecodedBytes, renderer.textures.stats().decodedBytes)
+  }
   const read = texture => {
     frameBuffer = gl.createFramebuffer()
     gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuffer)
@@ -43,30 +49,44 @@ window.verifyEncodedResidency = async function (sdk) {
     require(store instanceof sdk.testEncoded.EncodedTextureStore, 'Browser factory bypassed encoded residency')
     renderer.setMeshFrame({sequence: 1, coverageComplete: true,
       projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), cameraPosition: [0,0,2]},
-    [{resourceId: 1, flags: 0, key: {level: 0, i: 0, j: 0, k: 0}, fragment: 0,
-      texture: tile, origin: [0,0,0], firstIndex: 0, indexCount: 4, vertexCount: 4}],
-    new Map([[1, {resourceId: 1,
-      positions: new Float32Array([-1,-1,0,1,-1,0,-1,1,0,1,1,0]),
-      textureUv: new Float32Array([0,0,1,0,0,1,1,1])}]]), new Uint16Array([1,0,3,2]), {modelRevision: 1})
-    store.sync([{texture: tile}], [])
-    await until(() => { renderer.render(false); return store.gpuReady(key) }, 'PNG did not reach GPU')
+    [tile,second].map((texture,i) => ({resourceId: i+1, flags: 0, key: {level: 0, i, j: 0, k: 0}, fragment: 0,
+      texture, origin: [0,0,0], firstIndex: 0, indexCount: 4, vertexCount: 4})),
+    new Map([0,1].map(i => [i+1, {resourceId: i+1,
+      positions: new Float32Array([i-1,-1,0,i,-1,0,i-1,1,0,i,1,0]),
+      textureUv: new Float32Array([0,0,1,0,0,1,1,1])}])), new Uint16Array([1,0,3,2]), {modelRevision: 1})
+    store.sync([{texture: tile}, {texture: second}], [])
+    await until(() => store.cache.entries.size === 2, 'Encoded downloads did not complete')
+    require(store.stats().decodedBytes === 0 && !store.preparing, 'Downloads ran the decoder ahead of uploads')
+    await until(() => {
+      pump()
+      return renderer.pendingSubmission && renderer.pendingSubmission.items.some(item => item.label === 'imagery texture')
+    }, 'Image upload did not enter a GPU submission')
+    gl.clientWaitSync = () => gl.TIMEOUT_EXPIRED
+    for (let i = 0; i < 8; ++i) { pump(); await new Promise(resolve => setTimeout(resolve, 5)) }
+    require(store.stats().decodedBytes >= 262144 && store.stats().decodedBytes <= 524288,
+      'GPU upload and one next decode did not stay bounded: ' + store.stats().decodedBytes)
+    gl.clientWaitSync = clientWait
+    await until(() => { pump(); return store.gpuReady(key) && store.gpuReady(secondKey) }, 'PNG images did not reach GPU')
     const entry = store.cache.entries.get(key), bytes = entry.byteSize, pixels = read(entry.value.texture)
     require(pixels.join(',') === '240,32,16,255,16,48,224,255', 'Decoded orientation/color changed: '+pixels)
     require(!entry.value.image && entry.value.blob.size === blob.size, 'GPU receipt retained decoded pixels')
     require(bytes === 349524 + blob.size && !store.cache.reservedBytes, 'Encoded/GPU ownership differs from actual payload')
     renderer.presentedTextures.set(key,tile); store.refreshProtection()
+    renderer.presentedTextures.set(secondKey,second); store.refreshProtection()
     const fetched = requests
     renderer.options.fetchTextures = () => { ++requests; throw Error('Offline recovery must not request images') }
     lose.loseContext()
     await until(() => renderer.contextLost, 'Context loss event missing')
     lose.restoreContext()
     await until(() => !renderer.contextLost, 'Context did not restore')
-    await until(() => { renderer.render(false); return store.gpuReady(key) }, 'Encoded image did not restore')
+    await until(() => { pump(); return store.gpuReady(key) && store.gpuReady(secondKey) }, 'Encoded images did not restore')
     require(read(entry.value.texture).join(',') === pixels.join(','), 'Restored pixels changed')
     require(!entry.value.image && entry.byteSize === bytes && requests === fetched, 'Recovery retained pixels or used HTTP')
     require(gl.getError() === gl.NO_ERROR, 'Encoded recovery produced a GL error')
-    return {recovered: true, requests, encodedBytes: blob.size, residentBytes: bytes, pixels}
+    require(maximumDecodedBytes <= 524288, 'Decode/upload overlap exceeded two bitmaps')
+    return {recovered: true, requests, imageCount: 2, maximumDecodedBytes, encodedBytes: blob.size, residentBytes: bytes, pixels}
   } finally {
+    gl.clientWaitSync = clientWait
     if (frameBuffer) gl.deleteFramebuffer(frameBuffer)
     if (renderer) renderer.destroy()
     if (lose && !gl.isContextLost()) lose.loseContext()
