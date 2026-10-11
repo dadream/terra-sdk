@@ -1,3 +1,4 @@
+const {projectedViewChange} = require('./imagery_view_change')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const loader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
@@ -63,6 +64,7 @@ class TerrainWorkerHost {
   describePendingMesh() {
     const result = this.pendingMesh.result
     return {sequence: result.frame.sequence,
+      modelRevision: result.updateState.modelRevision,
       frame: {coverageComplete: result.frame.coverageComplete, omittedDrawCount: result.frame.omittedDrawCount},
       nativePlan: result.nativePlan,
       boundaryBytes: result.boundaryBytes, replacementPlan: result.replacementPlan,
@@ -240,7 +242,7 @@ class TerrainWorkerHost {
       if (!this.projectionChange || this.projectionChange.frame !== previousFrame ||
           this.projectionChange.revision !== message.viewRevision) {
         this.projectionChange = {frame:previousFrame, revision:message.viewRevision,
-          value:surfacePlan.projectedViewChange(result.draws,
+          value:projectedViewChange(result.draws,
             draw => result.resources.get(draw.resourceId) && result.resources.get(draw.resourceId).model,
             previousFrame, message.snapshot)}
       }

@@ -211,14 +211,16 @@ class TerrainWorkerClient {
     let native = selected.nativePlan
     if (native.residentBytes - native.reclaimableBytes > native.maximumBytes) {
       await this.send({type: 'discard-plan', planId: native.id})
-      throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision})
+      throw Object.assign(new Error('Native mesh capacity is occupied'),
+        {status: 9, requests: selected.requests, modelRevision: selected.modelRevision, capacityRevision})
     }
     if (selected.boundaryBytes) {
       let scratch
       try {
         scratch = await this.reserveNativeWork('terrain-boundary-work', selected.boundaryBytes)
         if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
-          {status: 9, requests: selected.requests, capacityRevision: frames.ledger.availabilityRevision})
+          {status: 9, requests: selected.requests, modelRevision: selected.modelRevision,
+            capacityRevision: frames.ledger.availabilityRevision})
         selected.replacementPlan = await this.send({type: 'replacement', planId: native.id, maximumBytes: scratch.bytes})
       } catch (error) {
         if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
@@ -241,7 +243,8 @@ class TerrainWorkerClient {
     }
     catch (error) {
       if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
-      if (error.status === 9) { error.requests = selected.requests; error.capacityRevision = frames.ledger.availabilityRevision }
+      if (error.status === 9) { error.requests = selected.requests; error.modelRevision = selected.modelRevision;
+        error.capacityRevision = frames.ledger.availabilityRevision }
       throw error
     }
     const workerIds = new Set(selected.missing), credits = [], host = new Map(), owned = []

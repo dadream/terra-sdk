@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 16 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 19 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -93,7 +93,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 16; older binaries are rejected.
+This development release requires ABI 19; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -627,3 +627,24 @@ adapter exposes `topologyChangeCount`. Runtime charges a cumulative allowance
 across background calls instead of treating every call as a full topology batch.
 The state size remains 104 bytes; all consumers must use ABI 18 and Worker v13.
 Prior bundles are rejected, rather than assigned an assumed zero change count.
+
+### Capacity recovery (ABI 19 / Worker v14)
+
+`terra_update_budget_v2` is 40 bytes. The `coarsening_only` uint32 at offset 32
+accepts zero or one; trailing bytes are alignment padding. Zero runs normal
+selection. One permits only bounded threshold/capacity coarsening and priority
+updates, retaining refinement demand for a later normal update. Change and
+priority limits still apply. Recovery does not publish or release display meshes.
+
+A publication capacity refusal schedules this mode until coarsening/priority
+work completes, then retries production only if the model changed. No-change
+recovery parks until capacity or input changes. Completion rechecks any capacity
+notification coalesced while the Worker was busy. This permits an enlarged frustum
+to shrink an oversized candidate without adding refinement dependencies. The
+normal pending-publication refinement allowance stays closed during recovery.
+
+Worker v14 includes the refused model revision in admission metadata. New
+hosts reject older Wasm/Worker pairs; there is no old-layout compatibility path.
+The view-rebase scheduling hint now belongs to the Worker adapter, sharing
+projection math with surface measurement but excluded from the Mini Program
+direct-runtime dependency graph.

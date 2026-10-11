@@ -85,6 +85,8 @@ struct lod_update_budget {
   std::size_t maximum_node_count = 0U;
   std::size_t maximum_visible_fragment_count = 0U;
   std::size_t maximum_split_count = 0U;
+  // Recover publication capacity without adding another refinement dependency.
+  bool coarsening_only = false;
 };
 
 class cylindrical_lod_controller {

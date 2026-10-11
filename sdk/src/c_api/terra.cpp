@@ -2374,7 +2374,7 @@ static terra_status step_terrain(terra_context* context, float lod_threshold,
                                  terra_mesh_plan_v1* prepared = nullptr) {
   if (!valid_input(budget) || budget->api_version != TERRA_UPDATE_API_VERSION ||
       !std::isfinite(budget->maximum_elapsed_milliseconds) ||
-      budget->maximum_elapsed_milliseconds < 0.0) {
+      budget->maximum_elapsed_milliseconds < 0.0 || budget->coarsening_only > 1U) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid update budget");
   }
   terra::frame::lod_update_budget value;
@@ -2382,6 +2382,7 @@ static terra_status step_terrain(terra_context* context, float lod_threshold,
   value.maximum_priority_update_count = budget->maximum_priority_update_count;
   value.maximum_elapsed_milliseconds = budget->maximum_elapsed_milliseconds;
   value.maximum_node_count = budget->maximum_node_count;
+  value.coarsening_only = budget->coarsening_only != 0U;
   if (context != nullptr && context->manifest_loaded) {
     const std::size_t dimension = context->manifest.patch_dimension;
     const std::size_t vertex_count = (dimension + 1U) * (dimension + 2U) / 2U;

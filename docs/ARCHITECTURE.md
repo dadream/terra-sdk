@@ -81,8 +81,8 @@ The desktop viewer/nav3d remains the unchanged regression reference. This change
 adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
 formats and the deployed upstream data services remain unchanged. The unified
-model was introduced in ABI 4. The current C ABI is 17 and the Worker protocol
-is `terra.worker.v12`: immutable mesh preparation, complete boundary groups,
+model was introduced in ABI 4. The current C ABI is 19 and the Worker protocol
+is `terra.worker.v14`: immutable mesh preparation, complete boundary groups,
 native/JS/GPU credit before production, exact mixed-cut receipts, and prepared
 UV sampling support the current handoff. Historical increments below describe
 their original versions. Development interfaces are replaced without old-ABI
@@ -3864,3 +3864,51 @@ No second persistent triangle cache, geometry copy or extra mesh owner is added.
 The epoch holds a prior measurement only until that mesh finishes tightening,
 then keeps a null precision marker. View invalidation and cancellation retain the
 existing planning/ownership cleanup paths. ABI 18 and Worker v13 are unchanged.
+
+### Coarsening-only publication recovery
+
+A visible-fragment budget limits new splits, but a camera change can expose
+already refined topology before bounded coarsening catches up. After a native
+boundary/mesh or joint destination refusal, the runtime previously froze every
+mutation. An oversized candidate could therefore keep refusing itself forever.
+
+ABI 19 adds a coarsening-only budget mode (offset 32, 40-byte budget). It runs
+normal threshold/capacity coarsening and priority continuations under the existing
+per-step limits, without admitting splits or discarding their demand. Entering
+this mode releases unfinished refinement dependency guards. Completing recovery
+does not mark unresolved refinement as converged; ordinary mode resumes it.
+
+The runtime keeps the submitted cut and its owners, advances recovery until its
+coarsening/priority work completes, then retries the unchanged production and
+boundary contracts only when the model changed. A zero-change result parks;
+capacity/input changes can wake it. The pending refinement credit remains closed
+through recovery and publication. Worker v14 carries the refused model revision,
+and reset/destroy clears recovery state. This fixes one necessary forward-progress
+condition, not the general proof that any boundary group fits a mobile budget.
+
+Capacity notifications arriving while a Worker continuation is awaited are
+coalesced, so completion explicitly rechecks the ledger availability revision.
+This prevents an unchanged recovery result from parking after another owner
+already freed the required capacity. A delayed Worker fixture proves the wakeup;
+without a model/capacity change, recovery still parks.
+
+The projected-view rebase heuristic belongs to Worker scheduling, so it moved
+from the public surface-math module to `adapters/wasm/imagery_view_change.js`.
+Shared clip-plane, projection and derivative math lives in `sdk/js/math/projection.js`.
+The direct Mini Program dependency graph excludes the Worker scheduling policy.
+
+Final evidence is in `viewer_verify_output/terrain_pressure_20261012/`.
+Baseline, real Wasm/Worker contracts, package consumers and 26 planar browser
+checks pass with no compiler warnings. Full Web release still fails its heap
+plateau check (138/140 checks; second-lap peak is 262,144 bytes higher).
+The frozen live flight invokes 19 recovery batches after a boundary refusal,
+retains submitted sequence 39 throughout recovery, then completes its endpoint
+conditioning in 2.61s after motion. Roam also passes; neither status proves
+continuous pixel stability or device frame-rate targets.
+
+Oblique preparation times out at 30.05s without a production refusal or recovery.
+The last imagery job is 22.32s old with partition work pending; the ledger is
+176,121,755/176,160,768 bytes, including 12,012,000 bytes of retired host/Worker
+mesh arrays still held. This is a separate active-work/ownership investigation,
+not evidence that coarsening recovery resolves oblique planning. All test-owned
+automation is closed; local service 18766 remains running with ABI 19 assets.

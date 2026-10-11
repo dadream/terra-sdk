@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 18U
+#define TERRA_C_API_VERSION 19U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 18. */
+/* Incremental update record layout; independently versioned within ABI 19. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -184,6 +184,8 @@ typedef struct terra_update_budget_v2 {
   /* Unique native position/UV payload, including display, candidate, cache and
    * construction. Zero selects 64 MiB. This is not total SDK memory. */
   uint32_t maximum_mesh_bytes;
+  /* Only bounded threshold/capacity coarsening; pending refinement survives. */
+  uint32_t coarsening_only;
 } terra_update_budget_v2;
 
 typedef struct terra_update_state_v2 {

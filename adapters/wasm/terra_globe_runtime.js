@@ -573,6 +573,7 @@ class TerraGlobeRuntime {
       this.terrainEpoch.clear()
       this.terrainProgress = null
       this.terrainChanges = undefined
+      this.meshRecovery = null
       this.presentedFrame = null; this.presentedSurface = null
       this.lastFrame = null; this.lastSurface = null
       this.failedRequests.clear(); this.failureExpiry.clear(); this.retries.clear()
@@ -1482,6 +1483,7 @@ class TerraGlobeRuntime {
       this.refreshPending = true
       return
     }
+    if (this.meshRecovery) { this.refreshPending = false; await this.advanceTerrain(true); return }
     const candidate = this.meshFrames.candidate
     let held = null
     if (candidate && (candidate.frame.coverageComplete !== false ||
@@ -1619,6 +1621,10 @@ class TerraGlobeRuntime {
         this.meshCapacityBlocked = true
         this.meshCapacityRevision = error.capacityRevision === undefined
           ? this.resourceLedger.availabilityRevision : error.capacityRevision
+        // A changed frustum can expose more resident leaves than fit in a new
+        // GPU cut. Freezing all topology here prevents the necessary coarsening.
+        this.meshRecovery = {changed: false, revision: error.modelRevision}
+        this.scheduleRefresh()
         this.lastError = ''
         this.syncTerrainRequests(error.requests || [])
         this.diagnostic('terrain_mesh_capacity_pending', {})
@@ -1652,7 +1658,7 @@ class TerraGlobeRuntime {
     this.scheduleRefresh()
   }
 
-  async advanceTerrain() {
+  async advanceTerrain(recover = false) {
     const started = monotonicNow(), workRevision = this.terrainWorkRevision
     this.refreshing = true
     let continueModel = false
@@ -1665,7 +1671,8 @@ class TerraGlobeRuntime {
       // height-preparation calls do not spend the pending publication's credit.
       const maximum = budget.maximumChangeCount === undefined ? 32 : budget.maximumChangeCount
       const used = this.terrainChanges || 0
-      budget.maximumChangeCount = Math.max(0, maximum - used)
+      budget.maximumChangeCount = recover ? maximum : Math.max(0, maximum - used)
+      budget.coarseningOnly = recover
       this.terrainChanges = Infinity // A failed call may have mutated native state.
       let result
       if (this.abi.isWorker) {
@@ -1685,14 +1692,23 @@ class TerraGlobeRuntime {
       const changes = result.progress.topologyChangeCount
       common.invariant(Number.isInteger(changes) && changes >= 0 && changes <= budget.maximumChangeCount,
         'Invalid terrain topology change count')
-      this.terrainChanges = used + changes
+      this.terrainChanges = recover ? Infinity : used + changes
       if (this.destroyed || this.paused) return
       this.terrainProgress = {workerGeneration: this.abi.generation || 0,
         viewRevision: result.selectionViewRevision, progress: result.progress}
       this.syncTerrainRequests(result.requests)
       continueModel = result.progress.pendingPriorityUpdateCount > 0 ||
-        result.progress.budgetExhausted && !result.progress.limitedByCapacity && this.terrainChanges < maximum ||
+        result.progress.budgetExhausted && (recover ? maximum > 0 : !result.progress.limitedByCapacity && this.terrainChanges < maximum) ||
         result.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)
+      if (recover) {
+        this.meshRecovery.changed = this.meshRecovery.changed || changes > 0 ||
+          this.meshRecovery.revision !== undefined && this.meshRecovery.revision !== result.progress.modelRevision
+        this.meshRecovery.revision = result.progress.modelRevision
+        if (!continueModel) {
+          continueModel = this.meshRecovery.changed
+          this.meshRecovery = null
+        }
+      }
       this.publishState()
       return true
     } catch (error) {
@@ -1703,11 +1719,12 @@ class TerraGlobeRuntime {
     } finally {
       recordTiming(this.performanceStats.modelAdvance, monotonicNow() - started)
       this.refreshing = false
+      this.retryMeshCapacity()
       // A settled model parks while presentation is blocked. A new camera,
       // data arrival or bounded model continuation wakes it; never poll the GPU
       // barrier. A coherent changed model may subsequently replace preparation.
-      if (!this.destroyed && !this.paused && (continueModel || !this.meshFrames.candidate ||
-          workRevision !== this.terrainWorkRevision || viewRevision !== this.cameraRevision)) {
+      if (!this.destroyed && !this.paused && (continueModel || !recover && (!this.meshFrames.candidate ||
+          workRevision !== this.terrainWorkRevision) || viewRevision !== this.cameraRevision)) {
         this.refreshPending = false
         this.scheduleRefresh()
       }
@@ -2148,6 +2165,7 @@ class TerraGlobeRuntime {
     this.meshFrames.clear()
     this.renderedSurface = null
     this.terrainEpoch.clear()
+    this.meshRecovery = null
     if (this.renderer) {
       this.renderer.destroy()
     }

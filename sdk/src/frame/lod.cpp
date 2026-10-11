@@ -600,6 +600,7 @@ struct cylindrical_lod_controller::implementation {
   std::size_t admitted_visible_fragments = 0U;
   std::size_t admitted_splits = 0U;
   bool admission_limited = false;
+  bool coarsening_only = false;
   std::size_t node_count = 0U;
   std::vector<level_map> levels;
   std::map<resource_key, lod_patch> evaluated_patches;
@@ -639,6 +640,7 @@ struct cylindrical_lod_controller::implementation {
   }
 
   void reset() {
+    coarsening_only = false;
     radius = 0.0;
     patch_dimension = 0U;
     maximum_level = 0U;
@@ -1444,8 +1446,9 @@ struct cylindrical_lod_controller::implementation {
     visible_fragment_capacity = budget.maximum_visible_fragment_count;
     split_capacity = budget.maximum_split_count;
     admission_limited = false;
-    const bool capacity_changed = previous_capacity != admission_node_count ||
+    const bool capacity_changed = coarsening_only != budget.coarsening_only || previous_capacity != admission_node_count ||
         previous_fragments != visible_fragment_capacity || previous_splits != split_capacity;
+    coarsening_only = budget.coarsening_only;
     if (capacity_changed) {
       for (const auto& guard : refinement_protected) dirty_nodes.insert(guard.first);
       refinement_protected.clear();
@@ -1513,7 +1516,7 @@ struct cylindrical_lod_controller::implementation {
     }
     std::vector<candidate> blocked;
     bool reclaimed_for_refinement = false;
-    while (!ready_refinements.empty() &&
+    while (!coarsening_only && !ready_refinements.empty() &&
            changes < budget.maximum_change_count && !clock.expired()) {
       const candidate next = *ready_refinements.begin();
       ready_refinements.erase(ready_refinements.begin());
@@ -1553,11 +1556,15 @@ struct cylindrical_lod_controller::implementation {
     published_cut.node_count = node_count;
     if (admission_limited && changes == 0U && !clock.expired()) published_cut.converged = true;
     published_cut.budget_exhausted = clock.expired() || reclaimed_for_refinement ||
-        ((!ready_coarsenings.empty() || !ready_refinements.empty()) &&
+        ((!ready_coarsenings.empty() || (!coarsening_only && !ready_refinements.empty()) ||
+          (visible_fragment_capacity && admitted_visible_fragments > visible_fragment_capacity)) &&
          changes >= budget.maximum_change_count);
     if (published_cut.budget_exhausted) {
       published_cut.converged = false;
     }
+    // A completed recovery is not a precision-converged model. Normal updates
+    // must resume its retained refinement demand after publication succeeds.
+    if (coarsening_only && !ready_refinements.empty()) published_cut.converged = false;
     return published_cut;
   }
 };

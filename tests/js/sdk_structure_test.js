@@ -15,6 +15,8 @@ const miniGraph = moduleGraph(root, miniprogramEntries)
 assert(!Array.from(miniGraph.keys()).some(file => file.startsWith('adapters/browser/') ||
   /terra_worker_|worker_protocol/.test(file)), 'Mini Program includes browser Worker code')
 assert(miniGraph.has('adapters/wasm/terra_abi.js'), 'Mini Program lost direct Wasm execution')
+assert(!miniGraph.has('adapters/wasm/imagery_view_change.js') && worker.has('adapters/wasm/imagery_view_change.js'),
+  'Worker view-rebase policy leaked into the direct runtime')
 assert(moduleGraph(root, browserExports).has('adapters/wasm/terra_worker_client.js'),
   'Browser entry lost Worker execution and recovery')
 assert.strictEqual(typeof browserScope.TerraWebSdk.viewer.TerraViewer.create, 'function')

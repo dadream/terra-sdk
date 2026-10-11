@@ -650,6 +650,10 @@ int main(int argc, char** argv) {
     update_budget.api_version = TERRA_UPDATE_API_VERSION;
     update_budget.maximum_change_count = 1U;
     update_budget.maximum_priority_update_count = 1U;
+    update_budget.coarsening_only = 2U;
+    require_status(terra_update_step(coverage_context, 0.005F, &update_budget),
+                   TERRA_STATUS_INVALID_ARGUMENT, "reject invalid coarsening mode");
+    update_budget.coarsening_only = 0U;
     require_status(terra_update_step(coverage_context, 0.005F, &update_budget),
                    TERRA_STATUS_OK, "resume a bounded camera update");
     terra_update_state_v2 moving_state{};

@@ -47,16 +47,16 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 18 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 19 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v13` initialization handshake, including finite
+  ends require the `terra.worker.v14` initialization handshake, including finite
   mesh-copy and partition-output credits, prepared UV cost sampling, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 18.
+  this JavaScript protocol is independent of C ABI 19.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -661,3 +661,59 @@ working sets differ across runs, so their timings are not a controlled compariso
 Visible replacement progress, full memory ownership and heap plateau remain
 open. Local assets on 18766 match this build; test-owned browsers, profiles,
 servers and containers are closed, and the manual background service remains.
+
+### Coarsening after publication refusal (ABI 19 / Worker v14)
+
+An expanded frustum can expose more existing leaf geometry than fits the next
+publication. Blocking all topology after admission refusal also blocked the
+coarsening needed to shrink that candidate. The runtime now runs bounded
+coarsening-only model work while retaining the submitted display, then retries
+production if the model changed. It does not admit more refinement, enlarge the
+resource limits, lower the target error, or release display meshes before a
+receipt. An unchanged recovery parks until input or capacity changes. Normal
+refinement resumes after successful publication.
+
+Recovery completion also rechecks capacity released while the Worker was busy.
+A deterministic delayed-reply test reproduced the missed notification before
+this change and proves the subsequent production wakeup. Initial live evidence
+before this completion check is retained under `after-before-wakeup/`; final
+validation is recorded separately against the final frozen source tree.
+
+The 40-byte update budget has `coarsening_only` at offset 32 (zero/one). ABI 19
+rejects older binaries/layouts. Worker v14 reports the refused model revision;
+both direct and Worker paths use the same recovery contract. Worker-specific
+view-rebase policy now lives in its adapter and shares projection math with
+surface measurement, keeping it out of the Mini Program direct-runtime graph.
+
+The deterministic Wasm regression uses checked-in records as synthetic global
+heights, not a real global DEM. Frustum expansion exposes 743 draws from a
+391-draw display; frozen retries cannot reduce them. Thirteen bounded recovery
+batches reduce the candidate to 179 draws and native additional payload from
+15,100,800 to 6,992,700 bytes, preserve the submitted frame and resume refinement
+after publication. This is a publication-progress contract, not visual quality
+or live-flight acceptance. Evidence: `viewer_verify_output/terrain_pressure_20261012/`.
+
+Final frozen-tree results: baseline, real Wasm/Worker contracts, package/consumer
+verification and all 26 planar checks pass without compiler warnings. Wasm is
+188,849 bytes; the core package is 524,087 bytes and the separate Worker is
+122,255 bytes. The core has only 201 bytes remaining under its unchanged limit.
+Full release remains failed: Web passes 138/140 checks, with heap plateau and
+its summary failing. The second replay lap peak exceeds the first by 262,144
+bytes; successful packaging is not release acceptance.
+
+Local live scenarios use the original 30s phase limit and 8s motion. Flight
+passes (28.85s preparation, 2.61s settlement), with one boundary refusal followed
+by 19 bounded recovery batches and 312 topology changes; displayed sequence 39
+is retained throughout recovery. Roam passes (12.49s preparation, 5.10s
+settlement). Both report zero sampled blanks/missing coverage and continue
+terrain publication. Their camera-to-submit window P95 values are 323.8/38.0ms
+under software GL, not hardware acceptance or a controlled version comparison.
+
+Oblique preparation fails at 30.05s before motion. Its imagery job remains in
+partition planning (22.32s old), the resource ledger is nearly full, and
+12,012,000 bytes of retired host/Worker mesh payload remain held. No production
+refusal occurs, so this run does not exercise the recovery mechanism. Oblique
+planning/ownership, heap plateau and the remaining P0–P4 work are still open.
+Service 18766 serves matching final browser/Worker/ABI 19 assets; no application
+updates were deployed to server 49. Test-owned pages, processes, containers,
+profiles and temporary servers are closed; the manual background service stays.

@@ -324,7 +324,7 @@ class TerraAbi {
 
   readIncrementalLayout() {
     const sizes = {
-      budget: ['terra_sizeof_update_budget_v2', 32],
+      budget: ['terra_sizeof_update_budget_v2', 40],
       state: ['terra_sizeof_update_state_v2', 104],
       plan: ['terra_sizeof_mesh_plan_v1', 368],
       mesh: ['terra_sizeof_mesh_resource_v2', 104],
@@ -711,6 +711,7 @@ class TerraAbi {
       view.setFloat64(pointer + 16, milliseconds, true)
       view.setUint32(pointer + 24, nodes, true)
       view.setUint32(pointer + 28, meshBytes, true)
+      view.setUint32(pointer + 32, Number(Boolean(value.coarseningOnly)), true)
       const status = this.nativeCall(method, this.context, lodThreshold, pointer, progress)
       if (status !== STATUS_OK) {
         const error = statusError(method, status, this.lastError())

@@ -55,7 +55,10 @@ class MeshFrames {
       return result
     } catch (error) {
       failure = error
-      if (error.status === 9) error.requests = abi.getRequests()
+      if (error.status === 9) {
+        error.requests = abi.getRequests()
+        error.modelRevision = packet && packet.updateState.modelRevision
+      }
       throw error
     } finally {
       try { if (packet) abi.discardMeshPlan(packet.nativePlan) }

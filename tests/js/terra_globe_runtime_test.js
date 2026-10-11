@@ -603,7 +603,8 @@ async function testCandidateReplacement() {
   abi.updateStep = () => { abi.model = abi.nextModel; return Object.assign(baseUpdate(), {drawCount: 1, coverageComplete: true}) }
   const state = revision => ({modelRevision: revision, topologyChangeCount: 0, pendingPriorityUpdateCount: 0, budgetExhausted: true})
   abi.getUpdateState = () => state(abi.model)
-  abi.advanceTerrain = () => state(abi.nextModel)
+  abi.advanceTerrain = (threshold, budget) => Object.assign(state(abi.nextModel),
+    {budgetExhausted: !budget.coarseningOnly})
   abi.getRequests = () => []
   abi.getMeshResources = () => [{resourceId: abi.model, vertexCount: 3}]
   abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
@@ -689,6 +690,7 @@ async function testCandidateReplacement() {
       assert.strictEqual(budget.maximumChangeCount, 0, 'Capacity retry enlarged the blocked candidate')
       return update()
     }
+    await runtime.refresh() // One bounded coarsening recovery precedes production.
     await runtime.refresh()
     abi.updateStep = update
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 6)
@@ -906,6 +908,9 @@ async function testMeshCapacityBackpressure() {
   }
   try {
     await runtime.refresh(); await settle(5)
+    assert(runtime.meshRecovery, 'Capacity refusal did not schedule coarsening recovery')
+    runtime.frameClock.tick(); await settle(5)
+    assert.strictEqual(runtime.meshRecovery, null, 'An unchanged model kept recovery alive')
     assert.strictEqual(attempts, 1, 'Capacity refusal entered the ordinary retry loop')
     assert.strictEqual(runtime.meshFrames.presented, displayed, 'Refusal lost the displayed owner')
     assert.strictEqual(runtime.refreshPending, false)
@@ -925,6 +930,66 @@ async function testMeshCapacityBackpressure() {
     assert.strictEqual(runtime.state().terrainSelection.meshCapacityBlocked, false)
     assert.strictEqual(runtime.state().renderer.quality.state, 'ready')
   } finally {runtime.destroy()}
+}
+
+async function testMeshCapacityCoarsening() {
+  const abi = new FakeAbi()
+  abi.getRequests = () => []
+  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  const update = abi.updateStep.bind(abi), displayed = runtime.meshFrames.presented
+  let model = 1, advances = 0, attempts = 0
+  abi.updateStep = (threshold, budget) => {
+    ++attempts
+    if (model < 3) throw Object.assign(new Error('candidate exceeds destination'),
+      {status: 9, requests: [], modelRevision: model})
+    assert.strictEqual(budget.maximumChangeCount, 0, 'Recovered publication refined before admission')
+    return update()
+  }
+  abi.advanceTerrain = (threshold, budget) => {
+    assert.strictEqual(budget.coarseningOnly, true, 'Recovery can create new refinement dependencies')
+    assert.strictEqual(budget.maximumChangeCount, 32)
+    ++advances; ++model
+    return {modelRevision: model, topologyChangeCount: advances === 1 ? 32 : 1,
+      pendingPriorityUpdateCount: 0, budgetExhausted: advances === 1, limitedByCapacity: true}
+  }
+  try {
+    await runtime.refresh()
+    for (let turn = 0; turn < 2; ++turn) {
+      runtime.frameClock.work.clear()
+      await runtime.refresh()
+      assert.strictEqual(runtime.meshFrames.presented, displayed, 'Coarsening retired the displayed mesh')
+      assert.strictEqual(attempts, 1, 'Unfinished recovery repeatedly attempted production')
+    }
+    assert.strictEqual(advances, 2)
+    assert.strictEqual(runtime.meshRecovery, null)
+    assert(runtime.frameClock.work.has('terrain'), 'Completed coarsening did not wake production')
+    runtime.frameClock.work.clear(); await runtime.refresh()
+    assert.strictEqual(attempts, 2)
+    assert.strictEqual(runtime.meshCapacityBlocked, false)
+  } finally {runtime.destroy()}
+}
+
+async function testCapacityReleasedDuringRecovery() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  const occupied = runtime.resourceLedger.reserve('delayed-owner', 1)
+  abi.updateStep = () => { throw Object.assign(new Error('occupied'),
+    {status: 9, requests: [], modelRevision: 1}) }
+  await runtime.refresh(); runtime.frameClock.work.clear()
+  abi.isWorker = true; abi.viewRevision = runtime.cameraRevision
+  let release
+  abi.advanceTerrain = () => new Promise(resolve => { release = () => resolve({
+    selectionViewRevision: abi.viewRevision, requests: [], progress: {modelRevision: 1,
+      topologyChangeCount: 0, pendingPriorityUpdateCount: 0, budgetExhausted: false}}) })
+  try {
+    const recovering = runtime.refresh()
+    assert(runtime.refreshing)
+    occupied.release(); await settle(2)
+    release(); await recovering
+    assert(runtime.frameClock.work.has('terrain'), 'Capacity released during recovery did not wake production')
+  } finally {abi.isWorker = false; runtime.destroy()}
 }
 
 async function testIncrementalConvergence() {
@@ -1534,6 +1599,8 @@ async function main() {
   await testResourceContract()
   await testDirectPreparationLifecycle()
   await testMeshCapacityBackpressure()
+  await testMeshCapacityCoarsening()
+  await testCapacityReleasedDuringRecovery()
   await testCandidateReplacement()
   await testSameViewCandidateProgress()
   await testHandoffPlanLifetime()
