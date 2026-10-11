@@ -414,13 +414,17 @@ terra_status terra_trim_mesh_cache(terra_context* context, uint32_t maximum_byte
 /* Native boundary planning uses only edge samples of the prepared target and
  * submitted old IDs. Obtain/credit the bounded work payload before begin. Step
  * does not generate full arrays or publish. End releases scratch on every path;
- * it preserves the metadata plan. Materialization requires ending this work. */
+ * it preserves the metadata plan. Materialization requires ending this work.
+ * Step samples at most min(4, maximum_operations) bounded-size patches, or
+ * advances that many edge/event/comparison/output operations. Equal-coordinate
+ * event groups can yield; a partial proof is never readable. This work-count
+ * bound is not a wall-clock or allocator deadline for begin/end/step. */
 uint32_t terra_mesh_replacement_work_bytes(const terra_context* context, uint32_t plan_id,
     uint32_t before_count);
 terra_status terra_begin_mesh_replacement(terra_context* context, uint32_t plan_id,
     const uint32_t* before_ids, size_t count, uint32_t maximum_work_bytes);
 terra_status terra_step_mesh_replacement(terra_context* context, uint32_t plan_id,
-    uint32_t maximum_events, uint32_t* complete);
+    uint32_t maximum_operations, uint32_t* complete);
 terra_status terra_get_mesh_replacement(const terra_context* context, uint32_t plan_id,
     terra_replacement_member_v1* members, size_t capacity, size_t* count);
 terra_status terra_end_mesh_replacement(terra_context* context, uint32_t plan_id);

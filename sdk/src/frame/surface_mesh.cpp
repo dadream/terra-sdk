@@ -133,10 +133,13 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
     const core::grid_point& gp1 = patch.corners[second];
     const core::grid_point& gp2 = patch.corners[third];
 
-    std::size_t vertex = 0U;
+    std::size_t row_begin = 0U;
     for (std::uint32_t y = 0U; y <= patch_dimension; ++y) {
-      for (std::uint32_t x = 0U; x <= patch_dimension - y; ++x) {
-        if (boundary_only && x && y && x + y != patch_dimension) { ++vertex; continue; }
+      const auto last = patch_dimension - y;
+      // Row zero is all boundary; later rows contain only their two endpoints.
+      const auto stride = boundary_only && y && last ? last : 1U;
+      for (std::uint32_t x = 0U; x <= last; x += stride) {
+        const auto vertex = row_begin + x;
         const core::grid_point grid = interpolated_grid_point(
             gp0, gp1, gp2, x, y, patch_dimension);
         core::vector3d uvh = uvh_from_grid(grid);
@@ -161,8 +164,8 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
             (texture_longitude - tile_extent.minimum[0]) / tile_width));
         output.texture_uv.push_back(static_cast<float>(
             (tile_extent.maximum[1] - uvh[1]) / tile_height));
-        ++vertex;
       }
+      row_begin += last + 1U;
     }
 #if !defined(TERRA_SDK_NO_EXCEPTIONS)
   } catch (const std::bad_alloc&) {
@@ -231,10 +234,13 @@ surface_mesh_status make_planar_patch_surface_impl(
     const core::grid_point& gp1 = patch.corners[second];
     const core::grid_point& gp2 = patch.corners[third];
 
-    std::size_t vertex = 0U;
+    std::size_t row_begin = 0U;
     for (std::uint32_t y = 0U; y <= patch_dimension; ++y) {
-      for (std::uint32_t x = 0U; x <= patch_dimension - y; ++x) {
-        if (boundary_only && x && y && x + y != patch_dimension) { ++vertex; continue; }
+      const auto last = patch_dimension - y;
+      // Row zero is all boundary; later rows contain only their two endpoints.
+      const auto stride = boundary_only && y && last ? last : 1U;
+      for (std::uint32_t x = 0U; x <= last; x += stride) {
+        const auto vertex = row_begin + x;
         const core::grid_point grid = interpolated_grid_point(
             gp0, gp1, gp2, x, y, patch_dimension);
         core::vector3d uvh = planar_uvh_from_grid(grid, bounds);
@@ -254,8 +260,8 @@ surface_mesh_status make_planar_patch_surface_impl(
             (uvh[0] - tile_extent.minimum[0]) / tile_width));
         output.texture_uv.push_back(static_cast<float>(
             (tile_extent.maximum[1] - uvh[1]) / tile_height));
-        ++vertex;
       }
+      row_begin += last + 1U;
     }
 #if !defined(TERRA_SDK_NO_EXCEPTIONS)
   } catch (const std::bad_alloc&) {

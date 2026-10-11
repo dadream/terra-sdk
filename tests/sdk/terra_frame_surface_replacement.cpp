@@ -21,9 +21,20 @@ points triangle(std::int64_t ax, std::int64_t ay, std::int64_t bx, std::int64_t 
   }
   return result;
 }
-groups finish(surface_replacement_plan& plan) {
-  std::size_t steps = 0;
-  while (!plan.step(1)) expect(++steps < 10000);
+groups finish(surface_replacement_plan& plan, std::size_t budget = 1U,
+              std::size_t* operations = nullptr) {
+  std::size_t steps = 0U, work = 0U;
+  expect(!plan.step(0U) && plan.last_step_operations() == 0U);
+  for (;;) {
+    const bool done = plan.step(budget);
+    const auto used = plan.last_step_operations();
+    expect(used > 0U && used <= budget);
+    work += used;
+    if (done) break;
+    expect(plan.members().empty() && plan.take_members().empty());
+    expect(++steps < 1000000U);
+  }
+  if (operations) *operations = work;
   expect(plan.valid());
   groups result;
   for (const auto& m : plan.members()) {
@@ -63,6 +74,37 @@ int main() {
   expect(surface_replacement_plan::rebase({{0,0,8},{1,1,9}}, {}, untouched));
   expect(untouched.size() == 1U && untouched[0].after == 1U && untouched[0].resource_id == 9U);
   const auto a = triangle(0,0,4,0,0,4), b = triangle(4,4,0,4,4,0);
+  // Hundreds of coincident endpoint events and active edges must remain
+  // resumable even at a one-operation budget, with no partial proof published.
+  constexpr std::uint32_t dense_count = 512U;
+  std::size_t dense_operations = 0U;
+  for (const auto budget : {1U,7U,512U}) {
+    surface_replacement_plan dense(dense_count,6,false);
+    groups expected(1);
+    for (std::uint32_t i = 0U; i < dense_count; ++i) {
+      expect(dense.add(i+1U, i >= dense_count/2U, a));
+      expected.front().push_back(i+1U);
+    }
+    std::size_t operations = 0U;
+    expect(finish(dense,budget,&operations) == expected);
+    // One enqueue per edge, one operation per endpoint, one per output member.
+    expect(operations >= dense_count * (6U + 12U + 1U));
+    if (!dense_operations) dense_operations = operations;
+    expect(operations == dense_operations);
+    expect(dense.step(0U) && dense.last_step_operations() == 0U);
+  }
+  // Distinct components exercise resumable final grouping without merging
+  // unrelated regions; the same proof is required at every slice size.
+  for (const auto budget : {1U,13U,512U}) {
+    surface_replacement_plan separate(256U,6,false);
+    groups expected;
+    for (std::uint32_t i = 0U; i < 128U; ++i) {
+      const auto t = triangle(i*16U,0,i*16U+4U,0,i*16U,4);
+      expect(separate.add(2U*i+1U,false,t) && separate.add(2U*i+2U,true,t));
+      expected.push_back({2U*i+1U,2U*i+2U});
+    }
+    expect(finish(separate,budget) == expected);
+  }
   surface_replacement_plan reversed(2,6,false);
   auto backwards = a; std::reverse(backwards.begin(), backwards.end());
   expect(reversed.add(1,false,a) && reversed.add(3,true,backwards));

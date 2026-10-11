@@ -23,8 +23,10 @@ struct replacement_member {
 // Inputs are triangle edge samples in cyclic perimeter order, not complete mesh
 // arrays. Either winding is accepted. The caller retains their
 // immutable source model until completion/cancellation. Each add handles one
-// surface; step enqueues and consumes bounded batches of line events. All
-// events at an identical coordinate form one indivisible boundary comparison.
+// surface. step limits edge/event/active-edge/output operations, including
+// equal-coordinate events and final grouping. Heap and union operations have
+// logarithmic bounds; allocation and one surface's add are not timed by step.
+// No partial proof is exposed before completion.
 class surface_replacement_plan {
  public:
   static std::size_t payload_bound(std::size_t surfaces, std::size_t points_per_surface);
@@ -40,7 +42,8 @@ class surface_replacement_plan {
   surface_replacement_plan(const surface_replacement_plan&) = delete;
   surface_replacement_plan& operator=(const surface_replacement_plan&) = delete;
   bool add(std::uint32_t resource_id, bool after, std::vector<replacement_point> points);
-  bool step(std::size_t maximum_events);
+  bool step(std::size_t maximum_operations);
+  std::size_t last_step_operations() const;
   bool valid() const;
   const std::vector<replacement_member>& members() const;
   std::vector<replacement_member> take_members();

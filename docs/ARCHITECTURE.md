@@ -2540,3 +2540,102 @@ temporary display. The manual service remains active with linger; server 49 was
 used only as the existing data upstream. Evidence, source hashes, the earlier
 superseded test expectation and all gate/online observations are retained under
 `viewer_verify_output/persistent_groups_20261011/`. P0–P4 remain in progress.
+
+
+## Resumable first boundary sweep (2026-10-11)
+
+The persistent proof continuation above removes repeated work for an unchanged
+target. Changed targets still require a first proof. That sweep previously charged
+one coordinate regardless of how many endpoint events it contained, traversed
+all active edges in one comparison, and emitted every group in a single final
+step. Its outer work count therefore did not bound the work hidden within a step.
+
+`sdk/frame/surface_replacement` now retains five phases: event preparation,
+endpoint application, active-edge comparison, incompatible-edge joining, and
+member emission. A step handles at most the requested operation count. One
+operation is an edge's two heap insertions, one heap removal/endpoint update,
+one active-edge comparison or join, one output member, or a constant-size phase
+transition. Equal-coordinate endpoints may yield, but their interval is compared
+only after every event at that coordinate has been applied. Active membership
+remains unchanged throughout that interval's resumable comparison and joining.
+The proof remains private until all output members have been emitted.
+
+Union by rank bounds parent traversal; path halving remains an optimization.
+Heap operations and map iteration also retain logarithmic worst-case work rather
+than masquerading as literal constant-time instructions. Group IDs live in the
+union nodes, eliminating the final whole-cut initialization of a separate group
+vector. `last_step_operations()` supports deterministic slice-budget checks;
+it is a frame-module diagnostic, not a new C/Worker message. ABI 16 and Worker
+v10 retain their existing record layouts and call signatures.
+
+Both planar and cylindrical edge generation, and extraction from an existing
+mesh, now traverse the full first row and only the endpoints of subsequent rows.
+They skip interior vertices while retaining exact Float32 arithmetic, full-mesh
+height indexing, UV values and the existing output/perimeter order. Native input
+ownership validation uses binary searches of the sorted submitted IDs while
+visiting presented resources, replacing its previous quadratic scan without
+allocating another map. Setup remains synchronous metadata work.
+
+Tests cover 512 coincident boundaries, 128 independent old/new pairs, one-item
+and larger slice budgets, zero work, and hidden partial output. Every slice size
+must produce identical complete groups and total operation counts. Boundary/full
+mesh comparisons cover planar, all cylindrical roots, both fragments and patch
+dimensions 1, 2, 64 and 256 with varying positive/negative heights. Existing real
+Wasm/Worker tests continue to compare actual CBDAM proofs against the full-mesh
+reference and exercise cancellation, partial receipts and tight-budget progress.
+
+The same offline real-Wasm replay ran once before and once after the change.
+Synchronous step calls increased from 1,402 to 3,673; their observed P95 changed
+from 0.376708ms to 0.112909ms and maximum from 0.846267ms to 0.705220ms. Summed
+step-call time was 203.038ms and 195.272ms respectively. These are ordered,
+single-run workstation observations, excluding scheduler waits; adaptive
+cancellation slices can differ. They are not a statistical speedup claim or a
+browser/mobile latency guarantee. Raw profiles and the prior
+Wasm binary are retained in `viewer_verify_output/boundary_steps_20261011/`.
+
+The complete-cut workspace reservation is unchanged in principle, with the
+payload calculation reflecting the actual union-node layout. Begin/end allocation,
+metadata validation, history rebasing/restoration, and one bounded patch's
+sampling/add remain synchronous. The default time, memory, precision and package
+limits have not changed. This work bounds the sweep's resumable operations; it
+does not establish a hard end-to-end CPU deadline or solve GPU/UV output admission.
+P1 still needs a smaller first-sweep working set and a complete replacement output
+transaction; P0–P4 industrial navigation acceptance remains open.
+
+
+The full build/baseline and SDK release gates passed: 16 baseline CTests, 28 SDK
+tests, viewer/nav3d smoke and interaction, and 181 browser checks in 191.941s,
+with no compiler warnings. Wasm is 183,860 bytes, SHA-256
+`4469edde2f4e2fbf42ba70fd4e0ced428c06a27777cfecaf0b07610ede69043d`.
+The 37-module Mini Program graph plus Wasm is 515,583 bytes, leaving 8,705 bytes
+under the unchanged 512 KiB gate. The standalone minified Worker remains
+115,704 bytes. Local port 18766 serves matching browser/Worker/Wasm artifacts.
+
+Actual Tianditu roam/flight/oblique replay published 19/8/11 terrain models and
+recorded no blank/missing state samples. All 268 managed-payload samples stayed
+within 176,160,768 bytes. The observer recorded 66 prepared plans, 65 credited
+materializations, one deliberate capacity refusal, 42 completed boundary jobs
+and 23 identity materializations. Partial group selection and cached proof reuse
+were not triggered in this online replay; those paths remain covered by the
+real-Wasm/Worker quota contracts. All work reservations were returned, dependency
+reclamation preserved display, and renderer diagnostics recorded no allocation,
+receipt, context-restoration or runtime-refresh failure.
+
+Selection caught up in 4.984s after stopping; imagery then took 12.300s to reach
+1.14655px. Terrain remained budget-limited. Camera-to-submit P95 was
+68.8/37.6/56.2ms, with flight P99 579.8ms and maximum 646.8ms. GPU completion
+observation peaked at 654.2ms, and the roam allocation-validation call reached
+69.2ms. Handoff maxima were 1.578/1.677/1.298s, and boundary job latency reached
+528ms including queues/yields. These outliers still fail an industrial smoothness
+claim. Different adaptive work sets and software-GL/host/network timing prevent
+attributing run-to-run changes solely to this boundary modification. UI CPU,
+GPU work and driver-call latency still require separate P2 evidence and control.
+
+Window resource timings recorded 29 known terrain HTTP errors among 644 requests
+(four unknown statuses), and no known imagery errors among 310 requests (ten
+unknown). The final screenshot proves only the final view, not continuous pixel
+coverage, physical hiking clearance or hardware performance. Control-plane checks
+found no remaining test-owned browser, client, container, profile or temporary
+display; the manual service remains active with linger. No deployment was made to
+server 49. Source hashes, gate logs, profiles and online/cleanup observations are
+in `viewer_verify_output/boundary_steps_20261011/`.

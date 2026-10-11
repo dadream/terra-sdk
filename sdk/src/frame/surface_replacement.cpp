@@ -27,7 +27,11 @@ struct event {
   std::uint32_t edge_id = 0U;
   bool start = false;
 };
-struct node { std::uint32_t id = 0U, parent = 0U; bool after = false; };
+struct node {
+  std::uint32_t id = 0U, parent = 0U, group = UINT32_MAX;
+  std::uint8_t rank = 0U;
+  bool after = false;
+};
 std::int64_t gcd(std::int64_t a, std::int64_t b) {
   while (b) { const auto next = a % b; a = b; b = next; }
   return a;
@@ -44,8 +48,16 @@ struct surface_replacement_plan::implementation {
   std::vector<event> events;
   std::vector<std::uint32_t> active;
   std::vector<replacement_member> output;
-  std::uint32_t preparing_edge = UINT32_MAX;
-  bool preparing = false;
+  enum class phase { prepare, events, compare, join, groups };
+  phase stage = phase::prepare;
+  std::uint32_t preparing_edge = UINT32_MAX, group_count = 0U;
+  std::size_t cursor = 0U, last_step_operations = 0U;
+  std::int64_t position = 0;
+  struct direction_state {
+    std::uint32_t first = UINT32_MAX, old_edge = 0U, next_edge = 0U;
+    std::size_t old_count = 0U, next_count = 0U;
+  };
+  direction_state directions[2];
 
   implementation(std::size_t surfaces, std::size_t points, bool globe)
       : maximum_surfaces(surfaces), maximum_points(points), maximum_edges(surfaces * points), global(globe) {
@@ -72,32 +84,89 @@ struct surface_replacement_plan::implementation {
     }
     return id;
   }
-  void join(std::uint32_t first, std::uint32_t second) { nodes[root(second)].parent = root(first); }
-  void compare(std::int64_t lo, std::int64_t hi) {
-    bool compatible = true;
-    for (const int direction : {-1, 1}) {
-      const edge* old = nullptr;
-      const edge* next = nullptr;
-      std::uint32_t first = UINT32_MAX;
-      std::size_t old_count = 0U, next_count = 0U;
-      for (const auto id : active) {
-        const auto& value = edges[id];
-        if (value.direction != direction) continue;
-        if (first == UINT32_MAX) first = value.node; else join(first, value.node);
-        if (nodes[value.node].after) { next = &value; ++next_count; }
-        else { old = &value; ++old_count; }
-      }
-      if (first == UINT32_MAX) continue;
-      if (old_count != 1U || next_count != 1U) { compatible = false; continue; }
-      const auto at = [](const edge& value, std::int64_t t, std::size_t axis) {
-        return value.a[axis] + (value.b[axis] - value.a[axis]) *
-            static_cast<double>(t - value.lo) / static_cast<double>(value.hi - value.lo);
-      };
+  void join(std::uint32_t first, std::uint32_t second) {
+    first = root(first); second = root(second);
+    if (first == second) return;
+    if (nodes[first].rank < nodes[second].rank) std::swap(first, second);
+    nodes[second].parent = first;
+    if (nodes[first].rank == nodes[second].rank) ++nodes[first].rank;
+  }
+  bool compatible(std::int64_t lo, std::int64_t hi) const {
+    const auto at = [](const edge& value, std::int64_t t, std::size_t axis) {
+      return value.a[axis] + (value.b[axis] - value.a[axis]) *
+          static_cast<double>(t - value.lo) / static_cast<double>(value.hi - value.lo);
+    };
+    for (const auto& direction : directions) {
+      if (direction.first == UINT32_MAX) continue;
+      if (direction.old_count != 1U || direction.next_count != 1U) return false;
       for (const auto t : {lo, hi}) for (std::size_t axis = 0U; axis < 3U; ++axis)
-        if (std::abs(at(*old, t, axis) - at(*next, t, axis)) > 1e-6) compatible = false;
+        if (std::abs(at(edges[direction.old_edge], t, axis) -
+            at(edges[direction.next_edge], t, axis)) > 1e-6) return false;
     }
-    if (!compatible && !active.empty())
-      for (const auto id : active) join(edges[active.front()].node, edges[id].node);
+    return true;
+  }
+  // Each call handles one edge, endpoint, active-edge comparison/join, output
+  // member, or constant-size transition. Equal-coordinate endpoints may pause,
+  // but an interval is compared only after all its endpoint changes are applied.
+  void advance() {
+    switch (stage) {
+      case phase::prepare:
+        if (preparing_edge != UINT32_MAX) {
+          const auto id = preparing_edge; const auto& value = edges[id];
+          enqueue({value.lo, id, true}); enqueue({value.hi, id, false});
+          preparing_edge = value.next;
+        } else {
+          stage = phase::events;
+          if (!events.empty()) position = events.front().t;
+        }
+        break;
+      case phase::events:
+        if (events.empty()) {
+          ++line;
+          if (line == lines.end()) { stage = phase::groups; cursor = 0U; }
+          else { stage = phase::prepare; preparing_edge = line->second; }
+        } else if (events.front().t == position) {
+          const auto change = dequeue();
+          auto& value = edges[change.edge_id];
+          if (change.start) {
+            value.slot = static_cast<std::uint32_t>(active.size());
+            active.push_back(change.edge_id);
+          } else {
+            active[value.slot] = active.back();
+            edges[active.back()].slot = value.slot;
+            active.pop_back();
+          }
+        } else {
+          directions[0] = direction_state(); directions[1] = direction_state();
+          cursor = 0U; stage = phase::compare;
+        }
+        break;
+      case phase::compare:
+        if (cursor < active.size()) {
+          const auto id = active[cursor++]; const auto& value = edges[id];
+          auto& direction = directions[value.direction > 0 ? 1 : 0];
+          if (direction.first == UINT32_MAX) direction.first = value.node;
+          else join(direction.first, value.node);
+          if (nodes[value.node].after) { direction.next_edge = id; ++direction.next_count; }
+          else { direction.old_edge = id; ++direction.old_count; }
+        } else {
+          stage = compatible(position, events.front().t) ? phase::events : phase::join;
+          position = events.front().t; cursor = 0U;
+        }
+        break;
+      case phase::join:
+        if (cursor < active.size()) join(edges[active.front()].node, edges[active[cursor++]].node);
+        else stage = phase::events;
+        break;
+      case phase::groups:
+        if (cursor < nodes.size()) {
+          const auto parent = root(static_cast<std::uint32_t>(cursor));
+          if (nodes[parent].group == UINT32_MAX) nodes[parent].group = group_count++;
+          const auto& value = nodes[cursor++];
+          output.push_back({nodes[parent].group, value.after ? 1U : 0U, value.id});
+        } else complete = true;
+        break;
+    }
   }
 };
 
@@ -139,7 +208,7 @@ bool surface_replacement_plan::add(std::uint32_t id, bool after, std::vector<rep
   if (orientation == 0.0) return state.valid = false;
   if (orientation < 0.0) std::reverse(points.begin(), points.end());
   const auto index = static_cast<std::uint32_t>(state.nodes.size());
-  state.nodes.push_back({id, index, after});
+  state.nodes.push_back({id, index, UINT32_MAX, 0U, after});
   for (std::size_t i = 0U; i < points.size(); ++i) {
     const auto& a = points[i]; const auto& b = points[(i + 1U) % points.size()];
     auto dx = b.u - a.u, dy = b.v - a.v;
@@ -169,58 +238,30 @@ bool surface_replacement_plan::add(std::uint32_t id, bool after, std::vector<rep
   return true;
 }
 
-bool surface_replacement_plan::step(std::size_t maximum_events) {
+bool surface_replacement_plan::step(std::size_t maximum_operations) {
   auto& state = *impl_;
+  state.last_step_operations = 0U;
   if (!state.valid || state.complete) return true;
+  if (!maximum_operations) return false;
   if (!state.begun) {
-    state.begun = true; state.line = state.lines.begin(); state.preparing = true;
-    if (state.line != state.lines.end()) state.preparing_edge = state.line->second;
+    state.begun = true; state.line = state.lines.begin();
+    if (state.line == state.lines.end()) state.stage = implementation::phase::groups;
+    else state.preparing_edge = state.line->second;
   }
-  std::size_t work = 0U;
-  while (state.line != state.lines.end() && work < maximum_events) {
-    if (state.preparing) {
-      while (state.preparing_edge != UINT32_MAX && work++ < maximum_events) {
-        const auto id = state.preparing_edge; const auto& value = state.edges[id];
-        state.enqueue({value.lo, id, true}); state.enqueue({value.hi, id, false});
-        state.preparing_edge = value.next;
-      }
-      if (state.preparing_edge != UINT32_MAX) break;
-      state.preparing = false;
-    }
-    while (!state.events.empty() && work++ < maximum_events) {
-      const auto lo = state.events.front().t;
-      do {
-        const auto change = state.dequeue();
-        auto& value = state.edges[change.edge_id];
-        if (change.start) {
-          value.slot = static_cast<std::uint32_t>(state.active.size());
-          state.active.push_back(change.edge_id);
-        } else {
-          state.active[value.slot] = state.active.back();
-          state.edges[state.active.back()].slot = value.slot;
-          state.active.pop_back();
-        }
-      } while (!state.events.empty() && state.events.front().t == lo);
-      if (!state.events.empty()) state.compare(lo, state.events.front().t);
-    }
-    if (!state.events.empty()) break;
-    ++state.line; state.events.clear(); state.active.clear(); state.preparing = true;
-    if (state.line != state.lines.end()) state.preparing_edge = state.line->second;
+  while (!state.complete && state.last_step_operations < maximum_operations) {
+    state.advance(); ++state.last_step_operations;
   }
-  if (state.line != state.lines.end()) return false;
-  std::vector<std::uint32_t> groups(state.nodes.size(), UINT32_MAX);
-  std::uint32_t group_count = 0U;
-  for (std::size_t i = 0U; i < state.nodes.size(); ++i) {
-    const auto root = state.root(static_cast<std::uint32_t>(i));
-    if (groups[root] == UINT32_MAX) groups[root] = group_count++;
-    state.output.push_back({groups[root], state.nodes[i].after ? 1U : 0U, state.nodes[i].id});
-  }
-  state.complete = true;
-  return true;
+  return state.complete;
 }
+std::size_t surface_replacement_plan::last_step_operations() const {return impl_->last_step_operations;}
 bool surface_replacement_plan::valid() const {return impl_->valid;}
-const std::vector<replacement_member>& surface_replacement_plan::members() const {return impl_->output;}
-std::vector<replacement_member> surface_replacement_plan::take_members() {return std::move(impl_->output);}
+const std::vector<replacement_member>& surface_replacement_plan::members() const {
+  static const std::vector<replacement_member> empty;
+  return impl_->complete ? impl_->output : empty;
+}
+std::vector<replacement_member> surface_replacement_plan::take_members() {
+  return impl_->complete ? std::move(impl_->output) : std::vector<replacement_member>();
+}
 
 bool surface_replacement_plan::rebase(const std::vector<replacement_member>& proof,
     const std::vector<std::uint32_t>& submitted, std::vector<replacement_member>& rebased) {

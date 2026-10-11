@@ -135,6 +135,41 @@ void verify_height_surface(
          "surface accepted a malformed height fragment");
 }
 
+void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
+  using namespace terra;
+  const core::bounds2d bounds({{10.0,20.0}},{{110.0,220.0}});
+  for (const auto dimension : {1U,2U,64U,256U}) for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
+    if (!patch.has_fragment(fragment)) continue;
+    codec::height_fragment heights;
+    heights.dimension = dimension;
+    heights.values.resize((dimension+1U)*(dimension+2U)/2U);
+    for (std::size_t i = 0U; i < heights.values.size(); ++i)
+      heights.values[i] = static_cast<std::int32_t>(i % 2003U) - 1001;
+    frame::patch_surface_mesh full, edge;
+    const auto a = global ? frame::make_cylindrical_patch_surface(patch,fragment,heights,0.25,radius,full)
+        : frame::make_planar_patch_surface(patch,fragment,heights,0.25,bounds,full);
+    const auto b = global ? frame::make_cylindrical_patch_boundary(patch,fragment,heights,0.25,radius,edge)
+        : frame::make_planar_patch_boundary(patch,fragment,heights,0.25,bounds,edge);
+    expect(a == frame::surface_mesh_status::ok && b == a, "boundary layout generation failed");
+    expect(full.origin == edge.origin && edge.positions_xyz.size() == 9U*dimension &&
+        edge.texture_uv.size() == 6U*dimension, "boundary layout size/origin mismatch");
+    std::size_t vertex = 0U, boundary = 0U;
+    // Reference scans the complete mesh, independently of the edge-only walk.
+    for (std::uint32_t y = 0U; y <= dimension; ++y)
+      for (std::uint32_t x = 0U; x <= dimension-y; ++x, ++vertex) {
+        if (x && y && x+y != dimension) continue;
+        for (std::size_t axis = 0U; axis < 3U; ++axis)
+          expect(edge.positions_xyz[3U*boundary+axis] == full.positions_xyz[3U*vertex+axis],
+              "edge-only height/position arithmetic changed");
+        for (std::size_t axis = 0U; axis < 2U; ++axis)
+          expect(edge.texture_uv[2U*boundary+axis] == full.texture_uv[2U*vertex+axis],
+              "edge-only UV arithmetic changed");
+        ++boundary;
+      }
+    expect(boundary == 3U*dimension, "boundary vertex order changed");
+  }
+}
+
 }  // namespace
 
 void verify_height_queries() {
@@ -216,6 +251,7 @@ int main() {
   std::size_t surface_count = 0U;
   for (const terra::frame::lod_patch& patch : root_cut.patches) {
     expect(patch.fragment_mask != 0U, "root patch lost both fragments");
+    verify_boundary_layout(patch,true);
     for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
       if (patch.has_fragment(fragment)) {
         verify_surface(patch, fragment, selector);
@@ -225,6 +261,11 @@ int main() {
   }
   expect(surface_count == 16U, "root surface fragment count changed");
   verify_height_surface(root_cut.patches.front(), selector);
+  terra::frame::lod_patch planar;
+  const auto root = terra::core::planar_root();
+  planar.fragment_mask = 3U;
+  for (std::size_t i = 0U; i < 4U; ++i) planar.corners[i] = root.corner(i);
+  verify_boundary_layout(planar,false);
 
   terra::frame::globe_camera beijing_camera(
       static_cast<float>(radius), 780, 1186,

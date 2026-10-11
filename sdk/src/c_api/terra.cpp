@@ -2477,15 +2477,16 @@ terra_status terra_begin_mesh_replacement(terra_context* context, std::uint32_t 
   TERRA_C_API_TRY {
     std::vector<terra_replacement_input> inputs;
     inputs.reserve(count + plan.output.frame_surfaces.size());
-    for (std::size_t i = 0U; i < count; ++i) {
+    for (std::size_t i = 0U; i < count; ++i)
       if (!before[i] || (i && before[i - 1U] >= before[i]))
         return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary owners");
-      const auto found = std::find_if(context->presented_surfaces.begin(), context->presented_surfaces.end(),
-          [&](const std::shared_ptr<terra_mesh_resource>& resource) {return resource->id == before[i];});
-      if (found == context->presented_surfaces.end())
-        return fail(context, TERRA_STATUS_INVALID_STATE, "unowned boundary input");
-      inputs.push_back({*found, false});
+    inputs.resize(count);
+    if (count) for (const auto& resource : context->presented_surfaces) {
+      const auto found = std::lower_bound(before, before + count, resource->id);
+      if (found != before + count && *found == resource->id) inputs[found - before] = {resource, false};
     }
+    for (const auto& input : inputs)
+      if (!input.resource) return fail(context, TERRA_STATUS_INVALID_STATE, "unowned boundary input");
     for (std::size_t i = 0U; i < plan.output.mesh_resources.size(); ++i)
       if (!(plan.output.mesh_resources[i].draw.flags & TERRA_DRAW_FLAG_COVERAGE))
         inputs.push_back({plan.output.frame_surfaces[i], true});
@@ -2526,11 +2527,12 @@ static terra_status mesh_boundary(terra_context& context, const terra_mesh_resou
   }
   points.resize(m.patch_dimension * 3U);
   const auto scale = std::ldexp(1.0, 28 - static_cast<int>(source.texture_node.level));
-  std::size_t vertex = 0U, boundary = 0U;
+  std::size_t row_begin = 0U, boundary = 0U;
   for (std::uint32_t y = 0U; y <= m.patch_dimension; ++y) {
-    for (std::uint32_t x = 0U; x <= m.patch_dimension - y; ++x, ++vertex) {
-      if (x && y && x + y != m.patch_dimension) continue;
-      const auto index = full ? vertex : boundary;
+    const auto last = m.patch_dimension - y;
+    const auto stride = y && last ? last : 1U;
+    for (std::uint32_t x = 0U; x <= last; x += stride) {
+      const auto index = full ? row_begin + x : boundary;
       ++boundary;
       const double u = (source.texture_node.column + static_cast<double>(mesh->texture_uv[index * 2U])) * scale;
       const double v = (source.texture_node.row + static_cast<double>(mesh->texture_uv[index * 2U + 1U])) * scale;
@@ -2545,20 +2547,21 @@ static terra_status mesh_boundary(terra_context& context, const terra_mesh_resou
           ? m.patch_dimension + y : 3U * m.patch_dimension - y);
       points[perimeter] = point;
     }
+    row_begin += last + 1U;
   }
   return TERRA_STATUS_OK;
 }
 
 terra_status terra_step_mesh_replacement(terra_context* context, std::uint32_t id,
-    std::uint32_t maximum_events, std::uint32_t* complete) {
+    std::uint32_t maximum_operations, std::uint32_t* complete) {
   if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary plan");
   auto& plan = *context->prepared_mesh;
-  if (!complete || !maximum_events || !plan.replacement)
+  if (!complete || !maximum_operations || !plan.replacement)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary continuation");
   TERRA_C_API_TRY {
     *complete = 0U;
     std::uint32_t surfaces = 0U;
-    while (plan.replacement_cursor < plan.replacement_inputs.size() && surfaces < std::min(4U, maximum_events)) {
+    while (plan.replacement_cursor < plan.replacement_inputs.size() && surfaces < std::min(4U, maximum_operations)) {
       const auto& input = plan.replacement_inputs[plan.replacement_cursor];
       std::vector<terra::frame::replacement_point> points;
       const auto status = mesh_boundary(*context, *input.resource, points);
@@ -2568,7 +2571,7 @@ terra_status terra_step_mesh_replacement(terra_context* context, std::uint32_t i
       ++plan.replacement_cursor; ++surfaces;
     }
     if (surfaces) return succeed(context);
-    plan.replacement_complete = plan.replacement->step(maximum_events);
+    plan.replacement_complete = plan.replacement->step(maximum_operations);
     *complete = plan.replacement_complete ? 1U : 0U;
     return succeed(context);
   } TERRA_C_API_CATCH(context, "boundary continuation failed")

@@ -495,3 +495,23 @@ continue the same target without another complete sweep or its scratch credit.
 Changed targets still require planning; metadata/rebase allocations are not yet
 included in the shared payload ledger. This is not a total process-memory or
 first-sweep latency guarantee.
+
+
+### Resumable first boundary sweep
+
+The ABI 16 / Worker v10 interfaces remain unchanged. The step budget now counts
+individual edge insertion, endpoint application, active-edge comparison/join,
+output member, and constant-size phase transitions. Equal-coordinate endpoint
+sets may yield without comparing an incomplete interval. Final grouping also
+resumes across calls; partial members cannot be read or taken. Union by rank
+bounds each disjoint-set lookup logarithmically, as do the event heap operations.
+The C++ frame module exposes `last_step_operations()` for deterministic checks.
+
+Input sampling still handles up to four bounded-size patches per C step. Boundary
+sampling visits only the three edges, preserving full-mesh Float32 arithmetic,
+height indexing, and edge order. Setup validates sorted ownership using binary
+search rather than repeated complete display scans. Begin/end allocation,
+metadata validation, proof rebasing, and allocator/host scheduling are not covered
+by a hard elapsed-time deadline. The first sweep still reserves complete-cut
+workspace; this change does not replace local dependencies or downstream output
+admission.
