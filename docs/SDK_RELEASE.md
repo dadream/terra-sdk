@@ -482,6 +482,13 @@ there is no uncharged context cache. The pre-input credit remains a conservative
 upper bound. Boundary tolerance, group completeness and the per-step operation
 limit remain unchanged. This implementation change retains ABI 17 / Worker v12.
 
+Edge input now uses task-owned pages of at most 1,024 edges (64 KiB), allocated
+as input arrives. It no longer reserves a multi-MiB contiguous array before
+processing the first surface. The last page is limited to admitted capacity,
+and the conservative credit includes page-index storage. End/cancel releases
+every page; this is not a persistent allocator pool. Line-event storage remains
+contiguous, so this bounds edge allocation size, not all synchronous work.
+
 Native allocation observation checks a fixed 256-surface, 192-point workload,
 dense and separate lines, completion and cancellation. It includes actual vector
 capacity and map allocations; it does not equate those bytes with process RSS or

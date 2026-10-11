@@ -17,12 +17,35 @@ struct line_key {
   }
 };
 struct edge {
-  std::uint32_t node = 0U, next = UINT32_MAX, slot = 0U, end = 0U;
-  int direction = 0;
-  std::int64_t lo = 0, hi = 0;
+  std::uint32_t node, next, slot, end;
+  int direction;
+  std::int64_t lo, hi;
   // Cyclic input already stores the next endpoint as the next edge's start.
   // Keep it once, in perimeter order; direction selects the low/high endpoint.
-  core::vector3d a{};
+  core::vector3d a;
+};
+// Edges dominate the temporary workspace. Keep indexed access without a
+// whole-cut contiguous allocation competing with long-lived mesh buffers.
+// Pages belong to this task, are created as input arrives, and die with it.
+class edge_storage {
+  static constexpr std::size_t page_size = 1024U;
+  std::size_t capacity_ = 0U, size_ = 0U;
+  std::vector<std::unique_ptr<edge[]>> pages_;
+public:
+  void reserve(std::size_t capacity) {
+    capacity_ = capacity;
+    pages_.reserve(capacity / page_size + (capacity % page_size != 0U));
+  }
+  std::size_t size() const { return size_; }
+  edge& operator[](std::size_t index) { return pages_[index / page_size][index % page_size]; }
+  const edge& operator[](std::size_t index) const { return pages_[index / page_size][index % page_size]; }
+  void push_back(const edge& value) {
+    if (size_ % page_size == 0U) {
+      const auto remaining = capacity_ - size_;
+      pages_.emplace_back(new edge[remaining < page_size ? remaining : page_size]);
+    }
+    (*this)[size_++] = value;
+  }
 };
 struct event {
   std::uint32_t edge_id = 0U;
@@ -46,7 +69,7 @@ struct surface_replacement_plan::implementation {
   std::size_t maximum_surfaces, maximum_points, maximum_line_edges = 0U;
   bool global, valid = true, begun = false, complete = false;
   std::vector<node> nodes;
-  std::vector<edge> edges;
+  edge_storage edges;
   std::map<line_key, line_edges> lines;
   std::map<line_key, line_edges>::iterator line;
   std::vector<event> events;
@@ -184,12 +207,15 @@ struct surface_replacement_plan::implementation {
 };
 
 std::size_t surface_replacement_plan::payload_bound(std::size_t surfaces, std::size_t points) {
-  // Includes worst-case explicit vector capacity, per-line map payload/headroom,
+  // Includes worst-case explicit array capacity, per-line map payload/headroom,
   // output grouping and one boundary's generation/sort scratch. Allocator and
   // container bookkeeping are conservative allowances, not process RSS.
   // Sweep arrays actually reserve only the largest line after input is sealed;
   // this pre-input credit conservatively allows every edge on that line.
-  constexpr std::size_t per_edge = sizeof(edge) + 2U * sizeof(event) + sizeof(std::uint32_t);
+  // One byte per edge also covers the page index (one pointer per 1024 edges);
+  // the fixed headroom covers a partial page's pointer. Edge pages never pad
+  // beyond the admitted input capacity.
+  constexpr std::size_t per_edge = sizeof(edge) + 2U * sizeof(event) + sizeof(std::uint32_t) + 1U;
   constexpr std::size_t per_surface = sizeof(node) + sizeof(replacement_member) + 64U + 3U * 128U;
   const auto limit = std::numeric_limits<std::size_t>::max();
   if (points < 3U || points > UINT32_MAX || surfaces > UINT32_MAX / points ||
@@ -245,7 +271,7 @@ bool surface_replacement_plan::add(std::uint32_t id, bool after, std::vector<rep
     }
     const auto& lo = direction > 0 ? a : b;
     const auto& hi = direction > 0 ? b : a;
-    edge value;
+    edge value{};
     value.node = index; value.next = found->second.head; value.direction = direction;
     value.lo = dx ? lo.u : lo.v; value.hi = dx ? hi.u : hi.v; value.a = a.world;
     value.end = first_edge + static_cast<std::uint32_t>((i + 1U) % points.size());

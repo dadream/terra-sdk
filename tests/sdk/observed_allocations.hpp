@@ -5,7 +5,7 @@
 
 namespace test_allocations {
 extern bool measuring;
-extern std::size_t live_bytes, peak_bytes, allocations;
+extern std::size_t live_bytes, peak_bytes, allocations, largest_allocation;
 }
 
 #endif

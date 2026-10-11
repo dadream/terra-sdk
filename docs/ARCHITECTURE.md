@@ -3710,3 +3710,14 @@ return observed live bytes to zero. These fixed-workload measurements establish
 reduced temporary storage, not a browser heap-plateau or navigation guarantee.
 The former test-only concatenated UV helper also moves out of the SDK graph,
 keeping the package boundary aligned with actual production consumers.
+
+Edge storage subsequently changed to task-local pages, each at most 1,024 edges
+(64 KiB), with constant-time indexed access and stable endpoints. Input arrival
+allocates pages; constructor/cancellation no longer pay for the complete cut's
+contiguous edge array. Only the used input range is initialized. The final page
+cannot exceed admitted capacity, and conservative work credit includes the page
+index. Pages are destroyed with the task, without an unaccounted retained pool.
+Event/active arrays still reserve for the largest line; this is not a blanket
+bound on allocation latency or total process memory. The allocation regression
+also covers cancellation after four input surfaces and a 64 KiB maximum edge
+input allocation. Browser heap plateau remains a separate acceptance condition.

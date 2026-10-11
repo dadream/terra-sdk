@@ -10,7 +10,7 @@
 // allocating a tracking container or counting the caller's unrelated fixtures.
 namespace test_allocations {
 bool measuring = false;
-std::size_t live_bytes = 0U, peak_bytes = 0U, allocations = 0U;
+std::size_t live_bytes = 0U, peak_bytes = 0U, allocations = 0U, largest_allocation = 0U;
 struct alignas(std::max_align_t) allocation_header {std::size_t bytes; bool counted;};
 }
 using namespace test_allocations;
@@ -20,7 +20,10 @@ void* operator new(std::size_t size) {
   auto* header = static_cast<allocation_header*>(std::malloc(sizeof(allocation_header) + size));
   if (!header) throw std::bad_alloc();
   header->bytes = size; header->counted = measuring;
-  if (measuring) { live_bytes += size; peak_bytes = std::max(peak_bytes, live_bytes); ++allocations; }
+  if (measuring) {
+    live_bytes += size; peak_bytes = std::max(peak_bytes, live_bytes); ++allocations;
+    largest_allocation = std::max(largest_allocation, size);
+  }
   return header + 1;
 }
 void operator delete(void* value) noexcept {
@@ -33,4 +36,3 @@ void operator delete(void* value, std::size_t) noexcept { ::operator delete(valu
 void* operator new[](std::size_t size) { return ::operator new(size); }
 void operator delete[](void* value) noexcept { ::operator delete(value); }
 void operator delete[](void* value, std::size_t) noexcept { ::operator delete(value); }
-
