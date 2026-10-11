@@ -2462,6 +2462,25 @@ static bool current_mesh_plan(const terra_context* context, std::uint32_t id) {
       context->prepared_mesh->height_revision == context->height_revision;
 }
 
+terra_status terra_get_prepared_mesh_uv(const terra_context* context,
+    std::uint32_t plan_id, std::uint32_t resource_id, std::uint32_t first_vertex,
+    std::uint32_t vertex_count, float* output) {
+  static_assert(TERRA_MESH_UV_SAMPLE_LIMIT == terra::frame::maximum_texture_sample_vertices,
+                "UV sampling limit differs between core and C ABI");
+  if (!current_mesh_plan(context, plan_id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale UV plan");
+  for (const auto& resource : context->prepared_mesh->output.frame_surfaces) {
+    if (resource->id != resource_id) continue;
+    const auto& m = context->manifest;
+    const terra::core::bounds2d bounds({{m.minimum_u, m.minimum_v}}, {{m.maximum_u, m.maximum_v}});
+    const auto status = terra::frame::sample_patch_texture_coordinates(
+        resource->mesh.patch, resource->mesh.fragment, m.patch_dimension,
+        m.transform == TERRA_TRANSFORM_CYLINDRICAL, bounds, first_vertex, vertex_count, output);
+    return status == terra::frame::surface_mesh_status::ok ? succeed(context)
+        : fail(context, TERRA_STATUS_INVALID_ARGUMENT, terra::frame::surface_mesh_status_message(status));
+  }
+  return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "resource is not in the prepared candidate");
+}
+
 std::uint32_t terra_mesh_replacement_work_bytes(const terra_context* context, std::uint32_t id,
                                                std::uint32_t before_count) {
   if (!current_mesh_plan(context, id)) return 0U;

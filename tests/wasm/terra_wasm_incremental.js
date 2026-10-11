@@ -4,6 +4,7 @@ const path = require('path')
 const loader = require('../../adapters/wasm/terra_wasm')
 const { TerraAbi, REQUEST_ROOT } = require('../../adapters/wasm/terra_globe_runtime')
 const { createReplacementTask } = require('../js/reference/surface_replacement')
+const preparedUv = require('./prepared_uv_contract')
 
 async function main() {
   const wasmPath = process.argv[2]
@@ -62,7 +63,11 @@ async function main() {
         assert.strictEqual(replacement.frame.sequence, plan.frame.sequence)
         abi.discardMeshPlan(cancelled)
         assert.strictEqual(module.call('terra_materialize_mesh_frame', abi.context, cancelled.id, 0), 2)
+        const sampled = preparedUv.read(abi, replacement)
+        assert.strictEqual(module.call('terra_get_prepared_mesh_uv', abi.context, cancelled.id,
+          replacement.draws[0].resourceId, 0, 0, 0), 2)
         abi.materializeMeshFrame(replacement)
+        await preparedUv.verify(abi, replacement, sampled)
         assert.strictEqual(replacement.nativePlan, null)
         assert(abi.getUpdateState().meshBytes > beforeMeshBytes)
         frame = abi.getFrame()

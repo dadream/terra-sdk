@@ -7,6 +7,7 @@ const {surfaceIds} = require('../../sdk/js/terrain/surface_replacement')
 const reference = require('../js/reference/surface_replacement')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+const preparedUv = require('./prepared_uv_contract')
 
 // Flat and mountainous versions of the same real CBDAM records exercise both
 // independent groups and a boundary dependency which cannot be split safely.
@@ -125,6 +126,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         assert.throws(()=>abi.reuseReplacementPlan(packet.nativePlan,[0xffffffff]),e=>e.status===2)
         assert.throws(()=>abi.reuseReplacementPlan(packet.nativePlan,[before[0],before[0]]),e=>e.status===1)
         const payload=abi.meshPayloadBytes(), sequence=abi.getFrame().sequence
+        const targetUv = preparedUv.read(abi, packet)
         for (const ids of [[],[proof.groups.length],[0,0]])
           assert.throws(()=>abi.selectMeshGroups(packet.nativePlan,ids),e=>e.status===1)
         for(let i=0;i<proof.groups.length;++i) {
@@ -133,6 +135,11 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
           assert.strictEqual(abi.getFrame().sequence,sequence,'Trial group selection published a frame')
           const expected=new Set(proof.groups.flatMap((g,j)=>i===j?g.after:g.before))
           assert.deepStrictEqual(surfaceIds(mixed.draws),Array.from(expected).sort((a,b)=>a-b))
+          const sampled = preparedUv.read(abi, mixed)
+          for (const [id, uv] of sampled) if (targetUv.has(id)) assert.deepStrictEqual(uv, targetUv.get(id))
+          for (const id of targetIds) if (!expected.has(id))
+            assert.strictEqual(abi.module.call('terra_get_prepared_mesh_uv', abi.context,
+              mixed.nativePlan.id, id, 0, 0, 0), 1, 'UV read accepted an unselected target resource')
         }
         abi.discardMeshPlan(packet.nativePlan)
         assert.throws(()=>abi.selectMeshGroups(packet.nativePlan,[0]),e=>e.status===2)

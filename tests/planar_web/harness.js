@@ -134,7 +134,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 16,
+    check('wasm_abi', module.exports.terra_abi_version() === 17,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -144,13 +144,15 @@
 
   async function waitForRenderedFrame() {
     return waitFor('drawable planar frame', () => {
-      runtime.renderer.render()
+      runtime.renderer.requestRender()
       const state = runtime.state()
       if (!state.frame || state.frame.loadedRecordCount !== 2 ||
         state.frame.drawCount !== 4 || state.frame.vertexCount !== 8580 ||
         state.renderer.draws.submitted !== 4 ||
         state.renderer.geometry.entries !== 4 ||
-        state.renderer.textures.entries !== 1) {
+        state.renderer.textures.entries !== 1 ||
+        !state.renderer.quality.covered || !state.renderer.quality.quiescent ||
+        runtime.refreshing || runtime.meshFrames.candidate) {
         return null
       }
       return state
@@ -188,8 +190,10 @@
   }
 
   async function capture(name) {
-    await wait(40)
-    runtime.renderer.render()
+    await waitForRenderedFrame()
+    // A pending WebGL2 submission can make render return without drawing.
+    // Wait for the current camera/imagery, then an actual readback submission.
+    await waitFor('submitted planar readback frame', () => runtime.renderer.render(), 10000)
     const framebuffer = framebufferStats(runtime.renderer.gl)
     const state = runtime.state()
     check(`${name}_draws`, state.renderer.draws.submitted === 4,
@@ -288,7 +292,7 @@
       schema: 'terra.web-sdk.planar-evidence.v1',
       passed: checks.every((entry) => entry.passed),
       durationMs: Math.round(performance.now() - startedAt),
-      sdk: { abiVersion: 9, wasmBytes: wasm.byteLength, datasetId: 'ps-1k' },
+      sdk: { abiVersion: wasm.module.exports.terra_abi_version(), wasmBytes: wasm.byteLength, datasetId: 'ps-1k' },
       requests: Array.from(requestCounts.entries()),
       checks,
       captures: captures.map((item) => ({

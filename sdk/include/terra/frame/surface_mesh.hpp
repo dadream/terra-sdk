@@ -36,6 +36,15 @@ surface_mesh_status describe_patch_surface(
     bool cylindrical, double radius, const core::bounds2d& bounds,
     patch_surface_mesh& output);
 
+constexpr std::uint32_t maximum_texture_sample_vertices = 1024U;
+// Exact full-mesh UV arithmetic, without heights or position/UV allocation.
+// Writes 2 * vertex_count floats in triangular row order; invalid input leaves
+// output untouched. Zero count accepts null output at any valid start position.
+surface_mesh_status sample_patch_texture_coordinates(
+    const lod_patch& patch, std::uint8_t fragment, std::uint32_t dimension,
+    bool cylindrical, const core::bounds2d& bounds,
+    std::uint32_t first_vertex, std::uint32_t vertex_count, float* output);
+
 surface_mesh_status make_cylindrical_patch_surface(
     const lod_patch& patch, std::uint8_t fragment,
     std::uint32_t patch_dimension, double radius,

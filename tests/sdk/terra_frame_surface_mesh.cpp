@@ -7,9 +7,11 @@
 #include <terra/core/wmts.hpp>
 
 #include <cmath>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 
 namespace {
 
@@ -138,7 +140,7 @@ void verify_height_surface(
 void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
   using namespace terra;
   const core::bounds2d bounds({{10.0,20.0}},{{110.0,220.0}});
-  for (const auto dimension : {1U,2U,64U,256U}) for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
+  for (const auto dimension : {1U,2U,3U,64U,256U}) for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
     if (!patch.has_fragment(fragment)) continue;
     codec::height_fragment heights;
     heights.dimension = dimension;
@@ -150,7 +152,10 @@ void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
         : frame::make_planar_patch_surface(patch,fragment,heights,0.25,bounds,full);
     const auto b = global ? frame::make_cylindrical_patch_boundary(patch,fragment,heights,0.25,radius,edge)
         : frame::make_planar_patch_boundary(patch,fragment,heights,0.25,bounds,edge);
-    expect(a == frame::surface_mesh_status::ok && b == a, "boundary layout generation failed");
+    if (a != frame::surface_mesh_status::ok || b != a)
+      throw std::runtime_error("boundary layout generation failed: global=" + std::to_string(global) +
+          " level=" + std::to_string(patch.level) + " fragment=" + std::to_string(fragment) +
+          " dimension=" + std::to_string(dimension) + " status=" + frame::surface_mesh_status_message(a));
     expect(full.origin == edge.origin && edge.positions_xyz.size() == 9U*dimension &&
         edge.texture_uv.size() == 6U*dimension, "boundary layout size/origin mismatch");
     std::size_t vertex = 0U, boundary = 0U;
@@ -167,6 +172,63 @@ void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
         ++boundary;
       }
     expect(boundary == 3U*dimension, "boundary vertex order changed");
+    const auto total = static_cast<std::uint32_t>(heights.values.size());
+    std::vector<float> sampled(full.texture_uv.size(), -999.0F);
+    // Odd sizes cross row boundaries, including the final one-vertex row.
+    for (std::uint32_t first = 0U; first < total; first += 127U) {
+      expect(frame::sample_patch_texture_coordinates(patch, fragment, dimension,
+          global, bounds, first, std::min(127U, total - first), sampled.data() + 2U * first) ==
+          frame::surface_mesh_status::ok, "chunked UV sampling failed");
+    }
+    expect(sampled == full.texture_uv, "metadata UV differs from materialized height mesh");
+    expect(frame::sample_patch_texture_coordinates(patch, fragment, dimension,
+        global, bounds, total, 0U, nullptr) == frame::surface_mesh_status::ok,
+        "empty UV range rejected");
+    float sentinel[2] = {-999.0F, -999.0F};
+    for (const auto range : {std::array<std::uint32_t,2>{{total,1U}}, {{UINT32_MAX,2U}},
+                            {{0U,frame::maximum_texture_sample_vertices+1U}}}) {
+      expect(frame::sample_patch_texture_coordinates(patch, fragment, dimension,
+          global, bounds, range[0], range[1], sentinel) == frame::surface_mesh_status::invalid_argument,
+          "invalid UV range accepted");
+      expect(sentinel[0] == -999.0F && sentinel[1] == -999.0F, "rejected UV range wrote output");
+    }
+    expect(frame::sample_patch_texture_coordinates(patch, fragment, dimension,
+        global, bounds, 0U, 1U, nullptr) == frame::surface_mesh_status::invalid_argument,
+        "nonempty UV range accepted null output");
+  }
+}
+
+void verify_deep_texture_layout(terra::core::grid_diamond diamond, bool global) {
+  const auto center = diamond.id();
+  for (std::uint32_t level = 1U; level <= 48U; ++level) {
+    bool found = false;
+    double best_distance = 1e100;
+    terra::core::grid_diamond next;
+    // Boundary diamonds can have a fragment outside the dataset. Follow a
+    // legal child near the root center and preserve its available fragments.
+    for (std::uint32_t attempt = 0U; attempt < 4U; ++attempt) {
+      const auto child = (level + attempt) % 4U;
+      const auto candidate = global ? diamond.cylindrical_child_diamond(child / 2U, child % 2U)
+                                    : diamond.planar_child_diamond(child / 2U, child % 2U);
+      if (!terra::imagery::terrain_anchor(candidate, level, 0U, global).is_valid() &&
+          !terra::imagery::terrain_anchor(candidate, level, 1U, global).is_valid()) continue;
+      double distance = 0.0;
+      for (std::size_t axis = 0U; axis < 3U; ++axis) {
+        const double delta = static_cast<double>(candidate.id()[axis]) - center[axis];
+        distance += delta * delta;
+      }
+      if (distance < best_distance) { next = candidate; best_distance = distance; found = true; }
+    }
+    if (!found) throw std::runtime_error("deep UV fixture has no interior child: global=" +
+        std::to_string(global) + " level=" + std::to_string(level));
+    diamond = next;
+    if (level != 1U && level != 2U && level != 39U && level != 48U) continue;
+    terra::frame::lod_patch patch;
+    patch.id = diamond.id(); patch.level = level;
+    patch.fragment_mask = (terra::imagery::terrain_anchor(diamond, level, 0U, global).is_valid() ? 1U : 0U) |
+                          (terra::imagery::terrain_anchor(diamond, level, 1U, global).is_valid() ? 2U : 0U);
+    for (std::size_t i = 0U; i < 4U; ++i) patch.corners[i] = diamond.corner(i);
+    verify_boundary_layout(patch, global);
   }
 }
 
@@ -266,6 +328,9 @@ int main() {
   planar.fragment_mask = 3U;
   for (std::size_t i = 0U; i < 4U; ++i) planar.corners[i] = root.corner(i);
   verify_boundary_layout(planar,false);
+  verify_deep_texture_layout(root, false);
+  for (const auto& globe_root : terra::core::cylindrical_roots())
+    verify_deep_texture_layout(globe_root, true);
 
   terra::frame::globe_camera beijing_camera(
       static_cast<float>(radius), 780, 1186,

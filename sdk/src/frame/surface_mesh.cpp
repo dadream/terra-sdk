@@ -77,6 +77,17 @@ core::vector3d planar_uvh_from_grid(const core::grid_point& point,
            0.0}};
 }
 
+void texture_coordinates(const core::vector3d& uvh,
+                         const core::bounds2d& extent, bool cylindrical,
+                         float* output) {
+  const double u = cylindrical ? longitude_near(
+      uvh[0], 0.5 * (extent.minimum[0] + extent.maximum[0])) : uvh[0];
+  output[0] = static_cast<float>((u - extent.minimum[0]) /
+      (extent.maximum[0] - extent.minimum[0]));
+  output[1] = static_cast<float>((extent.maximum[1] - uvh[1]) /
+      (extent.maximum[1] - extent.minimum[1]));
+}
+
 }  // namespace
 
 namespace {
@@ -157,13 +168,9 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
             static_cast<float>(xyz[1] - output.origin[1]));
         output.positions_xyz.push_back(
             static_cast<float>(xyz[2] - output.origin[2]));
-        const double texture_longitude = longitude_near(
-            uvh[0], 0.5 * (tile_extent.minimum[0] +
-                           tile_extent.maximum[0]));
-        output.texture_uv.push_back(static_cast<float>(
-            (texture_longitude - tile_extent.minimum[0]) / tile_width));
-        output.texture_uv.push_back(static_cast<float>(
-            (tile_extent.maximum[1] - uvh[1]) / tile_height));
+        float uv[2];
+        texture_coordinates(uvh, tile_extent, true, uv);
+        output.texture_uv.insert(output.texture_uv.end(), uv, uv + 2U);
       }
       row_begin += last + 1U;
     }
@@ -256,10 +263,9 @@ surface_mesh_status make_planar_patch_surface_impl(
         output.positions_xyz.push_back(
             static_cast<float>(uvh[1] - output.origin[1]));
         output.positions_xyz.push_back(static_cast<float>(uvh[2]));
-        output.texture_uv.push_back(static_cast<float>(
-            (uvh[0] - tile_extent.minimum[0]) / tile_width));
-        output.texture_uv.push_back(static_cast<float>(
-            (tile_extent.maximum[1] - uvh[1]) / tile_height));
+        float uv[2];
+        texture_coordinates(uvh, tile_extent, false, uv);
+        output.texture_uv.insert(output.texture_uv.end(), uv, uv + 2U);
       }
       row_begin += last + 1U;
     }
@@ -298,6 +304,43 @@ surface_mesh_status describe_patch_surface(
   output.origin = cylindrical
       ? core::coordinate_transform::cylindrical(radius).xyz_from_uvh(uvh_from_grid(patch.id))
       : planar_uvh_from_grid(patch.id, bounds);
+  return surface_mesh_status::ok;
+}
+
+surface_mesh_status sample_patch_texture_coordinates(
+    const lod_patch& patch, std::uint8_t fragment, std::uint32_t dimension,
+    bool cylindrical, const core::bounds2d& bounds,
+    std::uint32_t first_vertex, std::uint32_t vertex_count, float* output) {
+  if (!dimension || dimension > maximum_patch_dimension ||
+      vertex_count > maximum_texture_sample_vertices || (vertex_count && !output))
+    return surface_mesh_status::invalid_argument;
+  const auto total = (dimension + 1U) * (dimension + 2U) / 2U;
+  if (first_vertex > total || vertex_count > total - first_vertex)
+    return surface_mesh_status::invalid_argument;
+  if (fragment > 1U || !patch.has_fragment(fragment))
+    return surface_mesh_status::invalid_fragment;
+  imagery::texture_model model;
+  model.global = cylindrical;
+  if (!cylindrical) model.extent = bounds;
+  const core::grid_diamond diamond(patch.corners[0], patch.corners[1], patch.corners[2], patch.corners[3]);
+  const auto tile = imagery::terrain_anchor(diamond, patch.level, fragment, cylindrical);
+  const auto extent = model.bounds(tile);
+  if (!tile.is_valid() || !std::isfinite(extent.minimum[0]) || !std::isfinite(extent.minimum[1]) ||
+      !std::isfinite(extent.maximum[0]) || !std::isfinite(extent.maximum[1]) ||
+      extent.maximum[0] <= extent.minimum[0] || extent.maximum[1] <= extent.minimum[1])
+    return surface_mesh_status::invalid_texture;
+  if (!vertex_count) return surface_mesh_status::ok;
+  const auto& gp0 = patch.corners[(1U + 2U * fragment) % 4U];
+  const auto& gp1 = patch.corners[(2U + 2U * fragment) % 4U];
+  const auto& gp2 = patch.corners[(2U * fragment) % 4U];
+  std::uint32_t y = 0U, x = first_vertex;
+  while (x > dimension - y) { x -= dimension - y + 1U; ++y; }
+  for (std::uint32_t i = 0U; i < vertex_count; ++i) {
+    const auto grid = interpolated_grid_point(gp0, gp1, gp2, x, y, dimension);
+    const auto uvh = cylindrical ? uvh_from_grid(grid) : planar_uvh_from_grid(grid, bounds);
+    texture_coordinates(uvh, extent, cylindrical, output + 2U * i);
+    if (++x > dimension - y) { x = 0U; ++y; }
+  }
   return surface_mesh_status::ok;
 }
 

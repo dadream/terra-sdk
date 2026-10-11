@@ -69,6 +69,22 @@ const cells=[]
 for(let y=0;y<4;y++) for(let x=0;x<4;x++) cells.push({key:x+'/'+y,
   bounds:{minimumU:x/4,maximumU:(x+1)/4,minimumV:y/4,maximumV:(y+1)/4}})
 const parts=plan.partitionSurface(model,cells)
+const cachedBefore = plan.partitionCacheStats()
+const uvPlan = plan.createUvPartitionPlanTask(uv, model.faces, cells)
+let uvResult
+do { uvResult = uvPlan.step() } while (!uvResult.done)
+assert.deepStrictEqual(uvResult.value, cells.map(cell => ({key: cell.key,
+  bytes: parts.filter(part => part.cell.key === cell.key).reduce((n, part) =>
+    n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0)})))
+assert.deepStrictEqual(plan.partitionCacheStats(), cachedBefore,
+  'Prepared UV costing retained scratch in the persistent cache')
+const cancelledUvPlan = plan.createUvPartitionPlanTask(uv, model.faces, cells)
+cancelledUvPlan.maximumSteps = 1
+assert.strictEqual(cancelledUvPlan.step().done, false)
+cancelledUvPlan.cancel()
+assert.strictEqual(cancelledUvPlan.iterator, null)
+assert.deepStrictEqual(plan.partitionCacheStats(), cachedBefore,
+  'Cancelled prepared UV costing changed the persistent cache')
 assert.strictEqual(plan.partitionByteEstimate(model, cells), parts.reduce((n, part) =>
   n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0),
   'Admission estimates must match clipped GPU buffer sizes')

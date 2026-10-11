@@ -2850,3 +2850,76 @@ cleanup confirmed no test-owned browser/client, temporary server, container,
 profile or display remained. Nothing was deployed to server 49. Earlier failures,
 source hashes, gate logs, deployed replay, screenshot and cleanup proof are in
 `viewer_verify_output/mesh_destinations_20261011/`. P0–P4 remain in progress.
+
+
+## Prepared UV sampling before mesh production (2026-10-11)
+
+C ABI 17 exports `terra_get_prepared_mesh_uv`. It samples at most 1,024 vertices
+into caller-owned storage using the prepared candidate's CBDAM patch, fragment,
+texture anchor and manifest transform. It neither consults heights nor allocates
+mesh position/UV payloads. The full and boundary mesh producers share the same UV
+conversion. Sampling preserves integer grid interpolation and longitude wrapping;
+interpolating only three corner UVs would not guarantee equality at deep levels.
+The start-row walk is bounded by the supported patch dimension of 256. Descriptor
+lookup still scans the candidate; the interface promises bounded vertex work,
+not a hard wall-clock deadline or absence of all runtime metadata allocation.
+
+The read requires a current plan and a member of its current mixed candidate.
+Discard, publication and model/height invalidation reject it. Group reselection
+can remove a formerly selected resource from the readable set. Invalid ranges,
+more than 1,024 vertices and nonempty null destinations fail before output writes;
+a valid empty range may use a null destination. The caller must reserve and own
+its scratch before calling. This is distinct from `terra_mesh_payload_bytes`,
+which continues to describe retained mesh allocations, not caller scratch or RSS.
+
+`createUvPartitionPlanTask` counts the existing exact clipped topology from UVs
+and triangle indices without positions. It bypasses the persistent template/cache
+path so completion or cancellation releases the task's temporary array references.
+Ordinary resident-mesh partitioning keeps its cache and its existing CPU/GPU
+output admission. No parallel clipping implementation or approximate byte formula
+was introduced. The new path is a planning primitive, not yet used by the runtime
+to reserve complete terrain-group UV destinations. Worker protocol v11 is unchanged.
+
+Native tests compare chunked UVs to actual elevated meshes for both transforms,
+all globe roots, odd/even and deep CBDAM levels, patch dimensions through 256,
+row crossings and end slices. C API tests check stale/replayed/invalid reads,
+unchanged publication and zero native mesh payload before materialization. Actual
+Wasm tests compare prepared UVs and clipped output costs to produced buffers and
+check mixed-group membership, including retained old resources. JS tests assert
+that completion and cancellation leave persistent partition-cache accounting
+unchanged. Gate evidence for this change is kept separately in
+`viewer_verify_output/prepared_uv_20261011/`.
+
+The next integration must freeze the required imagery cells per safe replacement
+group, budget scratch/derived data, reserve native/Worker/host/base-GPU/UV outputs
+together and transfer those reservations into partition production and uploads.
+Until then, the earlier group-level UV admission and presentation-progress limits
+remain. This change alone is not a smoothness or industrial-readiness result.
+
+
+The additional planar browser check exposed two obsolete test assumptions.
+Its virtual clock consumed the 12-second drawable timeout while the first real
+GPU index upload was still pending. With the common real-time browser driver,
+loading completed in less than one second, but the old fixed 40ms capture delay
+read an earlier frame: the initial image had five sampled colors, whereas reset
+had 1,276. The harness now waits for current, covered, quiescent resources and
+an actual render submission before reading pixels, as the globe harness does.
+The original draw counts, pixel/reset checks and time limits remain unchanged.
+The script also waits for its server to stop and rejects cleanup failures.
+Both initial failed evidence directories are retained; these were harness
+synchronization defects, not a reason to weaken production rendering safeguards.
+
+
+Validation completed with zero compiler warnings: full baseline (16 smoke tests,
+28 SDK tests and viewer/nav3d), SDK release (181 globe browser checks in 196.597s)
+and 26 planar browser checks in 1.084s. Wasm is 185,551 bytes, SHA-256
+`da1ced0d24fa8ec170f2763a0d9c2e858b03de5e2fded764acbb8554e7cd8700`.
+The Mini Program core is 521,651 bytes, 2,637 below the unchanged 512 KiB gate.
+Local service 18766 was rebuilt/restarted and its JS, Worker and ABI-17 Wasm
+matched the worktree/package. A bounded Tianditu startup check reached covered
+terrain/imagery using the actual Worker; the screenshot confirms coarse global
+coverage, not final precision or motion smoothness. Browser image CJK glyphs are
+unavailable in the test container. Control-plane inspection confirmed all test
+browsers, temporary servers/clients, profiles, containers and display were gone;
+the user background service remains active with linger. Nothing was deployed to
+server 49. Complete group UV admission and P0–P4 acceptance remain unfinished.

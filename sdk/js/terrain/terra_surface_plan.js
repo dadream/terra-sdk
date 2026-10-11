@@ -699,10 +699,10 @@ function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) 
 }
 // Count the same clipped topology without allocating position/UV buffers.
 // This cost belongs to the whole imagery cut, before requests or GPU staging.
-function* partitionCost(surface, cells) {
+function* partitionCost(surface, cells, cache = true) {
   let bytes = 0
   for (const cell of cells) {
-    const entry = partitionEntry(surface, cell)
+    const entry = cache ? partitionEntry(surface, cell) : {}
     if (entry.cost !== undefined) { bytes += entry.cost; ++partitionCacheHits; continue }
     let cost = 0
     const uv = surface.uv, faces = surface.faces, b = cell.bounds
@@ -726,19 +726,24 @@ function* partitionCost(surface, cells) {
       }
       if (++processed % 64 === 0) yield
     }
-    entry.cost=cost; bytes+=cost; trimPartitions()
+    entry.cost=cost; bytes+=cost; if (cache) trimPartitions()
   }
   return bytes
 }
-function* partitionPlanSteps(surface, cells) {
+function* partitionPlanSteps(surface, cells, cache = true) {
   const plan = []
   for (const cell of cells) {
-    plan.push({key: cell.key, bytes: yield* partitionCost(surface, [cell])})
+    plan.push({key: cell.key, bytes: yield* partitionCost(surface, [cell], cache)})
     yield
   }
   return plan
 }
 function createPartitionPlanTask(surface, cells) { return new CooperativeTask(partitionPlanSteps(surface, cells)) }
+// Prepared UV scratch belongs to the caller. Never retain it in the topology
+// cache beyond this task, including cancellation. No positions are required.
+function createUvPartitionPlanTask(uv, faces, cells) {
+  return new CooperativeTask(partitionPlanSteps({uv, faces}, cells, false))
+}
 function partitionByteEstimate(surface, cells) { return drain(partitionCost(surface, cells)) }
 function* fitPartitionSteps(initial, options, modelFor) {
   if (!(options.maximumPartitionBytes > 0)) return initial
@@ -836,4 +841,4 @@ async function fitImageryPartitionBudgetAsync(initial, options, modelFor, yieldW
   return runAsync(fitPartitionSteps(initial, options, modelFor), yieldWork)
 }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, createPartitionPlanTask, createPartitionTask, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }
+module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, projectionContext, partitionSurface, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitImageryPartitionBudgetAsync, fitPartitionSteps, intersectsCell }

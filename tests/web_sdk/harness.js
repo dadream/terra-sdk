@@ -243,7 +243,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 16,
+    check('wasm_abi', module.exports.terra_abi_version() === 17,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -905,7 +905,7 @@
     return captures[captures.length - 1]
   }
 
-  function publicReport(wasmByteLength, contextExtension) {
+  function publicReport(wasm, contextExtension) {
     return {
       schema: 'terra.web-sdk.evidence.v1',
       passed: checks.every((entry) => entry.passed),
@@ -916,8 +916,8 @@
         contextRecoveryExtension: contextExtension
       },
       sdk: {
-        abiVersion: 9,
-        wasmBytes: wasmByteLength,
+        abiVersion: wasm.module.exports.terra_abi_version(),
+        wasmBytes: wasm.byteLength,
         datasetId: runtime.state().datasetId
       },
       retry: {
@@ -1399,7 +1399,7 @@
         JSON.stringify({ updates: evidence.performance.runtime.fullUpdate.count,
           publications: evidence.terrainPublicationCount, meshChanges: evidence.terrainMeshChangeCount }))
     }
-    const report = publicReport(wasm.byteLength, true)
+    const report = publicReport(wasm, true)
     finish(report)
     viewer.destroy()
   }
