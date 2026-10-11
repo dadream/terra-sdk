@@ -1379,19 +1379,21 @@ terra_status map_decode_status(terra::codec::decode_status status) {
 
 template <typename value_t>
 terra_status copy_vector(const terra_context* context,
-                         const std::vector<value_t>& source,
+                         const std::vector<value_t>* source,
                          value_t* destination, std::size_t capacity,
                          std::size_t* count) {
-  if (context == nullptr || count == nullptr) {
+  // Borrow the stored array: nullable getter dispatch must not create a
+  // temporary vector before even validating the caller's destination.
+  if (context == nullptr || source == nullptr || count == nullptr) {
     return TERRA_STATUS_INVALID_ARGUMENT;
   }
-  *count = source.size();
-  if (source.size() > capacity || (!source.empty() && destination == nullptr)) {
+  *count = source->size();
+  if (source->size() > capacity || (!source->empty() && destination == nullptr)) {
     return fail(context, TERRA_STATUS_BUFFER_TOO_SMALL,
                 "caller buffer is too small");
   }
-  if (!source.empty()) {
-    std::copy(source.begin(), source.end(), destination);
+  if (!source->empty()) {
+    std::copy(source->begin(), source->end(), destination);
   }
   return succeed(context);
 }
@@ -2359,7 +2361,7 @@ terra_status terra_accept_imagery(terra_context* context,
 
 terra_status terra_get_imagery_draws(const terra_context* context,
     terra_imagery_draw_v3* draws, std::size_t capacity, std::size_t* count) {
-  return copy_vector(context, context == nullptr ? std::vector<terra_imagery_draw_v3>() : context->imagery_draws,
+  return copy_vector(context, context == nullptr ? nullptr : &context->imagery_draws,
       draws, capacity, count);
 }
 
@@ -2424,7 +2426,7 @@ terra_status terra_get_prepared_mesh_resources(const terra_context* context,
     std::uint32_t plan_id, terra_mesh_resource_v2* resources, std::size_t capacity, std::size_t* count) {
   if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id)
     return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh plan");
-  return copy_vector(context, context->prepared_mesh->output.mesh_resources, resources, capacity, count);
+  return copy_vector(context, &context->prepared_mesh->output.mesh_resources, resources, capacity, count);
 }
 
 terra_status terra_materialize_mesh_frame(terra_context* context, std::uint32_t plan_id,
@@ -2859,8 +2861,7 @@ terra_status terra_get_mesh_resources(const terra_context* context,
                                       terra_mesh_resource_v2* resources,
                                       std::size_t capacity,
                                       std::size_t* count) {
-  return copy_vector(context, context == nullptr
-      ? std::vector<terra_mesh_resource_v2>() : context->output.mesh_resources,
+  return copy_vector(context, context == nullptr ? nullptr : &context->output.mesh_resources,
       resources, capacity, count);
 }
 
@@ -2967,9 +2968,7 @@ terra_status terra_get_requests(const terra_context* context,
                                 terra_request_v1* requests,
                                 std::size_t capacity,
                                 std::size_t* count) {
-  return copy_vector(context, context == nullptr
-                                  ? std::vector<terra_request_v1>()
-                                  : context->requests,
+  return copy_vector(context, context == nullptr ? nullptr : &context->requests,
                      requests, capacity, count);
 }
 
@@ -2991,9 +2990,7 @@ terra_status terra_get_frame_patches(const terra_context* context,
                                      terra_patch_decision_v1* patches,
                                      std::size_t capacity,
                                      std::size_t* count) {
-  return copy_vector(context, context == nullptr
-                                  ? std::vector<terra_patch_decision_v1>()
-                                  : context->patches,
+  return copy_vector(context, context == nullptr ? nullptr : &context->patches,
                      patches, capacity, count);
 }
 
@@ -3001,9 +2998,7 @@ terra_status terra_get_index_buffer(const terra_context* context,
                                     std::uint16_t* indices,
                                     std::size_t capacity,
                                     std::size_t* count) {
-  return copy_vector(context, context == nullptr
-                                  ? std::vector<std::uint16_t>()
-                                  : context->index_buffer,
+  return copy_vector(context, context == nullptr ? nullptr : &context->index_buffer,
                      indices, capacity, count);
 }
 

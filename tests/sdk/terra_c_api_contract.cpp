@@ -1,10 +1,13 @@
 #include <terra/c_api/terra.h>
 
 #include "mesh_output.hpp"
+#include "observed_allocations.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -67,6 +70,60 @@ terra_viewport_v1 default_viewport() {
   viewport.height = 720U;
   viewport.vertical_fov_radians = 30.0 * (3.14 / 180.0);
   return viewport;
+}
+
+template <typename value_t, typename reader_t>
+void verify_readback(const terra_context* context, reader_t read,
+                     terra_status null_context_status = TERRA_STATUS_INVALID_ARGUMENT) {
+  std::size_t count = 0U;
+  require_status(read(context, nullptr, 0U, &count), TERRA_STATUS_BUFFER_TOO_SMALL,
+                 "size nonempty readback fixture");
+  require(count > 1U, "readback allocation fixture is empty");
+  const auto expected_count = count;
+  std::vector<value_t> values(count + 1U);
+  require_status(read(context, values.data(), count, &count), TERRA_STATUS_OK,
+                 "prime readback fixture");
+  std::vector<unsigned char> expected(values.size() * sizeof(value_t));
+  std::memcpy(expected.data(), values.data(), expected.size());
+  // Destination storage and the existing last-error string are caller/context
+  // owned. Neither sizing, rejection nor repeated reads may clone the payload.
+  using namespace test_allocations;
+  live_bytes = peak_bytes = allocations = largest_allocation = 0U;
+  measuring = true;
+  const auto sizing = read(context, nullptr, 0U, &count);
+  const auto short_buffer = read(context, values.data(), count - 1U, &count);
+  const auto missing_buffer = read(context, nullptr, count, &count);
+  const auto missing_count = read(context, values.data(), count, nullptr);
+  const auto missing_context = read(nullptr, values.data(), count, &count);
+  const bool rejected_unchanged = std::memcmp(values.data(), expected.data(), expected.size()) == 0;
+  const auto first = read(context, values.data(), count, &count);
+  const auto repeated = read(context, values.data(), count, &count);
+  measuring = false;
+  std::fprintf(stderr, "readback payload=%zu allocations=%zu peak=%zu\n",
+               expected_count * sizeof(value_t), allocations, peak_bytes);
+  require(allocations == 0U && peak_bytes == 0U && live_bytes == 0U,
+          "C ABI readback allocated a payload copy");
+  require(sizing == TERRA_STATUS_BUFFER_TOO_SMALL && short_buffer == sizing && missing_buffer == sizing &&
+              missing_count == TERRA_STATUS_INVALID_ARGUMENT && missing_context == null_context_status &&
+              first == TERRA_STATUS_OK && repeated == first && count == expected_count && rejected_unchanged &&
+              std::memcmp(values.data(), expected.data(), expected.size()) == 0,
+          "C ABI readback changed sizing, output, sentinel or rejection semantics");
+}
+
+void verify_imagery_readback(terra_context* context) {
+  terra_imagery_options_v4 options{};
+  options.struct_size = sizeof(options); options.api_version = TERRA_C_API_VERSION;
+  options.tile_size = 256U; options.maximum_level = options.source_maximum_level = 6U;
+  options.source_root_columns = 4U; options.source_root_rows = 2U;
+  options.requested_pixel_error = 1.0;
+  options.maximum_texture_count = options.maximum_draw_count = 4096U;
+  terra_imagery_surface_v3 surface{};
+  surface.struct_size = sizeof(surface); surface.region_count = 1U;
+  terra_imagery_region_v3 region{};
+  region.maximum_u = region.maximum_v = 1.0; region.pixels_per_uv = 16384.0;
+  require_status(terra_plan_imagery(context, &options, &surface, 1U, &region, 1U, nullptr, 0U),
+                 TERRA_STATUS_OK, "plan large imagery readback fixture");
+  verify_readback<terra_imagery_draw_v3>(context, terra_get_imagery_draws);
 }
 
 }  // namespace
@@ -143,6 +200,10 @@ int main(int argc, char** argv) {
             "camera snapshot is invalid");
     require_status(terra_update(context, 0.005F), TERRA_STATUS_OK,
                    "initial update");
+    verify_readback<std::uint16_t>(context, terra_get_index_buffer);
+    verify_readback<terra_patch_decision_v1>(context, terra_get_frame_patches);
+    verify_readback<terra_request_v1>(context, terra_get_requests);
+    verify_imagery_readback(context);
 
     terra_frame_v1 frame{};
     frame.struct_size = sizeof(frame);
@@ -526,6 +587,10 @@ int main(int argc, char** argv) {
     std::vector<terra_mesh_resource_v2> planned(planned_count);
     require_status(terra_get_prepared_mesh_resources(coverage_context, plan.plan_id, planned.data(), planned.size(), &planned_count),
                    TERRA_STATUS_OK, "read prepared descriptors");
+    verify_readback<terra_mesh_resource_v2>(coverage_context,
+        [&](const terra_context* owner, terra_mesh_resource_v2* output, std::size_t capacity, std::size_t* count) {
+          return terra_get_prepared_mesh_resources(owner, plan.plan_id, output, capacity, count);
+        }, TERRA_STATUS_INVALID_STATE);
     std::set<std::uint32_t> unique_planned;
     std::vector<std::vector<float>> planned_uv;
     for (const auto& item : planned) {
@@ -619,6 +684,7 @@ int main(int argc, char** argv) {
     require_status(terra_get_mesh_resources(coverage_context, resources.data(),
                                             resources.size(), &resource_count),
                    TERRA_STATUS_OK, "get stable mesh resources");
+    verify_readback<terra_mesh_resource_v2>(coverage_context, terra_get_mesh_resources);
     require(resource_count == coverage_frame.draw_count,
             "mesh resources do not describe the display draw set");
     for (const auto& resource : resources) {

@@ -1034,3 +1034,45 @@ The final bundle is deployed to local 18766; test-owned resources are stopped
 and the manual service remains running. Server 49 is unchanged. Quality/work
 allocation, heap stability, hiking/elevation, weak-network and real-device
 acceptance remain open; P0–P4 are not complete.
+
+
+### Read C ABI arrays without hidden payload allocation (ABI 20 unchanged)
+
+Array getters now borrow their stored vectors, validate the output capacity,
+and copy directly into caller storage. Their previous nullable conditional
+expressions copied the whole vector even during size-only or rejected reads.
+No ABI layout, resource lifetime or public signature changes. Six getter paths
+are verified with existing diagnostic storage: zero payload allocation, stable
+size/error codes, unchanged rejected output and repeated content, including
+128 KiB of imagery descriptors. First-use diagnostic strings retain their
+existing small allocation behavior.
+
+Evidence: `viewer_verify_output/workset_budget_20261012/`. The old implementation
+fails allocation tracking; the new native contract passes. A fixed-view imagery
+replay also establishes a distinct remaining capacity limit: this planner needs
+404 tiles/134.7 MiB of RGBA8+mips alone for about 1.249px in the sampled oblique
+view. That exceeds the current 96 MiB imagery budget before staging or encoded
+sources. Desktop cache admission/accounting differs, so speed-only changes or
+simple 64px sub-tile paging cannot establish a complete solution. No memory,
+quality or deadline threshold is changed by this release increment.
+
+
+Full CMake/desktop baseline, native/Wasm parity and reproducibility, source and
+minified contracts, package consumers and 26 planar checks pass without compiler
+warnings. The fixed-view old/new Wasm comparison preserves all five cuts and
+quality reports. Wasm is 187,556 bytes (762 fewer); core is 523,441/524,288 bytes.
+Full Web still fails at 141/143: lap-two heap grows 393,216 bytes, blocking later
+sections. This release does not claim overall memory stability or navigation
+performance has been fixed.
+
+Local 18766 has the final Wasm and bundles. Flight/roam pass bounded coverage
+and endpoint-quality checks with 27.53/21.38s preparation, 2.78/5.77s settlement
+and zero sampled blank/missing coverage. Software-GL camera-to-submit P95 is
+329.5/131.4ms; endpoint imagery errors are 1.090/1.225px. Oblique fails at 30.02s
+before motion: its 214-texture plan reaches 1.948px, while terrain capacity,
+image/partition/GPU progress remain unresolved. All scene samples retain the
+512 KiB decoded-pixel bound. Test-owned resources are stopped, the manual
+background service remains running and server 49 is unchanged. Next work must
+compare geometric texture demand with actual rendered visibility; 404 planned
+tiles are not a proven lower bound for pixels after terrain occlusion. Heap
+stability and the remaining P0–P4 requirements are still open.

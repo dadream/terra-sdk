@@ -4420,3 +4420,80 @@ during draw waits. All three scenes keep sampled decoded pixels within 512 KiB.
 Local service 18766 serves the final assets, test automation is stopped, and
 server 49 is unchanged. Quality/capacity allocation, heap stability and the
 remaining P0–P4 acceptance work are still open.
+
+
+### Borrowed C ABI readback and fixed-view capacity evidence
+
+The nullable dispatch in five array getters used a conditional expression whose
+empty-vector branch converted the stored lvalue into a temporary vector. Both
+the count query and the actual read copied the entire payload before checking
+the caller's capacity; even a null count could allocate. `copy_vector` now takes
+a nullable pointer to the stored vector, validates first, then copies directly
+to caller storage. Requests, patch decisions, index buffers, mesh descriptors
+and imagery draws use this path; prepared descriptors use the same helper.
+No public layout, pointer lifetime or ABI version changes. In particular this
+is a bounded readback fix, not a promise that all C ABI error paths allocate
+nothing: the existing last-error string can allocate its small diagnostic.
+
+Evidence is in `viewer_verify_output/workset_budget_20261012/`. With caller
+storage and the diagnostic string already allocated, the old index readback
+produces six 8,826-byte allocations across sizing/rejection/repeated reads.
+The repaired six getter paths allocate no payload, including a 4,096-draw,
+131,072-byte imagery output. Tests retain capacity/count/null-input status,
+unchanged output on rejection, repeated bytes and an untouched end sentinel.
+The first control command used an unsupported CTest --test-dir option and ran
+no test; its output is preserved separately. The corrected control actually
+fails the allocation assertion and the repaired contract passes.
+
+A separate offline replay fixes the prior deployed oblique measurement snapshot
+(input SHA-256 `92281c22ec61a01805965da6b498adc8135cce51c7fa69eeb3d7abaeec39d831`).
+With history reset and a nonbinding draw cap, 214/256/320 physical texture slots
+produce about 1.921/1.721/1.529px; the planner selects 404 tiles to reach 1.249px.
+At RGBA8 plus full mip chains, those 404 tiles alone need 141,207,696 bytes,
+about 134.7 MiB, before encoded sources, staging, old coverage and geometry.
+This fixed-view result is not a real upload, a device benchmark, or a proposal
+to raise the current 96 MiB imagery limit silently. It demonstrates that queue
+speed alone cannot satisfy this workload's 1.25px target at the current budget.
+
+The desktop `terrain_model` defaults its image cache to 512 entries.
+`texture_manager::bind_texture` allocates missing visible textures without a
+capacity admission check; `cleanup` ages unused entries, and its byte estimate
+counts the base RGBA level despite `fill_texture` building mipmaps. Those are
+not equivalent to the SDK's hard payload limits. Preserve desktop background
+progress and cache reuse, but do not copy that accounting or infer that its
+visually smooth result proves the SDK's target fits the same memory budget.
+
+A 64px-page occupancy estimate clips supplied triangles to pages and uses region
+rectangles where triangles are absent. For that same planned cut it finds
+5,510 of 6,464 base pages demanded, including 279 fully demanded tiles. With a
+2px border and complete lower mip levels, estimated payload is 137,214,480
+bytes, still far above 96 MiB. This estimate does not support selecting simple
+partial-tile paging as a sufficient fix; it is not an implemented backend or
+a proof of its full allocation cost. This is current geometric demand, not a
+proven lower bound for the actually visible pixels: front-face/frustum clipping
+does not remove terrain hidden behind other terrain. The next step must compare
+that demand with rendered visibility before choosing occlusion-aware demand,
+an explicit device/resource policy or a verified lower-byte representation. Repeated small scheduling fixes must not
+be presented as solving an infeasible residency target. Heap plateau remains
+a separate working-set and lifetime question.
+
+
+The old/new Wasm fixed-view replay preserves all five complete cuts and quality
+reports across 214/256/320/512/1024 texture-slot limits. Full CMake/desktop
+baseline, native/Wasm parity and reproducibility, source/minified contracts,
+package consumers and 26 planar checks pass without compiler warnings. Wasm
+is 187,556 bytes and the core package is 523,441/524,288 bytes. Full Web remains
+failed at 141/143 recorded checks: lap-two heap growth is 393,216 bytes, so later
+harness sections do not execute. Removing readback copies is not a heap-plateau
+pass, and no threshold has been relaxed.
+
+Final local flight/roam checks pass with zero sampled blank/missing coverage,
+27.53/21.38s preparation, 2.78/5.77s settlement and 1.090/1.225px endpoint image
+errors. Flight begins terrain-budget limited. Software-GL camera-to-submit P95
+is 329.5/131.4ms; these live runs are not a controlled speed comparison. Oblique
+fails at 30.02s before motion with image, partition and GPU work pending; its
+214-image plan reaches 1.948px and two terrain coverage patches remain. Ready
+demand images increase 163 to 175 during its last 1.03s. Sampled decoded pixels
+remain within 512 KiB in all three scenes. Local 18766 serves final artifacts;
+test-owned resources are stopped and server 49 is unchanged. Rendered-visibility
+versus geometric demand, capacity policy, heap stability and P0–P4 remain open.
