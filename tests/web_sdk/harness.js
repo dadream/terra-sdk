@@ -1117,6 +1117,8 @@
       }
     })
     runtime = viewer.runtime
+    const facingPixels=await window.verifySurfaceFacing(sdk,wasm.module,runtime.manifest)
+    check('surface_facing_pixels',facingPixels.comparisons===5,JSON.stringify(facingPixels))
     const traceImagery = runtime.abi.planImagery
     runtime.abi.planImagery = async function (sequence, options, onProgress) {
       const result = await traceImagery.call(this, sequence, options, onProgress)

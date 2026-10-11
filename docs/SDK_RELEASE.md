@@ -754,3 +754,31 @@ The next visibility investigation is recorded in `SDK_PRODUCTIZATION_PLAN.md`:
 surface measurement includes frustum-visible back faces that the renderer culls.
 This change does not remove them. Active measurement memory, synchronous
 initialization, retirement ownership, heap plateau and P0–P4 acceptance remain open.
+
+### Surface measurement facing (ABI 19 / Worker v14 unchanged)
+
+Imagery preview and measurement now share the terrain renderer's CW front-face
+rule. Derivative/position intervals reject proven back-facing blocks; precise
+measurement rejects back-facing triangles in uncertain blocks, keeping a rounding
+margin. Shallow blocks retain compact conservative UV envelopes. This does not
+provide occlusion culling or a total active-measurement memory bound.
+
+Evidence is in `viewer_verify_output/surface_facing_20261012/`. A fixed saved
+snapshot reduces 104,603 regions to 50,953 and sequential replay from 5.13s to
+3.46s, while retaining the target error and texture capacity. Both versions
+remain capacity-limited. Independent clipping on real terrain rejects no visible
+front face; five WebGL comparisons preserve 40,903 covered pixels exactly.
+
+Desktop baseline, native/Wasm and compressed-module contracts, package consumers
+and 26 planar checks pass, with no compiler warnings. Explicit imports keep all
+capabilities within the unchanged core limit: 524,219/524,288 bytes. Wasm remains
+189,046 bytes. Full Web release still fails heap plateau (139/141 recorded checks;
+second-lap peak grows 131,072 bytes, later checks do not run).
+
+Local 18766 is updated. Bounded flight/roam checks pass with zero sampled blanks
+or missing coverage; post-motion settlement is 3.55/4.48s. Software-GL camera-to-
+submit window P95 is 339.9/38.7ms. Oblique preparation times out at 30.15s despite
+completed planning: partitions, GPU completion and texture transition capacity
+remain pending. These checks do not establish industrial-grade smoothness or
+memory stability. Test-owned traffic is stopped; the manual service stays active.
+No server-49 deployment was performed. P0–P4 remain incomplete.

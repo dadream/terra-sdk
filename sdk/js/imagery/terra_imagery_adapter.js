@@ -1,35 +1,35 @@
-const common = require('../core/terra_globe_common')
+const { invariant } = require('../core/terra_globe_common')
 
 // The only Web boundary between internal CBDAM texture nodes and source tiles.
 // Resource rows stay north-first for sampling; requestTile applies service row
 // orientation. A source tile is never used as an internal node identifier.
 class ImageryAdapter {
   constructor(descriptor) {
-    common.invariant(descriptor && ['global-geodetic', 'planar-tms', 'planar-single'].includes(descriptor.kind),
+    invariant(descriptor && ['global-geodetic', 'planar-tms', 'planar-single'].includes(descriptor.kind),
       'Unsupported imagery coordinate model')
-    common.invariant(Number.isInteger(descriptor.maximum_level) && descriptor.maximum_level >= 0 &&
+    invariant(Number.isInteger(descriptor.maximum_level) && descriptor.maximum_level >= 0 &&
       descriptor.maximum_level <= 28 && descriptor.minimum_level === 0 &&
       Number.isInteger(descriptor.matrix_level_offset) && descriptor.matrix_level_offset >= 0 &&
       Number.isInteger(descriptor.tile_size) && descriptor.tile_size > 0,
     'Invalid imagery level or tile size')
-    common.invariant(!descriptor.crs || descriptor.kind !== 'global-geodetic' ||
+    invariant(!descriptor.crs || descriptor.kind !== 'global-geodetic' ||
       ['EPSG:4326', 'EPSG:4490', 'CRS:84'].includes(descriptor.crs),
     'Global imagery requires a geodetic grid; reprojection belongs in a source adapter')
     this.source = descriptor
     this.global = descriptor.kind === 'global-geodetic'
     const columns = this.global ? 4 : 1, rows = this.global ? 2 : 1
     const shift = Math.log2(columns / descriptor.level_zero_columns)
-    common.invariant(Number.isInteger(shift) && shift >= 0 &&
+    invariant(Number.isInteger(shift) && shift >= 0 &&
       rows / descriptor.level_zero_rows === Math.pow(2, shift),
     'Imagery grid must align with the CBDAM texture model')
-    common.invariant(['top-left', 'bottom-left'].includes(descriptor.origin || 'top-left'),
+    invariant(['top-left', 'bottom-left'].includes(descriptor.origin || 'top-left'),
       'Unsupported imagery row origin')
     const b = descriptor.bounds
-    common.invariant(!this.global || b && b[0][0] === -180 && b[0][1] === -90 &&
+    invariant(!this.global || b && b[0][0] === -180 && b[0][1] === -90 &&
       b[1][0] === 180 && b[1][1] === 90, 'Global imagery grid must cover the geodetic world')
     this.levelOffset = shift
     this.maximumDepth = Math.max(0, descriptor.maximum_level - shift)
-    common.invariant(this.maximumDepth <= 27, 'Imagery level exceeds the internal model')
+    invariant(this.maximumDepth <= 27, 'Imagery level exceeds the internal model')
     this.tileSize = descriptor.tile_size / Math.pow(2, Math.max(0, shift - descriptor.maximum_level))
   }
 
@@ -39,10 +39,10 @@ class ImageryAdapter {
   }
 
   samplingTile(node) {
-    common.invariant(node && Number.isInteger(node.level) && node.level >= 0 && node.level <= 27,
+    invariant(node && Number.isInteger(node.level) && node.level >= 0 && node.level <= 27,
       'Invalid internal texture node')
     const scale = Math.pow(2, node.level)
-    common.invariant(Number.isInteger(node.column) && Number.isInteger(node.row) && node.column >= 0 && node.column < (this.global ? 4 : 1) * scale &&
+    invariant(Number.isInteger(node.column) && Number.isInteger(node.row) && node.column >= 0 && node.column < (this.global ? 4 : 1) * scale &&
       node.row >= 0 && node.row < (this.global ? 2 : 1) * scale, 'Texture node is outside the model')
     const level = node.level + this.levelOffset
     return {level, matrix: level + this.source.matrix_level_offset, row: node.row, column: node.column}
@@ -51,7 +51,7 @@ class ImageryAdapter {
   bind(node, sourceLevel) {
     const sampling = this.samplingTile(node)
     const level = sourceLevel === undefined ? Math.min(sampling.level, this.source.maximum_level) : sourceLevel
-    common.invariant(Number.isInteger(level) && level >= 0 && level <= sampling.level &&
+    invariant(Number.isInteger(level) && level >= 0 && level <= sampling.level &&
       level <= this.source.maximum_level, 'Invalid imagery binding level')
     const scale = Math.pow(2, sampling.level - level)
     const row = Math.floor(sampling.row / scale), column = Math.floor(sampling.column / scale)
@@ -83,13 +83,13 @@ class ImageryAdapter {
   }
 
   prepareDraw(draw) {
-    common.invariant(draw.textureNode, 'Mesh has no fixed CBDAM texture anchor')
+    invariant(draw.textureNode, 'Mesh has no fixed CBDAM texture anchor')
     return Object.assign({}, draw, {texture: this.samplingTile(draw.textureNode)})
   }
 }
 
 function sourceOptions(options) {
-  common.invariant(options && typeof options.id === 'string' && options.id &&
+  invariant(options && typeof options.id === 'string' && options.id &&
     typeof options.url === 'string', 'Imagery source id and URL are required')
   const texture = Object.assign({id: options.id, kind: 'global-geodetic',
     bounds: [[-180,-90],[180,90]], tile_size: 256, level_zero_columns: 2,
@@ -112,7 +112,7 @@ function createTmsImagerySource(options) {
 
 function createWmtsImagerySource(options) {
   const source = sourceOptions(options)
-  common.invariant(typeof options.layer === 'string' && typeof options.matrixSet === 'string',
+  invariant(typeof options.layer === 'string' && typeof options.matrixSet === 'string',
     'WMTS layer and matrixSet are required')
   source.resolveTile = tile => {
     const parameters = Object.assign({}, options.parameters, {SERVICE:'WMTS', REQUEST:'GetTile',

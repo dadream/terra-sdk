@@ -1,4 +1,5 @@
 const {PLANES, dot, spectral, transform} = require('../math/projection')
+const {facingContext, blockFacing, backFacing} = require('./surface_facing')
 // Camera-independent surface derivatives and UV partitions.
 const { textureCellTransform, parentTextureTile } = require('../imagery/terra_texture_tiles')
 const { CooperativeTask } = require('../runtime/cooperative_task')
@@ -28,7 +29,7 @@ function projectionContext(frame,viewport,inverse) {
   for(let axis=0;axis<3;++axis) for(const sign of [-1,1]) {
     planes.push([0,1,2,3].map(i=>m[12+i]+sign*m[axis*4+i]))
   }
-  return {matrix:m,world,planes,
+  return {matrix:m,world,planes,facing:facingContext(m),
     sx:Math.max(1,viewport.width||1)/dpr/2,sy:Math.max(1,viewport.height||1)/dpr/2}
 }
 
@@ -43,6 +44,7 @@ function previewSurface(surface,origin,context) {
   origin=origin || [0,0,0]
   const regions=[]
   for(const block of surface.blocks) {
+    if(blockFacing(block,origin,context)>0) continue
     const outside=context.planes.some(plane=>{
       let maximum=plane[3],magnitude=Math.abs(maximum)+1
       for(let i=0;i<3;++i) {
@@ -186,6 +188,7 @@ function prepareSurface(positions, uv, indices, firstIndex, indexCount) {
     if (!block) {
       block = { minimum: [Infinity, Infinity, Infinity],
         maximum: [-Infinity, -Infinity, -Infinity],
+        winding: Math.sign(det),
         faces: [],
         du: [ux, uy, uz], dv: [vx, vy, vz], deviation: 0,
         duRadius: [0, 0, 0], dvRadius: [0, 0, 0],
@@ -193,6 +196,7 @@ function prepareSurface(positions, uv, indices, firstIndex, indexCount) {
       blocks[key] = block
     }
     block.faces.push(f)
+    if(block.winding!==Math.sign(det)) block.winding=0
     const dx = ux - block.du[0], dy = uy - block.du[1], dz = uz - block.du[2]
     const ex = vx - block.dv[0], ey = vy - block.dv[1], ez = vz - block.dv[2]
     ;[dx, dy, dz].forEach((v, i) => { block.duRadius[i] = Math.max(block.duRadius[i], Math.abs(v)) })
@@ -335,6 +339,8 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
   const addRegion=region=>inputRegions.push(region)
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
   for (const block of surface.blocks) {
+    const facing=blockFacing(block,origin,context)
+    if(facing>0) continue
     const points=visibleBox(block,origin,context)
     if(!points.length) continue
     // A box may intersect the near plane through empty space. Only a fully
@@ -355,7 +361,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
         const positions=ids.map(i=>{const j=i*3;return [positionValues[j],positionValues[j+1],positionValues[j+2]]})
         const tex=ids.map(i=>[textureValues[i*2],textureValues[i*2+1]])
         const clip=positions.map((p,i)=>transform(m,p.map((v,j)=>v+origin[j])).concat(tex[i]))
-        let polygon=clip
+        let polygon=facing===0 && backFacing(clip) ? [] : clip
         if(!shallow) for (const plane of PLANES) {
           const clipped=[]
           for(let j=0;j<polygon.length;++j) {
@@ -410,9 +416,11 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
         }
         if(++index%64===0) yield
       }
-      // Tighten the existing bound without exporting thousands of extra
-      // triangles. Partially clipped/deep blocks retain local projective data.
-      if(shallow) addRegion({uv:block.uv,pixelsPerUv:blockError})
+      // Keep the shallow block's conservative UV envelope even when facing is
+      // mixed. Only surviving faces contribute density. Exporting every front
+      // triangle here explodes active planning memory in folded terrain.
+      // Partially clipped/deep blocks still retain local projective data.
+      if(shallow && blockError>0) addRegion({uv:block.uv,pixelsPerUv:blockError})
       yield
       continue
     }

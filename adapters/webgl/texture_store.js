@@ -1,4 +1,11 @@
-const common = require('../../sdk/js/core/terra_globe_common')
+const {
+  RequestScheduler,
+  ResourceCache,
+  clamp,
+  finiteNumber,
+  invariant,
+  textureKeyString
+} = require('../../sdk/js/core/terra_globe_common')
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { availableImageryCut } = require('../../sdk/js/imagery/imagery_availability')
 const { ImageryPyramid } = require('../../sdk/js/imagery/terra_imagery_pyramid')
@@ -102,9 +109,9 @@ class TextureStore {
       (renderer.options.managedResources ? width * height * 4 : 0)
     this.canvas = renderer.canvas
     this.onDiagnostic = options.onDiagnostic || (() => {})
-    this.scheduler = new common.RequestScheduler(options.maximumConcurrent || 3)
+    this.scheduler = new RequestScheduler(options.maximumConcurrent || 3)
     this.protectedKeys = new Set()
-    this.cache = new common.ResourceCache({
+    this.cache = new ResourceCache({
       ledger: renderer.resourceLedger, owner: 'imagery-decoded-and-gpu',
       maximumEntries: options.maximumEntries || 128,
       maximumBytes: options.maximumBytes || 32 * 1024 * 1024,
@@ -114,11 +121,11 @@ class TextureStore {
     this.requestedMaximumBytes = this.cache.maximumBytes
     this.requestedMaximumEntries = this.cache.maximumEntries
     this.maximumRetries = Number.isInteger(options.maximumRetries)
-      ? common.clamp(options.maximumRetries, 0, 3)
+      ? clamp(options.maximumRetries, 0, 3)
       : 2
     this.retryDelayMs = options.retryDelayMs === undefined
       ? 400
-      : Math.max(0, common.finiteNumber(options.retryDelayMs,
+      : Math.max(0, finiteNumber(options.retryDelayMs,
         'Texture retry delay'))
     this.pyramid = new ImageryPyramid()
     this.desired = this.pyramid.desired
@@ -147,7 +154,7 @@ class TextureStore {
     this.retainedUntil = new Map()
     this.staleRequestGraceMs = options.staleRequestGraceMs === undefined
       ? 250
-      : Math.max(0, common.finiteNumber(options.staleRequestGraceMs,
+      : Math.max(0, finiteNumber(options.staleRequestGraceMs,
         'Texture request grace'))
     this.estimatedTileBytes = Math.max(1,
       Number(options.estimatedTileBytes) || this.resourceBytes(256, 256))
@@ -161,13 +168,13 @@ class TextureStore {
   }
 
   configureSource(urlForTile, coverageTiles) {
-    common.invariant(typeof urlForTile === 'function',
+    invariant(typeof urlForTile === 'function',
       'Texture URL resolver is required')
     this.urlForTile = urlForTile
     this.coverageTiles = Array.isArray(coverageTiles)
       ? coverageTiles.slice() : []
     this.coverageKeys = new Set(this.coverageTiles.map((tile) =>
-      common.textureKeyString(tile)))
+      textureKeyString(tile)))
     this.coverageLevel = this.coverageTiles.reduce((result, tile) =>
       Math.min(result, tile.level), Number.POSITIVE_INFINITY)
   }
@@ -226,7 +233,7 @@ class TextureStore {
       this.addRequiredPath(tile, tile.level === this.coverageLevel ? 200000 : 100000 - tile.level * 1000))
     draws.forEach((draw) => {
       const tile = draw.texture
-      const key = common.textureKeyString(tile)
+      const key = textureKeyString(tile)
       if (!draw.imageryCoverageDraw) {
         this.targetDesired.set(key, tile)
       }
@@ -237,7 +244,7 @@ class TextureStore {
     const retained = Array.isArray(retainedDraws) ? retainedDraws : []
     retained.forEach((draw) => {
       const tile = draw.texture
-      const key = common.textureKeyString(tile)
+      const key = textureKeyString(tile)
       // Presentation references protect resident fallbacks, not obsolete I/O.
       // A cached fine tile can be drawn directly from the presentation ledger.
       if (!this.cache.has(key)) return
@@ -257,7 +264,7 @@ class TextureStore {
     const groups = new Map()
     this.requiredChildren.forEach(children => children.forEach((tile,key) => {
       const parent = parentTextureTile(tile) || tile
-      const groupKey = common.textureKeyString(parent)
+      const groupKey = textureKeyString(parent)
       if (!groups.has(groupKey)) groups.set(groupKey,new Map())
       groups.get(groupKey).set(key,tile)
     }))
@@ -297,7 +304,7 @@ class TextureStore {
   presentationKeyFor(tile) {
     const candidates = [tile].concat(ancestorTextureTiles(tile))
     for (let index = 0; index < candidates.length; ++index) {
-      const key = common.textureKeyString(candidates[index])
+      const key = textureKeyString(candidates[index])
       if (this.availableKeys.has(key) && this.cache.has(key)) return key
     }
     return null
@@ -306,7 +313,7 @@ class TextureStore {
   presentationTileFor(tile) {
     const path = [tile].concat(ancestorTextureTiles(tile))
     return path.find(candidate => {
-      const key = common.textureKeyString(candidate)
+      const key = textureKeyString(candidate)
       return this.gpuReady(key) && (this.availableKeys.has(key) ||
         this.renderer.presentedTextures.has(key))
     }) || path[path.length - 1]
@@ -718,7 +725,7 @@ class TextureStore {
   }
 
   binding(cell, tile) {
-    const asset = this.cache.get(common.textureKeyString(tile))
+    const asset = this.cache.get(textureKeyString(tile))
     if (!asset || !asset.texture || !textureTileContains(tile, cell)) return null
     return Object.assign({texture: asset.texture, resolvedTile: tile, resolvedLevel: tile.level,
       kind: tile.level === cell.level ? 'exact' : 'fallback'}, ancestorUvTransform(cell, tile))
@@ -728,7 +735,7 @@ class TextureStore {
     const candidates = [tile].concat(ancestorTextureTiles(tile))
     for (let index = 0; index < candidates.length; ++index) {
       const candidate = candidates[index]
-      const key = common.textureKeyString(candidate)
+      const key = textureKeyString(candidate)
       if (!this.availableKeys.has(key) && !this.renderer.presentedTextures.has(key)) continue
       const asset = this.cache.get(key)
       if (!asset || !asset.texture) continue
@@ -801,7 +808,7 @@ class TextureStore {
     const maximumConcurrent = this.scheduler.maximumConcurrent
     const previousScheduler = this.scheduler
     this.generation += 1
-    this.scheduler = new common.RequestScheduler(maximumConcurrent)
+    this.scheduler = new RequestScheduler(maximumConcurrent)
     previousScheduler.clear()
     if (this.retainedTimer) {
       clearTimeout(this.retainedTimer)

@@ -1,4 +1,4 @@
-const common = require('../core/terra_globe_common')
+const { invariant } = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
 const {surfaceIds, identityReplacementPlan, selectReplacementGroups} = require('./surface_replacement')
 const {ownMesh} = require('../resources/mesh_ownership')
@@ -38,7 +38,7 @@ class MeshFrames {
         try {
           task = this.replacementTask = abi.createReplacementTask(plan, beforeIds, bytes)
           packet.replacementPlan = await task.run()
-          common.invariant(this.replacementTask === task && packet.replacementPlan, 'Boundary planning was cancelled')
+          invariant(this.replacementTask === task && packet.replacementPlan, 'Boundary planning was cancelled')
         } finally { if (this.replacementTask === task) this.replacementTask = null; scratch.release() }
       }
       const admitted = await this.admitProduction(packet,
@@ -120,7 +120,7 @@ class MeshFrames {
   }
 
   describe(abi, threshold, budget) {
-    common.invariant(!this.candidate, 'A mesh frame is awaiting presentation')
+    invariant(!this.candidate, 'A mesh frame is awaiting presentation')
     const packet = abi.prepareMeshFrame(threshold, budget)
     if (this.presented) packet.replacementPlan = identityReplacementPlan(this.presented.draws, packet.draws) ||
       abi.reuseReplacementPlan(packet.nativePlan, surfaceIds(this.presented.draws))
@@ -169,13 +169,13 @@ class MeshFrames {
 
   prepareRetention(sequence, draws) {
     const candidate = this.candidate, previous = this.presented
-    common.invariant(candidate && candidate.frame.sequence === sequence && Array.isArray(draws),
+    invariant(candidate && candidate.frame.sequence === sequence && Array.isArray(draws),
       'Stale mesh retention')
     const resources = new Map()
     draws.forEach(draw => {
       const id = draw.resourceId
       const resource = candidate.resources.get(id) || previous && previous.resources.get(id)
-      common.invariant(resource, 'Retained mesh has no presentation owner')
+      invariant(resource, 'Retained mesh has no presentation owner')
       resources.set(id, resource)
     })
     return {candidate, surface: Object.assign({}, candidate, {
@@ -183,7 +183,7 @@ class MeshFrames {
   }
 
   commitRetention(prepared) {
-    common.invariant(this.candidate === prepared.candidate, 'Stale mesh retention')
+    invariant(this.candidate === prepared.candidate, 'Stale mesh retention')
     const surface = prepared.surface
     if (this.presented) this.presented.resources.forEach((resource, id) => {
       if (!surface.resources.has(id)) {
@@ -198,19 +198,19 @@ class MeshFrames {
   }
 
   adopt(packet) {
-    common.invariant(!this.candidate, 'A mesh frame is awaiting presentation')
+    invariant(!this.candidate, 'A mesh frame is awaiting presentation')
     if (packet.outputs && !packet.outputs.valid())
       throw Object.assign(new Error('Mesh destination changed during production'), {status: 9})
     const indices = this.indices || packet.indices
-    common.invariant(indices, 'Mesh frame indices are unavailable')
+    invariant(indices, 'Mesh frame indices are unavailable')
     const required = new Set(packet.draws.map(draw => draw.resourceId)), additions = new Map()
     let bytes = 0
     packet.additions.forEach(resource => {
       const id = resource.resourceId
-      common.invariant(Number.isInteger(id) && id > 0 && id <= 0xffffffff &&
+      invariant(Number.isInteger(id) && id > 0 && id <= 0xffffffff &&
         required.has(id) && !this.resources.has(id) && !additions.has(id),
       'Mesh additions must be new resources required by the candidate')
-      common.invariant(resource.positions instanceof Float32Array &&
+      invariant(resource.positions instanceof Float32Array &&
         resource.textureUv instanceof Float32Array && resource.positions.length > 0 &&
         resource.positions.length % 3 === 0 && resource.textureUv.length * 3 === resource.positions.length * 2,
       'Mesh resource arrays are invalid')
@@ -219,7 +219,7 @@ class MeshFrames {
     })
     const resources = new Map(packet.draws.map(draw => {
       const resource = this.resources.get(draw.resourceId) || additions.get(draw.resourceId)
-      common.invariant(resource, 'Mesh frame resource is unavailable')
+      invariant(resource, 'Mesh frame resource is unavailable')
       return [draw.resourceId, resource]
     }))
     // Validation and copying must finish before any owner changes. A failed

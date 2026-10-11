@@ -388,7 +388,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
     const resources = new Map([[51, resource]])
-    const indices = new Uint16Array([0,1,2,3])
+    const indices = new Uint16Array([0,2,1,3])
     const state = {modelRevision: 1, pendingPriorityUpdateCount: 0}
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
       [target, coverage], resources, indices, state)
@@ -708,7 +708,7 @@ async function testCoarseGeometryAdmission(workLimited = false) {
       texture: {level: 0, matrix: 1, row: 0, column: 1}})
     const resource = {positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
-    const indices = new Uint16Array([0,1,2,3])
+    const indices = new Uint16Array([0,2,1,3])
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
       [target, coverage], new Map([[51, resource], [53, resource]]), indices, {modelRevision: 1})
     renderer.render()
@@ -797,7 +797,7 @@ function testSubmittedSurfaceClipping() {
   const ground = require('../../sdk/js/terrain/terra_ground')
   const mesh = z => ({positions: new Float32Array([0,0,z, 10,0,z, 0,10,z, 10,10,z]),
     textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])})
-  const owner = {indices: new Uint16Array([0,1,2,3]),
+  const owner = {indices: new Uint16Array([0,2,1,3]),
     meshResources: new Map([[1, mesh(10)], [2, mesh(15)], [3, mesh(20)]])}
   const draw = {geometryKey: 'mesh:1', resourceId: 1, origin: [0,0,0],
     firstIndex: 0, indexCount: 4, vertexCount: 4, flags: 0, imageryClipCell: true,
@@ -953,7 +953,7 @@ async function testSameCameraDemandContinuity() {
     const resource = {positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
     const resources = new Map([[51, resource]])
-    const indices = new Uint16Array([0,1,2,3])
+    const indices = new Uint16Array([0,2,1,3])
     const publish = (sequence, generation, targets = [target, coverage]) => {
       renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true}),
         targets, resources, indices, {modelRevision: 1, workerGeneration: generation})
@@ -1038,7 +1038,7 @@ async function testPanPartitionCoverage() {
     const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1, coverageComplete: true}),
-      [target, coverage], new Map([[51, resource]]), new Uint16Array([0,1,2,3]),
+      [target, coverage], new Map([[51, resource]]), new Uint16Array([0,2,1,3]),
       {modelRevision: 1, pendingPriorityUpdateCount: 0})
     renderer.render()
     await loadAllImages(canvas)
@@ -1251,7 +1251,7 @@ function testGeometryOutputAdmission() {
     resource = ownMesh({resourceId: 2, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
       textureUv: new Float32Array([0,0,1,0,0,1])}, output.credit.split(60, 'reserved', 'mesh-host'))
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1}), draws, new Map([[2, resource]]),
-      new Uint16Array([0,1,2]), {modelRevision: 1}, null, null, {outputs: output, selectionCurrent: true})
+      new Uint16Array([0,2,1]), {modelRevision: 1}, null, null, {outputs: output, selectionCurrent: true})
     output.release(); output.credit.release()
     assert.strictEqual(renderer.uploadQueue.length, 1, 'Pre-admitted geometry was mistaken for an active upload')
     const reserve = renderer.geometry.reserve
@@ -1290,7 +1290,7 @@ function testGlAllocationAndSubmission() {
   })
   const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0])
   const textureUv = new Float32Array([0,0, 1,0, 0,1])
-  const indices = new Uint16Array([0,1,2])
+  const indices = new Uint16Array([0,2,1])
   const resource = {positions, textureUv}, meshDraw = Object.assign(draw(0), {resourceId: 51})
   const publish = sequence => renderer.setMeshFrame(Object.assign(frame(), {sequence}),
     [meshDraw], new Map([[51, resource]]), indices, {modelRevision: 1})
@@ -1518,7 +1518,7 @@ async function testUploadBudget() {
   })
   renderer.textures.scheduler.pause() // This fixture supplies already decoded images.
   const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0]), uv = new Float32Array([0,0,1,0,0,1])
-  const indices = new Uint16Array([0,1,2]), resources = new Map()
+  const indices = new Uint16Array([0,2,1]), resources = new Map()
   const draws = Array.from({length: 6}, (_, i) => {
     resources.set(i + 1, {positions, textureUv: uv})
     return Object.assign(draw(i), {resourceId: i + 1})
@@ -1615,7 +1615,7 @@ function testBoundedGpuFrames() {
   })
   try {
     publishFrame(renderer, frame(), [draw(0)], new Float32Array([0,0,0, 1,0,0, 0,1,0]),
-      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,1,2]))
+      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,2,1]))
     renderer.render(); gl.complete(); renderer.render()
     const draws = () => gl.calls.filter(call => call.name === 'drawElements').length
     const before = draws(), checks = gl.checks
@@ -1722,7 +1722,7 @@ async function testTextureUploadWithoutRedraw() {
   })
   try {
     publishFrame(renderer, frame(), [draw(0)], new Float32Array([0,0,0, 1,0,0, 0,1,0]),
-      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,1,2]))
+      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,2,1]))
     renderer.render()
     for (let i = 0; i < 8; ++i) { gl.complete(); renderer.render(false) }
     assert.strictEqual(renderer.pendingSubmission, null)
@@ -1803,7 +1803,7 @@ async function testPartitionPreparationWithoutRedraw() {
   })
   try {
     publishFrame(renderer, frame(), [draw(0)], new Float32Array([0,0,0, 1,0,0, 0,1,0]),
-      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,1,2]))
+      new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,2,1]))
     renderer.render()
     for (let i = 0; i < 8; ++i) { gl.complete(); renderer.render(false) }
     const draws = () => gl.calls.filter(call => call.name === 'drawElements').length
@@ -1821,7 +1821,7 @@ async function testPartitionPreparationWithoutRedraw() {
       assert.strictEqual(outputs.length, index + 1)
       for (let i = 0; i < 4; ++i) renderer.render(false)
       assert.strictEqual(draws(), before, 'Waiting for CPU partition output redrew terrain')
-      outputs[index].finish(empty ? [] : [{cell, indices: new Uint16Array([0,1,2]),
+      outputs[index].finish(empty ? [] : [{cell, indices: new Uint16Array([0,2,1]),
         positions: new Float32Array(0), uv: new Float32Array(0)}])
       await tick()
       renderer.render(false)
@@ -2022,7 +2022,7 @@ function testAsynchronousUploads() {
     mode: 'height', managedResources: true, geometryCacheBytes: 120, partitionCacheBytes: 198,
     urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence)
   })
-  const indices = new Uint16Array([0, 1, 2])
+  const indices = new Uint16Array([0,2,1])
   const publish = id => renderer.setMeshFrame(Object.assign(frame(), {sequence: id}),
     [Object.assign(draw(0), {resourceId: id})], new Map([[id, {
       positions: new Float32Array([0,0,0, 1,0,0, 0,1,0]), textureUv: new Float32Array([0,0, 1,0, 0,1])
@@ -2046,7 +2046,7 @@ function testAsynchronousUploads() {
     assert(renderer.geometry.has('mesh:1'))
     const geometry = renderer.geometry.get('mesh:1'), cell = {key: 'retired-cell'}
     stagePartitionJob(renderer, geometry, [cell],
-      [{cell, positions: new Float32Array(9), uv: new Float32Array(6), indices: new Uint16Array([0,1,2])}])
+      [{cell, positions: new Float32Array(9), uv: new Float32Array(6), indices: new Uint16Array([0,2,1])}])
     nextFrame()
     assert.strictEqual(renderer.partitionReservedBytes, 66)
     assert.strictEqual(renderer.partitionBytes, 0)
@@ -2150,7 +2150,7 @@ async function testMeshOwnership() {
   const retained = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
     mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
   try {
-    const indices = new Uint16Array([0,1,2]), descriptor = Object.assign(draw(0), {resourceId: 1})
+    const indices = new Uint16Array([0,2,1]), descriptor = Object.assign(draw(0), {resourceId: 1})
     frames.adopt({frame: Object.assign(frame(), {sequence: 1}), draws: [descriptor], indices,
       additions: [{resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]), textureUv: new Float32Array([0,0,1,0,0,1])}]})
     const candidate = frames.candidate
@@ -2178,7 +2178,7 @@ async function testQueuedMeshOwnership() {
     const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(new FakeGl()), {
       mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
     try {
-      const indices = new Uint16Array([0,1,2])
+      const indices = new Uint16Array([0,2,1])
       for (const sequence of [1,2]) {
         frames.adopt({frame: Object.assign(frame(), {sequence}),
           draws: [Object.assign(draw(0), {resourceId: 1})], indices,
@@ -2212,7 +2212,7 @@ async function testDependentMeshReclamation() {
     mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
   let query, incoming
   try {
-    const indices = new Uint16Array([0,1,2])
+    const indices = new Uint16Array([0,2,1])
     frames.adopt({frame: Object.assign(frame(), {sequence: 1}),
       draws: [Object.assign(draw(0), {resourceId: 1})], indices,
       additions: [{resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
@@ -2532,7 +2532,7 @@ async function main() {
     1, 0,
     0, 1
   ])
-  const indices = new Uint16Array([0, 1, 2])
+  const indices = new Uint16Array([0,2,1])
 
   const directGl = new FakeGl(), directCanvas = new FakeCanvas(directGl)
   const directRenderer = new rendererModule.TerraWebGlRenderer(directCanvas, {
@@ -2746,7 +2746,7 @@ async function main() {
       prefetchTextureAncestors: false
     })
   const presentationDraw = Object.assign({}, qualityDraw, { indexCount: 4 })
-  const presentationIndices = new Uint16Array([0, 1, 2, 3])
+  const presentationIndices = new Uint16Array([0,2,1,3])
   publishFrame(presentationRenderer, frame(), [presentationDraw], qualityPositions,
     qualityUv, presentationIndices)
   const loadingPresentation = presentationRenderer.render()

@@ -3968,3 +3968,56 @@ visibility to actual rendering, with real-mesh and pixel/coverage regression,
 before claiming those unnecessary demands are removed. This increment changes
 neither visibility rule. All test-owned traffic/automation is closed; the manual
 background service stays running.
+
+### Matching imagery measurement to terrain facing
+
+The portable surface planner now uses the renderer's clockwise front-face
+contract. Camera-independent UV blocks retain their determinant sign. Existing
+derivative intervals and position boxes bound the projected orientation; proven
+back-facing blocks are skipped in preview and measurement. Uncertain blocks
+retain conservative visibility, with a homogeneous triangle predicate during
+precise measurement. Grazing/degenerate cases are retained within a rounding
+margin. This is back-face rejection, not occlusion culling or a new LOD rule.
+
+Shallow blocks still export a compact conservative UV envelope. When tightening,
+only surviving faces contribute its error; entirely back-facing output is empty.
+Expanding every uncertain shallow block into projective triangles caused the
+saved oblique replay to exhaust the 256MiB Wasm heap. That approach was rejected.
+The retained envelope can include hidden UV area, but does not underestimate
+visible error. Clipped/deep blocks keep the existing local projective regions.
+Active measurement storage and synchronous initialization still need bounds.
+
+Regression checks cover perspective/orthographic projection, near-plane clipping,
+mirrored views, mixed winding and shallow compaction. Actual native/Wasm terrain
+is compared with independent clipped polygon area; the Web harness compares
+camera-relative GPU pixels before/after rejection. Synthetic two-sided fixtures
+now use the production clockwise topology. Public ABI 19 and Worker v14 are
+unchanged. Explicit imports reduce compressed module size without removing SDK
+capabilities or changing the 512KiB core limit. Evidence is under
+`viewer_verify_output/surface_facing_20261012/`.
+
+On the same saved snapshot and final Wasm, sequential old/new replay takes
+5.13/3.46s and produces 104,603/50,953 regions. Projection takes 4.35/2.98s;
+native planning/input handling takes 0.45/0.24s. The cut changes from 412 to 381
+draws because hidden demand is removed; both still need 134 images and remain
+texture-budget-limited. An independent clipped-area reference finds no rejected
+front face among 491,790 nondegenerate front-facing triangles. Five real WebGL
+projection comparisons preserve 40,903 covered pixels exactly. These bounded
+checks are not continuous-pixel or hardware frame-rate acceptance.
+
+Desktop baseline, native SDK, Wasm/packaged contracts, release archives and
+26 planar checks pass. The core is 524,219 bytes; ABI 19/Worker v14 are unchanged.
+Full Web release still fails heap plateau: 139/141 recorded checks pass, with
+131,072 bytes of second-lap peak growth; later sections do not run. Local 18766
+serves matching assets. Live flight/roam settle in 3.55/4.48s after motion with
+zero sampled blanks/missing coverage. Their software-GL camera-to-submit window
+P95 is 339.9/38.7ms, so flight smoothness is not accepted.
+
+Oblique preparation times out at 30.15s. Planning has completed with 50,302
+regions, but 35 target textures are not available, three partition cells remain
+queued and one is uploading. Texture storage has 164 entries, 140 protected;
+19 of 20 transition slots are held, with four groups/16 tiles capacity-blocked.
+The ledger is 176,137,043/176,160,768 bytes with 3,260,400 retired bytes. This is
+a bounded observation, not proof of permanent deadlock. Complete replacement-group
+admission/retirement, active-work budgets and heap plateau remain priorities.
+All test-owned automation is closed; the manual service remains running.

@@ -1,5 +1,10 @@
 const { ImageryAdapter, createTmsImagerySource, createWmtsImagerySource } = require('../imagery/terra_imagery_adapter')
-const common = require('../core/terra_globe_common')
+const {
+  clamp,
+  finiteNumber,
+  invariant,
+  redactSensitiveText
+} = require('../core/terra_globe_common')
 const ground = require('../terrain/terra_ground')
 const { TerraInteractionController } = require(
   '../interaction/terra_interaction_controller')
@@ -20,7 +25,7 @@ class TerraViewerError extends Error {
 
 function viewerError(code, error) {
   if (error instanceof TerraViewerError) return error
-  const message = common.redactSensitiveText(
+  const message = redactSensitiveText(
     error && error.message ? error.message : String(error))
   return new TerraViewerError(code, message)
 }
@@ -34,12 +39,12 @@ function viewerCall(code, callback) {
 }
 
 function coordinate(value, name) {
-  common.invariant(Array.isArray(value) && value.length >= 2 &&
+  invariant(Array.isArray(value) && value.length >= 2 &&
     value.length <= 3, `${name} must contain two or three numbers`)
   return [
-    common.finiteNumber(value[0], `${name} first coordinate`),
-    common.finiteNumber(value[1], `${name} second coordinate`),
-    value.length > 2 ? common.finiteNumber(value[2], `${name} height`) : 0
+    finiteNumber(value[0], `${name} first coordinate`),
+    finiteNumber(value[1], `${name} second coordinate`),
+    value.length > 2 ? finiteNumber(value[2], `${name} height`) : 0
   ]
 }
 
@@ -105,10 +110,10 @@ function stablePoiOrder(left, right) {
 }
 
 function validatePoi(value, mode, ids) {
-  common.invariant(value && typeof value === 'object', 'POI is required')
-  common.invariant(typeof value.id === 'string' &&
+  invariant(value && typeof value === 'object', 'POI is required')
+  invariant(typeof value.id === 'string' &&
     /^[A-Za-z0-9_.:-]{1,96}$/.test(value.id), 'POI ID is invalid')
-  common.invariant(!ids.has(value.id), 'POI IDs must be unique')
+  invariant(!ids.has(value.id), 'POI IDs must be unique')
   ids.add(value.id)
   const result = {
     id: value.id,
@@ -117,10 +122,10 @@ function validatePoi(value, mode, ids) {
     icon: typeof value.icon === 'string' ? value.icon : 'default',
     priority: Number.isFinite(value.priority) ? value.priority : 0
   }
-  common.invariant(result.altitudeMode === 'absolute' ||
+  invariant(result.altitudeMode === 'absolute' ||
     result.altitudeMode === 'surface', 'POI altitude mode is unsupported')
   if (mode === 'globe') {
-    common.invariant(result.coordinate[0] >= -180 &&
+    invariant(result.coordinate[0] >= -180 &&
       result.coordinate[0] <= 180 && result.coordinate[1] >= -90 &&
       result.coordinate[1] <= 90, 'POI coordinate is outside globe bounds')
   }
@@ -128,10 +133,10 @@ function validatePoi(value, mode, ids) {
 }
 
 function validateRoute(value, mode) {
-  common.invariant(value && typeof value === 'object', 'Route is required')
-  common.invariant(typeof value.id === 'string' && value.id.length > 0,
+  invariant(value && typeof value === 'object', 'Route is required')
+  invariant(typeof value.id === 'string' && value.id.length > 0,
     'Route ID is required')
-  common.invariant(Array.isArray(value.coordinates) &&
+  invariant(Array.isArray(value.coordinates) &&
     value.coordinates.length >= 2 &&
     value.coordinates.length <= MAXIMUM_ROUTE_POINTS,
   'Route must contain 2 to 2048 coordinates')
@@ -141,14 +146,14 @@ function validateRoute(value, mode) {
       coordinate(item, `Route coordinate ${index}`)),
     altitudeMode: value.altitudeMode || 'absolute',
     color: typeof value.color === 'string' ? value.color : '#2f7de1',
-    widthPixels: common.clamp(Number(value.widthPixels) || 3, 1, 12),
-    opacity: common.clamp(value.opacity === undefined ? 1 :
-      common.finiteNumber(value.opacity, 'Route opacity'), 0, 1)
+    widthPixels: clamp(Number(value.widthPixels) || 3, 1, 12),
+    opacity: clamp(value.opacity === undefined ? 1 :
+      finiteNumber(value.opacity, 'Route opacity'), 0, 1)
   }
-  common.invariant(result.altitudeMode === 'absolute' ||
+  invariant(result.altitudeMode === 'absolute' ||
     result.altitudeMode === 'surface', 'Route altitude mode is unsupported')
   if (mode === 'globe') {
-    result.coordinates.forEach((item) => common.invariant(
+    result.coordinates.forEach((item) => invariant(
       item[0] >= -180 && item[0] <= 180 && item[1] >= -90 && item[1] <= 90,
       'Route coordinate is outside globe bounds'))
   }
@@ -164,7 +169,7 @@ function lonLatFromUnit(value) {
   const length = Math.hypot(value[0], value[1], value[2]) || 1
   return [
     Math.atan2(value[0], value[2]) * RADIANS_TO_DEGREES,
-    Math.asin(common.clamp(value[1] / length, -1, 1)) * RADIANS_TO_DEGREES
+    Math.asin(clamp(value[1] / length, -1, 1)) * RADIANS_TO_DEGREES
   ]
 }
 
@@ -175,7 +180,7 @@ function subdivideGlobeRoute(coordinates) {
     const end = coordinates[index]
     const left = unitFromLonLat(start)
     const right = unitFromLonLat(end)
-    const dot = common.clamp(left[0] * right[0] + left[1] * right[1] +
+    const dot = clamp(left[0] * right[0] + left[1] * right[1] +
       left[2] * right[2], -1, 1)
     const angle = Math.acos(dot)
     const pieces = Math.max(1, Math.ceil(angle / (2 * DEGREES_TO_RADIANS)))
@@ -204,7 +209,7 @@ class EventHub {
   }
 
   on(type, listener) {
-    common.invariant(typeof listener === 'function', 'Event listener is required')
+    invariant(typeof listener === 'function', 'Event listener is required')
     if (!this.listeners.has(type)) this.listeners.set(type, new Set())
     this.listeners.get(type).add(listener)
     return listener
@@ -329,10 +334,10 @@ class TerraViewer {
 
   static async createUnchecked(options) {
     const value = options || {}
-    common.invariant(value.mode === 'globe' || value.mode === 'planar',
+    invariant(value.mode === 'globe' || value.mode === 'planar',
       'Viewer mode must be globe or planar')
     let viewer = null
-    common.invariant(typeof value.createRuntime === 'function', 'Viewer runtime factory is required')
+    invariant(typeof value.createRuntime === 'function', 'Viewer runtime factory is required')
     const runtimeOptions = Object.assign({}, value, {
       manifest: value.dataset || value.manifest,
       onState(state) {
@@ -363,7 +368,7 @@ class TerraViewer {
       if (this.motionController) this.motionController.stop('interaction')
     }
     const startMotion = (callback) => {
-      common.invariant(this.motionController,
+      invariant(this.motionController,
         'Camera motion is only available in globe mode')
       this.runtime.cancelAnimation()
       return callback()
@@ -452,12 +457,12 @@ class TerraViewer {
   }
 
   applyImagerySource(source) {
-    common.invariant(source && typeof source.id === 'string' &&
+    invariant(source && typeof source.id === 'string' &&
       source.id.length > 0 && typeof source.resolveTile === 'function',
     'Imagery source ID and resolver are required')
     const expectedSchemes = this.mode === 'globe'
       ? ['global-geodetic'] : ['planar-tms', 'planar-single']
-    common.invariant(!source.tileScheme ||
+    invariant(!source.tileScheme ||
       expectedSchemes.indexOf(source.tileScheme) >= 0,
     'Imagery tile scheme is incompatible with viewer mode')
     const maximumLevel = source.maximumLevel === undefined
@@ -466,23 +471,23 @@ class TerraViewer {
       ? 0 : source.minimumLevel
     const matrixLevelOffset = source.matrixLevelOffset === undefined
       ? 0 : source.matrixLevelOffset
-    common.invariant(Number.isInteger(minimumLevel) && minimumLevel >= 0 &&
+    invariant(Number.isInteger(minimumLevel) && minimumLevel >= 0 &&
       Number.isInteger(maximumLevel) && maximumLevel >= minimumLevel &&
       maximumLevel <= 28, 'Imagery level range is invalid')
-    common.invariant(minimumLevel === 0,
+    invariant(minimumLevel === 0,
       'Imagery minimum level must be zero')
-    common.invariant(Number.isInteger(matrixLevelOffset) &&
+    invariant(Number.isInteger(matrixLevelOffset) &&
       matrixLevelOffset >= 0 && matrixLevelOffset <= 28,
     'Imagery matrix level offset is invalid')
     if (this.mode === 'planar' && source.tileScheme === 'planar-single') {
-      common.invariant(minimumLevel === 0 && maximumLevel === 0,
+      invariant(minimumLevel === 0 && maximumLevel === 0,
         'Planar single imagery only supports level zero')
     }
     const nextTexture = Object.assign({}, this.runtime.manifest.texture, source.texture || {}, {
       id: source.id, matrix_level_offset: matrixLevelOffset, maximum_level: maximumLevel})
-    common.invariant(expectedSchemes.includes(nextTexture.kind), 'Imagery coordinate model does not match terrain')
+    invariant(expectedSchemes.includes(nextTexture.kind), 'Imagery coordinate model does not match terrain')
     const terrain = this.runtime.manifest
-    common.invariant(this.mode === 'globe' || JSON.stringify(nextTexture.bounds) ===
+    invariant(this.mode === 'globe' || JSON.stringify(nextTexture.bounds) ===
       JSON.stringify([[terrain.minimumU, terrain.minimumV], [terrain.maximumU, terrain.maximumV]]),
     'Planar imagery must align with the terrain extent')
     new ImageryAdapter(nextTexture)
@@ -509,7 +514,7 @@ class TerraViewer {
 
   setPois(values) {
     return viewerCall('invalid_pois', () => {
-      common.invariant(Array.isArray(values) && values.length <= MAXIMUM_POIS,
+      invariant(Array.isArray(values) && values.length <= MAXIMUM_POIS,
         'POIs must contain at most 256 entries')
       const ids = new Set()
       const next = values.map((value) => validatePoi(value, this.mode, ids))
@@ -542,7 +547,7 @@ class TerraViewer {
   async sampleTerrain(value) {
     const input = viewerCall('invalid_coordinate', () => coordinate(value, 'Terrain coordinate'))
     try {
-      common.invariant(!this.destroyed, 'Viewer is destroyed')
+      invariant(!this.destroyed, 'Viewer is destroyed')
       return await this.runtime.sampleTerrain(input[0], input[1])
     } catch (error) { throw viewerError('terrain_query_failed', error) }
   }
@@ -551,7 +556,7 @@ class TerraViewer {
     if (this.destroyed) throw new TerraViewerError('surface_query_failed', 'Viewer is destroyed')
     return viewerCall('invalid_coordinate', () => {
       const input = coordinate(value, 'Surface coordinate')
-      if (this.mode === 'globe') common.invariant(input[0] >= -180 && input[0] <= 180 &&
+      if (this.mode === 'globe') invariant(input[0] >= -180 && input[0] <= 180 &&
         input[1] >= -90 && input[1] <= 90, 'Surface coordinate is outside globe bounds')
       const surface = this.runtime.renderedSurface
       if (!this.surfaceCache || this.surfaceCache.surface !== surface) {
@@ -689,7 +694,7 @@ class TerraViewer {
   }
 
   pickPoiUnchecked(point) {
-    common.invariant(point && Number.isFinite(point.x) &&
+    invariant(point && Number.isFinite(point.x) &&
       Number.isFinite(point.y), 'Pick point is invalid')
     const radius = 24
     return this.projectedPois.filter((poi) => poi.visible).map((poi) => ({
@@ -716,10 +721,10 @@ class TerraViewer {
   }
 
   getRouteViewUnchecked(options) {
-    common.invariant(this.route, 'Route is not set')
+    invariant(this.route, 'Route is not set')
     const padding = options && options.paddingPixels !== undefined
-      ? common.finiteNumber(options.paddingPixels, 'Route padding') : 24
-    common.invariant(padding >= 0, 'Route padding must be non-negative')
+      ? finiteNumber(options.paddingPixels, 'Route padding') : 24
+    invariant(padding >= 0, 'Route padding must be non-negative')
     const current = this.camera.getView()
     if (this.mode === 'planar') {
       const xs = this.route.coordinates.map((item) => item[0])
@@ -734,7 +739,7 @@ class TerraViewer {
         heightMeters: 0
       }
       const limits = this.runtime.rangeLimits()
-      current.rangeMeters = common.clamp(distance * (1 + padding / 100),
+      current.rangeMeters = clamp(distance * (1 + padding / 100),
         limits.minimum, limits.maximum)
     } else {
       const units = this.route.coordinates.map(unitFromLonLat)
@@ -745,7 +750,7 @@ class TerraViewer {
       const centerUnit = unitFromLonLat(center)
       let maximumAngle = 0
       units.forEach((value) => {
-        maximumAngle = Math.max(maximumAngle, Math.acos(common.clamp(
+        maximumAngle = Math.max(maximumAngle, Math.acos(clamp(
           centerUnit[0] * value[0] + centerUnit[1] * value[1] +
           centerUnit[2] * value[2], -1, 1)))
       })
@@ -755,7 +760,7 @@ class TerraViewer {
       const limits = this.runtime.rangeLimits()
       const altitude = this.runtime.manifest.radius * maximumAngle /
         Math.tan(this.runtime.fovRadians / 2)
-      current.rangeMeters = common.clamp(altitude * (1 + padding / 100), limits.minimum, limits.maximum)
+      current.rangeMeters = clamp(altitude * (1 + padding / 100), limits.minimum, limits.maximum)
     }
     current.headingDegrees = 0
     current.tiltDegrees = 0

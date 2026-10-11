@@ -5,9 +5,25 @@ const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagn
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
-const common = require('../../sdk/js/core/terra_globe_common')
+const {
+  RequestScheduler,
+  ResourceCache,
+  clamp,
+  deriveFrameBudget,
+  finiteNumber,
+  invariant,
+  isAllowedResourceUrl,
+  joinServiceUrl,
+  patchKeyString,
+  redactSensitiveText,
+  replaceTemplate,
+  sanitizeDiagnosticDetail,
+  terrainResourceBudget,
+  validateManifest,
+  validatePlanarManifest,
+  validateRecordPayload
+} = require('../../sdk/js/core/terra_globe_common')
 const {preparedPartitionBytes} = require('./prepared_partitions')
-const { invariant, finiteNumber } = common
 const { TerraWebGlRenderer } = require('../webgl/terra_webgl_renderer')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { MeshReceipts } = require('../../sdk/js/terrain/mesh_receipts')
@@ -258,17 +274,17 @@ class TerraGlobeRuntime {
     }
     this.cameraSettleDelayMs = this.options.cameraSettleDelayMs === undefined
       ? DEFAULT_CAMERA_SETTLE_DELAY_MS
-      : common.clamp(finiteNumber(
+      : clamp(finiteNumber(
         this.options.cameraSettleDelayMs, 'Camera settle delay'), 0, 500)
     this.terrainRefreshBatchMs = this.options.terrainRefreshBatchMs === undefined
       ? DEFAULT_TERRAIN_REFRESH_BATCH_MS
-      : common.clamp(finiteNumber(
+      : clamp(finiteNumber(
         this.options.terrainRefreshBatchMs,
         'Terrain refresh batch delay'), 0, 100)
     this.terrainRefreshMaximumDelayMs =
       this.options.terrainRefreshMaximumDelayMs === undefined
         ? DEFAULT_TERRAIN_REFRESH_MAXIMUM_DELAY_MS
-        : common.clamp(finiteNumber(
+        : clamp(finiteNumber(
           this.options.terrainRefreshMaximumDelayMs,
           'Terrain refresh maximum delay'), 0, 500)
     this.terrainRefreshMaximumDelayMs = this.terrainRefreshBatchMs === 0
@@ -279,15 +295,15 @@ class TerraGlobeRuntime {
     this.request = this.options.request || requestWithWx
     this.maximumTerrainRequests = Number.isInteger(
       this.options.maximumTerrainRequests)
-      ? common.clamp(this.options.maximumTerrainRequests, 1, 8)
+      ? clamp(this.options.maximumTerrainRequests, 1, 8)
       : 4
     this.maximumTextureRequests = Number.isInteger(
       this.options.maximumTextureRequests)
-      ? common.clamp(this.options.maximumTextureRequests, 1, 8)
+      ? clamp(this.options.maximumTextureRequests, 1, 8)
       : this.maximumTerrainRequests
     this.maximumTerrainRetries = Number.isInteger(
       this.options.maximumTerrainRetries)
-      ? common.clamp(this.options.maximumTerrainRetries, 0, 5)
+      ? clamp(this.options.maximumTerrainRetries, 0, 5)
       : 2
     this.terrainRetryDelayMs = this.options.terrainRetryDelayMs === undefined
       ? 400
@@ -295,7 +311,7 @@ class TerraGlobeRuntime {
         'Terrain retry delay'))
     this.maximumRefreshRetries = Number.isInteger(
       this.options.maximumRefreshRetries)
-      ? common.clamp(this.options.maximumRefreshRetries, 0, 3)
+      ? clamp(this.options.maximumRefreshRetries, 0, 3)
       : 1
     this.atmosphere = normalizeAtmosphereOptions(this.options.atmosphere)
     this.desiredRequests = new Map()
@@ -305,12 +321,12 @@ class TerraGlobeRuntime {
     this.failureExpiry = new Map()
     this.resourceLedger = new ResourceLedger()
     this.releaseMeshListener = this.resourceLedger.subscribe(() => this.retryMeshCapacity())
-    this.recordCache = new common.ResourceCache({
+    this.recordCache = new ResourceCache({
       ledger: this.resourceLedger, owner: 'record-cache',
       maximumEntries: this.options.maximumRecordEntries || 256,
       maximumBytes: this.options.recordCacheBytes || 8 * 1024 * 1024
     })
-    this.scheduler = new common.RequestScheduler(this.maximumTerrainRequests)
+    this.scheduler = new RequestScheduler(this.maximumTerrainRequests)
     this.diagnosticTimes = new Map()
     this.diagnostics = []
     this.refreshPending = false
@@ -369,7 +385,7 @@ class TerraGlobeRuntime {
       },
       notify: () => this.publishState(),
       onError: error => this.diagnostic('frame_callback_failed', {
-        message: common.redactSensitiveText(error.message || String(error)) })
+        message: redactSensitiveText(error.message || String(error)) })
     })
   }
 
@@ -386,7 +402,7 @@ class TerraGlobeRuntime {
     const rawManifest = this.options.manifest || await this.fetchManifest()
     this.manifest = this.validateRuntimeManifest(rawManifest)
     const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
-    this.budget = common.deriveFrameBudget(viewport, {}, this.frameQuality)
+    this.budget = deriveFrameBudget(viewport, {}, this.frameQuality)
     this.canvas.width = this.budget.physicalWidth
     this.canvas.height = this.budget.physicalHeight
     const partitionTask = (planning, resourceId, cells, geometry, maximumBytes) => {
@@ -481,7 +497,7 @@ class TerraGlobeRuntime {
       `Terra renderer is missing ${name}`))
     this.meshFrames.reserveOutputs = (packet, bytes) => this.renderer.reserveMeshOutputs(packet, bytes)
     this.meshFrames.prepareOutputs = packet => this.renderer.prepareMeshOutputs(packet)
-    this.budget = common.deriveFrameBudget(viewport,
+    this.budget = deriveFrameBudget(viewport,
       this.renderer.capabilities(), this.frameQuality)
     this.applyBudget()
     this.canvas.width = this.budget.physicalWidth
@@ -519,7 +535,7 @@ class TerraGlobeRuntime {
       wasmBytes: wasmBytes && wasmBytes.slice(0),
       onFatal: error => { this.recoverWorker(error) },
       onError: error => {
-        this.lastError = common.redactSensitiveText(error.message || String(error))
+        this.lastError = redactSensitiveText(error.message || String(error))
         this.diagnostic('terrain_worker_failed', { message: this.lastError })
         this.publishState()
       }
@@ -528,7 +544,7 @@ class TerraGlobeRuntime {
 
   async recoverWorker(error) {
     if (this.destroyed || this.workerRecovering || !this.abi || !this.abi.destroyed) return
-    this.lastError = common.redactSensitiveText(error.message || String(error))
+    this.lastError = redactSensitiveText(error.message || String(error))
     this.diagnostic('terrain_worker_failed', { message: this.lastError })
     if (Date.now() - (this.workerRecoveryAt || 0) > 30000) this.workerRecoveryCount = 0
     const old = this.abi
@@ -562,7 +578,7 @@ class TerraGlobeRuntime {
         } catch (failure) {
           if (next) next.destroy()
           next = null
-          this.lastError = common.redactSensitiveText(failure.message || String(failure))
+          this.lastError = redactSensitiveText(failure.message || String(failure))
         }
       }
       if (!next || this.destroyed) { if (next) next.destroy(); return }
@@ -585,7 +601,7 @@ class TerraGlobeRuntime {
       this.diagnostic('terrain_worker_recovered', { attempt: this.workerRecoveryCount })
     } catch (failure) {
       if (next) next.destroy()
-      this.lastError = common.redactSensitiveText(failure.message || String(failure))
+      this.lastError = redactSensitiveText(failure.message || String(failure))
     } finally {
       this.workerRecovering = false
       if (!this.destroyed && !this.abi.destroyed && !this.paused) {
@@ -603,7 +619,7 @@ class TerraGlobeRuntime {
     const imagery = this.options.imagery || null
     if (imagery && typeof imagery.resolveTile === 'function') {
       this.textureUrlResolver = imagery.resolveTile
-      return common.validateManifest(manifestForImagerySource(
+      return validateManifest(manifestForImagerySource(
         rawManifest, imagery, 'global-geodetic'), imagery.id)
     }
     if (imagery && imagery.texture) {
@@ -616,7 +632,7 @@ class TerraGlobeRuntime {
       ? Object.assign({}, rawManifest, { textures: [imagery.texture] })
       : rawManifest
     this.textureUrlResolver = imagery && imagery.texture && imagery.urlForTile
-    return common.validateManifest(manifestForValidation,
+    return validateManifest(manifestForValidation,
       imagery && imagery.texture ? imagery.textureId : this.options.textureId)
   }
 
@@ -698,7 +714,7 @@ class TerraGlobeRuntime {
 
   async fetchManifest() {
     invariant(this.serviceOrigin, 'Terrain service origin is required')
-    const url = common.joinServiceUrl(this.serviceOrigin,
+    const url = joinServiceUrl(this.serviceOrigin,
       this.options.manifestPath || '/terra/v1/datasets/globe/manifest')
     const task = this.request({ url, method: 'GET', timeout: 15000 })
     const response = await task.promise
@@ -707,7 +723,7 @@ class TerraGlobeRuntime {
 
   resize(viewport) {
     invariant(!this.destroyed, 'Terra globe runtime is destroyed')
-    this.budget = common.deriveFrameBudget(viewport,
+    this.budget = deriveFrameBudget(viewport,
       this.renderer.capabilities(), this.frameQuality)
     this.applyBudget()
     this.canvas.width = this.budget.physicalWidth
@@ -862,7 +878,7 @@ class TerraGlobeRuntime {
   animateView(target, durationMs) {
     this.cancelAnimation()
     const start = this.getView()
-    const duration = common.clamp(durationMs === undefined ? 250 :
+    const duration = clamp(durationMs === undefined ? 250 :
       finiteNumber(durationMs, 'Animation duration'), 0, 3000)
     if (duration === 0) {
       this.assignView(target)
@@ -878,7 +894,7 @@ class TerraGlobeRuntime {
       }
       const now = this.frameClock.now()
       const elapsed = now - startedAt
-      const linear = common.clamp(elapsed / duration, 0, 1)
+      const linear = clamp(elapsed / duration, 0, 1)
       const t = 1 - Math.pow(1 - linear, 3)
       const view = this.interpolateView(start, target, t, headingDelta)
       this.assignView(view)
@@ -931,8 +947,8 @@ class TerraGlobeRuntime {
     const moved = hit(ray(width / 2 + deltaX, height / 2 + deltaY))
     if (!anchor || !moved) return false
     if (!globe) {
-      this.camera.x = common.clamp(this.camera.x + anchor[0] - moved[0], this.manifest.minimumU, this.manifest.maximumU)
-      this.camera.y = common.clamp(this.camera.y + anchor[1] - moved[1], this.manifest.minimumV, this.manifest.maximumV)
+      this.camera.x = clamp(this.camera.x + anchor[0] - moved[0], this.manifest.minimumU, this.manifest.maximumU)
+      this.camera.y = clamp(this.camera.y + anchor[1] - moved[1], this.manifest.minimumV, this.manifest.maximumV)
       return true
     }
     const lon = this.camera.longitudeDegrees * DEGREES_TO_RADIANS
@@ -941,7 +957,7 @@ class TerraGlobeRuntime {
     const rotated = ground.rotateBetween(target, moved, anchor)
     if (!rotated) return false
     this.camera.longitudeDegrees = wrapDegrees(Math.atan2(rotated[0], rotated[2]) * RADIANS_TO_DEGREES)
-    this.camera.latitudeDegrees = common.clamp(Math.asin(common.clamp(rotated[1], -1, 1)) * RADIANS_TO_DEGREES, -85, 85)
+    this.camera.latitudeDegrees = clamp(Math.asin(clamp(rotated[1], -1, 1)) * RADIANS_TO_DEGREES, -85, 85)
     return true
   }
 
@@ -1001,7 +1017,7 @@ class TerraGlobeRuntime {
     this.camera.longitudeDegrees = wrapDegrees(
       this.camera.longitudeDegrees + east / longitudeRadius *
         RADIANS_TO_DEGREES)
-    this.camera.latitudeDegrees = common.clamp(
+    this.camera.latitudeDegrees = clamp(
       this.camera.latitudeDegrees + north / radius * RADIANS_TO_DEGREES,
       -85, 85)
   }
@@ -1010,7 +1026,7 @@ class TerraGlobeRuntime {
     const scale = finiteNumber(value, name || 'Zoom scale')
     invariant(scale > 0, `${name || 'Zoom scale'} must be positive`)
     const limits = this.rangeLimits(), previous = this.camera.distance
-    this.camera.distance = common.clamp(previous * scale, limits.minimum, limits.maximum)
+    this.camera.distance = clamp(previous * scale, limits.minimum, limits.maximum)
     return this.camera.distance / previous
   }
 
@@ -1046,7 +1062,7 @@ class TerraGlobeRuntime {
     }
     this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
       headingDegrees * DEGREES_TO_RADIANS)
-    this.camera.tiltRadians = common.clamp(this.camera.tiltRadians -
+    this.camera.tiltRadians = clamp(this.camera.tiltRadians -
       tiltDegrees * DEGREES_TO_RADIANS, MIN_TILT_RADIANS, MAX_TILT_RADIANS)
     const changed = panX || panY || zoomChanged ||
       headingDegrees || tiltDegrees
@@ -1120,7 +1136,7 @@ class TerraGlobeRuntime {
     this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
       finiteNumber(value.headingDegrees || 0, 'Heading delta') *
         DEGREES_TO_RADIANS)
-    this.camera.tiltRadians = common.clamp(this.camera.tiltRadians -
+    this.camera.tiltRadians = clamp(this.camera.tiltRadians -
       finiteNumber(value.tiltDegrees || 0, 'Tilt delta') *
         DEGREES_TO_RADIANS, MIN_TILT_RADIANS, MAX_TILT_RADIANS)
     this.scheduleCameraRefresh()
@@ -1207,7 +1223,7 @@ class TerraGlobeRuntime {
       this.applyZoomScale(value.zoomScale, 'Zoom scale')
     }
     if (value.tiltDelta !== undefined) {
-      this.camera.tiltRadians = common.clamp(
+      this.camera.tiltRadians = clamp(
         this.camera.tiltRadians +
           finiteNumber(value.tiltDelta, 'Tilt delta'),
         MIN_TILT_RADIANS, MAX_TILT_RADIANS)
@@ -1334,7 +1350,7 @@ class TerraGlobeRuntime {
       return true
     } catch (error) {
       this.diagnostic('camera_preview_failed', {
-        message: common.redactSensitiveText(error.message || String(error))
+        message: redactSensitiveText(error.message || String(error))
       })
       return false
     }
@@ -1529,7 +1545,7 @@ class TerraGlobeRuntime {
       let phaseStartedAt = monotonicNow()
       const revision = this.cameraRevision
       let meshFrame
-      const updateBudget = common.terrainResourceBudget(this.manifest.patchDimension,
+      const updateBudget = terrainResourceBudget(this.manifest.patchDimension,
         this.budget, this.options.terrainUpdateBudget)
       // Publish the bounded lookahead before advancing another topology batch.
       // A failed admission retains this window, so retry cannot enlarge it.
@@ -1632,7 +1648,7 @@ class TerraGlobeRuntime {
         return
       }
       this.meshCapacityBlocked = false
-      this.lastError = common.redactSensitiveText(error.message || String(error))
+      this.lastError = redactSensitiveText(error.message || String(error))
       this.diagnostic('runtime_refresh_failed', { message: this.lastError })
       this.consecutiveRefreshFailures += 1
       if (this.consecutiveRefreshFailures <= this.maximumRefreshRetries) {
@@ -1665,7 +1681,7 @@ class TerraGlobeRuntime {
     const viewRevision = this.cameraRevision
     try {
       this.applyNativeCamera()
-      const budget = common.terrainResourceBudget(this.manifest.patchDimension,
+      const budget = terrainResourceBudget(this.manifest.patchDimension,
         this.budget, this.options.terrainUpdateBudget)
       // Charge actual native mutations across continuations. Priority-only and
       // height-preparation calls do not spend the pending publication's credit.
@@ -1690,7 +1706,7 @@ class TerraGlobeRuntime {
         } finally { this.applyAbiCamera(this.camera, viewport) }
       }
       const changes = result.progress.topologyChangeCount
-      common.invariant(Number.isInteger(changes) && changes >= 0 && changes <= budget.maximumChangeCount,
+      invariant(Number.isInteger(changes) && changes >= 0 && changes <= budget.maximumChangeCount,
         'Invalid terrain topology change count')
       this.terrainChanges = recover ? Infinity : used + changes
       if (this.destroyed || this.paused) return
@@ -1713,7 +1729,7 @@ class TerraGlobeRuntime {
       return true
     } catch (error) {
       this.terrainEpoch.clear()
-      this.lastError = common.redactSensitiveText(error.message || String(error))
+      this.lastError = redactSensitiveText(error.message || String(error))
       this.diagnostic('terrain_advance_failed', {message: this.lastError})
       continueModel = ++this.consecutiveRefreshFailures <= this.maximumRefreshRetries
     } finally {
@@ -1831,12 +1847,12 @@ class TerraGlobeRuntime {
 
   syncTerrainRequests(requests) {
     const ordered = orderTerrainRequests(requests)
-    const desired = new Set(ordered.map(request => common.patchKeyString(request.kind, request.key)))
+    const desired = new Set(ordered.map(request => patchKeyString(request.kind, request.key)))
     this.desiredRequests.clear()
-    ordered.forEach(request => this.desiredRequests.set(common.patchKeyString(request.kind, request.key), request))
+    ordered.forEach(request => this.desiredRequests.set(patchKeyString(request.kind, request.key), request))
     this.scheduler.cancelExcept(desired)
     ordered.forEach((request) => {
-      const key = common.patchKeyString(request.kind, request.key)
+      const key = patchKeyString(request.kind, request.key)
       desired.add(key)
       this.desiredRequests.set(key, request)
       const cached = this.recordCache.get(key)
@@ -1890,8 +1906,8 @@ class TerraGlobeRuntime {
     const endpoint = request.kind === REQUEST_ROOT
       ? this.manifest.rootEndpoint
       : this.manifest.detailEndpoint
-    const url = common.joinServiceUrl(this.serviceOrigin,
-      common.replaceTemplate(endpoint, request.key))
+    const url = joinServiceUrl(this.serviceOrigin,
+      replaceTemplate(endpoint, request.key))
     let task
     try {
       task = this.request({
@@ -1924,7 +1940,7 @@ class TerraGlobeRuntime {
         }
         throw error
       }
-      const bytes = common.validateRecordPayload(response.data, response.header)
+      const bytes = validateRecordPayload(response.data, response.header)
       const reservation = this.recordCache.reserve(key, bytes.byteLength)
       if (reservation) {
         try { reservation.commit(bytes.slice()) } finally { reservation.cancel() }
@@ -1994,12 +2010,12 @@ class TerraGlobeRuntime {
     tile = new ImageryAdapter(this.manifest.texture).requestTile(tile)
     const url = this.textureUrlResolver
       ? this.textureUrlResolver(tile)
-      : common.replaceTemplate(this.manifest.texture.url_template, {
+      : replaceTemplate(this.manifest.texture.url_template, {
         z: tile.matrix,
         x: tile.column,
         y: tile.row
       })
-    invariant(common.isAllowedResourceUrl(url),
+    invariant(isAllowedResourceUrl(url),
       'Texture URL must use HTTPS or loopback HTTP')
     return url
   }
@@ -2019,7 +2035,7 @@ class TerraGlobeRuntime {
       return
     }
     this.diagnosticTimes.set(kind, now)
-    const sanitizedDetail = common.sanitizeDiagnosticDetail(detail)
+    const sanitizedDetail = sanitizeDiagnosticDetail(detail)
     this.diagnostics.push({ kind, detail: sanitizedDetail, at: now })
     if (this.diagnostics.length > 32) {
       this.diagnostics.shift()
@@ -2180,7 +2196,7 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     super(options)
     this.atmosphere.enabled = false
     this.planarLevel = Number.isInteger(this.options.planarLevel)
-      ? common.clamp(this.options.planarLevel, 0, 2)
+      ? clamp(this.options.planarLevel, 0, 2)
       : 1
     this.defaultTiltRadians = this.options.initialTiltRadians === undefined
       ? -Math.PI / 4
@@ -2199,11 +2215,11 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     const imagery = this.options.imagery || null
     if (imagery && typeof imagery.resolveTile === 'function') {
       this.textureUrlResolver = imagery.resolveTile
-      return common.validatePlanarManifest(manifestForImagerySource(
+      return validatePlanarManifest(manifestForImagerySource(
         rawManifest, imagery, ['planar-tms', 'planar-single']), imagery.id)
     }
     this.textureUrlResolver = null
-    return common.validatePlanarManifest(rawManifest, this.options.textureId)
+    return validatePlanarManifest(rawManifest, this.options.textureId)
   }
 
   requiredAbiMethods() {
@@ -2314,9 +2330,9 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     const localY = deltaY * unitsPerPixel
     const worldX = localX * Math.cos(yaw) + localY * Math.sin(yaw)
     const worldY = -localX * Math.sin(yaw) + localY * Math.cos(yaw)
-    this.camera.x = common.clamp(this.camera.x + worldX,
+    this.camera.x = clamp(this.camera.x + worldX,
       this.manifest.minimumU, this.manifest.maximumU)
-    this.camera.y = common.clamp(this.camera.y + worldY,
+    this.camera.y = clamp(this.camera.y + worldY,
       this.manifest.minimumV, this.manifest.maximumV)
   }
 
@@ -2362,7 +2378,7 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     }
     const endpoint = this.manifest.texture.url_template
     const expanded = this.manifest.texture.kind === 'planar-tms'
-      ? common.replaceTemplate(endpoint, {
+      ? replaceTemplate(endpoint, {
         z: tile.level,
         x: tile.column,
         y: tile.row
@@ -2371,7 +2387,7 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
     return /^https:\/\//.test(expanded) ||
       /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])/.test(expanded)
       ? expanded
-      : common.joinServiceUrl(this.serviceOrigin, expanded)
+      : joinServiceUrl(this.serviceOrigin, expanded)
   }
 
   state() {

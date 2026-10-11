@@ -102,7 +102,7 @@ async function main() {
       origin: [0,0,0], textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: { level: 0, matrix: 0, row: 0, column: 0 } }],
     copyMeshResource: draw => ({ resourceId: draw.resourceId, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
       textureUv: new Float32Array([0,0,1,0,0,1]) }),
-    getIndices: () => new Uint16Array([0,1,2]), getRequests: () => [], memoryBytes: () => 0,
+    getIndices: () => new Uint16Array([0,2,1]), getRequests: () => [], memoryBytes: () => 0,
     presentFrame() { events.push('receipt') },
     submitRecord() { events.push('data') },
     async planImageryAsync(draws, measure, options) {

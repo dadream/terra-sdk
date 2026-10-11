@@ -7,6 +7,7 @@ const surface = require('../../sdk/js/terrain/terra_surface_plan')
 // merely checking that JS copied the input winding would not establish CW.
 module.exports = function terrainWinding(abi, globe) {
   const indices = abi.getIndices(), seen = new Set()
+  const context=surface.projectionContext(abi.getFrame(),{width:1280,height:720},null)
   let triangles = 0, clipped = 0, indexed = 0
   const check = (positions, faces, origin) => {
     const count = faces ? faces.length : positions.length / 3
@@ -30,6 +31,8 @@ module.exports = function terrainWinding(abi, globe) {
     seen.add(draw.resourceId)
     const mesh = abi.copyMeshResource(draw)
     const model = surface.prepareSurface(mesh.positions,mesh.textureUv,indices,draw.firstIndex,draw.indexCount)
+    require('../js/reference/surface_facing_contract').verify(model,draw.origin,context,
+      require('../../sdk/js/terrain/surface_facing'))
     check(mesh.positions,model.faces,draw.origin)
     const b = model.bounds, width=b.maximumU-b.minimumU, height=b.maximumV-b.minimumV
     const cells=[{key:'winding',bounds:{minimumU:b.minimumU+width*.173,maximumU:b.minimumU+width*.781,

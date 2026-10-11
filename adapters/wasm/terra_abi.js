@@ -1,6 +1,6 @@
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
-const common = require('../../sdk/js/core/terra_globe_common')
+const { invariant } = require('../../sdk/js/core/terra_globe_common')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
 const { NativeMeshBudget } = require('../../sdk/js/resources/native_mesh_budget')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
@@ -89,14 +89,14 @@ function readDraw(view, offset) {
 
 class TerraAbi {
   constructor(module) {
-    common.invariant(module && module.exports, 'Terra Wasm module is required')
+    invariant(module && module.exports, 'Terra Wasm module is required')
     this.module = module
     this.exports = module.exports
     this.layout = this.readLayout()
     this.incrementalLayout = this.readIncrementalLayout()
     this.imageryLayout = this.readImageryLayout()
     this.context = this.module.call('terra_create')
-    common.invariant(this.context, 'terra_create returned null')
+    invariant(this.context, 'terra_create returned null')
   }
 
   readLayout() {
@@ -120,7 +120,7 @@ class TerraAbi {
     Object.keys(exported).forEach((name) => {
       layout[name] = this.module.call(exported[name])
       const supported = layout[name] === ABI_LAYOUT[name]
-      common.invariant(supported,
+      invariant(supported,
         `Unsupported Terra ABI ${name} size: ${layout[name]}`)
     })
     return layout
@@ -132,7 +132,7 @@ class TerraAbi {
 
   readImageryLayout() {
     const sizes = { options: 48, surface: 48, region: 168, hull_point: 16, draw: 32, quality: 48 }
-    Object.keys(sizes).forEach(name => common.invariant(
+    Object.keys(sizes).forEach(name => invariant(
       this.module.call(`terra_sizeof_imagery_${name}_v${name === 'options' ? 4 : 3}`) === sizes[name],
       `Unsupported Terra imagery ${name} layout`))
     return sizes
@@ -159,7 +159,7 @@ class TerraAbi {
   }
 
   *imagerySteps(draws, measureDraw, options) {
-    common.invariant(this.imageryLayout, 'Core imagery planning is unavailable')
+    invariant(this.imageryLayout, 'Core imagery planning is unavailable')
     const value = options || {}, descriptor = value.descriptor || {}
     this.imageryAdapter = new ImageryAdapter(descriptor)
     if (value.continuation) return this.continueImagery(draws, value)
@@ -255,7 +255,7 @@ class TerraAbi {
       const selectedLevels = []
       for (let offset = 0; offset < buffer.byteLength; offset += 32) {
         const source = draws[output.getUint32(offset + 4, true)]
-        common.invariant(source, 'Core imagery returned an invalid draw index')
+        invariant(source, 'Core imagery returned an invalid draw index')
         const node = { level: output.getUint32(offset + 8, true), root: output.getInt32(offset + 12, true),
           row: output.getInt32(offset + 16, true), column: output.getInt32(offset + 20, true) }
         const nodeError = output.getFloat64(offset + 24, true)
@@ -280,7 +280,7 @@ class TerraAbi {
       const maximum = result.reduce((m, draw) => Math.max(m, draw.imageryPixelError), 0)
       const feasible = Math.max(requested, maximum)
       const textureCount = new Set(result.map(draw => `${draw.texture.level}/${draw.texture.row}/${draw.texture.column}`)).size
-      common.invariant(textureCount === view.getUint32(qualityPointer + 32, true),
+      invariant(textureCount === view.getUint32(qualityPointer + 32, true),
         'Core and source adapter disagree about physical imagery resources')
       const flags = view.getUint32(qualityPointer + 44, true)
       result.forEach(draw => { draw.imageryCapacityCoarsened = !!(flags & 19) && draw.imageryPixelError > requested })
@@ -337,12 +337,12 @@ class TerraAbi {
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retain_meshes']
       .concat(Object.values(BOUNDARY), Object.values(sizes).map(value => value[0]))
-    functions.forEach(name => common.invariant(typeof this.exports[name] === 'function',
+    functions.forEach(name => invariant(typeof this.exports[name] === 'function',
       `Missing Terra incremental ABI function: ${name}`))
     const result = {}
     Object.keys(sizes).forEach(name => {
       result[name] = this.module.call(sizes[name][0])
-      common.invariant(result[name] === sizes[name][1],
+      invariant(result[name] === sizes[name][1],
         `Unsupported Terra incremental ABI ${name} size: ${result[name]}`)
     })
     return result
@@ -354,12 +354,12 @@ class TerraAbi {
 
   setResourceLedger(ledger) {
     if (this.nativeBudget && this.nativeBudget.ledger !== ledger) {
-      common.invariant(!this.nativeBudget.actual && !this.nativeBudget.credit,
+      invariant(!this.nativeBudget.actual && !this.nativeBudget.credit,
         'Native mesh ledger cannot change while occupied')
       this.nativeBudget.close(); this.nativeBudget = null
     }
     if (!this.nativeBudget) this.nativeBudget = new NativeMeshBudget(ledger, this.meshPayloadBytes())
-    common.invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
+    invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
     return this.nativeBudget
   }
 
@@ -446,7 +446,7 @@ class TerraAbi {
         output.getFloat32(resultPointer + offset + 8, true)
       ]
       const required = output.getUint32(resultPointer + 68, true)
-      common.invariant(required <= rgbaCapacity,
+      invariant(required <= rgbaCapacity,
         'Atmosphere result exceeds the allocated buffer')
       return {
         width: output.getUint32(resultPointer + 4, true),
@@ -467,7 +467,7 @@ class TerraAbi {
   }
 
   loadManifest(manifest) {
-    common.invariant(manifest.transform === 'cylindrical'
+    invariant(manifest.transform === 'cylindrical'
       ? manifest.texture.kind === 'global-geodetic'
       : manifest.texture.kind !== 'global-geodetic' && JSON.stringify(manifest.texture.bounds) ===
         JSON.stringify([[manifest.minimumU, manifest.minimumV], [manifest.maximumU, manifest.maximumV]]),
@@ -542,7 +542,7 @@ class TerraAbi {
   }
 
   update(lodThreshold) {
-    common.invariant(!this.nativeBudget, 'Managed meshes require prepare/materialize')
+    invariant(!this.nativeBudget, 'Managed meshes require prepare/materialize')
     const status = this.module.call('terra_update', this.context, lodThreshold)
     if (status !== STATUS_OK) {
       throw statusError('terra_update', status, this.lastError())
@@ -551,7 +551,7 @@ class TerraAbi {
   }
 
   updateStep(lodThreshold, options) {
-    common.invariant(!this.nativeBudget, 'Managed meshes require prepare/materialize')
+    invariant(!this.nativeBudget, 'Managed meshes require prepare/materialize')
     this.runTerrainStep('terra_update_step', lodThreshold, options)
     return this.getFrame()
   }
@@ -611,7 +611,7 @@ class TerraAbi {
     const members = new DataView(bytes), groups = []
     for (let offset = 0; offset < bytes.byteLength; offset += 12) {
       const id = members.getUint32(offset, true), after = members.getUint32(offset + 4, true)
-      common.invariant(id <= groups.length && after <= 1, 'Invalid boundary member')
+      invariant(id <= groups.length && after <= 1, 'Invalid boundary member')
       if (!groups[id]) groups[id] = {before: [], after: []}
       groups[id][after ? 'after' : 'before'].push(members.getUint32(offset + 8, true))
     }
@@ -620,7 +620,7 @@ class TerraAbi {
 
   replacementWorkBytes(plan, beforeIds) {
     const bytes = this.module.call(BOUNDARY.bytes, this.context, plan.id, beforeIds.length)
-    common.invariant(bytes > 0, 'Boundary capacity unavailable')
+    invariant(bytes > 0, 'Boundary capacity unavailable')
     return bytes
   }
 
@@ -653,10 +653,10 @@ class TerraAbi {
 
   materializeMeshFrame(packet, maximumBytes) {
     const plan = packet.nativePlan
-    common.invariant(plan && Number.isInteger(plan.additionalBytes) && plan.additionalBytes <= 0xffffffff,
+    invariant(plan && Number.isInteger(plan.additionalBytes) && plan.additionalBytes <= 0xffffffff,
       'Native mesh production credit is invalid')
     const credit = this.nativeBudget && this.nativeBudget.credit
-    if (this.nativeBudget) common.invariant(credit && credit.bytes >= plan.additionalBytes,
+    if (this.nativeBudget) invariant(credit && credit.bytes >= plan.additionalBytes,
       'Native mesh production is not credited')
     const bytes = maximumBytes === undefined ? plan.additionalBytes : maximumBytes
     const status = this.nativeCall('terra_materialize_mesh_frame', this.context, plan.id, bytes)
@@ -695,7 +695,7 @@ class TerraAbi {
     const milliseconds = value.maximumElapsedMs === undefined ? 4 : value.maximumElapsedMs
     const nodes = value.maximumNodeCount === undefined ? 0 : value.maximumNodeCount
     const meshBytes = value.maximumMeshBytes === undefined ? 0 : value.maximumMeshBytes
-    common.invariant(Number.isInteger(changes) && changes >= 0 && changes <= 0xffffffff &&
+    invariant(Number.isInteger(changes) && changes >= 0 && changes <= 0xffffffff &&
       Number.isInteger(priorities) && priorities >= 0 && priorities <= 0xffffffff &&
       Number.isFinite(milliseconds) && milliseconds >= 0 &&
       Number.isInteger(nodes) && nodes >= 0 && nodes <= 65536 &&
@@ -763,7 +763,7 @@ class TerraAbi {
   }
 
   getMeshResources(planId) {
-    common.invariant(this.incrementalLayout, 'Incremental mesh API is unavailable')
+    invariant(this.incrementalLayout, 'Incremental mesh API is unavailable')
     const buffer = this.copyVector(planId ? 'terra_get_prepared_mesh_resources' : 'terra_get_mesh_resources',
       this.incrementalLayout.mesh, planId ? [planId] : [])
     const view = new DataView(buffer)
@@ -773,7 +773,7 @@ class TerraAbi {
       draw.resourceId = view.getUint32(offset + 4, true)
       draw.positionFloatCount = view.getUint32(offset + 8, true)
       draw.textureFloatCount = view.getUint32(offset + 12, true)
-      common.invariant(draw.resourceId > 0 &&
+      invariant(draw.resourceId > 0 &&
         draw.positionFloatCount === draw.vertexCount * 3 &&
         draw.textureFloatCount === draw.vertexCount * 2,
       'Incremental mesh descriptor is invalid')
@@ -783,14 +783,14 @@ class TerraAbi {
   }
 
   copyMeshResource(draw) {
-    common.invariant(this.incrementalLayout && draw &&
+    invariant(this.incrementalLayout && draw &&
       Number.isInteger(draw.resourceId) && draw.resourceId > 0 &&
       draw.resourceId <= 0xffffffff, 'Mesh resource ID is invalid')
     const copy = (name, count) => {
       const pointer = this.module.call(name, this.context, draw.resourceId)
       const byteLength = count * 4
       const memory = this.module.refreshMemory().bytes
-      common.invariant(Number.isSafeInteger(byteLength) && byteLength > 0 &&
+      invariant(Number.isSafeInteger(byteLength) && byteLength > 0 &&
         pointer > 0 && pointer + byteLength <= memory.byteLength,
       `${name} returned an invalid mesh view`)
       return new Float32Array(memory.slice(pointer, pointer + byteLength).buffer)
@@ -808,14 +808,14 @@ class TerraAbi {
 
   retainMeshes(sequence, draws) {
     const ids = Array.from(new Set(draws.map(draw => draw.resourceId)))
-    common.invariant(
+    invariant(
       ids.every(id => Number.isInteger(id) && id > 0 && id <= 0xffffffff),
     'Mesh retention IDs are invalid')
     this.meshReceipt('terra_retain_meshes', sequence, ids.slice().sort((a, b) => a - b))
   }
 
   meshReceipt(name, sequence, ids = []) {
-    common.invariant(Number.isSafeInteger(sequence) && sequence > 0,
+    invariant(Number.isSafeInteger(sequence) && sequence > 0,
       'Frame receipt sequence is invalid')
     const pointer = this.alloc(this.incrementalLayout.receipt + ids.length * 4)
     try {
@@ -1002,7 +1002,7 @@ class TerraAbi {
         [STATUS_OK, STATUS_BUFFER_TOO_SMALL])
       memory = this.module.refreshMemory()
       const count = memory.dataView.getUint32(countPointer, true)
-      common.invariant(count <= maximumCount, 'Native vector exceeds its credited size')
+      invariant(count <= maximumCount, 'Native vector exceeds its credited size')
       if (count === 0) {
         return new ArrayBuffer(0)
       }

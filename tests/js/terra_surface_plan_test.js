@@ -1,11 +1,12 @@
 const partitionSurface = require('./reference/partition_surface')
 const assert = require('assert')
+require('./surface_facing_test')
 const plan = require('../../sdk/js/terrain/terra_surface_plan')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
 const positions = new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0])
 const uv = new Float32Array([0,0,1,0,0,1,1,1])
-const indices = new Uint16Array([0,1,2,3])
+const indices = new Uint16Array([0,2,1,3])
 const model = plan.prepareSurface(positions, uv, indices, 0, 4)
 const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
 {
@@ -62,7 +63,9 @@ for(let row=0;row<24;row++) for(let col=0;col<24;col++) {
     reliefPositions.push(u*1.8-0.9,v*1.8-0.9,((col+row+du+dv)%2)*0.01)
     reliefUv.push(u,v)
   }
-  reliefFaces.push(base,base+1,base+2)
+  if(reliefFaces.length) reliefFaces.push(reliefFaces[reliefFaces.length-1],base)
+  if(reliefFaces.length%2) reliefFaces.push(base)
+  reliefFaces.push(base,base+2,base+1)
 }
 const relief=plan.prepareSurface(new Float32Array(reliefPositions),new Float32Array(reliefUv),
   new Uint16Array(reliefFaces),0,reliefFaces.length)
@@ -179,7 +182,7 @@ assert(fitted.draws.filter(draw=>draw.geometryKey==='budget-1').every(draw=>draw
 // A box-only bound invents a near-plane surface and overestimates by 10x.
 const oblique=[0.01,0,0,0,0,0.01,0,0,0,0,0,1,-1,0,1,0]
 const correlated=plan.prepareSurface(new Float32Array([0,0,10,100,0,110,0,100,10]),
-  new Float32Array([0,0,1,0,0,1]),new Uint16Array([0,1,2]),0,3)
+  new Float32Array([0,0,1,0,0,1]),new Uint16Array([0,2,1]),0,3)
 const exact=measure(correlated,oblique)
 assert(exact.visible && Math.abs(exact.pixelsPerUv-51.2)<1e-8,
   'Empty AABB space must not inflate visible-surface precision or texture demand')

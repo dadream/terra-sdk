@@ -33,8 +33,11 @@ removeTree(output)
 fs.mkdirSync(generated, { recursive: true })
 fs.mkdirSync(fixtures, { recursive: true })
 
-const { browserBundle } = require('./sdk_modules')
-const bundle = browserBundle(root)
+const { browserBundle, browserExports } = require('./sdk_modules')
+const bundle = browserBundle(root, {...browserExports,
+  testSurface: 'sdk/js/terrain/terra_surface_plan.js',
+  testMatrix: 'sdk/js/math/matrix.js',
+  testFacing: 'sdk/js/terrain/surface_facing.js'})
 
 fs.writeFileSync(path.join(generated, 'terra_browser_bundle.js'), bundle)
 // Exercise the exact standalone Worker delivered to SDK consumers.
@@ -44,6 +47,7 @@ fs.copyFileSync(path.join(root, 'workspace_old/package/miniprogram/terra_worker.
 const copies = [
   ['tests/web_sdk/index.html', 'index.html'],
   ['tests/web_sdk/harness.js', 'harness.js'],
+  ['tests/web_sdk/surface_facing.js', 'surface_facing.js'],
   ['tests/web_sdk/readback.js', 'readback.js'],
   ['apps/site/demo/navigation_scenarios.js', 'navigation_scenarios.js'],
   ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',

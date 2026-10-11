@@ -10,7 +10,8 @@ module.exports = function measurementFixture() {
         uv.push(u/8,v/8)
       }
       if(indices.length) indices.push(indices[indices.length-1],first)
-      indices.push(first,first+1,first+2)
+      if(indices.length%2) indices.push(first)
+      indices.push(first,first+2,first+1)
     }
   }
   return {positions:new Float32Array(positions),uv:new Float32Array(uv),indices:new Uint16Array(indices)}
