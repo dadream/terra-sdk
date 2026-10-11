@@ -194,9 +194,11 @@ class TerrainWorkerClient {
     const bytes = unique.reduce((n, draw) => n + draw.vertexCount * 20 *
       (Number(workerIds.has(draw.resourceId)) + Number(!frames.resources.has(draw.resourceId))), 0)
     const capacityRevision = frames.ledger.availabilityRevision
-    const reservation = frames.ledger.reserve('mesh-transfer', bytes)
+    const native = selected.nativePlan
+    const reservation = native.residentBytes + native.additionalBytes - native.reclaimableBytes <= native.maximumBytes &&
+      frames.ledger.reserve('mesh-transfer', bytes)
     if (!reservation) {
-      await this.discardFrame(selected.sequence)
+      await this.send({type: 'discard-plan', planId: native.id})
       throw Object.assign(new Error('Mesh transfer capacity is occupied'), {status: 9, requests: selected.requests, capacityRevision})
     }
     let result
@@ -211,7 +213,7 @@ class TerrainWorkerClient {
         if (!frames.resources.has(draw.resourceId)) host.set(draw.resourceId,
           reservation.split(size, 'reserved', 'mesh-host'))
       })
-      result = await this.send({type: 'materialize', sequence: selected.sequence, credits})
+      result = await this.send({type: 'materialize', sequence: selected.sequence, planId: native.id, credits})
       const indices = result.indices || frames.indices
       result.additions.forEach(resource => {
         const lease = host.get(resource.resourceId)
@@ -229,7 +231,10 @@ class TerrainWorkerClient {
       return frames.adopt(result)
     } catch (error) {
       owned.forEach(resource => resource.ownership.retire())
-      if (!this.destroyed) await this.discardFrame(selected.sequence)
+      if (!this.destroyed) {
+        await this.send({type: 'discard-plan', planId: native.id})
+        await this.discardFrame(selected.sequence)
+      }
       credits.forEach(([, id]) => {
         const lease = this.meshCredits.get(id)
         if (lease && lease.phase === 'reserved') { lease.release(); this.meshCredits.delete(id) }

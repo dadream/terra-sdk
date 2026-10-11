@@ -118,16 +118,12 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
 #if !defined(TERRA_SDK_NO_EXCEPTIONS)
   try {
 #endif
-    output.patch = patch;
-    output.fragment = fragment;
-    output.texture_node = tile;
+    const auto described = describe_patch_surface(patch, fragment, patch_dimension,
+        true, radius, core::bounds2d(), output);
+    if (described != surface_mesh_status::ok) return described;
     output.positions_xyz.reserve(vertex_count * 3U);
     output.texture_uv.reserve(vertex_count * 2U);
-
-    const core::coordinate_transform transform =
-        core::coordinate_transform::cylindrical(radius);
-    const core::vector3d origin_uvh = uvh_from_grid(patch.id);
-    output.origin = transform.xyz_from_uvh(origin_uvh);
+    const core::coordinate_transform transform = core::coordinate_transform::cylindrical(radius);
 
     const std::size_t first = (1U + 2U * fragment) % 4U;
     const std::size_t second = (2U + 2U * fragment) % 4U;
@@ -219,12 +215,11 @@ surface_mesh_status make_planar_patch_surface_impl(
 #if !defined(TERRA_SDK_NO_EXCEPTIONS)
   try {
 #endif
-    output.patch = patch;
-    output.fragment = fragment;
-    output.texture_node = tile;
+    const auto described = describe_patch_surface(patch, fragment, patch_dimension,
+        false, 0.0, bounds, output);
+    if (described != surface_mesh_status::ok) return described;
     output.positions_xyz.reserve(vertex_count * 3U);
     output.texture_uv.reserve(vertex_count * 2U);
-    output.origin = planar_uvh_from_grid(patch.id, bounds);
 
     const std::size_t first = (1U + 2U * fragment) % 4U;
     const std::size_t second = (2U + 2U * fragment) % 4U;
@@ -268,6 +263,33 @@ surface_mesh_status make_planar_patch_surface_impl(
 }
 
 }  // namespace
+
+surface_mesh_status describe_patch_surface(
+    const lod_patch& patch, std::uint8_t fragment, std::uint32_t dimension,
+    bool cylindrical, double radius, const core::bounds2d& bounds,
+    patch_surface_mesh& output) {
+  output = patch_surface_mesh();
+  if (!dimension || dimension > maximum_patch_dimension ||
+      (cylindrical && (!std::isfinite(radius) || radius <= 0.0)))
+    return surface_mesh_status::invalid_argument;
+  if (fragment > 1U || !patch.has_fragment(fragment))
+    return surface_mesh_status::invalid_fragment;
+  imagery::texture_model model;
+  model.global = cylindrical;
+  if (!cylindrical) model.extent = bounds;
+  const core::grid_diamond diamond(patch.corners[0], patch.corners[1], patch.corners[2], patch.corners[3]);
+  const auto tile = imagery::terrain_anchor(diamond, patch.level, fragment, cylindrical);
+  const auto extent = model.bounds(tile);
+  if (!tile.is_valid() || !std::isfinite(extent.minimum[0]) || !std::isfinite(extent.minimum[1]) ||
+      !std::isfinite(extent.maximum[0]) || !std::isfinite(extent.maximum[1]) ||
+      extent.maximum[0] <= extent.minimum[0] || extent.maximum[1] <= extent.minimum[1])
+    return surface_mesh_status::invalid_texture;
+  output.patch = patch; output.fragment = fragment; output.texture_node = tile;
+  output.origin = cylindrical
+      ? core::coordinate_transform::cylindrical(radius).xyz_from_uvh(uvh_from_grid(patch.id))
+      : planar_uvh_from_grid(patch.id, bounds);
+  return surface_mesh_status::ok;
+}
 
 surface_mesh_status make_cylindrical_patch_surface(
     const lod_patch& patch, std::uint8_t fragment, std::uint32_t dimension,

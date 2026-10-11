@@ -46,6 +46,13 @@ function testAdmission() {
   for (const value of invalid) { assert.throws(() => frames.adopt(value)); unchanged() }
   const next = packet(2, [1, 2, 3], [2, 3])
   const abi = {
+    prepareMeshFrame(threshold, budget) {
+      const frame = this.updateStep(threshold, budget)
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+        nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
+    },
+    materializeMeshFrame(packet) { packet.nativePlan = null },
+    discardMeshPlan() {},
     updateStep: () => next.frame, getUpdateState: () => ({}),
     getMeshResources: () => next.draws,
     copyMeshResource(draw) {
@@ -73,7 +80,14 @@ async function main() {
   const ledger = new ResourceLedger(60), bounded = new MeshFrames(ledger)
   const source = packet(1, [1,2]), initial = packet(1, [1])
   let copies = 0
-  const producer = {updateStep: () => source.frame, getUpdateState: () => ({}),
+  const producer = {prepareMeshFrame(threshold, budget) {
+      const frame = this.updateStep(threshold, budget)
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+        nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
+    },
+    materializeMeshFrame(packet) { packet.nativePlan = null },
+    discardMeshPlan() {},
+    updateStep: () => source.frame, getUpdateState: () => ({}),
     getMeshResources: () => source.draws, getIndices: () => source.indices, getRequests: () => [],
     copyMeshResource(draw) { ++copies; return Object.assign({}, source.additions.find(r => r.resourceId === draw.resourceId)) }}
   assert.throws(() => bounded.read(producer, 1), error => error.status === 9)

@@ -30,6 +30,12 @@ struct patch_surface_mesh {
   std::vector<float> texture_uv;
 };
 
+// Metadata-only preparation. Does not allocate position/UV payloads.
+surface_mesh_status describe_patch_surface(
+    const lod_patch& patch, std::uint8_t fragment, std::uint32_t dimension,
+    bool cylindrical, double radius, const core::bounds2d& bounds,
+    patch_surface_mesh& output);
+
 surface_mesh_status make_cylindrical_patch_surface(
     const lod_patch& patch, std::uint8_t fragment,
     std::uint32_t patch_dimension, double radius,

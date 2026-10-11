@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 11U
+#define TERRA_C_API_VERSION 12U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 11. */
+/* Incremental update record layout; independently versioned within ABI 12. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -210,6 +210,20 @@ typedef struct terra_update_state_v2 {
   uint32_t limited_by_capacity;
   uint32_t reserved_capacity;
 } terra_update_state_v2;
+
+/* One metadata-only prepared candidate. Nested frame/state describe this plan,
+ * not the published candidate. Byte counts exclude metadata and height inputs. */
+typedef struct terra_mesh_plan_v1 {
+  uint32_t struct_size;
+  uint32_t api_version;
+  uint32_t plan_id;
+  uint32_t reserved;
+  uint64_t resident_mesh_bytes;
+  uint64_t additional_mesh_bytes;
+  uint64_t reclaimable_mesh_bytes;
+  terra_frame_v1 frame;
+  terra_update_state_v2 state;
+} terra_mesh_plan_v1;
 
 typedef struct terra_mesh_resource_v2 {
   uint32_t struct_size;
@@ -368,6 +382,20 @@ size_t terra_sizeof_mesh_resource_v2(void);
 size_t terra_sizeof_frame_receipt_v2(void);
 terra_status terra_update_step(terra_context* context, float lod_threshold,
                                const terra_update_budget_v2* budget);
+size_t terra_sizeof_mesh_plan_v1(void);
+/* Replaces an earlier unmaterialized plan, without publishing or allocating
+ * position/UV arrays. New IDs are reserved and cannot expose array views yet. */
+terra_status terra_prepare_mesh_frame(terra_context* context, float lod_threshold,
+    const terra_update_budget_v2* budget, terra_mesh_plan_v1* plan);
+terra_status terra_get_prepared_mesh_resources(const terra_context* context,
+    uint32_t plan_id, terra_mesh_resource_v2* resources, size_t capacity, size_t* count);
+/* Requires credit for every new native payload byte, in addition to the plan's
+ * native resident limit. Publication is atomic; failure preserves the old frame.
+ * Model/height changes invalidate the plan. Partial generation may retain cache
+ * allocations, which remain included in native accounting. */
+terra_status terra_materialize_mesh_frame(terra_context* context, uint32_t plan_id,
+    uint32_t maximum_new_bytes);
+terra_status terra_discard_mesh_plan(terra_context* context, uint32_t plan_id);
 /* Advance CBDAM selection, height preparation and the request frontier without
  * publishing a mesh frame. The current candidate's arrays, sequence and receipt
  * remain valid. progress reports model work; its memory counters are not filled.

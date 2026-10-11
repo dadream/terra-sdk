@@ -55,6 +55,14 @@ class FakeAbi {
   setPlanarTarget(x, y) { this.targets.push({ x, y }) }
   setPlanarLevel(value) { this.levels.push(value) }
 
+  prepareMeshFrame(threshold, budget) {
+      const frame = this.updateStep(threshold, budget)
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+        nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
+    }
+    materializeMeshFrame(packet) { packet.nativePlan = null }
+    discardMeshPlan() {}
+
   updateStep() {
     return {
       sequence: this.cameras.length,

@@ -44,6 +44,28 @@ async function main() {
         assert.strictEqual(abi.getUpdateState().modelRevision, before.modelRevision,
           'Height preparation changed the published candidate version')
         assert.deepStrictEqual(abi.getFrame(), frame)
+        const beforeMeshBytes = abi.getUpdateState().meshBytes
+        const plan = abi.prepareMeshFrame(1, budget)
+        assert(plan.nativePlan.additionalBytes > 0)
+        assert.strictEqual(abi.getUpdateState().meshBytes, beforeMeshBytes)
+        assert.deepStrictEqual(abi.getFrame(), frame, 'Preparing metadata published a frame')
+        plan.draws.forEach(draw => assert.strictEqual(module.call('terra_get_mesh_position_view',
+          abi.context, draw.resourceId), 0, 'Preparation generated uncredited native payload'))
+        const denied = module.call('terra_materialize_mesh_frame', abi.context, plan.nativePlan.id,
+          plan.nativePlan.additionalBytes - 1)
+        assert.strictEqual(denied, 9)
+        assert.strictEqual(abi.getUpdateState().meshBytes, beforeMeshBytes)
+        const cancelled = plan.nativePlan
+        abi.discardMeshPlan(cancelled)
+        const replacement = abi.prepareMeshFrame(1, budget)
+        assert.notStrictEqual(replacement.nativePlan.id, cancelled.id)
+        assert.strictEqual(replacement.frame.sequence, plan.frame.sequence)
+        abi.discardMeshPlan(cancelled)
+        assert.strictEqual(module.call('terra_materialize_mesh_frame', abi.context, cancelled.id, 0), 2)
+        abi.materializeMeshFrame(replacement)
+        assert.strictEqual(replacement.nativePlan, null)
+        assert(abi.getUpdateState().meshBytes > beforeMeshBytes)
+        frame = abi.getFrame()
       }
       abi.presentFrame(frame.sequence)
       frame = abi.updateStep(1, budget)

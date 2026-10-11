@@ -109,6 +109,13 @@ struct terra_mesh_output {
   std::vector<terra_mesh_resource_v2> mesh_resources;
 };
 
+struct terra_prepared_mesh_frame {
+  terra_mesh_plan_v1 description{};
+  terra_mesh_output output;
+  std::vector<terra_patch_decision_v1> patches;
+  std::uint64_t height_revision = 0U;
+};
+
 struct terra_context {
   terra_terrain_manifest_v3 manifest{};
   terra_viewport_v1 viewport{};
@@ -131,6 +138,8 @@ struct terra_context {
   std::vector<terra_request_v1> record_references;
   std::vector<terra_patch_decision_v1> patches;
   terra_mesh_output output;
+  std::unique_ptr<terra_prepared_mesh_frame> prepared_mesh;
+  std::uint32_t next_mesh_plan_id = 1U;
   std::vector<std::shared_ptr<terra_mesh_resource>> presented_surfaces;
   std::map<std::uint32_t, std::weak_ptr<terra_mesh_resource>> mesh_registry;
   std::map<terra_surface_key, std::weak_ptr<terra_mesh_resource>,
@@ -826,86 +835,60 @@ void update_model_revision(terra_context& context, const terra::frame::lod_cut& 
   }
 }
 
-// Admit the complete publication before creating any position/UV arrays. Cache,
-// current candidate, mixed display and the transaction share resource IDs; each
-// live allocation is charged once. Borrowed views add no allocation here.
-terra_status admit_mesh_publication(terra_context& context,
-    const terra::frame::lod_cut& cut, std::size_t maximum_bytes) {
-  std::set<terra_surface_key, terra_surface_key_less> required;
-  const auto include = [&](const terra::frame::lod_patch& patch) {
-    const auto height = context.heights.find(to_key(patch));
-    if (height == context.heights.end()) return;
-    for (std::uint8_t f = 0U; f < 2U; ++f) {
-      if (patch.has_fragment(f) && height->second.has_fragment(f))
-        required.insert({to_key(patch), f});
-    }
-  };
-  if (context.manifest.transform == TERRA_TRANSFORM_CYLINDRICAL)
-    for (const auto& request : cut.record_requests)
-      if (request.kind == terra::frame::lod_record_kind::root) include(request.patch);
-  for (const auto& patch : cut.patches) if (patch.visible) include(patch);
-  const std::size_t dimension = context.manifest.patch_dimension;
-  const std::size_t fragment_bytes = (dimension + 1U) * (dimension + 2U) / 2U * 5U * sizeof(float);
-  std::uint64_t bytes = 0U;
-  for (const auto& key : required) {
-    const auto live = context.live_surfaces.find(key);
-    if (live == context.live_surfaces.end() || live->second.expired()) bytes += fragment_bytes;
-  }
+void describe_mesh_costs(const terra_context& context, terra_prepared_mesh_frame& plan) {
+  auto& description = plan.description;
+  description.resident_mesh_bytes = 0U;
+  description.additional_mesh_bytes = 0U;
+  description.reclaimable_mesh_bytes = 0U;
   for (const auto& entry : context.mesh_registry) {
     const auto resource = entry.second.lock();
-    if (resource) bytes += surface_mesh_bytes(resource->mesh);
+    if (resource) description.resident_mesh_bytes += surface_mesh_bytes(resource->mesh);
   }
-  // Decide admission before evicting: refusal changes neither publication nor
-  // the idle cache. Never reclaim submitted or reusable next-cut resources.
-  std::vector<terra_surface_key> victims;
-  for (const auto& entry : context.surface_cache) {
-    if (bytes <= maximum_bytes) break;
-    if (entry.second.resource.use_count() == 1 && !required.count(entry.first)) {
-      victims.push_back(entry.first);
-      bytes -= entry.second.byte_size;
-    }
-  }
-  if (bytes > maximum_bytes)
+  std::set<std::uint32_t> counted;
+  const auto dimension = context.manifest.patch_dimension;
+  const std::size_t bytes = (dimension + 1U) * (dimension + 2U) / 2U * 5U * sizeof(float);
+  for (const auto& resource : plan.output.frame_surfaces)
+    if (counted.insert(resource->id).second && resource->mesh.positions_xyz.empty())
+      description.additional_mesh_bytes += bytes;
+  // Required resources are borrowed by the plan and therefore cannot be victims.
+  for (const auto& entry : context.surface_cache)
+    if (entry.second.resource.use_count() == 1)
+      description.reclaimable_mesh_bytes += entry.second.byte_size;
+}
+
+terra_status admit_mesh_publication(terra_context& context, terra_prepared_mesh_frame& plan,
+                                    std::uint32_t credit) {
+  describe_mesh_costs(context, plan);
+  const auto& d = plan.description;
+  if (d.additional_mesh_bytes > credit ||
+      d.resident_mesh_bytes + d.additional_mesh_bytes - d.reclaimable_mesh_bytes > d.state.maximum_mesh_bytes)
     return fail(&context, TERRA_STATUS_CAPACITY_PENDING, "native mesh publication capacity is occupied");
-  for (const auto& key : victims) {
-    const auto found = context.surface_cache.find(key);
-    context.surface_cache_bytes -= found->second.byte_size;
-    context.surface_cache.erase(found);
+  std::uint64_t bytes = d.resident_mesh_bytes + d.additional_mesh_bytes;
+  for (auto it = context.surface_cache.begin(); it != context.surface_cache.end() && bytes > d.state.maximum_mesh_bytes;) {
+    if (it->second.resource.use_count() != 1) { ++it; continue; }
+    bytes -= it->second.byte_size;
+    context.surface_cache_bytes -= it->second.byte_size;
+    it = context.surface_cache.erase(it);
   }
   return TERRA_STATUS_OK;
 }
 
-terra_status build_render_buffers(
-    terra_context& context, const terra::frame::lod_cut& cut,
+terra_status build_mesh_plan(
+    terra_context& context, const terra::frame::lod_cut& cut, terra_mesh_output& output,
     std::uint32_t& expected_draw_count,
     std::uint32_t& omitted_draw_count,
     std::uint32_t& coverage_draw_count,
-    std::uint32_t& coverage_complete, std::size_t maximum_mesh_bytes) {
+    std::uint32_t& coverage_complete) {
   height_map& heights = context.heights;
-  const auto admission = admit_mesh_publication(context, cut, maximum_mesh_bytes);
-  if (admission != TERRA_STATUS_OK) return admission;
   if (context.model_revision == context.update_state.model_revision) {
     expected_draw_count = context.frame.expected_draw_count;
     omitted_draw_count = context.frame.omitted_draw_count;
     coverage_draw_count = context.frame.coverage_draw_count;
     coverage_complete = context.frame.coverage_complete;
+    output = context.output;
     return TERRA_STATUS_OK;
   }
-  // Protect cached members of the new visible set before admitting any mesh.
-  const auto protect = [&context](const terra::frame::lod_patch& patch) {
-    for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
-      terra_surface_key key;
-      key.patch = to_key(patch);
-      key.fragment = fragment;
-      auto cached = context.surface_cache.find(key);
-      if (cached != context.surface_cache.end()) cached->second.last_used_sequence = context.sequence + 1U;
-    }
-  };
-  for (const auto& request : cut.record_requests) {
-    if (request.kind == terra::frame::lod_record_kind::root) protect(request.patch);
-  }
-  for (const auto& patch : cut.patches) if (patch.visible) protect(patch);
-  terra_mesh_output output;
+  std::map<terra_surface_key, std::shared_ptr<terra_mesh_resource>, terra_surface_key_less> planned;
   expected_draw_count = 0U;
   omitted_draw_count = 0U;
   coverage_draw_count = 0U;
@@ -961,73 +944,39 @@ terra_status build_render_buffers(
 
   const auto append_surface =
       [&](const terra::frame::lod_patch& patch, std::uint8_t fragment,
-          const terra::codec::height_fragment& fragment_heights,
           std::uint32_t flags) -> terra_status {
     terra_surface_key surface_key;
     surface_key.patch = to_key(patch);
     surface_key.fragment = fragment;
     auto cached = context.surface_cache.find(surface_key);
-    terra::frame::patch_surface_mesh generated;
     std::shared_ptr<terra_mesh_resource> resource;
     if (cached != context.surface_cache.end()) {
-      cached->second.last_used_sequence = context.sequence + 1U;
       resource = cached->second.resource;
     } else {
       const auto live = context.live_surfaces.find(surface_key);
       if (live != context.live_surfaces.end()) resource = live->second.lock();
     }
     if (!resource) {
-      const terra::frame::surface_mesh_status mesh_status =
-          context.manifest.transform == TERRA_TRANSFORM_PLANAR
-            ? terra::frame::make_planar_patch_surface(
-                  patch, fragment, fragment_heights,
-                  context.manifest.height_scale_factor,
-                  terra::core::bounds2d(
-                      terra::core::vector2d{{context.manifest.minimum_u,
-                                             context.manifest.minimum_v}},
-                      terra::core::vector2d{{context.manifest.maximum_u,
-                                             context.manifest.maximum_v}}),
-                  generated)
-            : terra::frame::make_cylindrical_patch_surface(
-                  patch, fragment, fragment_heights,
-                  context.manifest.height_scale_factor,
-                  context.manifest.radius, generated);
-      if (mesh_status != terra::frame::surface_mesh_status::ok) {
-        const terra_status status =
-            mesh_status == terra::frame::surface_mesh_status::resource_limit
-                ? TERRA_STATUS_RESOURCE_LIMIT
-                : TERRA_STATUS_INTERNAL_ERROR;
-        return fail(&context, status,
-                    terra::frame::surface_mesh_status_message(mesh_status));
-      }
-      const std::size_t byte_size = surface_mesh_bytes(generated);
-      if (context.next_mesh_id == UINT32_MAX) {
-        return fail(&context, TERRA_STATUS_RESOURCE_LIMIT,
-                    "mesh resource ID range exhausted");
-      }
+      const auto found = planned.find(surface_key);
+      if (found != planned.end()) resource = found->second;
+    }
+    if (!resource) {
+      if (context.next_mesh_id == UINT32_MAX)
+        return fail(&context, TERRA_STATUS_RESOURCE_LIMIT, "mesh resource ID range exhausted");
       resource = std::make_shared<terra_mesh_resource>();
       resource->id = context.next_mesh_id++;
-      resource->mesh = std::move(generated);
-      context.mesh_registry[resource->id] = resource;
-      context.live_surfaces[surface_key] = resource;
-      if (byte_size <= maximum_cached_surface_bytes &&
-          prune_surface_cache(context, byte_size)) {
-        terra_cached_surface value;
-        value.resource = resource;
-        value.last_used_sequence = context.sequence + 1U;
-        value.byte_size = byte_size;
-        const auto inserted =
-            context.surface_cache.emplace(surface_key, std::move(value));
-        cached = inserted.first;
-        if (inserted.second) {
-          context.surface_cache_bytes += byte_size;
-        }
-      }
+      const auto status = terra::frame::describe_patch_surface(patch, fragment, patch_dimension,
+          context.manifest.transform == TERRA_TRANSFORM_CYLINDRICAL, context.manifest.radius,
+          terra::core::bounds2d({{context.manifest.minimum_u, context.manifest.minimum_v}},
+                               {{context.manifest.maximum_u, context.manifest.maximum_v}}), resource->mesh);
+      if (status != terra::frame::surface_mesh_status::ok)
+        return fail(&context, TERRA_STATUS_INTERNAL_ERROR, terra::frame::surface_mesh_status_message(status));
+      planned.emplace(surface_key, resource);
     }
     const terra::frame::patch_surface_mesh& mesh = resource->mesh;
 
     const std::size_t first_vertex = output.position_float_count / 3U;
-    const std::size_t vertex_count = mesh.positions_xyz.size() / 3U;
+    const std::size_t vertex_count = (patch_dimension + 1U) * (patch_dimension + 2U) / 2U;
     if (first_vertex > UINT32_MAX || vertex_count > UINT32_MAX ||
         context.index_buffer.size() > UINT32_MAX) {
       return fail(&context, TERRA_STATUS_RESOURCE_LIMIT,
@@ -1049,14 +998,14 @@ terra_status build_render_buffers(
         static_cast<std::uint32_t>(context.index_buffer.size());
     std::copy(mesh.origin.begin(), mesh.origin.end(), range.origin);
     range.flags = flags;
-    output.position_float_count += mesh.positions_xyz.size();
-    output.texture_float_count += mesh.texture_uv.size();
+    output.position_float_count += vertex_count * 3U;
+    output.texture_float_count += vertex_count * 2U;
     output.frame_surfaces.push_back(resource);
     terra_mesh_resource_v2 description{};
     description.struct_size = sizeof(description);
     description.resource_id = resource->id;
-    description.position_float_count = mesh.positions_xyz.size();
-    description.texture_float_count = mesh.texture_uv.size();
+    description.position_float_count = vertex_count * 3U;
+    description.texture_float_count = vertex_count * 2U;
     description.draw = range;
     output.mesh_resources.push_back(description);
     return TERRA_STATUS_OK;
@@ -1084,8 +1033,7 @@ terra_status build_render_buffers(
           continue;
         }
         const terra_status status = append_surface(
-            request.patch, fragment, height->second.fragments[fragment],
-            TERRA_DRAW_FLAG_COVERAGE);
+            request.patch, fragment, TERRA_DRAW_FLAG_COVERAGE);
         if (status != TERRA_STATUS_OK) {
           return status;
         }
@@ -1116,8 +1064,7 @@ terra_status build_render_buffers(
         continue;
       }
       const terra_status status = append_surface(
-          patch, fragment, height->second.fragments[fragment],
-          TERRA_DRAW_FLAG_NONE);
+          patch, fragment, TERRA_DRAW_FLAG_NONE);
       if (status != TERRA_STATUS_OK) {
         return status;
       }
@@ -1134,23 +1081,66 @@ terra_status build_render_buffers(
     return fail(&context, TERRA_STATUS_RESOURCE_LIMIT,
                 "frame buffers exceed the C ABI range");
   }
-  for (auto iterator = context.mesh_registry.begin();
-       iterator != context.mesh_registry.end();) {
-    if (iterator->second.expired()) {
-      iterator = context.mesh_registry.erase(iterator);
-    } else {
-      ++iterator;
+  return TERRA_STATUS_OK;
+}
+
+terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit) {
+  auto& plan = *context.prepared_mesh;
+  if (plan.description.state.model_revision != context.model_revision ||
+      plan.height_revision != context.height_revision)
+    return fail(&context, TERRA_STATUS_INVALID_STATE, "mesh plan inputs changed");
+  const auto admission = admit_mesh_publication(context, plan, credit);
+  if (admission != TERRA_STATUS_OK) return admission;
+  for (const auto& resource : plan.output.frame_surfaces) {
+    const auto& patch = resource->mesh.patch;
+    const auto fragment = resource->mesh.fragment;
+    const terra_surface_key key{to_key(patch), fragment};
+    const auto cached = context.surface_cache.find(key);
+    if (cached != context.surface_cache.end())
+      cached->second.last_used_sequence = plan.description.frame.sequence;
+    if (!resource->mesh.positions_xyz.empty()) continue;
+    const auto height = context.heights.find(key.patch);
+    if (height == context.heights.end() || !height->second.has_fragment(fragment))
+      return fail(&context, TERRA_STATUS_INVALID_STATE, "mesh plan height is unavailable");
+    terra::frame::patch_surface_mesh generated;
+    const auto& manifest = context.manifest;
+    const auto status = manifest.transform == TERRA_TRANSFORM_PLANAR
+        ? terra::frame::make_planar_patch_surface(patch, fragment, height->second.fragments[fragment],
+            manifest.height_scale_factor, terra::core::bounds2d({{manifest.minimum_u, manifest.minimum_v}},
+            {{manifest.maximum_u, manifest.maximum_v}}), generated)
+        : terra::frame::make_cylindrical_patch_surface(patch, fragment, height->second.fragments[fragment],
+            manifest.height_scale_factor, manifest.radius, generated);
+    if (status != terra::frame::surface_mesh_status::ok)
+      return fail(&context, status == terra::frame::surface_mesh_status::resource_limit
+          ? TERRA_STATUS_RESOURCE_LIMIT : TERRA_STATUS_INTERNAL_ERROR,
+          terra::frame::surface_mesh_status_message(status));
+    context.mesh_registry[resource->id] = resource;
+    context.live_surfaces[key] = resource;
+    resource->mesh = std::move(generated);
+    const auto bytes = surface_mesh_bytes(resource->mesh);
+    if (prune_surface_cache(context, bytes)) {
+      terra_cached_surface value;
+      value.resource = resource;
+      value.last_used_sequence = plan.description.frame.sequence;
+      value.byte_size = bytes;
+      if (context.surface_cache.emplace(key, std::move(value)).second)
+        context.surface_cache_bytes += bytes;
     }
   }
-  for (auto iterator = context.live_surfaces.begin();
-       iterator != context.live_surfaces.end();) {
-    if (iterator->second.expired()) {
-      iterator = context.live_surfaces.erase(iterator);
-    } else {
-      ++iterator;
-    }
-  }
-  context.output = std::move(output);
+  context.output = std::move(plan.output);
+  context.patches = std::move(plan.patches);
+  context.frame = plan.description.frame;
+  context.update_state = plan.description.state;
+  context.sequence = context.frame.sequence;
+  context.prepared_mesh.reset();
+  ++context.stats.update_count;
+  context.stats.current_patch_count = context.frame.patch_count;
+  context.stats.current_request_count = context.frame.request_count;
+  context.stats.last_sequence = context.sequence;
+  for (auto it = context.mesh_registry.begin(); it != context.mesh_registry.end();)
+    if (it->second.expired()) it = context.mesh_registry.erase(it); else ++it;
+  for (auto it = context.live_surfaces.begin(); it != context.live_surfaces.end();)
+    if (it->second.expired()) it = context.live_surfaces.erase(it); else ++it;
   return TERRA_STATUS_OK;
 }
 
@@ -1245,6 +1235,7 @@ void reset_runtime_state(terra_context& context) {
   context.record_references.clear();
   context.patches.clear();
   context.index_buffer.clear();
+  context.prepared_mesh.reset();
   context.surface_cache.clear();
   context.surface_cache_bytes = 0U;
   context.output.position_float_count = 0U;
@@ -1739,7 +1730,8 @@ bool detail_height_ready(const terra_context& context, const terra_patch_key_v1&
 static terra_status update_frame(terra_context* context, float lod_threshold,
                                  const terra::frame::lod_update_budget* budget,
                                  terra_update_state_v2* progress = nullptr,
-                                 std::size_t maximum_mesh_bytes = 64U * 1024U * 1024U) {
+                                 std::size_t maximum_mesh_bytes = 64U * 1024U * 1024U,
+                                 terra_mesh_plan_v1* prepared = nullptr) {
   if (context == nullptr || !std::isfinite(lod_threshold) ||
       lod_threshold <= 0.0F) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
@@ -1943,6 +1935,10 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
       *progress = model_state;
       return succeed(context);
     }
+    context->prepared_mesh.reset();
+    if (context->next_mesh_plan_id == UINT32_MAX)
+      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "mesh plan ID range exhausted");
+    std::unique_ptr<terra_prepared_mesh_frame> plan(new terra_prepared_mesh_frame());
     const terra::frame::frame_packet packet = terra::frame::make_frame_packet(
         context->sequence + 1U, snapshot, cut);
     std::vector<terra_patch_decision_v1> decisions;
@@ -1957,53 +1953,57 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     }
     prune_inactive_records(*context, cut);
     prune_height_cache(*context, cut);
-    const terra_status render_status = build_render_buffers(
-        *context, cut, expected_draw_count, omitted_draw_count,
-        coverage_draw_count, coverage_complete, maximum_mesh_bytes);
+    const terra_status render_status = build_mesh_plan(
+        *context, cut, plan->output, expected_draw_count, omitted_draw_count,
+        coverage_draw_count, coverage_complete);
     if (render_status != TERRA_STATUS_OK) {
       return render_status;
     }
-    context->patches.swap(decisions);
-    context->sequence = packet.sequence;
-
-    context->frame = terra_frame_v1{};
-    context->frame.struct_size = sizeof(terra_frame_v1);
-    context->frame.api_version = TERRA_C_API_VERSION;
-    context->frame.sequence = packet.sequence;
-    context->frame.decisions_complete = packet.decisions_complete && !height_pending ? 1U : 0U;
-    context->frame.patch_count =
-        static_cast<std::uint32_t>(context->patches.size());
-    context->frame.request_count =
+    plan->description.frame = terra_frame_v1{};
+    plan->description.frame.struct_size = sizeof(terra_frame_v1);
+    plan->description.frame.api_version = TERRA_C_API_VERSION;
+    plan->description.frame.sequence = packet.sequence;
+    plan->description.frame.decisions_complete = packet.decisions_complete && !height_pending ? 1U : 0U;
+    plan->description.frame.patch_count =
+        static_cast<std::uint32_t>(decisions.size());
+    plan->description.frame.request_count =
         static_cast<std::uint32_t>(context->requests.size());
-    context->frame.loaded_patch_count =
+    plan->description.frame.loaded_patch_count =
         static_cast<std::uint32_t>(context->loaded_records.size());
-    context->frame.failed_patch_count =
+    plan->description.frame.failed_patch_count =
         static_cast<std::uint32_t>(context->failed_records.size());
     std::copy(packet.camera.position.begin(), packet.camera.position.end(),
-              context->frame.camera_position);
+              plan->description.frame.camera_position);
     std::copy(packet.camera.projection_view.begin(),
               packet.camera.projection_view.end(),
-              context->frame.projection_view);
-    context->frame.draw_count =
-        static_cast<std::uint32_t>(context->output.mesh_resources.size());
-    context->frame.vertex_count =
-        static_cast<std::uint32_t>(context->output.position_float_count / 3U);
-    context->frame.position_float_count =
-        static_cast<std::uint32_t>(context->output.position_float_count);
-    context->frame.texture_float_count =
-        static_cast<std::uint32_t>(context->output.texture_float_count);
-    context->frame.expected_draw_count = expected_draw_count;
-    context->frame.omitted_draw_count = omitted_draw_count;
-    context->frame.coverage_draw_count = coverage_draw_count;
-    context->frame.coverage_complete = coverage_complete;
+              plan->description.frame.projection_view);
+    plan->description.frame.draw_count =
+        static_cast<std::uint32_t>(plan->output.mesh_resources.size());
+    plan->description.frame.vertex_count =
+        static_cast<std::uint32_t>(plan->output.position_float_count / 3U);
+    plan->description.frame.position_float_count =
+        static_cast<std::uint32_t>(plan->output.position_float_count);
+    plan->description.frame.texture_float_count =
+        static_cast<std::uint32_t>(plan->output.texture_float_count);
+    plan->description.frame.expected_draw_count = expected_draw_count;
+    plan->description.frame.omitted_draw_count = omitted_draw_count;
+    plan->description.frame.coverage_draw_count = coverage_draw_count;
+    plan->description.frame.coverage_complete = coverage_complete;
 
-    ++context->stats.update_count;
-    context->stats.current_patch_count = context->frame.patch_count;
-    context->stats.current_request_count = context->frame.request_count;
-    context->stats.last_sequence = context->frame.sequence;
-    context->update_state = model_state;
-    context->update_state.sequence = context->sequence;
-    context->update_state.model_revision = context->model_revision;
+    plan->patches = std::move(decisions);
+    plan->height_revision = context->height_revision;
+    plan->description.struct_size = sizeof(terra_mesh_plan_v1);
+    plan->description.api_version = TERRA_C_API_VERSION;
+    plan->description.plan_id = context->next_mesh_plan_id++;
+    plan->description.state = model_state;
+    plan->description.state.sequence = packet.sequence;
+    describe_mesh_costs(*context, *plan);
+    context->prepared_mesh = std::move(plan);
+    if (prepared) *prepared = context->prepared_mesh->description;
+    else {
+      const auto status = materialize_mesh_plan(*context, UINT32_MAX);
+      if (status != TERRA_STATUS_OK) { context->prepared_mesh.reset(); return status; }
+    }
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected frame update error")
@@ -2273,7 +2273,8 @@ terra_status terra_get_imagery_quality(const terra_context* context, terra_image
 
 static terra_status step_terrain(terra_context* context, float lod_threshold,
                                  const terra_update_budget_v2* budget,
-                                 terra_update_state_v2* progress) {
+                                 terra_update_state_v2* progress,
+                                 terra_mesh_plan_v1* prepared = nullptr) {
   if (!valid_input(budget) || budget->api_version != TERRA_UPDATE_API_VERSION ||
       !std::isfinite(budget->maximum_elapsed_milliseconds) ||
       budget->maximum_elapsed_milliseconds < 0.0) {
@@ -2301,12 +2302,44 @@ static terra_status step_terrain(terra_context* context, float lod_threshold,
         : std::min(capacity, value.maximum_node_count);
   }
   return update_frame(context, lod_threshold, &value, progress,
-      budget->maximum_mesh_bytes ? budget->maximum_mesh_bytes : 64U * 1024U * 1024U);
+      budget->maximum_mesh_bytes ? budget->maximum_mesh_bytes : 64U * 1024U * 1024U, prepared);
 }
 
 terra_status terra_update_step(terra_context* context, float lod_threshold,
                                const terra_update_budget_v2* budget) {
   return step_terrain(context, lod_threshold, budget, nullptr);
+}
+
+size_t terra_sizeof_mesh_plan_v1(void) { return sizeof(terra_mesh_plan_v1); }
+
+terra_status terra_prepare_mesh_frame(terra_context* context, float threshold,
+    const terra_update_budget_v2* budget, terra_mesh_plan_v1* plan) {
+  if (!valid_input(plan)) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh plan output");
+  return step_terrain(context, threshold, budget, nullptr, plan);
+}
+
+terra_status terra_get_prepared_mesh_resources(const terra_context* context,
+    std::uint32_t plan_id, terra_mesh_resource_v2* resources, std::size_t capacity, std::size_t* count) {
+  if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh plan");
+  return copy_vector(context, context->prepared_mesh->output.mesh_resources, resources, capacity, count);
+}
+
+terra_status terra_materialize_mesh_frame(terra_context* context, std::uint32_t plan_id,
+    std::uint32_t maximum_new_bytes) {
+  if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh plan");
+  TERRA_C_API_TRY {
+    const auto status = materialize_mesh_plan(*context, maximum_new_bytes);
+    return status == TERRA_STATUS_OK ? succeed(context) : status;
+  } TERRA_C_API_CATCH(context, "mesh plan materialization failed")
+}
+
+terra_status terra_discard_mesh_plan(terra_context* context, std::uint32_t plan_id) {
+  if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh plan");
+  context->prepared_mesh.reset();
+  return succeed(context);
 }
 
 terra_status terra_advance_terrain(terra_context* context, float lod_threshold,

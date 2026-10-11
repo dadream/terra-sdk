@@ -322,10 +322,12 @@ class TerraAbi {
     const sizes = {
       budget: ['terra_sizeof_update_budget_v2', 32],
       state: ['terra_sizeof_update_state_v2', 104],
+      plan: ['terra_sizeof_mesh_plan_v1', 368],
       mesh: ['terra_sizeof_mesh_resource_v2', 104],
       receipt: ['terra_sizeof_frame_receipt_v2', 16]
     }
-    const functions = ['terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
+    const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources',
+      'terra_materialize_mesh_frame', 'terra_discard_mesh_plan', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retain_meshes']
       .concat(Object.values(sizes).map(value => value[0]))
@@ -517,6 +519,43 @@ class TerraAbi {
     return this.getFrame()
   }
 
+  prepareMeshFrame(lodThreshold, options) {
+    const pointer = this.alloc(this.incrementalLayout.plan)
+    try {
+      this.module.refreshMemory().dataView.setUint32(pointer, this.incrementalLayout.plan, true)
+      this.runTerrainStep('terra_prepare_mesh_frame', lodThreshold, options, pointer)
+      const view = this.module.refreshMemory().dataView
+      const nativePlan = {id: view.getUint32(pointer + 8, true),
+        residentBytes: readU64(view, pointer + 16), additionalBytes: readU64(view, pointer + 24),
+        reclaimableBytes: readU64(view, pointer + 32)}
+      try {
+        const updateState = this.readUpdateState(pointer + 264, false)
+        nativePlan.maximumBytes = updateState.maximumMeshBytes
+        return {nativePlan, frame: this.readFrame(pointer + 40), updateState,
+          draws: this.getMeshResources(nativePlan.id)}
+      } catch (error) { this.discardMeshPlan(nativePlan); throw error }
+    } finally { this.free(pointer) }
+  }
+
+  materializeMeshFrame(packet) {
+    const plan = packet.nativePlan
+    common.invariant(plan && Number.isInteger(plan.additionalBytes) && plan.additionalBytes <= 0xffffffff,
+      'Native mesh production credit is invalid')
+    const status = this.module.call('terra_materialize_mesh_frame', this.context, plan.id, plan.additionalBytes)
+    if (status !== STATUS_OK) {
+      const error = statusError('terra_materialize_mesh_frame', status, this.lastError())
+      if (status === 9) error.requests = this.getRequests()
+      throw error
+    }
+    packet.nativePlan = null
+    packet.updateState = this.getUpdateState()
+  }
+
+  discardMeshPlan(plan) {
+    if (plan) requireStatus(this.module.call('terra_discard_mesh_plan', this.context, plan.id),
+      'terra_discard_mesh_plan', [STATUS_OK, 2])
+  }
+
   advanceTerrain(lodThreshold, options) {
     const pointer = this.alloc(this.incrementalLayout.state)
     try {
@@ -604,9 +643,10 @@ class TerraAbi {
     }
   }
 
-  getMeshResources() {
+  getMeshResources(planId) {
     common.invariant(this.incrementalLayout, 'Incremental mesh API is unavailable')
-    const buffer = this.copyVector('terra_get_mesh_resources', this.incrementalLayout.mesh)
+    const buffer = this.copyVector(planId ? 'terra_get_prepared_mesh_resources' : 'terra_get_mesh_resources',
+      this.incrementalLayout.mesh, planId ? [planId] : [])
     const view = new DataView(buffer)
     const result = []
     for (let offset = 0; offset < buffer.byteLength; offset += this.incrementalLayout.mesh) {
@@ -680,35 +720,39 @@ class TerraAbi {
       view.setUint32(pointer, this.layout.frame, true)
       requireStatus(this.module.call('terra_get_frame', this.context, pointer),
         'terra_get_frame')
-      view = this.module.refreshMemory().dataView
-      const projectionView = new Float64Array(16)
-      for (let index = 0; index < projectionView.length; ++index) {
-        projectionView[index] = view.getFloat64(pointer + 64 + index * 8, true)
-      }
-      return {
-        sequence: readU64(view, pointer + 8),
-        decisionsComplete: view.getUint32(pointer + 16, true) !== 0,
-        patchCount: view.getUint32(pointer + 20, true),
-        requestCount: view.getUint32(pointer + 24, true),
-        loadedRecordCount: view.getUint32(pointer + 28, true),
-        failedRecordCount: view.getUint32(pointer + 32, true),
-        cameraPosition: [
-          view.getFloat64(pointer + 40, true),
-          view.getFloat64(pointer + 48, true),
-          view.getFloat64(pointer + 56, true)
-        ],
-        projectionView,
-        drawCount: view.getUint32(pointer + 192, true),
-        vertexCount: view.getUint32(pointer + 196, true),
-        positionFloatCount: view.getUint32(pointer + 200, true),
-        textureFloatCount: view.getUint32(pointer + 204, true),
-        expectedDrawCount: view.getUint32(pointer + 208, true),
-        omittedDrawCount: view.getUint32(pointer + 212, true),
-        coverageDrawCount: view.getUint32(pointer + 216, true),
-        coverageComplete: view.getUint32(pointer + 220, true) !== 0
-      }
+      return this.readFrame(pointer)
     } finally {
       this.free(pointer)
+    }
+  }
+
+  readFrame(pointer) {
+    const view = this.module.refreshMemory().dataView
+    const projectionView = new Float64Array(16)
+    for (let index = 0; index < projectionView.length; ++index) {
+      projectionView[index] = view.getFloat64(pointer + 64 + index * 8, true)
+    }
+    return {
+      sequence: readU64(view, pointer + 8),
+      decisionsComplete: view.getUint32(pointer + 16, true) !== 0,
+      patchCount: view.getUint32(pointer + 20, true),
+      requestCount: view.getUint32(pointer + 24, true),
+      loadedRecordCount: view.getUint32(pointer + 28, true),
+      failedRecordCount: view.getUint32(pointer + 32, true),
+      cameraPosition: [
+        view.getFloat64(pointer + 40, true),
+        view.getFloat64(pointer + 48, true),
+        view.getFloat64(pointer + 56, true)
+      ],
+      projectionView,
+      drawCount: view.getUint32(pointer + 192, true),
+      vertexCount: view.getUint32(pointer + 196, true),
+      positionFloatCount: view.getUint32(pointer + 200, true),
+      textureFloatCount: view.getUint32(pointer + 204, true),
+      expectedDrawCount: view.getUint32(pointer + 208, true),
+      omittedDrawCount: view.getUint32(pointer + 212, true),
+      coverageDrawCount: view.getUint32(pointer + 216, true),
+      coverageComplete: view.getUint32(pointer + 220, true) !== 0
     }
   }
 
@@ -828,12 +872,12 @@ class TerraAbi {
     return 0
   }
 
-  copyVector(functionName, elementSize) {
+  copyVector(functionName, elementSize, prefix = []) {
     const countPointer = this.alloc(4)
     try {
       let memory = this.module.refreshMemory()
       memory.dataView.setUint32(countPointer, 0, true)
-      const status = this.module.call(functionName, this.context, 0, 0,
+      const status = this.module.call(functionName, this.context, ...prefix, 0, 0,
         countPointer)
       requireStatus(status, `${functionName} sizing`,
         [STATUS_OK, STATUS_BUFFER_TOO_SMALL])
@@ -845,7 +889,7 @@ class TerraAbi {
       const byteLength = count * elementSize
       const pointer = this.alloc(byteLength)
       try {
-        requireStatus(this.module.call(functionName, this.context, pointer,
+        requireStatus(this.module.call(functionName, this.context, ...prefix, pointer,
           count, countPointer), functionName)
         memory = this.module.refreshMemory()
         return memory.bytes.slice(pointer, pointer + byteLength).buffer

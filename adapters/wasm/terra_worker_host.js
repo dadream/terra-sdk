@@ -120,7 +120,8 @@ class TerrainWorkerHost {
         }
         this.pendingMesh = {result, message}
         this.terrainEpoch.finish(result.updateState)
-        return {sequence: result.frame.sequence, draws: result.draws, requests: this.abi.getRequests(),
+        return {sequence: result.frame.sequence, nativePlan: result.nativePlan,
+          draws: result.draws, requests: this.abi.getRequests(),
           missing: this.frames.missing(result.draws).map(draw => draw.resourceId)}
       } catch (error) {
         this.terrainEpoch.clear()
@@ -130,7 +131,8 @@ class TerrainWorkerHost {
     }
     if (message.type === 'materialize') {
       const pending = this.pendingMesh
-      common.invariant(pending && pending.result.frame.sequence === message.sequence,
+      common.invariant(pending && pending.result.frame.sequence === message.sequence &&
+        pending.result.nativePlan.id === message.planId,
         'Stale mesh transfer')
       const missing = this.frames.missing(pending.result.draws)
       const credits = new Map(message.credits)
@@ -139,9 +141,9 @@ class TerrainWorkerHost {
         'Mesh transfer credit is incomplete')
       const leases = new Map(missing.map(draw => [draw.resourceId,
         this.meshLease(credits.get(draw.resourceId), draw.vertexCount * 20)]))
-      this.pendingMesh = null
       try {
         const result = this.frames.copy(this.abi, pending.result, leases)
+        this.pendingMesh = null
         message = pending.message
         const resident = new Set(message.residentIds)
         const additions = []
@@ -311,11 +313,13 @@ class TerrainWorkerHost {
         return result.value
       } catch (error) { this.cancelPartition(message.id); throw error }
     }
+    if (message.type === 'discard-plan') {
+      if (!this.pendingMesh || this.pendingMesh.result.nativePlan.id !== message.planId) return false
+      this.abi.discardMeshPlan(this.pendingMesh.result.nativePlan)
+      this.pendingMesh = null
+      return true
+    }
     if (message.type === 'discard') {
-      if (this.pendingMesh && this.pendingMesh.result.frame.sequence === message.sequence) {
-        this.pendingMesh = null
-        return true
-      }
       if (this.planSequence === message.sequence && !this.imageryJob) this.clearPlanning()
       return this.frames.discard(message.sequence)
     }
@@ -586,6 +590,7 @@ class TerrainWorkerHost {
   }
 
   discardFailedStep() {
+    if (this.pendingMesh) this.abi.discardMeshPlan(this.pendingMesh.result.nativePlan)
     this.pendingMesh = null
     if (this.frames.candidate) this.frames.discard(this.frames.candidate.frame.sequence)
     // A cancelled terrain publication does not invalidate immutable resources
@@ -688,7 +693,7 @@ function install(scope, options) {
     try {
       const started = Date.now()
       while (controls.length) {
-        const urgent = controls.findIndex(m => ['retain', 'present', 'discard'].includes(m.type))
+        const urgent = controls.findIndex(m => ['retain', 'present', 'discard', 'discard-plan'].includes(m.type))
         await respond(controls.splice(urgent < 0 ? 0 : urgent, 1)[0])
         if (Date.now() - started >= 4) break
       }
@@ -741,7 +746,7 @@ function install(scope, options) {
       if (message.revision === host.latestViewRevision) host.latestView = message
       return
     }
-    const control = ['retain', 'present', 'discard'].includes(message.type) ||
+    const control = ['retain', 'present', 'discard', 'discard-plan'].includes(message.type) ||
       message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere'].includes(message.method)
     ;(control ? controls : work).push(message)
     pump()

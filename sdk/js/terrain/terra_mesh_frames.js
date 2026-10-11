@@ -18,10 +18,13 @@ class MeshFrames {
   }
 
   read(abi, threshold, budget) {
-    let credit
+    let credit, packet
     const leases = new Map()
     try {
-      const packet = this.describe(abi, threshold, budget)
+      packet = this.describe(abi, threshold, budget)
+      const plan = packet.nativePlan
+      if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes)
+        throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9})
       const missing = this.missing(packet.draws)
       credit = this.reserve(missing.reduce((n, draw) => n + draw.vertexCount * 20, 0))
       missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20)))
@@ -30,6 +33,7 @@ class MeshFrames {
       if (error.status === 9) error.requests = abi.getRequests()
       throw error
     } finally {
+      if (packet) abi.discardMeshPlan(packet.nativePlan)
       if (credit) credit.release()
       leases.forEach(lease => lease.release())
     }
@@ -37,16 +41,14 @@ class MeshFrames {
 
   describe(abi, threshold, budget) {
     common.invariant(!this.candidate, 'A mesh frame is awaiting presentation')
-    const frame = abi.updateStep(threshold, budget)
-    const updateState = abi.getUpdateState()
-    const draws = abi.getMeshResources()
-    return {frame, updateState, draws}
+    return abi.prepareMeshFrame(threshold, budget)
   }
 
   copy(abi, packet, leases) {
     const draws = packet.draws
     const additions = new Map()
     try {
+      abi.materializeMeshFrame(packet)
       for (const draw of draws) {
         if (this.resources.has(draw.resourceId) || additions.has(draw.resourceId)) continue
         const lease = leases.get(draw.resourceId)

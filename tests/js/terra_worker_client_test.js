@@ -18,13 +18,15 @@ async function main() {
   const receiver = new TerrainWorkerClient({terminate() {}, postMessage(message) {
     failedMessages.push(message)
     Promise.resolve().then(() => receiver.receive({id: message.id, value: message.type === 'step'
-      ? {sequence: 7, draws: [], missing: []} : message.type === 'materialize'
+      ? {sequence: 7, draws: [], missing: [], nativePlan: {id: 9, residentBytes: 0,
+        additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}} : message.type === 'materialize'
       ? {frame: {sequence: 7}, draws: [], additions: [{resourceId: 1}], indices: new Uint16Array(3)} : true}))
   }})
   try {
     await assert.rejects(receiver.step(1, {}, new MeshFrames()))
-    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'materialize', 'discard'])
-    assert.strictEqual(failedMessages[2].sequence, 7, 'Failed preparation left the producer candidate held')
+    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'materialize', 'discard-plan', 'discard'])
+    assert.strictEqual(failedMessages[2].planId, 9)
+    assert.strictEqual(failedMessages[3].sequence, 7, 'Failed preparation left the producer candidate held')
     assert.strictEqual(receiver.pending.size, 0)
   } finally { receiver.destroy() }
   const sent = []

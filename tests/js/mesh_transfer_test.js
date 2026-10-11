@@ -11,9 +11,17 @@ const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 async function main() {
   const ledger = new ResourceLedger(120), frames = new MeshFrames(ledger)
   const channel = new MessageChannel()
+  let productions = 0
   let copies = 0, sequence = 0, ids = [1], failCopy = 0, failTransfer = false
   const abi = {
     incrementalLayout: true, setViewport() {}, setCamera() {}, setGlobeTarget() {},
+    prepareMeshFrame(threshold, budget) {
+      const frame = this.updateStep(threshold, budget)
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+        nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
+    },
+    materializeMeshFrame(packet) { ++productions; packet.nativePlan = null },
+    discardMeshPlan() {},
     updateStep: () => ({sequence: ++sequence, projectionView: new Float64Array(16), cameraPosition: [0,0,2]}),
     getUpdateState: () => ({modelRevision: sequence}),
     getMeshResources: () => ids.map(resourceId => ({resourceId, vertexCount: 3,
@@ -58,9 +66,11 @@ async function main() {
     await read(); await present()
     assert.strictEqual(copies, 1, 'A reused immutable mesh was copied again')
     releaseOld = holdMeshes(first.resources.values())
+    const beforeProduction = productions
     ids = [2]
     await assert.rejects(read, error => error.status === 9 && error.requests.length === 1)
     assert.strictEqual(copies, 1, 'Denied transfer allocated a Worker payload')
+    assert.strictEqual(productions, beforeProduction, 'Denied transfer generated native arrays')
     assert.strictEqual(ledger.bytes, 120)
     assert.strictEqual(frames.candidate, null)
     assert.strictEqual(frames.presented.resources.get(1), first.resources.get(1))

@@ -98,6 +98,14 @@ class FakeAbi {
     }
   }
 
+  prepareMeshFrame(threshold, budget) {
+      const frame = this.updateStep(threshold, budget)
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+        nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
+    }
+    materializeMeshFrame(packet) { packet.nativePlan = null }
+    discardMeshPlan() {}
+
   updateStep() {
     this.updateCount += 1
     return {
@@ -662,7 +670,8 @@ async function testCandidateReplacement() {
 }
 
 async function testResourceContract() {
-  for (const name of ['updateStep', 'getUpdateState', 'getMeshResources', 'copyMeshResource',
+  for (const name of ['prepareMeshFrame', 'materializeMeshFrame', 'discardMeshPlan',
+    'getUpdateState', 'getMeshResources', 'copyMeshResource',
     'advanceTerrain', 'retainMeshes', 'presentFrame']) {
     const abi = new FakeAbi()
     abi[name] = undefined

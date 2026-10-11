@@ -2031,3 +2031,87 @@ The manual user service remains active with linger enabled. Test-owned browsers,
 clients, containers, profiles and temporary display were closed and checked via
 the local control plane. No deployment to 49 occurred. Evidence:
 `viewer_verify_output/resource_reclaim_20261011_0737/`. P0–P4 remain open.
+
+
+## Prepared native mesh publication (2026-10-11)
+
+ABI 12 separates native metadata planning from position/UV materialization.
+`terra_prepare_mesh_frame` advances selection and heights, then describes a frozen
+candidate using shared metadata preparation with the actual mesh generator. It
+reserves independent content IDs for missing surfaces, deduplicates repeated
+coverage/visible draws and borrows existing immutable resources. It neither
+constructs new mesh arrays nor changes published frame getters or receipt identity.
+The 368-byte plan record reports unique resident, additional and reclaimable
+payload bytes alongside the intended frame and selection state.
+
+`terra_materialize_mesh_frame` validates the plan ID and its model/height inputs,
+checks new-byte credit plus the native resident cap, then generates missing
+arrays. Cache victims are selected only after proving admission. On success it
+publishes output, decisions and state together; refusal leaves the old publication
+and idle cache intact. A generation failure can leave valid accounted cache
+entries but cannot publish a partial frame. Registration precedes transferring
+new arrays into a retained resource, so metadata allocation failure cannot leave
+an unregistered native payload held by the plan. Cancellation drops only the
+prepared owner. Plan IDs are not publication sequences: repeated prepare/cancel
+can leave the next sequence unchanged, and late cancellation must not affect its
+successor. Manifest reset clears pending plans without reusing their IDs.
+
+Worker protocol v7 sends the metadata plan first. The UI reserves missing Worker
+and host copies before granting native generation; direct Wasm uses the same
+order. Intermediate selection batches no longer generate native arrays. Explicit
+plan cancellation is prioritized with receipts. Native synchronous update APIs
+use the same prepare/materialize implementation; no previous Worker protocol path
+or old ABI acceptance remains. Surface geometry formulas and serialized inputs
+are unchanged.
+
+This removes uncredited early native production, not the whole-candidate memory
+barrier. Native credit still uses an independent cap and is not part of the
+JS/GPU ledger. Local dependency groups, streaming production and cross-thread
+quota negotiation remain required P1 work. Preparing metadata and generating a
+complete candidate are also not individually time-sliced yet.
+
+Validation passed the full native build (16 CTests, zero compiler warnings), the
+SDK 27-test suite, native/Wasm parity, installed consumers, desktop baseline and
+release gates. C and real-Wasm contracts prove metadata-only preparation,
+insufficient-credit refusal, deduplicated costs, independent plan IDs and consumed
+credit rejection. The first full-gate failure was a new test that assumed camera
+rotation necessarily changed root topology. It did not; the corrected fixture
+submits a second root and verifies actual height construction before expecting
+stale-plan rejection. Production invalidation and timeouts were not loosened.
+The original failure log and explanation are retained with this increment.
+
+The final distributed Worker passed 181 browser checks in 186.330 seconds; rapid
+zoom obtained current-view imagery after 140ms with one coarse coverage update
+inside the existing four-second bound. Wasm is 179,712 bytes (SHA-256
+`d15272d6b8f970a7c735b0160b71833debf51b2d309837f4149a54b005488cdf`),
+Mini Program core 513,386 bytes, standalone Worker 105,507 bytes and combined
+platform payload 642,208 bytes. Source browser/Worker and Wasm hashes matched the
+local service on port 18766.
+
+The bounded Tianditu replay observed 76 native plans, 75 materializations and one
+capacity cancellation. All 75 generation grants had reserved Worker and host copy
+credit; the largest planned additional native payload was 9,266,400 bytes. No plan
+remained pending. A one-byte native limit preserved display/sequence, refused once
+and resumed after restoration. The independent synthetic successor reservation
+also exercised dependent reclamation: 11,754,600 dependent bytes were freed while
+retaining display and the original cap.
+
+Roam/flight/oblique published 20/8/9 terrain candidates, with eleven superseded
+candidates across replay and settling. There were no blank/missing state samples,
+and all 273 managed-memory samples balanced and stayed within their limits.
+High-water was 176,160,740 of 176,160,768 bytes. Selection caught up in 1.644 seconds;
+imagery then took 16.241 seconds to reach 1.16031px against 1.25px. Terrain remained
+budget-limited. Camera-to-submit P95 was 81.6/279.0/68.6ms, with a 341.9ms flight
+maximum. Maximum GPU submission wait was 338ms; handoff maxima were
+0.671/2.704/1.599 seconds. The roam render/allocation-validation maxima included
+66.6/64.8ms calls. No allocation, retention or refresh errors were recorded.
+Resource timings observed 189 HTTP error statuses among 876 terrain requests
+(five unknown), and no known errors among 325 imagery requests (nine unknown).
+These instrumented software-GL and variable-upstream runs prove transaction
+ordering and sampled coverage; they do not establish a general latency gain,
+pixel continuity, or industrial readiness.
+
+The user service is active with linger enabled; all test browsers, temporary
+clients, containers, profiles and temporary display were closed and checked via
+the local control plane. No deployment to 49 occurred. Evidence:
+`viewer_verify_output/mesh_plan_20261011_0751/`. P0–P4 remain open.

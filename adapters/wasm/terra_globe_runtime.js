@@ -602,7 +602,8 @@ class TerraGlobeRuntime {
         'advanceTerrain', 'submitRecord', 'failRecord', 'retryRecord', 'destroy',
         'retainMeshes', 'presentFrame', 'discardFrame']
     }
-    const methods = ['loadManifest', 'setViewport', 'setCamera', 'updateStep',
+    const methods = ['loadManifest', 'setViewport', 'setCamera', 'prepareMeshFrame',
+      'materializeMeshFrame', 'discardMeshPlan',
       'getUpdateState', 'getMeshResources', 'copyMeshResource', 'getRequests',
       'getIndices', 'getCameraSnapshot', 'submitRecord', 'failRecord',
       'retryRecord', 'advanceTerrain', 'retainMeshes', 'presentFrame', 'destroy']

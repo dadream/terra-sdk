@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 11 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 12 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -93,7 +93,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 11; older binaries are rejected.
+This development release requires ABI 12; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -102,7 +102,7 @@ prepared model revision; memory counters are not populated. `terra_get_update_st
 describes the published candidate (with current owned-memory accounting). Model
 progress is not a presentation receipt. The candidate's mesh IDs, positions, UVs,
 frame and receipt sequence remain valid while the model advances. Only
-`terra_update_step` publishes another frame. ABI 11 replaces `mesh_revision` with
+`terra_update_step` publishes another frame. ABI 12 replaces `mesh_revision` with
 `model_revision` at the same offset: visible topology, fragment height content
 and coverage dependencies change it, without constructing mesh buffers. The
 published state retains the revision used to generate its candidate. Repeated
@@ -119,7 +119,7 @@ bytes; query their sizes before use. Persistent refinement and coarsening sets
 retain unfinished work. A capacity prediction chooses one feasible LOD threshold
 for the whole view, including coarsening hysteresis. State reports requested and
 feasible thresholds, topology count, decoded/height/mesh bytes, and work remaining.
-ABI 11's budget field at offset 28 is `maximum_mesh_bytes`; zero selects 64 MiB.
+ABI 12's budget field at offset 28 is `maximum_mesh_bytes`; zero selects 64 MiB.
 State offset 40 reports the limit used for that publication/model. Admission
 counts unique native position/UV allocations across cache, current candidate,
 mixed display and construction. On status 9 (`TERRA_STATUS_CAPACITY_PENDING`),
@@ -131,11 +131,11 @@ Web runtime reports `terrain-memory` and parks rather than spinning.
 IDs. Position/UV views are local to each resource; `first_vertex` gives the
 cumulative logical offset for statistics and consumer-side reconstruction, not
 an offset into those local views. Copy a new resource once. The former native
-concatenated position/UV buffers and separate draw query are removed in ABI 11.
+concatenated position/UV buffers and separate draw query are removed in ABI 12.
 After its complete cut reaches the GPU, acknowledge the current sequence with
 `terra_present_frame` (16-byte receipt). The previous presented cut remains
 referenced until then, except when a local retention receipt replaces that owner
-with the exact mixed display under ABI 11. Borrowed views require a live current/presented resource;
+with the exact mixed display under ABI 12. Borrowed views require a live current/presented resource;
 hosts must not retain views into freed or grown Wasm memory. The Web host allows
 one candidate and discards obsolete camera/source results before adoption.
 
@@ -386,3 +386,16 @@ at offset 32. ViewState v2 uses `heightMeters` for globe and planar targets. No
 old camera layout or globe-centre-distance adapter is retained. Native and
 immediate JavaScript camera snapshots share the same clipping policy; camera
 height participates in Worker view revision and projection invalidation.
+
+### Prepared native mesh transaction (ABI 12)
+
+`terra_prepare_mesh_frame` returns metadata and costs without position/UV arrays.
+`terra_get_prepared_mesh_resources` reads descriptors by independent plan ID;
+`terra_materialize_mesh_frame` generates only after explicit additional-byte
+credit and native-cap admission. Success publishes the frozen frame atomically.
+`terra_discard_mesh_plan` cancels an unmaterialized plan without altering display.
+Changing the CBDAM model or height inputs invalidates old production plans.
+The synchronous native update APIs use the same transaction internally. Both
+Worker and direct Wasm reserve JS payload before native production. Native and
+JS/GPU caps remain separate; this is not yet local-group production or a total
+SDK memory limit. Worker protocol v7 is required, with no earlier protocol path.

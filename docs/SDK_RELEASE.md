@@ -52,10 +52,10 @@ must contain no `warning:` match.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v6` initialization handshake, including finite
+  ends require the `terra.worker.v7` initialization handshake, including finite
   mesh-copy and partition-output credits, model-free projection metadata and exact mixed-cut
   retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 11.
+  this JavaScript protocol is independent of C ABI 12.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
 
@@ -78,7 +78,7 @@ re-admitted by a retention receipt. JavaScript `retainMeshes` carries the actual
 draw descriptors; the Wasm adapter deduplicates and sorts their resource IDs.
 The preceding retirement API and Worker protocol are removed, without aliases.
 
-ABI 11's `model_revision` identifies prepared model content independently of
+ABI 12's `model_revision` identifies prepared model content independently of
 publication. JavaScript uses `modelRevision`; the preceding mesh revision name
 is removed. Runtime state exposes `terrainSelection.presentedModelRevision`.
 The renderer accepts immutable mesh resources through `setMeshFrame` only;
@@ -87,7 +87,7 @@ the former concatenated-array `setFrame` entry point and corresponding
 per-resource position/UV views; the concatenated position/UV and separate draw
 queries are removed. Test-only reconstruction keeps existing parity hashes.
 
-ABI 11 uses the last 32-bit budget field for `maximum_mesh_bytes` (JavaScript
+ABI 12 uses the last 32-bit budget field for `maximum_mesh_bytes` (JavaScript
 `maximumMeshBytes`); zero selects 64 MiB. It admits unique native position/UV
 payload before construction, including cache, candidate and mixed display.
 State offset 40 now reports that publication's `maximum_mesh_bytes`, replacing
@@ -100,7 +100,7 @@ parks instead of treating capacity pressure as an ordinary retryable failure.
 expose the condition. Demand/data/ownership changes can wake work; a budget too
 small for the retained display and a successor can remain limited.
 
-Worker v6 selects a native cut and sends descriptors first. The UI reserves the
+Worker v7 prepares a native cut and sends metadata-only descriptors first. The UI reserves the
 combined missing Worker and host position/UV payload in the shared ledger before
 authorizing materialization. Intermediate native selection batches create no
 JS mesh copies. `TerrainWorkerClient.step` adopts the validated result into its
@@ -111,8 +111,28 @@ and background-job borrowers retain the same allocation; frame retirement marks
 it retired until its last borrower releases it. Worker termination releases
 remote allocations without releasing retained host display copies.
 
+ABI 12 adds `terra_prepare_mesh_frame`, `terra_get_prepared_mesh_resources`,
+`terra_materialize_mesh_frame` and `terra_discard_mesh_plan`. A 368-byte
+`terra_mesh_plan_v1` contains its independent plan ID, unique resident/additional/
+reclaimable native payload counts, frozen frame metadata and selection state.
+Preparation holds reusable meshes but creates no position/UV arrays and leaves
+published getters and receipts unchanged. Materialization requires sufficient
+new-byte credit and the native resident cap; only success publishes the result.
+Model/height changes reject stale plans. Credit refusal preserves both the old
+publication and proposed cache victims. Cancellation and replacement release
+plan ownership without reusing its ID, even when the next publication sequence
+has not changed. Partial generation failure may retain accounted cache payload.
+
+Worker v7 obtains combined JS copy credit before native materialization as well
+as before copying. Direct Wasm uses the same ordering. Native synchronous
+`terra_update`/`terra_update_step` prepare and materialize in one call through
+this same implementation. Native and JS remain separate payload limits; the
+additional-byte grant is not yet a reservation in the shared JS/GPU ledger.
+Complete-candidate production and boundary planning still need local-group
+streaming before a retained display plus one replacement group's space suffices.
+
 Capacity refusal parks work; changes to shared availability wake it through the
-normal frame coordinator. Native mesh arrays still have their separate ABI 11
+normal frame coordinator. Native mesh arrays still have their separate ABI 12
 limit. Derived model metadata, topology indices, native heights/records, network
 copies and auxiliary GL allocations are not covered by these mesh-copy leases.
 The ledger is not a measurement of process memory or GC/driver residency.

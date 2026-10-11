@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <set>
 
 namespace {
 
@@ -119,11 +120,11 @@ int main(int argc, char** argv) {
     terra_terrain_manifest_v3 obsolete = globe_manifest();
     obsolete.api_version = 3;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_UNSUPPORTED,
-                   "ABI 11 rejects obsolete manifest versions");
+                   "ABI 12 rejects obsolete manifest versions");
     obsolete.api_version = TERRA_C_API_VERSION;
     obsolete.struct_size -= 8;
     require_status(terra_load_terrain_manifest(context, &obsolete), TERRA_STATUS_INVALID_ARGUMENT,
-                   "ABI 11 requires its complete terrain descriptor");
+                   "ABI 12 requires its complete terrain descriptor");
 
     terra_terrain_manifest_v3 manifest = globe_manifest();
     require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK,
@@ -464,6 +465,13 @@ int main(int argc, char** argv) {
                        coverage_context, coverage_requests.data(),
                        coverage_requests.size(), &coverage_request_count),
                    TERRA_STATUS_OK, "get coverage requests");
+    terra_update_budget_v2 plan_budget{};
+    plan_budget.struct_size = sizeof(plan_budget);
+    plan_budget.api_version = TERRA_UPDATE_API_VERSION;
+    plan_budget.maximum_change_count = 2048U;
+    plan_budget.maximum_priority_update_count = 65536U;
+    terra_mesh_plan_v1 stale_plan{};
+    stale_plan.struct_size = sizeof(stale_plan);
     std::size_t submitted_roots = 0U;
     for (const terra_request_v1& request : coverage_requests) {
       if (request.kind != TERRA_REQUEST_ROOT) {
@@ -474,10 +482,71 @@ int main(int argc, char** argv) {
                          root_record.data(), root_record.size()),
                      TERRA_STATUS_OK, "submit coverage root");
       ++submitted_roots;
+      if (submitted_roots == 1U) {
+        require_status(terra_prepare_mesh_frame(coverage_context, 0.005F, &plan_budget, &stale_plan),
+                       TERRA_STATUS_OK, "prepare first root before further height arrival");
+      } else if (submitted_roots == 2U) {
+        terra_update_state_v2 changed_model{};
+        changed_model.struct_size = sizeof(changed_model);
+        require_status(terra_advance_terrain(coverage_context, 0.005F, &plan_budget, &changed_model),
+                       TERRA_STATUS_OK, "prepare newly arrived root heights");
+        require(changed_model.height_build_count > 0U, "stale-plan fixture did not change height inputs");
+        require_status(terra_materialize_mesh_frame(coverage_context, stale_plan.plan_id, UINT32_MAX),
+                       TERRA_STATUS_INVALID_STATE, "reject production after height inputs changed");
+        require_status(terra_discard_mesh_plan(coverage_context, stale_plan.plan_id), TERRA_STATUS_OK,
+                       "release invalidated plan");
+      }
     }
     require(submitted_roots == 8U, "coverage root count changed");
-    require_status(terra_update(coverage_context, 0.005F),
-                   TERRA_STATUS_OK, "build global coverage");
+    terra_mesh_plan_v1 plan{};
+    plan.struct_size = sizeof(plan);
+    require(terra_sizeof_mesh_plan_v1() == sizeof(plan), "native plan layout differs");
+    require_status(terra_prepare_mesh_frame(coverage_context, 0.005F, &plan_budget, &plan),
+                   TERRA_STATUS_OK, "prepare coverage without arrays");
+    require(plan.api_version == TERRA_C_API_VERSION && plan.plan_id > 0U &&
+                plan.resident_mesh_bytes == 0U && plan.additional_mesh_bytes > 0U,
+            "metadata preparation allocated native arrays");
+    const auto cancelled_plan = plan.plan_id;
+    const auto prepared_sequence = plan.frame.sequence;
+    require_status(terra_discard_mesh_plan(coverage_context, plan.plan_id), TERRA_STATUS_OK,
+                   "cancel unmaterialized plan");
+    require_status(terra_prepare_mesh_frame(coverage_context, 0.005F, &plan_budget, &plan),
+                   TERRA_STATUS_OK, "prepare successor plan");
+    require(plan.plan_id != cancelled_plan && plan.frame.sequence == prepared_sequence,
+            "plan identity must be independent of publication sequence");
+    require_status(terra_discard_mesh_plan(coverage_context, cancelled_plan), TERRA_STATUS_INVALID_STATE,
+                   "late cancellation cannot discard successor");
+    require_status(terra_materialize_mesh_frame(coverage_context, cancelled_plan, UINT32_MAX),
+                   TERRA_STATUS_INVALID_STATE, "reject stale production credit");
+    std::size_t planned_count = 0U;
+    require_status(terra_get_prepared_mesh_resources(coverage_context, plan.plan_id, nullptr, 0U, &planned_count),
+                   TERRA_STATUS_BUFFER_TOO_SMALL, "size prepared descriptors");
+    std::vector<terra_mesh_resource_v2> planned(planned_count);
+    require_status(terra_get_prepared_mesh_resources(coverage_context, plan.plan_id, planned.data(), planned.size(), &planned_count),
+                   TERRA_STATUS_OK, "read prepared descriptors");
+    std::set<std::uint32_t> unique_planned;
+    for (const auto& item : planned) {
+      unique_planned.insert(item.resource_id);
+      require(!terra_get_mesh_position_view(coverage_context, item.resource_id) &&
+                  !terra_get_mesh_texture_view(coverage_context, item.resource_id),
+              "prepared resource exposed an uncredited array");
+    }
+    require(plan.additional_mesh_bytes == unique_planned.size() * planned.front().draw.vertex_count * 20U,
+            "plan cost double-counted aliased draws");
+    require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id,
+                       static_cast<std::uint32_t>(plan.additional_mesh_bytes - 1U)),
+                   TERRA_STATUS_CAPACITY_PENDING, "refuse insufficient native production credit");
+    terra_update_state_v2 refused{};
+    refused.struct_size = sizeof(refused);
+    require_status(terra_get_update_state(coverage_context, &refused), TERRA_STATUS_OK,
+                   "inspect refused production");
+    require(refused.mesh_bytes == 0U && refused.sequence + 1U == prepared_sequence,
+            "refused production allocated or published a mesh");
+    require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id,
+                       static_cast<std::uint32_t>(plan.additional_mesh_bytes)),
+                   TERRA_STATUS_OK, "materialize admitted coverage");
+    require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id, UINT32_MAX),
+                   TERRA_STATUS_INVALID_STATE, "consumed credit cannot be replayed");
     terra_frame_v1 coverage_frame{};
     coverage_frame.struct_size = sizeof(coverage_frame);
     require_status(terra_get_frame(coverage_context, &coverage_frame),
