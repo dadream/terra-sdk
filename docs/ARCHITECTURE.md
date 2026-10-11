@@ -2732,3 +2732,121 @@ temporary display; the manual background service remains active with linger.
 No deployment was made to server 49. Gate logs, earlier fixture observations,
 source hashes, online reports, the screenshot and cleanup proof are retained in
 `viewer_verify_output/partition_outputs_20261011/`. P0–P4 remain in progress.
+
+
+## Base geometry admission before mesh production (2026-10-11)
+
+The runtime now supplies `reserveMeshOutputs(packet, producerBytes)` through its
+renderer contract. Before native materialization, direct Wasm and the Worker
+client jointly reserve new native/Worker/host mesh payload and the exact base GPU
+position/UV destinations. This is a host-side ownership change; neither the C ABI
+nor Worker wire protocol changes. Headless mesh owners have no GPU destinations.
+
+The batch checks both the geometry-cache limit and the shared ledger, selects all
+victims before eviction, and borrows reused GPU entries until the renderer pins
+them. Existing pending uploads must finish before their entries can be reused.
+If the complete target does not fit, the existing complete-boundary-group planner
+tries a mixed candidate under the same joint admission. An inseparable group that
+cannot fit retains the previous display and waits for a capacity change.
+
+A successful candidate transfers destination reservations to its upload queue.
+Uploads consume these reservations without a second admission. Retryable GL
+allocation failure keeps the reservation with its queued input. Discard, failed
+copy/transfer, Worker replacement and context loss release unclaimed destinations;
+active CPU production retains its own credit until its completion/rollback reply.
+A claimed upload owns its destination independently of the closed candidate batch.
+
+This covers base geometry only. UV partition output has its own prior joint
+CPU/GPU admission, but its cost planning still follows mesh generation. UV,
+derived-model and temporary/metadata costs must still enter complete terrain-group
+admission before this can guarantee end-to-end progress. Index/auxiliary GL
+allocations and physical driver residency are also outside this payload contract.
+
+
+The `ResourceCache.reserveBatch` transaction protects both reused entries and new
+destinations. Cache-local refusal cannot partially evict old entries. Shared-ledger
+refusal also preserves the planned local victims. New GPU leases split from the
+same admission as producer credit; neither subsequent producers nor ordinary GPU
+cache users can spend them. Cache identity and renderer generation validate the
+grant before materialization and candidate adoption. Geometry upload completion
+notifies parked producers because a pending destination has become reusable.
+
+Focused contracts exercise exact local/shared boundaries, retained old coverage,
+competitor admission, copy and transfer failures, context invalidation, and GL
+allocation retry without a second reservation. Real CBDAM/Wasm runs cover direct
+and Worker paths with GPU destinations as well as CPU-only ownership. Both
+refinement and coarsening complete under a one-group budget for separable terrain;
+the mountainous boundary fixture refuses an inseparable group and retains the old
+publication. The latter is a valid capacity refusal, not a promise that any group
+can progress under arbitrary low memory.
+
+
+The first browser release replay stopped after north-up with an invalid native
+mesh view; a diagnostic replay did not reproduce that timing. A deterministic
+contract then refused the first group across native trimming, admitted a later
+group and continued the same target. Before the fix, retained IDs were restored
+as new empty descriptors from expired history weak references: the next plan
+charged existing meshes as additional payload and stalled under the unchanged
+shared limit. Target restoration now consults the live native resource registry
+before the weak descriptor, preserving one allocation per ID. Direct Wasm and
+real Worker tests complete fine/coarse continuation with this later-group order.
+The initial browser failure and focused failure observations are retained rather
+than treated as successful gate runs. No timeout, precision or capacity threshold
+was relaxed. This native fix changes implementation only; ABI 16 remains valid.
+
+
+A subsequent full browser replay passed north-up and repeated zoom/heading tests,
+but no exact imagery snapshot completed during its unchanged 30-second pan check.
+Refinement was replacing its measurement target on each new terrain publication;
+newly visible resource IDs repeatedly restarted its scan. Imagery refinement now
+finishes the same immutable cut as coarsening already did. The next epoch adopts
+the latest terrain, while the existing projection/source invalidation still
+cancels a genuinely obsolete camera job. Results retain the source mesh identity
+and view revision; they cannot claim current-view precision on another cut.
+
+The deterministic scheduling contract publishes a different target mesh between
+every measurement slice. It failed before this change and now completes the old
+snapshot, releases its ownership, and measures the latest terrain in the next
+epoch without attributing old coverage measurements to new meshes. This resolves
+a progress defect exposed by the integration gate; it does not establish a hard
+millisecond bound for every planning phase.
+
+
+Final validation passed the complete native baseline and SDK release gates,
+including 16 baseline CTests, 28 SDK tests, viewer/nav3d and 181 browser checks
+in 197.555s, with no compiler warnings. Continuous interaction completed an
+imagery snapshot while terrain kept publishing. Wasm is 183,958 bytes with SHA-256
+`0d8392c3dfe98d40836d00efbbb17f3d87d4b2fe49ef0edb012bc201ae0315cb`.
+The 38-module Mini Program graph plus Wasm is 519,924 bytes, leaving 4,364 bytes
+under the unchanged 512 KiB gate. The standalone minified Worker is 117,387 bytes.
+Source hashes and the actual local service's browser/Worker/Wasm assets match.
+
+The bounded Tianditu replay observed 92 native plans and 61 materializations,
+all with exact native, Worker/host and base GPU credit. It validated 1,725 new GPU
+destinations and 3,444 reused-destination holds. There were 41 group selections,
+five partial materializations, one materialization using a reused boundary proof,
+56 boundary tasks and 31 cancellations/refusals, including the deliberate capacity
+probe. All observed boundary tasks finished, no observed plans remained pending,
+and no rendering/ownership failure was recorded. Partition production observed
+68 cost plans, 65 credited producers, 62 completions and three cancellations,
+with maximum payload 35,520 bytes. The 261 managed-payload samples stayed within
+176,160,768 bytes; high-water was 176,160,232 bytes and final reservations were
+zero. Retired CPU payload remained charged while still borrowed.
+
+Roam/flight/oblique published 30/6/9 models with no blank/missing state samples.
+Input-to-submit P95 was 72.3/175.7/70.6ms; flight maximum was 324.2ms and GPU
+completion observation reached 324.1ms. The largest model handoff wait was 2.213s.
+After stopping, selection caught up in 4.121s and imagery took a further 10.619s
+to reach 1.24914px; terrain remained budget-limited. This is evidence of progress
+and ownership, not industrial smoothness, pixel continuity, hiking clearance or
+a causal performance improvement over another adaptive replay. The final global
+screenshot was inspected for coverage; the test image lacks CJK glyphs.
+Window timings recorded 75 known terrain HTTP errors among 587 requests (five
+unknown statuses; sampled diagnostics include 404) and no known imagery errors
+among 341 requests (six unknown). Upstream coverage remains a separate limit.
+
+The local background service on 18766 is active with linger. Control-plane
+cleanup confirmed no test-owned browser/client, temporary server, container,
+profile or display remained. Nothing was deployed to server 49. Earlier failures,
+source hashes, gate logs, deployed replay, screenshot and cleanup proof are in
+`viewer_verify_output/mesh_destinations_20261011/`. P0–P4 remain in progress.

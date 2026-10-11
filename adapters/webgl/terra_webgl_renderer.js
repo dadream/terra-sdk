@@ -2203,6 +2203,7 @@ class TerraWebGlRenderer {
     const selectionFrame = frame
     const selectionCurrent = !presentation || presentation.selectionCurrent
     const replacementPlan = presentation && presentation.replacementPlan
+    const outputs = presentation && presentation.outputs
     if (presentation) frame = Object.assign({}, frame, presentation.camera)
     const previous = this.current
     const sameCamera = previous && frame.projectionView.every((v, i) =>
@@ -2220,6 +2221,8 @@ class TerraWebGlRenderer {
       previous.planningSignature === planningSignature
     if (sameCamera && sameGeometry && this.plannedCameraVersion === this.cameraVersion &&
         previous.planningSignature === planningSignature) {
+      this.enqueueGeometry(draws, outputs)
+      this.updateGeometryPins()
       previous.frame = frame
       previous.selectionFrame = selectionFrame
       previous.selectionCurrent = selectionCurrent
@@ -2245,7 +2248,7 @@ class TerraWebGlRenderer {
     this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState, imageryPlan, planningSignature,
       replacementPlan, workerMeasurements: knownMeasurements }
     let startedAt = monotonicNow()
-    this.enqueueGeometry(draws)
+    this.enqueueGeometry(draws, outputs)
     this.updateGeometryPins()
     recordTiming(this.performanceStats.geometryPrepare, monotonicNow() - startedAt)
     startedAt = monotonicNow()
@@ -2764,16 +2767,31 @@ class TerraWebGlRenderer {
     return submitted
   }
 
-  enqueueGeometry(draws) {
+  reserveMeshOutputs(packet, producerBytes) {
+    if (this.destroyed || this.paused || this.contextLost) return null
+    const generation = this.partitionGeneration
+    const outputs = this.geometry.reserveBatch(new Map(packet.draws.map(draw =>
+      [geometryKey(draw), draw.vertexCount * 20])), producerBytes, 'mesh-transfer')
+    if (!outputs) return null
+    const valid = outputs.valid
+    outputs.valid = () => !this.destroyed && !this.contextLost &&
+      generation === this.partitionGeneration && valid()
+    return outputs
+  }
+
+  enqueueGeometry(draws, outputs) {
     const wanted = new Set()
-    const queued = new Set(this.uploadQueue.map((item) => item.key))
+    const queued = new Map(this.uploadQueue.map(item => [item.key, item]))
     const additions = []
     for (let index = 0; index < draws.length; ++index) {
       const draw = draws[index]
       const key = geometryKey(draw)
       draw.geometryKey = key
       wanted.add(key)
-      if (this.geometry.has(key) || queued.has(key) || this.geometry.reservations.has(key)) {
+      const reservation = outputs && outputs.take(key)
+      if (queued.has(key) && reservation) queued.get(key).reservation = reservation
+      if (this.geometry.has(key) || queued.has(key) || this.geometry.reservations.has(key) && !reservation) {
+        if (reservation && !queued.has(key)) reservation.cancel()
         continue
       }
       const resource = this.current.meshResources.get(draw.resourceId)
@@ -2781,11 +2799,13 @@ class TerraWebGlRenderer {
       const localPositions = resource.positions, localUv = resource.textureUv
       const model = resource.model || surfacePlan.prepareSurface(localPositions, localUv,
         this.current.indices, draw.firstIndex, draw.indexCount)
-      additions.push({ key, resourceId: draw.resourceId, resource, positions: localPositions, uv: localUv, model })
-      queued.add(key)
+      const item = { key, resourceId: draw.resourceId, resource, positions: localPositions, uv: localUv, model, reservation }
+      additions.push(item)
+      queued.set(key, item)
     }
     this.uploadQueue = this.uploadQueue.filter(item => {
       if (wanted.has(item.key)) return true
+      if (item.reservation) item.reservation.cancel()
       item.releaseMesh()
       return false
     })
@@ -2794,7 +2814,10 @@ class TerraWebGlRenderer {
   }
 
   clearGeometryUploads() {
-    this.uploadQueue.forEach(item => item.releaseMesh())
+    this.uploadQueue.forEach(item => {
+      if (item.reservation) item.reservation.cancel()
+      item.releaseMesh()
+    })
     this.uploadQueue = []
   }
 
@@ -2805,6 +2828,7 @@ class TerraWebGlRenderer {
     while (this.uploadQueue.length && monotonicNow() <= deadline) {
       const item = this.uploadQueue.shift()
       if (this.geometry.has(item.key)) {
+        if (item.reservation) item.reservation.cancel()
         item.releaseMesh()
         continue
       }
@@ -2815,12 +2839,14 @@ class TerraWebGlRenderer {
         this.uploadQueue.unshift(item)
         break
       }
-      const reservation = this.geometry.reserve(item.key, bytes)
+      const reservation = item.reservation && item.reservation.valid() ? item.reservation
+        : this.geometry.reserve(item.key, bytes)
       if (!reservation) {
         this.uploadQueue.unshift(item)
         this.geometryBudgetLimited = true
         break
       }
+      item.reservation = reservation
       const gl = this.gl
       const asset = {
         key: item.key,
@@ -2841,14 +2867,14 @@ class TerraWebGlRenderer {
         Object.assign(asset, buffers)
         asset.releaseMesh.ownedBy(reservation.lease)
         const committed = reservation.commit(asset)
+        if (committed) this.resourceLedger.available()
         if (!committed) asset.releaseMesh()
         return committed
       }, () => {
         asset.releaseMesh.ownedBy(null)
-        reservation.cancel()
-        if (!this.contextLost && !this.destroyed && this.currentGeometryKeys().has(item.key)) {
+        if (!this.contextLost && !this.destroyed && reservation.valid() && this.currentGeometryKeys().has(item.key)) {
           this.uploadQueue.unshift(item)
-        } else asset.releaseMesh()
+        } else { reservation.cancel(); asset.releaseMesh() }
       })
       if (!accepted) break
     }

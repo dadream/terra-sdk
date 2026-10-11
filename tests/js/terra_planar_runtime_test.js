@@ -108,6 +108,10 @@ class FakeAbi {
 }
 
 class FakeRenderer {
+  reserveMeshOutputs(packet, bytes) {
+    const credit = this.options.resourceLedger.reserve('mesh-transfer', bytes)
+    return credit && {credit, valid: () => true, release() {}}
+  }
   constructor(options) {
     this.options = options
     this.mode = options.mode || 'texture'

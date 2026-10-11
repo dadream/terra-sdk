@@ -5,10 +5,12 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
 const {surfaceIds} = require('../../sdk/js/terrain/surface_replacement')
 const reference = require('../js/reference/surface_replacement')
+const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
+const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 
 // Flat and mountainous versions of the same real CBDAM records exercise both
 // independent groups and a boundary dependency which cannot be split safely.
-module.exports = async function verifyMeshGroups(abi, worker, ledger) {
+module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs = false) {
   let boundaryRuns = 0
   const operation = worker ? 'send' : 'createReplacementTask', original = abi[operation]
   abi[operation] = function(...args) {
@@ -16,10 +18,44 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
     return original.apply(this,args)
   }
   const frames = new MeshFrames(ledger)
+  let shown = new Set(), preparedOutput, refusedGroup
+  const gpu = new ResourceCache({ledger: frames.ledger, owner: 'geometry-gpu',
+    canEvict: key => !shown.has(key), dispose: value => value.release()})
+  if (gpuOutputs) frames.reserveOutputs = (packet, bytes) => {
+    // A destination held by an earlier upload stays unavailable after native
+    // trim. Try a later group, then continue the same target after its receipt.
+    if (refusedGroup && packet.draws.length === 3) {
+      const ids = surfaceIds(packet.draws).join(',')
+      if (!refusedGroup.ids) refusedGroup.ids = ids
+      if (ids === refusedGroup.ids) { ++refusedGroup.count; return null }
+    }
+    preparedOutput = gpu.reserveBatch(new Map(packet.draws.map(d => [d.resourceId, d.vertexCount*20])), bytes, 'mesh-transfer')
+    return preparedOutput
+  }
+  const productionMethod = worker ? 'send' : 'materializeMeshFrame', produce = abi[productionMethod]
+  abi[productionMethod] = function(...args) {
+    if (gpuOutputs && (!worker || args[0].type === 'materialize'))
+      assert(preparedOutput && preparedOutput.valid(), 'Native materialization preceded its GPU destinations')
+    return produce.apply(this,args)
+  }
   const receipts = new MeshReceipts(frames, () => abi, error => {throw error})
   const budget = {maximumChangeCount: 32, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0}
   const read = () => worker ? abi.step(0.005, budget, frames) : frames.read(abi, 0.005, budget)
-  const present = packet => receipts.present(packet.frame.sequence)
+  const present = async packet => {
+    if (gpuOutputs) {
+      for (const draw of packet.draws) {
+        const destination = packet.outputs.take(draw.resourceId)
+        if (!destination) continue
+        const release = holdMeshes([packet.resources.get(draw.resourceId)])
+        release.ownedBy(destination.lease)
+        assert(destination.commit({release}))
+      }
+      shown = new Set(packet.draws.map(d => d.resourceId))
+      packet.outputs.release()
+    }
+    await receipts.present(packet.frame.sequence)
+    if (gpuOutputs) for (const key of gpu.entries.keys()) if (!shown.has(key)) gpu.delete(key)
+  }
   const normalize = groups => groups.map(g => [g.before.slice().sort((a,b)=>a-b),
     g.after.slice().sort((a,b)=>a-b)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))
   const verifyProof = async packet => {
@@ -53,6 +89,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
   try {
     for (const shared of [false, true]) for (const flat of [true, false]) {
       frames.clear()
+      gpu.clear(); shown.clear(); gpu.maximumBytes = 0
       frames.ledger.setLimit(0)
       budget.maximumMeshBytes = 0
       await abi.loadManifest({formatVersion: 1, patchDimension: 64, transform: 'planar',
@@ -100,19 +137,22 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
         abi.discardMeshPlan(packet.nativePlan)
         assert.throws(()=>abi.selectMeshGroups(packet.nativePlan,[0]),e=>e.status===2)
       }
-      budget.maximumMeshBytes=size*4
+      if (gpuOutputs) gpu.maximumBytes=size*4
+      else budget.maximumMeshBytes=size*4
       const copied=frames.copiedBytes
       await assert.rejects(read,e=>e.status===9)
       assert.strictEqual(frames.copiedBytes,copied,'Refused groups copied meshes')
       assert.strictEqual(frames.presented,old)
       assert.strictEqual(frames.candidate,null)
-      budget.maximumMeshBytes=shared ? 0 : size*5
-      if (shared) frames.ledger.setLimit(size*(4*(worker ? 3 : 2)+4)-1)
+      budget.maximumMeshBytes=shared || gpuOutputs ? 0 : size*5
+      if (gpuOutputs) gpu.maximumBytes=shared ? 0 : size*5
+      if (shared) frames.ledger.setLimit(size*(gpuOutputs ? 5*(worker ? 4 : 3)+1 : 4*(worker ? 3 : 2)+4)-1)
       if(!flat) {
         await assert.rejects(read,e=>e.status===9,'An indivisible mountainous boundary was partially produced')
         assert.strictEqual(frames.copiedBytes,copied)
         frames.ledger.setLimit(0)
         budget.maximumMeshBytes=size*6
+        if (gpuOutputs) gpu.maximumBytes=size*6
         const packet=await read()
         assert.strictEqual(packet.draws.length,2)
         assert.strictEqual(packet.updateState.pendingMeshGroups,0)
@@ -121,14 +161,17 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
       }
       for (const target of [0,1]) {
         await abi.setPlanarLevel(target)
+        refusedGroup = gpuOutputs ? {count: 0} : null
         const before=frames.presented, first=await read()
+        if (refusedGroup) assert(refusedGroup.count >= 2, 'First group must remain blocked across native trim')
+        refusedGroup = null
         assert.strictEqual(first.draws.length,3)
         assert.strictEqual(first.updateState.pendingMeshGroups,1)
         assert.strictEqual(first.frame.decisionsComplete,false,'Partial production claimed target convergence')
         assert(first.frame.coverageComplete)
         assert.strictEqual(first.additions.length,target===0?1:2,'Unselected groups generated payload')
         assert(first.draws.some(d=>before.resources.has(d.resourceId)),'Unselected old coverage was lost')
-        if (!shared) assert(first.updateState.meshBytes<=budget.maximumMeshBytes)
+        if (budget.maximumMeshBytes) assert(first.updateState.meshBytes<=budget.maximumMeshBytes)
         assert.strictEqual(frames.ledger.stats().overBudgetBytes,0)
         await verifyProof(first); await verifyImagery(first); await present(first)
         if (worker) await abi.send({type:'trim-native'})
@@ -144,7 +187,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
         assert.strictEqual(next.draws.length,target===0?2:4)
         if (!worker && target===0) assert.deepStrictEqual(surfaceIds(next.draws),targetIds,
           'Metadata continuation changed immutable target IDs after cancellation/cache reclamation')
-        if (!shared) assert(next.updateState.meshBytes<=budget.maximumMeshBytes)
+        if (budget.maximumMeshBytes) assert(next.updateState.meshBytes<=budget.maximumMeshBytes)
         assert.strictEqual(frames.ledger.stats().overBudgetBytes,0)
         await verifyProof(next); await verifyImagery(next); await present(next)
         const stable=await read()
@@ -154,5 +197,5 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger) {
       }
       assert(!frames.ledger.stats().reservedBytes,'Group production retained temporary credit')
     }
-  } finally {frames.clear(); frames.ledger.setLimit(0); abi[operation]=original}
+  } finally {frames.clear(); gpu.clear(); frames.ledger.setLimit(0); abi[productionMethod]=produce; abi[operation]=original}
 }

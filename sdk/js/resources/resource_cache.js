@@ -43,11 +43,11 @@ class ResourceCache {
 
   // Select all victims before mutating the cache. Rejected admission cannot
   // evict a partial set or take memory from a submitted/pinned resource.
-  makeRoom(key, bytes, entries) {
+  makeRoom(key, bytes, entries, protectedKeys = new Set()) {
     const victims = []
     for (const [candidate, entry] of this.entries) {
       if (this.within(bytes, entries, true)) break
-      if (candidate === key || entry.holds || !this.canEvict(candidate, entry.value)) continue
+      if (candidate === key || protectedKeys.has(candidate) || entry.holds || !this.canEvict(candidate, entry.value)) continue
       victims.push(candidate); bytes -= entry.byteSize; --entries
     }
     if (!this.within(bytes, entries, true)) return false
@@ -68,6 +68,50 @@ class ResourceCache {
     const old = this.entries.get(key), keep = old ? [old.lease] : []
     const lease = this.ledger.reserve(this.owner, size, victims, keep)
     if (!lease) return null
+    return this.adoptReservation(key, lease, keep)
+  }
+
+  // One producer must be able to finish every destination in its replacement
+  // group. Cached destinations are borrowed until the receiver pins them.
+  reserveBatch(requests, producerBytes, producerOwner) {
+    this.size(producerBytes)
+    const wanted = new Map(), existing = new Map()
+    for (const [key, bytes] of requests) {
+      const size = this.size(bytes), entry = this.entries.get(key)
+      if (this.reservations.has(key)) return null
+      if (entry) {
+        if (entry.byteSize !== size) throw new Error('Immutable destination size changed')
+        existing.set(key, entry)
+      } else wanted.set(key, size)
+    }
+    const total = Array.from(wanted.values()).reduce((n, size) => n + size, 0)
+    const victims = this.makeRoom(null, this.bytes + this.reservedBytes + total,
+      this.entries.size + this.retained.size + this.reservations.size + wanted.size, new Set(existing.keys()))
+    if (!victims) return null
+    const credit = this.ledger.reserve(producerOwner, producerBytes + total,
+      victims, Array.from(existing.values(), entry => entry.lease))
+    if (!credit) return null
+    const held = Array.from(existing.keys(), key => this.retain(key)), pending = new Map()
+    wanted.forEach((size, key) => pending.set(key,
+      this.adoptReservation(key, credit.split(size, 'reserved', this.owner), [])))
+    let closed = false
+    return {
+      credit,
+      valid: () => !closed && Array.from(existing).every(([key, entry]) => this.entries.get(key) === entry) &&
+        Array.from(pending.values()).every(reservation => reservation.valid()),
+      take: key => { const value = pending.get(key); pending.delete(key); return value },
+      release: () => {
+        if (closed) return
+        closed = true
+        pending.forEach(reservation => reservation.cancel()); pending.clear()
+        held.splice(0).forEach(release => release())
+        existing.clear()
+      }
+    }
+  }
+
+  adoptReservation(key, lease, keep) {
+    const size = lease.bytes
     const reservation = {byteSize: size, lease}
     this.reservations.set(key, reservation)
     this.reservedBytes += size
@@ -83,6 +127,7 @@ class ResourceCache {
     }
     return {
       lease,
+      valid: current,
       resize: bytes => {
         const next = this.size(bytes)
         if (!current()) return false

@@ -929,10 +929,17 @@ void append_mesh_resource(terra_mesh_output& output,
   output.mesh_resources.push_back(value);
 }
 
-void append_mesh_target(terra_mesh_output& output, terra_mesh_target& target,
+void append_mesh_target(terra_context& context, terra_mesh_output& output, terra_mesh_target& target,
     std::map<std::uint32_t, std::shared_ptr<terra_mesh_resource>>& aliases) {
   const auto& value = target.description;
   auto& resource = aliases[value.resource_id];
+  // Trying another group can replace an expired descriptor while history still
+  // holds its older weak reference. Prefer the materialized identity: restoring
+  // a second object for an already live ID loses its ownership and byte count.
+  if (!resource) {
+    const auto live = context.mesh_registry.find(value.resource_id);
+    if (live != context.mesh_registry.end()) resource = live->second.lock();
+  }
   if (!resource) resource = target.resource.lock();
   if (!resource) {
     resource = std::make_shared<terra_mesh_resource>();
@@ -968,7 +975,7 @@ terra_status build_mesh_plan(
   if (context.replacement_history) {
     auto& history = *context.replacement_history;
     std::map<std::uint32_t, std::shared_ptr<terra_mesh_resource>> aliases;
-    for (auto& target : history.target) append_mesh_target(output, target, aliases);
+    for (auto& target : history.target) append_mesh_target(context, output, target, aliases);
     expected_draw_count = history.frame.expected_draw_count;
     omitted_draw_count = history.frame.omitted_draw_count;
     coverage_draw_count = history.frame.coverage_draw_count;
@@ -2691,7 +2698,7 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
     for (auto& target : plan.target) {
       const auto& value = target.description;
       if (!(value.draw.flags & TERRA_DRAW_FLAG_COVERAGE) && !keep.erase(value.resource_id)) continue;
-      append_mesh_target(output, target, aliases);
+      append_mesh_target(*context, output, target, aliases);
     }
     for (const auto resource_id : keep) {
       const auto found = old.find(resource_id);

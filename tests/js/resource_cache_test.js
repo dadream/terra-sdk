@@ -204,3 +204,36 @@ Promise.resolve().then(async () => {
   assert.strictEqual(ledger.bytes, 0)
 }
 console.log('Producer/destination atomic credit, rollback and in-flight receipts passed')
+
+// A complete destination group and its producer share one admission. Reused
+// destinations cannot become eviction victims during that producer's work.
+{
+  const ledger = new ResourceLedger(35)
+  const cache = new ResourceCache({ledger, owner: 'gpu', maximumBytes: 24,
+    canEvict: key => key !== 'display'})
+  for (const key of ['display', 'reused', 'idle']) assert(cache.trySet(key, key, 6))
+  const requests = new Map([['reused', 6], ['a', 6], ['b', 6]])
+  assert.strictEqual(cache.reserveBatch(requests, 12, 'producer'), null)
+  assert.deepStrictEqual(cache.values(), ['display','reused','idle'], 'Failed group admission evicted partial victims')
+  assert.strictEqual(cache.reservedBytes, 0)
+  ledger.setLimit(36)
+  const group = cache.reserveBatch(requests, 12, 'producer')
+  assert(group && group.valid())
+  assert.strictEqual(group.credit.bytes, 12)
+  assert.strictEqual(cache.reservedBytes, 12)
+  assert(!cache.has('idle') && cache.has('reused'))
+  assert.strictEqual(ledger.reserve('competitor', 1), null)
+  const pending = group.take('a')
+  group.release(); group.release(); group.credit.release()
+  assert.strictEqual(ledger.bytes, 18, 'Closing the producer refunded a claimed upload')
+  assert(pending.valid() && pending.commit('a'))
+  assert.strictEqual(cache.reservedBytes, 0)
+  cache.clear(); assert.strictEqual(ledger.bytes, 0)
+  const invalidated = cache.reserveBatch(new Map([['a', 6]]), 12, 'producer')
+  cache.clear()
+  assert(!invalidated.valid(), 'Context invalidation left a stale destination grant valid')
+  assert.strictEqual(ledger.bytes, 12, 'Context loss refunded CPU work before it completed')
+  invalidated.release(); invalidated.credit.release()
+  assert.strictEqual(ledger.bytes, 0)
+}
+console.log('Atomic cache group admission, reused destinations and producer ownership passed')

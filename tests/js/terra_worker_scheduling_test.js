@@ -387,7 +387,7 @@ async function main() {
   const retiring = new TerrainWorkerHost({abi:Object.assign({},abi,{
     getUpdateState:()=>({modelRevision:cutRevision}),
     getMeshResources:()=>cutRevision===1 ? [target(1)] :
-      [Object.assign(target(1),{flags:1}),target(2)],
+      [Object.assign(target(1),{flags:1}),target(cutRevision)],
     planImageryAsync:async draws=>({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
   await handle(retiring, {type:'initialize', protocol:'terra.worker.v11'})
@@ -409,13 +409,29 @@ async function main() {
     await handle(retiring, {type:'present',sequence:1})
     cutRevision=2
     await handle(retiring, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
+    let completed
     for(let i=0;i<100;++i) {
-      const plan=await handle(retiring, request)
-      if(!plan.pending&&!plan.continuation)break
+      completed=await handle(retiring, request)
+      if(!completed.pending&&!completed.continuation)break
+      await handle(retiring, {type:'present',sequence:1})
+      ++cutRevision
+      await handle(retiring, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
     }
+    assert(!completed.pending && !completed.continuation,
+      'Continuous terrain publication starved an immutable imagery snapshot')
+    assert.strictEqual(completed.modelRevision,1,'A completed snapshot was labeled as the current terrain')
+    assert(cutRevision>2,'The fixture must replace terrain during multiple measurement slices')
     assert(retiring.frames.resources.has(1),'The retired target must remain resident as coverage')
-    assert(retiredGenerator,'A target retired into coverage kept its exact generator')
-    assert.strictEqual(retiring.imageryMeasurements.get(2).pixelsPerUv,5678,
+    assert(retiredGenerator,'The completed old measurement kept its generator')
+    assert.strictEqual(retiring.imageryMeasurements.get(1).pixelsPerUv,1234)
+    assert.strictEqual(retiring.imageryJob,null,'A completed snapshot retained its old meshes')
+    for(let i=0;i<100;++i) {
+      completed=await handle(retiring, request)
+      if(!completed.pending&&!completed.continuation)break
+    }
+    assert(!completed.pending && !completed.continuation)
+    assert.strictEqual(completed.modelRevision,cutRevision,'The next snapshot failed to adopt current terrain')
+    assert.strictEqual(retiring.imageryMeasurements.get(cutRevision).pixelsPerUv,5678,
       'A retained coverage resource attributed its measurement to a new target')
   } finally {Date.now=realClock;surfacePlan.surfaceMeasurements=measure;retiring.clearPlanning()}
   const nativeContinuations = []

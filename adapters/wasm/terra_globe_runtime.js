@@ -459,10 +459,11 @@ class TerraGlobeRuntime {
       ((canvas, options) => new TerraWebGlRenderer(canvas, options))
     this.renderer = rendererFactory(this.canvas, rendererOptions)
     const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render',
-      'holdCandidate', 'releaseCandidate', 'stats', 'destroy']
+      'holdCandidate', 'releaseCandidate', 'reserveMeshOutputs', 'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
       `Terra renderer is missing ${name}`))
+    this.meshFrames.reserveOutputs = (packet, bytes) => this.renderer.reserveMeshOutputs(packet, bytes)
     this.budget = common.deriveFrameBudget(viewport,
       this.renderer.capabilities(), this.frameQuality)
     this.applyBudget()
@@ -1550,12 +1551,15 @@ class TerraGlobeRuntime {
       this.lastSurface = {selectionViewRevision: meshFrame.selectionViewRevision, updateState: meshFrame.updateState}
       phaseStartedAt = monotonicNow()
       const presentation = {
+        outputs: meshFrame.outputs,
         replacementPlan: meshFrame.replacementPlan,
         camera: this.abi.getCameraSnapshot(),
         selectionCurrent: meshFrame.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : revision)
       }
-      this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
-        meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements, presentation)
+      try {
+        this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
+          meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements, presentation)
+      } finally { if (meshFrame.outputs) meshFrame.outputs.release() }
       this.lastFrame = Object.assign({}, frame, presentation.camera)
       if (draws.length === 0) this.presentMeshFrame(frame.sequence)
       if (this.abi.isWorker && this.renderer.setImageryPlan) this.imageryRefreshPending = true

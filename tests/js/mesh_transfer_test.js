@@ -2,6 +2,7 @@ const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
 const {MessageChannel} = require('worker_threads')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
@@ -11,6 +12,7 @@ const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 
 async function main() {
   const ledger = new ResourceLedger(124), frames = new MeshFrames(ledger)
+  const gpu = new ResourceCache({ledger, owner: 'geometry-gpu'})
   const channel = new MessageChannel()
   let productions = 0
   let boundaries = 0
@@ -23,7 +25,10 @@ async function main() {
       return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
         nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
     },
-    materializeMeshFrame(packet) { ++productions; packet.nativePlan = null },
+    materializeMeshFrame(packet) {
+      if (frames.reserveOutputs) assert(gpu.reservedBytes > 0, 'Native production lost its GPU destinations')
+      ++productions; packet.nativePlan = null
+    },
     discardMeshPlan() {},
     replacementWorkBytes() { ++boundaries; return 4 },
     createReplacementTask() { return {async run() { return {groups: []} }, cancel() {}} },
@@ -104,19 +109,25 @@ async function main() {
     assert.strictEqual(ledger.bytes, 120)
     surfacePlan.createPartitionTask = makePartition
 
-    ledger.setLimit(360)
+    frames.reserveOutputs = (packet, bytes) => gpu.reserveBatch(new Map(packet.draws.map(draw =>
+      [draw.resourceId, draw.vertexCount * 20])), bytes, 'mesh-transfer')
+    ledger.setLimit(480)
     ids = [4,5]; failCopy = 5
     await assert.rejects(read, /injected copy failure/)
     assert.strictEqual(ledger.bytes, 120, 'Partial construction leaked input or transfer credit')
+    assert.strictEqual(gpu.reservedBytes, 0, 'Failed copy leaked future GPU destinations')
     assert.strictEqual(frames.candidate, null)
     assert(frames.presented.resources.has(3))
     failCopy = 0; ids = [6]; failTransfer = true
     await assert.rejects(read, /injected post failure/)
     assert.strictEqual(ledger.bytes, 120, 'Failed transfer leaked remote credit')
+    assert.strictEqual(gpu.reservedBytes, 0, 'Failed transfer leaked future GPU destinations')
+    frames.reserveOutputs = null
+    ledger.setLimit(360)
     await read(); await present()
     assert.strictEqual(ledger.bytes, 120)
     releaseLast = holdMeshes(frames.presented.resources.values())
-    client.destroy(); frames.clear()
+    client.destroy(); frames.clear(); gpu.clear()
     assert.strictEqual(ledger.bytes, 60, 'Worker termination released a host display borrower')
     releaseLast()
     assert.strictEqual(ledger.bytes, 0)

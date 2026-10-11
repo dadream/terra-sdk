@@ -287,15 +287,9 @@ class TerrainWorkerHost {
         this.imageryScale = scale
       }
       const job = this.imageryJob
-      // A coarse epoch finishes its fixed cut instead of chasing retiring fine
-      // models. Refinement follows newly available terrain to publish its demand.
-      if (!job.coarsening && this.measurementJob && (job.result.meshIdentity !== result.meshIdentity ||
-          job.result.updateState.modelRevision !== result.updateState.modelRevision)) {
-        const release = holdMeshes(result.resources.values())
-        job.releaseMeshes()
-        job.releaseMeshes = release
-        job.result = Object.assign({}, result, {frame: Object.assign({}, result.frame, job.message.snapshot)})
-      }
+      // Finish this immutable cut through terrain publications. Retargeting an
+      // active measurement on every new mesh can starve refinement forever.
+      // The next epoch adopts new terrain; major view changes still cancel above.
       try {
         let plan, round = 0
         const started = Date.now()

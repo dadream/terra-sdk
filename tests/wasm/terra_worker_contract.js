@@ -46,6 +46,8 @@ async function main() {
     const verifyGroups = require('./mesh_group_contract')
     await verifyGroups(oracle, false)
     await verifyGroups(client, true, frames.ledger)
+    await verifyGroups(oracle, false, undefined, true)
+    await verifyGroups(client, true, frames.ledger, true)
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
     client.setViewport(1280, 720, Math.PI / 6)
@@ -243,6 +245,10 @@ async function main() {
       rendererFactory: (canvas, options) => {
         renderer = { frames: [], previews: [], capabilities: () => ({}),
           resize() {}, setBudget() {},
+          reserveMeshOutputs(packet, bytes) {
+            const credit = options.resourceLedger.reserve('mesh-transfer', bytes)
+            return credit && {credit, valid: () => true, release() {}}
+          },
           setMeshFrame(frame, draws, resources, indices, updateState, imageryPlan, measurements, presentation) {
             this.current = Object.assign({}, frame, presentation && presentation.camera)
             this.frames.push({ frame: this.current, selectionFrame: frame, draws, resources, presentation, updateState })

@@ -222,16 +222,17 @@ class TerrainWorkerClient {
       } finally { if (scratch) scratch.release() }
     }
     // Our completed scratch release cannot wake a refused mesh transfer again.
-    let reservation
+    let reservation, outputs
     try {
       const admitted = await frames.admitProduction(selected, value => {
+        value.draws.forEach(draw => { draw.workerGeneration = this.generation })
         const missing = new Set(value.missing)
         return Array.from(new Map(value.draws.map(draw => [draw.resourceId, draw])).values())
           .reduce((n, draw) => n + draw.vertexCount * 20 *
             (Number(missing.has(draw.resourceId)) + Number(!frames.resources.has(draw.resourceId))), 0)
-      }, bytes => this.reserveNativeWork('mesh-transfer', bytes),
+      }, (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
       index => this.send({type: 'select-groups', planId: native.id, groups: [index]}))
-      selected = admitted.packet; reservation = admitted.credit; native = selected.nativePlan
+      selected = admitted.packet; reservation = admitted.credit; outputs = admitted.outputs; native = selected.nativePlan
     }
     catch (error) {
       if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
@@ -243,6 +244,7 @@ class TerrainWorkerClient {
     let result
     let failure
     try {
+      if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
       this.nativeBudget.begin(reservation.split(native.additionalBytes, 'reserved', 'mesh-native'))
       unique.forEach(draw => {
         const size = draw.vertexCount * 20
@@ -270,7 +272,9 @@ class TerrainWorkerClient {
       })
       this.lastMemoryBytes = result.memoryBytes
       result.updateState.workerGeneration = this.generation
-      return frames.adopt(result)
+      const frame = frames.adopt(Object.assign({}, result, {outputs}))
+      outputs = null
+      return frame
     } catch (error) {
       failure = error
       owned.forEach(resource => resource.ownership.retire())
@@ -286,6 +290,7 @@ class TerrainWorkerClient {
     } finally {
       this.nativeBudget.finish()
       reservation.release()
+      if (outputs) outputs.release()
       host.forEach(lease => lease.release())
       if (failure && failure.status === 9) failure.capacityRevision = frames.ledger.availabilityRevision
     }
@@ -301,10 +306,9 @@ class TerrainWorkerClient {
     common.invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
   }
 
-  async reserveNativeWork(owner, bytes) {
-    const ledger = this.nativeBudget.ledger
-    let lease = ledger.reserve(owner, bytes)
-    if (!lease) { await this.send({type: 'trim-native'}); lease = ledger.reserve(owner, bytes) }
+  async reserveNativeWork(owner, bytes, acquire = () => this.nativeBudget.ledger.reserve(owner, bytes)) {
+    let lease = acquire()
+    if (!lease) { await this.send({type: 'trim-native'}); lease = acquire() }
     return lease
   }
 

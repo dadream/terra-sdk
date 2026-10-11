@@ -16,10 +16,11 @@ class MeshFrames {
     this.copiedBytes = 0
     this.retiredCount = 0
     this.retiredBytes = 0
+    this.reserveOutputs = null // A headless owner has no renderer destination.
   }
 
   async read(abi, threshold, budget) {
-    let credit, packet, native
+    let credit, packet, native, outputs
     const leases = new Map()
     try {
       native = abi.setResourceLedger(this.ledger)
@@ -41,13 +42,16 @@ class MeshFrames {
       }
       const admitted = await this.admitProduction(packet,
         value => this.missing(value.draws).reduce((n, draw) => n + draw.vertexCount * 20, 0),
-        bytes => this.reserveNativeWork(abi, 'mesh-transfer', bytes),
+        (bytes, acquire) => this.reserveNativeWork(abi, 'mesh-transfer', bytes, acquire),
         group => abi.selectMeshGroups(plan, [group]))
-      packet = admitted.packet; credit = admitted.credit
+      packet = admitted.packet; credit = admitted.credit; outputs = admitted.outputs
+      if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
       const missing = this.missing(packet.draws)
       native.begin(credit.split(packet.nativePlan.additionalBytes, 'reserved', 'mesh-native'))
       missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20, 'reserved', this.owner)))
-      return this.copy(abi, packet, leases)
+      const result = this.copy(abi, Object.assign({}, packet, {outputs}), leases)
+      outputs = null // The candidate now owns every unclaimed destination.
+      return result
     } catch (error) {
       if (error.status === 9) error.requests = abi.getRequests()
       throw error
@@ -56,25 +60,33 @@ class MeshFrames {
       finally {
         if (native) native.finish()
         if (credit) credit.release()
+        if (outputs) outputs.release()
         leases.forEach(lease => lease.release())
       }
     }
   }
 
-  reserveNativeWork(abi, owner, bytes) {
-    let lease = this.ledger.reserve(owner, bytes)
-    if (!lease) { abi.trimMeshCache(); lease = this.ledger.reserve(owner, bytes) }
+  reserveNativeWork(abi, owner, bytes, acquire = () => this.ledger.reserve(owner, bytes)) {
+    let lease = acquire()
+    if (!lease) { abi.trimMeshCache(); lease = acquire() }
     return lease
   }
 
   async admitProduction(packet, copyBytes, reserve, select) {
+    let outputs
     const tryReserve = value => {
+      outputs = undefined
       const plan = value.nativePlan
-      return plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes
-        ? null : reserve(plan.additionalBytes + copyBytes(value))
+      if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes) return null
+      const bytes = plan.additionalBytes + copyBytes(value)
+      const acquire = this.reserveOutputs ? () => {
+        outputs = this.reserveOutputs(value, bytes)
+        return outputs && outputs.credit
+      } : undefined
+      return reserve(bytes, acquire)
     }
     let credit = await tryReserve(packet)
-    if (credit) return {packet, credit}
+    if (credit) return {packet, credit, outputs}
     const proof = packet.replacementPlan
     if (this.presented && this.presented.frame.coverageComplete !== false &&
         packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && proof) {
@@ -88,7 +100,7 @@ class MeshFrames {
         const mixed = await select(index)
         mixed.replacementPlan = selectReplacementGroups(proof, [index])
         credit = await tryReserve(mixed)
-        if (credit) return {packet: mixed, credit}
+        if (credit) return {packet: mixed, credit, outputs}
       }
     }
     throw Object.assign(new Error('Mesh production capacity is occupied'),
@@ -136,6 +148,7 @@ class MeshFrames {
 
   present(sequence) {
     if (!this.candidate || this.candidate.frame.sequence !== sequence) return false
+    if (this.candidate.outputs) this.candidate.outputs.release()
     this.presented = this.candidate
     this.candidate = null
     this.prune()
@@ -174,6 +187,8 @@ class MeshFrames {
 
   adopt(packet) {
     common.invariant(!this.candidate, 'A mesh frame is awaiting presentation')
+    if (packet.outputs && !packet.outputs.valid())
+      throw Object.assign(new Error('Mesh destination changed during production'), {status: 9})
     const indices = this.indices || packet.indices
     common.invariant(indices, 'Mesh frame indices are unavailable')
     const required = new Set(packet.draws.map(draw => draw.resourceId)), additions = new Map()
@@ -216,6 +231,7 @@ class MeshFrames {
 
   discard(sequence) {
     if (!this.candidate || this.candidate.frame.sequence !== sequence) return false
+    if (this.candidate.outputs) this.candidate.outputs.release()
     this.candidate = null
     this.prune()
     return true
@@ -237,6 +253,7 @@ class MeshFrames {
   clear() {
     if (this.replacementTask) this.replacementTask.cancel()
     this.replacementTask = null
+    for (const frame of [this.candidate, this.presented]) if (frame && frame.outputs) frame.outputs.release()
     this.resources.forEach(resource => resource.ownership.retire())
     this.resources.clear()
     this.indices = null

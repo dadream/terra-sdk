@@ -158,6 +158,10 @@ class FakeAbi {
 }
 
 class FakeRenderer {
+  reserveMeshOutputs(packet, bytes) {
+    const credit = this.options.resourceLedger.reserve('mesh-transfer', bytes)
+    return credit && {credit, valid: () => true, release() {}}
+  }
   holdCandidate() { return null }
   releaseCandidate() {}
   constructor(options) {
@@ -686,7 +690,7 @@ async function testResourceContract() {
     assert(abi.destroyed && renderer.destroyed, 'Rejected resource adapter leaked runtime owners')
     assert.strictEqual(abi.loadedManifest, null, 'Incomplete adapter was started')
   }
-  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'releaseCandidate']) {
+  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'releaseCandidate', 'reserveMeshOutputs']) {
     let renderer
     await assert.rejects(createRuntime({abi: new FakeAbi(), rendererFactory(node, options) {
       renderer = new FakeRenderer(options); renderer[name] = undefined; return renderer
@@ -1297,6 +1301,7 @@ async function testPartialMeshReceiptContinues() {
   abi.copyMeshResource = () => ({resourceId: 1, positions: new Float32Array(9), textureUv: new Float32Array(6)})
   const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
   try {
+    await settle() // Creation starts the initial publication asynchronously.
     const candidate = runtime.meshFrames.candidate
     assert(candidate)
     candidate.updateState.pendingMeshGroups = 1

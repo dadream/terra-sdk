@@ -1171,6 +1171,55 @@ async function testPartitionOutputAdmission() {
   assert.strictEqual(ledger.bytes, 0)
 }
 
+function testGeometryOutputAdmission() {
+  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
+  const ledger = new ResourceLedger(), renderer = new Renderer(new FakeCanvas(new FakeGl()), {
+    resourceLedger: ledger, geometryCacheBytes: 120, mode: 'height', urlForTile: () => ''})
+  let output, resource
+  try {
+    renderer.geometry.set('mesh:1', {key: 'mesh:1', partitions: new Map()}, 60)
+    renderer.geometryPinnedKeys.add('mesh:1')
+    const draws = [Object.assign(draw(0), {resourceId: 2, vertexCount: 3})]
+    ledger.setLimit(179)
+    assert.strictEqual(renderer.reserveMeshOutputs({draws}, 60), null,
+      'Mesh production was admitted without its GPU destination')
+    assert(renderer.geometry.has('mesh:1') && renderer.geometry.reservedBytes === 0)
+    ledger.setLimit(180)
+    output = renderer.reserveMeshOutputs({draws}, 60)
+    assert(output && output.valid() && renderer.geometry.reservedBytes === 60)
+    assert.strictEqual(ledger.reserve('competitor', 1), null)
+    resource = ownMesh({resourceId: 2, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
+      textureUv: new Float32Array([0,0,1,0,0,1])}, output.credit.split(60, 'reserved', 'mesh-host'))
+    renderer.setMeshFrame(Object.assign(frame(), {sequence: 1}), draws, new Map([[2, resource]]),
+      new Uint16Array([0,1,2]), {modelRevision: 1}, null, null, {outputs: output, selectionCurrent: true})
+    output.release(); output.credit.release()
+    assert.strictEqual(renderer.uploadQueue.length, 1, 'Pre-admitted geometry was mistaken for an active upload')
+    const reserve = renderer.geometry.reserve
+    renderer.geometry.reserve = () => assert.fail('GPU upload attempted a second resource admission')
+    try { renderer.processUploads(Infinity) } finally { renderer.geometry.reserve = reserve }
+    assert(renderer.geometry.has('mesh:2'))
+    assert.strictEqual(renderer.geometry.reservedBytes, 0)
+    assert.strictEqual(ledger.bytes, 180)
+    output = null
+
+    ledger.setLimit(300)
+    output = renderer.reserveMeshOutputs({draws: [Object.assign({}, draws[0], {resourceId: 3})]}, 60)
+    assert(output && output.valid())
+    renderer.contextWasLost({preventDefault() {}})
+    assert(!output.valid(), 'Lost GL context still accepted new mesh production')
+    const before = ledger.bytes
+    output.release()
+    assert.strictEqual(ledger.bytes, before - 60, 'Cancelling destination refunded the active producer')
+    output.credit.release(); output = null
+  } finally {
+    if (output) { output.release(); output.credit.release() }
+    if (resource) resource.ownership.retire()
+    renderer.destroy()
+  }
+  assert.strictEqual(ledger.bytes, 0)
+}
+
 function testGlAllocationAndSubmission() {
   const gl = new FakeGl(), canvas = new FakeCanvas(gl), receipts = [], losses = []
   let checks = 0, nextError = 0, lost = false
@@ -1223,7 +1272,8 @@ function testGlAllocationAndSubmission() {
     const deleted = gl.calls.filter(call => call.name === 'deleteBuffer').length
     assert.throws(() => renderer.processUploads(Infinity), /allocation failed/)
     assert(!renderer.geometry.has('mesh:51'))
-    assert.strictEqual(renderer.geometry.stats().reservedBytes, 0)
+    assert.strictEqual(renderer.geometry.stats().reservedBytes, 60,
+      'A retryable allocation failure refunded its guaranteed destination')
     assert.strictEqual(renderer.uploadQueue.length, 1)
     assert.strictEqual(gl.calls.filter(call => call.name === 'deleteBuffer').length - deleted, 2)
     assert.deepStrictEqual(receipts, [], 'Failed geometry allocation issued a receipt')
@@ -1865,6 +1915,7 @@ async function main() {
   await testUploadBudget()
   testAsynchronousUploads()
   testGlAllocationAndSubmission()
+  testGeometryOutputAdmission()
   await testPartitionPriorityAndCancellation()
   await testPartitionOutputAdmission()
   await testWorkerFinePresentationContinuity()

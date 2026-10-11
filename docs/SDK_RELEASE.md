@@ -369,3 +369,46 @@ production still needs admission covering necessary GPU geometry, UV outputs and
 derived models before materialization. Cost-planning metadata, cached clipping
 topology and other untracked temporary allocations remain outside this payload
 transaction; it is not a process-memory or driver-residency guarantee.
+
+
+### Base geometry admission before mesh production (ABI 16 / Worker v11)
+
+The runtime now supplies `reserveMeshOutputs(packet, producerBytes)` through its
+renderer contract. Before native materialization, direct Wasm and the Worker
+client jointly reserve new native/Worker/host mesh payload and the exact base GPU
+position/UV destinations. This is a host-side ownership change; neither the C ABI
+nor Worker wire protocol changes. Headless mesh owners have no GPU destinations.
+
+The batch checks both the geometry-cache limit and the shared ledger, selects all
+victims before eviction, and borrows reused GPU entries until the renderer pins
+them. Existing pending uploads must finish before their entries can be reused.
+If the complete target does not fit, the existing complete-boundary-group planner
+tries a mixed candidate under the same joint admission. An inseparable group that
+cannot fit retains the previous display and waits for a capacity change.
+
+A successful candidate transfers destination reservations to its upload queue.
+Uploads consume these reservations without a second admission. Retryable GL
+allocation failure keeps the reservation with its queued input. Discard, failed
+copy/transfer, Worker replacement and context loss release unclaimed destinations;
+active CPU production retains its own credit until its completion/rollback reply.
+A claimed upload owns its destination independently of the closed candidate batch.
+
+This covers base geometry only. UV partition output has its own prior joint
+CPU/GPU admission, but its cost planning still follows mesh generation. UV,
+derived-model and temporary/metadata costs must still enter complete terrain-group
+admission before this can guarantee end-to-end progress. Index/auxiliary GL
+allocations and physical driver residency are also outside this payload contract.
+
+Target restoration also resolves a live materialized ID through the native
+registry before using persistent history's weak descriptor. Trying several
+replacement groups can expire an older descriptor while its regenerated ID is
+still displayed. Restoring another object for that ID would duplicate payload
+and invalidate ownership; the later-group continuation contract now covers this
+case in direct Wasm and the real Worker under the same quota.
+
+Imagery refinement now holds its immutable terrain cut until that planning epoch
+finishes, matching the existing coarsening ownership rule. Continuous terrain
+publication cannot keep replacing a partially measured target. The next epoch
+adopts new meshes, and major projection/source changes still invalidate obsolete
+work. Completed results keep their original mesh/view identity so a stale
+snapshot cannot claim current-view precision.
