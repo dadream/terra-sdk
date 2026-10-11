@@ -563,10 +563,6 @@ function drain(work) {
   do { result = work.next() } while (!result.done)
   return result.value
 }
-function runAsync(work, yieldWork) { return new CooperativeTask(work).run(yieldWork) }
-async function measureSurfaceAsync(surface, origin, context, yieldWork) {
-  return runAsync(surfaceMeasurements(surface, origin, context), yieldWork)
-}
 function clipPolygon(polygon,axis,boundary,greater) {
   const result=[]
   for(let i=0;i<polygon.length;++i) {
@@ -714,7 +710,6 @@ function* partitionSteps(surface, cells, maximumBytes = Infinity) {
 }
 function partitionSurface(surface, cells) { return drain(partitionSteps(surface, cells)) }
 function createPartitionTask(surface, cells, maximumBytes) { return new CooperativeTask(partitionSteps(surface, cells, maximumBytes)) }
-async function partitionSurfaceAsync(surface, cells, yieldWork) { return runAsync(partitionSteps(surface, cells), yieldWork) }
 function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) {
   return Object.assign({}, summary, { positions, uv,
     faces: triangles(indices, firstIndex, indexCount, positions.length / 3) })
@@ -782,7 +777,6 @@ function* uvPartitionSteps(uv, faces, cells) {
 function createUvPartitionPlanTask(uv, faces, cells) {
   return new CooperativeTask(uvPartitionSteps(uv, faces, cells))
 }
-function partitionByteEstimate(surface, cells) { return drain(partitionCost(surface, cells)) }
 function* fitPartitionSteps(initial, options, modelFor) {
   if (!(options.maximumPartitionBytes > 0)) return initial
   const requested = options.targetPixelError || 1.25
@@ -876,4 +870,4 @@ function* fitPartitionSteps(initial, options, modelFor) {
 }
 function fitImageryPartitionBudget(initial, options, modelFor) { return drain(fitPartitionSteps(initial, options, modelFor)) }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, measureSurfaceAsync, surfaceMeasurements, measurementRefinements, projectionContext, partitionSurface, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionSurfaceAsync, partitionByteEstimate, partitionCacheStats, fitImageryPartitionBudget, fitPartitionSteps, intersectsCell }
+module.exports = { triangles, projectedViewChange, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, surfaceMeasurements, measurementRefinements, projectionContext, partitionSurface, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionCacheStats, fitImageryPartitionBudget, fitPartitionSteps, intersectsCell }

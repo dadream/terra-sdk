@@ -1174,8 +1174,10 @@ class TerraWebGlRenderer {
         release()
         job.parts = job.parts.slice(uploaded.length)
         this.resizePartitionInput(job, job.parts.reduce((n, part) => n + partitionByteSize(part), 0))
-        if (job.parts.length) this.partitionUploads.unshift(job)
-        else {
+        if (job.parts.length) {
+          this.partitionUploads.unshift(job)
+          this.requestResources()
+        } else {
           this.releasePartitionInput(job)
           job.cells.forEach(cell => {
             if (!geometry.partitions.has(cell.key)) geometry.partitions.set(cell.key,
@@ -1183,11 +1185,14 @@ class TerraWebGlRenderer {
             geometry.partitionPending.delete(cell.key)
           })
           this.performanceStats.partitionBuilds += uploaded.length ? 1 : 0
+          // Partial uploads cannot replace this task's complete UV footprint.
+          // Keep pumping resources; wake display once all its cells are ready.
+          this.requestRender()
         }
       }, () => {
         if (valid()) { release(true); this.partitionUploads.unshift(job) }
         else { release(); clear(); this.releasePartitionInput(job) }
-      })
+      }, false)
       // Keep one partition job admitted at a time until its byte charge commits.
       break
     }

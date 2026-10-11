@@ -511,12 +511,41 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     }
     const oldDisplay = renderer.displaySurface
     const replacement = Object.assign({}, target, {resourceId: 52})
+    const partitionTasks = []
+    renderer.options.createPartitionTask = (id, cells, geometry, maximumBytes) => {
+      const task = require('../../sdk/js/terrain/terra_surface_plan').createPartitionTask(
+        geometry.model, cells, maximumBytes)
+      if (id !== 52) return task
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      partitionTasks.push(release)
+      return {promise: gate.then(() => task.run()), cancel() { task.cancel(); release() }}
+    }
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 5, coverageComplete: true}),
-      [replacement, coverage], new Map([[51, resource], [52, resource]]), indices, {modelRevision: 2})
+      [replacement, coverage], new Map([[51, resource], [52, resource]]), indices, {modelRevision: 2},
+      null, [], {camera: {}, selectionCurrent: true,
+        replacementPlan: {groups: [{before: [51], after: [52]}]}})
     renderer.processUploads(Infinity)
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false)
     assert.strictEqual(renderer.displaySurface, oldDisplay)
     assert(!receipts.includes(5), 'Candidate was acknowledged before reaching the GPU')
+    await waitUntil('Replacement geometry and partition production did not start', () => {
+      renderer.render()
+      return renderer.geometry.has('mesh:52') && partitionTasks.length
+    })
+    // Resident geometry alone is insufficient. Readiness must inspect the
+    // missing fine cells, not a coarse fallback produced by preparePartitions.
+    const required = renderer.presentationDraws(renderer.renderDraws, false)
+    assert(required.some(item => item.resourceId === 52 && item.imageryClipCell),
+      'Readiness replaced required UV cells with a coarse rendering fallback')
+    assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false,
+      'Whole-cut publication bypassed pending fine UV output')
+    assert.strictEqual(renderer.localReplacementSurface(), oldDisplay,
+      'Local publication bypassed pending fine UV output')
+    assert.strictEqual(renderer.displaySurface, oldDisplay)
+    assert(!receipts.includes(5), 'Unready UV output retired the old displayed cut')
+    delete renderer.options.createPartitionTask
+    partitionTasks.forEach(release => release())
     await waitUntil('Fine partitions did not prepare the new terrain', () => {
       renderer.render()
       return renderer.displaySurface.current === renderer.current
@@ -2236,6 +2265,8 @@ async function main() {
   await testGeometryUploadWithoutRedraw()
   await testTextureUploadWithoutRedraw()
   await testPartitionPreparationWithoutRedraw()
+  await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,
+    AsyncGl, FakeCanvas, frame, draw, publishFrame, stagePartitionJob, settle})
   await testReplacementPreparation()
   await testRetiredCandidateDestinations()
   await testIndependentImageryRoots(true)

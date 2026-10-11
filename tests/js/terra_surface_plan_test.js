@@ -130,7 +130,9 @@ assert.deepStrictEqual(plan.partitionCacheStats(), cachedBefore,
   assert.deepStrictEqual(result.value,sparse.map(c=>({key:c.key,bytes:12})))
   assert(reads < gridFaces.length*4, 'Sparse prepared costs scanned the full mesh for every cell')
 }
-assert.strictEqual(plan.partitionByteEstimate(model, cells), parts.reduce((n, part) =>
+const prices = plan.createPartitionPlanTask(model, cells)
+while (!prices.step().done) {}
+assert.strictEqual(prices.value.reduce((sum, cell) => sum + cell.bytes, 0), parts.reduce((n, part) =>
   n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0),
   'Admission estimates must match clipped GPU buffer sizes')
 let area=0
@@ -223,8 +225,8 @@ const denseMeasurement = measure(dense, oblique)
 assert(denseMeasurement.regions.length <= 64, 'Thousands of visible faces escaped the ABI region bound')
 assert(Math.abs(denseMeasurement.pixelsPerUv - exact.pixelsPerUv) < 1e-8,
   'Region compaction changed the conservative maximum error')
-plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
-  {projectionView:oblique},{width:1024,height:1024},invertMatrix4(oblique))).then(async asyncResult=>{
+new CooperativeTask(plan.surfaceMeasurements(correlated,[0,0,0],plan.projectionContext(
+  {projectionView:oblique},{width:1024,height:1024},invertMatrix4(oblique)))).run().then(async asyncResult=>{
   assert.deepStrictEqual(asyncResult,exact,'Bounded measurement changed the original SSE goal')
   let yields = 0
   const repeatedPositions = new Float32Array(3000 * 9), repeatedUv = new Float32Array(3000 * 6)
@@ -239,7 +241,7 @@ plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
   assert.strictEqual(cancelled.step().done, false, 'A dense partition did not return to its scheduler')
   cancelled.cancel()
   assert.strictEqual(await cancelled.run(), null, 'Cancelled partition work published a partial or empty cell')
-  const first=await plan.partitionSurfaceAsync(big,bigCells,async()=>{++yields})
+  const first=await plan.createPartitionTask(big,bigCells).run(async()=>{++yields})
   assert(yields>0,'Partition preparation must admit checkpoints between triangle batches')
   const required = first.reduce((n, part) => n + part.positions.byteLength + part.uv.byteLength + part.indices.byteLength, 0)
   assert.deepStrictEqual(await plan.createPartitionTask(big, bigCells, required - 1).run(),
@@ -254,13 +256,13 @@ plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
     bytes:first.filter(part=>part.cell.key===cell.key).reduce((n,part)=>
       n+part.positions.byteLength+part.uv.byteLength+part.indices.byteLength,0)})),
   'Cost-only planning differs from actual CPU/GPU output')
-  const again=await plan.partitionSurfaceAsync(big,bigCells)
+  const again=await plan.createPartitionTask(big,bigCells).run()
   assert.deepStrictEqual(again,first,'Cached UV topology changed the geometry')
   assert(plan.partitionCacheStats().hits>before.hits,'Repeated partitions did not reuse their topology')
   const heightChanged = Object.assign({}, big, { positions: big.positions.map(v => v + 2),
     uv: big.uv.slice(), faces: big.faces.slice() })
   const beforeHeight = plan.partitionCacheStats()
-  const raised = await plan.partitionSurfaceAsync(heightChanged,bigCells)
+  const raised = await plan.createPartitionTask(heightChanged,bigCells).run()
   assert(plan.partitionCacheStats().hits>beforeHeight.hits,'New heights rebuilt unchanged UV topology')
   assert.deepStrictEqual(raised[0].uv,first[0].uv)
   assert.deepStrictEqual(raised[0].indices,first[0].indices)
@@ -269,8 +271,8 @@ plan.measureSurfaceAsync(correlated,[0,0,0],plan.projectionContext(
   for (let i=1;i<=4;++i) {
     const offset=i/16
     const shifted=Object.assign({},big,{uv:big.uv.map(v=>v+offset)})
-    await plan.partitionSurfaceAsync(shifted,[{key:'shifted',bounds:{minimumU:offset,
-      maximumU:offset+0.5,minimumV:offset,maximumV:offset+1}}])
+    await plan.createPartitionTask(shifted,[{key:'shifted',bounds:{minimumU:offset,
+      maximumU:offset+0.5,minimumV:offset,maximumV:offset+1}}]).run()
     const stats=plan.partitionCacheStats()
     assert(stats.bytes>=0 && stats.bytes<=2*1024*1024,'Template eviction broke bounded accounting')
   }

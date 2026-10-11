@@ -472,6 +472,23 @@ ordering and cleanup. Full gate and deployment evidence belongs to
 `viewer_verify_output/geometry_publication_20261011/`; earlier failed captures
 remain in `heap_growth_20261011/` and are not overwritten or treated as passes.
 
+### Partition task publication
+
+UV output tasks can span several GPU batches under the shared upload allowance.
+An intermediate batch commits its buffers and wakes resource processing; it
+does not request another draw of the unchanged terrain. The task's final batch
+(or a proven-empty result) wakes presentation. Camera/explicit draws and active
+fades keep their existing scheduling. This is task-level coalescing, not a
+global barrier or a GPU latency guarantee. Regression covers multi-batch output,
+camera input between uploads, pending destruction and destination cleanup.
+
+The display receipt also releases the fixed imagery footprint used to admit a
+terrain handoff. Releasing the active plan requests one presentation update so
+already resident finer images can take over without another network/input event.
+Repeated, paused, lost-context or destroyed-plan releases do not request a draw.
+Test-only async/estimate wrappers were removed from the internal surface module;
+their tests now use the same cooperative measurement/partition tasks as runtime.
+
 ### Boundary workspace admission
 
 Boundary replacement now shares cyclic endpoints and stores event references

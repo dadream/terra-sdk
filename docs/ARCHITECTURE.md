@@ -3721,3 +3721,20 @@ Event/active arrays still reserve for the largest line; this is not a blanket
 bound on allocation latency or total process memory. The allocation regression
 also covers cancellation after four input surfaces and a 64 KiB maximum edge
 input allocation. Browser heap plateau remains a separate acceptance condition.
+
+Partition GPU publication also separates buffer readiness from display work.
+One admitted UV task may need multiple upload batches. Intermediate completions
+retain their published buffers and wake resource processing; only the task's
+final batch requests a new draw. This removes old-terrain redraws between parts
+of the same output, including when the 16ms coalescing deadline has elapsed.
+Input and explicit draws can still interrupt preparation, while the single GPU
+submission and CPU/GPU credit contracts remain unchanged. Distinct tasks may
+still cause separate draws; this is not a complete visible-group scheduler.
+
+Retiring the active `MeshOutputPlan` also changes the presentation policy: its
+fixed footprint stops constraining refinement only after the display receipt.
+That release now wakes presentation once. Otherwise a last receipt can leave
+an idle renderer showing the handoff's coarse image despite resident finer goals.
+The wake requires a live matching plan; repeat disposal and invalid lifecycle
+states remain silent. Removing redundant internal test-only async wrappers keeps
+cooperative tasks as the single scheduling interface for those operations.

@@ -1,0 +1,63 @@
+const assert = require('assert')
+
+module.exports = async function verifyPartitionPublication({Renderer, AsyncGl, FakeCanvas,
+  frame, draw, publishFrame, stagePartitionJob, settle}) {
+  const originalPerformance = global.performance
+  let clock = 1000
+  global.performance = {now: () => clock}
+  try {
+    for (const interrupt of [null, 'camera', 'destroy']) {
+      const gl = new AsyncGl(), renderer = new Renderer(new FakeCanvas(gl), {
+        mode: 'height', urlForTile: () => 'unused', uploadBudgetObjects: 3
+      })
+      try {
+        publishFrame(renderer, frame(), [draw(0)],
+          new Float32Array([0,0,0, 1,0,0, 0,1,0]),
+          new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,1,2]))
+        for (let i = 0; i < 8; ++i) { clock += 40; gl.complete(); renderer.render(false) }
+        assert.strictEqual(renderer.pendingSubmission, null)
+        const geometry = renderer.geometry.values()[0]
+        const cells = [0,1,2,3].map(i => ({key: 'region-' + i,
+          bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}))
+        stagePartitionJob(renderer, geometry, cells, cells.map(cell => ({cell,
+          positions: new Float32Array([0,0,0, 1,0,0, 0,1,0]),
+          uv: new Float32Array([0,0, 1,0, 0,1]), indices: new Uint16Array([0,1,2])})))
+        renderer.requestResources()
+        const draws = () => gl.calls.filter(call => call.name === 'drawElements').length
+        let expected = draws()
+        renderer.render(false)
+        for (let i = 0; i < cells.length; ++i) {
+          assert.strictEqual(renderer.pendingSubmission.items.length, 1)
+          assert.strictEqual(renderer.pendingSubmission.drawn, interrupt === 'camera' && i === 2)
+          // Exceed the resource coalescing deadline: the task itself, rather
+          // than a lucky clock interval, must prevent intermediate redraws.
+          clock += 40
+          gl.complete()
+          if (interrupt === 'camera' && i === 1) {
+            const camera = frame(); camera.projectionView[3] = 0.25
+            renderer.setCameraFrame(camera)
+            ++expected
+          }
+          renderer.render(false)
+          assert(geometry.partitions.has(cells[i].key))
+          if (i === cells.length - 1) ++expected
+          assert.strictEqual(draws(), expected,
+            'An incomplete partition task inserted unchanged terrain before its remaining uploads')
+          assert.strictEqual(gl.syncs.size, 1, 'Partition uploads exceeded one GPU submission')
+          if (interrupt === 'destroy') break
+          // A camera draw may share the following resource submission.
+          if (renderer.pendingSubmission.drawn && i < cells.length - 1)
+            assert.strictEqual(interrupt, 'camera')
+        }
+        if (interrupt !== 'destroy') {
+          gl.complete(); renderer.render(false)
+          assert.strictEqual(renderer.partitionCpuBytes + renderer.partitionReservedBytes, 0)
+          assert.strictEqual(renderer.pendingSubmission, null)
+        }
+      } finally { renderer.destroy() }
+      await settle()
+      assert.strictEqual(gl.syncs.size, 0)
+      assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
+    }
+  } finally { global.performance = originalPerformance }
+}

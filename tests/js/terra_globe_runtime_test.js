@@ -758,10 +758,11 @@ async function testHandoffPlanLifetime() {
   abi.getMeshResources = () => [{resourceId: abi.updateCount, vertexCount: 3, texture: tile}]
   abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
     positions: new Float32Array(9), textureUv: new Float32Array(6)})
-  let renderer, acknowledge
+  let renderer, acknowledge, presentationWakes = 0
   const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1},
     rendererFactory(node, options) {
       renderer = new FakeRenderer(options)
+      renderer.requestRender = () => { ++presentationWakes; options.requestRender() }
       renderer.geometry = new ResourceCache({ledger: options.resourceLedger, owner: 'geometry'})
       const images = new ResourceCache({ledger: options.resourceLedger, owner: 'images'})
       images.set(key(tile), {}, 1); images.set(key(leaf), {}, 1)
@@ -801,6 +802,7 @@ async function testHandoffPlanLifetime() {
     assert(acknowledge && plan.valid(), 'A sent receipt released resources before its acknowledgement')
     acknowledge(); await receipt
     assert(plan.closed)
+    assert.strictEqual(presentationWakes, 1, 'The completed receipt failed to wake post-handoff imagery')
     assert.strictEqual(renderer.partitionReservedBytes + renderer.partitionCpuBytes + renderer.geometry.reservedBytes, 0)
     assert.strictEqual(renderer.textures.cache.entries.get(key(leaf)).holds, 0)
     await runtime.refresh()

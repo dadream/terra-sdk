@@ -150,6 +150,7 @@ class MeshOutputPlan {
 
   release() {
     if (this.closed) return
+    const active = this.valid()
     this.closed = true
     if (this.task) this.task.cancel()
     const r = this.renderer
@@ -159,7 +160,12 @@ class MeshOutputPlan {
     }
     this.releaseImages.splice(0).forEach(release => release())
     this.rows.clear(); this.pending.clear(); this.reused.clear(); this.requiredKeys.clear()
-    if (r.meshOutputPlan === this) r.meshOutputPlan = null
+    if (r.meshOutputPlan === this) {
+      r.meshOutputPlan = null
+      // The submitted cut can now refine beyond its frozen handoff footprint.
+      // A receipt may be the last event when every desired image is resident.
+      if (active) r.requestRender()
+    }
   }
 }
 

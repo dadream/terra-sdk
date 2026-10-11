@@ -77,7 +77,13 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     assert.strictEqual(r.partitionBytes, 264)
     r.prunePartitions(10000, 10000)
     assert.strictEqual(geometry.partitions.size, 4, 'Uploaded prerequisites evicted before the terrain receipt')
-    outputs.release(); outputs.credit.release(); outputs = null
+    r.renderRequested = false
+    outputs.release()
+    assert(r.renderRequested, 'Releasing the fixed handoff footprint left finer resident imagery asleep')
+    r.renderRequested = false
+    outputs.release()
+    assert(!r.renderRequested, 'A repeated receipt scheduled another presentation')
+    outputs.credit.release(); outputs = null
     assert(!r.meshOutputPlan)
     r.presentation.cells.clear()
     r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})
@@ -106,13 +112,24 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     const keep = claimed.bytes
     r.setPaused(true)
     assert(!outputs.valid())
+    r.renderRequested = false
     outputs.release(); outputs.credit.release(); outputs = null
+    assert(!r.renderRequested, 'Paused handoff disposal scheduled drawing')
     assert.strictEqual(r.partitionCpuBytes, keep)
     assert.strictEqual(r.partitionReservedBytes, keep)
     r.releasePartitionInput({output: claimed.output, cpuBytes: keep})
     claimed = null
     assert.strictEqual(r.partitionCpuBytes, 0)
     assert.strictEqual(r.partitionReservedBytes, 0)
+    r.setPaused(false)
+    for (const flag of ['contextLost', 'destroyed']) {
+      const invalid = r.prepareMeshOutputs(packet)
+      r[flag] = true
+      r.renderRequested = false
+      invalid.release()
+      assert(!r.renderRequested, flag + ' handoff disposal scheduled drawing')
+      r[flag] = false
+    }
   } finally {
     if (outputs) {outputs.release(); outputs.credit.release()}
     if (claimed) r.releasePartitionInput({output: claimed.output, cpuBytes: claimed.bytes})
