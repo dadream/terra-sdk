@@ -1854,6 +1854,7 @@ class TerraGlobeRuntime {
 
   startTerrainRequest(key, request, revision) {
     const owner = this.abi
+    let cancelled = false
     const endpoint = request.kind === REQUEST_ROOT
       ? this.manifest.rootEndpoint
       : this.manifest.detailEndpoint
@@ -1903,17 +1904,15 @@ class TerraGlobeRuntime {
       this.retries.delete(key)
       this.scheduleTerrainRefresh()
     }).catch((error) => {
-      if (owner === this.abi && !owner.destroyed) this.handleTerrainFailure(key, request, revision, error)
+      if (!cancelled && owner === this.abi && !owner.destroyed) this.handleTerrainFailure(key, request, revision, error)
     })
     // Keep the request slot until decode/submission finishes in the Worker;
     // otherwise fast network completions can queue unbounded record copies.
-    return { promise: submitted, abort: () => task.abort() }
+    return { promise: submitted, abort() { cancelled = true; task.abort() } }
   }
 
   handleTerrainFailure(key, request, revision, error) {
-    if (this.destroyed || this.paused || !this.desiredRequests.has(key) ||
-      (error && error.name === 'AbortError') ||
-      /cancelled|aborted/.test(error && error.message ? error.message : '')) {
+    if (this.destroyed || this.paused || !this.desiredRequests.has(key)) {
       return
     }
     if (revision !== this.cameraRevision) {

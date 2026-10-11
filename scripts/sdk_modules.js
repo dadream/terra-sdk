@@ -3,6 +3,7 @@ const path = require('path')
 
 const browserExports = Object.freeze({
   viewer: 'adapters/browser/terra_viewer.js',
+  transport: 'adapters/browser/browser_request.js',
   wasm: 'adapters/wasm/terra_wasm.js',
   runtime: 'adapters/wasm/terra_globe_runtime.js',
   webgl: 'adapters/webgl/terra_webgl_renderer.js',

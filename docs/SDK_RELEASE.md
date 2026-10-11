@@ -174,6 +174,15 @@ configuration. Mini Program staging removes browser-only modules, while the
 combined distribution retains both entries and the standalone Worker. The size
 manifest measures the complete transitive graph of the actual Mini Program entry.
 
+The browser facade also supplies the fetch request adapter by default; a custom
+`request` still overrides it. The demo delegates to that adapter after its local
+URL mapping. The adapter covers headers and response-body consumption with one
+deadline, distinguishes `TimeoutError` from owner cancellation (`AbortError`),
+and clears its timer on settlement. Terrain scheduling records explicit task
+cancellation instead of guessing from error names or messages. A transport abort
+that the scheduler did not request follows the normal bounded retry/failure path.
+This browser module is excluded from the Mini Program dependency graph.
+
 ## Cache And Network Policy
 
 The runtime bounds terrain, decoded geometry, texture, and GPU caches and

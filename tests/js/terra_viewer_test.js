@@ -397,6 +397,7 @@ async function testResidentQueries() {
 }
 
 async function main() {
+  await require('./browser_request_contract')()
   // The same facade can be installed in both hosts. Only the browser entry
   // supplies the Worker constructor; custom runtime factories see that policy.
   const mini = require('../../adapters/miniprogram/terra_viewer')
@@ -407,8 +408,17 @@ async function main() {
       createRuntime: async options => { configuration = options; return new FakePlanarRuntime() }})
     assert.strictEqual(configuration.createWorker,
       entry === viewerModule ? TerrainWorkerClient.create : undefined)
+    assert.strictEqual(configuration.request, entry === viewerModule
+      ? require('../../adapters/browser/browser_request').browserRequest : undefined)
     viewer.destroy()
   }
+  const request = () => {throw new Error('Custom request should only be forwarded')}
+  const custom = await viewerModule.TerraViewer.create({mode: 'planar', request,
+    createRuntime: async options => {
+      assert.strictEqual(options.request, request)
+      return new FakePlanarRuntime()
+    }})
+  custom.destroy()
   await testResidentQueries()
   testProjectionHelpers()
   testPoisRouteAndSurface()

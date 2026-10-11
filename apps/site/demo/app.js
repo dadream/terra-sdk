@@ -122,25 +122,8 @@
   }
 
   function browserRequest(options) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), options.timeout || 15000)
-    const promise = fetch(rewriteLoopbackUrl(options.url), {
-      method: options.method || 'GET',
-      signal: controller.signal,
-      cache: 'no-store'
-    }).then(async (response) => {
-      let data
-      if (options.responseType === 'arraybuffer') {
-        data = await response.arrayBuffer()
-      } else {
-        const text = await response.text()
-        data = text ? JSON.parse(text) : null
-      }
-      const header = {}
-      response.headers.forEach((value, name) => { header[name] = value })
-      return { statusCode: response.status, data, header }
-    }).finally(() => clearTimeout(timer))
-    return { promise, abort: () => controller.abort() }
+    return sdk.transport.browserRequest(Object.assign({}, options,
+      {url: rewriteLoopbackUrl(options.url)}))
   }
 
   function imageryProfile(name) {

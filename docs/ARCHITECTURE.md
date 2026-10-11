@@ -3748,3 +3748,18 @@ holds draw descriptors, not payload ownership or GPU handles, and is replaced
 when preparing a new display cut and cleared with view/plan/lifecycle changes.
 Resource completions also evaluate the existing terrain boundary groups before
 requesting a draw. They neither issue early receipts nor increase GPU overlap.
+
+### Terrain transport termination ownership
+
+The browser fetch adapter lives in `adapters/browser/browser_request.js` and is
+injected by the browser facade; the demo only supplies deployment URL mapping.
+Its deadline includes body consumption and produces `TimeoutError`; explicit
+owner cancellation produces `AbortError`. The first termination cause wins and
+the deadline is cleared on settlement. Mini Program staging excludes this module.
+
+The shared runtime marks cancellation on the particular terrain request task.
+Only that mark suppresses its failed completion. A required request that fails
+with an unowned `AbortError` must retry or reach the existing terminal-failure
+recording path, never disappear while its terrain frame still awaits data.
+This fixes the demo deadline/SDK cancellation ambiguity without polling idle
+frames, changing terrain completion flags or extending timeouts.

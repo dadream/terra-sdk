@@ -1107,6 +1107,42 @@ async function testTransientFailureIsRetried() {
   result.runtime.destroy()
 }
 
+async function testTransportAbortIsNotCancellation() {
+  // Fetch uses AbortError both for an explicit cancel and for a transport's
+  // deadline. Only the scheduler knows whether it actually cancelled the task.
+  const abi = new FakeAbi()
+  let attempts = 0
+  const result = await createRuntime({abi, maximumTerrainRetries: 1, terrainRetryDelayMs: 0,
+    request() {
+      ++attempts
+      return {promise: attempts === 1
+        ? Promise.reject(Object.assign(new Error('The operation was aborted'), {name: 'AbortError'}))
+        : Promise.resolve(response(payload())), abort() {}}
+    }})
+  try {
+    await settle(8)
+    assert.strictEqual(attempts, 2, 'A transport deadline silently abandoned a still-required terrain record')
+    assert.strictEqual(abi.submissions.length, 1)
+    assert.strictEqual(result.runtime.lastFrame.requestCount, 0)
+    assert.deepStrictEqual(result.runtime.scheduler.stats(), {active: 0, queued: 0})
+  } finally {result.runtime.destroy()}
+
+  // A cancelled task can finish after the same key has become desirable again.
+  // Suppression must belong to that task, not to an error's name or message.
+  const second = await createRuntime({abi: new FakeAbi(), request() {
+    let reject
+    return {promise: new Promise((resolve, fail) => { reject = fail }),
+      abort() {reject(new Error('network stopped'))}}
+  }})
+  try {
+    second.runtime.scheduler.cancelExcept(new Set())
+    await settle(4)
+    assert.strictEqual(second.runtime.retries.size, 0, 'An owned cancellation consumed the retry budget')
+    assert.strictEqual(second.runtime.failedRequests.size, 0)
+    assert.strictEqual(second.runtime.terrainRetryTimers.size, 0)
+  } finally {second.runtime.destroy()}
+}
+
 async function testSparseNotFoundIsNotRetried() {
   const abi = new FakeAbi()
   let requests = 0
@@ -1451,6 +1487,7 @@ async function testPartialMeshReceiptContinues() {
 }
 
 async function main() {
+  await testTransportAbortIsNotCancellation()
   await testPartialMeshReceiptContinues()
   await testSubmittedClearanceScheduling()
   testElevatedViewContract()
