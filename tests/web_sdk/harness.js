@@ -961,7 +961,9 @@
       resources.textures.bytes + resources.textures.reservedBytes +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
       resources.performance.partitionCpuBytes
-    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-worker', 'mesh-transfer'].reduce((n, owner) => {
+    // Boundary planning is a separately admitted native scratch transaction;
+    // capture can overlap it even after the current display submission finishes.
+    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-worker', 'mesh-transfer', 'terrain-boundary-work'].reduce((n, owner) => {
       const value = memory.owners[owner]
       return n + (value ? value.reserved + value.resident + value.retired : 0)
     }, 0)

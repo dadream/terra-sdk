@@ -423,3 +423,35 @@ publication cannot keep replacing a partially measured target. The next epoch
 adopts new meshes, and major projection/source changes still invalidate obsolete
 work. Completed results keep their original mesh/view identity so a stale
 snapshot cannot claim current-view precision.
+
+
+### Demand-driven projection measurement
+
+Both refining and coarsening views may use finite conservative projection bounds.
+Worker scheduling tightens failing regions first and subsequently checks other
+refinable bounds if shared capacity still prevents meeting the target. Several
+imagery cells sharing a terrain resource schedule one measurement per tier.
+Infinite near-plane bounds require clipping; real limits remain explicit after
+useful refinements are exhausted. Target precision, cache limits and scenario
+timeouts are unchanged. The focused scheduling gate includes deterministic safe,
+local, shared-quota, genuine-limit, near-plane and repeated-resource cases; the
+real Wasm contract checks safe-bound acceptance and exact fallback. This is a
+planning-effort change, not an industrial navigation acceptance declaration.
+
+
+Validation evidence: `viewer_verify_output/imagery_planning_20261011/`. Baseline,
+native/Wasm, real Worker, JavaScript, package, site and planar gates passed without
+compiler warnings. Full Web remains failed: 137/139 checks passed; repeated-view
+Wasm heap plateau failed (first-lap maximum 31,784,960 bytes, second 32,112,640).
+Do not label this a proved leak or waive the check without identifying its cause.
+
+Local port 18766 serves matching rebuilt assets. Live flight preparation still
+failed at 30.080s, despite a 134-image, 1.245310px plan: 24 target images missing,
+27 partitions queued and 11 geometry resources awaiting handoff; covered=false.
+The 375-surface planning snapshot took 2.179s versus 13.687s in the earlier live
+observation; model versions and scheduling differ, so this is not a fixed-load
+benchmark. Earlier flight also failed capacity admission, but finished geometry
+handoff. Reduced measurement work does not establish end-to-end improvement.
+Flight motion was not reached. The Web plateau and shared-resource handoff remain
+open acceptance failures. Automation was cleaned up; the manual service remains
+active. No server-49 deployment occurred.

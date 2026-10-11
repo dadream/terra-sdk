@@ -524,7 +524,7 @@ class TerrainWorkerHost {
           // A finite upper bound can drive the Native SSE pyramid directly.
           // Infinite near-plane bounds still need exact clipping.
           const bound = job.bounds.get(id)
-          if (coarse && !epoch.exact.has(id) && Number.isFinite(bound.pixelsPerUv)) {
+          if (!epoch.exact.has(id) && Number.isFinite(bound.pixelsPerUv)) {
             measured.set(id, bound); ++job.index
             if (expired()) return {pending: true}
             continue
@@ -590,25 +590,15 @@ class TerrainWorkerHost {
         if (expired()) return { pending: true }
       }
       this.checkView(message)
-      // Budget is shared by the cut: even a nonfailing overestimate can consume
-      // another region's quota. Verify remaining bounds, retaining exact results.
-      if (coarse && plan.quality.planningComplete !== false &&
-          plan.quality.meetsTarget === false) {
-        let retry = false
-        sourceDraws.forEach(draw => {
-          if (measured.get(draw.resourceId).conservative) {
-            epoch.exact.add(draw.resourceId); measured.delete(draw.resourceId); retry = true
-          }
-        })
-        if (retry) {
-          this.measurementMeshRevision = this.planningSignature = null
-          return {pending: true}
-        }
-      }
+      // Tighten blocking regions first, in every navigation mode. If they still
+      // fail, measurementRefinements also checks passing bounds: their excess
+      // demand can occupy shared quota. A safe cut needs no whole-view scan.
       const refinements=surfacePlan.measurementRefinements(plan,measure)
       if(refinements.length) {
         for(const draw of refinements) {
-          epoch.exact.add(draw.resourceId); epoch.precise.add(draw.resourceId)
+          if (!measured.has(draw.resourceId)) continue
+          if (!measured.get(draw.resourceId).conservative) epoch.precise.add(draw.resourceId)
+          epoch.exact.add(draw.resourceId)
           measured.delete(draw.resourceId)
         }
         this.measurementMeshRevision=this.planningSignature=null

@@ -3649,3 +3649,27 @@ All owned automation, containers, profiles and temporary services were stopped;
 manual service PID 2764056 remains active with linger enabled on port 18766. No
 server-49 deployment occurred. The completion snapshot and wake contracts are
 verified increments; full navigation and P0–P4 acceptance remain incomplete.
+
+
+Imagery measurement is now demand-driven for every camera motion. A finite
+conservative screen-space bound can feed the Native pyramid without a mandatory
+triangle walk. If a completed cut fails the target, refine the blocking surfaces
+first, then any remaining refinable bounds that can consume shared quota. Keep
+the existing bounds/visible-triangle/tight-bound tiers; deduplicate by immutable
+resource ID when several imagery cells reference the same surface. Infinite
+near-plane bounds still require clipping. Accepting a safe upper bound proves
+precision, whereas declaring a real capacity limit requires exhausting useful
+bound refinement. Neither the target, resource quotas nor presentation fade
+contract changes. This removes eager whole-cut scans; it does not guarantee
+bounded inner operations, hardware frame rate, or full navigation convergence.
+
+
+The final increment passes the full desktop baseline, native/Wasm and Worker
+contracts, packages, site and planar checks. Full Web stops at heap-plateau
+validation (137/139 checks); local flight still times out in preparation under
+shared capacity, with incomplete geometry/partition/imagery handoff. The measured
+375-surface epoch is shorter (2.179s versus a prior live 13.687s), but inputs are
+not identical and presentation has not passed. The next ownership work must
+coordinate complete local replacement groups across old coverage, new geometry,
+partitions and transition textures; efficient demand generation alone cannot
+prove progress. Heap growth also requires attribution, without relaxing the gate.

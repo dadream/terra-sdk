@@ -42,4 +42,26 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
     assert(Array.from(host.measurementHistory.views.values()).every(v=>!v.values.get(1).refinable),
       'Reusing this view can silently restore the loose bound')
   } finally {host.clearPlanning()}
+  // Finite upper bounds are valid demand in both zoom directions. With enough
+  // capacity the real Native planner proves the cut without any triangle pass.
+  for (const coarsening of [false, true]) {
+    abi.resetImagery()
+    const bounded = new TerrainWorkerHost()
+    bounded.abi = abi
+    bounded.imageryJob = {coarsening, exact:new Set(), precise:new Set(), releaseMeshes() {}}
+    try {
+      let value
+      for (let round=0;round<128;++round) {
+        value=await bounded.planImagery(packet,{...message,imagery:{...options,maximumTextures:64}})
+        if(value.imageryPlan && !value.pending && !value.continuation) break
+      }
+      assert(value.imageryPlan && value.imageryPlan.quality.meetsTarget && !value.continuation)
+      assert(bounded.imageryMeasurements.get(1).conservative,
+        'A sufficient upper bound still forced an exact whole-surface scan')
+      assert.strictEqual(bounded.imageryJob.exact.size,0)
+      assert.strictEqual(bounded.imageryJob.precise.size,0)
+      assert(bounded.imageryMeasurements.get(1).pixelsPerUv>=measure(true).pixelsPerUv,
+        'Fast acceptance understated the independently tightened surface error')
+    } finally {bounded.clearPlanning()}
+  }
 }

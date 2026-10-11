@@ -55,6 +55,14 @@ function testMeasurementHistory() {
 
 async function main() {
   testMeasurementHistory()
+  await require('./imagery_measurement_demand_test')()
+  // These scheduling fixtures deliberately need exact, resumable work. An
+  // inconclusive near-plane bound must not take the safe-bound fast path.
+  surfacePlan.surfaceMeasurements = function* (...args) {
+    const measured = yield* productionMeasurements(...args)
+    if (args[3]) measured.pixelsPerUv = Infinity
+    return measured
+  }
   const epoch = new TerrainEpoch()
   const desired = revision => ({viewRevision: revision, threshold: 1,
     camera: {longitudeDegrees: revision}, viewport: {width: 100, height: 100, fovRadians: 1}})
@@ -435,6 +443,7 @@ async function main() {
     assert.strictEqual(retiring.imageryMeasurements.get(cutRevision).pixelsPerUv,5678,
       'A retained coverage resource attributed its measurement to a new target')
   } finally {Date.now=realClock;surfacePlan.surfaceMeasurements=measure;retiring.clearPlanning()}
+  surfacePlan.surfaceMeasurements = productionMeasurements
   const nativeContinuations = []
   const refining = new TerrainWorkerHost({abi: Object.assign({}, abi, {
     getUpdateState: () => ({modelRevision: 1}),
@@ -483,7 +492,7 @@ async function main() {
       const measured = yield* precise(...args)
       // Force an inconclusive conservative bound so this fixture exercises the
       // persistent exact generator even for its tiny global-view triangle.
-      if (args[3] && args[2].matrix[0] === 0.00001) measured.pixelsPerUv = Infinity
+      if (args[3] && [2, 0.00001].includes(args[2].matrix[0])) measured.pixelsPerUv = Infinity
       return measured
     }
     const request = (revision,range,scale) => Object.assign({},view,{
@@ -545,7 +554,7 @@ async function main() {
       if(draw.resourceId===3 && budgetLimit && exactVisits<2) unchanged=measureDraw(draw)
       return Object.assign({},draw,
         {imageryPixelError:draw.resourceId===1 && (genuineLimit || (budgetLimit||levelLimit)&&exactVisits<2)?2:0.1})}),
-      levels:new Set(),quality:{planningComplete:true,
+      levels:new Set(),quality:{planningComplete:true,targetPixelError:1.25,
       limitedByBudget: genuineLimit || budgetLimit && exactVisits<2, limitedByLevel: levelLimit && exactVisits<2,
       meetsTarget: !genuineLimit && (!(budgetLimit || levelLimit) || exactVisits>=2)}})
   })})
@@ -692,4 +701,8 @@ async function main() {
   console.log('Worker checkpoints, receipt priority, and latest-camera contracts passed.')
 }
 const deadline = setTimeout(() => {console.error('Worker scheduling test did not finish'); process.exit(1)}, 10000)
-main().catch(error => { console.error(error.stack); process.exitCode = 1 }).finally(() => clearTimeout(deadline))
+const productionMeasurements = surfacePlan.surfaceMeasurements
+main().catch(error => { console.error(error.stack); process.exitCode = 1 }).finally(() => {
+  surfacePlan.surfaceMeasurements = productionMeasurements
+  clearTimeout(deadline)
+})
