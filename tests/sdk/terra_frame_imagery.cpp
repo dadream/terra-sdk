@@ -1,11 +1,14 @@
 #include <terra/frame/imagery.hpp>
+#include "observed_allocations.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -31,6 +34,54 @@ std::set<std::string> tiles(const terra::frame::imagery_cut& cut) {
   for (const auto& draw : cut.draws) result.insert(std::to_string(draw.tile.level) + "/" +
       std::to_string(draw.tile.row) + "/" + std::to_string(draw.tile.column));
   return result;
+}
+
+void verify_snapshot_ownership() {
+  using namespace test_allocations;
+  constexpr std::size_t region_count = 16384U;
+  for (const bool cancel : {false, true}) {
+    live_bytes = peak_bytes = allocations = largest_allocation = 0U;
+    measuring = true;
+    std::size_t additional_peak = 0U;
+    {
+      terra::frame::imagery_controller controller;
+      terra::frame::imagery_budget budget;
+      budget.maximum_level = 0U;
+      std::vector<terra::frame::imagery_surface> input{surface(7U)};
+      input.front().regions.resize(region_count, input.front().regions.front());
+      const auto before = live_bytes;
+      peak_bytes = before;
+      require(controller.begin(std::move(input), budget), "owned snapshot was rejected");
+      additional_peak = peak_bytes - before;
+      // The adapter already owns the large converted region array. Beginning
+      // its epoch may allocate indices/metadata, not a second measurement copy.
+      require(additional_peak < region_count * sizeof(terra::frame::imagery_region) / 4U,
+              "begin duplicated the transferred measurement snapshot");
+      if (!cancel) {
+        const auto cut = controller.update_step(1U, 1U, 0.0);
+        require(cut.complete && cut.decisions_complete && cut.draws.size() == 1U &&
+                    cut.draws.front().draw_index == 7U && cut.maximum_pixel_error == 16.0,
+                "transferred snapshot changed the imagery cut");
+      }
+    }
+    measuring = false;
+    std::fprintf(stderr, "imagery snapshot cancel=%d additional_peak=%zu live=%zu\n",
+                 cancel, additional_peak, live_bytes);
+    require(live_bytes == 0U, "owned snapshot survived controller destruction");
+  }
+  // Retained inputs still have value semantics, including continuation after
+  // caller mutation/destruction and replacement of an older measurement epoch.
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.maximum_level = 0U;
+  std::vector<terra::frame::imagery_surface> input{surface(9U)};
+  require(controller.begin(input, budget), "borrowed snapshot was rejected");
+  input.front().regions.front().pixels_per_uv = 256.0;
+  require(controller.update_step(1U, 1U, 0.0).maximum_pixel_error == 16.0,
+          "caller mutation changed an active snapshot");
+  const auto replacement = controller.plan(std::move(input), budget);
+  require(replacement.complete && replacement.maximum_pixel_error == 1.0,
+          "snapshot replacement retained the previous measurement");
 }
 
 void verify_target_priority(bool constrain_draws) {
@@ -134,6 +185,7 @@ void verify_projective_snapshot() {
 }  // namespace
 
 int main() {
+  verify_snapshot_ownership();
   verify_projective_snapshot();
   verify_target_priority(false);
   verify_target_priority(true);

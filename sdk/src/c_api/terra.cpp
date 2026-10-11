@@ -2260,6 +2260,8 @@ static terra_status plan_imagery_internal(terra_context* context,
       if (!model.contains(value.source) || value.source.root(model.global) != source.source.root) {
         return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid internal texture anchor");
       }
+      value.regions.reserve(source.region_count);
+      value.hull.reserve(source.hull_point_count);
       for (std::size_t r = source.first_region; r < source.first_region + source.region_count; ++r) {
         terra::frame::imagery_region region;
         region.uv = terra::core::bounds2d(terra::core::vector2d{{regions[r].minimum_u, regions[r].minimum_v}},
@@ -2288,12 +2290,12 @@ static terra_status plan_imagery_internal(terra_context* context,
       input.push_back(std::move(value));
     }
     if (begin_only) {
-      if (!context->imagery.begin(input, budget)) {
+      if (!context->imagery.begin(std::move(input), budget)) {
         return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery cut cannot satisfy its base budget");
       }
       return succeed(context);
     }
-    const auto cut = context->imagery.plan(input, budget);
+    const auto cut = context->imagery.plan(std::move(input), budget);
     if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery cut cannot satisfy its base budget");
     publish_imagery(context, cut);
     return succeed(context);

@@ -301,7 +301,7 @@ struct imagery_controller::implementation {
     return result;
   }
 
-  bool begin(const std::vector<imagery_surface>& input,
+  bool begin(std::vector<imagery_surface> input,
              const imagery_budget& limits) {
     valid = false;
     binding_failed = false;
@@ -318,7 +318,7 @@ struct imagery_controller::implementation {
     refining.clear(); restoring.clear(); coarsening.clear();
     measuring_cut = true;
     roots.clear(); measuring.clear(); measured_leaves.clear(); measured_splits.clear(); measured_draws = 0U;
-    this->surfaces = input; this->budget = limits;
+    this->surfaces = std::move(input); this->budget = limits;
     std::map<std::string, std::pair<imagery::node_key, std::vector<reference>>> root_inputs;
     for (std::size_t i = 0U; i < surfaces.size(); ++i) {
       auto& surface = this->surfaces[i];
@@ -566,9 +566,9 @@ struct imagery_controller::implementation {
 imagery_controller::imagery_controller() : implementation_(new implementation()) {}
 imagery_controller::~imagery_controller() = default;
 void imagery_controller::clear() { implementation_.reset(new implementation()); }
-bool imagery_controller::begin(const std::vector<imagery_surface>& surfaces,
+bool imagery_controller::begin(std::vector<imagery_surface> surfaces,
                                 const imagery_budget& budget) {
-  return implementation_->begin(surfaces, budget);
+  return implementation_->begin(std::move(surfaces), budget);
 }
 imagery_cut imagery_controller::update_step(std::size_t maximum_changes,
     std::size_t maximum_priorities, double maximum_milliseconds) {
@@ -579,9 +579,9 @@ bool imagery_controller::accept_cut(const std::vector<imagery::node_key>& tiles,
   return implementation_->accept_cut(tiles, admission_revision);
 }
 
-imagery_cut imagery_controller::plan(const std::vector<imagery_surface>& surfaces,
+imagery_cut imagery_controller::plan(std::vector<imagery_surface> surfaces,
                                       const imagery_budget& budget) {
-  if (!begin(surfaces, budget)) return imagery_cut();
+  if (!begin(std::move(surfaces), budget)) return imagery_cut();
   return update_step(std::numeric_limits<std::size_t>::max(),
                      std::numeric_limits<std::size_t>::max(), 0.0);
 }

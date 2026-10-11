@@ -839,3 +839,37 @@ ledger near its limit. These live runs are not a controlled speed comparison.
 Quality allocation, retirement ownership, heap plateau and full P0–P4 acceptance
 remain open. All test-owned resources are closed; the manual service stays
 running and server 49 is unchanged.
+
+### Transfer owned imagery measurement snapshots (ABI 20 unchanged)
+
+The C adapter reserves converted region/hull arrays to their validated sizes and
+moves them into the controller. C++ `begin/plan` now take their owned snapshot by
+value; lvalue callers retain input isolation. No duplicate controller region copy
+or persistent scratch pool is added. Native C++ clients rebuild with the header;
+C ABI 20 and Worker v14 stay unchanged.
+
+Evidence: `viewer_verify_output/heap_ownership_20261012/`. Allocation tests cover
+transfer, caller mutation, replacement, completion and cancellation; the former
+implementation fails the duplication regression. Fixed oblique replay preserves
+all 381 texture/error records and quality metadata, with Wasm heap peak reduced
+from 49,807,360 to 35,454,976 bytes (28.8%). This does not establish a live speedup,
+fully bounded initialization or complete active-memory accounting. Separate
+allocator diagnostics identify warming native caches during repeated navigation;
+the strict heap plateau assertion is unchanged. Diagnostic exports are not in
+the package or deployed Wasm.
+
+Full CMake/desktop baseline, 28 native SDK contracts, Wasm parity/reproducibility,
+source/minified contracts, package consumers and 26 planar checks pass without
+compiler warnings. Wasm is 188,029 bytes; core size is 522,794/524,288 bytes. Full
+release remains failed: 140/142 recorded Web checks pass, heap plateau grows
+327,680 bytes on the second lap, and later sections do not run.
+
+Local 18766 is updated. Flight/roam pass bounded checks with zero sampled blanks
+or missing coverage and 2.36/3.78s post-motion settlement; both endpoints meet the
+imagery target. Preparation takes 27.32/11.32s; flight starts terrain-budget
+limited. Software-GL camera-to-submit P95 is 350.5/104.4ms. Oblique preparation
+fails at 30.01s before motion: all target images are ready and work is idle, but
+the budget-limited cut reaches 2.932px rather than 1.25px. These live runs do not
+establish a controlled speedup or industrial navigation readiness. All test-owned
+resources are closed, the manual service remains running, and server 49 is
+unchanged. Heap stability, quality allocation and full P0–P4 remain incomplete.

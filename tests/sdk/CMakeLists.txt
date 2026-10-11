@@ -281,7 +281,7 @@ add_custom_target(terra_sdk_codec_tests
     DEPENDS
         terra_sdk_codec_hierarchy
         terra_sdk_codec_patch_golden)
-add_executable(terra_sdk_frame_imagery terra_frame_imagery.cpp)
+add_executable(terra_sdk_frame_imagery terra_frame_imagery.cpp observed_allocations.cpp)
 target_link_libraries(terra_sdk_frame_imagery PRIVATE Terra::frame)
 target_compile_features(terra_sdk_frame_imagery PRIVATE cxx_std_14)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

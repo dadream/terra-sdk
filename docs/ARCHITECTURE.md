@@ -4119,3 +4119,51 @@ not an unfinished image download. Fixed-snapshot quality/allocation and ownershi
 analysis is still required; these individual live runs are not a controlled
 performance comparison. All test-owned resources are closed, manual service
 remains, and no server-49 deployment occurred.
+
+### Owned imagery measurement snapshots
+
+The C adapter now transfers its converted region/hull arrays into the imagery
+controller, reserving their validated sizes rather than geometrically growing
+them. `imagery_controller::begin/plan` take the snapshot by value: callers that
+retain an lvalue get an isolated copy; adapters with owned input move it through
+to the controller. Continuation and cancellation retain the same single owner,
+and replacing an epoch releases its previous input. C ABI 20 and Worker v14 do
+not change; native C++ consumers rebuild with the new header.
+
+An allocation regression transfers 16,384 regions with 196,608 extra bytes for
+indices/metadata and zero observed allocations left after completion/cancellation.
+The old implementation fails the duplication bound. Caller mutation isolation
+and snapshot replacement remain covered. A saved oblique replay (51,156 regions)
+produces identical 381 texture/error records and quality metadata with old/new
+Wasm, while heap capacity peaks fall from 49,807,360 to 35,454,976 bytes. This is
+not a live/device throughput comparison. Initialization still reaches 27.38ms;
+active JS measurement, ABI input and other transient ownership are not yet fully
+budgeted. Evidence: `viewer_verify_output/heap_ownership_20261012/`.
+
+Separate diagnostics attribute repeated-navigation heap growth to terrain
+boundary steps with a still-warming native cache. An isolated allocator probe
+finds cache additions late in lap two, then stable corresponding live allocations
+in lap three. Equal camera endpoints do not establish equal memory worksets;
+these traces establish neither a leak nor release acceptance. The strict heap
+plateau gate remains unchanged, and diagnostic-only exports are not distributed.
+
+Full CMake/desktop baseline, 28 native SDK contracts, Wasm parity/reproducibility,
+source/minified contracts, distribution consumers and 26 planar checks pass with
+zero compiler warnings. Wasm is 188,029 bytes and core size 522,794/524,288 bytes.
+Full Web release still fails: 140/142 recorded checks pass; second-lap heap peak
+grows 327,680 bytes and later checks do not run. The fixed-snapshot memory saving
+does not close this independent gate.
+
+Local service 18766 serves verified final assets, with no allocator probe exports.
+Flight/roam preparation takes 27.32/11.32s and settlement 2.36/3.78s, with terrain
+publication and zero sampled blanks/missing coverage. Endpoints meet the imagery
+target; the flight start is terrain-budget limited. Camera-to-submit P95 under
+software GL is 350.5/104.4ms. Oblique preparation fails at 30.01s before motion:
+all target images are ready, handoff is presented, and partition/GPU/request
+queues are idle, but 50,302 regions and 134 selected textures yield 2.932px rather
+than 1.25px. Terrain/texture budgets limit quality; accounted memory is
+176,075,888/176,160,768 bytes, including 2,745,600 retired bytes. These live runs
+have different worksets and are not controlled speed comparisons. Test-owned
+resources are closed, the manual service stays running, and server 49 is unchanged.
+Image/GPU residency, retirement ownership, quality allocation and full P0–P4
+acceptance remain open.

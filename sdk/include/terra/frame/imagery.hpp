@@ -82,14 +82,16 @@ class imagery_controller {
   imagery_controller(const imagery_controller&) = delete;
   imagery_controller& operator=(const imagery_controller&) = delete;
   void clear();
-  bool begin(const std::vector<imagery_surface>& surfaces,
+  // Own the measurement snapshot. Callers retaining their input pass an lvalue;
+  // adapters with a converted snapshot transfer it without another region copy.
+  bool begin(std::vector<imagery_surface> surfaces,
              const imagery_budget& budget);
   imagery_cut update_step(std::size_t maximum_changes,
                           std::size_t maximum_priorities,
                           double maximum_milliseconds);
   bool accept_cut(const std::vector<imagery::node_key>& tiles,
                   std::uint64_t admission_revision);
-  imagery_cut plan(const std::vector<imagery_surface>& surfaces,
+  imagery_cut plan(std::vector<imagery_surface> surfaces,
                    const imagery_budget& budget);
 
  private:
