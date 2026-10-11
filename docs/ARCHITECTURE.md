@@ -3144,3 +3144,79 @@ these runs, so this is not a controlled performance comparison. Imagery reached
 ready was false. Accounted memory peaked at 176,160,059 of 176,160,768 bytes;
 unmanaged allocations remain additional. These limits, full pixel continuity,
 true walking and device/long-run acceptance remain part of the active plan.
+
+
+## Request-owned terrain capacity exchange (2026-10-11)
+
+The default 16 MiB terrain GPU work allowance fits 391 64-dimensional fragments
+at 42,900 bytes of position/UV per fragment, including sixteen persistent root
+fragments. An offline 1280×879, 45-degree global view needs 559–581 fragments to
+meet 1.25px across the tested approach histories. This is a real work/capacity
+limit, separate from the allocation defect fixed here. These are projected
+terrain sampling errors, not DEM height residuals or imagery pixel errors.
+
+Previously, ordinary coarsening only removed errors below 0.75 of the requested
+threshold; capacity reclaim ran only after the budget shrank. Completed dependency
+splits stayed protected until the camera changed. A full model could therefore
+retain less useful detail while a higher-error visible leaf remained blocked.
+At a 196-fragment allowance, an oblique approach left 9.56px maximum error at a
+view which a cold model covered to 2.55px. Increasing cache size or changing the
+requested threshold would mask that history dependence.
+
+`cylindrical_lod_controller` now exchanges legal coarsenable closures in increasing
+projected-error order when current refinement cannot fit. The candidate's own
+error and any unfinished request it protects must both be below 0.75 of the
+requesting diamond's error. The active dependency path cannot be reclaimed.
+Existing CBDAM topology, sibling/parent constraints and complete-cut publication
+remain authoritative; there is no arbitrary leaf eviction or alternate terrain
+model. A completed split releases its request-owned dependency protection.
+Camera/capacity changes reset those transient request relationships.
+
+Coarsening victims also retain the requesting diamond's identity. They cannot
+immediately consume the newly freed space before that request completes, becomes
+invalid or is superseded by more urgent demand. The first prototype without this
+ownership oscillated at 64 fragments after a Paris-to-Beijing approach; the
+failure trace is retained, and the regression exercises that route with one
+mutation per step. An exchange yields after its coarsening step; subsequent
+steps complete the requesting split. Priority updates and all topology mutations
+remain counted, and a clock-expired scan remains resumable rather than being
+incorrectly parked as a stable capacity-limited cut. Victim traversal retains a
+cursor until its ordering changes. Stable unchanged limited cuts still avoid
+busy retries.
+
+The deterministic budget regression covers four approach paths, 64/196-fragment
+limits, three return trips, one-mutation/three-priority slices, delayed records,
+failed records and same-view recovery, complete coverage and ten unchanged idle
+steps. The offline five-path comparison reduces the 196-fragment maximum error
+to 2.55–2.65px; 391 fragments still yield 1.50–1.61px. Unlimited comparison results
+remain 1.24753px. Exact cold/moved topology equality is deliberately not required
+because hysteresis preserves useful retained work. Evidence is under
+`viewer_verify_output/terrain_budget_20261011/`.
+
+This fixes allocation within the existing allowance. It does not prove a global
+optimal cut, remove the physical allowance, establish height accuracy, or make
+every native loop a hard time slice. Resource synchronization and request-owner
+map processing still depend on bounded model size. High-altitude geometry cost,
+shared-boundary groups, derived allocations, real walking and device acceptance
+remain active work.
+
+
+Final validation rebuilt the complete CMake/desktop baseline and Wasm, passed the
+SDK release gate, 184 globe checks in 192.688s and 26 planar checks in 1.088s with
+no compiler warnings. Wasm is 188,174 bytes, ABI 17, SHA-256
+`ffea85869084980d9ba41e1518e160c3ba542f947a75d27a404f2937a252d8b9`.
+The unchanged 512 KiB core package limit has only 1,635 bytes remaining
+(522,653 bytes used). Future packaging changes must respect that narrow margin.
+Service 18766 was rebuilt/restarted with matching browser/Worker/Wasm assets.
+Control-plane evidence shows no remaining test containers, automation, profiles
+or display; manual service PID 2492964 remains active with linger enabled.
+
+The bounded Tianditu replay recorded zero sampled blank/missing states and zero
+destination, transfer or mesh-admission refusals. Roam/flight/oblique published
+16/5/13 terrain cuts, with camera-to-submit P95 of 42.0/94.9/47.4ms. Different
+completed workloads prevent a controlled speed comparison with the preceding
+run. Imagery reached 1.147px after 15.071s stopped; terrain still reported
+`terrain-budget` and overall `ready=false`. Accounted peak was 176,158,810 of
+176,160,768 bytes without over-budget charges, excluding unmanaged allocations.
+The final screenshot has globe coverage, but neither one image nor sampled
+coverage proves continuous pixel quality or industrial frame-rate acceptance.

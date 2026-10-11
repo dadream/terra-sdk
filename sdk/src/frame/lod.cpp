@@ -610,7 +610,15 @@ struct cylindrical_lod_controller::implementation {
   // than the level-first order used by normal threshold coarsening.
   std::set<candidate, refine_less> reclaimable_coarsenings;
   std::set<resource_key> dirty_nodes;
-  std::set<resource_key> refinement_protected;
+  // A split is protected on behalf of an unfinished requesting diamond, not
+  // forever for this camera. Completed requests release their dependency pins.
+  std::map<resource_key, resource_key> refinement_protected;
+  // Coarsening is one side of a capacity exchange. Do not immediately refine
+  // its victims again before the requesting split has consumed the freed room.
+  std::map<resource_key, resource_key> coarsening_requests;
+  bool reclaim_cursor_valid = false;
+  resource_key reclaim_goal;
+  candidate reclaim_after;
   resource_index indexed_resources;
   bool resources_initialized = false;
   std::uint64_t resource_revision = 0U;
@@ -646,6 +654,8 @@ struct cylindrical_lod_controller::implementation {
     admitted_splits = 0U;
     dirty_nodes.clear();
     refinement_protected.clear();
+    coarsening_requests.clear();
+    reclaim_cursor_valid = false;
     indexed_resources = resource_index();
     resources_initialized = false;
     resource_revision = 0U;
@@ -724,7 +734,8 @@ struct cylindrical_lod_controller::implementation {
         patch.priority > evaluated_threshold && patch.level < maximum_level) {
       const candidate key = make_candidate(patch, evaluated_threshold);
       desired_refinements.insert(key);
-      if (!indexed_resources.detail_unavailable(patch.level, patch.id) &&
+      if (!refinement_deferred({patch.level, patch.id}, {patch.level, patch.id}) &&
+          !indexed_resources.detail_unavailable(patch.level, patch.id) &&
           (indexed_resources.detail_available(patch.level, patch.id) ||
            (patch.level > 0U && ((!state.has_fragment[0U] && valid_fragment(state.diamond, 0U)) ||
                                (!state.has_fragment[1U] && valid_fragment(state.diamond, 1U))))) &&
@@ -732,11 +743,10 @@ struct cylindrical_lod_controller::implementation {
         ready_refinements.insert(key);
       }
     }
-    if (!state.leaf &&
-        refinement_protected.count(resource_key(patch.level, patch.id)) == 0U &&
-        can_coarsen(patch.level, state)) {
+    if (!state.leaf && can_coarsen(patch.level, state)) {
       reclaimable_coarsenings.insert(make_reclaim_candidate(patch));
-      if (patch.priority < evaluated_threshold * 0.75F) {
+      if (patch.priority < evaluated_threshold * 0.75F &&
+          protected_priority({patch.level, patch.id}) == 0.0F) {
         ready_coarsenings.insert(
             make_candidate(patch, evaluated_threshold * 0.75F));
       }
@@ -761,6 +771,7 @@ struct cylindrical_lod_controller::implementation {
   }
 
   void refresh_node(const resource_key& key, const selection_context& view) {
+    reclaim_cursor_valid = false;
     const auto previous = evaluated_patches.find(key);
     if (previous != evaluated_patches.end()) {
       erase_candidates(previous->second);
@@ -777,6 +788,7 @@ struct cylindrical_lod_controller::implementation {
     const lod_patch patch = priority(key.first, found->second, view);
     account_node(found->second, patch.visible);
     evaluated_patches[key] = patch;
+    if (request_priority(key) == 0.0F) release_refinement_request(key);
     classify(patch, found->second);
   }
 
@@ -818,6 +830,8 @@ struct cylindrical_lod_controller::implementation {
     // A full scan includes any mutations left by the previous step.
     dirty_nodes.clear();
     refinement_protected.clear();
+    coarsening_requests.clear();
+    reclaim_cursor_valid = false;
   }
 
   void synchronize_resources(const lod_resource_state& resources) {
@@ -825,6 +839,7 @@ struct cylindrical_lod_controller::implementation {
         resources.revision == resource_revision && resources.height_revision == height_revision) {
       return;
     }
+    reclaim_cursor_valid = false;
     resource_index next(resources);
     std::set<resource_key> changed;
     const auto collect_changed = [&changed](
@@ -882,6 +897,7 @@ struct cylindrical_lod_controller::implementation {
     // Data arrival changes readiness, not projected error. Do not rescan the
     // model or invalidate mesh resources just because a record arrived.
     for (const resource_key& key : changed) {
+      if (indexed_resources.detail_unavailable(key.first, key.second)) release_refinement_request(key);
       const auto cached = evaluated_patches.find(key);
       if (cached == evaluated_patches.end() || key.first >= levels.size()) {
         continue;
@@ -917,9 +933,47 @@ struct cylindrical_lod_controller::implementation {
     return true;
   }
 
-  bool coarsen(std::size_t level, const core::grid_point& id) {
+  float request_priority(const resource_key& request) const {
+    if (request.first >= levels.size()) return 0.0F;
+    const auto state = levels[request.first].find(request.second);
+    const auto patch = evaluated_patches.find(request);
+    return state != levels[request.first].end() && state->second.leaf &&
+        patch != evaluated_patches.end() && patch->second.visible &&
+        patch->second.priority > evaluated_threshold &&
+        !indexed_resources.detail_unavailable(request.first, request.second)
+        ? patch->second.priority : 0.0F;
+  }
+
+  float protected_priority(const resource_key& key) const {
+    const auto guard = refinement_protected.find(key);
+    return guard == refinement_protected.end() ? 0.0F : request_priority(guard->second);
+  }
+
+  bool refinement_deferred(const resource_key& key, const resource_key& request) const {
+    const auto found = coarsening_requests.find(key);
+    return found != coarsening_requests.end() && found->second != request &&
+        request_priority(found->second) > 0.0F &&
+        request_priority(found->second) >= request_priority(request);
+  }
+
+  void release_refinement_request(const resource_key& request) {
+    for (auto it = refinement_protected.begin(); it != refinement_protected.end();) {
+      if (it->second == request) {
+        dirty_nodes.insert(it->first);
+        it = refinement_protected.erase(it);
+      } else ++it;
+    }
+    for (auto it = coarsening_requests.begin(); it != coarsening_requests.end();) {
+      if (it->second == request) {
+        dirty_nodes.insert(it->first);
+        it = coarsening_requests.erase(it);
+      } else ++it;
+    }
+  }
+
+  bool coarsen(std::size_t level, const core::grid_point& id, bool capacity = false) {
     if (level >= levels.size() ||
-        refinement_protected.count(resource_key(level, id)) != 0U) {
+        (!capacity && protected_priority({level, id}) > 0.0F)) {
       return false;
     }
     level_map::iterator parent = levels[level].find(id);
@@ -958,32 +1012,79 @@ struct cylindrical_lod_controller::implementation {
             evaluated_patches.erase(cached);
           }
           levels[level + 1U].erase(found);
+          refinement_protected.erase({level + 1U, child.id()});
+          coarsening_requests.erase({level + 1U, child.id()});
+          release_refinement_request({level + 1U, child.id()});
           --node_count;
         }
       }
     }
     parent = levels[level].find(id);
     parent->second.leaf = true;
+    refinement_protected.erase({level, id});
+    reclaim_cursor_valid = false;
     account_mutation(level, parent->second);
     dirty_node_and_parents(level, id);
     return true;
+  }
+
+  using refinement_path = std::array<core::grid_point, 41>;
+
+  bool reclaim_for_refinement(const resource_key& request, std::size_t active_level,
+                              const refinement_path& path, std::size_t& changes,
+                              const step_clock& clock) {
+    const auto goal = evaluated_patches.find(request);
+    if (goal == evaluated_patches.end()) return false;
+    const float maximum_loss = goal->second.priority * 0.75F;
+    auto it = reclaim_cursor_valid && reclaim_goal == request
+        ? reclaimable_coarsenings.upper_bound(reclaim_after) : reclaimable_coarsenings.begin();
+    while (it != reclaimable_coarsenings.end()) {
+      if (clock.expired()) return false;
+      const candidate victim = *it++;
+      reclaim_goal = request; reclaim_after = victim; reclaim_cursor_valid = true;
+      const auto found = evaluated_patches.find({victim.level, victim.id});
+      if (found == evaluated_patches.end()) continue;
+      // Heap order is increasing own error; unfinished requests can only raise
+      // that loss. Hysteresis prevents swapping similar detail back and forth.
+      if (!(found->second.priority < maximum_loss)) break;
+      if (!(protected_priority({victim.level, victim.id}) < maximum_loss)) continue;
+      if (victim.level + 1U >= active_level && victim.level + 1U <= request.first) {
+        const auto child = levels[victim.level + 1U].find(path[victim.level + 1U]);
+        if (child != levels[victim.level + 1U].end()) {
+          bool dependency = false;
+          for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
+            dependency = dependency || (valid_fragment(child->second.diamond, fragment) &&
+                child->second.diamond.parent_id(fragment) == victim.id);
+          }
+          if (dependency) continue;
+        }
+      }
+      if (!coarsen(victim.level, victim.id, true)) continue;
+      coarsening_requests[{victim.level, victim.id}] = request;
+      ++changes;
+      return true;
+    }
+    reclaim_cursor_valid = false;
+    return false;
   }
 
   bool refine(std::size_t level, const core::grid_point& id,
               const resource_index& resources,
               std::size_t& change_count,
               std::size_t maximum_change_count,
-              const step_clock& clock) {
+              const step_clock& clock, const resource_key& request,
+              refinement_path& path, bool& reclaimed) {
     if (level >= maximum_level || level >= levels.size() ||
         change_count >= maximum_change_count ||
         clock.expired() ||
-        resources.detail_unavailable(level, id)) {
+        resources.detail_unavailable(level, id) || refinement_deferred({level, id}, request)) {
       return false;
     }
     level_map::iterator current = levels[level].find(id);
     if (current == levels[level].end() || !current->second.leaf) {
       return false;
     }
+    path[level] = id;
     if (level == 0U && !resources.root_available(id)) {
       return false;
     }
@@ -995,8 +1096,11 @@ struct cylindrical_lod_controller::implementation {
             valid_fragment(current->second.diamond, fragment)) {
           const core::grid_point parent_id =
               current->second.diamond.parent_id(fragment);
-          static_cast<void>(refine(level - 1U, parent_id, resources,
-                                   change_count, maximum_change_count, clock));
+          const bool ready = refine(level - 1U, parent_id, resources,
+              change_count, maximum_change_count, clock, request, path, reclaimed);
+          // Preserve one unresolved dependency path. Completing a different
+          // branch must not reclaim the first branch while its data is pending.
+          if (!ready) return false;
         }
       }
     }
@@ -1024,6 +1128,7 @@ struct cylindrical_lod_controller::implementation {
         (split_capacity && admitted_splits + 1U > split_capacity) ||
         (visible_fragment_capacity && admitted_visible_fragments + extra_visible > visible_fragment_capacity)) {
       admission_limited = true;
+      reclaimed = reclaim_for_refinement(request, level, path, change_count, clock);
       return false;
     }
     const core::grid_diamond parent_diamond =
@@ -1069,11 +1174,12 @@ struct cylindrical_lod_controller::implementation {
       }
     }
     ++change_count;
-    // A bounded step may stop after splitting a dependency but before the
-    // requesting diamond. Keep these splits for this view: coarsening them
-    // on the next step would repeatedly undo the same dependency closure.
-    // A camera/threshold change releases the protection for a new plan.
-    refinement_protected.emplace(level, id);
+    // Bounded work may stop between a dependency and its requesting split.
+    // The request owns those pins until it completes or ceases to be demand.
+    refinement_protected[{level, id}] = request;
+    coarsening_requests.erase({level, id});
+    release_refinement_request({level, id});
+    reclaim_cursor_valid = false;
     dirty_node_and_parents(level, id);
     return true;
   }
@@ -1341,8 +1447,11 @@ struct cylindrical_lod_controller::implementation {
     const bool capacity_changed = previous_capacity != admission_node_count ||
         previous_fragments != visible_fragment_capacity || previous_splits != split_capacity;
     if (capacity_changed) {
-      dirty_nodes.insert(refinement_protected.begin(), refinement_protected.end());
+      for (const auto& guard : refinement_protected) dirty_nodes.insert(guard.first);
       refinement_protected.clear();
+      for (const auto& waiting : coarsening_requests) dirty_nodes.insert(waiting.first);
+      coarsening_requests.clear();
+      reclaim_cursor_valid = false;
     }
     if (!same_view(threshold, camera)) {
       start_priority_scan(threshold, camera);
@@ -1396,19 +1505,22 @@ struct cylindrical_lod_controller::implementation {
       if (reclaimable_coarsenings.empty()) break;
       const auto victim = *reclaimable_coarsenings.begin();
       reclaimable_coarsenings.erase(reclaimable_coarsenings.begin());
-      if (!coarsen(victim.level, victim.id)) continue;
+      if (!coarsen(victim.level, victim.id, true)) continue;
       ++changes;
       admission_limited = true;
       if (!flush_priorities(view, budget, clock, priority_updates))
         return with_capacity(retained_cut(changes, priority_updates));
     }
     std::vector<candidate> blocked;
+    bool reclaimed_for_refinement = false;
     while (!ready_refinements.empty() &&
            changes < budget.maximum_change_count && !clock.expired()) {
       const candidate next = *ready_refinements.begin();
       ready_refinements.erase(ready_refinements.begin());
+      refinement_path path{};
       if (!refine(next.level, next.id, indexed_resources, changes,
-                  budget.maximum_change_count, clock)) {
+                  budget.maximum_change_count, clock, {next.level, next.id},
+                  path, reclaimed_for_refinement)) {
         blocked.push_back(next);
       }
       if (!flush_priorities(view, budget, clock, priority_updates)) {
@@ -1419,6 +1531,7 @@ struct cylindrical_lod_controller::implementation {
         }
         return with_capacity(retained_cut(changes, priority_updates));
       }
+      if (reclaimed_for_refinement) break;
     }
     for (const candidate& waiting : blocked) {
       const resource_key key(waiting.level, waiting.id);
@@ -1438,11 +1551,10 @@ struct cylindrical_lod_controller::implementation {
     published_cut.feasible_threshold = threshold;
     published_cut.limited_by_capacity = admission_limited;
     published_cut.node_count = node_count;
-    if (admission_limited && changes == 0U) published_cut.converged = true;
-    published_cut.budget_exhausted = clock.expired() ||
+    if (admission_limited && changes == 0U && !clock.expired()) published_cut.converged = true;
+    published_cut.budget_exhausted = clock.expired() || reclaimed_for_refinement ||
         ((!ready_coarsenings.empty() || !ready_refinements.empty()) &&
          changes >= budget.maximum_change_count);
-    if (admission_limited && changes == 0U) published_cut.budget_exhausted = false;
     if (published_cut.budget_exhausted) {
       published_cut.converged = false;
     }

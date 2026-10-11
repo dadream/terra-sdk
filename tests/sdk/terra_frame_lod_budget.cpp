@@ -22,25 +22,30 @@ void require(bool condition, const char* message) {
 struct resources {
   std::set<resource_key> roots;
   std::set<resource_key> details;
+  std::set<resource_key> failed;
   terra::frame::lod_resource_state state;
 
-  bool receive(const terra::frame::lod_cut& cut) {
+  bool receive(const terra::frame::lod_cut& cut, bool reject_details = false) {
     bool changed = false;
     for (const auto& request : cut.record_requests) {
       const resource_key key(request.patch.level, request.patch.id);
+      if (failed.count(key) && request.kind == terra::frame::lod_record_kind::detail) continue;
       changed = (request.kind == terra::frame::lod_record_kind::root
-          ? roots.insert(key).second : details.insert(key).second) || changed;
+          ? roots.insert(key).second
+          : (details.count(key) ? false : (reject_details ? failed : details).insert(key).second)) || changed;
     }
     if (changed) {
       ++state.revision;
       state.available_roots.clear();
       state.available_details.clear();
+      state.unavailable_details.clear();
       for (const auto& key : roots) {
         state.available_roots.push_back({key.first, key.second});
       }
       for (const auto& key : details) {
         state.available_details.push_back({key.first, key.second});
       }
+      for (const auto& key : failed) state.unavailable_details.push_back({key.first, key.second});
     }
     return changed;
   }
@@ -56,11 +61,18 @@ std::set<resource_key> visible_keys(const terra::frame::lod_cut& cut) {
   return result;
 }
 
+float maximum_visible_error(const terra::frame::lod_cut& cut) {
+  float result = 0.0F;
+  for (const auto& patch : cut.patches) if (patch.visible) result = std::max(result, patch.priority);
+  return result;
+}
+
 terra::frame::lod_cut settle(terra::frame::cylindrical_lod_controller& model,
                             float threshold,
                             const terra::frame::camera_snapshot& camera,
                             resources& data,
-                            const terra::frame::lod_update_budget& budget) {
+                            const terra::frame::lod_update_budget& budget,
+                            bool reject_details = false) {
   for (std::size_t step = 0U; step < 20000U; ++step) {
     const auto cut = model.update_step(threshold, camera, data.state, budget);
     require(cut.complete, "a bounded step lost the complete display cut");
@@ -72,7 +84,7 @@ terra::frame::lod_cut settle(terra::frame::cylindrical_lod_controller& model,
                            cut.leaf_count_by_level.end(), std::size_t(0U)) ==
                 cut.patches.size(),
             "a partial step published mismatched leaf accounting");
-    const bool received = data.receive(cut);
+    const bool received = data.receive(cut, reject_details);
     if (cut.converged && !received) {
       return cut;
     }
@@ -234,6 +246,95 @@ int main() {
             "same-view capacity reclamation stalled or lost split accounting");
     if (round % 2U == 0U) require(cut.node_count > 96U,
         "restored capacity did not resume the retained fine demand");
+  }
+
+  // A full cache must exchange low-value closures for current demand. An
+  // oblique visit used to leave a 9.56px fragment at a view that a cold model
+  // covered to 2.55px with the same 196-fragment budget. Exact topology need
+  // not match: hysteresis deliberately retains useful previously refined data.
+  const double pi = 3.14159265358979323846;
+  const float exchange_threshold = static_cast<float>(1.25 / 879.0 * 2.0 * std::tan(pi / 8.0));
+  struct viewpoint { double longitude, latitude, distance, tilt; };
+  const viewpoint destination{116.5623, 40.74863, radius * 1.5, 0.0};
+  const viewpoint approaches[] = {{116.5623, 40.74863, 12000.0, 30.0},
+      {2.35, 48.86, 95670.0, 45.0}, {116.5623, 40.74863, 9567.0, 76.3},
+      {-120.0, 0.0, radius * 1.5, 0.0}};
+  for (std::size_t limit : {64U, 196U}) {
+    terra::frame::globe_camera exchange_camera(radius, 1280, 879, pi / 4.0);
+    const auto move = [&](const viewpoint& value) {
+      require(exchange_camera.set_target_degrees(value.longitude, value.latitude), "invalid exchange target");
+      exchange_camera.set_distance(value.distance);
+      exchange_camera.set_tilt_radians(-value.tilt * pi / 180.0);
+    };
+    terra::frame::lod_update_budget exchange_budget;
+    exchange_budget.maximum_elapsed_milliseconds = 0.0;
+    exchange_budget.maximum_change_count = 16U;
+    exchange_budget.maximum_node_count = 1819U;
+    exchange_budget.maximum_visible_fragment_count = limit;
+    exchange_budget.maximum_split_count = 976U;
+    terra::frame::cylindrical_lod_controller fresh;
+    fresh.configure(radius, 64U, 30U, 65536U);
+    resources fresh_data;
+    move(destination);
+    const auto reference_cut = settle(fresh, exchange_threshold, exchange_camera.snapshot(), fresh_data, exchange_budget);
+    for (const auto& approach : approaches) {
+      terra::frame::cylindrical_lod_controller moving_model;
+      moving_model.configure(radius, 64U, 30U, 65536U);
+      resources moving_data;
+      for (std::size_t round = 0U; round < 3U; ++round) {
+        // A one-change step can stop between coarsening and the requesting
+        // split. Its victim must not immediately consume the same room again.
+        exchange_budget.maximum_change_count = round == 1U ? 1U : 16U;
+        exchange_budget.maximum_priority_update_count = round == 1U ? 3U : 256U;
+        move(approach);
+        settle(moving_model, exchange_threshold, exchange_camera.snapshot(), moving_data, exchange_budget);
+        move(destination);
+        const auto arrived = settle(moving_model, exchange_threshold, exchange_camera.snapshot(), moving_data, exchange_budget);
+        std::size_t fragments = 16U;
+        for (const auto& patch : arrived.patches) if (patch.visible)
+          fragments += std::size_t(patch.has_fragment(0U)) + std::size_t(patch.has_fragment(1U));
+        require(arrived.complete && fragments <= limit && arrived.feasible_threshold == exchange_threshold,
+                "capacity exchange lost coverage, exceeded its budget or changed requested error");
+        require(maximum_visible_error(arrived) <= maximum_visible_error(reference_cut) * 1.2F,
+                "interaction history stranded high-error terrain behind lower-value detail");
+        for (std::size_t idle = 0U; idle < 10U; ++idle) {
+          const auto parked = moving_model.update_step(exchange_threshold, exchange_camera.snapshot(), moving_data.state, exchange_budget);
+          require(parked.converged && parked.change_count == 0U && !parked.budget_exhausted,
+                  "capacity exchange oscillated after a limited cut became stable");
+        }
+      }
+    }
+    // Delayed and failed records must preserve the display cut. Clearing the
+    // failure and delivering data must wake the same camera without increasing
+    // its capacity or resetting the persistent model.
+    terra::frame::cylindrical_lod_controller interrupted;
+    interrupted.configure(radius, 64U, 30U, 65536U);
+    resources interrupted_data;
+    move(destination);
+    settle(interrupted, exchange_threshold, exchange_camera.snapshot(), interrupted_data, exchange_budget);
+    move(approaches[2U]);
+    exchange_budget.maximum_change_count = 1U;
+    exchange_budget.maximum_priority_update_count = 3U;
+    for (std::size_t step = 0U; step < 200U; ++step) {
+      const auto pending = interrupted.update_step(exchange_threshold, exchange_camera.snapshot(), interrupted_data.state, exchange_budget);
+      require(pending.complete && pending.change_count <= 1U && pending.priority_update_count <= 3U,
+              "delayed records lost coverage or escaped the work budget");
+      if (step % 11U == 0U) interrupted_data.receive(pending);
+    }
+    const auto failed = settle(interrupted, exchange_threshold, exchange_camera.snapshot(), interrupted_data, exchange_budget, true);
+    require(!interrupted_data.failed.empty() && failed.complete,
+            "failure fixture did not interrupt the fine demand");
+    const auto details_before_recovery = interrupted_data.details.size();
+    interrupted_data.failed.clear();
+    interrupted_data.state.unavailable_details.clear();
+    ++interrupted_data.state.revision;
+    const auto recovered = settle(interrupted, exchange_threshold, exchange_camera.snapshot(), interrupted_data, exchange_budget);
+    require(recovered.complete && interrupted_data.details.size() > details_before_recovery,
+            "data recovery left dependency protection parked at the same view");
+    move(destination);
+    const auto returned = settle(interrupted, exchange_threshold, exchange_camera.snapshot(), interrupted_data, exchange_budget);
+    require(maximum_visible_error(returned) <= maximum_visible_error(reference_cut) * 1.2F,
+            "failed data permanently stranded terrain capacity after recovery");
   }
   return 0;
 }
