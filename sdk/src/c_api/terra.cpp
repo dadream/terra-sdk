@@ -113,6 +113,7 @@ struct terra_mesh_output {
 struct terra_replacement_input {
   std::shared_ptr<terra_mesh_resource> resource;
   bool after = false;
+  bool retained = false;
 };
 
 struct terra_mesh_target {
@@ -2518,11 +2519,18 @@ terra_status terra_begin_mesh_replacement(terra_context* context, std::uint32_t 
     }
     for (const auto& input : inputs)
       if (!input.resource) return fail(context, TERRA_STATUS_INVALID_STATE, "unowned boundary input");
-    for (std::size_t i = 0U; i < plan.output.mesh_resources.size(); ++i)
-      if (!(plan.output.mesh_resources[i].draw.flags & TERRA_DRAW_FLAG_COVERAGE))
-        inputs.push_back({plan.output.frame_surfaces[i], true});
+    std::size_t member_count = count;
+    for (std::size_t i = 0U; i < plan.output.mesh_resources.size(); ++i) {
+      if (plan.output.mesh_resources[i].draw.flags & TERRA_DRAW_FLAG_COVERAGE) continue;
+      ++member_count;
+      const auto& resource = plan.output.frame_surfaces[i];
+      const auto found = count ? std::lower_bound(before, before + count, resource->id) : before;
+      if (count && found != before + count && *found == resource->id)
+        inputs[found - before].retained = true;
+      else inputs.push_back({resource, true});
+    }
     std::unique_ptr<terra::frame::surface_replacement_plan> work(new terra::frame::surface_replacement_plan(
-        inputs.size(), 3U * context->manifest.patch_dimension,
+        member_count, 3U * context->manifest.patch_dimension,
         context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL));
     plan.replacement_inputs = std::move(inputs);
     plan.replacement = std::move(work);
@@ -2597,7 +2605,10 @@ terra_status terra_step_mesh_replacement(terra_context* context, std::uint32_t i
       std::vector<terra::frame::replacement_point> points;
       const auto status = mesh_boundary(*context, *input.resource, points);
       if (status != TERRA_STATUS_OK) return status;
-      if (!plan.replacement->add(input.resource->id, input.after, std::move(points)))
+      const bool added = input.retained
+          ? plan.replacement->retain(input.resource->id, std::move(points))
+          : plan.replacement->add(input.resource->id, input.after, std::move(points));
+      if (!added)
         return fail(context, TERRA_STATUS_UNSUPPORTED, "invalid CBDAM boundary");
       ++plan.replacement_cursor; ++surfaces;
     }

@@ -954,3 +954,43 @@ All test-owned automation is stopped; the manual background service remains
 running and server 49 is unchanged. Quality/work allocation, heap stability,
 independent hiking/elevation, weak-network and real-device acceptance remain
 open; the overall P0–P4 goal is not complete.
+
+### Share retained terrain boundary inputs (ABI 20 unchanged)
+
+Local replacement proofs sample/store an immutable resource only once when the
+same ID exists in both old and target cuts. Shared edges participate on both
+sides; the proof still contains both memberships and retains neighbour/seam
+dependencies. Changed resources take the full path. Cancellation releases all
+task-owned pages. The conservative full-cut admission bound remains unchanged;
+this introduces no persistent scratch cache. Native C++ packages include the
+new `surface_replacement_plan::retain` method; C ABI 20 and Worker v14 are stable.
+
+Evidence: `viewer_verify_output/retained_boundary_20261012/`. The retained-input
+allocation fixture peaks at 3,521,688 instead of 6,995,096 bytes, with 296,961
+instead of 493,569 operations. Mixed inputs preserve planar and longitude-seam
+groups; cancellation/restart preserves published mesh content. An offline
+old/new Wasm replay retains all 58 complete proofs and resource sets, reducing
+continuation calls from 19,383 to 13,004 and heap peaks from 25,886,720 to
+24,379,392 bytes. These are fixed-workload results, not a device FPS claim.
+
+Full CMake/desktop baseline, native/Wasm parity and reproducibility, source/minified
+contracts, package consumers and 26 public planar checks pass without compiler
+warnings. Wasm is 188,318 bytes; the core is 524,078/524,288 bytes. Full Web release
+still fails: 141/143 recorded checks pass, second-lap heap growth is 327,680 bytes,
+and later sections do not run. No quality, memory plateau or timeout gate was
+relaxed.
+
+Local 18766 serves final assets. Flight/roam pass bounded checks with zero sampled
+blank/missing coverage and 3.21/4.49s settlement; preparation takes 24.89/17.56s.
+Their endpoint imagery errors are 1.090/1.225px. Flight starts terrain-budget
+limited; software-GL camera-to-submit P95 is 329.4/60.8ms. Oblique still fails
+30.02s preparation before motion: the 214-image plan reaches only 1.951px and
+terrain handoff, partitions and images remain pending. Its ready demand images
+increase 144 to 154 during the last 1.9s. All scene samples stay within 512 KiB
+decoded imagery. This does not establish complete oblique quality convergence,
+pixel continuity or a controlled navigation speedup.
+
+Test-owned automation is closed, the manual background service remains running,
+and server 49 is unchanged. Coordinated quality/work admission, native cache and
+heap stability, independent hiking/elevation, weak-network and real-device
+acceptance remain open. The full P0–P4 objective is not complete.

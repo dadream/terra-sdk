@@ -105,6 +105,27 @@ async function main() {
       'A stable update must not allocate new mesh identities')
     budget.maximumMeshBytes = 0
     abi.presentFrame(frame.sequence)
+    // Force the native proof path for an identical cut (the host normally
+    // short-circuits it). Shared boundary storage must still emit both owners,
+    // survive cancellation and leave the published mesh arrays untouched.
+    {
+      const before = require('../../sdk/js/terrain/surface_replacement').surfaceIds(abi.getMeshResources())
+      const plan = abi.prepareMeshFrame(1, budget), payload = abi.meshPayloadBytes()
+      const bytes = abi.replacementWorkBytes(plan.nativePlan, before)
+      const cancelled = abi.replacementSteps(plan.nativePlan, before, bytes)
+      assert.strictEqual(cancelled.next().done, false)
+      cancelled.return()
+      const proof = await abi.createReplacementTask(plan.nativePlan, before, bytes).run()
+      assert.strictEqual(proof.groups.length, before.length)
+      assert.deepStrictEqual(proof.groups.map(g => {
+        assert.deepStrictEqual(g.before, g.after)
+        assert.strictEqual(g.before.length, 1)
+        return g.before[0]
+      }).sort((a,b)=>a-b), before)
+      assert.strictEqual(abi.meshPayloadBytes(), payload)
+      assert.deepStrictEqual(abi.getFrame(), frame)
+      abi.discardMeshPlan(plan.nativePlan)
+    }
     abi.setCamera({ distance: 15000000 - 6378000, tiltRadians: -0.2, yawRadians: 0.5 })
     // Exercise the real Wasm clock import, not just deterministic work limits.
     frame = abi.updateStep(1, Object.assign({}, budget, { maximumElapsedMs: 10 }))

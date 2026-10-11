@@ -4301,3 +4301,62 @@ problem therefore includes quality/capacity allocation and GPU/display progress,
 not just decoded backlog. The software-GL runs do not prove a controlled speedup
 or industrial frame latency. Service 18766 serves final assets, test automation is
 closed, and server 49 is unchanged. P0–P4 remain incomplete.
+
+### Shared immutable inputs in boundary proofs
+
+The C adapter previously sampled and stored every old and target boundary,
+including resources with the same immutable ID on both sides. Local topology
+changes therefore repeated work for the common part of the cut. A common
+resource now supplies one sampled boundary to `surface_replacement_plan::retain`.
+Its edges count on both sides of the comparison; output still emits one before
+and one after member, in the same dependency group. Retained neighbours are not
+removed from the sweep: they can connect changed regions, including across the
+longitude seam. Only identical resource IDs qualify; matching patch coordinates
+or endpoints do not authorize reuse of a changed height/geometry resource.
+
+The task owns all shared edge storage. One output member still consumes one
+bounded step operation, and cancellation destroys the task's pages and input
+holds. There is no persistent scratch pool or extra cache. Admission continues
+to use the conservative complete before/after bound, so this reduces actual
+allocation/work but does not yet reduce reserved boundary credit. C ABI 20 and
+Worker v14 are unchanged; native C++ packages include the added method.
+
+Evidence is in `viewer_verify_output/retained_boundary_20261012/`. Mixed retained
+and changed inputs preserve complete groups under both planar and seam-aware
+comparison. A 256-resource retained fixture reduces observed peak allocation
+from 6,995,096 to 3,521,688 bytes and sweep operations from 493,569 to 296,961;
+no observed task allocation remains after destruction. The former complete-scan
+implementation, given a two-add retain shim only in the test, fails these bounds.
+Wasm also forces the retained path through cancellation/restart and checks both
+memberships and unchanged published arrays. These workspace savings do not by
+themselves prove browser heap plateau, full active-memory accounting, or device
+navigation latency.
+
+An offline old/new Wasm replay of the same CBDAM records and fixed camera path
+preserves all 58 complete replacement proofs and before/after resource sets.
+Native continuation calls fall from 19,383 to 13,004, with heap capacity peaks
+25,886,720/24,379,392 bytes. Its single measured CPU run is 1,018.6/585.1ms; this
+does not establish a device latency distribution. The first attempt overlapped
+the reproducibility build's removal of the Wasm output and failed to read that
+artifact; the preserved failure is infrastructure evidence, not a completed
+comparison. The recorded replay ran after the build finished.
+
+Full CMake/desktop baseline, native/Wasm and source/minified contracts pass with
+no compiler warnings. Full Web remains failed at 141/143 recorded checks: the
+second navigation lap grows Wasm memory by 327,680 bytes and blocks later checks.
+Earlier allocator diagnostics show new native cache entries appearing during
+lap two and corresponding live allocations stabilizing later; those older
+diagnostics are not a current-build plateau pass or proof that all growth is
+benign. The unchanged strict gate remains open.
+
+Local final-Wasm checks pass flight/roam with zero sampled blank/missing coverage
+and 3.21/4.49s post-motion settlement; preparation takes 24.89/17.56s. Flight
+starts terrain-budget limited. Software-GL camera-to-submit P95 is 329.4/60.8ms.
+Oblique fails 30.02s preparation before motion, with terrain handoff, partition
+and image work pending. Its 214-image plan is limited to 1.951px; presentation
+has no final resolved error yet. Ready demand images increase 144 to 154 over
+the last 1.9s. All scenes keep sampled decoded pixels at or below 512 KiB.
+These scene results are not a controlled performance comparison. Local service
+18766 serves final assets; test-owned automation is closed and server 49 is
+unchanged. Coordinated terrain/imagery work admission, heap stability and P0–P4
+acceptance remain open.

@@ -91,8 +91,68 @@ void memory_contract() {
     expect(peak_bytes <= surfaces * point_count * 96U + 65536U);
   }
 }
+void retained_contract() {
+  // Retained surfaces remain in the edge proof. Removing their edges entirely
+  // could disconnect changed neighbours; collapsing the two identical sides
+  // must produce the same complete groups, including the longitude seam.
+  for (const bool globe : {false, true}) for (unsigned mask = 0U; mask < 16U; ++mask) {
+    surface_replacement_plan full(8U, 6U, globe), shared(8U, 6U, globe);
+    std::vector<points> old, next;
+    for (unsigned i = 0U; i < 4U; ++i) {
+      const auto offset = globe && i%2U ? (std::int64_t(4)<<28)-4 : 0;
+      old.push_back(triangle(offset,0,offset+4,0,offset,4));
+      next.push_back(old.back());
+      const bool retained = mask & (1U<<i);
+      if (!retained) for (auto& point : next.back()) point.world[2] = (i+1)*0.1;
+      expect(full.add(i+1U, false, old.back()));
+      expect(retained ? shared.retain(i+1U, old.back()) : shared.add(i+1U, false, old.back()));
+    }
+    for (unsigned i = 0U; i < 4U; ++i) {
+      const bool retained = mask & (1U<<i);
+      const auto id = retained ? i+1U : i+101U;
+      expect(full.add(id, true, next[i]));
+      if (!retained) expect(shared.add(id, true, next[i]));
+    }
+    expect(finish(full) == finish(shared));
+    for (unsigned i = 0U; i < 4U; ++i) if (mask & (1U<<i)) {
+      unsigned before = 0U, after = 0U;
+      for (const auto& member : shared.members()) if (member.resource_id == i+1U)
+        ++(member.after ? after : before);
+      expect(before == 1U && after == 1U);
+    }
+  }
+  surface_replacement_plan too_small(1U,6U,false);
+  expect(!too_small.retain(1U,triangle(0,0,4,0,0,4)) && !too_small.valid());
+
+  using namespace test_allocations;
+  std::size_t peaks[2]{}, work[2]{};
+  for (const bool shared : {false,true}) {
+    live_bytes = peak_bytes = allocations = largest_allocation = 0U; measuring = true;
+    {
+      surface_replacement_plan plan(512U,192U,false);
+      for (std::uint32_t i = 0U; i < 256U; ++i) {
+        points boundary;
+        for (std::int64_t edge = 0; edge < 3; ++edge) for (std::int64_t t = 0; t < 64; ++t) {
+          const auto x = i*128 + (edge == 0 ? t : edge == 1 ? 64-t : 0);
+          const auto y = edge == 0 ? 0 : edge == 1 ? t : 64-t;
+          boundary.push_back({x,y,{{double(x),double(y),0.0}}});
+        }
+        if (shared) expect(plan.retain(i+1U,std::move(boundary)));
+        else expect(plan.add(i+1U,false,boundary) && plan.add(i+1U,true,std::move(boundary)));
+      }
+      while (!plan.step(512U)) work[shared] += plan.last_step_operations();
+      work[shared] += plan.last_step_operations();
+      expect(plan.valid() && plan.members().size() == 512U);
+    }
+    measuring = false; peaks[shared] = peak_bytes;
+    expect(live_bytes == 0U);
+  }
+  std::fprintf(stderr,"retained boundary peak=%zu/%zu operations=%zu/%zu\n",peaks[1],peaks[0],work[1],work[0]);
+  expect(peaks[1]*3U <= peaks[0]*2U && work[1]*3U <= work[0]*2U);
+}
 int main() {
   memory_contract();
+  retained_contract();
   using members = std::vector<terra::frame::replacement_member>;
   const members proof{{0,0,1},{0,0,2},{0,1,3},{1,0,4},{1,1,5},{1,1,6},{2,0,7},{2,1,7}};
   for (unsigned mask = 0U; mask < 4U; ++mask) {

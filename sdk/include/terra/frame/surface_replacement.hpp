@@ -44,12 +44,17 @@ class surface_replacement_plan {
   surface_replacement_plan(const surface_replacement_plan&) = delete;
   surface_replacement_plan& operator=(const surface_replacement_plan&) = delete;
   bool add(std::uint32_t resource_id, bool after, std::vector<replacement_point> points);
+  // One immutable resource is present on both sides. Its edges participate in
+  // both comparisons, but sampling/storage is shared. Output still owns both
+  // memberships, including dependencies through an unchanged neighbour.
+  bool retain(std::uint32_t resource_id, std::vector<replacement_point> points);
   bool step(std::size_t maximum_operations);
   std::size_t last_step_operations() const;
   bool valid() const;
   const std::vector<replacement_member>& members() const;
   std::vector<replacement_member> take_members();
  private:
+  bool add_sides(std::uint32_t resource_id, std::uint8_t sides, std::vector<replacement_point> points);
   struct implementation;
   std::unique_ptr<implementation> impl_;
 };

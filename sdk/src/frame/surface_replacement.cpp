@@ -57,7 +57,7 @@ struct line_edges {
 struct node {
   std::uint32_t id = 0U, parent = 0U, group = UINT32_MAX;
   std::uint8_t rank = 0U;
-  bool after = false;
+  std::uint8_t sides = 0U;
 };
 std::int64_t gcd(std::int64_t a, std::int64_t b) {
   while (b) { const auto next = a % b; a = b; b = next; }
@@ -79,6 +79,8 @@ struct surface_replacement_plan::implementation {
   phase stage = phase::prepare;
   std::uint32_t preparing_edge = UINT32_MAX, group_count = 0U;
   std::size_t cursor = 0U, last_step_operations = 0U;
+  std::size_t member_count = 0U;
+  bool retained_after = false;
   std::int64_t position = 0;
   struct direction_state {
     std::uint32_t first = UINT32_MAX, old_edge = 0U, next_edge = 0U;
@@ -183,8 +185,8 @@ struct surface_replacement_plan::implementation {
           auto& direction = directions[value.direction > 0 ? 1 : 0];
           if (direction.first == UINT32_MAX) direction.first = value.node;
           else join(direction.first, value.node);
-          if (nodes[value.node].after) { direction.next_edge = id; ++direction.next_count; }
-          else { direction.old_edge = id; ++direction.old_count; }
+          if (nodes[value.node].sides & 1U) { direction.old_edge = id; ++direction.old_count; }
+          if (nodes[value.node].sides & 2U) { direction.next_edge = id; ++direction.next_count; }
         } else {
           stage = compatible(position, coordinate(events.front())) ? phase::events : phase::join;
           position = coordinate(events.front()); cursor = 0U;
@@ -198,8 +200,10 @@ struct surface_replacement_plan::implementation {
         if (cursor < nodes.size()) {
           const auto parent = root(static_cast<std::uint32_t>(cursor));
           if (nodes[parent].group == UINT32_MAX) nodes[parent].group = group_count++;
-          const auto& value = nodes[cursor++];
-          output.push_back({nodes[parent].group, value.after ? 1U : 0U, value.id});
+          const auto& value = nodes[cursor];
+          output.push_back({nodes[parent].group, value.sides == 2U || retained_after ? 1U : 0U, value.id});
+          if (value.sides == 3U && !retained_after) retained_after = true;
+          else { retained_after = false; ++cursor; }
         } else complete = true;
         break;
     }
@@ -229,8 +233,18 @@ surface_replacement_plan::surface_replacement_plan(std::size_t surfaces, std::si
 surface_replacement_plan::~surface_replacement_plan() = default;
 
 bool surface_replacement_plan::add(std::uint32_t id, bool after, std::vector<replacement_point> points) {
+  return add_sides(id, after ? 2U : 1U, std::move(points));
+}
+
+bool surface_replacement_plan::retain(std::uint32_t id, std::vector<replacement_point> points) {
+  return add_sides(id, 3U, std::move(points));
+}
+
+bool surface_replacement_plan::add_sides(std::uint32_t id, std::uint8_t sides,
+                                       std::vector<replacement_point> points) {
   auto& state = *impl_;
-  if (!state.valid || state.begun || !id || state.nodes.size() >= state.maximum_surfaces ||
+  const std::size_t members = sides == 3U ? 2U : 1U;
+  if (!state.valid || state.begun || !id || members > state.maximum_surfaces - state.member_count ||
       points.size() < 3U || points.size() > state.maximum_points) return state.valid = false;
   constexpr std::int64_t maximum_coordinate = std::int64_t(4) << 28;
   for (const auto& point : points) {
@@ -250,7 +264,8 @@ bool surface_replacement_plan::add(std::uint32_t id, bool after, std::vector<rep
   if (orientation < 0.0) std::reverse(points.begin(), points.end());
   const auto index = static_cast<std::uint32_t>(state.nodes.size());
   const auto first_edge = static_cast<std::uint32_t>(state.edges.size());
-  state.nodes.push_back({id, index, UINT32_MAX, 0U, after});
+  state.nodes.push_back({id, index, UINT32_MAX, 0U, sides});
+  state.member_count += members;
   for (std::size_t i = 0U; i < points.size(); ++i) {
     const auto& a = points[i]; const auto& b = points[(i + 1U) % points.size()];
     auto dx = b.u - a.u, dy = b.v - a.v;
