@@ -70,6 +70,7 @@ class CaptureRenderer {
 
   setCameraFrame(snapshot) { this.frame = Object.assign({}, this.frame, snapshot) }
   holdCandidate() { return null }
+  discardCandidate() {}
   releaseCandidate() {}
 
   render() {

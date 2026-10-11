@@ -237,3 +237,52 @@ console.log('Producer/destination atomic credit, rollback and in-flight receipts
   assert.strictEqual(ledger.bytes, 0)
 }
 console.log('Atomic cache group admission, reused destinations and producer ownership passed')
+
+// A later immutable plan borrows an existing upload rather than reserving its
+// bytes twice. Completion transfers that borrow to a resident hold atomically.
+for (const outcome of ['commit', 'cancel', 'clear', 'release', 'resize']) {
+  const ledger = new ResourceLedger(18), disposed = []
+  const cache = new ResourceCache({ledger, maximumBytes: 12, dispose: value => disposed.push(value)})
+  const upload = cache.reserve('shared', 6)
+  const requests = new Map([['shared', 6], ['new', 6]])
+  assert.throws(() => cache.reserveBatch(new Map([['shared', 5]]), 0, 'producer'), /size changed/)
+  const group = cache.reserveBatch(requests, 6, 'producer')
+  assert(group && group.valid(), 'Existing production was mistaken for occupied capacity')
+  assert.strictEqual(group.take('shared'), undefined, 'A borrower became a second GPU producer')
+  assert.strictEqual(ledger.bytes, 18)
+  if (outcome === 'commit') {
+    assert(upload.commit('shared'))
+    assert(group.valid(), 'Completing an upload invalidated the prepared successor')
+    assert.strictEqual(ledger.reserve('competitor', 1), null, 'Completion lost the successor destination hold')
+    cache.delete('shared')
+    assert(!group.valid(), 'Source invalidation kept a borrowed destination valid')
+    assert.strictEqual(ledger.bytes, 18, 'Invalidation refunded a borrowed resident before its release')
+    assert.deepStrictEqual(disposed, [])
+  } else if (outcome === 'cancel') {
+    upload.cancel()
+    assert(!group.valid(), 'Cancelled production left a valid destination')
+    const replacement = cache.reserve('shared', 6)
+    assert(replacement && !group.valid(), 'Reusing a key resurrected the cancelled borrow')
+    replacement.cancel()
+  } else if (outcome === 'clear') {
+    cache.clear()
+    assert(!group.valid())
+    assert.strictEqual(ledger.bytes, 6, 'Cache clearing refunded unrelated CPU production')
+  } else if (outcome === 'resize') {
+    assert(upload.resize(5))
+    assert(!group.valid(), 'Changing immutable output size preserved admission')
+    upload.cancel()
+  }
+  group.release(); group.release(); group.credit.release()
+  if (outcome === 'release') {
+    assert(upload.valid(), 'Cancelling a successor cancelled the original producer')
+    assert.strictEqual(ledger.bytes, 6)
+    upload.commit('shared')
+    const other = ledger.reserve('competitor', 18)
+    assert(other, 'An abandoned borrow pinned the completed resource')
+    other.release()
+  }
+  cache.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+console.log('Shared immutable destinations, completion holds, cancellation and invalidation passed')

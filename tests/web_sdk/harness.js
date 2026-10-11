@@ -668,7 +668,12 @@
       check('candidate_hold_pixels',token && renderer.displaySurface===mixed && !receipts.includes(3) &&
         pixel(96,96).every((v,i)=>v===frozenLower[i]) && pixel(160,160).every((v,i)=>v===frozenUpper[i]),
         'Holding preparation preserved the actually submitted mixed display')
-      renderer.releaseCandidate(token, true)
+      renderer.discardCandidate(token)
+      check('candidate_retirement_before_admission', renderer.heldCandidate === token &&
+        renderer.uploadQueue.length === 0 && !renderer.geometryPinnedKeys.has('mesh:6') &&
+        renderer.displaySurface === mixed && !receipts.includes(3),
+        'CPU retirement surrendered queued GPU destinations before successor admission while retaining the submitted cut')
+      renderer.releaseCandidate(token)
       await renderForReadback(renderer)
       check('candidate_refusal_pixels',!renderer.heldCandidate && !receipts.includes(3) &&
         renderer.current.meshResources.has(5) && renderer.current.meshResources.has(4) &&

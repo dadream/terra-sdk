@@ -475,7 +475,7 @@ class TerraGlobeRuntime {
       ((canvas, options) => new TerraWebGlRenderer(canvas, options))
     this.renderer = rendererFactory(this.canvas, rendererOptions)
     const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render',
-      'holdCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs', 'stats', 'destroy']
+      'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs', 'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
       `Terra renderer is missing ${name}`))
@@ -1483,7 +1483,6 @@ class TerraGlobeRuntime {
     }
     const candidate = this.meshFrames.candidate
     let held = null
-    let discarded = false
     if (candidate && (candidate.frame.coverageComplete !== false ||
         this.presentingSequence === candidate.frame.sequence)) {
       this.refreshPending = true
@@ -1514,8 +1513,10 @@ class TerraGlobeRuntime {
         if (this.abi.isWorker) await this.abi.discardFrame(candidate.frame.sequence)
         if (this.destroyed || owner !== this.abi) return
         this.meshFrames.discard(candidate.frame.sequence)
-        discarded = true
-        if (held) ++this.supersededCandidateCount
+        if (held) {
+          this.renderer.discardCandidate(held)
+          ++this.supersededCandidateCount
+        }
         if (this.destroyed) return
         if (this.paused) { this.refreshPending = true; return }
       }
@@ -1620,7 +1621,7 @@ class TerraGlobeRuntime {
       }
       this.publishState()
     } finally {
-      if (held) this.renderer.releaseCandidate(held, discarded)
+      if (held) this.renderer.releaseCandidate(held)
       this.refreshing = false
       this.retryMeshCapacity()
       if (this.imageryRefreshPending) this.refreshImagery()

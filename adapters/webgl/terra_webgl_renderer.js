@@ -1784,31 +1784,38 @@ class TerraWebGlRenderer {
     if (this.heldCandidate || this.paused || this.contextLost || !this.current ||
         this.current.frame.sequence !== sequence || !display ||
         this.lastSubmittedSurface !== display.current) return null
-    const token = {current: this.current, draws: display.current.draws, surface: display}
+    const token = {draws: display.current.draws, surface: display, discarded: false}
     this.heldCandidate = token
     this.clearReplacement()
     return token
   }
 
-  releaseCandidate(token, discarded = false) {
+  discardCandidate(token) {
+    if (this.heldCandidate !== token || token.discarded) return
+    // CPU owners have acknowledged the mixed display and discarded the rest.
+    // Surrender queued destinations BEFORE admitting its successor: a paused
+    // upload must not reject a new reservation for the same immutable mesh.
+    // Submitted work keeps its own input/credit until its completion callback.
+    token.discarded = true
+    const surface = token.surface
+    this.current = Object.assign({}, surface.current, {frame: this.current.frame,
+      updateState: null, selectionCurrent: false, imageryPlan: {
+        draws: surface.renderDraws, levels: this.imageryLevels,
+        quality: Object.assign({}, surface.quality, {planningComplete: false})}})
+    this.handoff.clear()
+    this.partitionGeneration += 1
+    this.clearPartitionWork()
+    this.clearGeometryUploads()
+    this.updateGeometryPins()
+    this.rebuildImageryDraws()
+  }
+
+  releaseCandidate(token) {
     if (this.heldCandidate !== token) return
     this.heldCandidate = null
-    if (discarded) {
-      // Publication can fail after CPU owners discard the old candidate. Only
-      // the acknowledged mixed display may survive that transaction, including
-      // context restoration. Never resume uploads/promotions of its remainder.
-      const surface = token.surface
-      this.current = Object.assign({}, surface.current, {frame: this.current.frame,
-        updateState: null, selectionCurrent: false, imageryPlan: {
-          draws: surface.renderDraws, levels: this.imageryLevels,
-          quality: Object.assign({}, surface.quality, {planningComplete: false})}})
-      this.handoff.clear()
-      this.partitionGeneration += 1
-      this.clearPartitionWork()
-      this.enqueueGeometry(this.current.draws)
-      this.updateGeometryPins()
-      this.rebuildImageryDraws()
-    }
+    // A failed successor resumes only the acknowledged display. Retention
+    // failure leaves the original candidate and all of its work unchanged.
+    if (token.discarded) this.enqueueGeometry(this.current.draws)
     this.requestRender()
   }
 
@@ -2205,8 +2212,11 @@ class TerraWebGlRenderer {
       if (restored) this.restoringPresentation = false
       else this.presentedTextures.forEach((tile, key) => nextPresentedTextures.set(key, tile))
     }
+    const wasTransitioning = this.presentation.active > 0
     this.presentation.endFrame()
-    if (this.presentation.active) this.requestRender()
+    // Promotion was checked before this frame advanced the last blend. Revisit
+    // it once after completion; resident imagery may produce no further event.
+    if (this.presentation.active || wasTransitioning && surface.current !== current) this.requestRender()
     this.presentedTextures = nextPresentedTextures
     if (changedPresentation) {
       this.textures.sync(this.geometryCoverageDraws.concat(this.renderDraws),

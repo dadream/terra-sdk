@@ -257,7 +257,7 @@ async function main() {
             this.frames.push({ frame: this.current, selectionFrame: frame, draws, resources, presentation, updateState })
           },
           setCameraFrame(snapshot) { this.previews.push(snapshot) },
-          holdCandidate() { return null }, releaseCandidate() {},
+          holdCandidate() { return null }, discardCandidate() {}, releaseCandidate() {},
           render() { if (!this.hold && this.current && this.current.coverageComplete) options.onPresented(this.current.sequence) },
           stats: () => ({}), destroy() {}
         }

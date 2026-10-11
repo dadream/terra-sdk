@@ -164,6 +164,7 @@ class FakeRenderer {
     return credit && {credit, valid: () => true, release() {}}
   }
   holdCandidate() { return null }
+  discardCandidate() {}
   releaseCandidate() {}
   constructor(options) {
     this.options = options
@@ -620,8 +621,12 @@ async function testCandidateReplacement() {
     return renderer.held
   }
   const releases = []
-  renderer.releaseCandidate = (token, discarded) => {
-    releases.push(discarded)
+  renderer.discardCandidate = token => {
+    assert.strictEqual(runtime.meshFrames.candidate, null, 'Renderer retired before CPU discard')
+    token.discarded = true
+  }
+  renderer.releaseCandidate = token => {
+    releases.push(token.discarded === true)
     if (renderer.held === token) renderer.held = null
   }
   try {
@@ -635,8 +640,14 @@ async function testCandidateReplacement() {
     assert.strictEqual(abi.updateCount, 2, 'Successor published before display ownership acknowledgement')
     // Continuous movement coalesces behind the one transaction.
     abi.nextModel = 4
+    const beforeUpdate = abi.updateStep
+    abi.updateStep = () => {
+      assert(renderer.held.discarded, 'Successor production preceded renderer retirement')
+      return beforeUpdate()
+    }
     await runtime.refresh(); await runtime.refresh()
     release.resolve(); await replacing
+    abi.updateStep = beforeUpdate
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, 4)
     assert.deepStrictEqual(Array.from(runtime.meshFrames.resources.keys()), [1,2,4])
     assert(!renderer.held)
@@ -691,7 +702,7 @@ async function testResourceContract() {
     assert(abi.destroyed && renderer.destroyed, 'Rejected resource adapter leaked runtime owners')
     assert.strictEqual(abi.loadedManifest, null, 'Incomplete adapter was started')
   }
-  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs']) {
+  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs']) {
     let renderer
     await assert.rejects(createRuntime({abi: new FakeAbi(), rendererFactory(node, options) {
       renderer = new FakeRenderer(options); renderer[name] = undefined; return renderer

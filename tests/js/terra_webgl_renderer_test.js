@@ -425,8 +425,15 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       assert(renderer.presentationBridges.length > 0 && renderer.presentation.active > 0,
         'A settled-direction plan did not fade resident coarse imagery on the old mesh')
       clock = 201
-      renderer.render()
-      renderer.render()
+      // No request/decode event may be needed to publish after the last fade.
+      // All images are resident; silence incidental cache wake-ups here.
+      const sync = renderer.textures.sync
+      renderer.textures.sync = () => {}
+      renderer.render(false)
+      assert.strictEqual(renderer.presentation.active, 0)
+      assert(renderer.renderRequested, 'Completed texture fade did not wake pending terrain publication')
+      renderer.render(false)
+      renderer.textures.sync = sync
       assert.strictEqual(renderer.displaySurface.current, renderer.current,
         'Coarse geometry did not take over after old-mesh texture handover')
       assert.strictEqual(renderer.geometry.get(nextTarget.geometryKey).partitions.size, 0,
@@ -1645,7 +1652,8 @@ async function testReplacementPreparation() {
               renderer.contextWasLost(); gl.syncs.clear()
               renderer.contextWasRestored()
             }
-            renderer.releaseCandidate(held, true)
+            renderer.discardCandidate(held)
+            renderer.releaseCandidate(held)
             assert(!renderer.heldCandidate)
             await waitUntil('Refused publication did not restore its retained display', () => {
               gl.complete(); renderer.render()
@@ -1670,6 +1678,87 @@ async function testReplacementPreparation() {
         })
         assert.deepStrictEqual(receipts, replace ? [1,3] : [1,2])
       }
+    } finally { renderer.destroy() }
+    await settle()
+    assert.strictEqual(gl.syncs.size, 0)
+    assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
+  }
+}
+
+async function testRetiredCandidateDestinations() {
+  const {patch, surface} = require('./terrain_surface_fixture')
+  const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
+  for (const inFlight of [false, true]) {
+    const old = surface([patch(51, lower, undefined, 4), patch(52, upper, undefined, 4)])
+    const next = surface([patch(53, lower, undefined, 4), patch(54, upper, undefined, 4)])
+    const gl = new AsyncGl(), receipts = []
+    const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
+      mode: 'height', managedResources: true, geometryCacheBytes: 4096,
+      uploadBudgetObjects: 2, urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence)
+    })
+    const reserve = () => renderer.reserveMeshOutputs({draws: next.draws}, 0)
+    const publish = (sequence, value, outputs) => {
+      const presentation = replacementPresentation(renderer, value)
+      presentation.outputs = outputs
+      renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true}),
+        value.draws, value.meshResources, old.indices,
+        {modelRevision: sequence, workerGeneration: 1, pendingPriorityUpdateCount: 1},
+        null, [], presentation)
+      if (outputs) { outputs.release(); outputs.credit.release() }
+    }
+    try {
+      publish(1, old)
+      await waitUntil('Initial display did not submit', () => {
+        gl.complete(); renderer.render(false); return receipts.includes(1)
+      })
+      const output = reserve()
+      assert(output)
+      publish(2, next, output)
+      assert.strictEqual(renderer.uploadQueue.length, 2)
+      const display = renderer.displaySurface
+      let held = renderer.holdCandidate(2)
+      assert(held)
+      renderer.releaseCandidate(held) // Failed CPU retention must preserve the original producer.
+      assert.strictEqual(renderer.uploadQueue.length, 2)
+      assert.strictEqual(renderer.geometry.reservations.size, 2)
+      if (inFlight) {
+        gl.complete(); renderer.render(false)
+        assert(renderer.pendingSubmission)
+        assert.strictEqual(renderer.uploadQueue.length, 1)
+      }
+      held = renderer.holdCandidate(2)
+      assert(held)
+      const shared = reserve()
+      assert(shared && shared.valid(), 'Successor could not borrow the existing destination')
+      shared.release(); shared.credit.release()
+      renderer.discardCandidate(held)
+      renderer.discardCandidate(held)
+      assert.strictEqual(renderer.uploadQueue.length, 0, 'Retired producer kept a paused upload queue')
+      assert.strictEqual(renderer.geometry.reservations.size, inFlight ? 1 : 0,
+        'Queued and submitted destinations did not keep separate lifetimes')
+      assert.strictEqual(renderer.displaySurface, display)
+      assert(!renderer.geometryPinnedKeys.has('mesh:54'))
+      assert(renderer.heldCandidate, 'Retirement resumed promotion before successor admission')
+      if (inFlight) {
+        const waiting = reserve(), bytes = renderer.geometry.reservedBytes
+        assert(waiting && waiting.valid())
+        assert.strictEqual(waiting.take('mesh:53'), undefined, 'Shared in-flight upload acquired a second producer')
+        const before = renderer.resourceLedger.availabilityRevision
+        gl.complete(); renderer.render(false)
+        assert(renderer.resourceLedger.availabilityRevision > before, 'GPU completion did not wake admission')
+        assert(waiting.valid(), 'GPU completion invalidated a borrowed destination')
+        assert(renderer.geometry.reservedBytes < bytes)
+        waiting.release(); waiting.credit.release()
+      }
+      const successor = reserve()
+      assert(successor && successor.valid(), 'Retired destinations blocked successor production')
+      assert.deepStrictEqual(receipts, [1], 'Retirement falsely acknowledged a candidate')
+      publish(3, next, successor)
+      renderer.releaseCandidate(held)
+      await waitUntil('Successor failed to publish', () => {
+        gl.complete(); renderer.render(false); return receipts.includes(3)
+      })
+      assert.deepStrictEqual(receipts, [1, 3])
     } finally { renderer.destroy() }
     await settle()
     assert.strictEqual(gl.syncs.size, 0)
@@ -1922,6 +2011,7 @@ async function main() {
   await testDependentMeshReclamation()
   testBoundedGpuFrames()
   await testReplacementPreparation()
+  await testRetiredCandidateDestinations()
   await testIndependentImageryRoots(true)
   await testIndependentImageryRoots(false)
   testSubmittedSurfaceClipping()

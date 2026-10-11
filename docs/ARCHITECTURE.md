@@ -3067,3 +3067,80 @@ evidence of reduced raster cost on this software-GL workstation, not a device
 frame-rate claim. It neither removes the high triangle workload nor resolves
 capacity-blocked terrain publication. Follow-up work must address those causes
 and validate progress throughout movement, not just stopped-view convergence.
+
+
+## Candidate retirement before destination admission (2026-10-11)
+
+`publication_capacity_20261011/` isolated an admission refusal with roughly 46 MB
+charged against 176 MB and only 0.4 MB of successor production. An old held
+candidate kept its queued GPU reservations, so a successor reusing an immutable
+mesh collided with the existing exclusive destination. Waiting until successor
+failure to surrender that queue inverted the ownership transition. This was not
+proof of excessive requested precision or physical memory exhaustion.
+
+The renderer contract now separates `holdCandidate`, `discardCandidate` and
+`releaseCandidate`. Holding stops promotions while CPU owners acknowledge the
+exact submitted mixed cut. After native/Worker/host discard the obsolete
+candidate, runtime calls `discardCandidate` **before** preparing or reserving its
+successor. The renderer switches its current ownership and pins to the retained
+mixed display, cancels queued geometry and partition outputs and keeps promotion
+frozen. In-flight GPU uploads and active partition producers keep their own
+inputs and reservations until their completion/cancellation callbacks. Cached
+immutable resources remain reusable. No speculative early refund is permitted.
+
+On retention failure, release resumes the original candidate unchanged. On
+successor failure, release resumes only the acknowledged mixed display. A
+successful `setMeshFrame` consumes the freeze and owns the new destinations, so a
+late release cannot revert it. Context restoration likewise rebuilds the retained
+cut. The token no longer references the abandoned candidate's resource map.
+
+The first live retirement replay still exposed queued-key conflicts after motion
+stopped, when there was no frozen candidate. `ResourceCache.reserveBatch` therefore
+borrows an existing immutable destination reservation as well as resident entries.
+It reserves only genuinely missing destinations and CPU work. There is still one
+GPU producer and one charge. Successful commit atomically converts outstanding
+borrows into resident holds, preventing eviction before the successor adopts its
+output. Cancelling a successor drops only its borrow; cancelling/resizing the
+producer or clearing the cache invalidates it. Reusing the same key cannot revive
+an invalidated borrow. Mutable replacement of an existing entry stays exclusive.
+
+Renderer/cache regressions exercise both queued and submitted same-key destinations,
+completion-to-resident holding, cancellation, invalidation, no false display
+receipts and zero final ledger/GL handles. Runtime tests enforce the ordering of
+CPU retention, discard, renderer retirement and successor production. Browser tests retain the pixel checks and assert surrender before
+successor admission. The first replay is preserved in `candidate_retirement_20261011/`.
+
+The destination-borrowing build failed the existing four-second rapid-zoom gate;
+its failure snapshot is retained in `candidate_destination_20261011/`. GPU uploads
+had finished and memory was within budget, but handoff waited for imagery. The
+last blend completes at frame end, after the promotion check at frame start. A
+zero-active-blend result had stopped requesting renders, leaving promotion to
+incidental I/O/cache events. The renderer now requests one further frame when a
+blend finishes with a terrain handoff pending. A deterministic regression silences
+incidental texture-cache notifications and uses demand-driven rendering; it failed
+before the fix and passes afterward. No acceptance timeout is increased.
+
+Final evidence is in `candidate_handoff_20261011/`. These changes do not resolve
+every capacity limit, large boundary group or frame-time bottleneck and do not
+establish that P1/P2 scene acceptance is complete.
+
+
+Final validation passed the baseline (reusing the unchanged root CMake build),
+SDK release, 184 globe browser checks in 192.511s and 26 planar checks in 1.215s,
+without compiler warnings. The original four-second rapid-zoom gate passed,
+including displayed imagery coarsening from level 4 to 1 at 1.239px. Core package
+size is 520,030 bytes under the unchanged 512 KiB limit; Worker is 121,438 bytes.
+Wasm remains ABI 17 and 185,551 bytes, with unchanged SHA-256. Local service 18766
+was rebuilt/restarted and browser/Worker/Wasm hashes matched the verified source.
+Control-plane cleanup confirmed no test containers, automation, profiles or X98;
+the manual systemd service remained active with linger enabled.
+
+The final live diagnostic recorded zero destination, transfer or mesh-admission
+refusals. Roam/flight/oblique published 12/6/10 terrain cuts, with zero sampled
+blank, missing or mesh-capacity-blocked states. Camera-to-submit P95 was
+52.5/68.5/41.5ms; maximum flight draws were 201. Different work completed across
+these runs, so this is not a controlled performance comparison. Imagery reached
+1.249px after 21.144s stopped, while terrain remained budget-limited and overall
+ready was false. Accounted memory peaked at 176,160,059 of 176,160,768 bytes;
+unmanaged allocations remain additional. These limits, full pixel continuity,
+true walking and device/long-run acceptance remain part of the active plan.

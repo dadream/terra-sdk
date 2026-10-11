@@ -127,6 +127,7 @@ class FakeRenderer {
   resize() {}
   setMeshFrame() {}
   holdCandidate() { return null }
+  discardCandidate() {}
   releaseCandidate() {}
   setCameraFrame(snapshot) { this.cameraFrame = snapshot }
   render() { return { submitted: 0, queued: 0 } }

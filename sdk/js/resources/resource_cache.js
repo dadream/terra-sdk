@@ -72,14 +72,21 @@ class ResourceCache {
   }
 
   // One producer must be able to finish every destination in its replacement
-  // group. Cached destinations are borrowed until the receiver pins them.
+  // group. Immutable cached or already-producing destinations are borrowed
+  // until the receiver pins them. Borrowing neither starts a second producer
+  // nor cancels the original producer when this group is abandoned.
   reserveBatch(requests, producerBytes, producerOwner, keep = []) {
     this.size(producerBytes)
-    const wanted = new Map(), existing = new Map()
+    const wanted = new Map(), existing = new Map(), producing = new Map()
     for (const [key, bytes] of requests) {
       const size = this.size(bytes), entry = this.entries.get(key)
-      if (this.reservations.has(key)) return null
-      if (entry) {
+      const reservation = this.reservations.get(key)
+      if (reservation) {
+        // Replacing a mutable cached value is not an immutable destination.
+        if (entry) return null
+        if (reservation.byteSize !== size) throw new Error('Immutable destination size changed')
+        producing.set(key, reservation)
+      } else if (entry) {
         if (entry.byteSize !== size) throw new Error('Immutable destination size changed')
         existing.set(key, entry)
       } else wanted.set(key, size)
@@ -89,15 +96,18 @@ class ResourceCache {
       this.entries.size + this.retained.size + this.reservations.size + wanted.size, new Set(existing.keys()))
     if (!victims) return null
     const credit = this.ledger.reserve(producerOwner, producerBytes + total,
-      victims, Array.from(existing.values(), entry => entry.lease).concat(keep))
+      victims, Array.from(existing.values(), entry => entry.lease)
+        .concat(Array.from(producing.values(), reservation => reservation.lease), keep))
     if (!credit) return null
     const held = Array.from(existing.keys(), key => this.retain(key)), pending = new Map()
+    const borrowed = Array.from(producing, ([key, reservation]) => this.borrowReservation(key, reservation))
     wanted.forEach((size, key) => pending.set(key,
       this.adoptReservation(key, credit.split(size, 'reserved', this.owner), [])))
     let closed = false
     return {
       credit,
       valid: () => !closed && Array.from(existing).every(([key, entry]) => this.entries.get(key) === entry) &&
+        borrowed.every(borrow => borrow.valid()) &&
         Array.from(pending.values()).every(reservation => reservation.valid()),
       take: key => { const value = pending.get(key); pending.delete(key); return value },
       release: () => {
@@ -105,14 +115,32 @@ class ResourceCache {
         closed = true
         pending.forEach(reservation => reservation.cancel()); pending.clear()
         held.splice(0).forEach(release => release())
+        borrowed.splice(0).forEach(borrow => borrow.release())
         existing.clear()
+      }
+    }
+  }
+
+  borrowReservation(key, reservation) {
+    const size = reservation.byteSize, borrower = {release: null}
+    reservation.borrowers.add(borrower)
+    let held = true
+    return {
+      valid: () => held && (reservation.entry
+        ? this.entries.get(key) === reservation.entry && reservation.entry.byteSize === size
+        : this.reservations.get(key) === reservation && reservation.byteSize === size),
+      release: () => {
+        if (!held) return
+        held = false
+        reservation.borrowers.delete(borrower)
+        if (borrower.release) borrower.release()
       }
     }
   }
 
   adoptReservation(key, lease, keep) {
     const size = lease.bytes
-    const reservation = {byteSize: size, lease}
+    const reservation = {byteSize: size, lease, borrowers: new Set()}
     this.reservations.set(key, reservation)
     this.reservedBytes += size
     this.changed()
@@ -145,6 +173,8 @@ class ResourceCache {
         // Previously owned content stays charged until its replacement exists.
         this.delete(key)
         this.insert(key, value, reservation.byteSize, lease)
+        reservation.entry = this.entries.get(key)
+        reservation.borrowers.forEach(borrower => { borrower.release = this.retain(key) })
         this.bytes += reservation.byteSize
         lease.mark('resident')
         cancel(false)
