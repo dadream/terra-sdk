@@ -145,8 +145,8 @@ The WebAssembly SDK milestone provides:
 - bounded Wasm memory with a 16 MiB initial size and 64 MiB maximum, plus an
   automated growth/view-invalidation contract;
 - deterministic CBDAM triangular-strip indices for a `64x64` patch: 2,145
-  vertices, 4,096 non-degenerate triangles, 24,573 16-bit indices, and FNV-1a
-  hash `2327969341`;
+  vertices, 4,096 non-degenerate triangles, 4,413 16-bit indices, and FNV-1a
+  hash `3331821334`;
 - byte-for-byte native/Wasm parity for camera state, patch decisions,
   priorities, request lists, index topology, real globe patch submission, and
   decoded-value statistics;

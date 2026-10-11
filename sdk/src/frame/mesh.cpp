@@ -6,24 +6,6 @@
 
 namespace terra {
 namespace frame {
-namespace {
-
-void append_triangle(std::uint16_t a, std::uint16_t b, std::uint16_t c,
-                     std::vector<std::uint16_t>& output) {
-  if (!output.empty()) {
-    output.push_back(output.back());
-    output.push_back(a);
-    if (output.size() % 2U == 1U) {
-      output.push_back(a);
-    }
-  }
-  output.push_back(a);
-  output.push_back(b);
-  output.push_back(c);
-}
-
-}  // namespace
-
 mesh_index_status make_triangular_patch_strip_indices(
     std::uint32_t patch_dimension, std::vector<std::uint16_t>& output) {
   output.clear();
@@ -38,9 +20,10 @@ mesh_index_status make_triangular_patch_strip_indices(
           std::numeric_limits<std::uint16_t>::max()) + 1U) {
     return mesh_index_status::index_limit;
   }
-  const std::uint64_t triangle_count =
-      static_cast<std::uint64_t>(patch_dimension) * patch_dimension;
-  const std::uint64_t index_count = 6U * triangle_count - 3U;
+  // Each row is a strip of 2 * width + 1 indices. Three degenerate
+  // connectors between rows preserve the clockwise CBDAM triangle winding.
+  const std::uint64_t index_count =
+      static_cast<std::uint64_t>(patch_dimension) * (patch_dimension + 5U) - 3U;
   if (index_count > std::numeric_limits<std::size_t>::max()) {
     return mesh_index_status::resource_limit;
   }
@@ -51,20 +34,22 @@ mesh_index_status make_triangular_patch_strip_indices(
     output.reserve(static_cast<std::size_t>(index_count));
     std::uint32_t current = 0U;
     for (std::uint32_t y = 0U; y < patch_dimension; ++y) {
-      const std::uint32_t next_row =
-          current + patch_dimension + 1U - y;
-      for (std::uint32_t x = 0U; x < patch_dimension - y; ++x) {
-        append_triangle(static_cast<std::uint16_t>(current),
-                        static_cast<std::uint16_t>(current + 1U),
-                        static_cast<std::uint16_t>(next_row + x), output);
-        if (x < patch_dimension - y - 1U) {
-          append_triangle(static_cast<std::uint16_t>(next_row + x + 1U),
-                          static_cast<std::uint16_t>(next_row + x),
-                          static_cast<std::uint16_t>(current + 1U), output);
-        }
-        ++current;
+      const std::uint32_t width = patch_dimension - y;
+      const std::uint32_t next_row = current + width + 1U;
+      const auto first = static_cast<std::uint16_t>(current + width);
+      if (!output.empty()) {
+        output.push_back(output.back());
+        output.push_back(first);
+        output.push_back(first);
       }
-      ++current;
+      // Traversing from right to left gives the same diagonal and orientation
+      // as the desktop triangle list without a general-purpose stripifier.
+      output.push_back(first);
+      for (std::uint32_t x = width; x > 0U; --x) {
+        output.push_back(static_cast<std::uint16_t>(next_row + x - 1U));
+        output.push_back(static_cast<std::uint16_t>(current + x - 1U));
+      }
+      current = next_row;
     }
 #if !defined(TERRA_SDK_NO_EXCEPTIONS)
   } catch (const std::bad_alloc&) {

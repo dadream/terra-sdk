@@ -3220,3 +3220,70 @@ run. Imagery reached 1.147px after 15.071s stopped; terrain still reported
 176,160,768 bytes without over-budget charges, excluding unmanaged allocations.
 The final screenshot has globe coverage, but neither one image nor sampled
 coverage proves continuous pixel quality or industrial frame-rate acceptance.
+
+
+## Compact CBDAM row strips (2026-10-11)
+
+Desktop `opengl_cached_data_renderer::create_vbo_indices` feeds the CBDAM triangle
+list through SL's greedy stripifier and stitches the resulting strips. The SDK
+had instead stitched each triangle separately: a 64-dimensional patch's 4,096
+triangles consumed 24,573 indices and 20,475 degenerate primitives. Back-face
+culling does not remove that input assembly overhead.
+
+The fixed triangular lattice now emits one continuous right-to-left strip per
+row, with three degenerate connector indices between rows. Every row contains an
+odd number of indices; three connectors restore even strip-start parity and
+preserve clockwise exterior winding. The index count is d² + 5d - 3: 4,413 for
+d=64, with only 315 degenerate primitives. Positions, UVs, effective triangles,
+diagonals and shared edges are identical. This is a linear-output algorithm in
+`sdk/frame/mesh.cpp`, with no general stripifier dependency or extra renderer
+branch. The shared uint16 strip contract and ABI 17 stay unchanged; consumers
+must use the returned indices/counts, not depend on a particular traversal/hash.
+The geometry work allowance and requested quality are unchanged.
+
+The topology regression constructs an independent oriented CBDAM triangle-list
+oracle in lattice coordinates. Several dimensions from 1 through 360 exercise
+odd/even rows and the 16-bit limit, comparing the entire set with strip-parity
+correction and rejecting omissions, duplicates or reversals. Connector overhead
+must scale with row count. The native contract, planar test and installed consumer
+expect 4,413 indices; native/Wasm parity retains byte-level validation. The
+64-dimensional little-endian index FNV-1a32 is now 3331821334. Real mesh/partition
+winding and surface-query contracts continue to validate actual payloads.
+
+A bounded controlled replay against the same frozen scene alternated old and new
+index buffers, twelve measured frames per variant after warmup. All frames used
+391 draws: 353 base strips and 38 existing indexed imagery partitions. Strip
+indices fell from 8,674,269 to 1,557,789 per frame. Completion-time medians were
+346.50ms and 294.65ms (about 15% lower); CPU submission medians were 6.65ms and
+6.85ms. Of 1,125,120 pixels, 341 differed by one color level, with no larger
+differences. This isolates index/primitive overhead on the workstation's software
+GL; it is not a hardware frame-rate or overall application-latency claim. Probe
+buffers/fences and all test browser resources were cleaned up. Evidence is under
+`viewer_verify_output/terrain_strip_20261011/`.
+
+The remaining effective geometry, fill and draw-call workload is still large.
+This does not reduce the position/UV memory floor or solve the default budget's
+limited terrain precision. Derived memory, hard time bounds, real walking and
+long-run device acceptance remain part of the active productization plan.
+
+
+Final validation rebuilt the full CMake/desktop baseline and reproducible Wasm,
+passed SDK release, 184 globe checks in 209.351s and 26 planar checks in 1.143s
+with zero compiler warnings. Wasm is 188,118 bytes, ABI 17, SHA-256
+`905891c28e99ba68cbbc88c94efa2b05b97450d8a2162e6c3fc4f8c4ff9b5d6e`;
+core is 522,597 bytes under the unchanged 512 KiB limit. Local service 18766 was
+rebuilt with matching assets; PID 2517634 remains active with linger enabled.
+Control-plane cleanup found no test browsers/containers, automation, profiles or
+temporary display.
+
+The final live replay sampled zero blank/missing states and recorded no
+destination, transfer or mesh-admission refusals. Roam/flight/oblique published
+16/8/12 terrain cuts, with camera-to-submit P95 of 56.2/172.9/37.5ms. Flight P95
+is higher than the previous run's 94.9ms, while completed publications rose from
+five to eight. This is not a controlled application-speed comparison, and the
+controlled strip benefit does not establish flight acceptance. GPU submission
+wait P95 remains 144.7ms. Reproducible scene-workload comparison and end-to-end
+publication/upload/draw latency remain necessary. After 18.450s stopped, imagery
+reached 1.242px, while terrain stayed budget-limited and overall ready was false.
+The accounted peak was 176,159,529 of 176,160,768 bytes without over-budget
+charges; unmanaged allocations remain additional.

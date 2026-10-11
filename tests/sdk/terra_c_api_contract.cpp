@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
     require_status(terra_get_index_buffer(context, nullptr, 0U,
                                           &index_count),
                    TERRA_STATUS_BUFFER_TOO_SMALL, "index sizing");
-    require(index_count == 24573U, "index sizing count changed");
+    require(index_count == 4413U, "index sizing count changed");
     std::vector<std::uint16_t> indices(index_count);
     require_status(terra_get_index_buffer(context, indices.data(),
                                           indices.size(), &index_count),

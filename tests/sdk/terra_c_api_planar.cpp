@@ -237,7 +237,7 @@ int main(int argc, char** argv) {
                                  draw.texture.row == 0 &&
                                  draw.texture.column == 0 &&
                                  draw.vertex_count == 2145U &&
-                                 draw.index_count == 24573U;
+                                 draw.index_count == 4413U;
                         }),
             "planar draw range contract changed");
     require(std::all_of(texture_uv.begin(), texture_uv.end(),

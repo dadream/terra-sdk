@@ -210,12 +210,15 @@ For the current `patch_dim=64` globe, the shared triangular topology contains:
 
 - 2,145 addressable vertices;
 - 4,096 non-degenerate triangles;
-- 24,573 stitched `uint16_t` triangle-strip indices;
-- FNV-1a32 `2327969341` over little-endian index bytes.
+- 4,413 stitched `uint16_t` triangle-strip indices;
+- FNV-1a32 `3331821334` over little-endian index bytes.
 
-The index generator follows the legacy CBDAM triangle order and uses explicit
-degenerate stitching instead of depending on SL's greedy stripifier. This keeps
-the triangle set and winding deterministic across native and Wasm.
+The index generator traverses each triangular lattice row as a continuous strip,
+with three degenerate connector indices between rows. It preserves the desktop
+CBDAM triangle set, diagonals and winding without depending on SL's general
+greedy stripifier. Triangle traversal order and index hashes are not a stable
+application contract; consumers read the buffer and draw counts from the SDK.
+Native and Wasm produce identical compact indices.
 
 Terrain exterior faces are clockwise in both planar and cylindrical coordinates.
 The WebGL adapter uses `frontFace(CW)` and back-face culling for terrain, including

@@ -65,7 +65,7 @@ int main() {
   const bool mesh_matches =
       terra::frame::make_triangular_patch_strip_indices(64U, indices) ==
           terra::frame::mesh_index_status::ok &&
-      indices.size() == 24573U;
+      indices.size() == 4413U;
   const bool c_api_matches =
       terra_abi_version() == TERRA_C_API_VERSION &&
       terra_sizeof_terrain_manifest_v3() == sizeof(terra_terrain_manifest_v3);
