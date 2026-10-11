@@ -186,12 +186,21 @@ percentiles for up to 250ms; `windowEndingCount` identifies their sampled endpoi
 
 `report.renderer.allocationValidation` measures synchronous GL error checks for
 new GPU resources. Failed allocations are not published to rendering caches.
-The diagnostics schema is `terra.performance.v2`; `renderer.submissionWait`
-replaces `uploadWait` and observes completion of bounded draw/upload submissions,
-including host scheduling delay. `getState().renderer.transition.gpuSubmission`
-reports the in-flight submission and its upload-byte/object allowance. A pending
-submission with zero upload bytes still owns GPU draw work. These replace the
-previous names directly; no compatibility aliases are provided.
+The diagnostics schema is `terra.performance.v3`. The old combined
+`submissionWait` is replaced directly by `renderer.drawSubmissionWait` and
+`renderer.resourceSubmissionWait`. A submission that draws and uploads belongs
+only to the first series; the second contains uploads without frame drawing.
+Samples are recorded once after successful fence observation, including host
+scheduling delay. They are completion latency, not GPU execution time or the
+isolated cost of an image upload. Unfinished, cancelled and failed waits do not
+become completed samples. WebGL1 has no asynchronous completion samples.
+
+`getState().renderer.transition.gpuSubmission` reports the in-flight submission
+and its upload-byte/object allowance. `kind` is `draw`, `resource`, or `null` when
+idle. A pending draw submission can have zero upload bytes. Each series keeps
+bounded samples, supports diagnostic reset and reports its own count/percentiles.
+The demo shows these separately; a dash means no completed sample. No compatibility
+aliases are provided for the replaced metric or diagnostics schema.
 WebGL2 permits one submission in flight, including frames with no uploads. Camera
 changes coalesce while it is pending. Completion-only callbacks leave an unchanged
 canvas alone instead of starting an idle redraw loop. WebGL1 does not provide

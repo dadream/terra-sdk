@@ -220,8 +220,11 @@ draws and bounded uploads share a single in-flight submission, including frames
 without uploads. Later display callbacks poll with zero timeout and coalesce
 camera revisions; a completion check alone does not redraw an unchanged view.
 WebGL1 retains checked synchronous uploads without equivalent queue guarantees.
-Diagnostics schema `terra.performance.v2` exposes `submissionWait`, and runtime
-state uses `renderer.transition.gpuSubmission`; the preceding names are removed.
+Diagnostics schema `terra.performance.v3` exposes `drawSubmissionWait` for
+submissions containing frame drawing (including clears/background and uploads),
+and `resourceSubmissionWait` for resources without drawing. Each completed fence
+is recorded once. Runtime state uses `renderer.transition.gpuSubmission.kind`
+(`draw`, `resource`, or idle `null`); the preceding combined metric is removed.
 The wait includes host scheduling and all preceding GPU work, not GPU execution
 time alone. Initial
 shader/resource setup, explicit per-frame GL diagnostics, and individual driver

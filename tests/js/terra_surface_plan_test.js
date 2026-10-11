@@ -1,7 +1,7 @@
 const assert = require('assert')
 const plan = require('../../sdk/js/terrain/terra_surface_plan')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
-const { invertMatrix4 } = require('../../adapters/webgl/terra_webgl_renderer')
+const { invertMatrix4 } = require('../../sdk/js/math/matrix')
 const positions = new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0])
 const uv = new Float32Array([0,0,1,0,0,1,1,1])
 const indices = new Uint16Array([0,1,2,3])

@@ -3502,3 +3502,72 @@ Test containers, browsers, automation, temporary services/displays and profiles
 were stopped; manual service PID 2697526 remains active with linger enabled. Local
 deployment succeeded; no 49-server deployment occurred. Full navigation and P0–P4
 acceptance remain open.
+
+
+## Submission completion classes and diagnostic v3 (2026-10-11)
+
+The GPU completion metric previously combined drawing with uploads. A bounded
+instrumented replay of commit f2848c9 recorded 132 resource-only submissions in
+flight preparation (1.803s total completion latency, 15.4ms median) and 176
+submissions containing frame drawing (25.318s total, 28.0ms median, 749.7ms max).
+Those draws used 1.160s of host CPU; late frames submitted roughly 1.69 million
+indices and their mixed batches took about 300ms to observe completion. This
+cannot be interpreted as the upload cost of a single image. The host has no
+`/dev/dri`; ANGLE reports Mesa llvmpipe. Hardware/mobile performance is unproven.
+
+`GlSubmission` now retains whether the batch contains frame drawing. Successful
+completion observation records exactly one of `drawSubmissionWait` and
+`resourceSubmissionWait`; drawing-plus-upload batches belong to the first.
+Unfinished, cancelled and failed waits do not enter completed samples. The
+pending submission reports `kind: draw | resource | null` independently of its
+upload byte count. These are fence completion observations including host
+scheduling, not GPU timer queries, image decode times, or proof of pixels reaching
+the screen. Existing timing reset, bounded samples and percentile caching apply.
+
+The public snapshot contract is `terra.performance.v3`, replacing the combined
+metric directly. Types, browser checks, API documentation and bilingual demo
+consume it; WebGL1 displays no asynchronous samples. The renderer collects its
+TimingSeries snapshots uniformly and no longer forwards portable texture/matrix
+utilities through the WebGL export. Tests import those from their owning modules.
+This improves diagnostic and module boundaries without changing selection, SSE,
+GPU queue limits, resource budgets or transition rules.
+
+A controlled clock verifies four upload-only completions at 7ms, one drawing
+completion at 19ms, no duplicate samples on polling, pending-kind reporting and
+no completion after cancellation. Frozen builds and deployment evidence are kept
+under `viewer_verify_output/gpu_latency_20261011/`. The separate shader microprobe
+has an invalid all-zero default-framebuffer readback and is explicitly excluded
+from correctness/performance acceptance; no shader optimization was applied.
+The next rendering optimization needs a fixed-workload, valid-pixel comparison
+of effective transitions versus redundant drawing. Retained targets or multiple
+in-flight batches must satisfy resource ownership and camera-latency contracts;
+these diagnostics alone do not complete industrial navigation or P0–P4.
+
+
+The baseline, native/Wasm, source/distributed JavaScript, dependency boundaries,
+packages, site and planar gates passed with zero compiler warnings. An initial
+browser run found a synthetic fixture still calling a removed WebGL utility;
+that fixture now constructs its explicit independent cut. Only its Web gate was
+repeated after the correction. It passed 176 checks, including diagnostics v3,
+and rapid ascent (5 to 2, 1.168685px, usable latest-view imagery in 745ms), then
+failed synthetic flight settlement at 30.014s. The planned error was 2.077316px
+under 62 images with terrain/texture limits; quality/GPU/frame work still remained.
+This is a failed release gate, not the drained-queue snapshot of the preceding run.
+
+Core is 523,818 bytes, 470 below 512 KiB. ABI-17 Wasm remains 188,163 bytes with
+its previous reproducible hash. Six assets on local service 18766 matched the
+build; the public v3 snapshot, both series and Chinese debug row were verified.
+Live roam prepared in 11.732s and settled in 4.438s at 1.224611px, with zero sampled
+blanks/missing imagery and two in-motion mesh changes. Flight preparation timed
+out at 30.018s: its 133-image plan reached 1.247671px, but 28 targets still lacked
+complete presentation, eleven were staged, and a draw-containing GPU submission
+and partition work remained. Requests were idle. Flight motion and oblique were
+not reached. These changing live workloads do not establish an end-to-end speedup.
+
+The public snapshot retained 526 drawing and 126 resource completion observations,
+with current-window p95 values of 614ms and 16.7ms respectively. Counts/window sizes
+are retained with the evidence; these are not isolated GPU durations. Ledger peak
+was 176,160,748 of 176,160,768 bytes, excluding unmanaged allocations. All owned
+automation, browsers, containers, profiles and temporary services were stopped.
+Manual service PID 2721810 remains active with linger enabled; no 49-server
+deployment occurred. Full navigation and the P0–P4 upgrade remain incomplete.

@@ -453,7 +453,8 @@
       for (let row=0; row<scale; ++row) for (let column=0; column<scale; ++column) {
         result.push(Object.assign({},draw, {
           sourceTexture: draw.texture,
-          texture: sdk.webgl.descendantTextureTile(draw.texture,depth,row,column),
+          texture: {level:draw.texture.level+depth, matrix:draw.texture.matrix+depth,
+            row:draw.texture.row*scale+row, column:draw.texture.column*scale+column},
           imageryCellScale: scale, imageryCellOffsetX: -column, imageryCellOffsetY: -row,
           imageryClipCell: depth>0, imageryPixelError: error
         }))
@@ -1097,9 +1098,9 @@
 
     await waitForRenderedFrame(undefined, 4)
     check('asynchronous_gpu_submission', runtime.renderer.stats().transition.gpuSubmission.asynchronous &&
-      runtime.renderer.stats().performance.submissionWait.count > 0 &&
-      viewer.diagnostics.snapshot().schema === 'terra.performance.v2',
-      'The real WebGL2 context bounds draw/upload submissions and exposes completion observation in diagnostics v2')
+      runtime.renderer.stats().performance.drawSubmissionWait.count > 0 &&
+      viewer.diagnostics.snapshot().schema === 'terra.performance.v3',
+      'The real WebGL2 context bounds draw/upload submissions and exposes classified completion observation in diagnostics v3')
     const terrainSample = await viewer.sampleTerrain([116.4074, 39.9042])
     check('resident_terrain_query', terrainSample.status === 'available' &&
       terrainSample.source === 'cbdam-cache' && Number.isFinite(terrainSample.heightMeters) &&

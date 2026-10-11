@@ -26,6 +26,9 @@ function stagePartitionJob(renderer, geometry, cells, parts) {
 }
 
 const rendererModule = require('../../adapters/webgl/terra_webgl_renderer')
+const textureTiles = require('../../sdk/js/imagery/terra_texture_tiles')
+const {invertMatrix4} = require('../../sdk/js/math/matrix')
+const {isPowerOfTwo} = require('../../adapters/webgl/texture_store')
 const textureUploadRenderers = new Set()
 const imageryReference = require('./reference/imagery_selection')
 const {planImageryFrontier} = require('./reference/imagery_frontier')
@@ -595,7 +598,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       renderer.textures.cache.delete(key)
     })
     renderer.presentedTextures = new Map(Array.from(parents.values(),parent =>
-      Array.from(fineTiles).find(([,tile])=>rendererModule.textureTileContains(parent,tile))))
+      Array.from(fineTiles).find(([,tile])=>textureTiles.textureTileContains(parent,tile))))
     renderer.presentation.clear()
     renderer.presentation.duration = 200
     renderer.presentation.beginFrame(fadeTime)
@@ -1616,6 +1619,9 @@ function testBoundedGpuFrames() {
 }
 
 async function testTextureUploadWithoutRedraw() {
+  const performance = global.performance
+  let clock = 1000
+  global.performance = {now: () => clock}
   const keyOf = tile => [tile.level, tile.matrix, tile.row, tile.column].join('/')
   const gl = new AsyncGl(), canvas = new FakeCanvas(gl)
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
@@ -1628,6 +1634,9 @@ async function testTextureUploadWithoutRedraw() {
     renderer.render()
     for (let i = 0; i < 8; ++i) { gl.complete(); renderer.render(false) }
     assert.strictEqual(renderer.pendingSubmission, null)
+    assert(renderer.stats(true).performance.drawSubmissionWait.count > 0,
+      'A frame with geometry uploads was not classified as drawing')
+    renderer.resetTimings()
     const store = renderer.textures
     const children = [0,1,2,3].map(i => ({level: 1, matrix: 2, row: i >> 1, column: i & 1}))
     store.cache.set('0/1/0/0', {image: {}, texture: {}, width: 256, height: 256}, 349524)
@@ -1642,6 +1651,13 @@ async function testTextureUploadWithoutRedraw() {
       assert.strictEqual(renderer.render(false), null, 'An incomplete image group redrew unchanged terrain')
       assert.strictEqual(gl.syncs.size, 1)
       assert.strictEqual(renderer.pendingSubmission.items.length, 1, 'Upload allowance was bypassed')
+      assert.strictEqual(renderer.stats().transition.gpuSubmission.kind, 'resource')
+      const stats = renderer.stats(true).performance
+      assert.strictEqual(stats.resourceSubmissionWait.count, i,
+        'Polling or beginning a submission must not record completion')
+      assert.strictEqual(stats.drawSubmissionWait.count, 0,
+        'An upload-only submission was attributed to drawing')
+      clock += 7
       for (let poll = 0; poll < 3; ++poll) renderer.render(false)
       assert.strictEqual(draws(), before, 'Polling an upload-only fence issued terrain commands')
       assert.strictEqual(gl.syncs.size, 1, 'Resource pumping exceeded the single submission bound')
@@ -1655,10 +1671,23 @@ async function testTextureUploadWithoutRedraw() {
     assert(renderer.render(false).submitted > 0, 'The ready sibling group did not wake presentation')
     assert.strictEqual(draws(), before + 1)
     assert(children.every(tile => store.availableKeys.has(keyOf(tile))))
+    assert.strictEqual(renderer.stats().transition.gpuSubmission.kind, 'draw')
+    clock += 19
     gl.complete(); renderer.render(false)
     assert.strictEqual(gl.syncs.size, 0)
     assert.strictEqual(store.cache.stats().retainedEntries, 0)
-  } finally { renderer.destroy() }
+    const completed = renderer.stats(true).performance
+    assert.strictEqual(completed.resourceSubmissionWait.count, 4)
+    assert.strictEqual(completed.resourceSubmissionWait.p95Ms, 7)
+    assert.strictEqual(completed.drawSubmissionWait.count, 1)
+    assert.strictEqual(completed.drawSubmissionWait.p95Ms, 19)
+    assert.strictEqual(renderer.stats().transition.gpuSubmission.kind, null)
+    renderer.resetTimings()
+    renderer.render()
+    renderer.setPaused(true)
+    assert.strictEqual(renderer.stats(true).performance.drawSubmissionWait.count, 0,
+      'Cancellation was recorded as a completed GPU submission')
+  } finally { renderer.destroy(); global.performance = performance }
   assert.strictEqual(gl.syncs.size, 0)
   await settle()
   assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
@@ -2110,31 +2139,31 @@ async function main() {
   await testLocalGeometryReplacement(true, false, true)
   await testSameCameraDemandContinuity()
   await testPanPartitionCoverage()
-  assert.strictEqual(rendererModule.isPowerOfTwo(256), true)
-  assert.strictEqual(rendererModule.isPowerOfTwo(255), false)
+  assert.strictEqual(isPowerOfTwo(256), true)
+  assert.strictEqual(isPowerOfTwo(255), false)
   assert.strictEqual(rendererModule.geometryKey(draw(2)),
     'geometry:0/1/2/3:0')
-  assert.deepStrictEqual(Array.from(rendererModule.invertMatrix4([
+  assert.deepStrictEqual(Array.from(invertMatrix4([
     1, 0, 0, 0,
     0, 1, 0, 0,
     0, 0, 1, 0,
     0, 0, 0, 1
   ])), [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
-  assert.deepStrictEqual(rendererModule.ancestorTextureTiles({
+  assert.deepStrictEqual(textureTiles.ancestorTextureTiles({
     level: 3, matrix: 4, row: 5, column: 11
   }), [
     { level: 2, matrix: 3, row: 2, column: 5 },
     { level: 1, matrix: 2, row: 1, column: 2 },
     { level: 0, matrix: 1, row: 0, column: 1 }
   ])
-  assert.deepStrictEqual(rendererModule.ancestorUvTransform(
+  assert.deepStrictEqual(textureTiles.ancestorUvTransform(
     { level: 3, matrix: 3, row: 7, column: 11 },
     { level: 2, matrix: 2, row: 3, column: 5 }), {
     scale: 0.5,
     offsetX: 0.5,
     offsetY: 0.5
   })
-  const coverage = rendererModule.globalCoverageTextureTiles({
+  const coverage = textureTiles.globalCoverageTextureTiles({
     kind: 'global-geodetic',
     matrix_level_offset: 1,
     maximum_level: 17, minimum_level: 0, bounds: [[-180,-90],[180,90]],
@@ -2146,7 +2175,7 @@ async function main() {
     { level: 0, matrix: 1, row: 0, column: 0 })
   assert.deepStrictEqual(coverage[coverage.length - 1],
     { level: 1, matrix: 2, row: 1, column: 3 })
-  assert.deepStrictEqual(rendererModule.globalCoverageTextureTiles({
+  assert.deepStrictEqual(textureTiles.globalCoverageTextureTiles({
     kind: 'planar-tms'
   }), [])
 
@@ -2823,7 +2852,7 @@ async function main() {
     const missing = Object.assign({}, resident, {
       column: resident.column + 1
     })
-    rendererModule.ancestorTextureTiles(resident).reverse()
+    textureTiles.ancestorTextureTiles(resident).reverse()
       .concat([resident]).forEach((tile) => {
         const key = `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
         if (!stagedRenderer.textures.cache.has(key)) {
@@ -2867,7 +2896,7 @@ async function main() {
       maximumTextureRetries: 0
     })
   const logicalTarget = { level: 3, matrix: 4, row: 0, column: 0 }
-  const logicalPath = rendererModule.ancestorTextureTiles(logicalTarget)
+  const logicalPath = textureTiles.ancestorTextureTiles(logicalTarget)
     .reverse()
   logicalPath.forEach((tile, index) => {
     const key = `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`

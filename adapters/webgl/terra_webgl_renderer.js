@@ -13,7 +13,7 @@ const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const common = require('../../sdk/js/core/terra_globe_common')
 const { textureKeyString: tileKey, invariant } = common
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
-const { textureTileContains, parentTextureTile, ancestorTextureTiles, texturePathFromRoot, globalCoverageTextureTiles, descendantTextureTile, textureCellTransform, ancestorUvTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
+const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, descendantTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
 
 const DRAW_FLAG_COVERAGE = 1
@@ -332,7 +332,8 @@ class TerraWebGlRenderer {
       partitionTask: new TimingSeries(),
       render: new TimingSeries(),
       allocationValidation: new TimingSeries(),
-      submissionWait: new TimingSeries(),
+      drawSubmissionWait: new TimingSeries(),
+      resourceSubmissionWait: new TimingSeries(),
       geometryPrepare: new TimingSeries(),
       imageryRebuild: new TimingSeries(),
       frameIntervalMs: 0,
@@ -1948,7 +1949,8 @@ class TerraWebGlRenderer {
       const uploaded = batch.items.length > 0
       try {
         if (!batch.poll()) { this.requestRenderCallback(); return null }
-        recordTiming(this.performanceStats.submissionWait, monotonicNow() - batch.startedAt)
+        recordTiming(this.performanceStats[batch.drawn ? 'drawSubmissionWait' : 'resourceSubmissionWait'],
+          monotonicNow() - batch.startedAt)
         batch.commit()
       } catch (error) {
         batch.cancel(this.checkContextLoss())
@@ -2827,6 +2829,21 @@ class TerraWebGlRenderer {
       ready,
       settled
     })
+    const performance = {
+      textureUploads: this.performanceStats.textureUploads,
+      partitionBuilds: this.performanceStats.partitionBuilds,
+      partitionBytes: this.partitionBytes,
+      partitionReservedBytes: this.partitionReservedBytes,
+      partitionCpuBytes: this.partitionCpuBytes,
+      partitionCapacityBytes: this.partitionCapacityBytes,
+      geometryCapacityBytes: this.geometry.maximumBytes,
+      textureCapacityBytes: this.textures.cache.maximumBytes,
+      frameIntervalMs: this.performanceStats.frameIntervalMs,
+      framesPerSecond: this.performanceStats.framesPerSecond
+    }
+    for (const [name, value] of Object.entries(this.performanceStats)) {
+      if (value instanceof TimingSeries) performance[name] = value.snapshot(undefined, exactTimings)
+    }
     return {
       geometry: this.geometry.stats(),
       textures: textureStats,
@@ -2844,31 +2861,14 @@ class TerraWebGlRenderer {
         fogEnabled: this.atmosphere.fogEnabled,
         source: this.atmosphere.width > 2 ? 'terra-core' : 'fallback'
       },
-      performance: {
-        textureUploads: this.performanceStats.textureUploads,
-        partitionBuilds: this.performanceStats.partitionBuilds,
-        partitionQueueWait: this.performanceStats.partitionQueueWait.snapshot(undefined, exactTimings),
-        partitionTask: this.performanceStats.partitionTask.snapshot(undefined, exactTimings),
-        partitionBytes: this.partitionBytes,
-        partitionReservedBytes: this.partitionReservedBytes,
-        partitionCpuBytes: this.partitionCpuBytes,
-        partitionCapacityBytes: this.partitionCapacityBytes,
-        geometryCapacityBytes: this.geometry.maximumBytes,
-        textureCapacityBytes: this.textures.cache.maximumBytes,
-        render: this.performanceStats.render.snapshot(undefined, exactTimings),
-        allocationValidation: this.performanceStats.allocationValidation.snapshot(undefined, exactTimings),
-        submissionWait: this.performanceStats.submissionWait.snapshot(undefined, exactTimings),
-        geometryPrepare: this.performanceStats.geometryPrepare.snapshot(undefined, exactTimings),
-        imageryRebuild: this.performanceStats.imageryRebuild.snapshot(undefined, exactTimings),
-        frameIntervalMs: this.performanceStats.frameIntervalMs,
-        framesPerSecond: this.performanceStats.framesPerSecond
-      },
+      performance,
       transition: {
         memory: this.resourceLedger.stats(),
         gpuSubmission: {
           asynchronous: this.asyncGpu,
           budget: this.lastUploadBudget || null,
           pending: Boolean(this.pendingSubmission),
+          kind: this.pendingSubmission ? (this.pendingSubmission.drawn ? 'draw' : 'resource') : null,
           bytes: this.pendingSubmission ? this.pendingSubmission.items.reduce((n, item) => n + item.prepared.bytes, 0) : 0,
           waitMs: this.pendingSubmission ? monotonicNow() - this.pendingSubmission.startedAt : 0
         },
@@ -2903,14 +2903,4 @@ class TerraWebGlRenderer {
   }
 }
 
-module.exports = {
-  ancestorTextureTiles,
-  ancestorUvTransform,
-  descendantTextureTile,
-  globalCoverageTextureTiles,
-  invertMatrix4,
-  textureTileContains,
-  TerraWebGlRenderer,
-  geometryKey,
-  isPowerOfTwo
-}
+module.exports = { TerraWebGlRenderer, geometryKey }

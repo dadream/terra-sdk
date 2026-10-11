@@ -2062,7 +2062,7 @@ class TerraGlobeRuntime {
   }
 
   diagnosticsSnapshot() {
-    return { schema: 'terra.performance.v2', runtime: this.performanceSnapshot(true),
+    return { schema: 'terra.performance.v3', runtime: this.performanceSnapshot(true),
       renderer: this.renderer ? this.renderer.stats(true).performance || null : null }
   }
 

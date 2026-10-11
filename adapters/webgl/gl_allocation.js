@@ -77,6 +77,7 @@ class GlSubmission {
 
   defer(drawn = false) {
     if (!drawn && !this.items.length) return false
+    this.drawn = drawn
     this.sync = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
     if (!this.sync) throw new Error('WebGL submission fence allocation failed')
     this.startedAt = monotonicNow()

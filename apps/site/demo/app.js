@@ -409,6 +409,8 @@
     const framePerformance = runtimePerformance.rendererSetFrame || {}
     const geometryPerformance = rendererPerformance.geometryPrepare || {}
     const imageryPerformance = rendererPerformance.imageryRebuild || {}
+    const completion = value => value && value.count
+      ? `${number(value.p95Ms, 1)}ms×${value.count}` : '—'
     const atmosphere = current.atmosphere || {}
     const view = current.view || {}
     const target = view.target || {}
@@ -518,7 +520,10 @@
         `${text('demo.debug.frameBuild')} ${number(framePerformance.lastMs, 2)}ms`,
       `${text('demo.debug.rendererPhases')} ` +
         `${text('demo.debug.geometryPrepare')} ${number(geometryPerformance.lastMs, 2)}ms ` +
-        `${text('demo.debug.imageryRebuild')} ${number(imageryPerformance.lastMs, 2)}ms`
+        `${text('demo.debug.imageryRebuild')} ${number(imageryPerformance.lastMs, 2)}ms`,
+      `${text('demo.debug.submissionWait')} p95 ` +
+        `${text('demo.debug.drawSubmission')} ${completion(rendererPerformance.drawSubmissionWait)} · ` +
+        `${text('demo.debug.resourceSubmission')} ${completion(rendererPerformance.resourceSubmissionWait)}`
     ].concat(current.error ? [
       `${text('demo.debug.error')} ` +
         sdk.common.redactSensitiveText(current.error)
