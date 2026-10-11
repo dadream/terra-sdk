@@ -717,3 +717,40 @@ planning/ownership, heap plateau and the remaining P0–P4 work are still open.
 Service 18766 serves matching final browser/Worker/ABI 19 assets; no application
 updates were deployed to server 49. Test-owned pages, processes, containers,
 profiles and temporary servers are closed; the manual background service stays.
+
+### Native imagery region reuse (ABI 19 / Worker v14 unchanged)
+
+Complete projective-region errors now belong to the native controller's owned
+measurement snapshot. Ancestors containing a whole region reuse that error;
+partly intersecting cells still use the original projective clipping. Children
+reuse their reference-filter measurement instead of evaluating it twice. No
+extra region vector, cross-view cache or mesh owner is added. New snapshots
+recompute the values; caller input, precision target and source schema stay intact.
+
+Evidence: `viewer_verify_output/partition_fit_20261012/`. The fixed saved oblique
+snapshot returns identical 412 tile/error records and quality metadata with old
+and final Wasm. Sequential replay takes 7.15/5.11s, native planning/input handling
+2.42/0.44s, and native continuation peak 68.84/5.22ms. Initialization still reaches
+58.67ms. This single offline pair is not browser or device performance acceptance.
+
+Baseline, 28 native SDK contracts, real Wasm/Worker tests, reproducibility,
+package consumers and 26 planar checks pass with no compiler warnings. Wasm is
+189,046 bytes; core size is 524,284 bytes, only four bytes below the unchanged
+512KiB limit. Full release remains failed: heap plateau and its summary fail
+(138/140 recorded Web checks pass; later sections do not run). The second-lap
+peak is 262,144 bytes higher. Successful packaging is not release acceptance.
+
+Local service 18766 serves this Wasm with matching JS/Worker assets. Live flight
+and roam pass, with zero sampled blanks/missing coverage and continued terrain
+publication; their preparation/settlement times are 29.23/2.38s and 11.72/5.18s.
+Software-GL camera-to-submit window P95 is 336.5/113.5ms. Oblique preparation
+still fails at 30.01s: an imagery epoch finishes with 145,015 regions at 14.16s,
+then another displayed model needs measurement; the last job is 6.56s old and
+the ledger is nearly full. No controlled live comparison or memory-leak claim
+follows from these different worksets. All test-owned resources are closed,
+the manual background service remains, and server 49 was not deployed to.
+
+The next visibility investigation is recorded in `SDK_PRODUCTIZATION_PLAN.md`:
+surface measurement includes frustum-visible back faces that the renderer culls.
+This change does not remove them. Active measurement memory, synchronous
+initialization, retirement ownership, heap plateau and P0–P4 acceptance remain open.

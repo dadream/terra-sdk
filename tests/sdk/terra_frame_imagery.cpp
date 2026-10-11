@@ -1,5 +1,6 @@
 #include <terra/frame/imagery.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -78,9 +79,62 @@ void verify_target_priority(bool constrain_draws) {
           "a truly insufficient budget was reported as meeting requested quality");
 }
 
+void verify_projective_snapshot() {
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.maximum_texture_count = 200U;
+  auto value = surface(0U);
+  value.source = terra::imagery::node_key(5, 17, 23);
+  value.regions.clear();
+  // Many small regions traverse common ancestors, then need local clipping.
+  // The supplied bound is deliberately loose: accepting it as an exact whole
+  // region error would change both the selected levels and their reported SSE.
+  for (int row = 0; row < 8; ++row) for (int column = 0; column < 8; ++column) {
+    const double u = column / 8.0, v = row / 8.0, size = 1.0 / 8.0;
+    terra::frame::imagery_region region;
+    region.uv = {{{u, v}}, {{u + size, v + size}}};
+    region.triangle = {{{{u, v}}, {{u + size, v}}, {{u, v + size}}}};
+    region.projection = {{-500, 2000, 0, -250, 0, 1000, 1, 0, 8}};
+    region.pixels_per_uv = 1e6;
+    if ((row + column) % 5 == 0) region.numerator_bound = 8000.0;
+    value.regions.push_back(region);
+  }
+  for (const double depth : {1.0, 4.0, 0.25, 1.0}) {
+    for (auto& region : value.regions) region.projection[6] = depth;
+    require(controller.begin({value}, budget), "projective snapshot was rejected");
+    terra::frame::imagery_cut cut;
+    std::size_t rounds = 0U;
+    do {
+      cut = controller.update_step(2U, 3U, 0.0);
+      require(++rounds < 2048U, "projective snapshot did not converge");
+    } while (!cut.decisions_complete);
+    require(cut.complete && !cut.draws.empty(), "projective snapshot lost coverage");
+    double maximum = 0.0;
+    for (const auto& draw : cut.draws) {
+      const double scale = std::ldexp(1.0, draw.tile.level - value.source.level);
+      const double u = draw.tile.column / scale - value.source.column;
+      const double v = draw.tile.row / scale - value.source.row;
+      const terra::core::bounds2d cell({{u, v}}, {{u + 1.0 / scale, v + 1.0 / scale}});
+      double expected = 0.0;
+      for (const auto& region : value.regions) {
+        expected = std::max(expected, terra::frame::imagery_region_error(region, cell) /
+            (budget.tile_size * scale));
+      }
+      require(std::abs(draw.pixel_error - expected) <= 1e-10 * std::max(1.0, expected),
+              "retained region error disagrees with direct node-local clipping");
+      maximum = std::max(maximum, expected);
+    }
+    require(std::abs(cut.maximum_pixel_error - maximum) <= 1e-10 * std::max(1.0, maximum),
+            "projective snapshot retained another view's maximum error");
+    for (const auto& region : value.regions) require(region.pixels_per_uv == 1e6,
+        "planning modified caller-owned measurement input");
+  }
+}
+
 }  // namespace
 
 int main() {
+  verify_projective_snapshot();
   verify_target_priority(false);
   verify_target_priority(true);
   terra::frame::imagery_region projected;

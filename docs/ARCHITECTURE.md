@@ -3912,3 +3912,59 @@ The last imagery job is 22.32s old with partition work pending; the ledger is
 mesh arrays still held. This is a separate active-work/ownership investigation,
 not evidence that coarsening recovery resolves oblique planning. All test-owned
 automation is closed; local service 18766 remains running with ABI 19 assets.
+
+### Reusing region errors inside one imagery snapshot
+
+The oblique diagnostic's `partition-budget` label covers the native planning
+path too; it is not a CPU attribution. A saved fixed oblique snapshot measured
+about 4.3s in JS projection, 2.4s in native planning/input handling and 0.1s in
+partition pricing. It contains 104,603 active projective regions. Continuation
+already preserves native input, but ancestor nodes repeatedly clipped regions
+they entirely contain; child-reference filtering and node measurement also
+evaluated the same intersection twice.
+
+`sdk/src/frame/imagery.cpp` now computes each complete region error once in the
+controller-owned snapshot. Containing nodes reuse it; intersecting nodes still
+run the original local projective evaluator. Children carry the maximum error
+already computed while filtering references. The snapshot reuses its existing
+scalar bound, without another region vector, cross-view cache or mesh owner.
+Private helpers consume this owned snapshot and reuse the node's resource key.
+Caller-owned input, target error, budgets, source binding and ABI 19/Worker v14
+contracts are unchanged. Each new measurement snapshot recomputes these errors.
+
+The native regression checks node-local errors against direct evaluation for
+changing views, projective triangles and depth envelopes, and verifies that the
+caller input is intact. Fixed-snapshot old/new Wasm replay returns identical
+412 draw tile/error records and identical quality metadata. This preserves that
+snapshot's texture-capacity limitation; it does not turn the scene into a
+target-quality success. Evidence is in `viewer_verify_output/partition_fit_20261012/`.
+Synchronous native initialization, JS measurement/compaction and active-region
+memory remain separate work; bounded continuation does not bound the whole call.
+
+Final sequential replay of the same saved mesh/view/options takes 7.15s before
+and 5.11s after. Native planning/input handling falls from 2.42s to 0.44s;
+`terra_step_imagery` peak falls from 68.84ms to 5.22ms, but initialization still
+peaks at 58.67ms. This one offline pair is not browser/device performance proof.
+Baseline, 28 native SDK contracts, Wasm reproducibility, package consumers and
+26 planar checks pass. The core is 524,284 bytes (four bytes below its limit).
+Full Web remains failed at heap plateau: 138/140 recorded checks pass, second-lap
+peak grows 262,144 bytes, and subsequent harness sections do not run.
+
+Local ABI 19 assets are deployed on 18766. Flight/roam pass their bounded live
+checks with zero sampled blanks/missing coverage; settlement takes 2.38/5.18s.
+Oblique preparation still times out at 30.01s. One imagery epoch completes with
+145,015 regions in 14.16s, then a newer displayed mesh needs another measurement;
+the final job is 6.56s old. The ledger is 176,104,752/176,160,768 bytes with
+3,045,900 bytes of retired host mesh arrays still held. Live workloads differ;
+these figures do not isolate a performance improvement or prove leak freedom.
+
+A separate offline visibility audit identifies the next investigation. The
+renderer uses CW front faces and back-face culling, while surface measurement
+clips to the frustum without the same face test. The saved historical oblique
+mesh has 491,792 front-facing and 692,977 back-facing triangles after frustum
+clipping, with 44 meshes having only back-facing visible triangles. This is a
+winding audit, not occlusion analysis or measured CPU savings. Match measurement
+visibility to actual rendering, with real-mesh and pixel/coverage regression,
+before claiming those unnecessary demands are removed. This increment changes
+neither visibility rule. All test-owned traffic/automation is closed; the manual
+background service stays running.

@@ -177,6 +177,16 @@ struct imagery_controller::implementation {
   std::map<std::string, double> partition_blocked;
   std::string prune_position;
 
+  // The owned measurement snapshot stores the error over each complete region.
+  // Ancestors containing that region need no repeated projective clipping.
+  static double region_error(const imagery_region& region, const core::bounds2d& cell) {
+    for (std::size_t axis = 0U; axis < 2U; ++axis) {
+      if (cell.minimum[axis] > region.uv.minimum[axis] ||
+          cell.maximum[axis] < region.uv.maximum[axis]) return imagery_region_error(region, cell);
+    }
+    return region.pixels_per_uv;
+  }
+
   void add_leaf(node& value) {
     leaves[tile_key(value.tile)] = &value;
     ++resources[value.resource];
@@ -225,32 +235,32 @@ struct imagery_controller::implementation {
   }
 
   node& measure(const imagery::node_key& tile, std::vector<reference> refs,
-                const std::vector<imagery_surface>& surfaces,
-                const imagery_budget& budget) {
-    node& result = nodes[tile_key(tile)];
+                double measured_error = -1.0) {
+    const auto key = tile_key(tile);
+    node& result = nodes[key];
     result.tile = tile;
-    result.split = splits.count(tile_key(tile)) != 0U;
+    result.split = splits.count(key) != 0U;
     result.refs = std::move(refs);
     result.error = 0.0;
     result.revision = revision;
     result.children_revision = 0U;
-    for (const auto& ref : result.refs) {
+    if (measured_error >= 0.0) result.error = measured_error;
+    else for (const auto& ref : result.refs) {
       const auto& surface = surfaces[ref.surface];
+      const auto cell = cell_bounds(surface.source, tile);
       const double divisor = budget.tile_size *
           std::ldexp(1.0, tile.level - surface.source.level);
       for (const auto region : ref.regions) {
         result.error = std::max(result.error,
-            imagery_region_error(surface.regions[region], cell_bounds(surface.source, tile)) / divisor);
+            region_error(surface.regions[region], cell) / divisor);
       }
     }
-    result.resource = budget.resource_key ? budget.resource_key(tile, result.error) : tile_key(tile);
+    result.resource = budget.resource_key ? budget.resource_key(tile, result.error) : key;
     binding_failed = binding_failed || result.resource.empty();
     return result;
   }
 
-  std::vector<node*> children(node& parent,
-                              const std::vector<imagery_surface>& surfaces,
-                              const imagery_budget& budget) {
+  std::vector<node*> children(node& parent) {
     std::vector<node*> result;
     if (parent.children_revision == revision) return parent.children;
     parent.children_revision = revision;
@@ -261,20 +271,27 @@ struct imagery_controller::implementation {
         const imagery::node_key tile(parent.tile.level + 1,
             parent.tile.row * 2 + row, parent.tile.column * 2 + column);
         std::vector<reference> refs;
+        double error = 0.0;
         for (const auto& source_ref : parent.refs) {
           const auto& surface = surfaces[source_ref.surface];
           const auto cell = cell_bounds(surface.source, tile);
           if (!intersects_hull(surface.hull, cell)) continue;
           reference ref;
           ref.surface = source_ref.surface;
+          const double divisor = budget.tile_size *
+              std::ldexp(1.0, tile.level - surface.source.level);
           for (const auto index : source_ref.regions) {
-            if (intersects(surface.regions[index].uv, cell) &&
-                imagery_region_error(surface.regions[index], cell) > 0.0) ref.regions.push_back(index);
+            if (!intersects(surface.regions[index].uv, cell)) continue;
+            const double measured = region_error(surface.regions[index], cell);
+            if (measured > 0.0) {
+              ref.regions.push_back(index);
+              error = std::max(error, measured / divisor);
+            }
           }
           if (!ref.regions.empty()) refs.push_back(std::move(ref));
         }
         if (!refs.empty()) {
-          node& child = measure(tile, std::move(refs), surfaces, budget);
+          node& child = measure(tile, std::move(refs), error);
           child.parent = &parent;
           result.push_back(&child);
         }
@@ -288,7 +305,7 @@ struct imagery_controller::implementation {
              const imagery_budget& limits) {
     valid = false;
     binding_failed = false;
-    const auto& surfaces = input;
+    const auto& surfaces = this->surfaces;
     const auto& budget = limits;
     imagery_cut result;
     if (!std::isfinite(budget.requested_pixel_error) || budget.requested_pixel_error <= 0.0 ||
@@ -304,7 +321,7 @@ struct imagery_controller::implementation {
     this->surfaces = input; this->budget = limits;
     std::map<std::string, std::pair<imagery::node_key, std::vector<reference>>> root_inputs;
     for (std::size_t i = 0U; i < surfaces.size(); ++i) {
-      const auto& surface = surfaces[i];
+      auto& surface = this->surfaces[i];
       if (!surface.source.is_valid() || surface.source.level > 27) return false;
       const int divisor = 1 << surface.source.level;
       const imagery::node_key root(0,
@@ -312,10 +329,11 @@ struct imagery_controller::implementation {
       reference ref;
       ref.surface = i;
       for (std::size_t r = 0U; r < surface.regions.size(); ++r) {
-        const auto& region = surface.regions[r];
+        auto& region = surface.regions[r];
         if (std::isnan(region.pixels_per_uv) || region.pixels_per_uv < 0.0 ||
             !std::isfinite(region.uv.minimum[0]) || !std::isfinite(region.uv.minimum[1]) ||
             !std::isfinite(region.uv.maximum[0]) || !std::isfinite(region.uv.maximum[1])) return false;
+        region.pixels_per_uv = imagery_region_error(region, region.uv);
         ref.regions.push_back(r);
       }
       if (ref.regions.empty()) continue;
@@ -325,7 +343,7 @@ struct imagery_controller::implementation {
     }
     std::size_t root_draws = 0U;
     for (auto& root : root_inputs) {
-      node& value = measure(root.second.first, std::move(root.second.second), surfaces, budget);
+      node& value = measure(root.second.first, std::move(root.second.second));
       value.parent = nullptr;
       this->roots.push_back(&value);
       measuring.push_back(&value);
@@ -412,7 +430,7 @@ struct imagery_controller::implementation {
         ++changes;
       }
       if (value.split && value.tile.level < static_cast<int>(budget.maximum_level)) {
-        const auto descendants = children(value, surfaces, budget);
+        const auto descendants = children(value);
         if (!descendants.empty()) {
           measured_splits.insert(key);
           measuring.insert(measuring.end(), descendants.begin(), descendants.end());
@@ -456,7 +474,7 @@ struct imagery_controller::implementation {
       queue.erase(queue.begin());
       ++priorities;
       node& value = *leaves.at(key);
-      const auto children_of_node = children(value, surfaces, budget);
+      const auto children_of_node = children(value);
       if (children_of_node.empty()) continue;
       std::size_t next_draws = draws - value.refs.size();
       for (const auto* child : children_of_node) next_draws += child->refs.size();
@@ -505,7 +523,7 @@ struct imagery_controller::implementation {
       if (value.error > budget.requested_pixel_error && std::isfinite(value.error)) {
         if (value.tile.level >= static_cast<int>(budget.maximum_level)) result.limited_by_level = true;
         else if (result.decisions_complete) {
-          const auto descendants = children(*current, surfaces, budget);
+          const auto descendants = children(*current);
           std::size_t count = draws - value.refs.size();
           for (const auto* child : descendants) count += child->refs.size();
           result.limited_by_texture_budget = result.limited_by_texture_budget ||
