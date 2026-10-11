@@ -782,3 +782,30 @@ completed planning: partitions, GPU completion and texture transition capacity
 remain pending. These checks do not establish industrial-grade smoothness or
 memory stability. Test-owned traffic is stopped; the manual service stays active.
 No server-49 deployment was performed. P0–P4 remain incomplete.
+
+
+### Preserve demand during native cut rebuilding (ABI 20)
+
+Native imagery quality now distinguishes temporary root coverage from a usable
+partial cut. Worker continues rebuilding without replacing active texture demand
+or producing partitions for those roots. Useful partial refinement and finalized
+capacity coarsening still publish. All consumers require ABI 20; Worker v14 and
+the 48-byte quality layout are unchanged. The synchronous planner already returns
+completed cuts. Native, actual Wasm and Worker regressions cover the transition;
+the former Worker fails the new demand-publication contract.
+
+Full CMake/desktop baseline, native/Wasm, minified modules, package consumers and
+26 planar checks pass with no compiler warnings. Explicit dependency imports keep
+all features within the fixed 512KiB core limit: 523,930 bytes; Wasm is 189,099 bytes.
+Full Web release still fails heap plateau (139/141 recorded checks, second-lap
+peak growth 262,144 bytes); later checks are not executed. Evidence is under
+`viewer_verify_output/imagery_rebuild_20261012/`.
+
+Local 18766 serves matching ABI 20 JS/Worker/Wasm assets. Roam passes with zero
+sampled blanks/missing coverage and 4.49s post-motion settlement. Flight preparation
+fails at 30.12s despite settled imagery: terrain and submission work remain.
+Oblique preparation fails at 30.07s with 49 target textures unavailable and 33
+partition cells queued; its capture retains large low-detail areas. Neither failed
+preparation entered its motion phase. This increment does not establish industrial
+navigation readiness or a controlled speedup. Test-owned resources are closed,
+manual service stays running, server 49 is unchanged, and P0–P4 remain incomplete.

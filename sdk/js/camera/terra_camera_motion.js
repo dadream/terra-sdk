@@ -1,4 +1,4 @@
-const common = require('../core/terra_globe_common')
+const {clamp, finiteNumber, invariant} = require('../core/terra_globe_common')
 
 const DEGREES_TO_RADIANS = Math.PI / 180
 const RADIANS_TO_DEGREES = 180 / Math.PI
@@ -11,32 +11,32 @@ function wrapDegrees(value) {
 }
 
 function smoothstep(value) {
-  const t = common.clamp(value, 0, 1)
+  const t = clamp(value, 0, 1)
   return t * t * (3 - 2 * t)
 }
 
 function globeCoordinate(value, name) {
-  common.invariant(Array.isArray(value) && value.length >= 2,
+  invariant(Array.isArray(value) && value.length >= 2,
     `${name} must contain longitude and latitude`)
-  const longitude = common.finiteNumber(value[0], `${name} longitude`)
-  const latitude = common.finiteNumber(value[1], `${name} latitude`)
+  const longitude = finiteNumber(value[0], `${name} longitude`)
+  const latitude = finiteNumber(value[1], `${name} latitude`)
   const height = value.length > 2
-    ? common.finiteNumber(value[2], `${name} height`) : 0
-  common.invariant(longitude >= -180 && longitude <= 180 &&
+    ? finiteNumber(value[2], `${name} height`) : 0
+  invariant(longitude >= -180 && longitude <= 180 &&
     latitude >= -90 && latitude <= 90, `${name} is outside globe bounds`)
   return [longitude, latitude, height]
 }
 
 function cameraRange(value, radius, name) {
-  const range = common.finiteNumber(value, name)
-  common.invariant(range >= 0.1 && range <= radius * 19,
+  const range = finiteNumber(value, name)
+  invariant(range >= 0.1 && range <= radius * 19,
     `${name} is outside globe limits`)
   return range
 }
 
 function cameraTilt(value, name) {
-  const tilt = common.finiteNumber(value, name)
-  common.invariant(tilt >= 0 && tilt <= 89.5,
+  const tilt = finiteNumber(value, name)
+  invariant(tilt >= 0 && tilt <= 89.5,
     `${name} is outside [0, 89.5]`)
   return tilt
 }
@@ -56,7 +56,7 @@ function coordinateFromUnit(value, height) {
   const length = Math.hypot(value[0], value[1], value[2]) || 1
   return [
     Math.atan2(value[0], value[2]) * RADIANS_TO_DEGREES,
-    Math.asin(common.clamp(value[1] / length, -1, 1)) *
+    Math.asin(clamp(value[1] / length, -1, 1)) *
       RADIANS_TO_DEGREES,
     height
   ]
@@ -65,7 +65,7 @@ function coordinateFromUnit(value, height) {
 function angularDistance(left, right) {
   const a = unitFromCoordinate(left)
   const b = unitFromCoordinate(right)
-  return Math.acos(common.clamp(
+  return Math.acos(clamp(
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1))
 }
 
@@ -75,7 +75,7 @@ function normalized(value) {
 }
 
 function interpolateCoordinate(left, right, value) {
-  const t = common.clamp(value, 0, 1)
+  const t = clamp(value, 0, 1)
   const a = unitFromCoordinate(left)
   const b = unitFromCoordinate(right)
   const angle = angularDistance(left, right)
@@ -121,14 +121,14 @@ function bearingDegrees(left, right) {
 function routeMetrics(values, radius) {
   const coordinates = values.map((value, index) =>
     globeCoordinate(value, `Route coordinate ${index}`))
-  common.invariant(coordinates.length >= 2,
+  invariant(coordinates.length >= 2,
     'Camera route must contain at least two coordinates')
   const cumulative = [0]
   for (let index = 1; index < coordinates.length; ++index) {
     cumulative.push(cumulative[index - 1] +
       angularDistance(coordinates[index - 1], coordinates[index]) * radius)
   }
-  common.invariant(cumulative[cumulative.length - 1] > 0,
+  invariant(cumulative[cumulative.length - 1] > 0,
     'Camera route must have positive length')
   return {
     coordinates,
@@ -138,7 +138,7 @@ function routeMetrics(values, radius) {
 }
 
 function coordinateAtDistance(route, distance) {
-  const value = common.clamp(distance, 0, route.totalDistanceMeters)
+  const value = clamp(distance, 0, route.totalDistanceMeters)
   let index = 1
   while (index < route.cumulative.length && route.cumulative[index] < value) {
     index += 1
@@ -176,16 +176,16 @@ function defaultNow() {
 class TerraCameraMotionController {
   constructor(camera, options) {
     const value = options || {}
-    common.invariant(camera && typeof camera.getView === 'function' &&
+    invariant(camera && typeof camera.getView === 'function' &&
       typeof camera.setView === 'function',
     'Camera motion controller requires getView and setView')
     this.camera = camera
-    this.radius = common.finiteNumber(value.radius, 'Globe radius')
-    common.invariant(this.radius > 0, 'Globe radius must be positive')
+    this.radius = finiteNumber(value.radius, 'Globe radius')
+    invariant(this.radius > 0, 'Globe radius must be positive')
     this.verticalFovRadians = value.verticalFovRadians === undefined
       ? 45 * DEGREES_TO_RADIANS
-      : common.finiteNumber(value.verticalFovRadians, 'Vertical field of view')
-    common.invariant(this.verticalFovRadians > 0 &&
+      : finiteNumber(value.verticalFovRadians, 'Vertical field of view')
+    invariant(this.verticalFovRadians > 0 &&
       this.verticalFovRadians < Math.PI,
     'Vertical field of view must be in (0, PI)')
     this.requestFrame = value.requestFrame || defaultRequestFrame
@@ -212,7 +212,7 @@ class TerraCameraMotionController {
     this.lastState = Object.assign({
       schema: 'terra.camera-motion-state.v1',
       mode,
-      progress: common.clamp(progress || 0, 0, 1),
+      progress: clamp(progress || 0, 0, 1),
       paused: Boolean(paused),
       reason: reason || ''
     }, detail || {})
@@ -252,7 +252,7 @@ class TerraCameraMotionController {
   }
 
   start(mode, step, detail) {
-    common.invariant(!this.destroyed,
+    invariant(!this.destroyed,
       'Camera motion controller is destroyed')
     this.stop('replaced')
     this.motion = {
@@ -282,32 +282,32 @@ class TerraCameraMotionController {
     const targetTilt = settings.tiltDegrees === undefined
       ? 45 : cameraTilt(settings.tiltDegrees, 'Fly-to tilt')
     const targetHeading = settings.headingDegrees === undefined
-      ? 0 : common.finiteNumber(settings.headingDegrees, 'Fly-to heading')
+      ? 0 : finiteNumber(settings.headingDegrees, 'Fly-to heading')
     const surfaceDistance = angularDistance(startCoordinate, coordinate) *
       this.radius
     const startHeight = start.rangeMeters
     const targetHeight = targetRange
     const requestedPath = settings.path || 'auto'
-    common.invariant(['auto', 'direct', 'arc', 'staged'].indexOf(
+    invariant(['auto', 'direct', 'arc', 'staged'].indexOf(
       requestedPath) >= 0, 'Fly-to path is unsupported')
     const nearDistance = settings.nearDistanceMeters === undefined
-      ? 50000 : Math.max(0, common.finiteNumber(
+      ? 50000 : Math.max(0, finiteNumber(
         settings.nearDistanceMeters, 'Fly-to near distance'))
     const farDistance = settings.farDistanceMeters === undefined
-      ? 300000 : Math.max(nearDistance, common.finiteNumber(
+      ? 300000 : Math.max(nearDistance, finiteNumber(
         settings.farDistanceMeters, 'Fly-to far distance'))
     const path = requestedPath === 'auto'
       ? (surfaceDistance >= farDistance ? 'staged'
         : (surfaceDistance <= nearDistance ? 'direct' : 'arc'))
       : requestedPath
     const defaultDuration = path === 'staged'
-      ? common.clamp(4500 + surfaceDistance / 250000 * 1000, 4500, 9000)
+      ? clamp(4500 + surfaceDistance / 250000 * 1000, 4500, 9000)
       : (path === 'arc'
-        ? common.clamp(2000 + surfaceDistance / 150000 * 1000, 2000, 5000)
-        : common.clamp(800 + surfaceDistance / 50000 * 1000, 800, 2500))
+        ? clamp(2000 + surfaceDistance / 150000 * 1000, 2000, 5000)
+        : clamp(800 + surfaceDistance / 50000 * 1000, 800, 2500))
     const duration = settings.durationMs === undefined
       ? defaultDuration
-      : common.clamp(common.finiteNumber(settings.durationMs,
+      : clamp(finiteNumber(settings.durationMs,
         'Fly-to duration'), 0, 60000)
     const angle = surfaceDistance / this.radius
     const fitHeight = this.radius * Math.sin(Math.min(Math.PI, angle) / 2) /
@@ -343,7 +343,7 @@ class TerraCameraMotionController {
 
     let stagedProgress = 0
     this.start('flying', (elapsed) => {
-      const requestedProgress = common.clamp(elapsed / duration, 0, 1)
+      const requestedProgress = clamp(elapsed / duration, 0, 1)
       const linear = path === 'staged'
         ? Math.min(requestedProgress, stagedProgress + 0.2)
         : requestedProgress
@@ -411,13 +411,13 @@ class TerraCameraMotionController {
     const coordinate = globeCoordinate(value, 'Orbit center')
     const settings = options || {}
     const directionName = settings.direction || 'clockwise'
-    common.invariant(directionName === 'clockwise' ||
+    invariant(directionName === 'clockwise' ||
       directionName === 'counterclockwise', 'Orbit direction is unsupported')
     const direction = directionName === 'counterclockwise' ? -1 : 1
     const speed = settings.speedDegreesPerSecond === undefined
-      ? 12 : common.finiteNumber(settings.speedDegreesPerSecond,
+      ? 12 : finiteNumber(settings.speedDegreesPerSecond,
         'Orbit speed')
-    common.invariant(speed > 0, 'Orbit speed must be positive')
+    invariant(speed > 0, 'Orbit speed must be positive')
     const start = this.camera.getView()
     const targetRange = cameraRange(settings.rangeMeters === undefined ? 12000 :
       settings.rangeMeters, this.radius, 'Orbit range')
@@ -444,11 +444,11 @@ class TerraCameraMotionController {
     const settings = options || {}
     const route = routeMetrics(values, this.radius)
     const duration = settings.durationMs === undefined
-      ? common.clamp(route.totalDistanceMeters / 500 * 1000, 8000, 15000)
-      : common.clamp(common.finiteNumber(settings.durationMs,
+      ? clamp(route.totalDistanceMeters / 500 * 1000, 8000, 15000)
+      : clamp(finiteNumber(settings.durationMs,
         'Route duration'), 1, 3600000)
     const lookAhead = settings.lookAheadMeters === undefined
-      ? 50 : Math.max(1, common.finiteNumber(settings.lookAheadMeters,
+      ? 50 : Math.max(1, finiteNumber(settings.lookAheadMeters,
         'Route look-ahead distance'))
     const targetRange = cameraRange(settings.rangeMeters === undefined ? 10000 :
       settings.rangeMeters, this.radius, 'Route range')
@@ -457,7 +457,7 @@ class TerraCameraMotionController {
     const start = this.camera.getView()
     let heading = start.headingDegrees
     this.start('route-playing', (elapsed, delta) => {
-      const progress = common.clamp(elapsed / duration, 0, 1)
+      const progress = clamp(elapsed / duration, 0, 1)
       const distance = route.totalDistanceMeters * progress
       const target = coordinateAtDistance(route, distance)
       const ahead = coordinateAtDistance(route,

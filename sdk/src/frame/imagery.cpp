@@ -510,6 +510,7 @@ struct imagery_controller::implementation {
     }
     if (binding_failed) return imagery_cut();
     const bool rebuilding = measuring_cut || resources.size() > budget.maximum_texture_count || draws > budget.maximum_draw_count;
+    result.rebuilding = rebuilding;
     result.decisions_complete = !rebuilding && restoring.empty() && refining.empty();
     result.change_count = changes;
     result.priority_update_count = priorities;

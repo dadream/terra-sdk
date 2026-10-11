@@ -576,6 +576,14 @@ class TerrainWorkerHost {
       plan = this.partitionFit ? this.partitionFit.plan
         : await abi.planImageryAsync(sourceDraws, measure,
           Object.assign({}, imagery, { maximumRounds: 1, continuation: same, detached: true, yieldWork }))
+      if (plan.quality.rebuilding) {
+        // Native's temporary roots are coverage, not replacement demand. Keep
+        // useful preview/fine requests alive and resume the measured cut before
+        // fitting partitions. Do not confuse this with usable partial refinement.
+        this.planningSignature = signature
+        this.lastImageryPlan = plan
+        return {pending: true}
+      }
       if (!this.partitionFit) {
         this.partitionFit = { signature: admission, plan: plan,
           work: ownMeshWork(surfacePlan.fitPartitionSteps(plan, imagery,

@@ -2171,7 +2171,8 @@ static void publish_imagery(terra_context* context, const terra::frame::imagery_
   quality.limit_flags = (cut.limited_by_texture_budget ? 1U : 0U) |
       (cut.limited_by_draw_budget ? 2U : 0U) | (cut.limited_by_level ? 4U : 0U) |
       (!std::isfinite(cut.maximum_pixel_error) ? 8U : 0U) |
-      (cut.limited_by_partition_budget ? 16U : 0U) | (!cut.decisions_complete ? 32U : 0U);
+      (cut.limited_by_partition_budget ? 16U : 0U) | (!cut.decisions_complete ? 32U : 0U) |
+      (cut.rebuilding ? 64U : 0U);
 }
 
 static terra_status plan_imagery_internal(terra_context* context,

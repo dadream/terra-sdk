@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 19U
+#define TERRA_C_API_VERSION 20U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 19. */
+/* Incremental update record layout; independently versioned within ABI 20. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -307,7 +307,8 @@ typedef struct terra_imagery_quality_v3 {
   uint32_t draw_count;
   uint32_t cached_node_count;
   uint32_t limit_flags; /* 1: textures, 2: draws, 4: source level, 8: projection,
-                           16: partition admission, 32: planning in progress */
+                           16: partition admission, 32: planning in progress,
+                           64: rebuilding; root draws are not replacement demand */
 } terra_imagery_quality_v3;
 
 typedef struct terra_atmosphere_parameters_v1 {

@@ -294,7 +294,7 @@ class TerraAbi {
         clippedDrawCount: result.filter(draw => draw.imageryClipCell).length,
         coarsenedDrawCount: result.filter(draw => draw.texture.level < draw.sourceTexture.level).length,
         coverageDrawCount: 0, coverageGuaranteed: true, limitedByBudget: !!(flags & 19),
-        planningComplete: !(flags & 32), limitedByPartitionBudget: !!(flags & 16),
+        planningComplete: !(flags & 32), rebuilding: !!(flags & 64), limitedByPartitionBudget: !!(flags & 16),
         limitedByTextureBudget: !!(flags & 1), limitedByLevel: !!(flags & 4), limitedByProjection: !!(flags & 8),
         meetsTarget: maximum <= requested * 1.001, spatialCut: true, planner: 'terra-core',
         cachedNodeCount: view.getUint32(qualityPointer + 40, true)

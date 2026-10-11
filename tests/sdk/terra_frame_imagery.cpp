@@ -232,19 +232,43 @@ int main() {
           "capacity recovery did not resume the unmet original precision demand");
   controller.clear();
   const auto retained = controller.plan({whole}, budget);
+  require(!retained.rebuilding, "a completed cut was still marked rebuilding");
   require(controller.begin({whole}, budget), "retained cut could not refresh its measurements");
   std::size_t repeated_changes = 0U;
+  bool rebuilding_seen = false;
   do {
     stepped = controller.update_step(3U, 7U, 0.0);
+    if (stepped.rebuilding) {
+      rebuilding_seen = true;
+      require(!stepped.decisions_complete && stepped.selected_texture_count == 1U,
+              "temporary root coverage was marked as a usable measured cut");
+    }
     repeated_changes += stepped.change_count;
   } while (!stepped.decisions_complete);
-  require(tiles(stepped) == tiles(retained) && repeated_changes == 0U,
+  require(rebuilding_seen && !stepped.rebuilding &&
+              tiles(stepped) == tiles(retained) && repeated_changes == 0U,
           "unchanged measurements reconstructed the actual texture topology");
+  auto reduced_budget = budget;
+  reduced_budget.maximum_texture_count = 16U;
+  require(controller.begin({whole}, reduced_budget), "capacity reduction could not begin");
+  stepped = controller.update_step(1U, 4096U, 0.0);
+  require(stepped.rebuilding && !stepped.decisions_complete,
+          "an over-budget cut was exposed before bounded coarsening finished");
+  for (unsigned round = 0; !stepped.decisions_complete && round < 1024U; ++round)
+    stepped = controller.update_step(1U, 4096U, 0.0);
+  require(stepped.decisions_complete && !stepped.rebuilding && stepped.limited_by_texture_budget &&
+              stepped.selected_texture_count <= reduced_budget.maximum_texture_count,
+          "a valid capacity-limited cut was hidden as rebuilding");
+  require(controller.begin({whole}, budget), "capacity restoration could not begin");
+  stepped = controller.update_step(1U, 4096U, 0.0);
+  require(!stepped.rebuilding && !stepped.decisions_complete && stepped.selected_texture_count > 1U,
+          "usable partial refinement was hidden as rebuilding");
+  controller.plan({whole}, budget);
   auto distant = whole;
   distant.regions[0].pixels_per_uv = 64.0;
   require(controller.begin({distant}, budget), "large ascent could not begin");
   const auto coarse = controller.update_step(1U, 1U, 0.0);
-  require(coarse.decisions_complete && coarse.selected_texture_count == 1U &&
+  require(coarse.decisions_complete && !coarse.rebuilding && coarse.selected_texture_count == 1U &&
               coarse.priority_update_count == 1U && coarse.change_count == 1U,
           "a valid coarse parent remeasured its obsolete fine subtree");
   require(tiles(controller.plan({whole}, budget)) == tiles(retained),

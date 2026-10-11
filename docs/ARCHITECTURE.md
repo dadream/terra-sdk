@@ -4021,3 +4021,53 @@ The ledger is 176,137,043/176,160,768 bytes with 3,260,400 retired bytes. This i
 a bounded observation, not proof of permanent deadlock. Complete replacement-group
 admission/retirement, active-work budgets and heap plateau remain priorities.
 All test-owned automation is closed; the manual service remains running.
+
+
+### Imagery rebuilding is not publishable demand (ABI 20)
+
+The persistent native imagery controller returns temporary root coverage while
+remeasuring its old cut or coarsening it to fit a new capacity. Previously this
+was indistinguishable from a usable partial refinement in Worker publication.
+The roots could revoke fine requests and trigger unnecessary partition fitting,
+including during stationary-camera measurement refinement or terrain publication.
+
+`imagery_cut.rebuilding` now maps to bit 64 in the unchanged 48-byte quality
+record. Worker stores its continuation signature and private incomplete plan,
+returns pending, and leaves current demand active until this flag clears.
+Updating both fields matters: a retained completed cache must not terminate the
+new snapshot. Useful partial refinements still publish; completed capacity-limited
+coarse cuts remain valid. This is not a whole-view convergence barrier. Worker
+v14 is unchanged; loaders and all native/Wasm consumers require ABI 20. Direct
+synchronous planning already returns only completed cuts.
+
+Evidence is recorded in `viewer_verify_output/imagery_rebuild_20261012/`.
+Native tests cover measured-cut restoration, bounded capacity coarsening, useful
+partial refinement, and ascent. Actual Wasm checks flag propagation and cut
+identity. Worker checks both navigation modes, completed-cache replacement,
+partition suppression, continuation and final admission; the former Worker fails
+that regression. This closes one publication contract, not GPU latency, active
+measurement memory or industrial navigation acceptance.
+
+
+The full CMake/desktop baseline, native/Wasm and minified-module checks, package
+consumers and 26 planar checks pass without compiler warnings. Explicit renderer
+and camera dependency imports retain all features at 523,930/524,288 core bytes;
+Wasm is 189,099 bytes. Full Web release remains failed: 139/141 recorded checks
+pass, second-lap heap peak grows 262,144 bytes, and later sections do not execute.
+
+ABI 20 assets are deployed locally on 18766. Roam passes its eight-second motion,
+eight terrain publications and seven mesh changes, with zero sampled blanks or
+missing coverage; settlement is 4.49s and software-GL camera-to-submit window P95
+is 41.7ms. Flight preparation times out at 30.12s before motion: textures are
+settled at 1.245px, while terrain and GPU/frame work remain pending. Oblique
+preparation times out at 30.07s: completed planning has 52,390 regions and 2.83px
+capacity-limited error, 49 target images remain unavailable, 33 partition cells
+wait (oldest 8.64s), and a draw waits 153.5ms on the GPU. Target missing count
+continues decreasing, so this is not evidence of permanent deadlock. The capture
+still contains large low-detail areas despite zero missing-texture counters.
+These individual live runs do not establish a controlled performance comparison.
+
+All test automation, browsers, profiles and temporary services are closed; the
+manual background service remains active with linger. No server-49 deployment
+occurred. Joint replacement admission, upload/retirement progress, heap plateau
+and P0–P4 acceptance remain open.

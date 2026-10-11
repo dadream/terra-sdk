@@ -83,6 +83,26 @@ async function main() {
     const adapter = new ImageryAdapter(descriptor)
     const roots = Array.from({length: 8}, (_, root) => adapter.prepareDraw({
       textureNode: {level: 0, root, row: root >> 2, column: root % 4}}))
+    const fineOptions = {descriptor, maximumTextures: 512, maximumDraws: 2048, maximumRounds: 1}
+    const fineMeasure = () => ({visible: true, pixelsPerUv: 4096,
+      bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}})
+    abi.resetImagery()
+    const fine = abi.planImagery([roots[0]], fineMeasure, fineOptions)
+    assert(!fine.quality.rebuilding && fine.quality.planningComplete)
+    let refresh = await abi.planImageryAsync([roots[0]], fineMeasure, fineOptions)
+    assert(refresh.quality.rebuilding && !refresh.quality.planningComplete,
+      'ABI did not distinguish temporary roots during persistent cut remeasurement')
+    for (let round = 0; !refresh.quality.planningComplete && round < 1000; ++round) {
+      refresh = await abi.planImageryAsync([roots[0]], fineMeasure,
+        {...fineOptions, continuation: true})
+    }
+    const keys = cut => cut.draws.map(d => `${d.texture.level}/${d.texture.row}/${d.texture.column}`).sort()
+    assert(refresh.quality.planningComplete && !refresh.quality.rebuilding)
+    assert.deepStrictEqual(keys(refresh), keys(fine), 'Remeasurement lost the persistent fine cut')
+    const ascent = await abi.planImageryAsync([roots[0]], () => ({visible: true, pixelsPerUv: 100,
+      bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}), fineOptions)
+    assert(ascent.quality.planningComplete && !ascent.quality.rebuilding && ascent.draws.length === 1,
+      'A valid coarse cut was mislabeled as temporary root coverage')
     abi.resetImagery()
     const coarse = abi.planImagery(roots, () => ({visible: true, pixelsPerUv: 100,
       bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}),

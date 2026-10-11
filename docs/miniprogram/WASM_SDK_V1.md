@@ -51,7 +51,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 19 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 20 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -93,7 +93,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 19; older binaries are rejected.
+This development release requires ABI 20; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -648,3 +648,22 @@ hosts reject older Wasm/Worker pairs; there is no old-layout compatibility path.
 The view-rebase scheduling hint now belongs to the Worker adapter, sharing
 projection math with surface measurement but excluded from the Mini Program
 direct-runtime dependency graph.
+
+### Imagery demand publication (ABI 20)
+
+`terra_imagery_quality_v3.limit_flags` adds bit 64, `rebuilding`. The 48-byte
+record layout is unchanged. This flag identifies temporary root coverage while
+the persistent cut is remeasured or bounded coarsening restores capacity. It
+implies planning-in-progress (bit 32), but not every incomplete cut is rebuilding.
+Consumers must preserve existing demand and continue `terra_step_imagery` while
+bit 64 is set. These roots must not replace texture requests or start partition
+production. Once it clears, useful partial refinement can be published before
+planning completes; finalized budget-limited coarsening must also be published.
+
+The Worker maintains the continuation signature and private incomplete plan while
+returning pending. This prevents a cached completed plan from incorrectly ending
+the new snapshot. Worker v14 is unchanged; its wire result remains pending or a
+usable plan. The loader requires ABI 20 rather than interpreting older binaries
+as always producing usable demand. The synchronous planner already returns only
+a completed cut. Source changes, cancellation and mesh ownership retain their
+existing lifecycle rules; this flag adds no whole-view quality barrier.

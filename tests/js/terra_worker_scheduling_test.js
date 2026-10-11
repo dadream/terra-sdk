@@ -58,6 +58,7 @@ async function main() {
   require('./measurement_refinement_test')()
   await require('./worker_turn_test')()
   await require('./imagery_measurement_demand_test')()
+  await require('./imagery_rebuild_demand_test')()
   // These scheduling fixtures deliberately need exact, resumable work. An
   // inconclusive near-plane bound must not take the safe-bound fast path.
   surfacePlan.surfaceMeasurements = function* (...args) {

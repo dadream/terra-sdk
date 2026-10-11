@@ -11,8 +11,8 @@ const { renderedSurface } = require('../../sdk/js/terrain/rendered_surface')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
-const common = require('../../sdk/js/core/terra_globe_common')
-const { textureKeyString: tileKey, invariant } = common
+const {clamp, patchKeyString, ResourceCache, rowMajorToWebGlMatrix, relativeProjectionView,
+  textureKeyString: tileKey, invariant} = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, descendantTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
@@ -204,7 +204,7 @@ function colorComponents(value, opacity) {
     ((color >> 16) & 255) / 255,
     ((color >> 8) & 255) / 255,
     (color & 255) / 255,
-    opacity === undefined ? 1 : common.clamp(opacity, 0, 1)
+    opacity === undefined ? 1 : clamp(opacity, 0, 1)
   ]
 }
 
@@ -246,7 +246,7 @@ function geometryKey(draw) {
   if (draw.resourceId) return `mesh:${draw.resourceId}`
   // Submitted terrain records are immutable within a runtime, so the CBDAM
   // patch and fragment identity is also the stable GPU mesh identity.
-  return `${common.patchKeyString('geometry', draw.key)}:${draw.fragment}`
+  return `${patchKeyString('geometry', draw.key)}:${draw.fragment}`
 }
 
 function partitionByteSize(part) {
@@ -346,7 +346,7 @@ class TerraWebGlRenderer {
     this.drawStats = { submitted: 0, queued: 0 }
     this.resourceLedger = this.options.resourceLedger || new ResourceLedger()
     this.partitionCpuBytes = 0
-    this.geometry = new common.ResourceCache({
+    this.geometry = new ResourceCache({
       ledger: this.resourceLedger, owner: 'geometry-gpu',
       // The entry count is an idle-cache target. Display handoff may
       // temporarily exceed that count, but every byte still needs admission.
@@ -2063,8 +2063,8 @@ class TerraWebGlRenderer {
     this.promoteCurrentSurfaceIfReady()
     const surface = this.localReplacementSurface()
     const viewFrame = current.frame
-    const relative = common.rowMajorToWebGlMatrix(
-      common.relativeProjectionView(viewFrame.projectionView,
+    const relative = rowMajorToWebGlMatrix(
+      relativeProjectionView(viewFrame.projectionView,
         viewFrame.cameraPosition))
     const stencil = typeof gl.stencilFunc === 'function'
     if (stencil) { gl.stencilMask(255); gl.clearStencil(0) }
@@ -2431,7 +2431,7 @@ class TerraWebGlRenderer {
       gl.uniform1f(this.overlayUniforms.pointSize, 1)
       gl.uniform4f(this.overlayUniforms.color,
         color[0], color[1], color[2], color[3])
-      gl.lineWidth(common.clamp(route.widthPixels || 1, 1, 8))
+      gl.lineWidth(clamp(route.widthPixels || 1, 1, 8))
       gl.drawArrays(gl.LINE_STRIP, 0, route.worlds.length)
       submitted += 1
     }
