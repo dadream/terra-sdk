@@ -1463,3 +1463,20 @@ Flight/roam finish at target quality; oblique still times out at the unchanged
 30s preparation deadline. This is an engineering increment, not an accepted
 industrial SDK release. Evidence, deployment and cleanup are recorded under
 `viewer_verify_output/partition_groups_20261012/`; only local18766 is updated.
+
+### Price imagery candidates before publishing request demand (2026-10-12)
+
+Worker request demand now waits for the current UV fit to finish. Pending cost
+work preserves the previous demand; fitted incremental cuts can still publish
+before global planning completion. The regression contract uses the real UV
+cost algorithm and fails against the prior implementation.
+
+Desktop/native/Wasm, source/distributed-module contracts and all 26 planar checks pass. Core size
+remains 531,103 bytes under the advisory size policy; Wasm remains 187,556 bytes,
+ABI20, and the standalone compressed Worker is 124,686 bytes. Full Web remains
+144/146 because second-lap Wasm peak grows 327,680 bytes. Flight/roam complete
+with target-quality endpoints and zero sampled blank/missing counts; oblique
+still times out at 30.23s. Fitted incomplete cuts still alternate during budget
+balancing, so the change does not establish demand stability or industrial
+readiness. Evidence is in `viewer_verify_output/demand_epochs_20261012/`.
+Only local18766 is updated; no server49 deployment.

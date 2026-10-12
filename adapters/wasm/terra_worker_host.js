@@ -599,15 +599,11 @@ class TerrainWorkerHost {
         this.partitionFit = { signature: admission, plan: plan,
           work: ownMeshWork(surfacePlan.fitPartitionSteps(plan, imagery,
             modelFor), resources.values()) }
-        // Publish usable demand before the exact partition estimate finishes.
-        // Texture and GPU admission remain bounded; only the fitted cut is
-        // accepted by the native controller and reported as planning complete.
-        // The first Native coarse cut can still be its old root, below the
-        // requested precision. Finish that cut in the background; publishing
-        // it would cancel useful downloads from the measurement preview.
-        if (!coarse) return this.partialImagery(Object.assign({}, plan, {
-            quality: Object.assign({}, plan.quality, {
-              planningComplete: false, partitionBudgetPending: true})}), measured)
+        // A candidate is not request demand until its complete UV footprint has
+        // been priced. Publishing here starts I/O for a cut this same fit may
+        // replace, revoking useful requests even without a camera/model change.
+        // Keep previous demand while the bounded fit yields. Fitted incremental
+        // cuts can still publish below; they need not reach final SSE first.
       }
       if (expired()) return { pending: true }
       for (;;) {

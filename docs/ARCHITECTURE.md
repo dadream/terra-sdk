@@ -5862,3 +5862,52 @@ claimed. Terrain HTTP errors are 3/21/19; imagery errors are zero. Sampled
 coverage is not per-frame pixel continuity or target-device acceptance. The
 local 18766 service is retained and test-owned automation is cleaned up;
 server49 is unchanged. P0–P4 and the complete release remain unfinished.
+
+### Request demand follows UV pricing (2026-10-12)
+
+Native imagery candidates remain private to the Worker while their UV footprint
+is being fitted. A suspended fit reports pending work and leaves existing request
+demand intact. Once that fit finishes, an incremental cut may publish without
+waiting for global SSE completion. Measurement coverage previews and completed
+capacity-limited coarsening still use their existing contracts.
+
+Previously, the Worker published a candidate before entering its resumable UV
+fit. That candidate could start requests and revoke useful requests even when
+the same fit later replaced it. A bounded fixed-view oblique trace recorded 87
+such demand changes and 238 request starts attributed to those candidates;
+these are event counts, not unique images or completed downloads. A repeating
+pair of coarse/fine substitutions also occurred with terrain sequence 39 and
+camera version 2 unchanged. Evidence is under
+`viewer_verify_output/demand_epochs_20261012/`.
+
+The regression contract expires a Worker slice before running the real UV cost
+algorithm, then checks that an unaffordable fine cut never escapes, its fitted
+partial replacement can publish, and final capacity limitation is reported.
+The previous implementation fails that contract. Pricing is still a local cost
+estimate, not a joint reservation of imagery, terrain, UV and retained display
+resources; it does not by itself establish oblique convergence or industrial
+acceptance.
+
+The live follow-up confirms the boundary but not convergence: no unpriced
+candidate is emitted; fitted incomplete Native cuts still alternate with their
+completed budget-balanced cuts at the same camera/model. Oblique preparation
+times out at 30.23s, with planned error 1.8393px and unknown display error.
+Ledger usage is 176,102,895/176,160,768 bytes, including 9,438,000 retired bytes;
+20 UV cells remain queued (oldest 3.82s) while a four-mesh group is being priced.
+Observed request starts are 530 before and 454 after, with 431/361 distinct
+requested keys. These live worksets differ; this is not a controlled speed or
+network improvement. Atomic local-cut commitment and full replacement
+feasibility remain open, in addition to the physical target-capacity policy.
+
+Desktop/native baseline, native/Wasm parity and reproducibility, and source and
+actual compressed contracts and all 26 planar checks pass without compiler warnings. The Web gate is
+still 144/146: second-lap Wasm peak grows 327,680 bytes, failing heap plateau and
+the dependent completion check; later sections do not run. The independent
+live flight/roam checks prepare in 20.85/9.53s and settle in 2.56/2.81s at
+1.0904/1.2246px, with zero sampled blank/missing counts and 5/8 terrain
+publications. Their retained retired mesh bytes are 26,126,100/13,299,000;
+long-term memory stability remains unproven. Terrain HTTP errors are 3/13,
+imagery errors zero. Sampling is not per-frame pixel continuity or device FPS
+acceptance. Core package size remains 531,103 bytes (512 KiB advisory), with
+187,556-byte ABI20 Wasm unchanged and the standalone compressed Worker at
+124,686 bytes. Only local18766 is updated; server49 is unchanged.
