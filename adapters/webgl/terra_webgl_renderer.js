@@ -146,7 +146,7 @@ class TerraWebGlRenderer {
       urlForTile: this.options.urlForTile,
       onDiagnostic: this.onDiagnostic,
       maximumConcurrent: this.options.maximumTextureRequests || 3,
-      maximumEntries: this.options.maximumTextureEntries || 128,
+      maximumEntries: this.options.maximumTextureEntries,
       maximumBytes: this.options.textureCacheBytes || 32 * 1024 * 1024,
       estimatedTileBytes: textureByteSize(
         (this.options.textureDescriptor &&

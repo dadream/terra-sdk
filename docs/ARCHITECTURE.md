@@ -6017,3 +6017,74 @@ stability or per-frame pixel continuity. Cross-model spatial ownership,
 physical-byte target feasibility, joint replacement admission, heap stability
 and P0–P4 acceptance remain open. Only local18766 is updated; all test-owned
 clients are stopped and server49 remains unchanged.
+
+### Physical image cost and serial replacement headroom
+
+`sdk/js/imagery/imagery_capacity.js` derives the renderer's physical image
+capacity from resident image bytes, source coverage and a complete replacement
+group. The viewport still selects the same byte pool; it no longer imposes an
+independent 128/256 image limit. Explicit renderer entry limits remain enforced,
+with the native protocol's 65,536-resource bound as the default safety ceiling.
+The native quadtree already deduplicates source image identities; for the current
+fixed-size source contract, a byte-derived count is equivalent to that uniform
+resident cost. Internal eight-root nodes are not counted as separate images when
+they share a physical source image.
+
+The browser encoded path counts GPU mip bytes and keeps enough shared workspace
+for serial fetch/decode/upload. The canvas-image path continues to count retained
+CPU pixels when resources are managed. Source dimensions and ownership policy
+therefore affect capacity. At 256 pixels and 96 MiB, the encoded path admits 285
+physical slots after its 1 MiB minimum workspace: ten global coverage images,
+271 target images and four replacement destinations. At 512 pixels the target
+is 55, with a 4 MiB minimum workspace. No runtime byte limit is increased.
+
+Four destinations follow the source quadtree's sibling bound, replacing the
+former fraction of cache capacity. This conservative bound stays stable while
+individual images arrive; a user's larger explicit transition reserve remains
+honoured. `capacityPlan` reports image, coverage, target, replacement and minimum
+workspace costs, and whether the complete path fits the configured local pool.
+An insufficient pool can still request root coverage but is not reported as a
+proven complete replacement path. The count is a planning envelope, not current
+free memory: temporary occupancy must not keep changing desired precision.
+
+Actual group production still acquires its existing atomic destination/workspace
+credit against the shared ledger. Concurrent producers can refuse admission;
+they cannot evict old display, overdraw the byte limit or refund unfinished work.
+This closes one imagery-only capacity mismatch, not joint terrain/UV/display
+feasibility, precise visibility, or industrial scene acceptance.
+
+Evidence is under `viewer_verify_output/imagery_capacity_20261012/`. A saturated
+96 MiB regression keeps 281 old images pinned, rejects a competing allocation,
+then prepares four new destinations and processes maximum-size encoded inputs
+through decode/upload without losing the old display or exceeding the ledger.
+Source replacement reprices 512-pixel images; explicit entry limits still apply.
+Independent mutations restoring the default count or fraction fail with target
+capacities 114/240 instead of 271. The first mutation runner could not spawn a
+child process in the sandbox (EPERM); directly executed mutations provide the
+assertion evidence, not that infrastructure failure.
+
+Source/minified contracts, native/Wasm, full desktop baseline and 26 planar Web
+checks pass, with no compiler warnings. The unchanged production Wasm passes
+both measured memory laps at 29,491,200 bytes. Full Web remains failed at 203/204
+recorded checks: its HTMLImage fixture keeps CPU pixels, so the 48 MiB image pool
+allows 68 targets and ends flight at 2.0773px instead of 1.25px. This fixture is
+not the encoded path used by the manual browser demo. Later public roam/oblique
+fixture scenarios do not execute.
+
+Local Tianditu flight/roam pass their bounded scenes, with zero sampled blank or
+missing coverage and 3.18/2.11s post-motion settlement. Preparation is 22.19/15.50s;
+final error is 1.0904/1.2246px. These software-GL/network runs do not establish a
+controlled speedup or per-frame continuity. Oblique still fails the 30s preparation
+deadline before motion: 271 target images give 1.6601px planned error, displayed
+error remains unresolved, and 57 UV cells wait up to 9.17s. Shared ownership is
+176,121,983/176,160,768 bytes, including 94,371,480 resident image GPU bytes.
+This is not proof that every wait is an allocation refusal: 40 of 91 observed UV
+group pricing attempts ended invalid (5.32s combined duration); all other 51 had
+accepted credit. The specific invalidation reasons still need attribution.
+
+Next work must preserve compatible UV preparation while keeping complete
+publication dependencies, and coordinate those outputs with image production
+and old display ownership. Merely deleting group validity guards could strand
+an incomplete publication without reserved space. The conservative visible
+demand remains above the precision budget as well. P0–P4 and full release are
+not complete; test-owned clients are stopped and only local18766 is updated.

@@ -496,11 +496,11 @@ async function testSuccessfulLoadAndControls() {
   assert.strictEqual(result.runtime.maximumTextureRequests, 4)
   assert.strictEqual(result.renderer.options.maximumTextureRequests, 3)
   assert.strictEqual(result.renderer.options.terrainBoundImagery, false)
-  assert.strictEqual(result.renderer.options.maximumTextureEntries, 256)
+  assert.strictEqual(result.renderer.options.maximumTextureEntries, undefined)
   assert.strictEqual(result.renderer.budgets[
     result.renderer.budgets.length - 1].maximumTextureRequests, 3)
   assert.strictEqual(result.renderer.budgets[
-    result.renderer.budgets.length - 1].maximumTextureEntries, 256)
+    result.renderer.budgets.length - 1].maximumTextureEntries, undefined)
   assert.strictEqual(result.runtime.retryFailed(), false)
   result.runtime.destroy()
   assert.strictEqual(abi.destroyed, true)

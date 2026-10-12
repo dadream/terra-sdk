@@ -43,11 +43,7 @@ class EncodedTextureStore extends TextureStore {
     return textureByteSize(this.tileSize, this.tileSize)
   }
 
-  cacheCapacity() {
-    const entries = this.requestedMaximumEntries > 0 ? this.requestedMaximumEntries : Number.MAX_SAFE_INTEGER
-    return Math.max(1, Math.min(entries,
-      Math.floor(Math.max(0, this.requestedMaximumBytes - this.encodedLimit * 2) / this.estimatedTileBytes)))
-  }
+  minimumWorkspaceBytes() { return this.encodedLimit * 2 }
 
   // Production shares a workspace, so the old per-tile staging fraction is
   // not its capacity. Physical destinations and bytes still require admission.

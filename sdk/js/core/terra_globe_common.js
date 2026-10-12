@@ -453,7 +453,8 @@ function deriveFrameBudget(viewport, capabilities, quality) {
     // against half this capacity by terrainResourceBudget.
     geometryCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
     partitionCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
-    maximumTextureEntries: area > 700000 ? 256 : 128,
+    // The image adapter derives resident count from source pixel size and
+    // its actual CPU/GPU ownership. Viewport area only chooses the byte pool.
     textureCacheBytes: area > 700000 ? 96 * 1024 * 1024 : 48 * 1024 * 1024
   }
 }

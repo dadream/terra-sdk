@@ -3182,18 +3182,18 @@ async function main() {
   }
   stagedRenderer.textures.sync(stagedDraws)
   const stagedStats = stagedRenderer.stats().textures
-  assert.strictEqual(stagedStats.transitionCapacity, 16)
-  assert.strictEqual(stagedStats.transitionGroups, 8)
-  assert.strictEqual(stagedStats.transitionReserved, 16)
+  assert.strictEqual(stagedStats.transitionCapacity, 4)
+  assert.strictEqual(stagedStats.transitionGroups, 2)
+  assert.strictEqual(stagedStats.transitionReserved, 4)
   assert.strictEqual(stagedStats.stagedTiles, 0,
     'Previously available siblings must remain usable while their missing neighbours load')
   assert.strictEqual(stagedStats.frontierTiles, 17)
-  assert.strictEqual(stagedStats.blockedGroupCount, 9)
-  assert.strictEqual(stagedStats.blockedTileCount, 9)
+  assert.strictEqual(stagedStats.blockedGroupCount, 15)
+  assert.strictEqual(stagedStats.blockedTileCount, 15)
   assert.strictEqual(stagedStats.blockedByCapacity, true)
   assert.strictEqual(stagedStats.state, 'refining')
   assert.strictEqual(stagedStats.active, 1)
-  assert.strictEqual(stagedStats.queued, 7)
+  assert.strictEqual(stagedStats.queued, 1)
   stagedRenderer.destroy()
   await settle()
 

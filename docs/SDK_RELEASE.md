@@ -68,6 +68,25 @@ public flight scenario times out after motion with 2.0773px imagery error agains
 1.25px. Subsequent public roam/oblique scenarios are not executed. Earlier motion,
 Worker-recovery and context-restoration checks pass; this is not a full release.
 
+Image target capacity now follows source dimensions and resident byte cost,
+coverage, and one complete four-image replacement group. The viewport's byte
+pools are unchanged; its former 128/256 item caps and the default one-eighth
+reserve are removed. Explicit renderer entry limits still apply. Browser GPU
+residency with a 96 MiB pool yields 271 targets for 256-pixel images or 55 for
+512-pixel images. Canvas-image ownership includes retained CPU pixels. Diagnostics
+expose `textures.capacityPlan`; production still needs shared-ledger admission.
+
+`viewer_verify_output/imagery_capacity_20261012/` records the saturated full-group
+regression and rejected old-policy mutations, a green desktop/native/Wasm and
+26-check planar baseline, and a failed full Web gate (203/204 recorded checks).
+Both measured memory laps peak at 29,491,200 bytes. The HTMLImage flight fixture
+still ends at 2.0773px with 68 target slots in its unchanged 48 MiB pool. Local
+Tianditu flight/roam pass bounded checks; oblique fails preparation at 30s with
+1.6601px planned error and UV work pending. These are partial engineering results,
+not industrial acceptance. The core package is 535,117 bytes; 512 KiB remains an
+advisory reference. ABI20/Wasm bytes are unchanged. Local18766 is updated; server49
+is unchanged and all test-owned browsers/temporary services are closed.
+
 ## Compatibility Policy
 
 - C++ requires C++14. During development, replaced APIs are updated directly in

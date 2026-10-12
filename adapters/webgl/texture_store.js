@@ -9,6 +9,7 @@ const {
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { availableImageryCut } = require('../../sdk/js/imagery/imagery_availability')
 const { ImageryPyramid } = require('../../sdk/js/imagery/terra_imagery_pyramid')
+const {imageryCapacity, MAXIMUM_IMAGERY_RESOURCES} = require('../../sdk/js/imagery/imagery_capacity')
 const { textureTileContains, parentTextureTile, ancestorTextureTiles, ancestorUvTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
 function isPowerOfTwo(value) {
@@ -113,7 +114,7 @@ class TextureStore {
     this.protectedKeys = new Set()
     this.cache = new ResourceCache({
       ledger: renderer.resourceLedger, owner: 'imagery-decoded-and-gpu',
-      maximumEntries: options.maximumEntries || 128,
+      maximumEntries: options.maximumEntries || MAXIMUM_IMAGERY_RESOURCES,
       maximumBytes: options.maximumBytes || 32 * 1024 * 1024,
       dispose: (asset) => this.disposeAsset(asset),
       canEvict: (key) => !this.protectedKeys.has(key)
@@ -160,7 +161,7 @@ class TextureStore {
       Number(options.estimatedTileBytes) || this.resourceBytes(256, 256))
     this.transitionReserveEntries = Number.isInteger(
       options.transitionReserveEntries)
-      ? Math.max(0, options.transitionReserveEntries) : null
+      ? Math.max(0, options.transitionReserveEntries) : 0
     this.retainedTimer = null
     this.advanceTimer = null
     this.frameUsage = { exact: 0, fallback: 0, missing: 0 }
@@ -184,40 +185,24 @@ class TextureStore {
     this.configureSource(urlForTile, coverageTiles)
   }
 
-  cacheCapacity() {
-    const entryCapacity = this.requestedMaximumEntries > 0
-      ? this.requestedMaximumEntries : Number.POSITIVE_INFINITY
-    const byteCapacity = this.requestedMaximumBytes > 0
-      ? Math.floor(this.requestedMaximumBytes / this.estimatedTileBytes)
-      : Number.POSITIVE_INFINITY
-    const capacity = Math.min(entryCapacity, byteCapacity)
-    return Number.isFinite(capacity) ? Math.max(1, capacity) : Number.MAX_SAFE_INTEGER
+  minimumWorkspaceBytes() { return 0 }
+
+  capacityPlan() {
+    return imageryCapacity({maximumBytes: this.requestedMaximumBytes,
+      maximumEntries: this.requestedMaximumEntries,
+      imageBytes: this.estimatedTileBytes, workspaceBytes: this.minimumWorkspaceBytes(),
+      coverageEntries: Math.max(this.coverageKeys.size, this.prefetchAncestors ? 1 : 0),
+      // A source quadtree sibling group contains at most four physical images.
+      // This is serial replacement headroom, not a fraction of the cache and
+      // not permission to discard old display or bypass byte admission.
+      replacementEntries: Math.max(this.transitionReserveEntries, this.prefetchAncestors ? 4 : 0)})
   }
 
-  targetCapacity() {
-    const capacity = this.cacheCapacity()
-    const coverageCount = Math.max(this.coverageKeys.size,
-      this.prefetchAncestors ? 1 : 0)
-    const coverage = Math.min(coverageCount,
-      Math.max(0, capacity - 1))
-    const configuredReserve = this.transitionReserveEntries === null
-      ? (capacity >= 16 ? Math.floor(capacity / 8) : 0)
-      : this.transitionReserveEntries
-    const requestedReserve = Math.max(configuredReserve,
-      this.prefetchAncestors ? 4 : 0)
-    const transition = Math.min(requestedReserve,
-      Math.max(0, capacity - coverage - 1))
-    return Math.max(1, capacity - coverage - transition)
-  }
+  cacheCapacity() { return this.capacityPlan().capacity }
 
-  transitionCapacity() {
-    const capacity = this.cacheCapacity()
-    const coverageCount = Math.max(this.coverageKeys.size,
-      this.prefetchAncestors ? 1 : 0)
-    const coverage = Math.min(coverageCount,
-      Math.max(0, capacity - 1))
-    return Math.max(1, capacity - coverage - this.targetCapacity())
-  }
+  targetCapacity() { return this.capacityPlan().targets }
+
+  transitionCapacity() { return Math.max(1, this.capacityPlan().replacement) }
 
   addRequiredPath(tile, priority, pixelError) {
     this.pyramid.addPath(tile, Number(priority) || 0, this.prefetchAncestors,
@@ -930,6 +915,7 @@ class TextureStore {
       frontierTiles: this.frontierKeys.size,
       stagedTiles: this.stagedKeys.size,
       capacity,
+      capacityPlan: this.capacityPlan(),
       targetCapacity: this.targetCapacity(),
       transitionCapacity: this.transitionCapacity(),
       transitionGroups: this.transitionGroupParents.size,

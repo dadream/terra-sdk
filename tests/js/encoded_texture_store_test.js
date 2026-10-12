@@ -2,6 +2,7 @@ const assert = require('assert')
 const { EncodedTextureStore } = require('../../adapters/browser/encoded_texture_store')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const { textureByteSize } = require('../../adapters/webgl/texture_store')
+const {globalCoverageTextureTiles} = require('../../sdk/js/imagery/terra_texture_tiles')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
 async function main() {
@@ -33,10 +34,11 @@ async function main() {
       cancel: async () => { ++cancelledBodies }, releaseLock() {}
     })}}
   }
-  const makeStore = () => {
+  const makeStore = (options = {}) => {
     let busy = false
     const renderer = {canvas: {ownerDocument: {}}, gl: {deleteTexture() {}}, presentedTextures: new Map(),
-      resourceLedger: new ResourceLedger(400000), options: {managedResources: true, textureDescriptor: {tile_size: 16},
+      resourceLedger: new ResourceLedger(options.maximumBytes || 400000),
+      options: {managedResources: true, textureDescriptor: {tile_size: options.tileSize || 16},
         fetchTextures: async () => {
           assert(store.cache.reservedBytes >= store.requestBytes(), 'I/O began without encoded/GPU staging credit')
           assert(store.pipelineBytes() >= store.inputBytes && store.inputJobs > 0,
@@ -52,15 +54,78 @@ async function main() {
         uploads.push({image, commit: texture => {busy=false; return commit(texture)}, cancel: () => {busy=false; cancel()}})
         return true
       }}
-    const store = new EncodedTextureStore(renderer, {urlForTile: tile => 'https://imagery.invalid/' + tile.column,
+    const store = new EncodedTextureStore(renderer, Object.assign({urlForTile: tile => 'https://imagery.invalid/' + tile.column,
       maximumEntries: 16, maximumBytes: 400000, maximumConcurrent: 1, maximumRetries: 0,
-      prefetchAncestors: false, directTargets: true})
+      prefetchAncestors: false, directTargets: true}, options))
     stores.push(store)
     return store
   }
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, key = '0/0/0/0'
   const gpu = textureByteSize(16,16)
   try {
+    const coverage = globalCoverageTextureTiles({kind:'global-geodetic', maximum_level:17,
+      matrix_level_offset:0, level_zero_columns:2, level_zero_rows:1})
+    const capacityStore = makeStore({maximumEntries:0, maximumBytes:96*1024*1024,
+      tileSize:256, prefetchAncestors:true, coverageTiles:coverage})
+    const imageBytes = textureByteSize(256,256)
+    assert.strictEqual(capacityStore.targetCapacity(), 271, 'A count/fraction cap discarded byte-admissible physical images')
+    const plan = capacityStore.capacityPlan()
+    assert.strictEqual(plan.replacement, 4)
+    assert(plan.completeGroupFits)
+    const keyOf = tile => `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
+    const resident = coverage.concat(Array.from({length:plan.targets}, (_,column) =>
+      ({level:8,matrix:8,row:0,column})))
+    resident.forEach(tile => {
+      const key = keyOf(tile)
+      assert(capacityStore.cache.set(key, {texture:{},width:256,height:256}, imageBytes))
+      capacityStore.protectedKeys.add(key)
+    })
+    const group = new Map(Array.from({length:4}, (_,i) => {
+      const tile = {level:9,matrix:9,row:i>>1,column:i%2}
+      return [keyOf(tile),tile]
+    }))
+    const extra = capacityStore.renderer.resourceLedger.reserve('competing-owner',
+      96*1024*1024 - (resident.length+4)*imageBytes - plan.workspaceBytes + 1)
+    assert(extra)
+    assert.strictEqual(capacityStore.admitGroup(group), false,
+      'A competing owner was ignored when admitting the complete replacement')
+    assert.strictEqual(capacityStore.cache.reservations.size,0)
+    assert.strictEqual(capacityStore.pipelineBytes(),0)
+    extra.release()
+    assert(capacityStore.admitGroup(group), 'Advertised headroom could not prepare a full sibling group')
+    assert.strictEqual(capacityStore.cache.reservations.size,4)
+    assert.strictEqual(capacityStore.pipelineBytes(),plan.workspaceBytes)
+    assert.strictEqual(capacityStore.cache.entries.size,resident.length, 'Admission evicted displayed images')
+    assert(capacityStore.renderer.resourceLedger.bytes <= 96*1024*1024)
+    assert.strictEqual(requests,0, 'Capacity planning started network production')
+    resident.forEach(tile => capacityStore.renderer.presentedTextures.set(keyOf(tile),tile))
+    bodyBytes = capacityStore.encodedLimit
+    capacityStore.sync(Array.from(group.values(),texture => ({texture})), [])
+    for (let i=0; i<40 && !Array.from(group.keys()).every(key => capacityStore.gpuReady(key)); ++i) {
+      capacityStore.processUploads(Infinity)
+      await tick()
+      if (decodes.length) await completeDecode(false,256)
+      capacityStore.processUploads(Infinity)
+      while (uploads.length) uploads.shift().commit({id:'admitted-sibling'})
+      await tick()
+      assert(capacityStore.renderer.resourceLedger.bytes <= 96*1024*1024)
+    }
+    assert(Array.from(group.keys()).every(key => capacityStore.gpuReady(key)),
+      'The admitted serial path stalled behind its own destination/workspace holds')
+    assert(resident.every(tile => capacityStore.cache.has(keyOf(tile))),
+      'Production discarded old display before a replacement receipt')
+    assert.strictEqual(capacityStore.inputBytes,0)
+    assert.strictEqual(capacityStore.cache.reservations.size,0)
+    bodyBytes = 100
+    capacityStore.renderer.options.textureDescriptor.tile_size = 512
+    capacityStore.setSource(() => 'https://replacement.invalid',coverage)
+    assert.strictEqual(capacityStore.targetCapacity(),55,
+      'Source replacement retained the previous image/workspace byte cost')
+    capacityStore.requestedMaximumEntries = 20
+    assert.strictEqual(capacityStore.targetCapacity(),6, 'An explicit resource count limit was ignored')
+    capacityStore.destroy()
+    assert.strictEqual(capacityStore.renderer.resourceLedger.bytes,0)
+
     const store = makeStore()
     store.sync([{texture: tile}], [])
     await tick()
