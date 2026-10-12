@@ -1,0 +1,142 @@
+// Real GPU sample preservation, retained-query progress and physical ownership.
+// No network access and no production timing/precision thresholds are changed.
+window.verifyDisplayTarget = async function (sdk) {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64
+  const gl = canvas.getContext('webgl2', {alpha: false, antialias: true, stencil: true, preserveDrawingBuffer: true})
+  const check = (value, message) => { if (!value) throw Error(message) }
+  check(gl, 'Retained display fixture requires WebGL2')
+  const {DisplayTarget} = sdk.testDisplayTarget, {GlSubmission} = sdk.testGlAllocation
+  const ledger = new sdk.testLedger.ResourceLedger(1024 * 1024)
+  const shaders = [], program = gl.createProgram(), results = []
+  let target, observer, batch, batches = 0, terrainDraws = 0
+  const r = {gl, canvas, program, resourceLedger: ledger, cameraVersion: 1, plannedCameraVersion: 1,
+    surfaceCommands: {clear() {}}, measurements: new Map(), options: {},
+    requestRender() {}, requestResources() {}, onDiagnostic(kind, data) {throw Error(kind + ': ' + data.message)},
+    stageResources(label, cost, build, publish, cancel) {
+      check(!batch, 'Allocation bypassed the one-submission lane')
+      batch = new GlSubmission(gl)
+      return batch.stage(label, build, publish, cancel, cost)
+    }}
+  const complete = async () => {
+    if (!batch) batch = new GlSubmission(gl)
+    target.submit(batch); check(batch.defer(true), 'Missing GPU receipt'); ++batches
+    const started = performance.now()
+    while (!batch.poll()) {
+      check(performance.now() - started < 5000, 'Retained display GPU deadline')
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    batch.commit(); batch = null
+  }
+  const pixels = () => {const p = new Uint8Array(64 * 64 * 4); gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, p); return p}
+  try {
+    for (const [type, source] of [[gl.VERTEX_SHADER, `#version 300 es
+      uniform vec2 span; uniform bool striped; uniform float depth;
+      void main() {vec2 uv=vec2(gl_VertexID&1,(gl_VertexID>>1)&1);
+        float x=striped?(float(gl_InstanceID)+mix(span.x,span.y,uv.x))/64.0:uv.x;
+        gl_Position=vec4(x*2.0-1.0,uv.y*2.0-1.0,depth,1.0);}`],
+    [gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float;out vec4 color;uniform vec4 paint;void main(){color=paint;}']]) {
+      const shader = gl.createShader(type); shaders.push(shader)
+      gl.shaderSource(shader, source); gl.compileShader(shader)
+      check(gl.getShaderParameter(shader, gl.COMPILE_STATUS), gl.getShaderInfoLog(shader)); gl.attachShader(program, shader)
+    }
+    gl.linkProgram(program); check(gl.getProgramParameter(program, gl.LINK_STATUS), gl.getProgramInfoLog(program))
+    const span = gl.getUniformLocation(program, 'span'), striped = gl.getUniformLocation(program, 'striped')
+    const depth = gl.getUniformLocation(program, 'depth'), paint = gl.getUniformLocation(program, 'paint')
+    const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
+    const draws = Array.from({length: 25}, (_, i) => ({resourceId: i+1, geometryKey: 'mesh:'+(i+1),
+      origin: [0,0,0], firstIndex: 0, indexCount: 4, flags: 0}))
+    r.current = {frame: {projectionView: identity, cameraPosition: [0,0,0]}, draws,
+      imageryPlan: {quality: {limitedByTextureBudget: true, planningComplete: true}}}
+    r.geometry = new Map(draws.map((draw, i) => [draw.geometryKey, {model: {
+      hull: [[0,0],[1,0],[1,1],[0,1]], faces: new Uint16Array([0,1,2]), blocks: [{faces: [0],
+        minimum: [-.5,-.5,i ? .2 : -.2], maximum: [.5,.5,i ? .2 : -.2]}]}}]))
+    const surface = {current: r.current}, submitted = draws.map(draw => [draw, false])
+    target = new DisplayTarget(r); check(target.supported && target.samples > 0, 'Missing requested MSAA target capability')
+    target.prepare(); check(!target.valid() && ledger.bytes > 0, 'Allocation published without GPU completion')
+    await complete(); check(target.valid(), 'Completed target did not publish')
+    const charged = 64 * 64 * 4 * (2 * target.samples + 1)
+    check(ledger.bytes === charged, 'Display attachments were not fully priced')
+    observer = new sdk.testVisibility.TerrainVisibility(r); observer.target = target
+    for (const gap of [-1,0,1,2,3,'overlay']) {
+      observer.reset(); target.begin()
+      check(gl.getParameter(gl.SAMPLES) === target.samples, 'Observation changed sample count')
+      gl.viewport(0, 0, 64, 64); gl.useProgram(program); gl.disable(gl.CULL_FACE)
+      gl.colorMask(true,true,true,true); gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL)
+      gl.enable(gl.STENCIL_TEST); gl.stencilMask(255); gl.stencilFunc(gl.ALWAYS,1,255); gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE)
+      gl.clearColor(0,0,0,1); gl.clearDepth(1); gl.clearStencil(0)
+      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT)
+      gl.uniform1i(striped,1); gl.uniform1f(depth,-.2); gl.uniform4f(paint,.25,.5,.75,1)
+      const ranges = gap === -1 || gap === 'overlay' ? [[0,1]] : [[0,gap/4],[(gap+1)/4,1]]
+      for (const [a,b] of ranges) if (b > a) {
+        gl.uniform2f(span,a,b); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,64); ++terrainDraws
+      }
+      // Deliberately start ALL queries after presentation, including coarse
+      // fill or an overlay that would falsely occlude if its stencil were lost.
+      gl.stencilFunc(gap === 'overlay' ? gl.ALWAYS : gl.EQUAL,0,255)
+      gl.stencilOp(gl.KEEP,gl.KEEP,gap === 'overlay' ? gl.REPLACE : gl.KEEP)
+      gl.uniform1i(striped,0); gl.uniform1f(depth,-.4); gl.uniform4f(paint,.75,.25,.5,1)
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
+      target.present(surface)
+      const displayed = pixels()
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER,target.current.resolve)
+      const resolved = pixels()
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null)
+      check(displayed.every((v,i) => v === resolved[i]), 'Presentation changed resolved color')
+      await complete()
+      // Simulate discard of every default framebuffer attachment. Queries must
+      // still use retained samples and never repaint terrain to regain depth.
+      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT)
+      const before = terrainDraws
+      for (let i = 0; i < 8 && !observer.done; ++i) {
+        check(!observer.needsDraw(surface), 'Retained observation requested a terrain redraw')
+        if (i === 0) observer.resume(surface, submitted); else observer.advance()
+        await complete()
+        r.current.imageryPlan.quality.visibilityRevision = observer.revision
+      }
+      check(observer.done && terrainDraws === before, 'Retained query sweep did not progress independently')
+      check(gap === -1 ? observer.hiddenIds.size === 24 : observer.hiddenIds.size === 0,
+        'Retained samples misclassified gap ' + gap + ': ' + Array.from(observer.hiddenIds))
+      results.push({gap, hidden: observer.hiddenIds.size})
+      check(gl.getError() === gl.NO_ERROR, 'Retained observation generated a GL error')
+    }
+    const old = target.current
+    target.begin(); canvas.width = 80
+    const nextBytes = 80 * 64 * 4 * (2 * target.samples + 1)
+    ledger.setLimit(charged + nextBytes - 1)
+    target.prepare()
+    check(!target.current && old.busy && ledger.bytes === charged && !old.released && !batch,
+      'Resize refunded in-flight storage or overcommitted replacement')
+    await complete()
+    check(old.released && ledger.bytes === 0, 'Receipt did not retire old attachments')
+    target.prepare(); await complete()
+    check(target.valid() && ledger.bytes === nextBytes, 'Resize did not recover after physical admission')
+    // Failure to create a fence must retain both an old depth borrower and a
+    // just-allocated replacement, even though GL has deleted the latter handles.
+    target.begin(); canvas.width = 96; ledger.setLimit(1024 * 1024)
+    target.prepare(); target.submit(batch)
+    const fence = gl.fenceSync.bind(gl)
+    let failed = false
+    try {
+      gl.fenceSync = () => null
+      try { batch.defer(true) } catch (_) { failed = true }
+    } finally { gl.fenceSync = fence }
+    batch.cancel(); batch = null
+    check(failed && target.retired.size === 2 && ledger.bytes ===
+      nextBytes + 96 * 64 * 4 * (2 * target.samples + 1), 'Failed fence refunded queued attachment storage')
+    await complete()
+    check(ledger.bytes === 0 && target.retired.size === 0, 'Recovery receipt did not release failed allocations')
+    canvas.width = 80; target.prepare(); await complete()
+    ++r.cameraVersion
+    check(!target.reusable(surface) && !observer.snapshot(), 'Camera change reused depth proof')
+    target.begin(); observer.destroy(); observer = null
+    check(ledger.bytes === 0, 'Explicit teardown retained attachment ownership')
+    check(gl.getError() === gl.NO_ERROR, 'Target teardown generated a GL error')
+    return {samples: target.samples, charged, results, batches, independentQueries: true,
+      colorUnchanged: true, resizeAdmission: true, receiptRetirement: true, failedFenceRetained: true, teardownReleased: true}
+  } finally {
+    if (batch) batch.cancel(gl.isContextLost())
+    if (observer) observer.destroy(gl.isContextLost()); else if (target) target.destroy(gl.isContextLost())
+    shaders.forEach(shader => gl.deleteShader(shader)); gl.deleteProgram(program)
+    gl.getExtension('WEBGL_lose_context').loseContext(); canvas.remove()
+  }
+}

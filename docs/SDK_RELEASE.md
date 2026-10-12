@@ -27,6 +27,34 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Retained Display Observation Increment (2026-10-13)
+
+The browser renderer retains the display's multisample depth/stencil attachments
+and resolves color separately. Conservative observation resumes in the shared
+resource submission lane without repainting terrain. Non-fine samples remain
+unknown, and target allocation, resize and failed-fence retirement use explicit
+shared-ledger ownership. WebGL1/direct rendering remains available when this
+backend cannot be admitted. This changes browser rendering, not CBDAM, the
+internal imagery topology or ABI20/Wasm.
+
+Desktop/Native/Wasm and source/standard-compressed package contracts pass with
+zero compiler warnings; planar passes 26 checks. Final full Web evidence is
+204/205: the flight endpoint remains at 1.9428px, above the unchanged 1.25px target.
+Two measured Wasm heap peaks are both 29,949,952 bytes. A prior intermediate run
+failed the strict plateau by 65,536 bytes and is retained in the evidence; the
+final trace is not proof of bounded memory on every route. Core size is 536,105
+bytes, advisory under the 512-KiB policy; ABI20 Wasm remains 189,938 bytes.
+
+Local Tianditu flight/roam complete this bounded run with zero sampled blanks or
+missing textures. Oblique preparation still fails at 30 seconds, with planned
+error 1.8384px and unresolved displayed precision. Its trace records 58 query
+advances without terrain submission in those calls. The 1280x879 display target
+uses 40,504,320 charged bytes; final shared usage is 176,104,053/176,160,768 bytes.
+This evidence establishes query independence and also exposes the remaining
+joint-capacity problem. It does not establish an overall performance improvement,
+industrial readiness, or P0–P4 completion. Evidence is under
+`viewer_verify_output/retained_display_20261013/`; deployment is local18766 only.
+
 ## Build And Verify
 
 From a clean checkout with Docker, Node.js 20 or newer, a

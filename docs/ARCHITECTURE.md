@@ -6222,3 +6222,87 @@ The canonical desktop/native build baseline passes without compiler warnings.
 SDK runtime/Wasm and deployable service code are unchanged, so a new
 runtime build/deployment is not applicable; local18766 keeps the prior verified
 runtime. Full SDK release and P0–P4 remain incomplete.
+
+### Retained multisample display and observation ownership
+
+The browser renderer now owns a `DisplayTarget` in the WebGL adapter. It renders
+the actual display into RGBA8 and DEPTH24_STENCIL8 attachments with the default
+framebuffer's sample count. Only color is resolved to a single-sample texture
+and presented with a full-screen triangle. Depth is neither resolved nor
+reconstructed from a different terrain pass. Unsupported capabilities or failed
+admission retain direct rendering and conservative queries at the original
+fine-before-coverage boundary; they do not disable antialiasing.
+
+Fine terrain writes stencil 1. Coarse coverage and overlays retain their normal
+display behavior but cannot establish terrain occlusion: coarse fill leaves
+unknown samples at stencil 0, and an overlay passing depth marks its samples 0.
+A retained query combines two tests in the same conservative query object:
+unknown samples pass without depth testing; fine samples use LEQUAL against the
+original depth. Only a negative result from both can remove imagery demand.
+This preserves subpixel gaps even when coarse coverage has filled them with a
+nearer depth. Existing scene/camera/viewport/UV-coverage invalidation and Worker
+publication acknowledgement still apply.
+
+Observation continuation is a bounded stage in the existing round-robin GPU
+resource lane. It reads the unchanged target's established coverage footprint,
+without rebuilding the display command list or repainting terrain. Eight query
+objects cover at most 128 projected blocks per submission, with at most two
+draws per block. Camera presentation has priority. There is no additional RAF,
+timer, fence queue, geometry copy or unbounded query queue. Diagnostics expose
+`transition.displayTarget` with sample count, physical payload bytes, preparation,
+retirement and observation-pass counts; non-display submission timing includes
+these queries as well as uploads.
+
+Admission reserves both sampled renderbuffers and the entire resolved texture
+before allocating any GL storage: `width * height * 4 * (2 * max(1,samples)+1)`.
+At 1280x879 with four samples this is 40,504,320 bytes. The shared ledger charges
+this storage in addition to imagery, geometry and preparation owners, without
+expanding the existing budget or refunding the browser's default framebuffer.
+Resize retires the old target until the shared GPU receipt. A missing/failed
+fence does not refund queued storage, even after GL handles have been deleted;
+the next successful shared receipt releases it. Context loss terminates those
+GPU owners. Explicit synchronous destruction drains outstanding target work
+before refunding it; normal draw, resize and observation paths do not call
+`finish()`.
+
+The offline real-GPU fixture in `tests/web_sdk/display_target.js` runs in the
+canonical Web harness. Four quarter-pixel openings remain visible after coarse
+fill, complete fine coverage hides 24 rear meshes, and overlays remain unknown.
+It also checks exact resolved/presented color, continuation after discarding the
+default framebuffer without more terrain draws, budget refusal during resize,
+failed-fence ownership through a later receipt, and complete teardown. The
+existing source and package tests cover observation-only shared submissions and
+failure receipts. These contracts establish this subsystem's correctness; they
+do not establish scene-wide convergence or replace industrial application gates.
+
+The source/standard-compressed contracts, canonical desktop/native/Wasm baseline
+and all 26 planar checks pass with zero compiler warnings. Final full Web records
+204/205 checks: flight settles with camera-current geometry and complete coverage,
+but its 1.9428px endpoint exceeds 1.25px under terrain/texture capacity limits.
+The two measured heap peaks match at 29,949,952 bytes; an earlier intermediate
+trace failed by one 64-KiB page and is retained, not relabelled as passing.
+
+The live Tianditu flight/roam runs finish with zero sampled blanks/missing textures.
+Preparation takes 25.82s/15.73s and settlement 2.96s/4.89s; endpoint errors are
+1.0904px/1.2246px. These are network-dependent bounded observations, not controlled
+speed comparisons. Oblique preparation still fails at 30s, with planned 1.8384px
+and unresolved displayed precision. Observation appears around 6.06s on 169
+meshes; subsequent model/coverage epochs reach 375 meshes. The trace records 58
+independent query advances, yet only 72/375 in the final epoch, with accepted
+hidden membership changing from 64 to 8. The last five seconds still include 25
+image uploads. This does not prove a deadlock or a false invalidation.
+
+At that endpoint the display target consumes 40,504,320 bytes, and the shared
+ledger holds 176,104,053 of 176,160,768 bytes. GPU imagery holds 62,215,272 bytes
+while the planner still permits 271 targets from its local image-cache envelope.
+Thus the next capacity contract must include display attachments, actual mesh
+owners, UV output and complete replacement workspaces in one feasible working
+set. Merely pricing a new target correctly does not make that full plan feasible.
+Conservative local visibility and stable preparation remain required as well.
+No package, precision, timing or memory threshold was loosened. An isolated
+mutation removing the unknown-stencil pass misclassifies all 24 rear surfaces
+behind a subpixel opening and is rejected by the new fixture.
+
+Evidence and cleanup are under `viewer_verify_output/retained_display_20261013/`.
+Only local18766 receives this development increment; server49 is unchanged.
+Industrial release and the full thread objective remain incomplete.

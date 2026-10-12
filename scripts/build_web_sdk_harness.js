@@ -37,6 +37,9 @@ const { browserBundle, browserExports } = require('./sdk_modules')
 const bundle = browserBundle(root, {...browserExports,
   testEncoded: 'adapters/browser/encoded_texture_store.js',
   testVisibility: 'adapters/webgl/terrain_visibility.js',
+  testDisplayTarget: 'adapters/webgl/display_target.js',
+  testGlAllocation: 'adapters/webgl/gl_allocation.js',
+  testLedger: 'sdk/js/resources/resource_ledger.js',
   testSurface: 'sdk/js/terrain/terra_surface_plan.js',
   testMatrix: 'sdk/js/math/matrix.js',
   testFacing: 'sdk/js/terrain/surface_facing.js'})
@@ -51,6 +54,7 @@ const copies = [
   ['tests/web_sdk/harness.js', 'harness.js'],
   ['tests/web_sdk/surface_facing.js', 'surface_facing.js'],
   ['tests/web_sdk/terrain_visibility.js', 'terrain_visibility.js'],
+  ['tests/web_sdk/display_target.js', 'display_target.js'],
   ['tests/web_sdk/gpu_progress.js', 'gpu_progress.js'],
   ['tests/web_sdk/encoded_residency.js', 'encoded_residency.js'],
   ['tests/web_sdk/surface_publication.js', 'surface_publication.js'],

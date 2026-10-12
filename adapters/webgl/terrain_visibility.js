@@ -2,9 +2,10 @@ const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
 const {visibilityMembers} = require('../../sdk/js/terrain/visibility_evidence')
 const {visibilityCoverage, coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
 const {offscreenCoverage} = require('./visibility_dependencies')
+const {DisplayTarget} = require('./display_target')
 
 // Browser entry injects this observer. It shares the renderer's completion
-// boundary; no private RAF, timer, framebuffer, terrain copy or GPU fence.
+// boundary; no private RAF, timer, terrain copy or GPU fence.
 class TerrainVisibility {
   constructor(renderer) {
     this.renderer = renderer
@@ -51,6 +52,11 @@ class TerrainVisibility {
   }
   hidden(id) { return Boolean(this.snapshot() && this.publishedIds.has(id)) }
 
+  wake() {
+    if (this.target && this.target.valid()) this.renderer.requestResources()
+    else this.renderer.requestRender()
+  }
+
   reset(lost = false) {
     if (!lost) this.pending.forEach(item => this.gl.deleteQuery(item.query))
     this.pending = []
@@ -83,7 +89,7 @@ class TerrainVisibility {
     r.requestRender()
   }
 
-  observe(surface, stencilEnabled, submitted) {
+  observe(surface, stencilEnabled, submitted, masked = false) {
     const r = this.renderer, gl = this.gl
     this.invalidated = false
     if (r.interactionActive || surface.current !== r.current || r.heldCandidate) return
@@ -97,8 +103,10 @@ class TerrainVisibility {
     // discard both published and pending proof before consuming query results.
     // Proven hidden members contribute no nearest surface and are not dependencies.
     const scope = hidden => visibilityCoverage(submitted, r.geometry, hidden)
-    let coverage = scope(this.valid() ? this.hiddenIds : new Set())
-    const changed = this.valid() && !coversVisibility(this.scope, coverage, this.hiddenKeys, offscreenCoverage(r))
+    // An observation-only batch cannot change the retained framebuffer. Its
+    // established dependency footprint remains exact without rebuilding draws.
+    let coverage = submitted ? scope(this.valid() ? this.hiddenIds : new Set()) : this.scope
+    const changed = submitted && this.valid() && !coversVisibility(this.scope, coverage, this.hiddenKeys, offscreenCoverage(r))
     if (changed && this.snapshot()) {
       this.reset()
       this.invalidated = true
@@ -121,7 +129,7 @@ class TerrainVisibility {
       // Query availability is still explicit; a delayed/failed query is unknown.
       if (this.pending.some(item => !gl.getQueryParameter(item.query, gl.QUERY_RESULT_AVAILABLE))) {
         if (Date.now() - this.started > 1000) throw new Error('Terrain visibility receipt timed out')
-        r.requestRender(); return
+        this.wake(); return
       }
       for (const item of this.pending) {
         if (!gl.getQueryParameter(item.query, gl.QUERY_RESULT)) {
@@ -140,8 +148,11 @@ class TerrainVisibility {
       this.scope = coverage
       gl.useProgram(this.program)
       gl.colorMask(false, false, false, false); gl.depthMask(false)
-      gl.disable(gl.CULL_FACE); gl.disable(gl.STENCIL_TEST)
-      // At most eight queries / 128 conservative blocks per submitted frame.
+      gl.disable(gl.CULL_FACE)
+      if (masked) { gl.enable(gl.STENCIL_TEST); gl.stencilMask(0); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP) }
+      else gl.disable(gl.STENCIL_TEST)
+      // At most eight queries / 128 conservative blocks per submission. A
+      // retained block has two draws to include unknown stencil samples.
       const end = Math.min(this.draws.length, this.index + 8)
       for (; this.index < end; ++this.index) {
         const draw = this.draws[this.index], geometry = r.geometry.get(draw.geometryKey)
@@ -156,15 +167,24 @@ class TerrainVisibility {
         this.pending.push({query, id: draw.resourceId, key: draw.geometryKey})
         gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, query)
         try {
-          for (const rectangle of rectangles) {
-            gl.uniform4f(this.rectangle, ...rectangle.slice(0, 4))
-            gl.uniform1f(this.depth, rectangle[4])
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+          // Retained color may contain coarse coverage or overlays. A sample
+          // without fine-terrain stencil is unknown, regardless of its depth.
+          // Count unknown samples and depth-visible fine samples in ONE query.
+          for (let pass = 0; pass < (masked ? 2 : 1); ++pass) {
+            if (masked) {
+              gl.stencilFunc(gl.EQUAL, pass, 255)
+              if (pass) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST)
+            }
+            for (const rectangle of rectangles) {
+              gl.uniform4f(this.rectangle, ...rectangle.slice(0, 4))
+              gl.uniform1f(this.depth, rectangle[4])
+              gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+            }
           }
         } finally { gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE) }
       }
       this.started = Date.now()
-      r.requestRender()
+      this.wake()
     } catch (error) {
       const published = Boolean(this.evidence)
       this.reset()
@@ -177,8 +197,10 @@ class TerrainVisibility {
       r.onDiagnostic('terrain_visibility_unavailable', {message: error.message})
     } finally {
       gl.colorMask(true, true, true, true); gl.depthMask(true)
+      if (masked) { gl.enable(gl.DEPTH_TEST); gl.stencilMask(255) }
       gl.enable(gl.CULL_FACE)
       if (stencilEnabled) gl.enable(gl.STENCIL_TEST)
+      else gl.disable(gl.STENCIL_TEST)
       gl.useProgram(r.program)
     }
   }
@@ -187,13 +209,31 @@ class TerrainVisibility {
     const r = this.renderer
     if (this.invalidated) return true
     if (r.interactionActive || surface.current !== r.current || r.heldCandidate) return false
+    if (this.target && this.target.reusable(surface)) return false
     if (this.valid()) return !this.failed && (!this.done || this.hiddenIds.size !== this.publishedIds.size)
     return r.plannedCameraVersion === r.cameraVersion && r.current.imageryPlan &&
       r.current.imageryPlan.quality.limitedByTextureBudget
   }
 
+  resume(surface, submitted) {
+    const r = this.renderer
+    if (!this.target || !this.target.reusable(surface) || r.interactionActive ||
+        surface.current !== r.current || r.heldCandidate || this.valid() &&
+        (this.failed || this.done && this.hiddenIds.size === this.publishedIds.size)) return
+    this.target.observe(() => this.observe(surface, false, submitted.filter(([draw]) => !(draw.flags & 1)), true))
+  }
+
+  advance() {
+    const r = this.renderer, surface = {current: r.current}
+    if (!this.target || !this.target.reusable(surface) || this.target.current.busy ||
+        !this.valid() || r.interactionActive || r.heldCandidate || this.failed ||
+        this.done && this.hiddenIds.size === this.publishedIds.size) return
+    this.target.observe(() => this.observe(surface, false, null, true))
+  }
+
   destroy(lost = false) {
     this.reset(lost)
+    if (this.target) this.target.destroy(lost)
     if (this.program && !lost) this.gl.deleteProgram(this.program)
     this.program = null
   }
@@ -202,7 +242,12 @@ class TerrainVisibility {
 function createTerrainVisibility(renderer) {
   if (!renderer.options.workerPlanning || !renderer.asyncGpu ||
       typeof renderer.gl.createQuery !== 'function') return null
-  try { return new TerrainVisibility(renderer) }
+  try {
+    const observer = new TerrainVisibility(renderer)
+    try { observer.target = new DisplayTarget(renderer) }
+    catch (error) { renderer.onDiagnostic('display_target_unavailable', {message: error.message}) }
+    return observer
+  }
   catch (error) {
     renderer.onDiagnostic('terrain_visibility_unavailable', {message: error.message})
     return null

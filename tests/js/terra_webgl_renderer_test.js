@@ -2269,9 +2269,20 @@ function testAsynchronousUploads() {
 
   // Missing/failed fences must cancel ownership, never publish unchecked data.
   const {GlSubmission} = require('../../adapters/webgl/gl_allocation')
+  const observationGl = new AsyncGl(), observationBatch = new GlSubmission(observationGl), holds = []
+  observationBatch.hold(completed => holds.push(completed))
+  assert(observationBatch.defer(), 'An observation-only submission omitted its GPU receipt')
+  assert.strictEqual(observationBatch.poll(), false)
+  assert.deepStrictEqual(holds, [], 'An in-flight depth borrower released its ownership')
+  observationGl.complete()
+  assert(observationBatch.poll())
+  observationBatch.commit(); observationBatch.cancel()
+  assert.deepStrictEqual(holds, [true], 'Depth borrow did not complete exactly once')
   for (const failure of ['create', 'wait']) {
     const failing = new AsyncGl(), batch = new GlSubmission(failing)
     let cancelled = 0
+    const completions = []
+    batch.hold(completed => completions.push(completed))
     batch.stage('failed fence', resources => resources.buffer(failing.ARRAY_BUFFER, new Float32Array(3)),
       () => assert.fail('Failed fence published data'), () => { ++cancelled })
     if (failure === 'create') {
@@ -2286,6 +2297,7 @@ function testAsynchronousUploads() {
     assert.strictEqual(failing.syncs.size, 0)
     assert.strictEqual(failing.checks, 0)
     assert.strictEqual(failing.calls.filter(c => c.name === 'deleteBuffer').length, 1)
+    assert.deepStrictEqual(completions, [false], 'Failed fence falsely completed a retained depth borrower')
   }
 }
 

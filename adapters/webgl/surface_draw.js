@@ -113,6 +113,8 @@ function drawSurface(renderer, force = true) {
     !renderer.surfaceCommands.matches(renderer, plan)
   if (redraw) {
     renderer.surfaceDrawn = true
+    const target = observer && observer.target
+    const retained = target && target.begin()
     if (stencil) { gl.stencilMask(255); gl.clearStencil(0) }
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0))
     renderer.renderAtmosphere(relative, viewFrame.cameraPosition)
@@ -141,7 +143,7 @@ function drawSurface(renderer, force = true) {
       renderer.atmosphere.fogColor[2])
     gl.activeTexture(gl.TEXTURE0)
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, renderer.indexBuffer)
-    if (previewCoverage && stencil) {
+    if ((previewCoverage || retained) && stencil) {
       gl.enable(gl.STENCIL_TEST)
       gl.stencilFunc(gl.ALWAYS, 1, 255)
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
@@ -151,13 +153,16 @@ function drawSurface(renderer, force = true) {
     for (const {draw, geometry, part, binding, oldBinding, alpha} of commands) {
       if (!visibilityObserved && draw.flags & DRAW_FLAG_COVERAGE) {
         visibilityObserved = true
-        if (renderer.visibility) renderer.visibility.observe(surface, previewCoverage && stencil, observedDraws)
+        if (observer) observer.observe(surface, (previewCoverage || retained) && stencil, observedDraws)
       }
       if (previewCoverage && stencil && (draw.flags & DRAW_FLAG_COVERAGE)) {
         // Fill only newly exposed pixels. A coarse root must never overwrite
         // detailed terrain or create z-fighting during camera-only motion.
         gl.stencilFunc(gl.EQUAL, 0, 255)
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+      } else if (retained && (draw.flags & DRAW_FLAG_COVERAGE)) {
+        gl.stencilFunc(gl.ALWAYS, 0, 255)
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, geometry.positionBuffer)
       gl.enableVertexAttribArray(attributes.position)
@@ -207,11 +212,20 @@ function drawSurface(renderer, force = true) {
       }
       observedDraws.push([draw, Boolean(part)])
     }
-    if (!visibilityObserved && renderer.visibility) renderer.visibility.observe(surface, previewCoverage && stencil, submittedDraws)
-    if (previewCoverage && stencil) gl.disable(gl.STENCIL_TEST)
+    if (!visibilityObserved && observer) observer.observe(surface, (previewCoverage || retained) && stencil, submittedDraws)
+    if (retained) {
+      // Overlay samples cannot prove terrain occlusion. Preserve their usual
+      // color/depth behavior while marking them unknown for future queries.
+      gl.stencilFunc(gl.ALWAYS, 0, 255)
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
+    } else if (previewCoverage && stencil) gl.disable(gl.STENCIL_TEST)
     gl.disable(gl.CULL_FACE)
     submitted += renderer.renderOverlays(relative, viewFrame.cameraPosition)
-  } else submitted = renderer.drawStats.submitted
+    if (retained) target.present(surface)
+  } else {
+    if (observer && observer.resume) observer.resume(surface, submittedDraws)
+    submitted = renderer.drawStats.submitted
+  }
   // A submission receipt records issued commands, not GPU completion. WebGL
   // retains resources referenced by queued commands after delete*. Context
   // loss and explicit debug validation must not publish the proposed cut.

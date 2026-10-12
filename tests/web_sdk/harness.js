@@ -966,7 +966,8 @@
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
       resources.performance.partitionCpuBytes +
       // Independently reconcile the optional command payload with its lease.
-      (runtime.renderer.surfaceCommands.values ? runtime.renderer.surfaceCommands.values.byteLength : 0)
+      (runtime.renderer.surfaceCommands.values ? runtime.renderer.surfaceCommands.values.byteLength : 0) +
+      (resources.transition.displayTarget ? resources.transition.displayTarget.bytes : 0)
     // Boundary planning is a separately admitted native scratch transaction;
     // capture can overlap it even after the current display submission finishes.
     const meshBytes = ['mesh-native', 'mesh-host', 'mesh-worker', 'mesh-transfer', 'terrain-boundary-work'].reduce((n, owner) => {
@@ -1104,6 +1105,8 @@
     check('gpu_progress_during_fade', gpuProgress.maximumFences === 1, JSON.stringify(gpuProgress))
     const visibility = await window.verifyTerrainVisibility(sdk)
     check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
+    const displayTarget = await window.verifyDisplayTarget(sdk)
+    check('retained_display_samples', displayTarget.independentQueries && displayTarget.receiptRetirement, JSON.stringify(displayTarget))
     const encoded = await window.verifyEncodedResidency(sdk)
     check('encoded_imagery_scheduled_recovery', encoded.recovered, JSON.stringify(encoded))
     const publication = await window.verifySurfacePublication(sdk)

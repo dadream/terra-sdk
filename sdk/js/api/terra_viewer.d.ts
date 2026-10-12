@@ -235,7 +235,7 @@ export interface PerformanceSnapshot {
     /** Completion observation of submissions containing draws (possibly also uploads).
      * Includes host scheduling; neither this nor resourceSubmissionWait is GPU execution time. */
     drawSubmissionWait: TimingStatistics
-    /** Completion observation of resource submissions without drawing. */
+    /** Completion observation of uploads and retained-depth queries without a display redraw. */
     resourceSubmissionWait: TimingStatistics
     geometryPrepare: TimingStatistics
     imageryRebuild: TimingStatistics

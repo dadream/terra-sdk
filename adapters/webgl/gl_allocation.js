@@ -56,6 +56,16 @@ function prepareGl(gl, label, build) {
         gl.bindTexture(gl.TEXTURE_2D, texture)
         upload()
         return texture
+      },
+      framebuffer() {
+        return object(() => gl.createFramebuffer(), value => gl.deleteFramebuffer(value))
+      },
+      renderbuffer(format, width, height, samples, byteSize) {
+        bytes += byteSize
+        const buffer = object(() => gl.createRenderbuffer(), value => gl.deleteRenderbuffer(value))
+        gl.bindRenderbuffer(gl.RENDERBUFFER, buffer)
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
+        return buffer
       }
     })
     return {value, bytes, release: () => releases.reverse().forEach(release => release())}
@@ -72,11 +82,12 @@ class GlSubmission {
     this.gl = gl
     this.onValidation = onValidation
     this.items = []
+    this.holds = []
     this.budget = budget
   }
 
   defer(drawn = false) {
-    if (!drawn && !this.items.length) return false
+    if (!drawn && !this.items.length && !this.holds.length) return false
     this.drawn = drawn
     this.sync = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
     if (!this.sync) throw new Error('WebGL submission fence allocation failed')
@@ -93,7 +104,15 @@ class GlSubmission {
       throw new Error('WebGL submission fence wait failed')
     }
     gl.deleteSync(this.sync); this.sync = null
+    this.completed = true
     return true
+  }
+
+  hold(receipt) { this.holds.push(receipt) }
+
+  releaseHolds(completed) {
+    const holds = this.holds.splice(0)
+    holds.forEach(receipt => receipt(completed))
   }
 
   stage(label, build, publish, cancel, cost) {
@@ -106,6 +125,7 @@ class GlSubmission {
   }
 
   commit() {
+    this.releaseHolds(true)
     if (!this.items.length) return
     const started = monotonicNow(), error = this.gl.getError()
     if (this.onValidation) this.onValidation(monotonicNow() - started)
@@ -128,6 +148,7 @@ class GlSubmission {
     this.sync = null
     this.items.reverse().forEach(item => { if (!lost) item.prepared.release(); item.cancel() })
     this.items = []
+    this.releaseHolds(lost || this.completed === true)
   }
 }
 

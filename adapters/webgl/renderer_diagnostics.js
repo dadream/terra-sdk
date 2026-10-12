@@ -124,6 +124,7 @@ function rendererStats(renderer, exactTimings) {
     performance,
     transition: {
       memory: renderer.resourceLedger.stats(),
+      displayTarget: renderer.visibility && renderer.visibility.target ? renderer.visibility.target.stats() : null,
       gpuSubmission: {
         asynchronous: renderer.asyncGpu,
         budget: renderer.lastUploadBudget || null,

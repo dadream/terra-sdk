@@ -1649,6 +1649,7 @@ class TerraWebGlRenderer {
     try {
       const stages = [() => this.stageAuxiliaryResources(), () => !this.heldCandidate && this.processUploads(uploadDeadline),
         () => !this.heldCandidate && this.processPartitionUploads(uploadDeadline), () => this.textures.processUploads(uploadDeadline)]
+      if (this.visibility && this.visibility.advance) stages.push(() => this.visibility.advance())
       const first = this.uploadPhase || 0
       this.uploadPhase = (first + 1) % stages.length
       for (let index = 0; index < stages.length && monotonicNow() < uploadDeadline; ++index) {
@@ -1656,6 +1657,7 @@ class TerraWebGlRenderer {
       }
       uploaded = batch.items.length > 0
       this.lastUploadBudget = Object.assign({}, batch.budget)
+      if (this.visibility && this.visibility.target) this.visibility.target.submit(batch)
       if (this.asyncGpu && batch.defer(drawn)) {
         this.pendingSubmission = batch
         uploaded = false
@@ -1675,6 +1677,7 @@ class TerraWebGlRenderer {
 
   stageAuxiliaryResources() {
     const gl = this.gl, indices = this.current.indices
+    if (this.visibility && this.visibility.target) this.visibility.target.prepare()
     if (indices !== this.uploadedIndices && (!this.preparedIndices || this.preparedIndices.source !== indices)) {
       this.stageResources('indices', {bytes: indices.byteLength, objects: 1}, resources => resources.buffer(gl.ELEMENT_ARRAY_BUFFER, indices), buffer => {
         if (!this.current || this.current.indices !== indices) return false
