@@ -4497,3 +4497,89 @@ demand images increase 163 to 175 during its last 1.03s. Sampled decoded pixels
 remain within 512 KiB in all three scenes. Local 18766 serves final artifacts;
 test-owned resources are stopped and server 49 is unchanged. Rendered-visibility
 versus geometric demand, capacity policy, heap stability and P0–P4 remain open.
+
+### Fixed-view depth visibility diagnostic and demand boundary
+
+`scripts/build_visibility_replay.js` and `tests/web_sdk/visibility_replay.js`
+stage a standalone, offline WebGL2 diagnostic. Neither enters SDK distributions
+or the demo runtime. The builder replays the current native imagery planner via
+Wasm with detached measurements and reset history, records five capacity cuts,
+and uses the largest cut for raster observation. Snapshot and planner inputs
+must identify the same view, frame and source draw geometry; mixed captures are
+rejected. This tool currently accepts the geographic globe fixture, not arbitrary
+datasets or projections.
+
+The snapshot schema `terra.measurement-replay.v1` contains the frozen frame,
+draws, viewport budget and view, base64 Uint16 indices, and immutable meshes
+`{id, positions, uv}` with base64 Float32 arrays. The paired planner input holds
+`state`, noncoverage `draws`, `[resourceId, measurement]` entries and planning
+`options` with the source descriptor. Capture both synchronously from one fixed
+view; they must not combine measurements from a moving camera with old geometry.
+Tokens, URLs and credentials are not needed in the descriptor and must be omitted.
+Compressed projection-region coefficients are density bounds, sometimes synthetic;
+they cannot reconstruct the rendered terrain depth. The actual positions and UVs
+are therefore required.
+
+The raster uses the production relative-camera matrix, CW front faces, backface
+culling, perspective-interpolated UV cell clipping, LEQUAL depth, and full physical
+viewport without MSAA. An RGB tile-ID pass counts pixels. Subsequent conservative
+sample queries with and without depth distinguish occluded cells from cells with
+no raster samples. Queries are read only after a bounded asynchronous fence;
+all queries, buffers, shaders, programs and the context are released in `finally`.
+This deliberately excludes actual images, coarse stencil coverage, production
+partition rounding and camera motion. It is diagnostic evidence, not a runtime
+culling certificate or a device performance benchmark. Lack of a pixel is not
+proof of absence at a different sampling pattern or after a view/model change.
+
+Build from a capture, then use the existing bounded browser runner against a
+temporary local static server. First open `index.html?control=1`, then `index.html`.
+Each writes a terminal `data-terra-status` and a `visibility-evidence` JSON element.
+The synthetic control requires one occluded quad, one offscreen quad, one
+backfacing quad and a visible UV child covering approximately one quarter of its
+source quad. It checks identities as well as totals. Close both browser instances
+and the temporary server after extracting evidence; keep the manual 18766 service.
+
+```bash
+node scripts/build_visibility_replay.js \
+  viewer_verify_output/occlusion_demand_20261012/measurement-snapshot.json \
+  viewer_verify_output/occlusion_demand_20261012/planner-input-oblique.json \
+  viewer_verify_output/occlusion_demand_20261012/staged
+```
+
+The new capture fixes 116.5623°E, 40.74863°N, range 9567m, tilt 76.3°, heading
+14.5° at 1280×879. Snapshot SHA-256 is
+`1ca0a03436a913880937fecfe670f032c25a1c0cd25705208ebbdcdcd06d708f`;
+Wasm SHA-256 remains `a9184a6bd709d1ee6a2fdb5125dac84e351bbe93a59ac3be64e9bb3a919969ec`.
+The planner requires 403 physical textures / 664 draws for 1.248501px. Of those,
+387 have projected samples, 270 survive depth, 117 are entirely occluded and 16
+have no projected samples. ID pixels and conservative depth queries both identify
+270 tiles, covering 1,044,776 pixels. At 256² RGBA8 with full mip chains the
+planned payload is 140,858,172 bytes; the depth-visible subset is 94,371,480 bytes,
+about 90 MiB. That subset is still larger than the 256-entry limit and leaves
+only about 6 MiB of the 96 MiB imagery limit for all other image owners. The
+current target capacity also reserves entries for root coverage and transitions.
+
+Occlusion-aware demand has material potential here, but cannot alone be declared
+the fix. The 270-tile set uses the existing geometric cut; measuring only visible
+portions may change selection. It is neither a minimum required set nor a proof
+that a new cut and its transition fit. Priority/visibility, ideal/feasible quality,
+group admission and actual presentation must have separate versioned contracts.
+The next implementation must invalidate stale visibility, retain coarse coverage,
+recompute local error where needed, and price the union of old/new ownership before
+publishing. A fixed transition fraction is not a proof of forward progress. See
+the current decision section in `SDK_PRODUCTIZATION_PLAN.md` for module boundaries
+and exit conditions; do not simply copy the offline per-tile query passes into RAF.
+
+Both synthetic control and final replay pass. The first standalone runner attempt
+used the injected-driver status channel for a self-starting page and timed out;
+its DOM/log are preserved as `initial-status-channel-failure.*`. The corrected
+page publishes both supported terminal channels, and the final runner exits
+successfully. The live capture itself still fails oblique preparation at the
+unchanged deadline; successful offline diagnosis is not a navigation pass.
+All test browsers, profiles, containers and temporary traffic are closed; the
+manual service remains active. This increment changes only diagnostic tooling
+and architecture documentation, so SDK/service deployment is not applicable.
+The CMake build, 16 CTests and complete desktop baseline pass without compiler
+warnings. Final generator output matches the tested replay; a mismatched-view
+input is rejected before staging. No SDK runtime or distribution inputs changed.
+The prior 141/143 full-Web failure and heap-plateau issue remain open.
