@@ -5,13 +5,13 @@ module.exports = async function testResourcePresentation({Renderer, AsyncGl, Fak
   let clock = 1000
   global.performance = {now: () => clock}
   try {
-    for (const interrupt of [null, 'camera', 'mesh', 'fade', 'handoff', 'fade-deadline',
+    for (const interrupt of [null, 'camera', 'camera-mesh', 'fade', 'handoff', 'fade-deadline',
       'explicit', 'validation', 'deadline', 'loss', 'destroy']) {
       const gl = new AsyncGl(), renderer = new Renderer(new FakeCanvas(gl), {
         mode: 'height', urlForTile: () => 'unused', directTextureTargets: true,
         maximumTextureEntries: 32, textureCacheBytes: 32 * 349524, uploadBudgetBytes: 350000
       })
-      const publish = (height = 0) => publishFrame(renderer, frame(), [draw(0)],
+      const publish = (height = 0, view = frame()) => publishFrame(renderer, view, [draw(0)],
         new Float32Array([0,0,height, 1,0,height, 0,1,height]), new Float32Array([0,0, 1,0, 0,1]),
         new Uint16Array([0,1,2]))
       try {
@@ -50,10 +50,12 @@ module.exports = async function testResourcePresentation({Renderer, AsyncGl, Fak
           const camera = frame(); camera.projectionView[3] = 0.25
           renderer.setCameraFrame(camera)
         }
-        if (interrupt === 'mesh') publish()
+        // A model carrying a genuinely new view keeps input priority. Same-view
+        // partial groups are covered by terrain_publication_cadence_contract.
+        if (interrupt === 'camera-mesh') publish(0, Object.assign(frame(),{cameraPosition:[11,20,30]}))
         if (interrupt === 'fade' || interrupt === 'fade-deadline') renderer.presentation.active = 1
         renderer.render(interrupt === 'explicit')
-        if (['camera','mesh','explicit','validation'].includes(interrupt)) {
+        if (['camera','camera-mesh','explicit','validation'].includes(interrupt)) {
           assert.strictEqual(drawCount(), before + 1, interrupt + ' waited behind background image groups')
           if (interrupt === 'camera') {
             const matrix = gl.calls.filter(call => call.name === 'uniformMatrix4fv' &&

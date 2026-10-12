@@ -5057,3 +5057,82 @@ closed; the local 18766 user service remains active with linger enabled. Server
 49 is unchanged. Complete transition feasibility, local visible UV demand, heap
 stability, independent walking-height queries, weak-network and hardware/pixel
 continuity acceptance remain open. P0–P4 are not complete.
+
+## Model publication and bounded display cadence (2026-10-12)
+
+A bounded preparation trace against `dd4aee0` captured 328 display preparation
+passes and 260 actual draws. Twenty-four draws changed neither global display
+inputs nor per-draw resources, UVs or bindings; only the camera-version metadata
+changed. Fourteen occurred during partition preparation. Other local-group
+draws did change geometry and cannot be classified as redundant. The trace
+failed the original 30s flight preparation deadline and is diagnostic evidence,
+not a performance comparison. Files are under
+`viewer_verify_output/display_handoff_20261012/`.
+
+Two existing boundaries now agree with display ownership. A same-view model
+publication does not advance the camera epoch: exact projection and eye-position
+changes do. Model identity still invalidates model-bound visibility; immutable
+resource changes still invalidate the actual command snapshot. Explicit camera
+updates and viewport resets retain their existing invalidation semantics.
+Equivalent displayed resources can acknowledge a new model sequence without
+another GPU draw, but a partial cut cannot acknowledge the whole candidate.
+
+Ready geometry groups now obey the same existing 16ms resource merge window as
+image groups. They no longer bypass it just because a local replacement became
+usable. The deadline does not extend on each arrival; real camera input and
+explicit drawing retain priority. If no upload can be submitted, the ready
+display is drawn immediately, allowing old display owners to retire rather than
+waiting for capacity that only their retirement can free. The single in-flight
+GPU batch, upload limits, boundary proofs and admission limits are unchanged.
+The interval bounds coalescing decisions, not physical GPU completion time.
+
+The new deterministic contract fails on `dd4aee0` at the model/camera boundary.
+It covers independent local groups, one merged final draw, deadline-triggered
+partial publication, urgent camera input and a blocked upload lane. It verifies
+exact display resource IDs, full-candidate receipts, fence cleanup and zero
+retained ledger bytes. The real WebGL1/2 fixture also checks equivalent model
+publication, unchanged pixels and a new display receipt without a GPU draw.
+These changes do not complete transition feasibility or extract all presentation
+ownership from the renderer; no quality, capacity or test deadline is relaxed.
+
+Source/compressed contracts, real Wasm/Worker, CMake/desktop baseline and native/
+Wasm reproducibility pass without compiler warnings. Core size is
+524,234/524,288 bytes (54 bytes remaining); Wasm remains 187,556 bytes with the
+same ABI 20 and hash as the preceding increment. The complete Web gate passes
+143/145 in 29.524s, including the extended WebGL1/2 pixel/receipt contract. It
+still fails the strict heap plateau: first-lap peak 29,229,056 bytes, second-lap
+peak 29,622,272 bytes (+384 KiB), followed by the dependent completion failure.
+Later checks do not run; this is not a successful complete release gate.
+
+Package reproducibility/native consumers, product site and planar 26/26 pass.
+The local 18766 service serves the matching 616,137-byte browser bundle,
+SHA-256 `b00e2ea702bf47f9277461d31bf80a00441fe68f9ca75a3578f9079f351e0327`;
+Worker and Wasm hashes are unchanged. Bounded deployed checks retain the
+original conditioning deadlines and quality requirements:
+
+- Roam passes with 17.81s preparation, 8.01s motion and 4.54s settlement. Its
+  73 motion samples contain no blank/missing coverage, nine terrain publications
+  occur, and endpoint error is 1.225px. Fifteen terrain HTTP errors are observed.
+- Flight fails preparation at 30.11s with no motion samples. All target images
+  are resident and the plan measures 1.228px. No UV cells remain queued, active
+  or uploading at the final sample, but candidate 37 is awaiting GPU submission
+  completion (300ms pending draw); the terrain state also reports capacity
+  limitation. No terrain/imagery HTTP error is observed. This closes neither
+  conditioning nor flight acceptance and does not isolate a measured speedup.
+- Oblique fails preparation at 30.10s, also without motion samples. Its
+  214-texture plan measures 2.014px, while candidate 74 has waited 9.93s in
+  partition build; 19 cells remain queued and one output is uploading. No
+  visibility evidence has been accepted in this run and 35 terrain HTTP errors
+  are observed. The capture retains broad coarse regions and uneven detail;
+  this is a failed visual-quality and conditioning result.
+
+All three runs keep sampled decoded pixels within 512 KiB. Failed preparation
+has no navigation coverage evidence; its zero blank/missing counters are not
+passes. Live worksets, network timing and software GL differ across runs, so
+the deterministic contracts establish the repaired semantics while these
+captures establish remaining failures. Complete transition admission, local
+visible UV demand, display cost and heap stability remain the next architectural
+work, without raising budgets or relaxing quality/deadlines. Test-owned clients,
+profiles, containers and temporary services are closed; the manual background
+service remains active with linger enabled. Server 49 is unchanged. P0–P4 remain
+incomplete.

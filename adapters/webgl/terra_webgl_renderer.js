@@ -1542,7 +1542,9 @@ class TerraWebGlRenderer {
     ;(measurements || []).forEach(m => knownMeasurements.set(m.resourceId, m))
     const currentIds = new Set(draws.map(draw => draw.resourceId))
     for(const id of knownMeasurements.keys()) if(!currentIds.has(id)) knownMeasurements.delete(id)
-    this.cameraVersion += 1
+    // Model identity owns geometry/visibility invalidation. Only a changed
+    // projection or eye position invalidates the displayed camera epoch.
+    if (!sameCamera) this.cameraVersion += 1
     this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState, imageryPlan, planningSignature,
       replacementPlan, workerMeasurements: knownMeasurements }
     let startedAt = monotonicNow()
@@ -1634,13 +1636,12 @@ class TerraWebGlRenderer {
     // Uploaded geometry is preparation, not necessarily a changed display.
     // Evaluate complete boundary groups (and start their required partitions)
     // without putting another draw of the old cut ahead of every upload batch.
-    let geometryChanged = false
     if (this.geometryPublicationPending) {
       this.geometryPublicationPending = false
       const previous = this.displaySurface
       this.promoteCurrentSurfaceIfReady()
       const surface = this.localReplacementSurface()
-      geometryChanged = previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface
+      const geometryChanged = previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface
       if (geometryChanged) this.renderRequested = true
       if (this.partitionPublication.advance()) this.renderRequested = true
     }
@@ -1652,10 +1653,11 @@ class TerraWebGlRenderer {
     // can complete several local groups without each group putting another
     // full terrain draw ahead of the remaining uploads. A waiting mesh handoff
     // and running fades share this bounded window: neither may block uploads
-    // needed to finish that handoff or transition. New camera/mesh versions,
-    // ready geometry groups and explicit redraws keep priority; there is still
-    // one fence. Publishing ready geometry can release old resource owners.
-    if (!force && !geometryChanged && this.asyncGpu && this.resourcesRequested &&
+    // needed to finish that handoff or transition. Same-camera geometry groups
+    // share this interval too; their readiness alone is not urgent input. A
+    // real camera change or explicit redraw keeps priority. If uploads cannot
+    // advance, submit the ready display now so its old owners can retire.
+    if (!force && this.asyncGpu && this.resourcesRequested &&
         this.presentedCameraVersion === this.cameraVersion) {
       if (this.resourcePresentationDeadline === undefined) this.resourcePresentationDeadline = startedAt + 16
       if (monotonicNow() < this.resourcePresentationDeadline) {

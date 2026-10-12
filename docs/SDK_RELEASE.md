@@ -168,6 +168,28 @@ the current architecture upgrade decisions lead `SDK_PRODUCTIZATION_PLAN.md`.
 All test-owned traffic is stopped, the manual service remains running, and no
 server-49 deployment was made.
 
+### Same-view model publication and local group cadence
+
+Model publication no longer advances the camera epoch when projection and eye
+position are unchanged. Model ownership still invalidates visibility and changed
+immutable resources still draw. Same-view ready terrain groups share the existing
+16ms resource merge window; real input takes priority, and an upload lane that
+cannot progress immediately submits usable groups to release their old owners.
+GPU completion itself is not bounded by this interval. Budgets, quality, ABI 20,
+Worker v16 and Wasm are unchanged. Core size is 524,234/524,288 bytes.
+
+Source/compressed contracts, real WebGL1/2 pixels/receipts, desktop/native/Wasm
+baseline, packages/native consumers, product site and planar 26/26 pass. Full Web
+remains **143/145**: lap-two Wasm peak grows 384 KiB and the dependent completion
+assertion fails. Local roam passes bounded coverage/endpoint checks; flight and
+oblique still fail their original 30s preparation deadline. Flight's final UV
+queue is empty but a terrain GPU receipt remains pending; oblique remains
+texture-capacity limited with unfinished partitions and uneven visible detail.
+No overall speedup or industrial acceptance is claimed. See
+`display_handoff_20261012/` evidence and `ARCHITECTURE.md` for exact results.
+Matching artifacts are deployed on local 18766; test-owned traffic is stopped,
+the manual service remains active, and server 49 is unchanged.
+
 ## Errors And Resource Ownership
 
 C calls return `terra_status`. Read context-specific details with

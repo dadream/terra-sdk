@@ -39,6 +39,13 @@ window.verifySurfacePublication = async function (sdk) {
       if(draws!==initial||draws!==planned||!after.every((value,i)=>value===before[i]))
         throw Error('Equivalent plans changed pixels or repeated GPU draws')
       if(renderer.pendingSubmission)throw Error('Equivalent plan retained a GPU fence')
+      const selected=renderer.current, camera=renderer.cameraVersion
+      renderer.setMeshFrame(Object.assign({},selected.frame,{sequence:2}),selected.draws,
+        selected.meshResources,selected.indices,{modelRevision:2},selected.imageryPlan,[])
+      await idle()
+      if(renderer.cameraVersion!==camera||draws!==planned||renderer.presentedSequence!==2||
+          !pixels().every((value,i)=>value===after[i]))
+        throw Error('Same-view model metadata repainted pixels or lost its display receipt')
       const retainedBytes=renderer.surfaceCommands.values.byteLength
       renderer.heightRange=[-1000,1000];renderer.requestRender();await idle()
       const changed=pixels()
@@ -46,7 +53,7 @@ window.verifySurfacePublication = async function (sdk) {
       const forced=draws;renderer.render();await idle()
       if(draws<=forced)throw Error('Explicit draw was suppressed')
       results.push({type,initialDraws:initial,equivalentPlanDraws:planned-initial,
-        retainedBytes,pixelsPreserved:true,materialChanged:true,forcedDraw:true})
+        retainedBytes,pixelsPreserved:true,modelReceiptWithoutDraw:true,materialChanged:true,forcedDraw:true})
     }finally{
       gl.drawElements=draw;renderer.destroy()
       if(renderer.resourceLedger.bytes)throw Error('Surface publication fixture retained memory')
