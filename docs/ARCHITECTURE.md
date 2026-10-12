@@ -140,12 +140,24 @@ the current upgrade decision and remaining contracts are at the start of
 `SDK_PRODUCTIZATION_PLAN.md`.
 
 Directory extraction is the first step of the runtime upgrade, not completion
-of the product plan. The next increment implements `sdk/js/runtime/frame_coordinator.js`:
-one host display callback processes camera animation, input, submission and state
+of the product plan. `sdk/js/runtime/frame_coordinator.js` currently provides
+one host display callback that processes camera animation, input, submission and state
 notification in that order. Repeated model wake-ups are coalesced by key into a
 separate task after the frame. Pause/destroy cancel owned callbacks; finite I/O
 retry and batching timers still belong to their resource owners. The existing
 geometry/texture presentation and receipt rules remain unchanged.
+
+This still couples background progress to display delivery: `afterFrame()` waits
+for the next display callback before scheduling its task, and WebGL resource
+wake-ups enter `render()` through the same callback. The next P2 change must
+separate bounded background task scheduling and resource receipt/upload progress
+from drawing, retaining one camera/display clock and the existing ownership and
+publication barriers. Desktop `terrain_model_thread::run()` independently calls
+`update_refine()`; only cut exchange consults display frame counters. It does not
+make desktop GL uploads independent of their rendering context. The fixed-frame
+software-GL cost measurements and held-display callback proof are documented at
+the start of `SDK_PRODUCTIZATION_PLAN.md`. Clock separation is not implemented
+yet; two GPU submission lanes alone do not establish that independence.
 
 `sdk/js/diagnostics/timing.js` retains 240 samples per series. State snapshots
 refresh recent P50/P95/P99 at most four times a second; explicit
