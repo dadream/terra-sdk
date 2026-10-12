@@ -203,8 +203,16 @@ limit. Runtime memory budgets remain independent.
 Browser hosts can set `fetchTextures: true` for abortable fetch/bitmap decoding,
 or provide a `(url, options) => Promise<Response>` adapter. SDK URL validation
 precedes that adapter; the product demo uses it to route permitted loopback URLs
-through its same-origin HTTP proxy. The host still owns cancellation/timeouts
-and releases decoded bitmaps when their resources are evicted or destroyed.
+through its same-origin HTTP proxy. For fixed-size browser globe sources, both
+fetch/bitmap and Canvas image loading share complete image/UV admission and
+GPU-only residency. Image pixels remain owned through the upload receipt, then
+the SDK releases their CPU source. Context restoration reloads the actual
+displayed cut through normal source scheduling, including displayed tiles no
+longer in the current plan. The Canvas image fallback admits at most two
+decoded inputs; fetch retains its bounded encoded window and decoder lane.
+These are SDK-owned payload budgets, not browser decoder/cache or process-memory
+measurements. Arbitrary planar images and the Mini Program default adapter
+retain their existing image recovery contract.
 
 ## Patch Topology
 

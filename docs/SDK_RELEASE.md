@@ -27,6 +27,39 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Shared Browser Image Production (2026-10-13)
+
+Fixed-size browser globe sources share complete image/UV group admission,
+workspace credit, receipt ownership and displayed-cut recovery across fetch
+and Canvas image loading. HTMLImage inputs now release their source and CPU
+reference after upload completion. They use at most two admitted pixel slots;
+context restoration reloads the actual displayed cut through the same source
+scheduler. Per-image GPU residency for 256-square tiles is 349,524 bytes instead
+of permanently retaining another 262,144-byte CPU copy. Runtime limits, quality
+and deadlines are unchanged. This does not migrate arbitrary planar images or
+the default Mini Program adapter, and does not establish whole-scene feasibility.
+
+Both producers pass complete image/UV admission and serial completion contracts;
+real GPU checks cover colors/orientation, delayed receipts and context recovery.
+The CPU-retention mutation is rejected. Full release/application results and
+local deployment are recorded with `image_production_20261013` evidence.
+
+Desktop/native/Wasm, source/compressed contracts and planar Web pass with zero
+compiler warnings. Full Web fails at 164/166 checks: measured heap peaks are
+26,345,472/26,476,544 bytes. A separate public-flight comparison still fails
+settlement: parent capacity 68 stops at 1.9311px; current capacity 129 plans
+1.2436px but displays 1.3980px under shared-budget pressure. These independent
+results do not override the full gate or establish a speedup.
+
+An explicit diagnostic native-idle trim refunds 10,939,500 real bytes and later
+reaches 1.2436px, still terrain-budget-limited. A separate diagnostic completed
+without a trim, so no causal latency claim is made. The production missing
+mechanism is shared asynchronous pressure reclamation; the diagnostic timer is
+not deployed. Live Tianditu roaming passes at 1.2246px, while flight/oblique fail
+30s preparation before motion. Core size 542,608 bytes is advisory; ABI20 Wasm
+and Worker v18 are unchanged. Local18766 is updated; no49 deployment. Overall
+release and industrial acceptance remain incomplete.
+
 ## Candidate Admission Before Boundary Refinement (2026-10-13)
 
 Complete terrain candidates first attempt joint Native/Worker/host/GPU/UV

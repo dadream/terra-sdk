@@ -1,10 +1,11 @@
 const assert = require('assert')
 const {EncodedTextureStore} = require('../../adapters/browser/encoded_texture_store')
+const {ImageTextureStore} = require('../../adapters/webgl/image_texture_store')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {globalCoverageTextureTiles, descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 
-module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanvas, frame, draw}) {
+module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanvas, frame, draw, imageSource = false}) {
   const saved = {Blob: global.Blob, AbortController: global.AbortController, createImageBitmap: global.createImageBitmap}
   if (!global.Blob) global.Blob = class {constructor(chunks) {this.size = chunks.reduce((n, c) => n + c.byteLength, 0)}}
   if (!global.AbortController) global.AbortController = class {constructor() {this.signal = {}} abort() {this.signal.aborted = true}}
@@ -13,15 +14,26 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
   let holdPrice = true, renderer, competitor
   const descriptor = {kind: 'global-geodetic', level_zero_columns: 2, level_zero_rows: 1,
     matrix_level_offset: 0, tile_size: 16, maximum_level: 5}
-  renderer = new Renderer(new FakeCanvas(gl), {mode: 'height', workerPlanning: true, managedResources: true,
+  const checkInput = url => {
+    const group = [renderer.partitionGroups.current, ...renderer.partitionGroups.prepared.values()]
+      .find(group => group && group.future && group.future.has(url))
+    assert(group && (group.pool || renderer.partitionGroups.prepared.has(group.futureName)), 'Image I/O started without a complete admitted UV footprint')
+    assert(renderer.partitionReservedBytes || Array.from(group.rows.values()).every(row =>
+      row.cells.every(cell => row.geometry.partitions.has(cell.key))), 'Image I/O has no UV destination guarantee')
+  }
+  const canvas = new FakeCanvas(gl)
+  if (imageSource) canvas.createImage = () => ({width:16,height:16,
+    set src(url) {
+      if (!url) return
+      checkInput(url)
+      requests.push({url,finish:()=>{if(this.onload)this.onload()}})
+    }})
+  const Store = imageSource ? ImageTextureStore : EncodedTextureStore
+  renderer = new Renderer(canvas, {mode: 'height', workerPlanning: true, managedResources: true,
     textureTransitionMs: 0, textureDescriptor: descriptor, maximumTextureRequests: 1,
-    urlForTile: tile => key(tile), createTextureStore: (r, options) => new EncodedTextureStore(r, options),
+    urlForTile: tile => key(tile), createTextureStore: (r, options) => new Store(r, options),
     fetchTextures: url => {
-      const group = [renderer.partitionGroups.current, ...renderer.partitionGroups.prepared.values()]
-        .find(group => group && group.future && group.future.has(url))
-      assert(group && (group.pool || renderer.partitionGroups.prepared.has(group.futureName)), 'Image I/O started without a complete admitted UV footprint')
-      assert(renderer.partitionReservedBytes || Array.from(group.rows.values()).every(row =>
-        row.cells.every(cell => row.geometry.partitions.has(cell.key))), 'Image I/O has no UV destination guarantee')
+      checkInput(url)
       return new Promise(resolve => requests.push({url, finish: () => {
         let read = false
         resolve({ok: true, headers: {get: () => 'image/png'}, body: {getReader: () => ({

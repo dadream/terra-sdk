@@ -2432,6 +2432,7 @@ async function main() {
   await require('./partition_group_publication_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw})
   await require('./partition_group_publication_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw, sourceUv:true})
   await require('./imagery_output_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw})
+  await require('./imagery_output_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw, imageSource:true})
   await testPartitionPreparationWithoutRedraw()
   await testPartitionPreparationDuringGpuWait()
   await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,

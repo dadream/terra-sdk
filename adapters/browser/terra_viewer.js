@@ -2,7 +2,7 @@ const api = require('../../sdk/js/api/terra_viewer')
 const { TerraGlobeRuntime, TerraPlanarRuntime } = require('../wasm/terra_globe_runtime')
 const { TerrainWorkerClient } = require('../wasm/terra_worker_client')
 const { browserRequest } = require('./browser_request')
-const { createTextureStore } = require('./encoded_texture_store')
+const { createTextureStore } = require('./texture_store')
 const {createTerrainVisibility} = require('../webgl/terrain_visibility')
 
 // Platform creation belongs to the entry. The shared runtime owns scheduling

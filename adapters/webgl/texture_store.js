@@ -79,6 +79,7 @@ function imageTask(canvas, url, timeoutMs, useFetch) {
     image.onerror = (error) => {
       if (!settled) {
         finish()
+        image.src = ''
         reject(new Error('Texture image failed'))
       }
     }
@@ -935,4 +936,4 @@ class TextureStore {
   }
 }
 
-module.exports = { TextureStore, textureByteSize, isPowerOfTwo }
+module.exports = { TextureStore, textureByteSize, isPowerOfTwo, imageTask }

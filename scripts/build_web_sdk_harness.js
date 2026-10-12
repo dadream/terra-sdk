@@ -36,6 +36,7 @@ fs.mkdirSync(fixtures, { recursive: true })
 const { browserBundle, browserExports } = require('./sdk_modules')
 const bundle = browserBundle(root, {...browserExports,
   testEncoded: 'adapters/browser/encoded_texture_store.js',
+  testTextures: 'adapters/browser/texture_store.js',
   testVisibility: 'adapters/webgl/terrain_visibility.js',
   testDisplayTarget: 'adapters/webgl/display_target.js',
   testGlAllocation: 'adapters/webgl/gl_allocation.js',

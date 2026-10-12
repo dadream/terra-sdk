@@ -42,7 +42,7 @@ window.verifyEncodedResidency = async function (sdk) {
   try {
     require(lose, 'Context loss extension unavailable')
     renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, workerPlanning: true,
-      createTextureStore: sdk.testEncoded.createTextureStore,
+      createTextureStore: sdk.testTextures.createTextureStore,
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true, prefetchTextureAncestors: false,
       textureCacheBytes: 4*1024*1024, maximumTextureEntries: 16,
       urlForTile: () => 'https://fixture.invalid/imagery.png',
@@ -107,7 +107,8 @@ window.verifyEncodedResidency = async function (sdk) {
     require(gl.getError() === gl.NO_ERROR, 'Encoded recovery produced a GL error')
     require(maximumDecodedBytes <= 524288, 'Decode/upload overlap exceeded two bitmaps')
     const serialGroup = await verifySerialImageryGroup(sdk, blob)
-    return {recovered: true, preparedDuringDraw: true, serialGroup, requests, imageCount: 2, maximumDecodedBytes,
+    const imageResidency = await verifyImageResidency(sdk, blob)
+    return {recovered: true, preparedDuringDraw: true, serialGroup, imageResidency, requests, imageCount: 2, maximumDecodedBytes,
       inputHighWaterBytes: store.inputHighWaterBytes, maximumInputBytes: store.maximumInputBytes,
       encodedBytes: store.stats().encodedBytes, residentBytes: bytes, pixels}
   } finally {
@@ -142,7 +143,7 @@ async function verifySerialImageryGroup(sdk, blob) {
   const tiles = Array.from({length: 4}, (_,i) => ({level: 1, matrix: 1, row: i >> 1, column: i & 1}))
   try {
     renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, workerPlanning: true,
-      createTextureStore: sdk.testEncoded.createTextureStore,
+      createTextureStore: sdk.testTextures.createTextureStore,
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true,
       textureCacheBytes: budget, maximumTextureEntries: 32, maximumTextureRequests: 4,
       urlForTile: () => 'https://fixture.invalid/serial.png',
@@ -183,5 +184,81 @@ async function verifySerialImageryGroup(sdk, blob) {
     if (lose && !gl.isContextLost()) lose.loseContext()
     canvas.remove()
     if (renderer) await until(() => renderer.resourceLedger.bytes === 0, 'Serial group retained ownership after teardown')
+  }
+}
+
+// HTMLImage fallback uses real PNG decoding and the same GPU-only ownership.
+// Its two admitted pixel slots must remain charged through a stalled receipt.
+async function verifyImageResidency(sdk, blob) {
+  const canvas=document.createElement('canvas'); canvas.width=canvas.height=32
+  const gl=canvas.getContext('webgl2',{antialias:false}), lose=gl.getExtension('WEBGL_lose_context')
+  const url=URL.createObjectURL(blob), images=[]
+  canvas.createImage=()=>{const image=new Image(); images.push(image); return image}
+  const tile={level:0,matrix:0,row:0,column:0}, key='0/0/0/0'
+  const gpu=349524, pixels=262144, budget=gpu+pixels
+  const clientWait=gl.clientWaitSync.bind(gl)
+  let renderer, frameBuffer, before
+  const require=(condition,message)=>{if(!condition)throw Error(message)}
+  const until=async(predicate,message)=>{
+    const deadline=performance.now()+10000
+    while(performance.now()<deadline){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5))}
+    throw Error(message)
+  }
+  const read=texture=>{
+    frameBuffer=gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER,frameBuffer)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0)
+    require(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE,'Image framebuffer incomplete')
+    const bottom=new Uint8Array(4),top=new Uint8Array(4)
+    gl.readPixels(64,64,1,1,gl.RGBA,gl.UNSIGNED_BYTE,bottom)
+    gl.readPixels(64,192,1,1,gl.RGBA,gl.UNSIGNED_BYTE,top)
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(frameBuffer);frameBuffer=null
+    return [...bottom,...top]
+  }
+  try {
+    renderer=new sdk.webgl.TerraWebGlRenderer(canvas,{gl,mode:'height',managedResources:true,workerPlanning:true,
+      createTextureStore:sdk.testTextures.createTextureStore,fetchTextures:false,
+      textureDescriptor:{kind:'global-geodetic',tile_size:256},prefetchTextureAncestors:false,
+      textureCacheBytes:budget,urlForTile:()=>url})
+    const store=renderer.textures
+    store.setSource(()=>url,[])
+    renderer.setMeshFrame({sequence:1,coverageComplete:true,
+      projectionView:new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),cameraPosition:[0,0,2]},
+    [{resourceId:1,flags:0,key:{level:0,i:0,j:0,k:0},fragment:0,texture:tile,
+      origin:[0,0,0],firstIndex:0,indexCount:4,vertexCount:4}],
+    new Map([[1,{resourceId:1,positions:new Float32Array([-1,-1,0,1,-1,0,-1,1,0,1,1,0]),
+      textureUv:new Float32Array([0,0,1,0,0,1,1,1])}]]),new Uint16Array([1,0,3,2]),{modelRevision:1})
+    store.sync([{texture:tile}],[])
+    await until(()=>store.cache.has(key),'HTML image did not decode')
+    require(store.stats().decodedBytes===pixels && store.pipelineBytes()===pixels,'Image decoder has no bounded pixel owner')
+    gl.clientWaitSync=()=>gl.TIMEOUT_EXPIRED
+    await until(()=>{renderer.render(false);return renderer.pendingSubmission},'HTML image did not submit')
+    for(let i=0;i<8;++i){renderer.render(false);await new Promise(resolve=>setTimeout(resolve,5))}
+    require(store.cache.entries.get(key).value.image===images[0] && !store.gpuReady(key),
+      'Image pixels released before the GPU receipt')
+    gl.clientWaitSync=clientWait
+    await until(()=>{renderer.render(false);return store.gpuReady(key)},'HTML image GPU receipt missing')
+    const entry=store.cache.entries.get(key)
+    before=read(entry.value.texture)
+    require(before.join(',')==='240,32,16,255,16,48,224,255','HTML image orientation/color changed: '+before)
+    require(!entry.value.image && entry.byteSize===gpu && !store.pipelineBytes() && !store.inputBytes,
+      'Completed HTML image retained CPU ownership')
+    require(images[0].getAttribute('src')==='','Completed HTML image retained its source')
+    renderer.presentedTextures.set(key,tile)
+    store.sync([],[]) // The recovery requirement is absent from the current plan.
+    lose.loseContext(); await until(()=>renderer.contextLost,'Image context loss missing')
+    lose.restoreContext(); await until(()=>!renderer.contextLost,'Image context restore missing')
+    await until(()=>{renderer.render(false);return store.gpuReady(key)},'Displayed HTML image did not re-enter scheduling')
+    require(images.length===2 && read(store.cache.entries.get(key).value.texture).join(',')===before.join(','),
+      'HTML image recovery missed the actual display or changed its pixels')
+    require(!store.stats().decodedBytes && !store.inputBytes && !store.cache.reservedBytes,'Recovery retained CPU inputs')
+    require(gl.getError()===gl.NO_ERROR,'HTML image recovery produced a GL error')
+    return {recovered:true,requests:images.length,residentBytes:gpu,serialWorkspaceBytes:pixels,pixels:before}
+  } finally {
+    gl.clientWaitSync=clientWait
+    if(frameBuffer)gl.deleteFramebuffer(frameBuffer)
+    if(renderer)renderer.destroy()
+    if(lose && !gl.isContextLost())lose.loseContext()
+    URL.revokeObjectURL(url);canvas.remove()
+    if(renderer)await until(()=>renderer.resourceLedger.bytes===0,'HTML image fixture retained resources after teardown')
   }
 }

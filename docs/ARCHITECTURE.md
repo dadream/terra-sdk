@@ -6479,3 +6479,84 @@ size policy. ABI20 Wasm remains 189,938 bytes with SHA-256
 `1228029beda3a2a9e8c829108931da1fe13225ab583179ff64b4de7c4f295d42`.
 Local18766 serves this increment; no49 deployment. Shared target/transition
 feasibility, HTMLImage/Canvas parity and P0–P4 application acceptance stay open.
+
+
+## Shared Browser Image Production (2026-10-13)
+
+Fixed-size browser globe imagery now separates source loading from shared
+WebGL production. `adapters/webgl/produced_texture_store.js` owns complete
+image/UV group admission, workspace credit, input cancellation, upload receipts
+and recovery of the actual displayed cut. The browser factory selects either
+`EncodedTextureStore` (streamed fetch plus bitmap decoder) or `ImageTextureStore`
+(Canvas image API). `fetchTextures: false` selects the latter without retaining
+a CPU recovery copy for every resident GPU texture.
+
+Both paths charge final GPU destinations before starting I/O. The encoded path
+keeps its existing bounded inputs and decoder lane. The image path funds one
+declared-size decoded input for a serial completion path, permits at most two
+inputs when affordable, and retains the image through the upload receipt. A
+rejected upload can retry from that same owned image. A source switch cannot
+refund images still held by an upload. On completion the image source is cleared
+and the CPU reference released; context restoration re-enters normal source
+scheduling, including fine displayed tiles absent from the new plan.
+
+For a 256-square mipmapped RGBA texture the resident payload is 349,524 bytes,
+compared with the old image path's 611,668 bytes including its permanent decoded
+copy. Production still needs its pixel workspace, complete sibling destinations
+and UV footprint. This does not expand the local or shared budget, ignore old
+display owners, guarantee all scene targets can fit, or measure browser-internal
+encoded caches/decoder memory. Arbitrary planar images and the default Mini
+Program adapter retain their existing contracts; their complete lifecycle parity
+and whole-scene target planning remain separate work.
+
+Deterministic checks cover complete-group refusal at one byte below cost,
+serial completion with a competing allocation, two-input backpressure, submitted
+source replacement, upload retry, failed loading/dimensions and full retirement.
+The existing complete image/UV production contract runs against both producers.
+Real WebGL checks preserve PNG orientation/color and receipt-owned pixels,
+release CPU inputs after completion, and reload an obsolete-but-displayed tile
+after context loss with identical pixels. Restoring the old CPU-retention
+condition fails the new regression. Evidence is in
+`viewer_verify_output/image_production_20261013/`; full application acceptance
+is recorded separately and is not established by these focused checks.
+
+Final validation passes desktop/native/Wasm, source and compressed contracts,
+and planar Web with zero compiler warnings. Full Web remains failed: 164/166
+checks pass, then the unchanged heap plateau assertion observes measured peaks
+26,345,472/26,476,544 bytes; later public navigation is not executed in that run.
+The core is 542,608 bytes under the advisory size policy; ABI20 Wasm and Worker
+v18 are unchanged. No heap criterion, budget, target or timeout was relaxed.
+
+An independent flight fixture uses the same local data, route and budgets with
+parent/current source bundles. Parent image capacity is 68 targets and its
+endpoint plans/displays 1.9311px. The new capacity is 129: it plans 1.2436px but
+only displays 1.3980px after 30s, with shared ownership at 91,621,756/92,274,688
+bytes. Both runs fail acceptance. Work/cache histories differ, so this is not
+a controlled latency improvement. The payload/capacity calculation and changed
+remaining blockage are established; whole-scene convergence is not.
+
+A diagnostic follow-up exposes a cross-owner recovery gap. Native idle meshes
+are charged to one non-reclaimable `mesh-native` lease; only native-production
+refusal explicitly sends `trim-native`. Image/UV shared-ledger refusal cannot
+initiate this asynchronous refund. An explicit one-time trim, after flight
+motion, releases 10,939,500 actual bytes (15,315,300 to 4,375,800 native bytes;
+shared ownership 90,744,134 to 79,804,634). C++ removes only cache-only meshes
+(`use_count()==1`), preserving submitted/borrowed resources. The diagnostic
+reaches 1.2436px but still reports `terrain-budget`, not full terrain readiness.
+A preceding diagnostic completed without triggering any trim at all, so success
+alone does not establish causation or stability. Both traces are retained.
+
+The next architecture step is pressure-driven asynchronous reclamation shared
+by native, image and UV producers: coalesce requests, keep existing holds until
+an actual Worker refund, avoid retry loops without new reclaimable ownership,
+and retry the original complete admission. A fixed timer, clearing all caches
+after every camera change, increasing budgets, or treating expected refunds as
+spendable credit is not the proposed production solution. Shared target/old-cut/
+transition feasibility must still be planned together; this increment does not
+implement that coordinator.
+
+Local Tianditu roaming completes at 1.2246px (15.006s preparation, 3.474s
+settlement). Flight/oblique fail 30.132s/30.047s preparation before motion, with
+13/22 staged images. Their reported display errors are 326.151px/18,266.712px;
+these failed preparations do not establish motion continuity. Local18766 is
+updated; 49 is unchanged. Industrial acceptance and the full goal remain open.
