@@ -1121,14 +1121,14 @@ async function testPartitionPriorityAndCancellation() {
     assert.deepStrictEqual(tasks[0].cells.map(value => value.key), ['handoff'],
       'Handoff priority did not overtake older work, or promoted unrelated cells')
     const charged = renderer.partitionCpuBytes
-    assert(charged > 0 && charged === tasks[0].maximumBytes)
+    assert(charged >= tasks[0].maximumBytes && tasks[0].maximumBytes > 0)
     assert.strictEqual(renderer.resourceLedger.stats().owners['partition-output'].reserved, charged)
     assert.strictEqual(renderer.resourceLedger.stats().owners['partition-gpu'].reserved, charged)
     renderer.setPaused(true)
     assert(tasks[0].cancelled, 'Pausing retained partition CPU work')
     assert(!b.partitionPending.has('handoff'))
-    assert.strictEqual(renderer.partitionCpuBytes, charged, 'Cancellation refunded a producer before it stopped')
-    assert.strictEqual(renderer.resourceLedger.stats().owners['partition-output'].retired, charged)
+    assert.strictEqual(renderer.partitionCpuBytes, tasks[0].maximumBytes, 'Cancellation refunded a producer before it stopped')
+    assert.strictEqual(renderer.resourceLedger.stats().owners['partition-output'].retired, tasks[0].maximumBytes)
     tasks[0].finish([])
     await settle()
     assert(!renderer.partitionActive && !renderer.partitionUploads.length)
@@ -1551,7 +1551,7 @@ async function testUploadBudget() {
     }
     renderer.textures.frontierKeys = new Set(cells.map(cell => cell.key))
     renderer.requestPartitionSet(geometry, cells)
-    await waitUntil('A jointly admitted partition prefix did not progress', () => {
+    await waitUntil('A completely admitted group did not progress through bounded batches', () => {
       // Normal imagery presentation reasserts demand when upload receipts
       // change capacity. Height mode needs that demand supplied by this fixture.
       renderer.requestPartitionSet(geometry, cells)
@@ -1560,7 +1560,7 @@ async function testUploadBudget() {
       return geometry.partitions.size === 8
     })
     assert.strictEqual(geometry.partitions.size, 8,
-      'Joint CPU/GPU admission failed to progress through affordable prefixes')
+      'The admitted group failed to reuse its bounded CPU workspace')
     assert.strictEqual(renderer.partitionCpuBytes, 0)
     assert.strictEqual(renderer.partitionUploads.length, 0)
     assert.strictEqual(renderer.partitionReservedBytes, 0)
@@ -1881,11 +1881,11 @@ async function testPartitionPreparationDuringGpuWait() {
     renderer.requestPartitionSet(geometry, cells)
     for (let i = 0; i < 4; ++i) { renderer.render(false); await tick() }
     assert.strictEqual(plans.length, 1, 'CPU partition planning waited for an unrelated GPU receipt')
+    plans[0].finish(cells.map(cell => ({key: cell.key, bytes: 6}))); await tick()
     const admitted = renderer.partitionActive.cells
     assert.strictEqual(admitted.length, 8)
-    plans[0].finish(admitted.map(cell => ({key: cell.key, bytes: 6}))); await tick()
     assert.strictEqual(outputs.length, 1)
-    assert.strictEqual(renderer.partitionCpuBytes + renderer.partitionReservedBytes, 96,
+    assert.strictEqual(renderer.partitionCpuBytes + renderer.partitionReservedBytes, 102,
       'Preparation bypassed the joint CPU/GPU output credit')
     outputs[0].finish(admitted.map(cell => ({cell, indices: new Uint16Array([0,2,1]),
       positions: new Float32Array(0), uv: new Float32Array(0)}))); await tick()

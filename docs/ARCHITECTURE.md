@@ -5792,3 +5792,73 @@ run, so this is not a controlled performance comparison. Terrain HTTP error
 counts are 3/11/53, imagery zero. Pixel continuity and target-device acceptance
 remain unproven. Local 18766 deployment and bounded cleanup checks are recorded
 in the evidence directory; no server-49 deployment occurs.
+
+
+### Complete UV publication admission (2026-10-12)
+
+`PartitionGroups` prices the full mesh footprints required by a pending world
+publication group. It holds immutable existing geometry and ready imagery,
+protects reusable UV partitions, and reserves every missing GPU destination
+before producing any new arrays. The common WebGL path uses this on both Web
+and Mini Program; already-funded terrain `MeshOutputPlan` work takes priority.
+The submitted display continues using the existing publication receipts.
+
+CPU payload uses one shared `ResourceWorkspace`, sized for at most eight
+outputs and reducible to the largest indivisible output. Admission therefore
+requires complete GPU destinations plus one feasible serial workspace, not
+two simultaneous copies of the entire group. Once admitted, later batches
+borrow the same CPU space without competing for another reservation. A refused
+group creates no partial output, and independent groups remain eligible.
+
+Cancellation releases unused credit immediately. Borrowed geometry used by
+asynchronous pricing, active CPU arrays and submitted GPU objects survive
+until their actual completion receipts. Refusal records availability after
+its own borrowed holds are released, preventing self-triggered retry loops.
+Source/context/generation and changed footprint demand invalidate preparation;
+camera motion alone does not abandon still-compatible work. A terrain handoff
+can independently complete a destination or rebuild its request queue. Before
+continuing, the admitted group refunds already-completed destination credit
+and reasserts missing production requests; unused credits cannot strand the
+entire producer lane. An explicit partition-map replacement invalidates the
+old price snapshot too.
+
+This guarantee starts with ready geometry and images. It does not yet admit
+image downloads, terrain production, UV output and old/new display ownership
+as one complete transaction. Physical target feasibility, local visible-UV
+planning, heap plateau and industrial application gates remain open. Evidence
+for this increment is in `viewer_verify_output/partition_groups_20261012/`.
+
+
+Final validation: warning-free desktop/native baseline, native/Wasm parity and
+reproducibility, source and exact compressed contracts, and 26 planar checks
+pass. With standard Terser compression, core size is 531,103 bytes; ABI20 Wasm
+remains 187,556 bytes. Per the user's 2026-10-12 instruction, 512 KiB is an
+advisory package-size reference. Exceeding it does not fail the gate; runtime
+budgets remain enforced. The proposed custom receiver rewrite was removed.
+The actual standard-compressed package passes the same contracts, with size
+and cleanup evidence in `package-policy.log` and `release_manifest.json`.
+Web remains 144/146: second-lap peak grows 393,216 bytes; heap plateau and
+its dependent completion fail, preventing subsequent sections from running.
+
+The initial live run exposed stranded group credits across a terrain queue
+handoff; the reconciliation contract fails against that implementation. After
+repair, flight/roam prepare in 22.83/11.26s and settle in 2.11/2.07s at
+1.0904/1.2246px, with zero sampled blank/missing counts. Flight preparation
+remains terrain-budget limited. Their final retired host meshes are
+25,225,200/12,998,700 bytes; stability is not established by a completed route.
+
+Oblique still fails preparation at 30.07s, before motion. It has 88 queued UV
+cells (oldest 223ms), an active task at 4.3ms, no current imagery UV group,
+and pending terrain requests, handoff, GPU and imagery work. The 214-image
+plan reports 4.3529px while display error remains nonfinite/unknown; this is
+not a settled precision result. Ledger bytes are 156,665,085/176,160,768,
+including 10,467,600 retired bytes, so a full cache alone does not explain
+this snapshot. All valid UV group prices admit (92 flight, 51 roam, 37
+oblique); 12/12/5 more are invalidated by changed demand. Flight's largest
+observed group destination is 289,380 bytes versus a 103,608-byte workspace.
+
+Live upstream and working sets differ; no controlled speed or memory gain is
+claimed. Terrain HTTP errors are 3/21/19; imagery errors are zero. Sampled
+coverage is not per-frame pixel continuity or target-device acceptance. The
+local 18766 service is retained and test-owned automation is cleaned up;
+server49 is unchanged. P0–P4 and the complete release remain unfinished.

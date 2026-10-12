@@ -195,8 +195,10 @@ is required. Serialized terrain/imagery formats and v1 exports are unchanged.
 The distribution contains `terra_worker.js` for `workerUrl`. Mini Program apps
 stage only their dependency graph with the `miniprogram` argument to
 `scripts/stage_sdk_js.js`. `miniprogram_files.json` records those exact modules;
-the core byte limit covers that graph and Wasm, while the release manifest also
-reports the standalone Worker and complete multi-platform payload sizes.
+the core byte measurement covers that graph and Wasm, while the release manifest
+also reports the standalone Worker and complete multi-platform payload sizes.
+As of 2026-10-12, 512 KiB is an advisory package-size reference, not a release
+limit. Runtime memory budgets remain independent.
 
 Browser hosts can set `fetchTextures: true` for abortable fetch/bitmap decoding,
 or provide a `(url, options) => Promise<Response>` adapter. SDK URL validation

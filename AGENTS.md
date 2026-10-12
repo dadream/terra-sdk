@@ -73,3 +73,11 @@ User instruction recorded on 2026-10-10: this SDK is in development; do not
 maintain old API compatibility. Replace changed contracts directly, update all
 in-repository callers and packages, and reject mismatched ABI versions. Do not
 add compatibility wrappers or dual runtime paths for the replaced interfaces.
+
+## SDK Package Size Policy
+
+User instruction recorded on 2026-10-12: 512 KiB is a package-size reference,
+not a hard release constraint. Measure and report core package size; exceeding
+the reference is advisory and must not fail verification. Prefer correctness
+and maintainability over custom compression or architectural changes made only
+to meet this reference. Runtime CPU/GPU resource budgets remain independent.

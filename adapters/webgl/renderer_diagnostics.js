@@ -143,7 +143,12 @@ function rendererStats(renderer, exactTimings) {
         oldestQueuedMs: renderer.partitionQueue.reduce((n, job) => job.cells.reduce((age, cell) =>
           Math.max(age, monotonicNow() - cell.queuedAt), n), 0),
         activeMs: renderer.partitionActive ? monotonicNow() - renderer.partitionActive.startedAt : 0,
-        uploading: renderer.partitionUploads.length
+        uploading: renderer.partitionUploads.length,
+        group: renderer.partitionGroups.current ? {
+          planning: !!renderer.partitionGroups.current.task,
+          meshes: renderer.partitionGroups.current.rows.size,
+          remainingCells: renderer.partitionGroups.current.pending.size
+        } : null
       },
       displayingPreviousFrame: Boolean(displaySurface &&
         displaySurface.current !== current),

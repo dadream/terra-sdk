@@ -20,7 +20,12 @@ and bindings, and compress module-local top-level code. Internal `Function.name`
 and stack-frame spelling are not API contracts. Public property names, the typed
 facade classes `TerraViewer`/`TerraViewerError`, and explicit error identities are retained, with unsafe
 transforms disabled. The gate runs source contracts against the exact compressed
-modules. The 524,288-byte core limit is unchanged.
+modules. As of 2026-10-12, 512 KiB (524,288 bytes) is a package-size reference,
+not a release limit. Exceeding it produces an advisory; measured size remains
+in `release_manifest.json`. Set `TERRA_SDK_MINIPROGRAM_CORE_SIZE_REFERENCE_BYTES`
+to adjust the reference. Packaging uses standard Terser compression without a
+custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
+remain enforced. Older dated entries below describe the policy at their time.
 
 ## Build And Verify
 
@@ -287,7 +292,7 @@ remains necessary to progress under a retained-display-plus-one-group budget.
 The combined distribution includes the standalone `terra_worker.js` Web Worker.
 The browser UI bundle excludes Worker execution modules. Mini Program staging
 uses `node scripts/stage_sdk_js.js <output> miniprogram`; its exact dependency
-list is `miniprogram_files.json`. The unchanged 512-KiB gate covers that graph
+list is `miniprogram_files.json`. The advisory 512-KiB reference covers that graph
 plus Wasm. `worker_size` and `all_platform_size` separately report the standalone
 Worker and the complete multi-platform JS/Wasm payload; these are not hidden in
 the Mini Program core measurement. The browser gate executes the distributed,
@@ -427,8 +432,8 @@ The event heap is built/consumed in batches. Equal-coordinate comparisons and
 final grouping remain indivisible;
 container allowances measure explicit work, not allocator/process RSS.
 
-The Wasm release compiles and links with `-Oz` to retain the 512 KiB Mini Program
-core limit. Native builds are unchanged. Numerical parity, distributed-module
+The Wasm release compiles and links with `-Oz` to keep its payload compact.
+Native builds are unchanged. Numerical parity, distributed-module
 contracts and the existing navigation deadlines apply to this binary; the size
 optimization alone is not evidence of a runtime speed improvement.
 
@@ -1438,3 +1443,23 @@ old/new runs have different worksets. Retired meshes, heap stability, joint
 admission and overall industrial acceptance remain unresolved. Terrain HTTP
 errors are 3/11/53; imagery errors zero. Final source assets and cleanup are
 verified only on local 18766; server 49 remains unchanged.
+
+
+### Complete UV publication groups (2026-10-12)
+
+The shared WebGL adapter admits complete missing GPU footprints and one
+reusable CPU workspace. Ready geometry/images are borrowed; submitted display
+ownership remains receipt-driven. Terrain handoff completions and queue
+replacement are reconciled with existing credits. This does not yet jointly
+admit terrain and image downloads with UV/display production.
+
+Desktop/native/Wasm, source and compressed contracts, and planar checks pass.
+The core package measures 531,103 bytes with standard Terser compression; the
+512 KiB reference is advisory. Actual standard-compressed package contracts,
+native/Wasm parity and reproducibility pass (`package-policy.log`); Wasm remains
+187,556 bytes. Web remains 144/146 due to second-lap Wasm peak growth of
+393,216 bytes and dependent completion.
+Flight/roam finish at target quality; oblique still times out at the unchanged
+30s preparation deadline. This is an engineering increment, not an accepted
+industrial SDK release. Evidence, deployment and cleanup are recorded under
+`viewer_verify_output/partition_groups_20261012/`; only local18766 is updated.

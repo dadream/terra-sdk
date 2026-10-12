@@ -66,14 +66,14 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
     jobs[0].finish()
     await until(() => jobs.length === 2 && !renderer.pendingSubmission, 'First mesh UV output did not complete')
     assert.strictEqual(displays, start, 'One mesh of an incomplete world group redrew unchanged terrain')
-    assert.strictEqual(jobs[1].id, 102)
+    assert.strictEqual(jobs[1].id, 103)
     jobs[1].finish()
-    await until(() => jobs.length === 3 && !renderer.pendingSubmission, 'Independent group did not complete')
-    assert.strictEqual(displays, start + 1, 'A stalled world group blocked independent ready imagery')
-    assert(Array.from(renderer.presentation.cells.values()).some(s => s.cell.column >= 2 && s.b.level === 1))
-    assert(Array.from(renderer.presentation.cells.values()).filter(s => s.cell.column < 2).every(s => s.b.level === 0),
-      'A shared world group started before all mesh footprints were ready')
-    assert.strictEqual(jobs[2].id, 103)
+    await until(() => jobs.length === 3 && !renderer.pendingSubmission, 'Shared group did not complete')
+    assert.strictEqual(displays, start + 1, 'A complete world group waited for an unrelated producer')
+    assert(Array.from(renderer.presentation.cells.values()).some(s => s.cell.column < 2 && s.b.level === 1))
+    assert(Array.from(renderer.presentation.cells.values()).filter(s => s.cell.column >= 2).every(s => s.b.level === 0),
+      'An unfinished independent group started before its footprint was ready')
+    assert.strictEqual(jobs[2].id, 102)
     renderer.setCameraFrame(Object.assign(frame(), {cameraPosition: [11,20,30]}))
     await until(() => !renderer.pendingSubmission && !renderer.renderRequested,
       'An unfinished UV producer delayed camera presentation')
@@ -81,7 +81,7 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
     jobs[2].finish()
     await until(() => !renderer.partitionActive && !renderer.partitionUploads.length &&
       !renderer.pendingSubmission && !renderer.renderRequested, 'Final world group did not publish')
-    assert.strictEqual(displays, start + 3, 'The completed shared group did not cause exactly one display update')
+    assert.strictEqual(displays, start + 3, 'The completed independent group did not cause exactly one display update')
     assert(Array.from(renderer.presentation.cells.values()).every(s => s.b.level === 1))
     assert.strictEqual(renderer.sourceUvPartitions, sourceUv)
     if (sourceUv) {
