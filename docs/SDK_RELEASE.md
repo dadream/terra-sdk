@@ -27,6 +27,58 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Request Priority from Available Coverage (2026-10-13)
+
+The portable imagery tree ranks refinement by the error bound of usable
+ancestor coverage. Previously, direct leaf requests mostly had similar final
+errors and could prefer shallow distant targets over nearby regions still using
+root imagery. GPU readiness is supplied by the resource owner; the priority
+estimate is separate from displayed-pixel diagnostics and budget feasibility.
+
+Partly produced sibling groups keep completion priority. Purely queued requests
+are re-ranked when demand or usable predecessors change, without cancelling
+active I/O. The same group order feeds requests, decode and upload. Scheduling
+withdraws only queued metadata when a group loses its replacement
+slot; an active producer retains its admission. Low-capacity tests cover this
+handover. Resource wake-ups respect retry backoff. Direct requests still skip unnecessary ancestor
+downloads, and admission/publication/old-display protection are unchanged.
+
+Request-order contracts cover newly urgent work, improved predecessors, active
+producer retention, incomplete siblings and retry timers. Restoring final-error
+ordering fails the focused regression. Replaying captured oblique metadata with
+the actual store moves the worst uncovered groups from positions 29–32 to 2–5,
+behind an already partly prepared group; this is metadata evidence, not a pixel
+or performance benchmark. ABI20, Worker v19 and Wasm remain unchanged. Evidence
+is under `imagery_priority_20261013`.
+
+Desktop/native/Wasm and source/distributed contracts pass without compiler
+warnings. Core size 548,198 bytes is advisory; Wasm remains 189,938 bytes.
+Final full Web remains 210/211. The strict warmed heap peaks both equal
+27,328,512 bytes this run. Offline flight reaches 1.2436px imagery after 3.180s
+preparation and 9.725s settlement, with 18 motion samples and no sampled
+blank/missing imagery; terrain remains limited. Oblique preparation times out
+at 50.2076px displayed versus 13.9831px planned error, with pending resource/UV
+work and terrain/texture/source-level limitations. Later roaming is not executed. The
+complete release gate remains failed; no acceptance threshold was relaxed.
+
+The first Web run, before the low-capacity queued-withdrawal correction, also
+reached 210/211 with equal heap peaks of 28,246,016 bytes. Its oblique images/UV
+were prepared and displayed/planned error both reached 16.5127px. These different
+intermediate workloads establish neither a speed comparison nor stable scene
+convergence. Both runs are retained as `web_verified` and `web_final`.
+
+Final planar Web passes. Live Tianditu flight reaches 1.0904px without endpoint
+limitations (14.750s preparation, 1.865s settlement; 43 motion samples). Roaming
+reaches 1.2246px (17.986s preparation, 1.899s settlement; 71 motion samples).
+Neither has sampled blank/missing imagery. Oblique fails preparation at 30.001s
+before motion: planned error is 1.8384px, displayed error is not finite in the
+snapshot, 127 targets are unavailable and nine images are staged. Two UV groups
+are prepared, another is being priced, and terrain is budget-limited. Request
+ordering alone has not closed production/publication dependencies. No causal
+speedup is claimed from different live workloads. Local18766 is updated,49 is
+unchanged and test clients are stopped. Whole-scene feasibility/publication,
+heap stability, default mobile adapters and hardware acceptance remain open.
+
 ## Independent Background Progress (2026-10-13)
 
 `FrameCoordinator.enqueueWork(key, callback, delay)` schedules coalesced host

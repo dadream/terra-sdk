@@ -2452,6 +2452,7 @@ async function main() {
   await testRetiredCandidateDestinations()
   await testIndependentImageryRoots(true)
   await testIndependentImageryRoots(false)
+  await require('./imagery_priority_contract')({Renderer: RawRenderer, FakeCanvas, FakeGl, settle})
   testSubmittedSurfaceClipping()
   testProjectionEnvelope()
   testDirectMeasurementRefinement()

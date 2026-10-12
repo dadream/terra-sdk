@@ -61,6 +61,14 @@ class ImageryPyramid {
     }
   }
 
+  refinementPriority(tile, predecessorLevel) {
+    // Final target errors are nearly uniform. Rank the missing detail relative
+    // to usable coverage instead; each quadtree level doubles linear density.
+    // The resource owner supplies readiness, not the platform-independent tree.
+    return (this.priorities.get(common.textureKeyString(tile)) || 0) *
+      Math.pow(2, Math.max(0, tile.level - predecessorLevel))
+  }
+
   clear() { this.nodes.clear(); this.begin() }
 }
 

@@ -167,6 +167,18 @@ upload progress, receipt barriers, old display ownership, latest-camera
 submission, pause, context loss and destruction. Full scene feasibility and
 industrial performance remain separate acceptance requirements.
 
+Imagery request order uses the error of usable ancestor coverage, not just the
+nearly uniform error of the final target cut. The portable `ImageryPyramid`
+scales target error by the quadtree density ratio; the resource owner resolves
+the GPU-ready predecessor. This is a conservative urgency estimate, not a
+measurement of blended pixels or proof that a complete scene fits its budget.
+Partly produced sibling groups retain completion priority. Merely queued work
+owns no producer and is re-ranked after demand/readiness changes, without
+cancelling active inputs or bypassing retry backoff. Group ordering is preserved
+through the network queue and the bounded decode/upload path. Direct requests
+still skip unnecessary intermediate images; publication remains atomic per
+required group and retains the previous display until replacement is legal.
+
 `sdk/js/diagnostics/timing.js` retains 240 samples per series. State snapshots
 refresh recent P50/P95/P99 at most four times a second; explicit
 `viewer.diagnostics.snapshot()` returns exact current-window summaries and

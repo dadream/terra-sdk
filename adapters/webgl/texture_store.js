@@ -375,10 +375,10 @@ class TextureStore {
       children.forEach((tile, key) => {
         complete = complete && (this.failed.has(key) || this.availableKeys.has(key) &&
           (!this.requiresResident(key) || this.cache.has(key)))
-        priority = Math.max(priority, this.requiredPriorities.get(key) || 0)
+        priority = Math.max(priority, this.refinementPriority(tile))
         level = Math.min(level, tile.level)
         if (this.cache.has(key) && !this.availableKeys.has(key)) staged += 1
-        if (this.scheduler.active.has(key) || this.scheduler.queued.has(key)) {
+        if (this.scheduler.active.has(key) || this.cache.reservations.has(key)) {
           inFlight += 1
         }
         const needsResident = this.requiresResident(key)
@@ -406,6 +406,11 @@ class TextureStore {
     return groups
   }
 
+  refinementPriority(tile) {
+    const predecessor = this.presentationTileFor(tile)
+    return this.pyramid.refinementPriority(tile, predecessor.level)
+  }
+
   scheduleFrontier() {
     this.frontierKeys.clear()
     this.blockedByCapacity = false
@@ -414,29 +419,35 @@ class TextureStore {
     const groups = this.frontierGroups()
     if (!groups.length) return
 
-    groups.forEach((group) => {
+    groups.forEach((group, rank) => {
       const bootstrapping = group.parentKey === null
       group.children.forEach((tile, key) => this.frontierKeys.add(key))
       if (!bootstrapping &&
         !this.transitionGroupParents.has(group.parentKey)) {
+        // A queued request has no reservation. If re-ranking gives this
+        // replacement slot to another group, withdraw only that metadata;
+        // active producers keep their own admission and completion path.
+        group.children.forEach((tile, key) => this.scheduler.queued.delete(key))
         this.blockedByCapacity = true
         this.blockedGroupCount += 1
         this.blockedTileCount += group.children.size
         return
       }
       const unscheduled = []
+      // Keep completion-first group ordering through the network queue too.
+      // Queued work owns no producer; re-rank it without cancelling active I/O.
+      const priority = bootstrapping ? 1000000 : 900000 - rank
       group.children.forEach((tile, key) => {
+        const queued = this.scheduler.queued.get(key)
+        if (queued) queued.priority = priority
         if (!this.scheduler.active.has(key) &&
-          !this.scheduler.queued.has(key)) {
+          !queued && !this.retryTimers.has(key)) {
           unscheduled.push({ key, tile })
         }
       })
       unscheduled.sort((left, right) =>
-        (this.requiredPriorities.get(right.key) || 0) -
-        (this.requiredPriorities.get(left.key) || 0))
+        this.refinementPriority(right.tile) - this.refinementPriority(left.tile))
       unscheduled.forEach(({ key, tile }) => {
-        const priority = bootstrapping ? 1000000 :
-          500000 + Math.min(400000, this.requiredPriorities.get(key) || 0)
         this.schedule(key, tile, priority)
       })
     })
@@ -522,7 +533,9 @@ class TextureStore {
   }
 
   priorityForKey(key) {
-    return this.requiredPriorities.get(key) || 0
+    if (this.currentRoots.has(key)) return 1000000
+    const rank = this.frontierGroups().findIndex(group => group.allChildren && group.allChildren.has(key))
+    return rank < 0 ? 0 : 900000 - rank
   }
 
   reserveRequest(key) { return this.cache.reserve(key, Math.ceil(this.estimatedTileBytes)) }
