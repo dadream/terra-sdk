@@ -183,6 +183,15 @@ class TerrainVisibility {
     }
   }
 
+  needsDraw(surface) {
+    const r = this.renderer
+    if (this.invalidated) return true
+    if (r.interactionActive || surface.current !== r.current || r.heldCandidate) return false
+    if (this.valid()) return !this.failed && (!this.done || this.hiddenIds.size !== this.publishedIds.size)
+    return r.plannedCameraVersion === r.cameraVersion && r.current.imageryPlan &&
+      r.current.imageryPlan.quality.limitedByTextureBudget
+  }
+
   destroy(lost = false) {
     this.reset(lost)
     if (this.program && !lost) this.gl.deleteProgram(this.program)

@@ -645,14 +645,11 @@
       },10000)
       check('partition_unused_output_without_redraw', draws === beforePartition,
         'UV output outside the display cut consumes no terrain draw')
-      // Explicit input still draws; read before the default buffer is discarded.
+      // Explicit readback forces a draw; a preparation wake alone may be equal
+      // to the last display and leave the discardable framebuffer untouched.
       const partitionPixel = new Uint8Array(4)
-      renderer.requestRender()
-      await waitFor('explicit display after unused partition output', () => {
-        const submitted = renderer.render(false)
-        if (submitted) gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,partitionPixel)
-        return submitted
-      },10000)
+      await renderForReadback(renderer)
+      gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,partitionPixel)
       check('partition_unused_output_pixels', draws === beforePartition + 1 &&
         geometry.partitions.has(cell.key) && Array.from(partitionPixel).every((v,i) => v === right[i]),
         JSON.stringify({terrainDraws:draws-beforePartition,pixel:Array.from(partitionPixel)}))
@@ -966,7 +963,9 @@
       resources.geometry.bytes + resources.geometry.reservedBytes +
       resources.textures.bytes + resources.textures.reservedBytes +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
-      resources.performance.partitionCpuBytes
+      resources.performance.partitionCpuBytes +
+      // Independently reconcile the optional command payload with its lease.
+      (runtime.renderer.surfaceCommands.values ? runtime.renderer.surfaceCommands.values.byteLength : 0)
     // Boundary planning is a separately admitted native scratch transaction;
     // capture can overlap it even after the current display submission finishes.
     const meshBytes = ['mesh-native', 'mesh-host', 'mesh-worker', 'mesh-transfer', 'terrain-boundary-work'].reduce((n, owner) => {
@@ -1103,6 +1102,8 @@
     check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
     const encoded = await window.verifyEncodedResidency(sdk)
     check('encoded_imagery_offline_recovery', encoded.recovered, JSON.stringify(encoded))
+    const publication = await window.verifySurfacePublication(sdk)
+    check('surface_publication_pixels', publication.length === 2, JSON.stringify(publication))
     viewer = await sdk.viewer.TerraViewer.create({
       mode: 'globe',
       canvas,

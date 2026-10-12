@@ -130,6 +130,15 @@ there are no hand-maintained duplicate lists of runtime implementation files.
 layout outside this repository. Existing JavaScript SDK behavior tests now live
 in `tests/js/`; Mini Program page/platform tests remain in `tests/miniprogram/`.
 
+The WebGL adapter separates shader initialization (`surface_programs.js`),
+sky/overlay drawing (`surface_effects.js`), display preparation/submission
+(`surface_draw.js`), optional exact draw-input retention (`surface_commands.js`)
+and read-only state reporting (`renderer_diagnostics.js`). The renderer still
+owns GPU resources, partition scheduling and handoff orchestration. These are
+execution boundaries, not a completed extraction of presentation ownership;
+the current upgrade decision and remaining contracts are at the start of
+`SDK_PRODUCTIZATION_PLAN.md`.
+
 Directory extraction is the first step of the runtime upgrade, not completion
 of the product plan. The next increment implements `sdk/js/runtime/frame_coordinator.js`:
 one host display callback processes camera animation, input, submission and state
@@ -4937,3 +4946,114 @@ close heap stability. Keep the existing deadlines, quality and capacity limits.
 Final matching bundles are deployed to the local 18766 background service;
 test-owned clients and temporary services are stopped. Server 49 is unchanged.
 Full industrial navigation and P0–P4 remain incomplete.
+
+## Display preparation and actual drawing (2026-10-12)
+
+The prior group-readiness barrier still allowed `setImageryPlan()` and image
+availability to invalidate an unchanged display. A bounded diagnostic against
+commit `8c71c60` compared consecutive complete GL command streams, including
+state, uniform, binding, draw and query calls with exact numeric values and
+weak object identities. Of 293 draws, 52 repeated the preceding stream; 36 of
+those occurred while partition work was queued, active or ready. Ninety draws
+shared a rendered-surface footprint, but that weaker measure alone does not
+prove equality. Instrumentation adds overhead, and the flight preparation still
+failed at the unchanged 30s deadline; these counts are not a measured speedup.
+
+Display preparation now resolves the local terrain cut, usable UV partitions,
+current/previous imagery bindings and blend values before deciding whether to
+issue GPU drawing. Resource readiness and ownership may advance without changing
+the picture. `SurfaceCommands` compares exact command inputs against the last
+successful display: projection, camera, viewport, immutable buffer/texture
+identities, index ranges, origins, UV transforms, blend values, coverage state,
+materials and effect resources. There is no hash or tile-count equivalence
+shortcut. Resources are immutable after publication in the SDK pipeline;
+external GL mutations require explicit forced drawing.
+
+Only the compact Float64 input snapshot persists. WebGL identities live in a
+WeakMap, not in strong retained mesh/image references. The payload is charged to
+the shared ledger as `display-commands`, admits only into already free capacity,
+and is reclaimable before real assets need that space. Allocation or admission
+failure disables this optimization and drawing continues. WeakMap/runtime and
+temporary command-object overhead are not a bound on process memory. Comparison
+still performs synchronous CPU work and is not a hard per-frame time guarantee.
+
+Automatic equivalent preparation issues no clear, draw or draw-only fence and
+returns no submitted frame to `FrameCoordinator`; it does not inflate FPS or
+input-to-submit samples. It still updates usable representation/quality receipts
+and resource protection. Changed camera/material/geometry/image/blend inputs,
+explicit `render()`, resize (including same-size buffer resets), context recovery
+and reclaimed evidence cause drawing. Pause, context loss, failed GPU completion
+and destruction invalidate the snapshot. Necessary visibility query passes and
+the cleanup pass after revoked/failed visibility bypass equality. The existing
+single in-flight GPU submission and upload budgets are unchanged.
+
+The program, effect and diagnostics extractions remove duplicated interface
+bindings and keep responsibilities inspectable. They do not introduce another
+scheduler or alter shaders, CBDAM, image selection, capacity, quality thresholds,
+timeouts, ABI 20 or Worker v16. Terrain/UV scheduling and full presentation
+ownership still need the further separation described in the product plan.
+
+Contracts reject the old renderer's redundant submission and cover camera and
+material changes, forced drawing, resize, cache reclamation, visibility work,
+failed fences and context restoration. Independent snapshot tests cover changed
+GPU object identities, geometry/index/UV/blend inputs and exact lease bytes;
+an optional snapshot cannot evict a real asset. Real WebGL1 and WebGL2 fixtures
+each issue one initial draw and zero draws for five equivalent plans, retain
+identical pixels, and repaint on uniform changes and explicit requests. Fixture
+pixels are retained for comparison only; the normal canvas remains discardable.
+
+Default-framebuffer readback now forces an actual draw through the runtime's
+existing owner slot. An equivalent preparation result cannot satisfy readback,
+and no competing RAF is introduced. The unused-partition pixel assertion still
+requires exactly one explicit draw and identical pixels. The browser memory
+reconciliation independently includes the actual command-array byte length,
+not just the ledger owner's reported total.
+
+Evidence is under `viewer_verify_output/scene_publication_20261012/`. The initial
+Web runs caught the old readback assumption and a missing new-owner term in the
+memory assertion; both failures remain recorded. The final `web-reviewed`
+run passes 143/145 checks in 30.742s, including the new pixel checks, but still
+fails the strict heap plateau: first-lap peak 29,163,520 bytes, second-lap peak
+29,491,200 bytes (+320 KiB). The dependent completion assertion fails and later
+checks do not run. This remains a failed complete Web release gate.
+
+Source/compressed contracts, real Wasm/Worker, CMake/desktop baseline and the
+native/Wasm build gates pass without compiler warnings. The final core package
+is 524,244/524,288 bytes (44 bytes remaining); Wasm is unchanged at 187,556 bytes.
+Package size has not been relaxed. This near-zero margin is a productization
+constraint requiring capability/dependency separation, not permission to hide
+code or weaken size checks. Local deployment/navigation evidence follows below.
+
+Package reproducibility/native consumers, product site and planar 26/26 pass.
+The deployed local browser bundle is 615,940 bytes, SHA-256
+`8c686b66f64c3f2257f626f8716b1bcce38a3adf542d4f59f1cb3f238cbeee51`;
+Worker is unchanged at 226,157 bytes, SHA-256
+`6b3d9d8da3469494ef347e117e4565127370213bff66f2c846da7f2611516538`.
+Wasm SHA-256 remains
+`a9184a6bd709d1ee6a2fdb5125dac84e351bbe93a59ac3be64e9bb3a919969ec`.
+
+The bounded deployed checks preserve the original 30s preparation deadline:
+
+- Roam passes with 16.07s preparation, 4.23s settlement, 1.225px endpoint error,
+  ten terrain publications and no sampled blank/missing coverage. This is not
+  a full pixel-continuity or real-hardware performance pass.
+- Flight fails preparation at 30.20s without motion samples. All target images
+  are resident and the plan measures 1.228px, but sequence 33 still awaits its
+  UV handoff: four cells queued, one output uploading, 8.55s oldest wait. The
+  final samples progress by one or two cells per roughly 300ms draw completion;
+  no HTTP error is observed. Removing identical draws does not eliminate the
+  cost of changed partial outputs or close this handoff dependency.
+- Oblique fails preparation at 30.08s. Its terrain cut is presented, but the
+  214-texture plan measures 1.921px and remains terrain/texture capacity limited.
+  Thirty-seven hidden-mesh results are accepted with only 56/374 meshes scanned;
+  partition work and GPU completion remain active. Fifty-four terrain HTTP
+  errors are recorded. Earlier partial feedback is not a quality pass.
+
+All three scenes keep sampled decoded pixels within 512 KiB. Live worksets and
+network are not fixed, so these runs establish no controlled end-to-end speedup.
+Zero motion counters for failed preparation must not be reported as coverage
+success. Test-owned automation, profiles, containers and temporary services are
+closed; the local 18766 user service remains active with linger enabled. Server
+49 is unchanged. Complete transition feasibility, local visible UV demand, heap
+stability, independent walking-height queries, weak-network and hardware/pixel
+continuity acceptance remain open. P0–P4 are not complete.

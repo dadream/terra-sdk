@@ -34,8 +34,16 @@ async function main() {
   const submitted = owned.renderer.render(false)
   assert.strictEqual(owned.renderer.render(), null)
   assert.deepStrictEqual(await pending, submitted)
-  assert.strictEqual(submitted.force, false)
+  assert.strictEqual(submitted.force, true, 'Owned readback did not force a real display submission')
   owned.clean()
+
+  const preparation = fixture(), awaitingDraw = nextSubmission(preparation.renderer, preparation.options)
+  preparation.renderer.surfaceDrawn = false
+  preparation.ready(); preparation.renderer.render(false)
+  assert.strictEqual(preparation.timers.size, 1, 'Preparation-only result completed a pixel readback')
+  preparation.renderer.surfaceDrawn = true
+  preparation.ready(); preparation.renderer.render(false)
+  await awaitingDraw; preparation.clean()
 
   const standalone = fixture(), driven = nextSubmission(standalone.renderer,
     Object.assign({drive: true}, standalone.options))

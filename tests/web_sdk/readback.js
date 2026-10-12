@@ -20,10 +20,12 @@
         if (error) reject(error)
         else resolve(result)
       }
-      function observe(...args) {
+      function observe() {
         try {
-          const result = render.apply(this, args)
-          if (result) finish(null, result)
+          // Keep the owner's display slot, but require actual drawing for a
+          // default-framebuffer read. Equal preparation alone is not readback.
+          const result = render.call(this, true)
+          if (result && renderer.surfaceDrawn !== false) finish(null, result)
           return result
         } catch (error) { finish(error); throw error }
       }

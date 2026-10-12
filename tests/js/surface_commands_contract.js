@@ -1,0 +1,62 @@
+const assert = require('assert')
+const {SurfaceCommands} = require('../../adapters/webgl/surface_commands')
+const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+
+module.exports = function () {
+  const ledger = new ResourceLedger(10000), cache = new SurfaceCommands(ledger)
+  const r = {canvas:{width:64,height:64},cameraVersion:1,program:{},indexBuffer:{},mode:'texture',
+    heightRange:[0,100],debugOptions:{textureState:false},atmosphereEnabled:false,atmosphere:{},
+    planetRadius:6378000,overlays:{points:[]}}
+  const command = {draw:{firstIndex:0,indexCount:3,flags:0,origin:[0,0,0]},
+    geometry:{positionBuffer:{},uvBuffer:{}},part:null,
+    binding:{texture:{},scale:1,offsetX:0,offsetY:0,kind:'exact'},
+    oldBinding:{texture:{},scale:1,offsetX:0,offsetY:0},alpha:1}
+  const plan = {relative:new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),
+    viewFrame:{cameraPosition:[0,0,0]},stencil:true,previewCoverage:false,commands:[command]}
+  cache.retain(r,plan)
+  const lease = cache.lease, revision = ledger.availabilityRevision
+  assert(cache.matches(r,plan))
+  cache.retain(r,plan)
+  assert.strictEqual(cache.lease,lease,'Identical frames churned ledger ownership')
+  assert.strictEqual(ledger.availabilityRevision,revision)
+  const changed = (object,key,value) => {
+    const old=object[key];object[key]=value
+    assert(!cache.matches(r,plan),key+' changed without invalidating GPU command equality')
+    object[key]=old
+    assert(cache.matches(r,plan))
+  }
+  changed(command.binding,'texture',{}) // Same tile key can acquire a new GPU image.
+  changed(command.binding,'offsetX',0.25)
+  changed(command.oldBinding,'scale',0.5)
+  changed(command,'alpha',0.75)
+  changed(command.geometry,'positionBuffer',{})
+  changed(command.draw,'firstIndex',3)
+  changed(command.draw,'origin',[0,1,0])
+  changed(command.draw,'flags',1)
+  changed(plan,'previewCoverage',true)
+  changed(plan.relative,12,0.1)
+  changed(r,'overlays',{points:[]})
+  changed(r,'atmosphere',{})
+  changed(r.canvas,'height',65)
+  assert.strictEqual(ledger.bytes,cache.values.byteLength)
+  const bytes=ledger.bytes
+  cache.clear();ledger.setLimit(bytes-1)
+  cache.retain(r,plan)
+  assert.strictEqual(ledger.bytes,0,'Optional command storage exceeded its admitted bytes')
+  assert(!cache.matches(r,plan),'Unadmitted snapshot suppressed rendering')
+  ledger.setLimit(bytes)
+  const competitor=ledger.reserve('real-image',bytes)
+  competitor.reclaimable=()=>true
+  competitor.reclaim=()=>{throw Error('Command cache evicted a real image')}
+  cache.retain(r,plan)
+  assert(!cache.values)
+  competitor.release();cache.retain(r,plan)
+  const admitted=ledger.reserve('terrain',bytes)
+  assert(admitted && !cache.values,'Real work could not reclaim the optional snapshot')
+  admitted.release();cache.clear();assert.strictEqual(ledger.bytes,0)
+  const reserve=ledger.reserve
+  ledger.reserve=function(...args){const lease=reserve.apply(this,args);lease.mark=()=>{throw Error('Injected optional storage failure')};return lease}
+  cache.retain(r,plan)
+  assert(!cache.values && !cache.lease && ledger.bytes===0,'Optional storage failure leaked credit or stopped publication')
+  ledger.reserve=reserve
+}

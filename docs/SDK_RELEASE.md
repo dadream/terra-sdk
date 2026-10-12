@@ -142,6 +142,32 @@ No overall performance, visual-continuity or industrial acceptance is claimed.
 See `ARCHITECTURE.md` for evidence and the remaining work. Local 18766 has
 matching artifacts, all test-owned traffic is stopped, and server 49 is unchanged.
 
+### Display preparation and exact command equality
+
+The WebGL adapter prepares usable display inputs before issuing drawing. Exact
+equivalent automatic inputs reuse the last display without a draw-only fence;
+camera/material/geometry changes, fades, required visibility queries and explicit
+readback still draw. The optional numeric snapshot uses reclaimable ledger credit
+and weak resource identities. Shader setup, effects and diagnostics are separate
+modules; presentation ownership remains an ongoing extraction. ABI 20, Worker
+v16 and Wasm are unchanged. Core size is 524,244/524,288 bytes.
+
+Source/compressed and real WebGL1/WebGL2 contracts, desktop/native/Wasm baseline,
+packages/native consumers, product site and planar 26/26 pass. The final full
+Web gate is **143/145**, still failing second-lap Wasm heap growth of 320 KiB
+and its dependent completion assertion; later checks do not run. This is a
+development increment, not a fully accepted release.
+
+The local 18766 background service serves verified matching artifacts. Roam
+passes bounded coverage/endpoint checks; flight and oblique fail their original
+30s preparation deadlines. Flight has all target images but an unfinished UV
+handoff; oblique accepts partial visibility feedback yet remains over its target
+error under the existing capacity. No overall speedup or industrial acceptance
+is claimed. Evidence is in `scene_publication_20261012/` and `ARCHITECTURE.md`;
+the current architecture upgrade decisions lead `SDK_PRODUCTIZATION_PLAN.md`.
+All test-owned traffic is stopped, the manual service remains running, and no
+server-49 deployment was made.
+
 ## Errors And Resource Ownership
 
 C calls return `terra_status`. Read context-specific details with

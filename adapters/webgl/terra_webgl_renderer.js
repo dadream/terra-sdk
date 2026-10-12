@@ -7,239 +7,21 @@ const {MeshOutputPlan} = require('./mesh_output_plan')
 const {PartitionPublication} = require('./partition_publication')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
 const { bindReplacementPlan } = require('../../sdk/js/terrain/surface_replacement')
-const { renderedSurface } = require('../../sdk/js/terrain/rendered_surface')
+const {drawSurface} = require('./surface_draw')
+const {SurfaceCommands} = require('./surface_commands')
+const {rendererStats} = require('./renderer_diagnostics')
+const {initializePrograms} = require('./surface_programs')
+const {normalized, defaultAtmosphere, renderAtmosphere, renderOverlays} = require('./surface_effects')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
-const {clamp, patchKeyString, ResourceCache, rowMajorToWebGlMatrix, relativeProjectionView,
+const {patchKeyString, ResourceCache,
   textureKeyString: tileKey, invariant} = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, descendantTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
 
 const DRAW_FLAG_COVERAGE = 1
-
-const VERTEX_SHADER = [
-  'attribute vec3 a_position;',
-  'attribute vec2 a_uv;',
-  'uniform mat4 u_projection_view;',
-  'uniform vec3 u_origin;',
-  'uniform float u_height_origin;',
-  'uniform vec2 u_cell_uv_scale;',
-  'uniform vec2 u_cell_uv_offset;',
-  'uniform vec2 u_uv_scale;',
-  'uniform vec2 u_uv_offset;',
-  'uniform vec2 u_old_uv_scale;',
-  'uniform vec2 u_old_uv_offset;',
-  'uniform float u_debug_mode;',
-  'uniform float u_texture_state;',
-  'uniform float u_fog_density;',
-  'varying mediump vec2 v_cell_uv;',
-  'varying mediump vec2 v_uv;',
-  'varying mediump vec2 v_old_uv;',
-  'varying mediump float v_height;',
-  'varying mediump float v_fog_visibility;',
-  'void main() {',
-  '  vec3 relativePosition = a_position + u_origin;',
-  '  gl_Position = u_projection_view * vec4(relativePosition, 1.0);',
-  '  v_cell_uv = a_uv * u_cell_uv_scale + u_cell_uv_offset;',
-  '  v_uv = v_cell_uv * u_uv_scale + u_uv_offset;',
-  '  v_old_uv = v_cell_uv * u_old_uv_scale + u_old_uv_offset;',
-  '  v_height = a_position.z + u_height_origin;',
-  '  v_fog_visibility = exp(-u_fog_density * length(relativePosition));',
-  '}'
-].join('\n')
-
-const FRAGMENT_SHADER = [
-  'precision mediump float;',
-  'uniform sampler2D u_texture;',
-  'uniform sampler2D u_old_texture;',
-  'uniform float u_texture_mix;',
-  'uniform float u_render_mode;',
-  'uniform vec2 u_height_range;',
-  'uniform float u_debug_mode;',
-  'uniform float u_texture_state;',
-  'uniform vec3 u_fog_color;',
-  'varying mediump vec2 v_cell_uv;',
-  'varying mediump vec2 v_uv;',
-  'varying mediump vec2 v_old_uv;',
-  'varying mediump float v_height;',
-  'varying mediump float v_fog_visibility;',
-  'void main() {',
-  '  if (u_render_mode > 0.5) {',
-  '    float value = clamp((v_height - u_height_range.x) /',
-  '      max(0.001, u_height_range.y - u_height_range.x), 0.0, 1.0);',
-  '    vec3 low = vec3(0.08, 0.28, 0.42);',
-  '    vec3 middle = vec3(0.35, 0.62, 0.30);',
-  '    vec3 high = vec3(0.94, 0.91, 0.78);',
-  '    gl_FragColor = vec4(value < 0.5 ? mix(low, middle, value * 2.0) :',
-  '      mix(middle, high, (value - 0.5) * 2.0), 1.0);',
-  '  } else {',
-  '    vec4 color = texture2D(u_texture, v_uv);',
-  '    if (u_texture_mix < 1.0) color = mix(',
-  '      texture2D(u_old_texture, v_old_uv), color, u_texture_mix);',
-  '    if (u_debug_mode > 0.5) {',
-  '      float edge = min(min(v_cell_uv.x, 1.0 - v_cell_uv.x),',
-  '        min(v_cell_uv.y, 1.0 - v_cell_uv.y));',
-  '      vec3 stateColor = u_texture_state < 0.5 ? vec3(0.1, 0.9, 0.4) :',
-  '        (u_texture_state < 1.5 ? vec3(1.0, 0.65, 0.1) : vec3(1.0, 0.2, 0.2));',
-  '      color.rgb = mix(color.rgb, stateColor, edge < 0.008 ? 0.85 : 0.12);',
-  '    }',
-  '    gl_FragColor = color;',
-  '  }',
-  '  gl_FragColor.rgb = mix(u_fog_color, gl_FragColor.rgb,',
-  '    clamp(v_fog_visibility, 0.0, 1.0));',
-  '}'
-].join('\n')
-
-const ATMOSPHERE_VERTEX_SHADER = [
-  'attribute vec2 a_clip_position;',
-  'varying highp vec2 v_clip_position;',
-  'void main() {',
-  '  v_clip_position = a_clip_position;',
-  '  gl_Position = vec4(a_clip_position, 1.0, 1.0);',
-  '}'
-].join('\n')
-
-const ATMOSPHERE_FRAGMENT_SHADER = [
-  'precision highp float;',
-  'uniform mat4 u_inverse_projection_view;',
-  'uniform vec3 u_camera_scaled;',
-  'uniform vec3 u_east;',
-  'uniform vec3 u_north;',
-  'uniform vec3 u_up;',
-  'uniform vec3 u_sun_direction;',
-  'uniform float u_sun_visible;',
-  'uniform sampler2D u_sky_texture;',
-  'varying highp vec2 v_clip_position;',
-  'void main() {',
-  '  vec4 nearPoint = u_inverse_projection_view *',
-  '    vec4(v_clip_position, -1.0, 1.0);',
-  '  vec4 farPoint = u_inverse_projection_view *',
-  '    vec4(v_clip_position, 1.0, 1.0);',
-  '  vec3 nearWorld = nearPoint.xyz / nearPoint.w;',
-  '  vec3 farWorld = farPoint.xyz / farPoint.w;',
-  '  vec3 ray = normalize(farWorld - nearWorld);',
-  '  vec3 localRay = vec3(dot(ray, u_east), dot(ray, u_north),',
-  '    dot(ray, u_up));',
-  '  float azimuth = fract(atan(localRay.x, localRay.y) /',
-  '    6.28318530718 + 1.0);',
-  '  float zenith = clamp(acos(clamp(localRay.z, -1.0, 1.0)) /',
-  '    1.57079632679, 0.0, 1.0);',
-  '  vec3 sky = texture2D(u_sky_texture, vec2(azimuth, zenith)).rgb;',
-  '  float cameraRadius = length(u_camera_scaled);',
-  '  float shellRadius = 1.025;',
-  '  float rayOffset = dot(u_camera_scaled, ray);',
-  '  float closestRadius = sqrt(max(0.0, dot(u_camera_scaled,',
-  '    u_camera_scaled) - rayOffset * rayOffset));',
-  '  float discriminant = rayOffset * rayOffset -',
-  '    (dot(u_camera_scaled, u_camera_scaled) - shellRadius * shellRadius);',
-  '  float exitDistance = -rayOffset + sqrt(max(0.0, discriminant));',
-  '  float intersects = step(0.0, discriminant) * step(0.0, exitDistance);',
-  '  float limb = pow(clamp((shellRadius - closestRadius) /',
-  '    (shellRadius - 1.0), 0.0, 1.0), 0.35);',
-  '  float atmosphere = cameraRadius <= shellRadius ? 1.0 : intersects * limb;',
-  '  vec3 color = mix(vec3(0.003, 0.007, 0.016), sky, atmosphere);',
-  '  float sunAngle = dot(localRay, normalize(u_sun_direction));',
-  '  float sunHalo = smoothstep(0.9903, 0.9992, sunAngle) *',
-  '    u_sun_visible;',
-  '  float sunDisc = smoothstep(0.9992, 0.9999, sunAngle) *',
-  '    u_sun_visible;',
-  '  color += vec3(1.0, 0.58, 0.18) * sunHalo * 0.28;',
-  '  color = mix(color, vec3(1.0, 0.94, 0.72), sunDisc);',
-  '  gl_FragColor = vec4(color, 1.0);',
-  '}'
-].join('\n')
-
-const OVERLAY_VERTEX_SHADER = [
-  'attribute vec3 a_position;',
-  'uniform vec3 u_origin;',
-  'uniform mat4 u_projection_view;',
-  'uniform float u_point_size;',
-  'void main() {',
-  '  gl_Position = u_projection_view * vec4(a_position + u_origin, 1.0);',
-  '  gl_PointSize = u_point_size;',
-  '}'
-].join('\n')
-
-const OVERLAY_FRAGMENT_SHADER = [
-  'precision mediump float;',
-  'uniform vec4 u_color;',
-  'void main() { gl_FragColor = u_color; }'
-].join('\n')
-
-function createShader(gl, type, source) {
-  const shader = gl.createShader(type)
-  gl.shaderSource(shader, source)
-  gl.compileShader(shader)
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const message = gl.getShaderInfoLog(shader) || 'WebGL shader compilation failed'
-    gl.deleteShader(shader)
-    throw new Error(message)
-  }
-  return shader
-}
-
-function createProgram(gl, vertexSource = VERTEX_SHADER, fragmentSource = FRAGMENT_SHADER) {
-  const vertex = createShader(gl, gl.VERTEX_SHADER, vertexSource)
-  const fragment = createShader(gl, gl.FRAGMENT_SHADER, fragmentSource)
-  const program = gl.createProgram()
-  gl.attachShader(program, vertex)
-  gl.attachShader(program, fragment)
-  gl.linkProgram(program)
-  gl.deleteShader(vertex)
-  gl.deleteShader(fragment)
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    const message = gl.getProgramInfoLog(program) || 'WebGL program link failed'
-    gl.deleteProgram(program)
-    throw new Error(message)
-  }
-  return program
-}
-
-function colorComponents(value, opacity) {
-  const match = /^#([0-9a-f]{6})$/i.exec(value || '')
-  const color = match ? parseInt(match[1], 16) : 0x2f7de1
-  return [
-    ((color >> 16) & 255) / 255,
-    ((color >> 8) & 255) / 255,
-    (color & 255) / 255,
-    opacity === undefined ? 1 : clamp(opacity, 0, 1)
-  ]
-}
-
-
-function normalized(value) {
-  const length = Math.hypot(value[0], value[1], value[2]) || 1
-  return value.map((component) => component / length)
-}
-
-function cross(left, right) {
-  return [
-    left[1] * right[2] - left[2] * right[1],
-    left[2] * right[0] - left[0] * right[2],
-    left[0] * right[1] - left[1] * right[0]
-  ]
-}
-
-function defaultAtmosphere() {
-  return {
-    width: 2,
-    height: 2,
-    sunVisible: true,
-    fogEnabled: false,
-    fogDensityMultiplier: 1,
-    sunDirection: normalized([0.41, -0.41, 0.82]),
-    ambientColor: [0.35, 0.55, 0.8],
-    diffuseColor: [1, 0.92, 0.72],
-    fogColor: [0.62, 0.72, 0.82],
-    seaLevelFogDensity: 0.00002,
-    rgba: new Uint8Array([
-      42, 92, 168, 255, 46, 98, 176, 255,
-      156, 184, 211, 255, 170, 193, 218, 255
-    ])
-  }
-}
 
 function geometryKey(draw) {
   if (draw.resourceId && draw.workerGeneration !== undefined) return `mesh:${draw.workerGeneration}:${draw.resourceId}`
@@ -345,6 +127,7 @@ class TerraWebGlRenderer {
     }
     this.drawStats = { submitted: 0, queued: 0 }
     this.resourceLedger = this.options.resourceLedger || new ResourceLedger()
+    this.surfaceCommands = new SurfaceCommands(this.resourceLedger)
     this.partitionCpuBytes = 0
     this.geometry = new ResourceCache({
       ledger: this.resourceLedger, owner: 'geometry-gpu',
@@ -394,122 +177,7 @@ class TerraWebGlRenderer {
     catch (error) { this.destroy(); throw error }
   }
 
-  initialize(providedGl) {
-    const attributes = {
-      alpha: false,
-      antialias: true,
-      depth: true,
-      stencil: true,
-      preserveDrawingBuffer: false
-    }
-    let gl = providedGl
-    for (const type of ['webgl2', 'webgl']) {
-      if (gl) break
-      try { gl = this.canvas.getContext(type, attributes) } catch (_) { /* unsupported context type */ }
-    }
-    if (!gl) {
-      throw new Error('WebGL context creation failed')
-    }
-    this.gl = gl
-    this.asyncGpu = ['fenceSync', 'clientWaitSync', 'deleteSync', 'flush'].every(name => typeof gl[name] === 'function')
-    this.program = createProgram(gl)
-    this.visibility = this.options.createTerrainVisibility && this.options.createTerrainVisibility(this)
-    if (this.atmosphereCapable) {
-      this.atmosphereProgram = createProgram(gl, ATMOSPHERE_VERTEX_SHADER, ATMOSPHERE_FRAGMENT_SHADER)
-    }
-    this.overlayProgram = createProgram(gl, OVERLAY_VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER)
-    this.attributes = {
-      position: gl.getAttribLocation(this.program, 'a_position'),
-      uv: gl.getAttribLocation(this.program, 'a_uv')
-    }
-    this.uniforms = {
-      projectionView: gl.getUniformLocation(this.program, 'u_projection_view'),
-      origin: gl.getUniformLocation(this.program, 'u_origin'),
-      heightOrigin: gl.getUniformLocation(this.program, 'u_height_origin'),
-      cellUvScale: gl.getUniformLocation(this.program, 'u_cell_uv_scale'),
-      cellUvOffset: gl.getUniformLocation(this.program, 'u_cell_uv_offset'),
-      uvScale: gl.getUniformLocation(this.program, 'u_uv_scale'),
-      uvOffset: gl.getUniformLocation(this.program, 'u_uv_offset'),
-      texture: gl.getUniformLocation(this.program, 'u_texture'),
-      oldTexture: gl.getUniformLocation(this.program, 'u_old_texture'),
-      oldUvScale: gl.getUniformLocation(this.program, 'u_old_uv_scale'),
-      oldUvOffset: gl.getUniformLocation(this.program, 'u_old_uv_offset'),
-      textureMix: gl.getUniformLocation(this.program, 'u_texture_mix'),
-      renderMode: gl.getUniformLocation(this.program, 'u_render_mode'),
-      heightRange: gl.getUniformLocation(this.program, 'u_height_range'),
-      debugMode: gl.getUniformLocation(this.program, 'u_debug_mode'),
-      textureState: gl.getUniformLocation(this.program, 'u_texture_state'),
-      fogDensity: gl.getUniformLocation(this.program, 'u_fog_density'),
-      fogColor: gl.getUniformLocation(this.program, 'u_fog_color')
-    }
-    if (this.atmosphereProgram) {
-      this.atmosphereAttributes = {
-        clipPosition: gl.getAttribLocation(
-          this.atmosphereProgram, 'a_clip_position')
-      }
-      this.atmosphereUniforms = {
-        inverseProjectionView: gl.getUniformLocation(
-          this.atmosphereProgram, 'u_inverse_projection_view'),
-        cameraScaled: gl.getUniformLocation(
-          this.atmosphereProgram, 'u_camera_scaled'),
-        east: gl.getUniformLocation(this.atmosphereProgram, 'u_east'),
-        north: gl.getUniformLocation(this.atmosphereProgram, 'u_north'),
-        up: gl.getUniformLocation(this.atmosphereProgram, 'u_up'),
-        sunDirection: gl.getUniformLocation(
-          this.atmosphereProgram, 'u_sun_direction'),
-        sunVisible: gl.getUniformLocation(
-          this.atmosphereProgram, 'u_sun_visible'),
-        skyTexture: gl.getUniformLocation(
-          this.atmosphereProgram, 'u_sky_texture')
-      }
-      invariant(this.atmosphereAttributes.clipPosition >= 0 &&
-        this.atmosphereUniforms.inverseProjectionView &&
-        this.atmosphereUniforms.cameraScaled &&
-        this.atmosphereUniforms.east && this.atmosphereUniforms.north &&
-        this.atmosphereUniforms.up &&
-        this.atmosphereUniforms.sunDirection &&
-        this.atmosphereUniforms.sunVisible &&
-        this.atmosphereUniforms.skyTexture,
-      'WebGL atmosphere shader locations are incomplete')
-    }
-    this.overlayAttributes = {
-      position: gl.getAttribLocation(this.overlayProgram, 'a_position')
-    }
-    this.overlayUniforms = {
-      origin: gl.getUniformLocation(this.overlayProgram, 'u_origin'),
-      projectionView: gl.getUniformLocation(this.overlayProgram,
-        'u_projection_view'),
-      pointSize: gl.getUniformLocation(this.overlayProgram, 'u_point_size'),
-      color: gl.getUniformLocation(this.overlayProgram, 'u_color')
-    }
-    invariant(this.attributes.position >= 0 && this.attributes.uv >= 0 &&
-      this.uniforms.projectionView && this.uniforms.origin &&
-      this.uniforms.heightOrigin && this.uniforms.uvScale &&
-      this.uniforms.cellUvScale && this.uniforms.cellUvOffset &&
-      this.uniforms.uvOffset &&
-      this.uniforms.texture &&
-      this.uniforms.renderMode && this.uniforms.heightRange &&
-      this.uniforms.fogDensity && this.uniforms.fogColor,
-    'WebGL terrain shader locations are incomplete')
-    this.indexBuffer = null
-    this.uploadedIndices = null
-    this.overlayBuffer = null
-    this.overlayData = null
-    this.preparedIndices = null
-    this.fallbackTexture = this.createFallbackTexture()
-    if (this.atmosphereProgram) {
-      this.atmosphereBuffer = this.allocateResources('atmosphere', resources =>
-        resources.buffer(gl.ARRAY_BUFFER, new Float32Array([
-          -1, -1, 3, -1, -1, 3
-        ])))
-      this.atmosphereTexture = this.createAtmosphereTexture()
-      this.uploadedAtmosphere = this.atmosphere
-    }
-    gl.enable(gl.DEPTH_TEST)
-    gl.depthFunc(gl.LEQUAL)
-    gl.disable(gl.CULL_FACE)
-    gl.clearColor(0.025, 0.045, 0.07, 1.0)
-  }
+  initialize(providedGl) { initializePrograms(this, providedGl) }
 
   capabilities() {
     const gl = this.gl
@@ -551,6 +219,7 @@ class TerraWebGlRenderer {
     if (!this.gl || this.contextLost) {
       return
     }
+    this.surfaceCommands.clear()
     this.gl.viewport(0, 0, width, height)
     this.requestRender()
   }
@@ -708,7 +377,7 @@ class TerraWebGlRenderer {
 
   setPaused(paused) {
     this.paused = Boolean(paused)
-    if (this.paused) { this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
+    if (this.paused) { this.surfaceCommands.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
     if (!this.paused) this.requestRender()
   }
@@ -1953,6 +1622,7 @@ class TerraWebGlRenderer {
         batch.commit()
       } catch (error) {
         batch.cancel(this.checkContextLoss())
+        this.surfaceCommands.clear()
         this.onDiagnostic('webgl_allocation_failed', {message: error.message, error: error.glError})
       }
       this.pendingSubmission = null
@@ -1997,11 +1667,11 @@ class TerraWebGlRenderer {
     this.renderRequested = false
     try {
       if (!this.asyncGpu) this.updateGpuResources()
-      const result = this.renderSurface()
+      const result = this.renderSurface(force)
       // A frame with no uploads still consumes GPU time. Bound both kinds of
       // work so a later resource fence cannot inherit an unbounded draw queue.
-      if (this.asyncGpu && !this.contextLost) this.updateGpuResources(true)
-      return result
+      if (this.asyncGpu && !this.contextLost) this.updateGpuResources(this.surfaceDrawn)
+      return this.surfaceDrawn ? result : null
     } finally { this.recordRender(startedAt) }
   }
 
@@ -2030,6 +1700,7 @@ class TerraWebGlRenderer {
       } else batch.commit()
     } catch (error) {
       batch.cancel()
+      this.surfaceCommands.clear()
       uploaded = false
       // Failed allocations remain queued, never resident. Retain the display
       // cut; later resource/budget changes may retry the pending candidate.
@@ -2059,268 +1730,7 @@ class TerraWebGlRenderer {
     this.prepareOverlays(this.current.frame.cameraPosition)
   }
 
-  renderSurface() {
-    if (this.checkContextLoss()) return this.drawStats
-    const gl = this.gl
-    const current = this.current
-    this.promoteCurrentSurfaceIfReady()
-    const surface = this.localReplacementSurface()
-    const viewFrame = current.frame
-    const relative = rowMajorToWebGlMatrix(
-      relativeProjectionView(viewFrame.projectionView,
-        viewFrame.cameraPosition))
-    const stencil = typeof gl.stencilFunc === 'function'
-    if (stencil) { gl.stencilMask(255); gl.clearStencil(0) }
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0))
-    this.renderAtmosphere(relative, viewFrame.cameraPosition)
-    if (!surface) {
-      this.submitDraws(null)
-      this.drawStats = { submitted: 0, queued: this.uploadQueue.length }
-      return this.drawStats
-    }
-    // CBDAM exterior triangles are clockwise in both coordinate transforms.
-    // UV partitions preserve that order. Cull before fragment shading, as the
-    // desktop renderer does; atmosphere and overlays keep separate GL state.
-    gl.enable(gl.CULL_FACE)
-    gl.cullFace(gl.BACK)
-    gl.frontFace(gl.CW)
-    gl.useProgram(this.program)
-    gl.uniformMatrix4fv(this.uniforms.projectionView, false, relative)
-    gl.uniform1i(this.uniforms.texture, 0)
-    gl.uniform1i(this.uniforms.oldTexture, 1)
-    gl.uniform1f(this.uniforms.renderMode, this.mode === 'height' ? 1 : 0)
-    gl.uniform2f(this.uniforms.heightRange,
-      this.heightRange[0], this.heightRange[1])
-    const altitude = Math.max(0,
-      Math.hypot.apply(null, viewFrame.cameraPosition) - this.planetRadius)
-    const fogDensity = this.atmosphereEnabled && this.atmosphere.fogEnabled
-      ? this.atmosphere.seaLevelFogDensity *
-        this.atmosphere.fogDensityMultiplier * Math.exp(-altitude / 8000)
-      : 0
-    gl.uniform1f(this.uniforms.fogDensity, fogDensity)
-    gl.uniform3f(this.uniforms.fogColor,
-      this.atmosphere.fogColor[0], this.atmosphere.fogColor[1],
-      this.atmosphere.fogColor[2])
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer)
-    this.textures.beginFrame()
-    this.presentation.beginFrame(this.options.textureClock ? this.options.textureClock() : monotonicNow())
-    const textureStatsBeforeRender = this.textures.stats()
-    const targetTexturesReady = surface.current === current &&
-      textureStatsBeforeRender.targetMissing === 0
-    const targetTerrainDraws = this.mode === 'texture'
-      ? this.presentationDraws(surface.renderDraws)
-      : surface.current.draws.filter((draw) =>
-        (draw.flags & DRAW_FLAG_COVERAGE) === 0)
-    const previewCoverage = surface.useGeometryCoverage || targetTerrainDraws.coveragePending ||
-      this.options.workerPlanning && !this.terrainBoundImagery &&
-        (!current.imageryPlan || current.imageryPlan.quality.planningComplete === false) ||
-      !this.currentSelectionReady() || (!surface.useGeometryCoverage &&
-      (this.plannedCameraVersion !== this.cameraVersion || surface.current !== current))
-    const geometryCoverageDraws = surface.useGeometryCoverage || previewCoverage
-      ? (surface.geometryCoverageDraws || []) : []
-    const imageryCoverageDraws = this.mode === 'texture' &&
-      !targetTexturesReady ? (surface.coverageDraws || []) : []
-    let submitted = 0
-    const submittedDraws = []
-    const terrainDraws = targetTerrainDraws.concat(geometryCoverageDraws)
-      .filter(draw => this.terrainBoundImagery || this.measureDraw(draw).visible)
-    if (previewCoverage && stencil) {
-      gl.enable(gl.STENCIL_TEST)
-      gl.stencilFunc(gl.ALWAYS, 1, 255)
-      gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
-    }
-    let geometryCoverageDrawCount = 0
-    const imageryCoverageDrawCount = imageryCoverageDraws.length
-    const nextPresentedTextures = new Map()
-    let maximumResolvedError = 0
-    let fallbackCount = 0
-    let missingCount = 0
-    let minimumResolvedLevel = Number.POSITIVE_INFINITY
-    let maximumResolvedLevel = Number.NEGATIVE_INFINITY
-    let visibilityObserved = false
-    for (let index = 0; index < terrainDraws.length; ++index) {
-      const draw = terrainDraws[index]
-      if (!visibilityObserved && draw.flags & DRAW_FLAG_COVERAGE) {
-        visibilityObserved = true
-        if (this.visibility) this.visibility.observe(surface, previewCoverage && stencil, submittedDraws)
-      }
-      if (previewCoverage && stencil && (draw.flags & DRAW_FLAG_COVERAGE)) {
-        // Fill only newly exposed pixels. A coarse root must never overwrite
-        // detailed terrain or create z-fighting during camera-only motion.
-        gl.stencilFunc(gl.EQUAL, 0, 255)
-        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
-      }
-      const geometry = this.geometry.get(draw.geometryKey)
-      if (!geometry || !geometry.positionBuffer || !geometry.uvBuffer) {
-        continue
-      }
-      const part = this.mode === 'texture' && draw.imageryClipCell
-        ? this.partitionForDraw(geometry, draw) : null
-      if (part && part.vertexCount === 0 && part.indexCount === 0) continue
-      gl.bindBuffer(gl.ARRAY_BUFFER, geometry.positionBuffer)
-      gl.enableVertexAttribArray(this.attributes.position)
-      gl.vertexAttribPointer(this.attributes.position, 3, gl.FLOAT, false, 0, 0)
-      gl.bindBuffer(gl.ARRAY_BUFFER, geometry.uvBuffer)
-      gl.enableVertexAttribArray(this.attributes.uv)
-      gl.vertexAttribPointer(this.attributes.uv, 2, gl.FLOAT, false, 0, 0)
-      gl.uniform3f(this.uniforms.origin,
-        draw.origin[0] - viewFrame.cameraPosition[0],
-        draw.origin[1] - viewFrame.cameraPosition[1],
-        draw.origin[2] - viewFrame.cameraPosition[2])
-      gl.uniform1f(this.uniforms.heightOrigin, draw.origin[2])
-      gl.uniform2f(this.uniforms.cellUvScale,
-        draw.imageryCellScale || 1, draw.imageryCellScale || 1)
-      gl.uniform2f(this.uniforms.cellUvOffset,
-        draw.imageryCellOffsetX || 0, draw.imageryCellOffsetY || 0)
-      const candidate = draw.imageryHandover && this.textures.binding(draw.texture, draw.imageryTarget) ||
-        this.textures.get(draw.imageryTarget &&
-        textureTileContains(draw.imageryTarget, draw.texture) ? draw.imageryTarget : draw.texture, false)
-      let binding = candidate.resolvedTile ? this.textures.binding(draw.texture, candidate.resolvedTile) : candidate
-      let oldBinding = binding, alpha = 1
-      if (binding.resolvedTile && !(draw.flags & DRAW_FLAG_COVERAGE)) {
-        const state = this.presentation.resolve(draw.texture, binding.resolvedTile,
-          tile => this.textures.gpuReady(tileKey(tile)),
-          this.partitionPublication.ready(this.presentation.group(draw.texture, binding.resolvedTile)))
-        binding = this.textures.binding(draw.texture, state.b)
-        oldBinding = this.textures.binding(draw.texture, state.a)
-        alpha = state.alpha
-        // Pin both ends even at alpha=0; the next upload pass may evict others.
-        nextPresentedTextures.set(tileKey(state.a), state.a)
-        nextPresentedTextures.set(tileKey(state.b), state.b)
-      }
-      const requested = draw.imageryTarget || draw.texture
-      const usage = binding.resolvedLevel < 0 ? 'missing' :
-        Math.min(binding.resolvedLevel, oldBinding.resolvedLevel) < requested.level ? 'fallback' : 'exact'
-      this.textures.frameUsage[usage] += 1
-      gl.uniform2f(this.uniforms.oldUvScale, oldBinding.scale, oldBinding.scale)
-      gl.uniform2f(this.uniforms.oldUvOffset, oldBinding.offsetX, oldBinding.offsetY)
-      gl.uniform1f(this.uniforms.textureMix, alpha)
-      gl.uniform2f(this.uniforms.uvScale, binding.scale, binding.scale)
-      gl.uniform2f(this.uniforms.uvOffset,
-        binding.offsetX, binding.offsetY)
-      gl.uniform1f(this.uniforms.debugMode,
-        this.debugOptions.textureState ? 1 : 0)
-      gl.uniform1f(this.uniforms.textureState,
-        binding.kind === 'exact' ? 0 : (binding.kind === 'fallback' ? 1 : 2))
-      if (binding.kind === 'fallback') fallbackCount += 1
-      if (binding.kind === 'missing') missingCount += 1
-      if (binding.resolvedLevel >= 0) {
-        minimumResolvedLevel = Math.min(minimumResolvedLevel,
-          Math.min(binding.resolvedLevel, oldBinding.resolvedLevel))
-        maximumResolvedLevel = Math.max(maximumResolvedLevel,
-          binding.resolvedLevel, oldBinding.resolvedLevel)
-        maximumResolvedError = Math.max(maximumResolvedError,
-          this.measureTextureDraw(draw, Math.min(binding.resolvedLevel, oldBinding.resolvedLevel)))
-        if (binding.resolvedTile) nextPresentedTextures.set(
-          tileKey(binding.resolvedTile), binding.resolvedTile)
-      } else {
-        maximumResolvedError = Number.POSITIVE_INFINITY
-      }
-      gl.activeTexture(gl.TEXTURE0 + 1)
-      gl.bindTexture(gl.TEXTURE_2D, oldBinding.texture)
-      gl.activeTexture(gl.TEXTURE0)
-      gl.bindTexture(gl.TEXTURE_2D, binding.texture)
-      if (part) {
-        if (part.indexCount) {
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, part.indexBuffer)
-          gl.drawElements(gl.TRIANGLES, part.indexCount, gl.UNSIGNED_SHORT, 0)
-        }
-        if (part.vertexCount) {
-          gl.bindBuffer(gl.ARRAY_BUFFER, part.positionBuffer)
-          gl.vertexAttribPointer(this.attributes.position, 3, gl.FLOAT, false, 0, 0)
-          gl.bindBuffer(gl.ARRAY_BUFFER, part.uvBuffer)
-          gl.vertexAttribPointer(this.attributes.uv, 2, gl.FLOAT, false, 0, 0)
-          gl.drawArrays(gl.TRIANGLES, 0, part.vertexCount)
-        }
-      } else {
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer)
-        gl.drawElements(gl.TRIANGLE_STRIP, draw.indexCount, gl.UNSIGNED_SHORT, draw.firstIndex * 2)
-      }
-      submitted += 1
-      submittedDraws.push([draw, Boolean(part)])
-      if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
-    }
-    if (!visibilityObserved && this.visibility) this.visibility.observe(surface, previewCoverage && stencil, submittedDraws)
-    if (previewCoverage && stencil) gl.disable(gl.STENCIL_TEST)
-    gl.disable(gl.CULL_FACE)
-    const terrainSubmitted = submitted
-    submitted += this.renderOverlays(relative, viewFrame.cameraPosition)
-    // A submission receipt records issued commands, not GPU completion. WebGL
-    // retains resources referenced by queued commands after delete*. Context
-    // loss and explicit debug validation must not publish the proposed cut.
-    const lost = this.checkContextLoss()
-    const error = !lost && this.debugOptions.webglErrors ? gl.getError() : gl.NO_ERROR
-    if (lost || error !== gl.NO_ERROR) {
-      if (!lost) this.onDiagnostic('webgl_error', { error })
-      this.drawStats = { submitted: 0, queued: this.uploadQueue.length }
-      return this.drawStats
-    }
-    this.submitDraws(renderedSurface(this.renderedSurface, surface.current, submittedDraws,
-      Boolean(previewCoverage && stencil)))
-    this.presentedCameraVersion = this.cameraVersion
-    const changedPresentation = nextPresentedTextures.size !== this.presentedTextures.size ||
-      Array.from(nextPresentedTextures.keys()).some(key => !this.presentedTextures.has(key))
-    if (this.restoringPresentation) {
-      const restored = Array.from(this.presentedTextures.keys()).every(key => this.textures.gpuReady(key)) &&
-        !this.partitionActive && !this.partitionQueue.length && !this.partitionUploads.length
-      if (restored) this.restoringPresentation = false
-      else this.presentedTextures.forEach((tile, key) => nextPresentedTextures.set(key, tile))
-    }
-    const wasTransitioning = this.presentation.active > 0
-    this.presentation.endFrame()
-    // Promotion was checked before this frame advanced the last blend. Revisit
-    // it once after completion; resident imagery may produce no further event.
-    if (this.presentation.active || wasTransitioning && surface.current !== current) this.requestRender()
-    this.presentedTextures = nextPresentedTextures
-    if (changedPresentation) {
-      this.textures.sync(this.geometryCoverageDraws.concat(this.renderDraws),
-        Array.from(nextPresentedTextures.values()).map(texture => ({ texture })),
-        Boolean(this.plannedCameraVersion === this.cameraVersion &&
-          this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
-    }
-    const coverageSubmitted = geometryCoverageDrawCount
-    if (coverageSubmitted > 0 || this.visibility && this.visibility.invalidated) {
-      maximumResolvedError = Number.POSITIVE_INFINITY
-    }
-    this.drawStats = { submitted, queued: this.uploadQueue.length }
-    this.qualityStats = Object.assign({}, surface.quality, {
-      transitioningCells: this.presentation.active,
-      resolvedMaxPixelError: maximumResolvedError,
-      renderedDrawCount: terrainSubmitted,
-      meetsTarget: Number.isFinite(maximumResolvedError) && maximumResolvedError <=
-        surface.quality.targetPixelError * 1.001,
-      limitedByGeometryBudget: this.partitionBudgetLimited,
-      coverageSubmitted,
-      geometryCoverageSubmitted: geometryCoverageDrawCount,
-      imageryCoverageSubmitted: imageryCoverageDrawCount,
-      fallbackCount,
-      missingCount,
-      resolvedLevelMinimum: Number.isFinite(minimumResolvedLevel)
-        ? minimumResolvedLevel : null,
-      resolvedLevelMaximum: Number.isFinite(maximumResolvedLevel)
-        ? maximumResolvedLevel : null
-    })
-    if (terrainSubmitted > 0) {
-      if (surface.replacement) {
-        surface.replacement.committed = surface.replacement.proposed
-        // The mixed cut now owns display. Retire the replaced GPU pins and
-        // report its retained resources to the CPU/native owners. This frees
-        // admission for the next independent group without increasing capacity.
-        this.displaySurface = surface
-        this.updateGeometryPins()
-      }
-      if (this.lastSubmittedSurface !== surface.current) {
-        this.lastSubmittedSurface = surface.current
-        if (this.options.onSurfaceSubmitted) {
-          this.options.onSurfaceSubmitted(surface.current, Boolean(surface.replacement))
-        }
-      }
-      if (!surface.replacement) this.submittedSequence = surface.current.frame.sequence
-      this.notifyPresented()
-    }
-    return this.drawStats
-  }
+  renderSurface(force = true) { return drawSurface(this, force) }
 
   submitDraws(surface) {
     if (this.renderedSurface === surface) return
@@ -2332,6 +1742,7 @@ class TerraWebGlRenderer {
   recordRender(startedAt) {
     const now = monotonicNow()
     recordTiming(this.performanceStats.render, now - startedAt)
+    if (!this.surfaceDrawn) return
     if (this.performanceStats.lastFrameAt > 0) {
       const interval = now - this.performanceStats.lastFrameAt
       if (interval > 0 && interval <= 250) {
@@ -2348,48 +1759,7 @@ class TerraWebGlRenderer {
     this.performanceStats.lastFrameAt = now
   }
 
-  renderAtmosphere(projectionView, cameraPosition) {
-    if (!this.atmosphereEnabled || !this.atmosphereProgram ||
-      !this.atmosphereBuffer || !this.atmosphereTexture) {
-      return
-    }
-    const gl = this.gl
-    const inverse = invertMatrix4(projectionView)
-    const up = normalized(cameraPosition)
-    let east = normalized([up[2], 0, -up[0]])
-    if (Math.hypot(east[0], east[1], east[2]) < 0.5) {
-      east = [1, 0, 0]
-    }
-    const north = normalized(cross(up, east))
-    gl.disable(gl.DEPTH_TEST)
-    gl.depthMask(false)
-    gl.useProgram(this.atmosphereProgram)
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.atmosphereBuffer)
-    gl.enableVertexAttribArray(this.atmosphereAttributes.clipPosition)
-    gl.vertexAttribPointer(this.atmosphereAttributes.clipPosition,
-      2, gl.FLOAT, false, 0, 0)
-    gl.uniformMatrix4fv(
-      this.atmosphereUniforms.inverseProjectionView, false, inverse)
-    gl.uniform3f(this.atmosphereUniforms.cameraScaled,
-      cameraPosition[0] / this.planetRadius,
-      cameraPosition[1] / this.planetRadius,
-      cameraPosition[2] / this.planetRadius)
-    gl.uniform3f(this.atmosphereUniforms.east, east[0], east[1], east[2])
-    gl.uniform3f(this.atmosphereUniforms.north,
-      north[0], north[1], north[2])
-    gl.uniform3f(this.atmosphereUniforms.up, up[0], up[1], up[2])
-    gl.uniform3f(this.atmosphereUniforms.sunDirection,
-      this.atmosphere.sunDirection[0], this.atmosphere.sunDirection[1],
-      this.atmosphere.sunDirection[2])
-    gl.uniform1f(this.atmosphereUniforms.sunVisible,
-      this.atmosphere.sunVisible ? 1 : 0)
-    gl.uniform1i(this.atmosphereUniforms.skyTexture, 0)
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, this.atmosphereTexture)
-    gl.drawArrays(gl.TRIANGLES, 0, 3)
-    gl.depthMask(true)
-    gl.enable(gl.DEPTH_TEST)
-  }
+  renderAtmosphere(projectionView, cameraPosition) { return renderAtmosphere(this, projectionView, cameraPosition) }
 
   prepareOverlays(cameraPosition) {
     const gl = this.gl
@@ -2420,40 +1790,7 @@ class TerraWebGlRenderer {
     }
   }
 
-  renderOverlays(projectionView, cameraPosition) {
-    if (!this.overlayData || this.overlayData.source !== this.overlays) return 0
-    const gl = this.gl, route = this.overlays.route
-    const routeCount = route && route.worlds.length >= 2 ? route.worlds.length : 0
-    gl.useProgram(this.overlayProgram)
-    gl.enable(gl.BLEND)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
-    gl.uniformMatrix4fv(this.overlayUniforms.projectionView, false,
-      projectionView)
-    gl.uniform3f(this.overlayUniforms.origin, ...this.overlayData.camera.map((value, axis) => value - cameraPosition[axis]))
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.overlayBuffer)
-    gl.enableVertexAttribArray(this.overlayAttributes.position)
-    gl.vertexAttribPointer(this.overlayAttributes.position, 3, gl.FLOAT,
-      false, 0, 0)
-    let submitted = 0
-    if (routeCount) {
-      const color = colorComponents(route.color, route.opacity)
-      gl.uniform1f(this.overlayUniforms.pointSize, 1)
-      gl.uniform4f(this.overlayUniforms.color,
-        color[0], color[1], color[2], color[3])
-      gl.lineWidth(clamp(route.widthPixels || 1, 1, 8))
-      gl.drawArrays(gl.LINE_STRIP, 0, route.worlds.length)
-      submitted += 1
-    }
-    if (this.overlays.points.length) {
-      gl.uniform1f(this.overlayUniforms.pointSize, 12)
-      gl.uniform4f(this.overlayUniforms.color, 0.1, 0.85, 0.95, 1)
-      gl.drawArrays(gl.POINTS, routeCount, this.overlays.points.length)
-      submitted += 1
-    }
-    gl.disable(gl.BLEND)
-    gl.useProgram(this.program)
-    return submitted
-  }
+  renderOverlays(projectionView, cameraPosition) { return renderOverlays(this, projectionView, cameraPosition) }
 
   prepareMeshOutputs(packet) {
     if (!this.options.createPreparedPartitionTask || this.mode !== 'texture' || !this.displaySurface ||
@@ -2651,6 +1988,7 @@ class TerraWebGlRenderer {
     }
     if (this.contextLost) return
     this.contextLost = true
+    this.surfaceCommands.clear()
     if (this.visibility) this.visibility.destroy(true)
     this.visibility = null
     this.submitDraws(null)
@@ -2709,6 +2047,7 @@ class TerraWebGlRenderer {
   }
 
   destroy() {
+    this.surfaceCommands.clear()
     if (this.visibility) this.visibility.destroy(this.contextLost)
     this.visibility = null
     this.heldCandidate = null
@@ -2769,165 +2108,8 @@ class TerraWebGlRenderer {
     this.performanceStats.lastFrameAt = 0
   }
 
-  stats(exactTimings = false) {
-    const textureStats = this.textures.stats()
-    const targetCoverage = textureStats.targetDesired > 0
-      ? textureStats.cachedTarget / textureStats.targetDesired : 1
-    const resolvedError = this.qualityStats.resolvedMaxPixelError
-    const hasResolvedError = typeof resolvedError === 'number'
-    const withinTransitionTolerance = !hasResolvedError ||
-      (Number.isFinite(resolvedError) && resolvedError <=
-        this.qualityStats.targetPixelError * 2)
-    const displayingCurrent = Boolean(this.displaySurface &&
-      this.displaySurface.current === this.current)
-    const geometryCoverageReady = this.currentGeometryCoverageReady()
-    const geometryWorkComplete = this.omittedCurrentGeometryCount() === 0 &&
-      this.currentSelectionReady() && this.current.frame.decisionsComplete !== false &&
-      !(this.current.frame.requestCount > 0)
-    const geometryTargetComplete = geometryWorkComplete &&
-      !(this.current.updateState && this.current.updateState.limitedByCapacity)
-    const transitionCoverageSubmitted =
-      (this.qualityStats.coverageSubmitted || 0) > 0
-    const covered = !this.contextLost && this.lastSubmittedSurface === this.current &&
-      textureStats.missingRatio === 0 && displayingCurrent &&
-      this.currentGeometryReady()
-    const resourceStable = !this.presentation.active && textureStats.targetMissing === 0 &&
-      textureStats.stagedTiles === 0 && textureStats.frontierTiles === 0 &&
-      geometryWorkComplete && this.qualityStats.planningComplete !== false
-    const requestIdle = textureStats.active === 0 && textureStats.queued === 0
-    const cameraCurrent = this.presentedCameraVersion === this.cameraVersion &&
-      this.plannedCameraVersion === this.cameraVersion
-    const targetMet = cameraCurrent && hasResolvedError && Number.isFinite(resolvedError) &&
-      resolvedError <= this.qualityStats.targetPixelError * 1.001
-    const ready = this.currentSelectionReady() && !this.interactionActive && !this.presentation.active && this.qualityStats.planningComplete !== false &&
-      covered &&
-      geometryTargetComplete &&
-      this.currentTargetGeometryReady() &&
-      !transitionCoverageSubmitted &&
-      targetMet &&
-      !textureStats.blockedByFailure &&
-      textureStats.state !== 'blocked-capacity' &&
-      !textureStats.limitedByCapacity &&
-      targetCoverage >= 0.95 &&
-      textureStats.fallbackRatio <= 0.05 &&
-      (!hasResolvedError || Number.isFinite(resolvedError)) &&
-      textureStats.failed === 0
-    const settled = ready && resourceStable &&
-      textureStats.fallbackRatio === 0
-    const state = textureStats.blockedByFailure ? 'degraded'
-      : (this.interactionActive ? 'interacting'
-        : (textureStats.state === 'blocked-capacity' ? 'blocked-capacity'
-          : (ready ? 'ready' : (!covered ? 'loading'
-            : (!resourceStable || !cameraCurrent ? 'refining' : 'limited')))))
-    const limitationReasons = []
-    if (this.current && this.current.updateState && this.current.updateState.limitedByCapacity) limitationReasons.push('terrain-budget')
-    if (!targetMet) {
-      if (this.qualityStats.limitedByProjection) limitationReasons.push('projection')
-      if (this.qualityStats.limitedByTextureBudget) limitationReasons.push('texture-budget')
-      if (this.qualityStats.limitedByPartitionBudget || this.partitionBudgetLimited) limitationReasons.push('partition-budget')
-      if (this.qualityStats.limitedByLevel) limitationReasons.push('source-level')
-    }
-    const quality = Object.assign({}, this.qualityStats, {
-      limitationReasons,
-      cameraCurrent,
-      cameraVersion: this.cameraVersion,
-      presentedCameraVersion: this.presentedCameraVersion,
-      plannedCameraVersion: this.plannedCameraVersion,
-      interactionActive: this.interactionActive,
-      textureState: textureStats.state,
-      coverageReady: textureStats.coverageReady,
-      coarseCoverageReady: textureStats.coarseCoverageReady,
-      limitedByCache: textureStats.limitedByCapacity,
-      withinTransitionTolerance,
-      targetCoverage,
-      geometryCoverageReady,
-      geometryTargetComplete,
-      terrainSelectionCurrent: this.currentSelectionReady(),
-      terrainLimitedByCapacity: Boolean(this.current && this.current.updateState && this.current.updateState.limitedByCapacity),
-      terrainRequestedError: this.current && this.current.updateState && this.current.updateState.requestedLodThreshold,
-      terrainNodeCount: this.current && this.current.updateState && this.current.updateState.topologyNodeCount,
-      transitionCoverageSubmitted,
-      covered,
-      resourceStable,
-      requestIdle,
-      quiescent: resourceStable && requestIdle && cameraCurrent && !this.interactionActive,
-      targetMet,
-      state,
-      ready,
-      settled
-    })
-    const performance = {
-      textureUploads: this.performanceStats.textureUploads,
-      partitionBuilds: this.performanceStats.partitionBuilds,
-      partitionBytes: this.partitionBytes,
-      partitionReservedBytes: this.partitionReservedBytes,
-      partitionCpuBytes: this.partitionCpuBytes,
-      partitionCapacityBytes: this.partitionCapacityBytes,
-      geometryCapacityBytes: this.geometry.maximumBytes,
-      textureCapacityBytes: this.textures.cache.maximumBytes,
-      frameIntervalMs: this.performanceStats.frameIntervalMs,
-      framesPerSecond: this.performanceStats.framesPerSecond
-    }
-    for (const [name, value] of Object.entries(this.performanceStats)) {
-      if (value instanceof TimingSeries) performance[name] = value.snapshot(undefined, exactTimings)
-    }
-    return {
-      geometry: this.geometry.stats(),
-      textures: textureStats,
-      quality,
-      draws: this.drawStats,
-      overlays: {
-        points: this.overlays.points.length,
-        routeVertices: this.overlays.route ?
-          this.overlays.route.worlds.length : 0
-      },
-      atmosphere: {
-        capable: this.atmosphereCapable,
-        enabled: this.atmosphereEnabled,
-        sunVisible: this.atmosphere.sunVisible,
-        fogEnabled: this.atmosphere.fogEnabled,
-        source: this.atmosphere.width > 2 ? 'terra-core' : 'fallback'
-      },
-      performance,
-      transition: {
-        memory: this.resourceLedger.stats(),
-        gpuSubmission: {
-          asynchronous: this.asyncGpu,
-          budget: this.lastUploadBudget || null,
-          pending: Boolean(this.pendingSubmission),
-          kind: this.pendingSubmission ? (this.pendingSubmission.drawn ? 'draw' : 'resource') : null,
-          bytes: this.pendingSubmission ? this.pendingSubmission.items.reduce((n, item) => n + item.prepared.bytes, 0) : 0,
-          waitMs: this.pendingSubmission ? monotonicNow() - this.pendingSubmission.startedAt : 0
-        },
-        handoff: this.handoff.snapshot(),
-        localReplacement: this.replacement ? {
-          preparing: Boolean(this.replacement.task),
-          groups: this.replacement.groups ? this.replacement.groups.length : 0,
-          submitted: this.replacement.committed.size
-        } : null,
-        partitions: {
-          queuedCells: this.partitionQueue.reduce((n, job) => n + job.cells.length, 0),
-          oldestQueuedMs: this.partitionQueue.reduce((n, job) => job.cells.reduce((age, cell) =>
-            Math.max(age, monotonicNow() - cell.queuedAt), n), 0),
-          activeMs: this.partitionActive ? monotonicNow() - this.partitionActive.startedAt : 0,
-          uploading: this.partitionUploads.length
-        },
-        displayingPreviousFrame: Boolean(this.displaySurface &&
-          this.displaySurface.current !== this.current),
-        pendingGeometry: this.missingCurrentGeometryCount(),
-        pendingCoverageGeometry: this.missingCurrentCoverageGeometryCount(),
-        omittedGeometry: this.omittedCurrentGeometryCount(),
-        expectedGeometry: this.current && this.current.frame
-          ? Number(this.current.frame.expectedDrawCount) || 0 : 0,
-        coverageGeometry: this.current && this.current.frame
-          ? Number(this.current.frame.coverageDrawCount) || 0 : 0,
-        coverageComplete: this.currentGeometryCoverageReady(),
-        queuedGeometry: this.uploadQueue.length,
-        pinnedGeometry: this.geometryPinnedKeys.size
-      },
-      mode: this.mode
-    }
-  }
+  stats(exactTimings = false) { return rendererStats(this, exactTimings) }
+
 }
 
 module.exports = { TerraWebGlRenderer, geometryKey }

@@ -144,7 +144,9 @@ window.verifyTerrainVisibility = async function (sdk) {
       observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
       check(observer.invalidated && !observer.snapshot() && live.size===0,
         'Query failure retained published visibility or pending owners')
+      check(observer.needsDraw({current:r.current}), 'Revoked evidence lost its one cleanup draw')
       observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+      check(!observer.needsDraw({current:r.current}), 'A failed epoch kept repainting unchanged pixels')
       check(failures.length===1 && live.size===0,'Failed visibility epoch retried continuously')
     } finally {gl.getQueryParameter=getQuery;r.onDiagnostic=diagnostic}
     const previousRevision=observer.revision
