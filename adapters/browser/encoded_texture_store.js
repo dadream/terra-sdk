@@ -15,6 +15,7 @@ class EncodedTextureStore extends TextureStore {
     this.inputHighWaterBytes = 0
     this.inputBlocked = new Set()
     this.groupCapacityBlocked = new Set()
+    this.requestGroups = new Map()
     this.groupAdmission = new ImageryGroupAdmission(this.cache)
     this.workspaces = new Set()
     this.workspace = null
@@ -96,25 +97,37 @@ class EncodedTextureStore extends TextureStore {
       this.inputBlocked.add(key)
       return null
     }
-    const singleton = new Map([[key, null]])
     if (!this.groupAdmission.pending.has(key) && this.cache.reservations.has(key)) {
       this.inputBlocked.add(key) // An older source still owns this physical key.
       return null
     }
-    if (!this.groupAdmission.pending.has(key) &&
-        (this.cache.has(key) || this.failed.has(key) || !this.admitGroup(singleton))) return null
+    if (this.cache.has(key) || this.failed.has(key)) return null
     // A new request may overlap existing inputs only if one decoder can still
     // progress. Failure to grow leaves the admitted serial path available.
-    const needed = this.workspace.bytes - this.workspace.availableBytes + size +
+    const needed = (this.workspace ? this.workspace.bytes - this.workspace.availableBytes : 0) + size +
       (this.inputJobs ? this.decodeBytes : 0)
-    if (needed > this.maximumPipelineBytes || !this.admitGroup(singleton, needed)) {
+    if (needed > this.maximumPipelineBytes) {
       this.inputBlocked.add(key)
       return null
     }
+    // Queueing demand owns no destinations. Once an input can start, reserve
+    // its complete sibling group and that input's workspace in one transaction.
+    const group = this.requestGroups.get(key) || new Map([[key, null]])
+    if (!this.admitGroup(group, needed)) {
+      if (this.inputJobs) this.inputBlocked.add(key)
+      return null
+    }
+    group.forEach((tile, id) => {
+      this.protectedKeys.add(id)
+      this.groupCapacityBlocked.delete(id)
+      this.admissionBlocked.delete(id)
+    })
     const workspace = this.workspace, credit = workspace.take(size)
     const reservation = this.groupAdmission.take(key)
     if (!reservation) { credit.release(); return null }
     ++this.inputJobs
+    this.groupCapacityBlocked.forEach(id => this.admissionBlocked.delete(id))
+    if (!this.admissionBlocked.size) this.blockedByCapacity = false
     this.inputBytes += size
     this.inputHighWaterBytes = Math.max(this.inputHighWaterBytes, this.inputBytes)
     const input = {bytes: size, workspace, transferred: false, released: false, resize: bytes => {
@@ -150,13 +163,15 @@ class EncodedTextureStore extends TextureStore {
   requestBlocked(key) {
     // Temporary pipeline backpressure must not trigger capacity-driven
     // presentation coarsening or report a permanently infeasible target.
-    if (!this.inputBlocked.has(key)) super.requestBlocked(key)
+    if (this.inputBlocked.has(key)) return
+    this.groupCapacityBlocked.add(key)
+    if (!this.inputJobs && !this.cache.reservations.size) super.requestBlocked(key)
   }
 
   schedule(key, tile, priority) {
     if (this.cache.has(key) || this.failed.has(key)) return
     if (this.desired.has(key) && !this.currentRoots.has(key) &&
-        !this.groupAdmission.pending.has(key)) return
+        !this.requestGroups.has(key)) return
     if (!this.inputBlocked.has(key)) super.schedule(key, tile, priority)
   }
 
@@ -282,8 +297,7 @@ class EncodedTextureStore extends TextureStore {
     task.release()
   }
 
-  prepareUploads(keys = this.uploadKeys()) {
-    if (this.disposed || this.renderer.contextLost || this.scheduler.paused) return
+  retireObsoleteInputs(keys) {
     const task = this.preparing
     // Unsubmitted obsolete inputs must not fill the bounded pipeline while
     // the current view waits for admission. In-flight decoders retain their
@@ -298,6 +312,11 @@ class EncodedTextureStore extends TextureStore {
       this.releasePixels(asset)
       this.finishPreparation(task)
     }
+  }
+
+  prepareUploads(keys = this.uploadKeys()) {
+    if (this.disposed || this.renderer.contextLost || this.scheduler.paused) return
+    this.retireObsoleteInputs(keys)
     // CPU preparation may run while an earlier draw waits for its GPU
     // receipt. Keep exactly one decode/ready slot, charged before decoding.
     if (this.preparing) return
@@ -340,7 +359,8 @@ class EncodedTextureStore extends TextureStore {
     }
     super.scheduleFrontier()
     const producing = this.inputJobs > 0 || this.cache.reservations.size > 0
-    if (!producing) this.groupCapacityBlocked.forEach(key => super.requestBlocked(key))
+    if (producing) this.groupCapacityBlocked.forEach(key => this.admissionBlocked.delete(key))
+    else this.groupCapacityBlocked.forEach(key => super.requestBlocked(key))
     // Another admitted group owns a complete production path and will refund
     // its headroom. Waiting for that receipt must not coarsen the display.
     if (producing && !this.admissionBlocked.size) this.blockedByCapacity = false
@@ -349,29 +369,19 @@ class EncodedTextureStore extends TextureStore {
   refreshProtection() {
     super.refreshProtection()
     this.updatePipelineLimit()
-    this.groupCapacityBlocked.clear()
+    this.requestGroups.clear()
     const wanted = new Set(this.currentRoots.keys())
-    // Coarse roots progress independently. Reserve them before detail can use
-    // the remaining capacity, without making all roots a publication barrier.
+    // Roots keep scheduling priority without reserving all of their future
+    // production. Eligibility is metadata; reserveRequest owns actual admission.
     this.currentRoots.forEach((tile, key) => {
       if (!this.cache.has(key) && !this.failed.has(key)) {
-        this.admitGroup(new Map([[key, tile]]))
+        this.requestGroups.set(key, new Map([[key, tile]]))
       }
     })
     for (const group of this.frontierGroups()) {
       if (group.parentKey === null || !this.transitionGroupParents.has(group.parentKey)) continue
-      if (!this.admitGroup(group.allChildren)) {
-        group.children.forEach((tile, key) => this.groupCapacityBlocked.add(key))
-        this.transitionGroupParents.delete(group.parentKey)
-        this.transitionReserved -= group.groupSize
-        group.allChildren.forEach((tile, key) => {
-          if (this.stagedKeys.delete(key) && !this.presentationKeys.has(key) && !this.currentRoots.has(key)) {
-            this.protectedKeys.delete(key)
-          }
-        })
-        continue
-      }
       group.allChildren.forEach((tile, key) => {
+        this.requestGroups.set(key, group.allChildren)
         wanted.add(key)
         // Protection must precede cache insertion: unrelated resource
         // admission can run before the next availability/advance callback.
@@ -379,6 +389,11 @@ class EncodedTextureStore extends TextureStore {
       })
     }
     this.groupAdmission.retain(wanted, this.scheduler.queued)
+    this.groupCapacityBlocked.forEach(key => { if (!wanted.has(key)) this.groupCapacityBlocked.delete(key) })
+    // Obsolete unsubmitted inputs have no display owner. Retire them before
+    // pricing another request, otherwise their bytes can reject a feasible
+    // source/view replacement even though the new group needs the same lane.
+    this.retireObsoleteInputs(this.uploadKeys())
     this.releaseIdleWorkspace()
   }
 
@@ -403,6 +418,7 @@ class EncodedTextureStore extends TextureStore {
     this.recovering = false
     this.inputBlocked.clear()
     this.groupCapacityBlocked.clear()
+    this.requestGroups.clear()
     this.groupAdmission.retain(new Set(), this.scheduler.queued)
     if (this.workspace) this.workspace.retire()
     this.workspace = null

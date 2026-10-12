@@ -5725,3 +5725,70 @@ checks are recorded in the same evidence directory. Server 49 is unchanged.
 Joint geometry/UV/imagery/old-display admission, production local-visible-UV
 demand, physical-byte target planning, retirement/heap plateau and P0–P4
 application acceptance remain open.
+
+
+### Start image-group admission with production (2026-10-12)
+
+The previous shared-workspace run still reserved 80 missing GPU images
+(27,961,920 bytes) in its final oblique snapshot. Grouping the recorded desired
+physical tiles finds 29 wholly unstarted groups: no cached member or active
+request. This was speculative destination ownership, not a proven terrain
+stall: all 40 recorded mesh output admissions succeeded, and image uploads
+continued during the final seconds. `queue_audit.py` under
+`viewer_verify_output/demand_admission_20261012/` preserves the observation.
+
+`EncodedTextureStore.refreshProtection` now records eligible group identities
+without reserving them. The request scheduler supplies an available request
+slot, then `reserveRequest` checks the aggregate input window and prices the
+new input's workspace before atomically admitting all missing sibling GPU
+destinations with that space. Unstarted members of an actually started group
+retain their credits. Roots retain coverage priority but no longer reserve
+all future production while waiting. This changes the time of ownership, not
+the target cut, pixel error, entry limit or byte budget.
+
+Obsolete unsubmitted encoded inputs are retired before the next admission
+price is computed. Otherwise their temporary bytes can reject a feasible
+replacement that would use the same serial lane. Active decoders/uploads
+retain their holds through completion. Capacity refusals are tracked separately
+from temporarily blocked inputs: an earlier large-group refusal must not
+coarsen the display after a later smaller group starts producing, including
+asynchronous request-queue drains before any fetch callback.
+
+Contracts verify metadata-only waiting demand, a full request lane with seven
+queued requests but only the started four-image group's destinations, input
+backpressure without independent-root reservations, late cancellation and
+pause, and large/small group ordering. Loading the previous HEAD implementation
+against the new test fails the waiting-demand assertion (132,436 bytes instead
+of zero). Real PNG/WebGL serial group and context recovery continue to pass.
+This removes premature image-only reservations; complete geometry/UV/imagery/
+old-display joint admission and byte-derived target feasibility remain open.
+
+Final evidence: warning-free desktop/native/Wasm baseline, source and exact
+compressed contracts, installed consumers and 26 planar checks pass. Web
+records 144/146, failing second-lap heap plateau (+262,144 bytes) and dependent
+completion; subsequent checks do not execute. Core remains 524,242/524,288
+bytes and ABI20 Wasm 187,556 bytes. No budget, quality or deadline was relaxed.
+
+Live local flight/roam prepare in 22.15/11.10s and settle in 2.30/2.13s at
+1.0904/1.2246px; sampled blank/missing counts and settled CPU image bytes are
+zero. Flight preparation is terrain-budget limited despite the completed
+motion and ready endpoint. Retired host mesh ownership remains
+28,185,300/20,077,200 bytes, so long-term stability is not established.
+
+Oblique still fails at 30.12s preparation: planned error 1.9479px for 214
+images, display error not finite, 16 pending UV cells (oldest 5767.6ms) and
+pending image/quality/GPU/frame work. All 27 recorded mesh output admissions
+succeeded. The final cache has 251 entries charged as destinations (including
+encoded images awaiting decode/upload), only one reserved destination
+(349,524 bytes), and 32 missing desired images. Twelve groups in the current
+demand contain 29 missing images with no cached or active member. The snapshot
+does not expose reservation keys, so it cannot assign the remaining credit to
+a particular group. The active production workspace is 2,621,439 bytes, with
+1,049,472 encoded input and 262,144 decoded bytes. Ledger usage is
+176,129,186/176,160,768 bytes, including 7,679,100 retired mesh bytes.
+Removing speculative reservations permits other ownership to grow; it does
+not prove a smaller total working set. Scene counts differ from the prior
+run, so this is not a controlled performance comparison. Terrain HTTP error
+counts are 3/11/53, imagery zero. Pixel continuity and target-device acceptance
+remain unproven. Local 18766 deployment and bounded cleanup checks are recorded
+in the evidence directory; no server-49 deployment occurs.

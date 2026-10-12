@@ -1399,3 +1399,42 @@ snapshots and the shared ledger retain the correct bytes. Final source assets,
 package and cleanup evidence are under
 `viewer_verify_output/shared_workspace_20261012/`; deployment is local 18766
 only, with server 49 unchanged. Overall release acceptance remains incomplete.
+
+
+### Production-driven image-group admission (ABI20 / Worker v17 unchanged)
+
+Eligible image groups now retain only request metadata until a network slot
+and input capacity permit production. At that point all missing sibling GPU
+destinations and the required shared workspace are reserved atomically.
+Members of an already started group keep their unstarted destination credits;
+queued groups and independent roots no longer pre-allocate future GPU targets.
+Obsolete unsubmitted inputs retire before the next price calculation. Active
+fetch/decode/upload ownership still survives cancellation until completion.
+A large group's refusal remains temporary while another admitted group can
+finish; it must not trigger immediate display coarsening.
+
+The regression rejects the prior eager-reservation implementation. Source,
+exact compressed modules and real WebGL serial production/recovery pass.
+Target selection still uses the fixed entry/target reserve policy. This is
+not the complete geometry/UV/imagery/display transaction or oblique feasibility
+solution. Evidence and final local deployment checks are recorded under
+`viewer_verify_output/demand_admission_20261012/`.
+
+Warning-free desktop/native/Wasm baseline, source and compressed contracts,
+installed consumers and 26 planar checks pass. Full Web remains 144/146 with
+a 262,144-byte second-lap heap increase and dependent completion failure; later
+checks do not run. Wasm stays 187,556 bytes and core 524,242/524,288 bytes.
+Local flight/roam prepare in 22.15/11.10s and settle in 2.30/2.13s at
+1.0904/1.2246px with zero sampled blank/missing coverage. Flight preparation
+still reports terrain-budget limitation; endpoint quality is ready.
+
+Oblique still times out at 30.12s preparation with a 214-image/1.9479px plan,
+pending GPU/quality/frame work and 16 UV cells (oldest about 5.77s).
+Its outstanding GPU reservations are one image / 349,524 bytes. Twelve current
+demand groups contain 29 images with no cached or active member; the snapshot
+does not identify which group owns the single remaining reservation. This does not prove total
+memory improvement: the shared ledger is 176,129,186/176,160,768 bytes, and the
+old/new runs have different worksets. Retired meshes, heap stability, joint
+admission and overall industrial acceptance remain unresolved. Terrain HTTP
+errors are 3/11/53; imagery errors zero. Final source assets and cleanup are
+verified only on local 18766; server 49 remains unchanged.

@@ -282,8 +282,8 @@ async function main() {
     assert.strictEqual(localLimit.cache.reservedBytes, 0)
     localLimit.destroy()
 
-    // Reclaiming the final obsolete Blob during admission must not retire the
-    // workspace already included in that same atomic replacement calculation.
+    // Retire an obsolete unsubmitted Blob before pricing the new demand, but
+    // acquire the replacement's full credit only when its input actually starts.
     const reclaimInput = makeStore()
     reclaimInput.cache.maximumEntries = reclaimInput.requestedMaximumEntries = 1
     const serialBytes = gpu + reclaimInput.encodedLimit * 2
@@ -292,11 +292,16 @@ async function main() {
     reclaimInput.sync([{texture: tile}], []); await tick()
     reclaimInput.buildRequirementTree([{texture: second}], [])
     reclaimInput.recomputeAvailability(); reclaimInput.refreshProtection()
+    assert.strictEqual(reclaimInput.renderer.resourceLedger.bytes, 0,
+      'Waiting demand allocated destinations before its production start')
+    assert.strictEqual(reclaimInput.groupAdmission.pending.size, 0)
+    reclaimInput.scheduleFrontier()
     assert.strictEqual(reclaimInput.renderer.resourceLedger.bytes, serialBytes)
     assert.strictEqual(reclaimInput.pipelineBytes(), reclaimInput.encodedLimit * 2)
-    assert.strictEqual(reclaimInput.groupAdmission.pending.size, 1)
+    assert.strictEqual(reclaimInput.groupAdmission.pending.size, 0)
+    assert.strictEqual(reclaimInput.cache.reservations.size, 1)
     assert(!reclaimInput.renderer.resourceLedger.reserve('competitor', 1))
-    reclaimInput.scheduleFrontier(); await tick()
+    await tick()
     reclaimInput.processUploads(Infinity); await tick(); await completeDecode()
     reclaimInput.processUploads(Infinity); uploads.shift().commit({id: 799})
     assert.strictEqual(reclaimInput.pipelineBytes(), 0)
@@ -318,8 +323,8 @@ async function main() {
     const queuedGroup = makeStore()
     queuedGroup.prefetchAncestors = true
     queuedGroup.cache.maximumEntries = queuedGroup.requestedMaximumEntries = 32
-    queuedGroup.cache.maximumBytes = queuedGroup.requestedMaximumBytes = completeBytes
-    queuedGroup.renderer.resourceLedger.setLimit(completeBytes)
+    queuedGroup.cache.maximumBytes = queuedGroup.requestedMaximumBytes = completeBytes * 4
+    queuedGroup.renderer.resourceLedger.setLimit(completeBytes * 4)
     queuedGroup.cache.set(key, {texture: {}, image: null, width: 16, height: 16}, gpu)
     queuedGroup.transitionReserveEntries = 8
     let finishGroupFetch
@@ -328,7 +333,9 @@ async function main() {
       .map(texture => ({texture})), [])
     await tick()
     assert.strictEqual(queuedGroup.groupAdmission.pending.size, 3)
-    assert.strictEqual(queuedGroup.blockedGroupCount, 1)
+    assert.strictEqual(queuedGroup.scheduler.queued.size, 7)
+    assert.strictEqual(queuedGroup.cache.reservations.size, 4,
+      'A queued group consumed GPU destinations while the request lane was full')
     assert.strictEqual(queuedGroup.admissionBlocked.size, 0,
       'An admitted group still producing caused capacity-driven display coarsening')
     assert.strictEqual(queuedGroup.blockedByCapacity, false,
@@ -344,6 +351,24 @@ async function main() {
     assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, 0)
     queuedGroup.destroy()
 
+    // A large group's refusal may precede a smaller group's admission in the
+    // same queue drain. Classify the former only after that production finishes.
+    const mixedGroups = makeStore()
+    mixedGroups.prefetchAncestors = true
+    mixedGroups.renderer.resourceLedger.setLimit(completeBytes - 2 * gpu)
+    mixedGroups.cache.set(key, {texture: {}, image: null, width: 16, height: 16}, gpu)
+    let finishMixedFetch
+    mixedGroups.renderer.options.fetchTextures = () => new Promise(resolve => { finishMixedFetch = () => resolve(response()) })
+    const smaller = siblings.slice(0,2).map(tile => ({...tile, column: tile.column + 2}))
+    mixedGroups.sync(siblings.concat(smaller).map(texture => ({texture})), [])
+    await tick(); await tick(); await tick()
+    assert.strictEqual(mixedGroups.inputJobs, 1)
+    assert.strictEqual(mixedGroups.admissionBlocked.size, 0,
+      'Earlier group refusal coarsened display after another group began production')
+    assert.strictEqual(mixedGroups.blockedByCapacity, false)
+    mixedGroups.destroy()
+    finishMixedFetch(); await tick(); await tick()
+
     // Saturate the input window with slow GPU receipts. Network concurrency
     // and an otherwise roomy cache must not bypass the aggregate byte limit.
     const saturated = makeStore()
@@ -357,6 +382,10 @@ async function main() {
     saturated.sync(many.map(texture => ({texture})), [])
     for (let i = 0; i < 30; ++i) await tick()
     assert.strictEqual(requests - started, 3, 'Downloads bypassed the shared body/assembly window')
+    assert.strictEqual(saturated.cache.reservations.size, 0,
+      'Backpressured input reserved destinations for wholly unstarted groups')
+    assert.strictEqual(saturated.groupAdmission.pending.size, 0,
+      'Independent queued roots consumed production credit')
     assert(saturated.inputBytes <= saturated.maximumInputBytes)
     assert(saturated.inputHighWaterBytes <= saturated.maximumInputBytes)
     assert.strictEqual(saturated.admissionBlocked.size, 0, 'Pipeline waiting was reported as resident capacity failure')
