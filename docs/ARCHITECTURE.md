@@ -6155,3 +6155,70 @@ HUD camera is restored by scenario cleanup, so that screenshot is not an
 independent camera-pose measurement. P0–P4 remain open. Final package/site checks,
 local18766 asset identity and test-resource cleanup accompany this increment;
 server49 is unchanged.
+
+### Depth observation must preserve the display's raster samples
+
+Before implementing a reusable depth snapshot, run
+`WEB_SDK_BROWSER_BIN=/path/to/chromium bash scripts/verify_visibility_depth_copy.sh`.
+This is an offline GPU counterexample with a single-sample positive control,
+not an SDK acceptance gate. It needs WebGL2, a multisampled default buffer and
+DEPTH24_STENCIL8; an unavailable prerequisite fails explicitly. Its bounded
+runner closes both contexts, all GL handles, the browser and the temporary
+local server. It uses no terrain or imagery service.
+
+The fixture writes subpixel openings in a front occluder, queries a rear surface
+against the original depth, resolves depth to a single-sample framebuffer, and
+repeats the query. On the current workstation's Chromium software backend,
+all four openings remain visible with four samples; three become invisible in
+the resolved copy. The single-sample control agrees in all four cases, and GL
+reports no error. The production observer uses the original depth and does not
+contain this unsafe copy. The counterexample rejects a proposed optimization;
+it is not a newly discovered production culling bug.
+
+The [WebGL2 specification](https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.4)
+describes resolving multisampled pixels to one sample. That operation does not
+promise conservative occlusion. The [OpenGL ES reference](https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlitFramebuffer.xhtml)
+also rejects a multisampled draw destination for `blitFramebuffer`; copying to
+another multisampled renderbuffer is not a portable substitute. Color resolve
+remains useful for presentation, but its depth counterpart cannot certify that
+every visible display sample is hidden.
+
+The next implementation must satisfy these boundaries together:
+
+| Owner | Required contract before production integration |
+| --- | --- |
+| WebGL display target | Own the actual multisample depth attachment and preserve its sampling layout for observation. Resolve color for presentation separately. Price the complete color/depth/resolve storage before allocation; retain an old target through resize and query receipts. Merely disabling display AA is not this design. |
+| Visibility scene | Bind proof to the submitted geometry, camera, viewport, sample layout and contributing UV coverage. Image-only changes may reuse it only while that coverage remains certified. A candidate model or packet object is not proof of submitted depth. |
+| Query work | Run bounded batches against the retained depth through the renderer's existing submission/completion lane. Query progress alone must not require repainting unchanged terrain or introduce a second RAF/fence loop. Camera input remains ahead of optional observation. |
+| Shared admission | Include observation storage with image production, UV outputs, terrain and old display ownership. At 1280x879, four-sample RGBA8 and DEPTH24_STENCIL8 each require 18,001,920 payload bytes, before any resolve image. Browser-owned allocations cannot be silently treated as refundable ledger credit. |
+| Retirement | Keep copied/rendered depth and query inputs charged until their actual shared GPU receipt, including view changes, pause, resize, failure and context loss. Unavailable evidence stays unknown. |
+
+A separate conservative observation representation is an alternative only after
+proving coverage of all display sample locations and a sufficiently far depth
+bound, including partition rounding and partial occluders. A normal single-sample
+depth pass, original-triangle oracle or default-buffer resolve does not establish
+that proof. Before increasing local UV query density, the fixed-scene oracle
+must retain every visible sample under MSAA, near-plane and clipping boundaries;
+then verify scene/coverage invalidation, bounded storage and completion, repeated
+queries without terrain redraw, and the existing flight/roam/oblique gates at
+their original precision and deadlines. No implementation is claimed here.
+
+The accompanying live trace changes the diagnosis as well. With runtime commit
+`fc9c558`, no observation reset occurs while the camera is unchanged; the single
+recorded reset is scenario cleanup restoring the camera. Observation first
+appears around 26s and reaches 104 of 375 meshes by the 30s preparation deadline.
+The last five seconds still contain 24 image uploads. All 55 terrain 404 failures
+refer to distinct keys, with no repeated-key retry loop. Final planned imagery
+error is 1.7004px, displayed error is unresolved, and 18 UV cells remain queued.
+Thus no resource deadlock is established by this run, and decoupling queries
+alone cannot be claimed to solve the late model/display preparation. Joint
+replacement admission and conservative local visibility remain open.
+
+Evidence is under `viewer_verify_output/visibility_epochs_20261013/`. The first
+packaged diagnostic launch exited before browser startup because its container
+wrapper required an existing profile directory; the script now creates its
+owned directory and the completed control/counterexample run is authoritative.
+The canonical desktop/native build baseline passes without compiler warnings.
+SDK runtime/Wasm and deployable service code are unchanged, so a new
+runtime build/deployment is not applicable; local18766 keeps the prior verified
+runtime. Full SDK release and P0–P4 remain incomplete.
