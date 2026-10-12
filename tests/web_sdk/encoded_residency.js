@@ -106,7 +106,8 @@ window.verifyEncodedResidency = async function (sdk) {
       'Recovery did not re-enter source scheduling or retained CPU inputs')
     require(gl.getError() === gl.NO_ERROR, 'Encoded recovery produced a GL error')
     require(maximumDecodedBytes <= 524288, 'Decode/upload overlap exceeded two bitmaps')
-    return {recovered: true, preparedDuringDraw: true, requests, imageCount: 2, maximumDecodedBytes,
+    const serialGroup = await verifySerialImageryGroup(sdk, blob)
+    return {recovered: true, preparedDuringDraw: true, serialGroup, requests, imageCount: 2, maximumDecodedBytes,
       inputHighWaterBytes: store.inputHighWaterBytes, maximumInputBytes: store.maximumInputBytes,
       encodedBytes: store.stats().encodedBytes, residentBytes: bytes, pixels}
   } finally {
@@ -118,5 +119,69 @@ window.verifyEncodedResidency = async function (sdk) {
     canvas.remove(); source.remove()
     if (renderer) await until(() => renderer.resourceLedger.bytes === 0,
       'Encoded fixture left resource ownership after teardown')
+  }
+}
+
+// Four real images and their root fit with only one reusable production lane.
+// A roomy shared ledger must not permit crossing the smaller imagery budget.
+async function verifySerialImageryGroup(sdk, blob) {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 32
+  const gl = canvas.getContext('webgl2', {antialias: false})
+  const lose = gl.getExtension('WEBGL_lose_context')
+  const gpu = 349524, pipeline = 1048576, budget = 5 * gpu + pipeline
+  let renderer, requests = 0, peak = 0
+  const require = (value, message) => { if (!value) throw Error(message) }
+  const until = async (predicate, message) => {
+    const deadline = performance.now() + 10000
+    while (performance.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw Error(message)
+  }
+  const tiles = Array.from({length: 4}, (_,i) => ({level: 1, matrix: 1, row: i >> 1, column: i & 1}))
+  try {
+    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, workerPlanning: true,
+      createTextureStore: sdk.testEncoded.createTextureStore,
+      textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true,
+      textureCacheBytes: budget, maximumTextureEntries: 32, maximumTextureRequests: 4,
+      urlForTile: () => 'https://fixture.invalid/serial.png',
+      fetchTextures: async () => { ++requests; return new Response(blob, {headers: {'content-type': 'image/png'}}) }})
+    const store = renderer.textures, ledger = renderer.resourceLedger, reserve = ledger.reserve
+    ledger.reserve = function (...args) {
+      const result = reserve.apply(this, args)
+      const owners = this.stats().owners
+      const bytes = ['imagery-gpu', 'imagery-production'].reduce((n, key) => {
+        const owner = owners[key]; return n + (owner ? owner.reserved + owner.resident + owner.retired : 0)
+      }, 0)
+      peak = Math.max(peak, bytes)
+      require(bytes <= budget, 'Shared production crossed the local imagery envelope')
+      return result
+    }
+    store.setSource(() => 'https://fixture.invalid/serial.png', [])
+    renderer.setMeshFrame({sequence: 1, coverageComplete: true,
+      projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), cameraPosition: [0,0,2]},
+    tiles.map((texture,i) => ({resourceId: i+1, flags: 0, key: {level: 1, i: i & 1, j: i >> 1, k: 0}, fragment: 0,
+      texture, origin: [0,0,0], firstIndex: 0, indexCount: 4, vertexCount: 4})),
+    new Map(tiles.map((tile,i) => [i+1, {resourceId: i+1,
+      positions: new Float32Array([tile.column-1,tile.row-1,0, tile.column,tile.row-1,0,
+        tile.column-1,tile.row,0, tile.column,tile.row,0]),
+      textureUv: new Float32Array([0,0,1,0,0,1,1,1])}])), new Uint16Array([1,0,3,2]), {modelRevision: 1})
+    store.sync(tiles.map(texture => ({texture})), [])
+    await until(() => {
+      renderer.render(false)
+      return tiles.every(tile => store.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/')))
+    }, 'Serial production group did not finish within its exact byte budget')
+    require(requests === 5, 'Group redownloaded a root or sibling')
+    require(store.pipelineBytes() === 0 && store.inputBytes === 0 && !store.cache.reservedBytes,
+      'Completed group retained its shared workspace')
+    require(store.cache.bytes === 5 * gpu && peak === budget, 'Group cost differs from its admitted destinations')
+    require(gl.getError() === gl.NO_ERROR, 'Serial group produced a GL error')
+    return {requests, peakBytes: peak, gpuBytes: store.cache.bytes, serialWorkspaceBytes: pipeline}
+  } finally {
+    if (renderer) renderer.destroy()
+    if (lose && !gl.isContextLost()) lose.loseContext()
+    canvas.remove()
+    if (renderer) await until(() => renderer.resourceLedger.bytes === 0, 'Serial group retained ownership after teardown')
   }
 }

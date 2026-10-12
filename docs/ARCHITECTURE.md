@@ -5651,3 +5651,77 @@ browsers, profiles, automation or temporary services. Server 49 is unchanged.
 Local visible-UV demand, minimum shared-pipeline byte planning, joint geometry/
 UV/imagery/display admission, retirement and heap stability, API and industrial
 P0–P4 acceptance remain required work.
+
+
+### Shared browser imagery production workspace (2026-10-12)
+
+The browser now admits missing GPU destinations with a shared CPU production
+workspace, replacing the separate worst-case workspace previously retained by
+every unstarted image. `ResourceWorkspace` owns funded ledger credit and lends
+parts to fetch assembly, retained encoded content and decoded pixels. A stage
+returns its part to the workspace, so an unrelated allocation cannot consume
+the capacity needed by the next stage. A new group's destinations and any
+workspace growth use one atomic `ResourceCache.reserveBatch` transaction.
+
+A 256px image has a 349,524-byte RGBA8 mip destination. One serial lane owns
+1,048,576 bytes: enough for the maximum 512KiB encoded body plus assembly, then
+for that body plus its 256KiB bitmap. Four missing destinations plus one lane
+need 2,446,672 bytes, versus 5,592,400 bytes for four independent envelopes.
+Existing display, geometry, UVs and other owners are additional costs. This is
+an exact construction for a production group, not a scene-wide speedup or
+memory-feasibility claim.
+
+The serial lane is guaranteed first. Request overlap can grow the workspace
+only within the existing imagery sublimit and shared ledger; it preserves a
+decoder margin when other inputs are active. Input bytes remain bounded by
+2MiB, decoded overlap by two bitmaps; active workspace growth is capped at
+2.5MiB. GPU destination count and actual bytes replace the old fixed staging
+fraction for production; target selection still uses the entry cap and default
+one-eighth target reserve. The Mini Program decoded-image path is unchanged.
+
+Retirement returns free credit immediately but marks outstanding loans retired;
+late fetch/decode/upload completion cannot revive them. All live and retired
+workspaces reduce the local GPU allowance. Idle release checks input job count,
+not just bytes: an empty HTTP body still owns its pending decode/failure path.
+Atomic admission suppresses idle trimming while reclaiming obsolete assets,
+otherwise reclaiming the last Blob could discard the workspace already priced
+for the new destination. Pause returns unstarted destinations while active work
+keeps ownership. Successful GPU receipts release both encoded and pixel inputs.
+
+Deterministic contracts cover an exact-capacity four-image group, one-byte
+local/shared refusal, stage reuse under competing allocations, late source
+retirement, empty response failure, and last-input eviction during admission.
+Real PNG/WebGL verification additionally completes a root and four children in
+exactly five requests under 2,796,196 bytes: 1,747,620 destination bytes plus a
+1MiB shared lane. Its CPU workspace and reservations reach zero after upload;
+GL remains error-free and context teardown releases the shared ledger. The
+existing fixture also verifies pixels/orientation and scheduled context recovery.
+
+Integration evidence is under `viewer_verify_output/shared_workspace_20261012/`.
+The warning-free desktop/native/Wasm baseline, source and exact minified
+contracts and 26 planar checks pass. Full Web records 144/146: the second-lap
+heap peak grows 327,680 bytes (320KiB), failing plateau and dependent completion;
+subsequent checks do not run. Core is 524,242/524,288 bytes, Wasm 187,556 bytes.
+
+Live local flight/roam prepare in 21.36/10.55s and settle after motion in
+2.46/4.98s, reaching 1.0904/1.2246px with zero sampled blank/missing coverage.
+Final production space is zero, but retired host meshes remain
+23,208,900/15,958,800 bytes. Oblique fails at 30.06s preparation before motion:
+214 planned images reach 1.8448px, actual display is still coarse (about
+1994.66px maximum), and imagery/quality/GPU/frame work remains. Its ledger is
+172,575,363/176,160,768 bytes, including 27,961,920 bytes of GPU destination
+reservations and 7,121,400 retired bytes. Production holds 2,620,828 bytes,
+including 1,050,757 input and 262,144 decoded bytes. This is not a scene-level
+feasibility proof: pre-reserving more individually feasible image groups does
+not guarantee joint geometry/UV/display progress. Terrain HTTP errors are
+3/17/56 and imagery errors zero; these live runs are not a controlled speed
+comparison or per-frame visual continuity proof.
+
+Navigation peak accounting has separately been corrected and unit-checked to
+include production space. The live traces above precede that reporting-only
+change; use full condition snapshots and ledger ownership rather than their
+old aggregate texture peak. Final packaging and bounded local asset/cleanup
+checks are recorded in the same evidence directory. Server 49 is unchanged.
+Joint geometry/UV/imagery/old-display admission, production local-visible-UV
+demand, physical-byte target planning, retirement/heap plateau and P0–P4
+application acceptance remain open.

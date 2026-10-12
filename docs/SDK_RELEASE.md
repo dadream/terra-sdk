@@ -53,7 +53,7 @@ must contain no `warning:` match.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v16` initialization handshake, including finite
+  ends require the `terra.worker.v17` initialization handshake, including finite
   mesh-copy and partition-output credits, prepared UV cost sampling, model-free projection metadata, exact mixed-cut
   retention receipts and revisioned partial imagery visibility. A mismatched or unversioned Worker is rejected;
   this JavaScript protocol is independent of C ABI 20.
@@ -1354,3 +1354,48 @@ The deployed local service uses the final browser source, unchanged Worker v17
 and 187,556-byte ABI20 Wasm. Core remains 524,242 bytes under the unchanged
 524,288-byte limit. Evidence: `viewer_verify_output/imagery_groups_20261012/`.
 Test-owned traffic and automation are closed; no server-49 deployment occurs.
+
+### Shared browser imagery production workspace (ABI20 / Worker v17 unchanged)
+
+This supersedes the per-destination production envelopes described above.
+Browser imagery reserves a group's missing GPU destinations together with one
+reusable serial production workspace. Fetch assembly, retained Blob and decoded
+pixels borrow that workspace; later stages do not compete with other owners for
+already-funded capacity. Additional download/decode overlap requires additional
+admission within both the imagery limit and the shared resource ledger.
+
+For 256px images, the initial workspace is 1MiB, the aggregate input bound is
+2MiB and decode/upload overlap remains at most two 256KiB bitmaps. The active
+workspace may grow to 2.5MiB. Source retirement returns unused credit only;
+outstanding input, decode and upload retain their shares through actual completion.
+Idle workspaces release their free credit. GPU destinations and CPU production
+are reported as `imagery-gpu` and `imagery-production`; a destination reservation
+is not proof that an image has been uploaded. Encoded-store `pipelineBytes`
+includes live and retired workspaces, all charged to the local imagery budget.
+
+Production staging no longer uses the fixed transition-entry fraction. Target
+selection still uses the existing entry/target reserve policy; local visible-UV
+selection, joint geometry/UV/imagery/display admission and memory plateau remain
+required work. ABI20, Worker v17 and the Mini Program image path are unchanged.
+The source and exact compressed contracts, warning-free desktop/native/Wasm
+baseline and 26 planar checks pass. Real PNG/WebGL completes five requests
+(root plus four children) within exactly 2,796,196 bytes and returns all CPU
+production credit after upload. Full Web remains 144/146: second-lap Wasm heap
+peak grows 327,680 bytes and the dependent completion check fails; later checks
+do not execute. Core remains 524,242/524,288 bytes, Wasm 187,556 bytes.
+
+Local flight/roam prepare in 21.36/10.55s and settle in 2.46/4.98s at
+1.0904/1.2246px, with zero sampled missing/blank coverage and zero final CPU
+production bytes. Oblique still times out at 30.06s preparation: 214 images
+plan 1.8448px but the display has not converged. Retired meshes and heap plateau
+remain unresolved. Live terrain HTTP errors are 3/17/56; these runs do not
+establish controlled performance improvement or per-frame continuity.
+
+Navigation peak accounting now includes separately owned production space;
+its deterministic scenario contract verifies the total without double counting.
+The live traces above precede that reporting-only correction, so their old
+`maximumTextureAccountedBytes` field excludes pipeline space. Full condition
+snapshots and the shared ledger retain the correct bytes. Final source assets,
+package and cleanup evidence are under
+`viewer_verify_output/shared_workspace_20261012/`; deployment is local 18766
+only, with server 49 unchanged. Overall release acceptance remains incomplete.

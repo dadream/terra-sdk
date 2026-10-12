@@ -68,7 +68,8 @@
       datasetId: initial.datasetId, imageryId: initial.imageryId,
       viewport: initial.budget, durationMs: 0, samples: [], blankSamples: 0,
       missingSamples: 0, maximumWasmBytes: 0, maximumTextureBytes: 0,
-      maximumTextureReservedBytes: 0, maximumTextureAccountedBytes: 0, maximumHandoffWaitMs: 0,
+      maximumTextureReservedBytes: 0, maximumTexturePipelineBytes: 0,
+      maximumTextureAccountedBytes: 0, maximumHandoffWaitMs: 0,
       targetMetSamples: 0, limitedSamples: 0,
       terrainPublicationCount: 0, terrainMeshChangeCount: 0,
       // This baseline deliberately records the currently supported orbit view.
@@ -164,8 +165,9 @@
       report.maximumWasmBytes = Math.max(report.maximumWasmBytes, state.performance && state.performance.wasmMemoryBytes || 0)
       report.maximumTextureBytes = Math.max(report.maximumTextureBytes, textures.bytes || 0)
       report.maximumTextureReservedBytes = Math.max(report.maximumTextureReservedBytes, textures.reservedBytes || 0)
+      report.maximumTexturePipelineBytes = Math.max(report.maximumTexturePipelineBytes, textures.pipelineBytes || 0)
       report.maximumTextureAccountedBytes = Math.max(report.maximumTextureAccountedBytes,
-        (textures.bytes || 0) + (textures.reservedBytes || 0))
+        (textures.bytes || 0) + (textures.reservedBytes || 0) + (textures.pipelineBytes || 0))
       report.maximumHandoffWaitMs = Math.max(report.maximumHandoffWaitMs, handoff && handoff.waitMs || 0)
       report.samples.push({ timeMs: elapsed, view: state.view, draws: drawn,
         errorPx: Number.isFinite(quality.resolvedMaxPixelError) ? quality.resolvedMaxPixelError : null,

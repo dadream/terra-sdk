@@ -1,5 +1,6 @@
 const { TextureStore, textureByteSize } = require('../webgl/texture_store')
 const { ImageryGroupAdmission } = require('../../sdk/js/imagery/imagery_group_admission')
+const { ResourceWorkspace } = require('../../sdk/js/resources/resource_workspace')
 
 // Network completion publishes encoded content. One decode lane feeds the
 // bounded GPU upload batch; each stage holds its pixels through its receipt.
@@ -7,13 +8,16 @@ class EncodedTextureStore extends TextureStore {
   constructor(renderer, options) {
     super(renderer, options)
     this.resourceBytes = textureByteSize
-    this.cache.owner = 'imagery-pipeline-and-gpu'
+    this.cache.owner = 'imagery-gpu'
     this.preparing = null
     this.inputBytes = 0
+    this.inputJobs = 0
     this.inputHighWaterBytes = 0
     this.inputBlocked = new Set()
     this.groupCapacityBlocked = new Set()
     this.groupAdmission = new ImageryGroupAdmission(this.cache)
+    this.workspaces = new Set()
+    this.workspace = null
     this.configureDimensions()
   }
 
@@ -25,6 +29,7 @@ class EncodedTextureStore extends TextureStore {
     // Two worst-case body/assembly envelopes; all downloaded and retained
     // inputs share this bound, independent of cache size or request count.
     this.maximumInputBytes = this.encodedLimit * 4
+    this.maximumPipelineBytes = this.maximumInputBytes + 2 * this.decodeBytes
     this.estimatedTileBytes = this.resourceBytes(this.tileSize, this.tileSize)
   }
 
@@ -34,10 +39,55 @@ class EncodedTextureStore extends TextureStore {
   }
 
   requestBytes() {
-    // Stream chunks and the resulting Blob may coexist until body assembly
-    // ends. Reserve both and the GPU destination first; decoding has separate
-    // admission when the upload lane can consume this image.
-    return textureByteSize(this.tileSize, this.tileSize) + this.encodedLimit * 2
+    return textureByteSize(this.tileSize, this.tileSize)
+  }
+
+  cacheCapacity() {
+    const entries = this.requestedMaximumEntries > 0 ? this.requestedMaximumEntries : Number.MAX_SAFE_INTEGER
+    return Math.max(1, Math.min(entries,
+      Math.floor(Math.max(0, this.requestedMaximumBytes - this.encodedLimit * 2) / this.estimatedTileBytes)))
+  }
+
+  // Production shares a workspace, so the old per-tile staging fraction is
+  // not its capacity. Physical destinations and bytes still require admission.
+  transitionCapacity() { return this.cacheCapacity() }
+
+  pipelineBytes() {
+    let bytes = 0
+    this.workspaces.forEach(workspace => { bytes += workspace.bytes })
+    return bytes
+  }
+
+  updatePipelineLimit() {
+    this.workspaces.forEach(workspace => {
+      if (workspace.retired && !workspace.bytes) this.workspaces.delete(workspace)
+    })
+    this.cache.maximumBytes = Math.max(1, this.requestedMaximumBytes - this.pipelineBytes())
+  }
+
+  releaseIdleWorkspace() {
+    if (!this.admitting && this.workspace && !this.inputJobs && !this.cache.reservations.size) this.workspace.trim()
+  }
+
+  admitGroup(children, workspaceBytes = this.encodedLimit * 2) {
+    if (!this.workspace) {
+      this.workspace = new ResourceWorkspace('imagery-production', () => this.updatePipelineLimit())
+      this.workspaces.add(this.workspace)
+    }
+    const growth = Math.max(0, workspaceBytes - this.workspace.bytes)
+    if (growth && this.pipelineBytes() + growth >= this.requestedMaximumBytes) return false
+    // The local imagery limit includes both the GPU destinations and workspace.
+    // reserveBatch checks their combined shared-ledger cost atomically.
+    this.cache.maximumBytes = Math.max(1,
+      this.requestedMaximumBytes - this.pipelineBytes() - growth)
+    this.admitting = true
+    try {
+      return this.groupAdmission.admit(children, this.requestBytes(), this.failed,
+        this.workspace, workspaceBytes)
+    } finally {
+      this.admitting = false
+      this.updatePipelineLimit()
+    }
   }
 
   reserveRequest(key) {
@@ -46,22 +96,53 @@ class EncodedTextureStore extends TextureStore {
       this.inputBlocked.add(key)
       return null
     }
-    const reservation = this.groupAdmission.take(key) || this.cache.reserve(key, this.requestBytes())
-    if (!reservation) return null
+    const singleton = new Map([[key, null]])
+    if (!this.groupAdmission.pending.has(key) && this.cache.reservations.has(key)) {
+      this.inputBlocked.add(key) // An older source still owns this physical key.
+      return null
+    }
+    if (!this.groupAdmission.pending.has(key) &&
+        (this.cache.has(key) || this.failed.has(key) || !this.admitGroup(singleton))) return null
+    // A new request may overlap existing inputs only if one decoder can still
+    // progress. Failure to grow leaves the admitted serial path available.
+    const needed = this.workspace.bytes - this.workspace.availableBytes + size +
+      (this.inputJobs ? this.decodeBytes : 0)
+    if (needed > this.maximumPipelineBytes || !this.admitGroup(singleton, needed)) {
+      this.inputBlocked.add(key)
+      return null
+    }
+    const workspace = this.workspace, credit = workspace.take(size)
+    const reservation = this.groupAdmission.take(key)
+    if (!reservation) { credit.release(); return null }
+    ++this.inputJobs
     this.inputBytes += size
     this.inputHighWaterBytes = Math.max(this.inputHighWaterBytes, this.inputBytes)
-    const input = {bytes: size, transferred: false, resize: bytes => {
+    const input = {bytes: size, workspace, transferred: false, released: false, resize: bytes => {
       if (bytes === input.bytes) return
+      if (!credit.resize(bytes)) throw new Error('Imagery input exceeded its production credit')
+      credit.mark('resident')
       this.inputBytes += bytes - input.bytes
       input.bytes = bytes
       this.inputBlocked.clear()
       this.scheduleAdvance()
-    }, release: () => input.resize(0)}
+    }, release: () => {
+      if (input.released) return
+      input.released = true
+      credit.release()
+      --this.inputJobs
+      this.inputBytes -= input.bytes
+      input.bytes = 0
+      this.inputBlocked.clear()
+      this.releaseIdleWorkspace()
+      this.scheduleAdvance()
+    }}
     const cancel = reservation.cancel
     reservation.input = input
     reservation.cancel = () => {
       if (!input.transferred) input.release()
-      return cancel()
+      const released = cancel()
+      this.releaseIdleWorkspace()
+      return released
     }
     return reservation
   }
@@ -73,17 +154,15 @@ class EncodedTextureStore extends TextureStore {
   }
 
   schedule(key, tile, priority) {
+    if (this.cache.has(key) || this.failed.has(key)) return
     if (this.desired.has(key) && !this.currentRoots.has(key) &&
         !this.groupAdmission.pending.has(key)) return
     if (!this.inputBlocked.has(key)) super.schedule(key, tile, priority)
   }
 
   assetBytes(asset) {
-    const bytes = this.resourceBytes(asset.width, asset.height) + (asset.blob ? asset.blob.size : 0) +
-      (asset.image ? asset.width * asset.height * 4 : 0)
-    // Fetch assembly is finished, so refund its excess envelope but retain the
-    // next decode's pixels. Other producers cannot take that destination.
-    return asset.blob && !asset.image ? bytes + asset.width * asset.height * 4 : bytes
+    return this.resourceBytes(asset.width, asset.height) +
+      (!asset.input && asset.image ? asset.width * asset.height * 4 : 0)
   }
 
   validateImage(image, tileSize) {
@@ -135,13 +214,19 @@ class EncodedTextureStore extends TextureStore {
   uploadedAsset(key, entry) {
     const asset = entry.value
     if (!asset.blob) return // Externally supplied images remain their own recovery source.
-    asset.image.close()
-    asset.image = null
+    this.releasePixels(asset)
     asset.blob = null
     asset.input.release()
     asset.input = null
     this.cache.resize(key, this.assetBytes(asset), entry)
     this.uploadingAsset(key, entry)
+  }
+
+  releasePixels(asset) {
+    if (asset.image) asset.image.close()
+    asset.image = null
+    if (asset.decodeCredit) asset.decodeCredit.release()
+    asset.decodeCredit = null
   }
 
   uploadingAsset(key, entry) {
@@ -157,17 +242,17 @@ class EncodedTextureStore extends TextureStore {
     if (this.preparing && this.preparing.entry === entry) return
     const asset = entry.value
     if (asset.blob && asset.image) {
-      asset.image.close(); asset.image = null
-      this.cache.resize(key, this.assetBytes(asset), entry)
+      this.releasePixels(asset)
     }
   }
 
   prepareAsset(key, entry) {
     const asset = entry.value
     if (asset.image) return true
-    if (this.preparing || !asset.blob ||
-        !this.cache.resize(key, Math.max(entry.byteSize,
-          this.resourceBytes(asset.width, asset.height) + asset.blob.size + asset.width * asset.height * 4), entry)) return false
+    if (this.preparing || !asset.blob) return false
+    const workspace = asset.input.workspace
+    asset.decodeCredit = workspace.take(asset.width * asset.height * 4)
+    if (!asset.decodeCredit) return false
     const release = this.cache.retain(key), generation = this.generation
     const task = {key, entry, release, cancelled: false, ready: false}
     this.preparing = task
@@ -175,6 +260,7 @@ class EncodedTextureStore extends TextureStore {
     task.promise = Promise.resolve().then(() => createImageBitmap(asset.blob)).then(image => {
       if (!current()) { image.close(); return }
       asset.image = this.validateImage(image, asset.width)
+      asset.decodeCredit.mark('resident')
       task.ready = true
     }).catch(error => {
       if (!current()) return
@@ -209,8 +295,7 @@ class EncodedTextureStore extends TextureStore {
     // GPU submission owns another hold and keeps its input until its receipt.
     if (task && task.ready && !keys.has(task.key) && task.entry.holds === 1) {
       const asset = task.entry.value
-      asset.image.close(); asset.image = null
-      this.cache.resize(task.key, this.assetBytes(asset), task.entry)
+      this.releasePixels(asset)
       this.finishPreparation(task)
     }
     // CPU preparation may run while an earlier draw waits for its GPU
@@ -254,7 +339,7 @@ class EncodedTextureStore extends TextureStore {
       })
     }
     super.scheduleFrontier()
-    const producing = this.inputBytes > 0 || this.cache.reservations.size > 0
+    const producing = this.inputJobs > 0 || this.cache.reservations.size > 0
     if (!producing) this.groupCapacityBlocked.forEach(key => super.requestBlocked(key))
     // Another admitted group owns a complete production path and will refund
     // its headroom. Waiting for that receipt must not coarsen the display.
@@ -263,18 +348,19 @@ class EncodedTextureStore extends TextureStore {
 
   refreshProtection() {
     super.refreshProtection()
+    this.updatePipelineLimit()
     this.groupCapacityBlocked.clear()
     const wanted = new Set(this.currentRoots.keys())
     // Coarse roots progress independently. Reserve them before detail can use
     // the remaining capacity, without making all roots a publication barrier.
     this.currentRoots.forEach((tile, key) => {
       if (!this.cache.has(key) && !this.failed.has(key)) {
-        this.groupAdmission.admit(new Map([[key, tile]]), this.requestBytes(), this.failed)
+        this.admitGroup(new Map([[key, tile]]))
       }
     })
     for (const group of this.frontierGroups()) {
       if (group.parentKey === null || !this.transitionGroupParents.has(group.parentKey)) continue
-      if (!this.groupAdmission.admit(group.allChildren, this.requestBytes(), this.failed)) {
+      if (!this.admitGroup(group.allChildren)) {
         group.children.forEach((tile, key) => this.groupCapacityBlocked.add(key))
         this.transitionGroupParents.delete(group.parentKey)
         this.transitionReserved -= group.groupSize
@@ -293,6 +379,7 @@ class EncodedTextureStore extends TextureStore {
       })
     }
     this.groupAdmission.retain(wanted, this.scheduler.queued)
+    this.releaseIdleWorkspace()
   }
 
   restoreContext() {
@@ -309,6 +396,7 @@ class EncodedTextureStore extends TextureStore {
   setPaused(paused) {
     if (paused) this.groupAdmission.retain(new Set(), this.scheduler.queued)
     super.setPaused(paused)
+    this.releaseIdleWorkspace()
   }
 
   clear() {
@@ -316,6 +404,8 @@ class EncodedTextureStore extends TextureStore {
     this.inputBlocked.clear()
     this.groupCapacityBlocked.clear()
     this.groupAdmission.retain(new Set(), this.scheduler.queued)
+    if (this.workspace) this.workspace.retire()
+    this.workspace = null
     if (this.preparing) {
       this.preparing.cancelled = true
       if (this.preparing.ready) this.finishPreparation(this.preparing)
@@ -324,6 +414,7 @@ class EncodedTextureStore extends TextureStore {
   }
 
   disposeAsset(asset) {
+    if (asset) this.releasePixels(asset)
     super.disposeAsset(asset)
     if (asset) {
       if (asset.input) asset.input.release()
@@ -339,6 +430,9 @@ class EncodedTextureStore extends TextureStore {
       if (entry.value.image) decodedBytes += entry.value.width * entry.value.height * 4
     }
     result.encodedBytes = encodedBytes
+    result.pipelineBytes = this.pipelineBytes()
+    result.maximumPipelineBytes = this.maximumPipelineBytes
+    result.minimumPipelineBytes = this.encodedLimit * 2
     result.inputBytes = this.inputBytes
     result.maximumInputBytes = this.maximumInputBytes
     result.inputHighWaterBytes = this.inputHighWaterBytes

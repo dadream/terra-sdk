@@ -26,7 +26,8 @@ function fixture() {
     getState() { return JSON.parse(JSON.stringify({ radiusMeters: 6371000, datasetId: 'fixture', imageryId: 'fixture', view,
       budget: {physicalWidth: 640, physicalHeight: 360}, performance: {wasmMemoryBytes: 42, frameCoordinator: state.work},
       terrain: state.terrain, resources: state.resources, terrainSelection: state.terrainSelection,
-      renderer: {draws: {submitted: 4}, textures: {bytes: 21}, quality: state.quality, transition: state.transition} })) }
+      renderer: {draws: {submitted: 4}, textures: {bytes: 21, reservedBytes: 5, pipelineBytes: 11},
+        quality: state.quality, transition: state.transition} })) }
   }
   return { viewer, frames, timers, calls, phases, state, signal, options: { durationMs: 500, conditioningTimeoutMs: 1000, signal,
     now: () => now, requestFrame(callback) { const id = ++next; frames.set(id, callback); return id },
@@ -53,6 +54,11 @@ async function main() {
     assert.strictEqual(report.blankSamples, 0)
     assert.strictEqual(report.samples.length, 5)
     assert.strictEqual(report.maximumWasmBytes, 42)
+    assert.strictEqual(report.maximumTextureBytes, 21)
+    assert.strictEqual(report.maximumTextureReservedBytes, 5)
+    assert.strictEqual(report.maximumTexturePipelineBytes, 11)
+    assert.strictEqual(report.maximumTextureAccountedBytes, 37,
+      'Navigation peak omitted separately owned production credit or counted it twice')
     assert.strictEqual(report.durationMs, 500)
     assert.strictEqual(report.performance.phase, 'motion')
     assert.strictEqual(report.preparation.status, 'stable')

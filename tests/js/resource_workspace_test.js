@@ -1,0 +1,100 @@
+const assert = require('assert')
+const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const { ResourceCache } = require('../../sdk/js/resources/resource_cache')
+const { ResourceWorkspace } = require('../../sdk/js/resources/resource_workspace')
+const { ImageryGroupAdmission } = require('../../sdk/js/imagery/imagery_group_admission')
+const { textureByteSize } = require('../../adapters/webgl/texture_store')
+
+const ledger = new ResourceLedger(80)
+const cache = new ResourceCache({ledger, maximumBytes: 40, canEvict: () => false})
+const groups = new ImageryGroupAdmission(cache)
+let changes = 0
+const workspace = new ResourceWorkspace('production', () => ++changes)
+const children = new Map([['a', {}], ['b', {}]])
+cache.set('display', {}, 20)
+const competing = ledger.reserve('other', 1)
+assert.strictEqual(groups.admit(children, 10, new Set(), workspace, 40), false)
+assert.strictEqual(cache.reservedBytes, 0)
+assert.strictEqual(workspace.bytes, 0)
+assert.strictEqual(ledger.bytes, 21, 'Rejected destinations left a separately funded workspace')
+competing.release()
+assert(groups.admit(children, 10, new Set(), workspace, 40))
+assert.strictEqual(ledger.bytes, 80)
+assert.strictEqual(workspace.availableBytes, 40)
+const before = ledger.revision
+assert(groups.admit(children, 10, new Set(), workspace, 40))
+assert.strictEqual(ledger.revision, before, 'Existing group funding created a wake loop')
+assert(!ledger.reserve('competing', 1), 'Another producer consumed the admitted stage capacity')
+
+const input = workspace.take(25), decode = workspace.take(10)
+assert(input && decode)
+assert(!workspace.take(6))
+input.mark('resident'); decode.mark('resident')
+assert.strictEqual(ledger.bytes, 80, 'A funded stage was charged twice')
+assert.strictEqual(ledger.stats().owners.production.resident, 35)
+assert.strictEqual(ledger.stats().owners.production.reserved, 5)
+assert(input.resize(5))
+assert.strictEqual(workspace.availableBytes, 25)
+assert(!ledger.reserve('competing', 1), 'Stage completion refunded the next stage to another owner')
+assert(groups.take('a').commit({}))
+assert(groups.take('b').commit({}))
+
+workspace.retire()
+assert.strictEqual(workspace.bytes, 15)
+assert.strictEqual(ledger.bytes, 55, 'Retirement did not refund free capacity only')
+assert(!workspace.take(1))
+assert(!input.resize(6), 'A retired producer expanded its allocation')
+input.mark('resident')
+assert.strictEqual(ledger.stats().owners.production.retired, 15, 'Late input revived retired ownership')
+assert(input.resize(3))
+assert.strictEqual(ledger.bytes, 53)
+input.release(); input.release()
+decode.release(); decode.release()
+assert.strictEqual(workspace.bytes, 0)
+assert.strictEqual(workspace.children.size, 0)
+cache.clear()
+assert.strictEqual(ledger.bytes, 0)
+assert.strictEqual(ledger.leases.size, 0)
+
+const empty = new ResourceWorkspace('empty', () => ++changes)
+const count = changes
+empty.retire(); empty.retire()
+assert.strictEqual(changes, count + 1, 'Empty workspace retirement left its owner uninformed')
+assert.throws(() => empty.take(-1), /Invalid workspace allocation/)
+
+// The serial path fits the largest allowed encoded body and decoded image at
+// each size. It needs one reusable workspace, even with four GPU destinations.
+for (const size of [16, 256, 512, 1024]) {
+  const gpu = textureByteSize(size, size), pixels = size * size * 4
+  const encoded = Math.max(65536, pixels * 2), serial = 2 * encoded
+  const budget = 5 * gpu + serial
+  const memory = new ResourceLedger(budget)
+  const images = new ResourceCache({ledger: memory, maximumBytes: 5 * gpu, canEvict: () => false})
+  const production = new ResourceWorkspace('imagery-production')
+  const admission = new ImageryGroupAdmission(images)
+  const targets = new Map(['a', 'b', 'c', 'd'].map(key => [key, {}]))
+  images.set('coverage', {}, gpu)
+  assert(admission.admit(targets, gpu, new Set(), production, serial))
+  assert.strictEqual(memory.bytes, budget)
+  for (const key of targets.keys()) {
+    const input = production.take(serial)
+    assert(input)
+    assert.strictEqual(production.availableBytes, 0)
+    assert(input.resize(encoded))
+    const bitmap = production.take(pixels)
+    assert(bitmap, 'A maximum-size body prevented its own decode')
+    assert(admission.take(key).commit({}))
+    bitmap.release(); input.release()
+    assert.strictEqual(production.availableBytes, serial)
+    assert.strictEqual(memory.bytes, budget)
+  }
+  production.trim()
+  assert.strictEqual(memory.bytes, 5 * gpu)
+  images.clear()
+  assert.strictEqual(memory.bytes, 0)
+  assert.strictEqual(memory.highWaterBytes, budget)
+  if (size === 256) console.log(JSON.stringify({groupGpuBytes: 4 * gpu,
+    serialWorkspaceBytes: serial, groupAdmissionBytes: 4 * gpu + serial,
+    formerGroupAdmissionBytes: 4 * (gpu + serial)}))
+}
+console.log('Joint destination/workspace admission, stage reuse and late retirement passed')

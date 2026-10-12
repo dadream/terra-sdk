@@ -39,6 +39,8 @@ async function main() {
       resourceLedger: new ResourceLedger(400000), options: {managedResources: true, textureDescriptor: {tile_size: 16},
         fetchTextures: async () => {
           assert(store.cache.reservedBytes >= store.requestBytes(), 'I/O began without encoded/GPU staging credit')
+          assert(store.pipelineBytes() >= store.inputBytes && store.inputJobs > 0,
+            'I/O began without owned shared production space')
           ++requests; return response()
         }},
       requestResources() { ++wakeups }, requestRender() {},
@@ -65,9 +67,9 @@ async function main() {
     assert.strictEqual(decodes.length, 0, 'Network completion decoded without an upload consumer')
     const entry = store.cache.entries.get(key)
     assert(entry && entry.value.blob)
-    const decodedEnvelope = gpu + 100 + 1024
-    assert.strictEqual(entry.byteSize, decodedEnvelope, 'Fetch completion refunded the pending decode/upload envelope')
-    assert(entry.byteSize < store.requestBytes(), 'Completed body assembly retained unnecessary peak credit')
+    assert.strictEqual(entry.byteSize, gpu, 'GPU residency double-counted the shared production space')
+    assert.strictEqual(store.pipelineBytes(), store.encodedLimit * 2)
+    assert(store.workspace.availableBytes >= 1024, 'Fetch completion lost the next decoder destination')
     const competitor = store.renderer.resourceLedger.reserve('competing-producer',
       store.renderer.resourceLedger.maximumBytes - store.renderer.resourceLedger.bytes)
     assert(competitor)
@@ -78,7 +80,7 @@ async function main() {
     for (let i = 0; i < 5; ++i) store.prepareUploads()
     assert.strictEqual(uploads.length, 0, 'CPU preparation submitted a GPU upload')
     assert.strictEqual(decodes.length, 0, 'A ready image failed to hold the decode slot')
-    assert.strictEqual(entry.byteSize, decodedEnvelope, 'Decode required a second capacity admission')
+    assert.strictEqual(entry.byteSize, gpu, 'Decode charged CPU pixels to the GPU destination')
     store.processUploads(Infinity)
     assert.strictEqual(entry.value.image.closed, 0, 'CPU pixels were freed before GPU completion')
     uploads.shift().commit({id: 1})
@@ -127,6 +129,8 @@ async function main() {
     store.setSource(() => 'https://replacement.invalid', [])
     assert.strictEqual(store.cache.bytes, heldBytes)
     assert.strictEqual(store.inputBytes, heldInput)
+    assert.strictEqual(store.renderer.resourceLedger.bytes, heldBytes + heldInput + 1024,
+      'Source retirement refunded live pixels or kept unused workspace')
     assert.strictEqual(store.cache.stats().retainedEntries, 1)
     await completeDecode()
     assert.strictEqual(store.cache.bytes, 0)
@@ -227,7 +231,7 @@ async function main() {
     const grouped = makeStore()
     grouped.prefetchAncestors = true
     grouped.cache.maximumEntries = grouped.requestedMaximumEntries = 32
-    const completeBytes = gpu + 4 * grouped.requestBytes()
+    const completeBytes = gpu + 4 * grouped.requestBytes() + grouped.encodedLimit * 2
     grouped.cache.maximumBytes = grouped.requestedMaximumBytes = completeBytes
     grouped.renderer.resourceLedger.setLimit(completeBytes)
     grouped.cache.set(key, {texture: {}, image: null, width: 16, height: 16}, gpu)
@@ -245,7 +249,7 @@ async function main() {
     assert(grouped.stats().admissionBlocked, 'Group refusal was hidden from display capacity recovery')
     interference.release()
     grouped.advance()
-    assert.strictEqual(grouped.cache.bytes + grouped.cache.reservedBytes, completeBytes,
+    assert.strictEqual(grouped.cache.bytes + grouped.cache.reservedBytes + grouped.pipelineBytes(), completeBytes,
       'First fetch was not backed by every sibling destination')
     assert(siblings.every(tile => grouped.protectedKeys.has([tile.level,tile.matrix,tile.row,tile.column].join('/'))),
       'Admitted destinations were reclaimable between insertion and the next availability callback')
@@ -261,6 +265,56 @@ async function main() {
     assert.strictEqual(grouped.renderer.resourceLedger.highWaterBytes, completeBytes)
     grouped.destroy()
 
+    // The local image budget also includes production, even if the shared
+    // ledger has ample space. Refusal cannot partially reserve GPU images.
+    const localLimit = makeStore()
+    localLimit.prefetchAncestors = true
+    localLimit.cache.maximumEntries = localLimit.requestedMaximumEntries = 32
+    localLimit.requestedMaximumBytes = completeBytes - 1
+    localLimit.renderer.resourceLedger.setLimit(4 * 1024 * 1024)
+    localLimit.cache.set(key, {texture: {}, image: null, width: 16, height: 16}, gpu)
+    localLimit.renderer.presentedTextures.set(key, tile)
+    const localRequests = requests
+    localLimit.sync(siblings.map(texture => ({texture})), [])
+    await tick(); await tick()
+    assert.strictEqual(requests, localRequests)
+    assert.strictEqual(localLimit.pipelineBytes(), 0)
+    assert.strictEqual(localLimit.cache.reservedBytes, 0)
+    localLimit.destroy()
+
+    // Reclaiming the final obsolete Blob during admission must not retire the
+    // workspace already included in that same atomic replacement calculation.
+    const reclaimInput = makeStore()
+    reclaimInput.cache.maximumEntries = reclaimInput.requestedMaximumEntries = 1
+    const serialBytes = gpu + reclaimInput.encodedLimit * 2
+    reclaimInput.requestedMaximumBytes = serialBytes
+    reclaimInput.renderer.resourceLedger.setLimit(serialBytes)
+    reclaimInput.sync([{texture: tile}], []); await tick()
+    reclaimInput.buildRequirementTree([{texture: second}], [])
+    reclaimInput.recomputeAvailability(); reclaimInput.refreshProtection()
+    assert.strictEqual(reclaimInput.renderer.resourceLedger.bytes, serialBytes)
+    assert.strictEqual(reclaimInput.pipelineBytes(), reclaimInput.encodedLimit * 2)
+    assert.strictEqual(reclaimInput.groupAdmission.pending.size, 1)
+    assert(!reclaimInput.renderer.resourceLedger.reserve('competitor', 1))
+    reclaimInput.scheduleFrontier(); await tick()
+    reclaimInput.processUploads(Infinity); await tick(); await completeDecode()
+    reclaimInput.processUploads(Infinity); uploads.shift().commit({id: 799})
+    assert.strictEqual(reclaimInput.pipelineBytes(), 0)
+    reclaimInput.destroy()
+
+    // Zero bytes still represent a live input; keep the decode lane available
+    // so invalid empty content becomes a source failure instead of waiting forever.
+    const emptyBody = makeStore()
+    bodyBytes = 0
+    emptyBody.sync([{texture: tile}], []); await tick()
+    assert.strictEqual(emptyBody.inputBytes, 0)
+    assert.strictEqual(emptyBody.inputJobs, 1)
+    assert(emptyBody.pipelineBytes() > 0)
+    emptyBody.processUploads(Infinity); await tick(); await tick()
+    assert(emptyBody.failed.has(key))
+    assert.strictEqual(emptyBody.renderer.resourceLedger.bytes, 0)
+    emptyBody.destroy(); bodyBytes = 100
+
     const queuedGroup = makeStore()
     queuedGroup.prefetchAncestors = true
     queuedGroup.cache.maximumEntries = queuedGroup.requestedMaximumEntries = 32
@@ -274,7 +328,7 @@ async function main() {
       .map(texture => ({texture})), [])
     await tick()
     assert.strictEqual(queuedGroup.groupAdmission.pending.size, 3)
-    assert.strictEqual(queuedGroup.groupCapacityBlocked.size, 4)
+    assert.strictEqual(queuedGroup.blockedGroupCount, 1)
     assert.strictEqual(queuedGroup.admissionBlocked.size, 0,
       'An admitted group still producing caused capacity-driven display coarsening')
     assert.strictEqual(queuedGroup.blockedByCapacity, false,
@@ -282,10 +336,10 @@ async function main() {
     assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, completeBytes)
     queuedGroup.setPaused(true)
     assert.strictEqual(queuedGroup.groupAdmission.pending.size, 0)
-    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, gpu + queuedGroup.requestBytes(),
+    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, gpu + queuedGroup.requestBytes() + queuedGroup.encodedLimit * 2,
       'Pause failed to distinguish queued and actually running group production')
     queuedGroup.setSource(() => 'https://replacement.invalid', [])
-    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, queuedGroup.requestBytes())
+    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, queuedGroup.requestBytes() + queuedGroup.encodedLimit * 2)
     finishGroupFetch(); await tick(); await tick()
     assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, 0)
     queuedGroup.destroy()
@@ -452,7 +506,8 @@ async function main() {
     }
   }
   assert(images.every(image => image.closed === 1), 'Decoded images survived teardown')
-  assert(stores.every(store => store.renderer.resourceLedger.bytes === 0 && !store.preparing && store.inputBytes === 0))
+  assert(stores.every(store => store.renderer.resourceLedger.bytes === 0 && !store.preparing &&
+    store.inputBytes === 0 && store.inputJobs === 0 && store.workspaces.size === 0))
   console.log('Encoded imagery admission, fence lifetime, scheduled recovery, pressure, cancellation and failure passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })
