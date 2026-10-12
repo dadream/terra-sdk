@@ -1206,3 +1206,31 @@ background service remains running and server 49 is unchanged. Next work must
 compare geometric texture demand with actual rendered visibility; 404 planned
 tiles are not a proven lower bound for pixels after terrain occlusion. Heap
 stability and the remaining P0–P4 requirements are still open.
+
+
+### Relative-coordinate visibility bounds (ABI 20 unchanged)
+
+Conservative projection error now follows the shader's relative addition before
+its matrix product. World-sized coordinates that cancel no longer receive a
+world-sized addition allowance. Near-plane uncertainty, pixel padding, depth
+margin, asynchronous query ownership and invalidation policy are preserved.
+A real WebGL control exercises a hidden surface whose Float32 coordinates cancel
+at magnitude 2^20. No quality, cache capacity or timeout is relaxed.
+
+Local UV clipping and fixed-snapshot capacity tools were also added. The local
+UV generator is not enabled in the distributed runtime: its conservative
+rectangles still require 388 target images in the frozen oblique scene, compared
+with the ideal oracle's 265. The image-only path costs about 134.5 MiB with the
+proposed staging envelope, above the 96 MiB budget. This release does not claim
+the oblique capacity or navigation problem is solved. Evidence:
+`viewer_verify_output/conservative_uv_capacity_20261012/`.
+
+Validation: the warning-free CMake/desktop baseline passed, as did source and
+minified visibility/Worker/renderer/runtime contracts, standalone package
+structure, the actual Wasm Worker contract, rounded-partition/cancellation unit
+checks and the focused real-WebGL fixture. All 26 planar checks passed. Wasm
+remains 187,556 bytes, ABI 20; Mini Program core remains 524,234/524,288 bytes.
+The full Web gate still fails at 143/145 recorded checks: the second-lap Wasm
+high-water mark rises by 327,680 bytes (320 KiB), failing memory plateau and its
+dependent completion check. Later sections do not run. This increment does not
+resolve memory stability or establish overall P0–P4 acceptance.

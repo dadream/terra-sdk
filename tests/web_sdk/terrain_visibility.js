@@ -40,7 +40,9 @@ window.verifyTerrainVisibility = async function (sdk) {
     const frame={projectionView:identity,cameraPosition:[0,0,0]}
     const draws=Array.from({length:25},(_,i)=>({resourceId:i+1,geometryKey:'mesh:1:'+(i+1),origin:[0,0,0],firstIndex:0,indexCount:4,flags:0}))
     const boxes=[[-.8,-.8,-.2,.8,.8,-.2],[-.4,-.4,.2,.4,.4,.2],[.82,-.2,.2,.95,.2,.2],[-.2,-.2,-1.1,.2,.2,.2],[2,0,0,3,1,0]]
-    boxes[10]=boxes[1]
+    const largeOrigin=2**20
+    boxes[10]=boxes[1].map(value=>Math.fround(largeOrigin+value))
+    draws[10].origin=[-largeOrigin,-largeOrigin,-largeOrigin]
     const geometry=new Map(draws.map((d,i)=>{
       const b=boxes[i]||boxes[0]
       return [d.geometryKey,{model:{hull:[[0,0],[1,0],[1,1],[0,1]],faces:new Uint16Array([0,1,2,1,3,2]),blocks:[{
@@ -159,7 +161,7 @@ window.verifyTerrainVisibility = async function (sdk) {
       'Observer replacement reused an old Worker receipt revision')
     check(gl.getError()===gl.NO_ERROR,'Visibility fixture generated a GL error')
     return {maximumQueries,notifications,pixelsUnchanged:true,conservativeHidden:[2,5,11],
-      earlyIndex,workerBackpressure:true,coverageExpansion:true,equivalentSubdivision:true,
+      earlyIndex,workerBackpressure:true,coverageExpansion:true,equivalentSubdivision:true,cancellationBound:true,
       offscreenCoveragePreserved:true,visibleCoverageRevoked:true,
       failureRevoked:true,receiptGeneration:true,invalidated:true}
   } finally {

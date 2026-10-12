@@ -174,6 +174,7 @@ async function main() {
         visibleCells:level.visible&&level.visible.length,regions:Array.from(clipped.values()).reduce((n,m)=>n+m.regions.length,0),capacities})
     }
     const result={schema:'terra.visible-uv-capacity.v1',snapshotSha256:hash(bytes),wasmSha256:hash(wasm),
+      visibilityMode:report.visibleUv.conservativeBounds?'triangle-envelope':'original-triangle-oracle',
       visibilitySha256:hash(fs.readFileSync(reportFile)),tileBytes,oldEntries:old.size,coverageEntries:coverage.length,
       scope:'Fixed raster UV oracle and native planner. GPU-only steady/union costs exclude all transient owners. The constructive image-only witness adds one bounded body/assembly plus two decoded images, assumes encoded bytes are dropped after upload and completed blends retire before the next group, and ignores the current entry cap. It excludes UV/geometry costs and does not prove shared-ledger or runtime feasibility. Whole-union cost is not an incremental handoff lower bound.',results}
     fs.writeFileSync(output,JSON.stringify(result,null,2));console.log(JSON.stringify(result))

@@ -5246,3 +5246,117 @@ Validation for this increment:
 - All test-owned containers, browsers, profiles, temporary servers and display
   processes were closed. The user-owned systemd service remains active with
   lingering enabled. Evidence and cleanup checks used no upstream data traffic.
+
+
+## Conservative UV demand and relative projection error (2026-10-12)
+
+The next fixed-snapshot experiment tests whether the previous raster oracle can
+be approached with conservative local geometry. `visibility_cells.js` provides
+a cancellable generator, with at most 64 triangle candidates per step and no
+persistent mesh/topology copy. It clips triangles against a UV cell expanded for
+Float32 UV uncertainty, expands coordinate bounds for double-precision clipping
+error, rounds them to Float32, and calls the same screen/depth bound used by the
+browser observer. Unknown/near-plane cases stay visible. A cell retains crossing
+triangles irrespective of centroid; every generated partition vertex must lie
+inside its conservative screen rectangle and behind the rectangle's depth.
+
+`build_visibility_replay.js SNAPSHOT PLAN OUTPUT WASM 2` stages root, 2x2 and 4x4
+bounds. Run `index.html?uvDepth=2&conservative=1` and its `control=1` variant.
+The diagnostic compares each level with the original-triangle oracle and rejects
+any lost visible cell. It uses the same snapshot and Wasm hashes as the previous
+experiment. This is still fixed-view evidence, not runtime scene invalidation,
+a production query budget, or a proof across every supported GPU.
+
+The experiment exposed excessive error expansion in the existing production
+`visibilityBounds`: the bound used absolute world-sized operands even after the
+shader had added them into a small camera-relative position. The revised bound
+uses the maximum magnitude of that relative result for the addition's rounding,
+then bounds matrix multiplication and any association/fusion of its four-term
+dot product. With u=2^-23, nine allowances exceed the relative addition and dot
+product error; a unit floor covers small values. Eye/near-plane rejection, one
+physical pixel of XY padding, and the existing depth margin remain unchanged.
+The arithmetic contract is based on [GLSL ES 3.00, sections 4.5.1 and 5.9–5.11](https://registry.khronos.org/OpenGL/specs/es/3.0/GLSL_ES_Specification_3.00.pdf).
+
+A regression uses Float32 inputs near 2^20 which cancel before projection. The
+old allowance made the hidden box unknown; the new bound permits the actual
+WebGL query to reject it. Existing asynchronous receipts, coverage-change
+invalidation, Worker backpressure, color preservation and failure cleanup remain
+part of the same fixture. This arithmetic change is used by the production
+whole-mesh observer and offscreen dependency checks; the new local-UV generator
+is not in the distributed browser/Worker module graph.
+
+The capacity result limits what this increment establishes:
+
+| Bound used at the same 1.25px target | Whole meshes | 2x2 UV cells | 4x4 UV cells |
+| --- | ---: | ---: | ---: |
+| Original-triangle raster oracle | 283 | 268 | 265 |
+| Full contributing triangle envelopes | 390 | 388 | 388 |
+| UV-clipped envelopes, old projection allowance | 390 | 388 | 388 |
+| UV-clipped envelopes, relative projection allowance | 390 | 388 | 388 |
+
+The last run retained every oracle-visible cell; its conservative visible counts
+are 309/795/2,301. Bounds preparation visited 509,268 bounded steps in 5.03s
+(offline drain); 4,145 GPU queries took 0.508s with at most 64 live additional
+queries. These are diagnostic timings, not interaction or scheduler guarantees.
+
+At 4x4 the native plan still needs 388 target images at 1.2404px, plus ten
+coverage images: 139,110,552 bytes of steady GPU payload. The image-only sequential
+witness including its proposed transient envelope peaks at 141,032,940 bytes
+(134.5 MiB), exceeding the unchanged 96 MiB image limit. Reducing a rectangle's
+UV footprint or numeric inflation alone therefore does not establish feasibility.
+The earlier 93.5 MiB path depends on an ideal oracle this conservative backend
+has not reproduced. It is not a capacity promise for production.
+
+Do not deploy a denser version of this rectangle observer as the presumed
+capacity solution. Next visibility work must establish tighter raster coverage
+with rounding-safe geometry, and separate reusable depth observation from full
+terrain redraws, before adding local query density. Image/UV/geometry handoff
+admission, transient image ownership, heap stability and all P0–P4 application
+acceptance remain open. Evidence is in
+`viewer_verify_output/conservative_uv_capacity_20261012/`.
+
+Validation: the warning-free CMake/desktop baseline passed, as did source and
+minified visibility/Worker/renderer/runtime contracts, standalone package
+structure, the actual Wasm Worker contract, rounded-partition/cancellation unit
+checks and the focused real-WebGL fixture. All 26 planar checks passed. Wasm
+remains 187,556 bytes, ABI 20; Mini Program core remains 524,234/524,288 bytes.
+The full Web gate still fails at 143/145 recorded checks: the second-lap Wasm
+high-water mark rises by 327,680 bytes (320 KiB), failing memory plateau and its
+dependent completion check. Later sections do not run. This increment does not
+resolve memory stability or establish overall P0–P4 acceptance.
+
+
+Release packages and their installed consumers, and the product site build,
+passed. Local 18766 was restarted under systemd and the served browser bundle
+was verified byte-for-byte against this worktree
+(`7b5df52be43973fcf81e97cbb6e5d4310f957a044d6045ae9b8389221f85638b`).
+Worker and Wasm hashes are unchanged. No application/service update was sent to
+server 49.
+
+The bounded live-data checks retain the original 30s preparation deadline,
+8s motion and 1.25px target:
+
+| Scenario | Preparation | Motion samples | Settlement | Endpoint imagery error | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Flight | 25.16s | 43 | 2.53s | 1.0904px | Coverage/endpoint checks passed |
+| Roam | 13.94s | 70 | 4.26s | 1.2246px | Coverage/endpoint checks passed |
+| Oblique | 30.00s | 0 | Not reached | Not established | Preparation failed |
+
+Flight and roam have zero sampled blank/missing coverage, but this does not
+prove per-frame pixel continuity or target-device frame rate. Flight preparation
+still reports a terrain-budget limitation. The live runs had 3/16/57 terrain
+HTTP errors respectively, and are not fixed-network/cache comparisons; do not
+attribute their timing variation to this projection change.
+
+At the failed oblique endpoint, visibility revision 16 had accepted 49 hidden
+meshes; the 214-image plan still requested 1.8393px, with 21 queued UV cells and
+an unfinished resource submission. Displayed maximum error was nonfinite, not
+the finite planned error. The pre-restoration preparation report is authoritative;
+the final screenshot can show the old oblique pixels with restored-view HUD
+values and is not a correctly timed endpoint-quality oracle. This scenario has
+no motion samples and does not establish dynamic flicker/blank behavior.
+
+Final control-plane cleanup found no test-owned container, automation, profile,
+temporary server or display process. The manual service remains active with
+lingering enabled. The whole goal remains active; the unsuccessful capacity
+hypothesis and the independent numeric fix are recorded separately.

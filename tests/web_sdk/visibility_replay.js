@@ -97,6 +97,19 @@ void (async()=>{
     }
     report.visibleUv.controlPassed=true
    }
+   if(new URLSearchParams(location.search).get('conservative')==='1') {
+    if(!input.uvBounds)throw Error('Conservative bounds were not staged')
+    const oracle=report.visibleUv
+    report.visibleUv=await window.probeVisibleUv({gl,draw,fence,draws,depth:Number(uvDepth),bounds:input.uvBounds})
+    for(let i=0;i<oracle.levels.length;++i) {
+     const key=c=>[c.id,c.scale,c.x,c.y].join(':')
+     const retained=new Set(report.visibleUv.levels[i].visible.map(key))
+     if(oracle.levels[i].visible.some(c=>!retained.has(key(c))))throw Error('Conservative bounds lost an oracle-visible cell')
+    }
+    report.visibleUv.oracleSuperset=true
+    report.visibleUv.preparation={steps:input.uvBounds.steps,durationMs:input.uvBounds.durationMs}
+    if(input.expected)report.visibleUv.controlPassed=true
+   }
   }
   report.glError=gl.getError();if(report.glError!==gl.NO_ERROR)throw new Error('GL error '+report.glError)
   report.scope='Frozen native target geometry; CW/backface, full viewport, perspective UV cells, depth LEQUAL; excludes coarse coverage, actual textures, camera motion and production partition rounding. Conservative raster queries are diagnostic, not a culling certificate.'

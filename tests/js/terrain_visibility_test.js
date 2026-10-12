@@ -24,6 +24,16 @@ async function verifyTerrainVisibility() {
   const near = {faces: model.faces, blocks: [{...model.blocks[0], minimum: [-.2,-.2,-1.1]}]}
   assert.strictEqual(visibilityBounds(near, draws[0], frame, viewport), null)
 
+  // Float32 operands cancel before projection. A world-sized allowance would
+  // move this near-camera query in front of every occluder, defeating demand
+  // reduction despite an exactly representable relative position.
+  const base = 2 ** 20
+  const cancellation = {faces:model.faces,blocks:[{faces:[0],
+    minimum:[base-.5,base-.5,base+.25],maximum:[base+.5,base+.5,base+.375]}]}
+  const local = visibilityBounds(cancellation,{origin:[-base,-base,-base]},frame,viewport)[0]
+  assert(local[0]>-.52 && local[1]>-.52 && local[2]<.52 && local[3]<.52 && local[4]>.24,
+    'World-coordinate cancellation inflated the conservative query')
+
   // Sample Float32 shader arithmetic at different world magnitudes. Bounds
   // must enclose projected points and place their query depth nearer than all.
   for (const world of [0, 6378000, -6378000]) for (const distance of [2, 100, 1e6]) {

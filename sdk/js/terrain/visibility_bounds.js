@@ -14,13 +14,19 @@ function visibilityBounds(model, draw, frame, viewport) {
   const rectangles = []
   for (const block of model.blocks) {
     const minimum = [Infinity, Infinity, Infinity], maximum = [-Infinity, -Infinity, -Infinity]
-    // Bound roundoff in the relative addition and matrix multiply, including
-    // cancellation. Expanding XY by a pixel also covers raster edge rounding.
+    // The shader adds two Float32 operands before multiplying by the matrix.
+    // Bound that addition by its result's magnitude, not by the world-sized
+    // operands which may cancel. Then bound every matrix product/sum order
+    // (including fused operations). Eight relative rounding allowances exceed
+    // the four-term dot product's error; the addition has its own allowance.
+    // GLSL ES 3.00 sections 4.5.1, 5.9-5.11 define these operations. XY also
+    // expands by a physical pixel to cover raster-edge rounding.
+    const relativeMagnitude = [0, 1, 2].map(axis => Math.max(
+      Math.abs(origin[axis] + block.minimum[axis]), Math.abs(origin[axis] + block.maximum[axis])))
     const error = [0, 1, 2, 3].map(row => {
       let magnitude = Math.abs(matrix[12 + row]) + 1
-      for (let axis = 0; axis < 3; ++axis) magnitude += Math.abs(matrix[axis * 4 + row]) *
-        (Math.abs(origin[axis]) + Math.max(Math.abs(block.minimum[axis]), Math.abs(block.maximum[axis])))
-      return magnitude * 64 * Math.pow(2, -23)
+      for (let axis = 0; axis < 3; ++axis) magnitude += Math.abs(matrix[axis * 4 + row]) * relativeMagnitude[axis]
+      return magnitude * 9 * Math.pow(2, -23)
     })
     for (let corner = 0; corner < 8; ++corner) {
       const p = origin.map((v, axis) => v + (corner & (1 << axis) ? block.maximum[axis] : block.minimum[axis]))

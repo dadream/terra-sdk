@@ -6,10 +6,41 @@ const crypto = require('crypto')
 const { TerraAbi } = require('../adapters/wasm/terra_abi')
 const { instantiateTerraWasmBytes } = require('../adapters/wasm/terra_wasm')
 const { relativeProjectionView, rowMajorToWebGlMatrix } = require('../sdk/js/core/terra_globe_common')
+const {prepareSurface} = require('../sdk/js/terrain/terra_surface_plan')
+const {visibilityCellBounds} = require('../sdk/js/terrain/visibility_cells')
 
 const root = path.resolve(__dirname, '..')
 const array = (value, length) => Array.from({ length }, (_, i) => value[i])
 const encoded = value => Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')
+
+function conservativeBounds(input, draws, depth) {
+  if (!Number.isInteger(depth) || depth < 0 || depth > 2) throw Error('Conservative replay depth must be 0..2')
+  const decoded = (text, Type) => { const b = Buffer.from(text, 'base64'); return new Type(b.buffer.slice(b.byteOffset, b.byteOffset+b.byteLength)) }
+  const s = input.snapshot, indices = decoded(s.indices, Uint16Array)
+  const meshes = new Map(s.meshes.map(m => [m.id, m]))
+  const frame = {cameraPosition: input.camera, projectionView: s.frame ? array(s.frame.projectionView,16) : input.matrix}
+  const viewport = {width:s.budget.physicalWidth,height:s.budget.physicalHeight}
+  const levels = Array.from({length:depth+1}, (_,depth) => ({depth,cells:[]}))
+  const started = Date.now()
+  let steps = 0
+  for (const draw of draws) {
+    const mesh = meshes.get(draw.resourceId)
+    const model = prepareSurface(decoded(mesh.positions,Float32Array),decoded(mesh.uv,Float32Array),indices,draw.firstIndex,draw.indexCount)
+    for (let level=0;level<=depth;++level) {
+      const factor=2**level, base=draw.imageryClipCell ? draw.imageryCellScale : 1
+      for(let y=0;y<factor;++y) for(let x=0;x<factor;++x) {
+        const cell={id:draw.resourceId,scale:base*factor,
+          x:x-(draw.imageryClipCell?draw.imageryCellOffsetX:0)*factor,
+          y:y-(draw.imageryClipCell?draw.imageryCellOffsetY:0)*factor}
+        const work=visibilityCellBounds(model,draw,frame,viewport,cell)
+        let next
+        do { next=work.next();++steps } while(!next.done)
+        levels[level].cells.push({...cell,rectangles:next.value})
+      }
+    }
+  }
+  return {depth,levels,steps,durationMs:Date.now()-started}
+}
 
 function control(tileGpuBytes) {
   const draws = [], meshes = []
@@ -41,7 +72,7 @@ function control(tileGpuBytes) {
 }
 
 async function main() {
-  const [snapshotFile, planFile, destination, wasmFile] = process.argv.slice(2)
+  const [snapshotFile, planFile, destination, wasmFile, boundsDepth] = process.argv.slice(2)
   if (!snapshotFile || !planFile || !destination) {
     throw new Error('Usage: node scripts/build_visibility_replay.js SNAPSHOT PLAN OUTPUT [WASM]')
   }
@@ -98,9 +129,15 @@ async function main() {
     const hash = value => crypto.createHash('sha256').update(value).digest('hex')
     const output = path.resolve(destination)
     fs.mkdirSync(output, { recursive: true })
-    fs.writeFileSync(path.join(output, 'replay.json'), JSON.stringify({ snapshot, draws: plan.draws, sourceDraws: input.draws,
-      camera, matrix, capacities, tileGpuBytes, snapshotSha256: hash(snapshotBytes), wasmSha256: hash(wasm) }))
-    fs.writeFileSync(path.join(output, 'control.json'), JSON.stringify(control(tileGpuBytes)))
+    const replay = { snapshot, draws: plan.draws, sourceDraws: input.draws,
+      camera, matrix, capacities, tileGpuBytes, snapshotSha256: hash(snapshotBytes), wasmSha256: hash(wasm) }
+    const fixture = control(tileGpuBytes)
+    if (boundsDepth !== undefined) {
+      replay.uvBounds = conservativeBounds(replay,input.draws,Number(boundsDepth))
+      fixture.uvBounds = conservativeBounds(fixture,fixture.draws,Number(boundsDepth))
+    }
+    fs.writeFileSync(path.join(output, 'replay.json'), JSON.stringify(replay))
+    fs.writeFileSync(path.join(output, 'control.json'), JSON.stringify(fixture))
     fs.copyFileSync(path.join(root, 'tests/web_sdk/visibility_replay.js'), path.join(output, 'raster.js'))
     fs.copyFileSync(path.join(root, 'tests/web_sdk/visible_uv_replay.js'), path.join(output, 'visible_uv.js'))
     fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8">' +
