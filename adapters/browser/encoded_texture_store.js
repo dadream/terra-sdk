@@ -1,4 +1,5 @@
 const { TextureStore, textureByteSize } = require('../webgl/texture_store')
+const { ImageryGroupAdmission } = require('../../sdk/js/imagery/imagery_group_admission')
 
 // Network completion publishes encoded content. One decode lane feeds the
 // bounded GPU upload batch; each stage holds its pixels through its receipt.
@@ -11,6 +12,8 @@ class EncodedTextureStore extends TextureStore {
     this.inputBytes = 0
     this.inputHighWaterBytes = 0
     this.inputBlocked = new Set()
+    this.groupCapacityBlocked = new Set()
+    this.groupAdmission = new ImageryGroupAdmission(this.cache)
     this.configureDimensions()
   }
 
@@ -43,7 +46,7 @@ class EncodedTextureStore extends TextureStore {
       this.inputBlocked.add(key)
       return null
     }
-    const reservation = this.cache.reserve(key, this.requestBytes())
+    const reservation = this.groupAdmission.take(key) || this.cache.reserve(key, this.requestBytes())
     if (!reservation) return null
     this.inputBytes += size
     this.inputHighWaterBytes = Math.max(this.inputHighWaterBytes, this.inputBytes)
@@ -70,12 +73,17 @@ class EncodedTextureStore extends TextureStore {
   }
 
   schedule(key, tile, priority) {
+    if (this.desired.has(key) && !this.currentRoots.has(key) &&
+        !this.groupAdmission.pending.has(key)) return
     if (!this.inputBlocked.has(key)) super.schedule(key, tile, priority)
   }
 
   assetBytes(asset) {
-    return this.resourceBytes(asset.width, asset.height) + (asset.blob ? asset.blob.size : 0) +
+    const bytes = this.resourceBytes(asset.width, asset.height) + (asset.blob ? asset.blob.size : 0) +
       (asset.image ? asset.width * asset.height * 4 : 0)
+    // Fetch assembly is finished, so refund its excess envelope but retain the
+    // next decode's pixels. Other producers cannot take that destination.
+    return asset.blob && !asset.image ? bytes + asset.width * asset.height * 4 : bytes
   }
 
   validateImage(image, tileSize) {
@@ -158,7 +166,8 @@ class EncodedTextureStore extends TextureStore {
     const asset = entry.value
     if (asset.image) return true
     if (this.preparing || !asset.blob ||
-        !this.cache.resize(key, this.assetBytes(asset) + asset.width * asset.height * 4, entry)) return false
+        !this.cache.resize(key, Math.max(entry.byteSize,
+          this.resourceBytes(asset.width, asset.height) + asset.blob.size + asset.width * asset.height * 4), entry)) return false
     const release = this.cache.retain(key), generation = this.generation
     const task = {key, entry, release, cancelled: false, ready: false}
     this.preparing = task
@@ -245,6 +254,45 @@ class EncodedTextureStore extends TextureStore {
       })
     }
     super.scheduleFrontier()
+    const producing = this.inputBytes > 0 || this.cache.reservations.size > 0
+    if (!producing) this.groupCapacityBlocked.forEach(key => super.requestBlocked(key))
+    // Another admitted group owns a complete production path and will refund
+    // its headroom. Waiting for that receipt must not coarsen the display.
+    if (producing && !this.admissionBlocked.size) this.blockedByCapacity = false
+  }
+
+  refreshProtection() {
+    super.refreshProtection()
+    this.groupCapacityBlocked.clear()
+    const wanted = new Set(this.currentRoots.keys())
+    // Coarse roots progress independently. Reserve them before detail can use
+    // the remaining capacity, without making all roots a publication barrier.
+    this.currentRoots.forEach((tile, key) => {
+      if (!this.cache.has(key) && !this.failed.has(key)) {
+        this.groupAdmission.admit(new Map([[key, tile]]), this.requestBytes(), this.failed)
+      }
+    })
+    for (const group of this.frontierGroups()) {
+      if (group.parentKey === null || !this.transitionGroupParents.has(group.parentKey)) continue
+      if (!this.groupAdmission.admit(group.allChildren, this.requestBytes(), this.failed)) {
+        group.children.forEach((tile, key) => this.groupCapacityBlocked.add(key))
+        this.transitionGroupParents.delete(group.parentKey)
+        this.transitionReserved -= group.groupSize
+        group.allChildren.forEach((tile, key) => {
+          if (this.stagedKeys.delete(key) && !this.presentationKeys.has(key) && !this.currentRoots.has(key)) {
+            this.protectedKeys.delete(key)
+          }
+        })
+        continue
+      }
+      group.allChildren.forEach((tile, key) => {
+        wanted.add(key)
+        // Protection must precede cache insertion: unrelated resource
+        // admission can run before the next availability/advance callback.
+        this.protectedKeys.add(key)
+      })
+    }
+    this.groupAdmission.retain(wanted, this.scheduler.queued)
   }
 
   restoreContext() {
@@ -258,9 +306,16 @@ class EncodedTextureStore extends TextureStore {
     super.restoreContext()
   }
 
+  setPaused(paused) {
+    if (paused) this.groupAdmission.retain(new Set(), this.scheduler.queued)
+    super.setPaused(paused)
+  }
+
   clear() {
     this.recovering = false
     this.inputBlocked.clear()
+    this.groupCapacityBlocked.clear()
+    this.groupAdmission.retain(new Set(), this.scheduler.queued)
     if (this.preparing) {
       this.preparing.cancelled = true
       if (this.preparing.ready) this.finishPreparation(this.preparing)

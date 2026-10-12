@@ -1313,3 +1313,44 @@ checks do not execute. No memory, quality or deadline threshold was relaxed.
 Wasm remains 187,556 bytes / ABI 20; the minified core is 524,242/524,288 bytes.
 Evidence: `viewer_verify_output/source_uv_20261012/`. P0–P4 and overall industrial
 navigation acceptance remain incomplete.
+
+### Atomic browser imagery production groups (ABI 20 / Worker v17 unchanged)
+
+Browser imagery now reserves every missing destination of an eligible visible
+sibling group before the first fetch. Existing GPU content is reused at its
+measured size, and a rejected group neither starts partial I/O nor partially
+evicts the cache. Independent roots retain first priority. Delayed retries use
+the same group admission. Queued credits are released on pause/source change;
+running fetch, decode and upload keep their charges until actual completion.
+Following groups wait for admitted production to finish without triggering
+capacity-driven display coarsening; a persistent refusal after that work ends
+still enters the existing capacity recovery path.
+
+Completed body assembly refunds its excess credit while retaining the next
+decode's pixel destination, so competing allocations cannot strand decoding
+after download. That headroom remains through the GPU receipt. Successful
+upload still drops the Blob/pixels and retains only the GPU image. The existing
+aggregate encoded input and decoded overlap bounds remain enforced. Cache byte
+statistics include unspent production headroom during preparation.
+
+This is conservative production admission, not minimum-byte target planning:
+each unstarted group member holds a full envelope, and the fixed entry/transition
+policy remains. Shared pipeline workspace and joint terrain/UV/imagery/display
+admission are still required. The portable group module is currently consumed
+by the browser encoded adapter; Mini Program behavior is unchanged. The full
+P0–P4 objective remains active.
+
+Final validation: warning-free desktop/native baseline and native/Wasm parity,
+source and exact compressed group contracts, installed package consumers and
+26 planar checks pass. Final Web remains 144/146 with a 256KiB second-lap heap
+peak increase and dependent completion failure; later checks do not execute.
+Final local flight/roam reach 1.0904/1.2246px in 2.31/4.99s after motion, following
+21.91/10.44s preparation. Oblique still fails at 30.09s preparation with a
+214-image/1.8393px plan. Sampled coverage does not prove per-frame continuity;
+network/cache variation does not establish performance improvement. Retired
+mesh ownership and all remaining industrial requirements are still open.
+
+The deployed local service uses the final browser source, unchanged Worker v17
+and 187,556-byte ABI20 Wasm. Core remains 524,242 bytes under the unchanged
+524,288-byte limit. Evidence: `viewer_verify_output/imagery_groups_20261012/`.
+Test-owned traffic and automation are closed; no server-49 deployment occurs.

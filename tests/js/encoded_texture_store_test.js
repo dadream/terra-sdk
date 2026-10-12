@@ -57,7 +57,7 @@ async function main() {
     return store
   }
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, key = '0/0/0/0'
-  const gpu = textureByteSize(16,16), resident = gpu + 100
+  const gpu = textureByteSize(16,16)
   try {
     const store = makeStore()
     store.sync([{texture: tile}], [])
@@ -65,7 +65,12 @@ async function main() {
     assert.strictEqual(decodes.length, 0, 'Network completion decoded without an upload consumer')
     const entry = store.cache.entries.get(key)
     assert(entry && entry.value.blob)
-    assert.strictEqual(entry.byteSize, resident)
+    const decodedEnvelope = gpu + 100 + 1024
+    assert.strictEqual(entry.byteSize, decodedEnvelope, 'Fetch completion refunded the pending decode/upload envelope')
+    assert(entry.byteSize < store.requestBytes(), 'Completed body assembly retained unnecessary peak credit')
+    const competitor = store.renderer.resourceLedger.reserve('competing-producer',
+      store.renderer.resourceLedger.maximumBytes - store.renderer.resourceLedger.bytes)
+    assert(competitor)
     store.prepareUploads(); await tick()
     for (let i = 0; i < 5; ++i) store.prepareUploads()
     assert.strictEqual(decodes.length, 1, 'Preparation started more than one decode without a GPU consumer')
@@ -73,10 +78,11 @@ async function main() {
     for (let i = 0; i < 5; ++i) store.prepareUploads()
     assert.strictEqual(uploads.length, 0, 'CPU preparation submitted a GPU upload')
     assert.strictEqual(decodes.length, 0, 'A ready image failed to hold the decode slot')
-    assert.strictEqual(entry.byteSize, resident + 1024)
+    assert.strictEqual(entry.byteSize, decodedEnvelope, 'Decode required a second capacity admission')
     store.processUploads(Infinity)
     assert.strictEqual(entry.value.image.closed, 0, 'CPU pixels were freed before GPU completion')
     uploads.shift().commit({id: 1})
+    competitor.release()
     assert.strictEqual(entry.value.image, null)
     assert.strictEqual(entry.byteSize, gpu)
     assert.strictEqual(entry.value.blob, null)
@@ -198,7 +204,7 @@ async function main() {
     const tiles = Array.from({length: 8}, (_,column) => ({level: 2, matrix: 3, row: 0, column}))
     backlog.sync(tiles.map(texture => ({texture})), [])
     for (let i = 0; i < 30 && backlog.cache.entries.size < 8; ++i) await tick()
-    assert.strictEqual(backlog.cache.entries.size, 8, 'The network queue did not fill independently')
+    assert.strictEqual(backlog.cache.entries.size, 8, 'Completed assembly credit did not advance the remaining requests')
     assert.strictEqual(decodes.length, 0)
     backlog.processUploads(Infinity); await tick(); await completeDecode(); backlog.processUploads(Infinity)
     await tick(); await completeDecode()
@@ -206,9 +212,8 @@ async function main() {
     assert.strictEqual(decodes.length, 0, 'An upload stall decoded the remaining backlog')
     assert.strictEqual(backlog.stats().decodedBytes, 2048)
     assert.strictEqual(uploads.length, 1)
-    for (let i = 0; i < 8; ++i) {
-      assert.strictEqual(uploads.length, 1)
-      uploads.shift().commit({id: 20+i})
+    for (let i = 0; i < 80 && tiles.some(tile => !backlog.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))); ++i) {
+      if (uploads.length) uploads.shift().commit({id: 20+i})
       backlog.processUploads(Infinity); await tick()
       if (decodes.length) await completeDecode()
       assert(backlog.stats().decodedBytes <= 2048, 'Decode/upload overlap exceeded its bound')
@@ -216,6 +221,74 @@ async function main() {
     assert(tiles.every(tile => backlog.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))))
     assert.strictEqual(backlog.stats().decodedBytes, 0)
     backlog.destroy()
+
+    // A visible sibling group needs all destinations before its first fetch.
+    // One byte owned by another producer must reject the group atomically.
+    const grouped = makeStore()
+    grouped.prefetchAncestors = true
+    grouped.cache.maximumEntries = grouped.requestedMaximumEntries = 32
+    const completeBytes = gpu + 4 * grouped.requestBytes()
+    grouped.cache.maximumBytes = grouped.requestedMaximumBytes = completeBytes
+    grouped.renderer.resourceLedger.setLimit(completeBytes)
+    grouped.cache.set(key, {texture: {}, image: null, width: 16, height: 16}, gpu)
+    grouped.renderer.presentedTextures.set(key, tile)
+    const siblings = Array.from({length: 4}, (_,i) => ({level: 2, matrix: 2, row: i >> 1, column: i & 1}))
+    const interference = grouped.renderer.resourceLedger.reserve('other-owner', 1)
+    const beforeGroup = requests
+    grouped.sync(siblings.map(texture => ({texture})), [])
+    grouped.schedule('2/2/0/0', siblings[0], 1) // A delayed retry cannot bypass group admission.
+    await tick(); await tick()
+    assert.strictEqual(requests, beforeGroup, 'A partial sibling group began doomed I/O')
+    assert.strictEqual(grouped.cache.reservedBytes, 0, 'Rejected group leaked reservations')
+    assert(grouped.gpuReady(key), 'Rejected replacement lost its displayed ancestor')
+    assert(grouped.blockedByCapacity)
+    assert(grouped.stats().admissionBlocked, 'Group refusal was hidden from display capacity recovery')
+    interference.release()
+    grouped.advance()
+    assert.strictEqual(grouped.cache.bytes + grouped.cache.reservedBytes, completeBytes,
+      'First fetch was not backed by every sibling destination')
+    assert(siblings.every(tile => grouped.protectedKeys.has([tile.level,tile.matrix,tile.row,tile.column].join('/'))),
+      'Admitted destinations were reclaimable between insertion and the next availability callback')
+    for (let i = 0; i < 80 && siblings.some(tile => !grouped.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))); ++i) {
+      grouped.processUploads(Infinity); await tick()
+      if (decodes.length) await completeDecode()
+      if (uploads.length) uploads.shift().commit({id: 700+i})
+    }
+    assert(siblings.every(tile => grouped.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))))
+    assert.strictEqual(requests - beforeGroup, 4)
+    assert.strictEqual(grouped.groupAdmission.pending.size, 0)
+    assert.strictEqual(grouped.cache.reservedBytes, 0)
+    assert.strictEqual(grouped.renderer.resourceLedger.highWaterBytes, completeBytes)
+    grouped.destroy()
+
+    const queuedGroup = makeStore()
+    queuedGroup.prefetchAncestors = true
+    queuedGroup.cache.maximumEntries = queuedGroup.requestedMaximumEntries = 32
+    queuedGroup.cache.maximumBytes = queuedGroup.requestedMaximumBytes = completeBytes
+    queuedGroup.renderer.resourceLedger.setLimit(completeBytes)
+    queuedGroup.cache.set(key, {texture: {}, image: null, width: 16, height: 16}, gpu)
+    queuedGroup.transitionReserveEntries = 8
+    let finishGroupFetch
+    queuedGroup.renderer.options.fetchTextures = () => new Promise(resolve => { finishGroupFetch = () => resolve(response()) })
+    queuedGroup.sync(siblings.concat(siblings.map(tile => ({...tile, column: tile.column + 2})))
+      .map(texture => ({texture})), [])
+    await tick()
+    assert.strictEqual(queuedGroup.groupAdmission.pending.size, 3)
+    assert.strictEqual(queuedGroup.groupCapacityBlocked.size, 4)
+    assert.strictEqual(queuedGroup.admissionBlocked.size, 0,
+      'An admitted group still producing caused capacity-driven display coarsening')
+    assert.strictEqual(queuedGroup.blockedByCapacity, false,
+      'Waiting for an admitted group was reported as permanent capacity failure')
+    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, completeBytes)
+    queuedGroup.setPaused(true)
+    assert.strictEqual(queuedGroup.groupAdmission.pending.size, 0)
+    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, gpu + queuedGroup.requestBytes(),
+      'Pause failed to distinguish queued and actually running group production')
+    queuedGroup.setSource(() => 'https://replacement.invalid', [])
+    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, queuedGroup.requestBytes())
+    finishGroupFetch(); await tick(); await tick()
+    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, 0)
+    queuedGroup.destroy()
 
     // Saturate the input window with slow GPU receipts. Network concurrency
     // and an otherwise roomy cache must not bypass the aggregate byte limit.

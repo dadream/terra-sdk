@@ -5564,3 +5564,90 @@ proofs. Per-frame pixel continuity remains unproven. The final control-plane
 cleanup finds no test-owned browsers, contexts, automation, profiles, temporary
 servers or containers. The linger-enabled manual service remains running; server
 49 is unchanged. Full P0–P4 completion is not claimed.
+
+## Atomic browser imagery production groups (2026-10-12)
+
+`transitionReserved` previously constrained a number of tiles, not their actual
+production destinations. Requests acquired cache/shared-ledger credit one at a
+time, allowing an incomplete sibling group to occupy capacity without space for
+its remaining members. Download completion also refunded the decode headroom;
+a different producer could consume that space before the decode lane advanced.
+
+`sdk/js/imagery/imagery_group_admission.js` now uses the cache's atomic batch
+reservation for all missing members. Resident and already-producing members
+reuse their actual charges and are protected during victim selection. A refusal
+does not partially evict the cache or start any member. Unstarted reservations
+belong to this group owner; taking one transfers it to the request, which keeps
+it until actual completion. Removing queued work, pausing and changing sources
+cancel only untaken reservations. Repeated admission of an existing group does
+not create zero-byte leases or resource wake loops.
+
+The browser encoded store integrates this contract before frontier scheduling.
+Roots reserve independently before detail groups; unrelated root readiness does
+not become a display barrier. Delayed retries cannot bypass group admission.
+Capacity refusal remains visible to the existing display recovery path once
+there is no admitted imagery production left to advance. While requests or
+encoded/decode/upload inputs still own credit, a following group's refusal is
+temporary backpressure; it must not trigger capacity-driven display coarsening.
+Each
+new member retains its next-stage production envelope. Completed fetch assembly
+refunds excess input credit, but retains GPU + measured Blob + decoded pixels.
+Decoding therefore needs no new credit, even if another producer takes all
+remaining capacity. Only the successful GPU receipt refunds that envelope to
+GPU-only residency. Cache charges include not-yet-decoded pixel headroom while
+an image is being prepared, not just the currently allocated Blob and pixels.
+
+This is deliberately conservative: a 256px destination reserves 349,524 GPU
+bytes plus 1,048,576 input/assembly bytes. That input allowance also bounds one
+encoded body plus its decoded pixels; completed assembly can safely shrink the
+envelope to that measured Blob and known destination without a second admission.
+All actual inputs still share the separate 2MiB activity window; accepted upload
+plus next decode still stay within 512KiB of decoded pixels. Multiple unstarted
+members reserve separate envelopes, so this is not the minimal shared-pipeline
+cost. The next admission work must combine a group's GPU destinations with one
+shared pipeline workspace and the geometry/UV/old-display transaction. Fixed
+target counts and transition ratios remain unchanged. Only the browser encoded
+path currently consumes this portable module; Mini Program image production is
+unchanged. ABI 20 and Worker v17 are unchanged.
+
+Deterministic tests reject a four-child group when one byte of its needed
+capacity belongs to another owner, then admit all four before the first fetch
+after that owner releases. A competing producer consumes all remaining shared
+capacity after fetch, while the admitted image still decodes and uploads. The
+tests also verify ready-child reuse, atomic eviction refusal, delayed retry,
+pause/source cancellation with a late fetch, waiting for a preceding admitted
+group without display coarsening, and no early in-flight refund.
+Source and exact distributed modules run the same contracts.
+
+Final evidence is in `viewer_verify_output/imagery_groups_20261012/` (the
+`before_wait_classification/` archive is intermediate, not final validation).
+The warning-free CMake/desktop baseline, native/Wasm parity and reproducibility,
+source and exact minified contracts, installed consumers and all 26 planar
+checks pass. After the final wait-classification change, the affected compressed
+contracts and full browser gate were run again against the final modules.
+Web records 144/146: the second navigation lap still increases the Wasm heap
+peak by 262,144 bytes (256KiB); the plateau and dependent completion checks fail
+and subsequent harness checks do not execute. Core size remains 524,242/524,288
+bytes; Wasm remains 187,556 bytes with the unchanged ABI 20 hash. No budget,
+quality, package-size or timeout requirement was relaxed.
+
+The final local flight/roam runs prepare in 21.91/10.44s and settle after motion
+in 2.31/4.99s, reaching 1.0904/1.2246px endpoint error. Sampled blank/missing
+coverage is zero; settled encoded/decoded inputs are zero. Retired host mesh
+charges remain 18,661,500/17,374,500 bytes, so these results do not establish
+long-term ownership stability. Oblique fails at 30.09s preparation before motion:
+214 planned images reach 1.8393px, actual display maximum error is not yet finite,
+and imagery/quality/GPU/frame work remains. UV queues are empty in that sample,
+but this is not evidence of complete scene convergence. Its ledger is
+166,028,760/176,160,768 bytes, including 5,405,400 retired bytes; actual inputs
+are 1,560,787 bytes and decoded overlap is 524,288 bytes. All three runs stay
+within the 2MiB input bound. Terrain HTTP error counts are 3/14/57; imagery
+errors are zero. These live/cache observations are not a controlled performance
+comparison, per-frame flicker proof or target-device acceptance.
+
+Local 18766 browser/Worker/Wasm assets match the final sources. The manual
+linger-enabled service remains running; bounded checks leave no test-owned
+browsers, profiles, automation or temporary services. Server 49 is unchanged.
+Local visible-UV demand, minimum shared-pipeline byte planning, joint geometry/
+UV/imagery/display admission, retirement and heap stability, API and industrial
+P0–P4 acceptance remain required work.
