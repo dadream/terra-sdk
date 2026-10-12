@@ -3,6 +3,9 @@ const {PartitionGroups} = require('../../adapters/webgl/partition_groups')
 const {PartitionPublication} = require('../../adapters/webgl/partition_publication')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
+const {ImageryGroupAdmission} = require('../../sdk/js/imagery/imagery_group_admission')
+const {imageryMembers} = require('../../adapters/webgl/imagery_candidate')
 const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -123,6 +126,39 @@ async function main() {
   late.tasks[0].finish(); await tick()
   assert.strictEqual(late.groups.current, null)
   late.close()
+  // Terrain anchored directly at a demanded image needs no new UV output.
+  // Its admitted image destinations may overlap the next group's production;
+  // a metadata-only UV lane must not serialize unrelated network/GPU receipts.
+  const direct = fixture(1000), d = direct.r, store = d.textures
+  Object.assign(d, {current: {draws: []}, renderDraws: [], partitionUploads: [], presentation: new ImageryPresentation(),
+    presentedTextures: new Map(), presentationBridges: []})
+  Object.assign(store, {desired: new Map(), targetDesired: new Map(), currentRoots: new Map(),
+    availableKeys: new Set(), failed: new Set(), resourceGroups: () => [], requiresResident: () => true,
+    directTargets: true, generation: 1, admissionBlocked: new Set()})
+  const admission = new ImageryGroupAdmission(store.cache)
+  store.releasePreparedGroup = children => children.forEach((_, id) => {
+    const pending = admission.take(id); if (pending) pending.cancel()
+  })
+  for (let column = 0; column < 2; ++column) {
+    const tile = {level: 1, matrix: 1, row: 0, column}, children = new Map([[key(tile), tile]])
+    store.desired.set(key(tile), tile)
+    assert.strictEqual(direct.groups.prepareImagery(children,
+      outputs => admission.admit(children, 20, store.failed, null, 0, outputs)), 'waiting')
+    await tick()
+    assert(!direct.groups.current || direct.groups.complete(), 'A group without new UV output waited for image upload')
+    assert.strictEqual(store.cache.reservedBytes, 20 * (column + 1),
+      'Releasing the UV lane cancelled still-owned image destinations')
+  }
+  const region = new Map([['1/1/0/0', {level: 1, matrix: 1, row: 0, column: 0}]])
+  const sources = [0,1].map(column => ({geometryKey: column, texture: {level: 0, matrix: 0, row: 0, column}}))
+  const footprint = {future: region, members: imageryMembers(sources, region), draws: sources}
+  d.renderDraws = [sources[0], {...sources[1], geometryKey: 'unrelated-successor'}]
+  assert(direct.groups.sameFootprint(footprint), 'An unrelated mesh replacement cancelled local UV preparation')
+  d.renderDraws = [{...sources[0], geometryKey: 'participating-successor'}, sources[1]]
+  assert(!direct.groups.sameFootprint(footprint), 'A new participating mesh reused another footprint cost')
+  direct.groups.release()
+  assert.strictEqual(store.cache.reservedBytes, 40)
+  admission.retain(new Set(), new Map()); direct.close()
   console.log('Complete UV groups, shared workspace, independent admission and late cancellation passed')
 }
 

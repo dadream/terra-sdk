@@ -63,6 +63,16 @@ async function main() {
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, key = '0/0/0/0'
   const gpu = textureByteSize(16,16)
   try {
+    const extending = makeStore(), sibling = {level: 0, matrix: 0, row: 0, column: 1}
+    assert(extending.admitGroup(new Map([[key, tile]])))
+    extending.requestGroups.set(key, new Map([[key, tile], ['0/0/0/1', sibling]]))
+    const ownedInput = extending.reserveRequest(key)
+    assert(ownedInput)
+    assert(!extending.cache.reservations.has('0/0/0/1'),
+      'An already admitted input funded a new sibling without preparing its display footprint')
+    ownedInput.cancel(); extending.destroy()
+    assert.strictEqual(extending.renderer.resourceLedger.bytes, 0)
+
     const coverage = globalCoverageTextureTiles({kind:'global-geodetic', maximum_level:17,
       matrix_level_offset:0, level_zero_columns:2, level_zero_rows:1})
     const capacityStore = makeStore({maximumEntries:0, maximumBytes:96*1024*1024,

@@ -6306,3 +6306,93 @@ behind a subpixel opening and is rejected by the new fixture.
 Evidence and cleanup are under `viewer_verify_output/retained_display_20261013/`.
 Only local18766 receives this development increment; server49 is unchanged.
 Industrial release and the full thread objective remain incomplete.
+
+### Imagery replacement admission before network production
+
+The browser encoded-image path now prepares a complete prospective display
+footprint before starting a new detail-image group. `imagery_draws.js` contains
+one canonical cell-cut calculation shared by real display and
+`imagery_candidate.js`. The candidate uses a private presentation and a metadata
+view of the requested siblings as ready; it neither inserts fake cache assets
+nor changes submitted blends. It includes every affected mesh's complete UV
+footprint, including unchanged resident cells. Existing whole-mesh publication
+and world-cell blending guards remain in force.
+
+`PartitionGroups` borrows those immutable meshes and existing images while the
+single cooperative pricing lane measures missing UV output. The image cache's
+batch admission then reserves missing GPU images, the encoded/decode workspace,
+all missing UV destinations and at least the largest serial UV input together.
+It also protects existing required UV allocations. A failed shared-ledger
+transaction starts no network request and leaves no partial image reservation.
+The same ledger already includes terrain copies, display attachments and old
+submitted resources; they are not credited as if a future replacement had
+already released them. Local imagery and UV limits still apply independently.
+
+Production, prepared ownership and display adoption are distinct lifetimes:
+
+- A producing group owns unclaimed destinations and a reusable UV workspace.
+  Its arrays and GPU uploads keep their existing completion receipts.
+- Once every UV destination is GPU-ready, a prepared ticket retains its mesh,
+  image and UV dependencies while the production lane and its unused workspace
+  can serve another group. This allows image I/O to overlap later UV preparation.
+  A group with no UV dependency needs no such ticket; its image reservations
+  remain owned by the image cache after releasing the preparation lane.
+- A ready ticket is consumed only when its images are GPU-ready and display
+  preparation adopts a complete footprint for every participating visible mesh.
+  The submitted partition cut then protects the resources. An incomplete mesh
+  continues displaying its previous complete cut.
+
+Source generation, immutable mesh membership, actual ownership and remaining
+image demand validate preparation. A repeated compatible imagery plan does not
+cancel it. Pause/reset and obsolete work cancel unstarted image promises, but
+in-flight pricing, input, decoded pixels and GPU work remain charged through
+real completion. Adding a newly visible sibling cannot piggyback on an existing
+input's reservation: that input may grow only its own workspace, while the new
+sibling requires a separately priced complete footprint.
+
+This changes production admission, not the native selection ceiling. The
+planner's local texture count still does not establish whole-scene feasibility
+under the shared memory limit. Conservative local visibility, the complete
+steady working set and product-level flight/oblique acceptance remain open.
+The Canvas/HTMLImage path also retains its existing production strategy; this
+increment does not claim that all platform adapters now share encoded-image
+lifetime or admission semantics.
+
+The deterministic renderer contract exercises one-byte refusal, old-display
+retention, serial completion under competing allocations, compatible plan
+refresh, pause cancellation, ready-UV ownership independent of image arrival,
+and final teardown. Independent contracts cover UV-free group overlap and a
+new sibling arriving after an input was already admitted. These run against
+source and the actual standard-compressed package. Intermediate live evidence
+exposed an unnecessary group-wide upload barrier; those failed traces remain
+under `viewer_verify_output/imagery_output_20261013/after/` and `final/`.
+The implementation now retains prepared ownership separately instead of
+serializing the next producer on that image completion.
+
+Final verification of this increment records a passing desktop/native/Wasm
+baseline and source/compressed ownership contracts, zero compiler warnings, and
+26 passing planar checks. The final full Web gate stops at 162/164 checks:
+fixed-warmup measured heap peaks are 29,425,664 and 29,491,200 bytes. Its later
+public navigation checks are not executed. The earlier `web_complete` run
+reached flight but failed settlement, and `web_overlap` independently failed
+heap plateau; none is a substitute for a passing final gate.
+
+Separate local Tianditu checks under `verified/` complete roam with 17.298s
+preparation, 3.431s settlement and 1.2246px displayed error. Flight and oblique
+fail preparation at 30.09s/30.12s and never enter motion. Flight's planned error
+is 1.2282px but its display remains at 300.8766px; its screenshot visibly retains
+coarse areas. Oblique plans 1.6086px and has unresolved displayed precision.
+Their shared payloads are 176,071,600/176,085,918 bytes against 176,160,768;
+neither exceeds the ledger, but that does not prove timely completion. Flight
+had passed the preceding increment's same-named live check and fails this one;
+the network and intermediate working sets are not controlled, so this is a
+failed current acceptance, not a quantified causal performance comparison.
+Zero motion blank/missing counters in the failed preparations are not evidence
+of continuous rendering: those trajectories did not start.
+
+The final core is 542,249 bytes, advisory under the size policy. ABI20 Wasm is
+189,938 bytes with unchanged hash. This milestone establishes joint production
+ownership but does not close whole-scene planning feasibility, cold-start
+convergence, Canvas/HTMLImage parity or heap plateau. Industrial acceptance and
+the full architecture objective remain incomplete. Only the local18766 service
+is updated; the bounded test clients are closed after verification.

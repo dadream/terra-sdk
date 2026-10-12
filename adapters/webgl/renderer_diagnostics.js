@@ -140,6 +140,7 @@ function rendererStats(renderer, exactTimings) {
         submitted: replacement.committed.size
       } : null,
       partitions: {
+        preparedGroups: renderer.partitionGroups.prepared.size,
         queuedCells: renderer.partitionQueue.reduce((n, job) => n + job.cells.length, 0),
         oldestQueuedMs: renderer.partitionQueue.reduce((n, job) => job.cells.reduce((age, cell) =>
           Math.max(age, monotonicNow() - cell.queuedAt), n), 0),
@@ -147,6 +148,8 @@ function rendererStats(renderer, exactTimings) {
         uploading: renderer.partitionUploads.length,
         group: renderer.partitionGroups.current ? {
           planning: !!renderer.partitionGroups.current.task,
+          imageryPreparation: !!renderer.partitionGroups.current.future,
+          imageCount: renderer.partitionGroups.current.future ? renderer.partitionGroups.current.future.size : 0,
           meshes: renderer.partitionGroups.current.rows.size,
           remainingCells: renderer.partitionGroups.current.pending.size
         } : null

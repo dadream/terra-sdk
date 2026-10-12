@@ -27,6 +27,35 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Joint Imagery/UV Production Increment (2026-10-13)
+
+The browser encoded-image path prices the complete prospective UV footprint
+before network I/O and admits image destinations, image workspace, UV outputs
+and serial UV workspace in one shared-ledger transaction. Ready UV ownership
+is separate from the producer lane so downloads can overlap later preparation.
+Actual display still requires complete mesh footprints. Compatible demand and
+unrelated mesh changes keep preparation; cancellation retains running payloads
+through their real receipts. Canvas/HTMLImage production is not migrated by
+this increment, and the native planner's whole-scene capacity remains open.
+
+Desktop/Native/Wasm, source and standard-compressed contracts pass without
+compiler warnings; planar Web passes 26 checks. The final full Web gate fails
+at the strict heap plateau: measured peaks are 29,425,664 and 29,491,200 bytes
+following the fixed warmup. It records 162/164 checks and does not reach the
+later public navigation scenarios. An earlier intermediate run reached those
+scenarios but failed flight; it is separate evidence, not a passing substitute.
+Core package size is 542,249 bytes (advisory); ABI20 Wasm remains 189,938 bytes
+with unchanged reproducible hash. Evidence and failed intermediate runs are in
+`viewer_verify_output/imagery_output_20261013/`. This is a development increment,
+not industrial release acceptance. Deployment remains local18766 only.
+
+Final separate Tianditu checks complete roam (17.298s preparation, 3.431s
+settlement, 1.2246px). Flight and oblique fail preparation at 30.09s and 30.12s;
+they never enter motion. Flight still shows coarse areas at 300.8766px despite
+1.2282px planned precision. The prior live flight pass is not retained as a
+current pass, and these uncontrolled network runs do not quantify a speedup.
+See `verified/` and `navigation-summary.json` in the evidence directory.
+
 ## Retained Display Observation Increment (2026-10-13)
 
 The browser renderer retains the display's multisample depth/stencil attachments

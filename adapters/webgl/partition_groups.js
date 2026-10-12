@@ -3,12 +3,16 @@ const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
 const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {imageryCandidate, imageryMembers} = require('./imagery_candidate')
 
 // Price the entire publication dependency before producing its first array.
 // Only one group owns unclaimed output credit; the renderer still produces and
 // uploads small batches. Existing images/meshes are borrowed, never recharged.
 class PartitionGroups {
-  constructor(renderer) { this.renderer = renderer; this.current = null }
+  constructor(renderer) {
+    this.renderer = renderer; this.current = null
+    this.refused = new Map(); this.prepared = new Map()
+  }
 
   valid(group) {
     const r = this.renderer
@@ -18,10 +22,101 @@ class PartitionGroups {
         (!group.demand || row.cells.every(cell => r.partitionPublication.wanted(row.geometry.key, cell.key)) &&
           (r.partitionPublication.meshes.get(row.geometry.key) || []).every(draw => !draw.imageryClipCell ||
             group.required.has(row.geometry.key + ':' + key(draw.texture))))) &&
-      group.images.every(([id, entry]) => r.textures.cache.entries.get(id) === entry)
+      group.images.every(([id, entry]) => r.textures.cache.entries.get(id) === entry) &&
+      (!group.future || group.source === r.textures.generation &&
+        this.sameFootprint(group) &&
+        Array.from(group.future.keys()).every(id => r.textures.desired.has(id) && !r.textures.failed.has(id)))
+  }
+
+  sameFootprint(group) {
+    const draws = this.renderer.renderDraws
+    if (group.draws === draws) return true
+    const members = imageryMembers(draws, group.future)
+    if (members.size !== group.members.size || Array.from(members).some(id => !group.members.has(id))) return false
+    group.draws = draws
+    return true
+  }
+
+  complete(group = this.current) {
+    return group && !group.task && !group.pending.size && (!group.future ||
+      !group.required.size || group.published)
+  }
+
+  admissionKey() {
+    const r = this.renderer
+    return [r.resourceLedger.availabilityRevision, r.partitionAdmissionRevision || 0,
+      r.partitionCapacityBytes, r.cameraVersion, r.textures.generation].join(':')
+  }
+
+  // Synchronous request admission waits for a bounded asynchronous UV price.
+  // Only this lane can promise an unclaimed footprint. A later input borrows
+  // its already-funded image destination and the shared serial workspace.
+  prepareImagery(children, reserve) {
+    const r = this.renderer, store = r.textures
+    this.refresh()
+    children = new Map(Array.from(children).filter(([id]) => !store.failed.has(id)))
+    if (Array.from(children).some(([id, tile]) => !tile || !store.desired.has(id))) return 'waiting'
+    const name = Array.from(children.keys()).sort().join('|')
+    if (this.prepared.has(name)) return 'ready'
+    if (this.current) {
+      if (this.current.futureName === name) return this.current.pool ? 'ready' : 'waiting'
+      if (this.complete()) this.release()
+      else return 'waiting'
+    }
+    if (this.refused.get(name) === this.admissionKey()) return 'blocked'
+    if (!r.current || r.meshOutputPlan || r.partitionActive || r.partitionUploads.length ||
+        r.displaySurface && r.displaySurface.current !== r.current) return 'waiting'
+    const draws = imageryCandidate(r, children)
+    if (draws.some(draw => !r.geometry.entries.has(draw.geometryKey) ||
+        draw.imageryTarget && !children.has(key(draw.imageryTarget)) && !store.gpuReady(key(draw.imageryTarget)))) return 'waiting'
+    const group = this.current = {rows: new Map(), required: new Set(), pending: new Map(), images: [],
+      releases: [], generation: r.partitionGeneration, demand: false, task: null,
+      future: new Map(children), futureName: name, source: store.generation, reserve,
+      draws: r.renderDraws, members: imageryMembers(r.renderDraws, children)}
+    const imageIds = new Set()
+    for (const draw of draws) {
+      const id = draw.geometryKey
+      if (!group.rows.has(id)) {
+        const owner = r.geometry.entries.get(id)
+        group.rows.set(id, {geometry: owner.value, owner, partitions: owner.value.partitions, cells: []})
+        group.releases.push(r.geometry.retain(id), holdMeshes([owner.value.resource]))
+      }
+      if (draw.imageryClipCell) {
+        const cell = r.partitionCell(draw), label = id + ':' + cell.key
+        if (!group.required.has(label)) group.rows.get(id).cells.push(cell)
+        group.required.add(label)
+      }
+      if (draw.imageryTarget && !children.has(key(draw.imageryTarget))) imageIds.add(key(draw.imageryTarget))
+    }
+    for (const id of imageIds) {
+      group.images.push([id, store.cache.entries.get(id)])
+      group.releases.push(store.cache.retain(id))
+    }
+    group.task = {cancel() {}}
+    this.price(group).catch(error => {
+      if (this.valid(group)) r.onDiagnostic('partition_prepare_failed', {message: error.message || String(error)})
+    }).finally(() => {
+      group.task = null
+      if (!group.pool || !this.valid(group)) {
+        const blocked = this.valid(group)
+        this.release()
+        if (blocked) this.refused.set(name, this.admissionKey())
+      } else this.refresh()
+      this.wakeImagery()
+      if (!r.destroyed && !r.paused && !r.contextLost) r.requestResources()
+    })
+    return 'waiting'
+  }
+
+  wakeImagery() {
+    const store = this.renderer.textures
+    if (!store.preparationWaiting) return
+    store.preparationWaiting.clear()
+    if (store.scheduleAdvance) store.scheduleAdvance()
   }
 
   refresh() {
+    for (const group of this.prepared.values()) if (!this.valid(group)) this.release(group)
     const group = this.current, r = this.renderer
     if (!group) return
     if (!this.valid(group)) { this.release(); return }
@@ -42,11 +137,46 @@ class PartitionGroups {
         r.requestPartitionSet(row.geometry, [cell], 2)
       }
     }
+    // Completed GPU UV destinations keep their ownership ticket, not the
+    // production lane. Other admitted image groups may download/prepare while
+    // this one waits for images. Publish consumes the ticket after a complete
+    // canonical mesh footprint has adopted these ready destinations.
+    if (group.future && !group.task && !group.pending.size &&
+        Array.from(group.rows.values()).every(row => row.cells.every(cell => row.geometry.partitions.has(cell.key)))) {
+      if (!group.required.size) { this.release(); return }
+      r.partitionReservedBytes -= group.pool.output.bytes
+      group.workspace.retire(); group.pool.output.release(); group.pool = null
+      this.current = null
+      this.prepared.set(group.futureName, group)
+      this.wakeImagery()
+    }
+  }
+
+  publish() {
+    const r = this.renderer
+    for (const group of this.prepared.values()) {
+      if (!this.valid(group)) { this.release(group); continue }
+      if (!Array.from(group.future.keys()).every(id => r.textures.gpuReady(id))) continue
+      if (!Array.from(group.rows).every(([id, row]) => {
+        const draws = r.partitionPublication.meshes.get(id)
+        return !draws || row.geometry.partitionDraws === draws
+      })) continue
+      group.published = true
+      this.release(group)
+    }
+  }
+
+  clear() {
+    this.release()
+    for (const group of this.prepared.values()) this.release(group)
+    this.refused.clear()
   }
 
   protects(id, cell) {
     const mesh = this.renderer.meshOutputPlan
-    return Boolean(mesh && mesh.protects(id, cell) || this.current && !this.current.closed && this.current.required.has(id + ':' + cell))
+    const label = id + ':' + cell
+    return Boolean(mesh && mesh.protects(id, cell) || this.current && !this.current.closed && this.current.required.has(label) ||
+      Array.from(this.prepared.values()).some(group => !group.closed && group.required.has(label)))
   }
   rank(id, cell) {
     const mesh = this.renderer.meshOutputPlan
@@ -83,6 +213,7 @@ class PartitionGroups {
     if (this.current) {
       if (this.current.task) return false
       if (this.current.pending.size) return true
+      if (!this.complete()) return false
       this.release()
     }
     const r = this.renderer, first = r.partitionQueue[0]
@@ -159,7 +290,16 @@ class PartitionGroups {
     r.prunePartitions(bytes + preferred, r.partitionCapacityBytes)
     const room = r.partitionCapacityBytes - r.partitionBytes - r.partitionReservedBytes - r.partitionCpuBytes - bytes
     if (room < minimum) return
-    const reserve = work => OutputTransaction.reserve(r.resourceLedger, work, bytes, 'partition-output', 'partition-gpu', keep)
+    const reserve = work => {
+      if (!group.reserve) return OutputTransaction.reserve(r.resourceLedger, work, bytes, 'partition-output', 'partition-gpu', keep)
+      let pool = null
+      group.reserve({bytes: work + bytes, keep, accept: credit => {
+        pool = new OutputTransaction(credit.split(work, 'reserved', 'partition-output'),
+          credit.split(bytes, 'reserved', 'partition-gpu'))
+        credit.release()
+      }})
+      return pool
+    }
     const work = Math.min(preferred, room)
     group.pool = reserve(work) || (work > minimum ? reserve(minimum) : null)
     if (group.pool) {
@@ -173,17 +313,23 @@ class PartitionGroups {
     }
   }
 
-  release() {
-    const group = this.current
+  release(group = this.current) {
     if (!group) return
+    const completed = this.complete(group) && this.valid(group)
     group.closed = true
     if (group.pool) {
       this.renderer.partitionReservedBytes -= group.pool.output.bytes
       group.workspace.retire(); group.pool.output.release(); group.pool = null
     }
     if (group.task) { group.task.cancel(); return }
+    if (group.future && !completed && this.renderer.textures.releasePreparedGroup) this.renderer.textures.releasePreparedGroup(group.future)
     group.releases.splice(0).forEach(release => release())
-    this.current = null
+    if (this.current === group) this.current = null
+    this.prepared.delete(group.futureName)
+    // Refusal stamps describe the current availability only. Keep them bounded
+    // by live demand; releasing this group's own holds must precede a stamp.
+    this.refused.forEach((stamp, name) => { if (stamp !== this.admissionKey()) this.refused.delete(name) })
+    this.wakeImagery()
   }
 }
 

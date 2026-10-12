@@ -2,6 +2,7 @@ const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store
 const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const {imageryDraws} = require('./imagery_draws')
 const {PartitionGroups} = require('./partition_groups')
 const {MeshOutputPlan} = require('./mesh_output_plan')
 const {PartitionPublication} = require('./partition_publication')
@@ -19,7 +20,7 @@ const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const {patchKeyString, ResourceCache,
   textureKeyString: tileKey, invariant} = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
-const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, descendantTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
+const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
 
 const DRAW_FLAG_COVERAGE = 1
@@ -383,7 +384,7 @@ class TerraWebGlRenderer {
 
   setPaused(paused) {
     this.paused = Boolean(paused)
-    if (this.paused) { this.surfaceCommands.clear(); this.partitionGroups.release(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
+    if (this.paused) { this.surfaceCommands.clear(); this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
     if (!this.paused) this.requestRender()
   }
@@ -439,115 +440,11 @@ class TerraWebGlRenderer {
   }
 
   presentationDraws(draws, prepare = true) {
-    if (this.meshOutputPlan && this.meshOutputPlan.valid()) {
-      const cells = this.meshOutputPlan.draws(draws)
-      return prepare ? this.preparePartitions(cells) : cells
-    }
-    const handover = this.capacityHandover || (this.capacityHandover = new Map())
-    const currentCamera = this.plannedCameraVersion === this.cameraVersion
-    const quality = this.current.imageryPlan && this.current.imageryPlan.quality
-    const coarsening = currentCamera && quality && quality.coarsening
-    if (!currentCamera) handover.clear()
-    const finer = tile => Array.from(this.presentedTextures.values()).filter(child =>
-      child.level > tile.level && textureTileContains(tile,child))
-    handover.forEach((tile,key) => {
-      if (!this.textures.targetDesired.has(key) || !finer(tile).length) handover.delete(key)
-    })
-    if (currentCamera && !handover.size && quality &&
-        (this.textures.admissionBlocked.size || coarsening && this.textures.blockedByCapacity) &&
-        (quality.planningComplete || coarsening)) {
-      const groups = new Map()
-      draws.forEach(draw => {
-        const key = tileKey(draw.texture)
-        if (!this.textures.targetDesired.has(key) || !this.measureDraw(draw).visible || !finer(draw.texture).length) return
-        const fallback = this.textures.presentationTileFor(draw.texture)
-        if (!this.textures.gpuReady(tileKey(fallback))) return
-        const error = this.measureTextureDraw(draw,fallback.level)
-        const previous = groups.get(key)
-        groups.set(key,{tile:draw.texture,error:Math.max(error,previous ? previous.error : 0)})
-      })
-      const candidate = Array.from(groups.values()).filter(group => Number.isFinite(group.error))
-        .sort((a,b)=>a.error-b.error)[0]
-      // One local cell uses its ready ancestor to free slots for the demanded
-      // cut. Keep the precision demand alive and pin old images until submission.
-      if (candidate) handover.set(tileKey(candidate.tile),candidate.tile)
-    }
-    const branches = new Set()
-    this.presentedTextures.forEach(tile => {
-      if (!this.textures.cache.has(tileKey(tile))) return
-      let parent = parentTextureTile(tile)
-      while (parent) {
-        branches.add(tileKey(parent))
-        parent = parentTextureTile(parent)
-      }
-    })
-    const result = []
-    const visited = new Set()
-    draws.forEach(draw => {
-      if (!this.terrainBoundImagery && this.measureDraw(draw).visible === false) return
-      const source = draw.sourceTexture || draw.texture
-      const visit = tile => {
-        if (!textureTileContains(source, tile) && !textureTileContains(tile, source)) return
-        const measured = this.measureDraw(draw)
-        const t = textureCellTransform(source, tile)
-        if (measured.hull && !surfacePlan.intersectsCell(measured.hull, -t.offsetX / t.scale,
-          -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
-        const loU=-t.offsetX/t.scale,hiU=(1-t.offsetX)/t.scale
-        const loV=-t.offsetY/t.scale,hiV=(1-t.offsetY)/t.scale
-        if (!this.terrainBoundImagery && measured.regions && !measured.regions.some(region => {
-          const b=region.uv
-          return b.maximumU>loU && b.minimumU<hiU && b.maximumV>loV && b.minimumV<hiV
-        })) return
-        const key = tileKey(tile)
-        const drawKey = `${draw.geometryKey}:${key}`
-        if (visited.has(drawKey)) return
-        visited.add(drawKey)
-        const exact = this.textures.availableKeys.has(key) && this.textures.cache.has(key)
-        const coarseReady = currentCamera &&
-          this.textures.gpuReady(key) && this.measureTextureDraw(draw, tile.level) <= (this.options.imageryPixelError || 1.25)
-        const preserve = !(currentCamera && draw.imageryCapacityCoarsened && tile.level >= draw.texture.level) &&
-          this.measureTextureDraw(draw, tile.level) > (this.options.imageryPixelError || 1.25) * 0.8
-        if (branches.has(key) && (!exact || preserve) && !coarseReady && !handover.has(key)) {
-          for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
-            visit(descendantTextureTile(tile, 1, row, column))
-          }
-          return
-        }
-        const transform = textureCellTransform(source, tile)
-        result.push(Object.assign({}, draw, {
-          texture: tile, sourceTexture: source,
-          imageryCellScale: transform.scale,
-          imageryCellOffsetX: transform.offsetX,
-          imageryCellOffsetY: transform.offsetY,
-          imageryClipCell: tile.level > source.level
-        }))
-      }
-      visit(handover.has(tileKey(draw.texture)) ? draw.texture :
-        this.textures.presentationTileFor(draw.texture))
-    })
-    if (!prepare) return result
-    const cells = []
-    const goals = new Map(result.map(draw => [draw, this.presentationBridges.find(goal =>
-      textureTileContains(goal, draw.texture)) || this.textures.get(draw.texture, false).resolvedTile]))
-    this.presentation.setGoals(Array.from(goals.values()).filter(Boolean))
-    result.forEach(draw => {
-      const goal = goals.get(draw)
-      if (!goal) { cells.push(draw); return }
-      const source = draw.sourceTexture || draw.texture
-      this.presentation.cover(draw.texture, goal, (tile, target) => {
-        const t = textureCellTransform(source, tile)
-        const geometry = this.geometry.get(draw.geometryKey)
-        if (geometry && !surfacePlan.intersectsCell(geometry.model.hull,
-          -t.offsetX / t.scale, -t.offsetY / t.scale,
-          (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
-        const bridge = this.presentationBridges.find(goal => textureTileContains(goal, tile))
-        cells.push(Object.assign({}, draw, {texture: tile, imageryTarget: target,
-          imageryHandover: Boolean(bridge),
-          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
-          imageryCellOffsetY: t.offsetY, imageryClipCell: tile.level > source.level}))
-      })
-    })
-    return this.preparePartitions(cells)
+    const cells = this.meshOutputPlan && this.meshOutputPlan.valid()
+      ? this.meshOutputPlan.draws(draws)
+      : imageryDraws(this, draws, this.textures, this.presentation,
+        this.capacityHandover || (this.capacityHandover = new Map()), prepare)
+    return prepare ? this.preparePartitions(cells) : cells
   }
 
   sourceUvScale() {
@@ -708,8 +605,9 @@ class TerraWebGlRenderer {
     if (job.releaseMesh) { job.releaseMesh(); job.releaseMesh = null }
     job.outputPlan = null
     job.parts = null
+    this.partitionGroups.refresh()
     const group = this.partitionGroups.current
-    if (group && !group.task && !group.pending.size) this.partitionGroups.release()
+    if (this.partitionGroups.complete(group)) this.partitionGroups.release()
   }
 
   cancelPartitionTask(geometry) {
@@ -723,7 +621,7 @@ class TerraWebGlRenderer {
 
   clearPartitionWork() {
     this.partitionPublication.clear()
-    this.partitionGroups.release()
+    this.partitionGroups.clear()
     if (this.meshOutputPlan) this.meshOutputPlan.release()
     this.cancelPartitionTask()
     this.partitionQueue.concat(this.partitionUploads).forEach(job => {
@@ -920,6 +818,7 @@ class TerraWebGlRenderer {
     // Visibility alone cannot keep queued UV output alive. These are the
     // complete display-preparation and candidate-handoff frontiers. Submitted
     // GPU partitions remain owned until their existing display receipt retires.
+    this.partitionGroups.publish()
     this.prunePartitionRequests(true)
     return result
   }

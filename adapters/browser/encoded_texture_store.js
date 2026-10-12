@@ -14,6 +14,7 @@ class EncodedTextureStore extends TextureStore {
     this.inputJobs = 0
     this.inputHighWaterBytes = 0
     this.inputBlocked = new Set()
+    this.preparationWaiting = new Set()
     this.groupCapacityBlocked = new Set()
     this.requestGroups = new Map()
     this.groupAdmission = new ImageryGroupAdmission(this.cache)
@@ -66,7 +67,7 @@ class EncodedTextureStore extends TextureStore {
     if (!this.admitting && this.workspace && !this.inputJobs && !this.cache.reservations.size) this.workspace.trim()
   }
 
-  admitGroup(children, workspaceBytes = this.encodedLimit * 2) {
+  admitGroup(children, workspaceBytes = this.encodedLimit * 2, outputs = null) {
     if (!this.workspace) {
       this.workspace = new ResourceWorkspace('imagery-production', () => this.updatePipelineLimit())
       this.workspaces.add(this.workspace)
@@ -80,11 +81,19 @@ class EncodedTextureStore extends TextureStore {
     this.admitting = true
     try {
       return this.groupAdmission.admit(children, this.requestBytes(), this.failed,
-        this.workspace, workspaceBytes)
+        this.workspace, workspaceBytes, outputs)
     } finally {
       this.admitting = false
       this.updatePipelineLimit()
     }
+  }
+
+  releasePreparedGroup(children) {
+    for (const id of children.keys()) {
+      const pending = this.groupAdmission.take(id)
+      if (pending) pending.cancel()
+    }
+    this.releaseIdleWorkspace()
   }
 
   reserveRequest(key) {
@@ -109,7 +118,22 @@ class EncodedTextureStore extends TextureStore {
     // Queueing demand owns no destinations. Once an input can start, reserve
     // its complete sibling group and that input's workspace in one transaction.
     const group = this.requestGroups.get(key) || new Map([[key, null]])
-    if (!this.admitGroup(group, needed)) {
+    // Roots and recovery restore an existing coverage contract. New detail
+    // must fund its complete display footprint before the first network byte.
+    if (this.renderer.partitionGroups && !this.recovering && !this.currentRoots.has(key) &&
+        !this.groupAdmission.pending.has(key)) {
+      const result = this.renderer.partitionGroups.prepareImagery(group,
+        outputs => this.admitGroup(group, this.minimumWorkspaceBytes(), outputs))
+      if (result !== 'ready') {
+        if (result === 'waiting') this.preparationWaiting.add(key)
+        return null
+      }
+    }
+    // A changed viewport may add a sibling to the demand group while this
+    // input already owns its destination. Grow only this input's workspace;
+    // newly demanded siblings still need their own complete footprint price.
+    const admitted = this.groupAdmission.pending.has(key) ? new Map([[key, group.get(key)]]) : group
+    if (!this.admitGroup(admitted, needed)) {
       if (this.inputJobs) this.inputBlocked.add(key)
       return null
     }
@@ -159,7 +183,7 @@ class EncodedTextureStore extends TextureStore {
   requestBlocked(key) {
     // Temporary pipeline backpressure must not trigger capacity-driven
     // presentation coarsening or report a permanently infeasible target.
-    if (this.inputBlocked.has(key)) return
+    if (this.inputBlocked.has(key) || this.preparationWaiting.has(key)) return
     this.groupCapacityBlocked.add(key)
     if (!this.inputJobs && !this.cache.reservations.size) super.requestBlocked(key)
   }
@@ -168,7 +192,7 @@ class EncodedTextureStore extends TextureStore {
     if (this.cache.has(key) || this.failed.has(key)) return
     if (this.desired.has(key) && !this.currentRoots.has(key) &&
         !this.requestGroups.has(key)) return
-    if (!this.inputBlocked.has(key)) super.schedule(key, tile, priority)
+    if (!this.inputBlocked.has(key) && !this.preparationWaiting.has(key)) super.schedule(key, tile, priority)
   }
 
   assetBytes(asset) {
@@ -363,6 +387,9 @@ class EncodedTextureStore extends TextureStore {
   }
 
   refreshProtection() {
+    // Topology publication, a GPU receipt or changed demand can unblock the
+    // single preparation lane. Merely queueing requests owns no resource.
+    this.preparationWaiting.clear()
     super.refreshProtection()
     this.updatePipelineLimit()
     this.requestGroups.clear()
@@ -413,6 +440,7 @@ class EncodedTextureStore extends TextureStore {
   clear() {
     this.recovering = false
     this.inputBlocked.clear()
+    this.preparationWaiting.clear()
     this.groupCapacityBlocked.clear()
     this.requestGroups.clear()
     this.groupAdmission.retain(new Set(), this.scheduler.queued)
