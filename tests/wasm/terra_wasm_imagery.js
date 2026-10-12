@@ -103,6 +103,35 @@ async function main() {
       bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}), fineOptions)
     assert(ascent.quality.planningComplete && !ascent.quality.rebuilding && ascent.draws.length === 1,
       'A valid coarse cut was mislabeled as temporary root coverage')
+    // Every public continuation must retain the useful donor when an urgent
+    // split cannot fit, including repeated input epochs. Force one actual
+    // Native topology operation per call so intermediate cuts are observed.
+    const call = abi.module.call
+    abi.module.call = function(name, ...args) {
+      if (name === 'terra_step_imagery') { args[1] = 1; args[2] = 1; args[3] = 0 }
+      return call.call(this, name, ...args)
+    }
+    try {
+      abi.resetImagery()
+      const quiet = {...roots[0], key: {i: 0}}, urgent = {...roots[1], key: {i: 1}}
+      const input = [quiet, urgent, {...urgent, key: {i: 2}}, {...urgent, key: {i: 3}}]
+      const options = {descriptor, maximumTextures: 512, maximumDraws: 4, maximumRounds: 1}
+      const measure = draw => ({visible: true, pixelsPerUv: (draw.key.i ? 8 : 1.2) * 256,
+        bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}, hull: square})
+      const old = abi.planImagery([quiet], () => ({...measure(quiet), pixelsPerUv: 1.3 * 256}), options)
+      assert.strictEqual(old.draws.length, 4)
+      for (let epoch = 0; epoch < 3; ++epoch) {
+        let cut, rounds = 0
+        do {
+          cut = await abi.planImageryAsync(input, measure, {...options, continuation: rounds > 0})
+          assert(++rounds < 64, 'Infeasible exchange did not converge across the ABI')
+          if (!cut.quality.rebuilding) assert.strictEqual(cut.draws.filter(d => d.key.i === 0).length, 4,
+            'ABI published an infeasible donor-only coarsening')
+        } while (!cut.quality.planningComplete)
+        assert(cut.quality.limitedByBudget && !cut.quality.limitedByTextureBudget &&
+          !cut.quality.limitedByPartitionBudget, 'ABI lost the real draw limitation')
+      }
+    } finally { abi.module.call = call }
     abi.resetImagery()
     const coarse = abi.planImagery(roots, () => ({visible: true, pixelsPerUv: 100,
       bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}),

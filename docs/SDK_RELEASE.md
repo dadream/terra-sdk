@@ -1480,3 +1480,21 @@ still times out at 30.23s. Fitted incomplete cuts still alternate during budget
 balancing, so the change does not establish demand stability or industrial
 readiness. Evidence is in `viewer_verify_output/demand_epochs_20261012/`.
 Only local18766 is updated; no server49 deployment.
+
+### Price complete Native imagery exchanges (2026-10-12)
+
+The Native planner prices the full donor/coarsening plus target/refinement
+exchange before altering topology. Impossible exchanges retain useful detail;
+feasible exchanges remain bounded and withhold donor-only intermediate demand.
+Native and real Wasm single-step regressions reject the previous implementation.
+This is not joint imagery/terrain/UV/display byte admission.
+
+Desktop/native/Wasm and source/compressed contracts pass without compiler
+warnings; all 26 planar checks pass. Core size is 533,485 bytes (512 KiB advisory)
+and ABI20 Wasm is 189,938 bytes. Full Web remains 144/146 due to 393,216-byte
+second-lap heap growth and dependent completion failure. Flight/roam reach target
+quality; oblique still fails preparation at 30.02s with a 1.9479px plan and unknown
+display error. Measurement-preview demand reversals also remain observable
+during flight. Industrial acceptance remains incomplete. Evidence, deployed
+asset identities and cleanup are in `viewer_verify_output/imagery_exchange_20261012/`.
+Only the persistent local18766 service is updated; server49 remains unchanged.

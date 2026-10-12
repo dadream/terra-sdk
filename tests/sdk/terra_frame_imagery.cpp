@@ -130,6 +130,155 @@ void verify_target_priority(bool constrain_draws) {
           "a truly insufficient budget was reported as meeting requested quality");
 }
 
+void verify_impossible_exchange(bool constrain_draws) {
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.maximum_texture_count = constrain_draws ? 512U : 4U;
+  budget.maximum_draw_count = constrain_draws ? 8U : 512U;
+  auto quiet = surface(0U), urgent = surface(1U);
+  quiet.regions[0].pixels_per_uv = 1.3 * 256.0;
+  urgent.source.column = 1;
+  urgent.regions[0].pixels_per_uv = 8.0 * 256.0;
+  if (!constrain_draws) {
+    // A partial donor releases only one physical image. The urgent split
+    // needs three more, so even the complete exchange cannot fit.
+    quiet.hull = {{{0.0, 0.0}}, {{0.49, 0.0}}, {{0.49, 1.0}}, {{0.0, 1.0}}};
+    quiet.regions[0].uv.maximum[0] = 0.49;
+  }
+  require(controller.plan({quiet}, budget).selected_texture_count == (constrain_draws ? 4U : 2U),
+          "impossible-exchange fixture did not retain detail");
+  quiet.regions[0].pixels_per_uv = 1.2 * 256.0;
+  std::vector<terra::frame::imagery_surface> input{quiet, urgent};
+  if (constrain_draws) {
+    // Twelve urgent draws alone exceed the total budget of eight.
+    urgent.draw_index = 2U; input.push_back(urgent);
+    urgent.draw_index = 3U; input.push_back(urgent);
+  }
+  for (std::uint64_t epoch = 1U; epoch <= 3U; ++epoch) {
+    require(controller.begin(input, budget) && controller.accept_cut({}, epoch),
+            "impossible-exchange epoch was rejected");
+    terra::frame::imagery_cut cut;
+    std::size_t rounds = 0U;
+    do {
+      cut = controller.update_step(1U, 1U, 0.0);
+      require(cut.complete && cut.change_count == 0U && cut.priority_update_count <= 1U,
+              "an infeasible exchange changed the retained cut");
+      require(++rounds < 64U, "infeasible exchange did not finish pricing");
+      if (!cut.rebuilding) require(std::count_if(cut.draws.begin(), cut.draws.end(),
+          [](const terra::frame::imagery_draw& draw) { return draw.draw_index == 0U; }) ==
+          (constrain_draws ? 4 : 2), "an infeasible exchange published a coarsened donor");
+    } while (!cut.decisions_complete);
+    require(constrain_draws ? cut.limited_by_draw_budget : cut.limited_by_texture_budget,
+            "infeasible exchange lost the actual limiting budget");
+  }
+}
+
+void verify_nested_exchange(int cancel_after, bool shared_images) {
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.maximum_texture_count = 512U;
+  budget.maximum_draw_count = 22U;
+  if (shared_images) budget.resource_key = [](const terra::imagery::node_key& key, double) {
+    // Across both roots, neighbouring internal nodes share physical images.
+    return std::to_string(key.level) + "/" + std::to_string(key.row) + "/" +
+        std::to_string(key.column / 2);
+  };
+  auto quiet = surface(0U), urgent = surface(1U);
+  quiet.regions[0].pixels_per_uv = 2.6 * 256.0;
+  require(controller.plan({quiet}, budget).draws.size() == 16U,
+          "nested-exchange fixture did not retain two levels");
+  quiet.regions[0].pixels_per_uv = 2.4 * 256.0;
+  urgent.source.column = 1;
+  urgent.regions[0].pixels_per_uv = 8.0 * 256.0;
+  std::vector<terra::frame::imagery_surface> input{quiet};
+  for (unsigned i = 1U; i <= 5U; ++i) { urgent.draw_index = i; input.push_back(urgent); }
+  require(controller.begin(input, budget), "nested-exchange input was rejected");
+  std::size_t changes = 0U, rounds = 0U, hidden_changes = 0U;
+  bool notified = false, cancelled = false;
+  terra::frame::imagery_cut cut;
+  do {
+    cut = controller.update_step(1U, 1U, 0.0);
+    changes += cut.change_count;
+    require(cut.complete && cut.change_count <= 1U && cut.priority_update_count <= 1U &&
+                cut.draws.size() <= budget.maximum_draw_count,
+            "nested exchange exceeded bounded work or capacity");
+    require(++rounds < 256U, "nested exchange did not converge");
+    if (cut.rebuilding) hidden_changes += cut.change_count;
+    else if (changes) require(std::count_if(cut.draws.begin(), cut.draws.end(),
+        [](const terra::frame::imagery_draw& draw) { return draw.draw_index == 0U; }) == 1,
+        "nested exchange published a donor-only intermediate cut");
+    if (cancel_after >= 0 && changes == static_cast<std::size_t>(cancel_after) &&
+        cut.rebuilding && (changes || rounds > 24U)) {
+      // New camera input can supersede pricing or a partially committed
+      // exchange; the abandoned urgent target must never be split afterwards.
+      quiet.regions[0].pixels_per_uv = 0.5 * 256.0;
+      require(controller.begin({quiet}, budget), "exchange cancellation rejected new input");
+      cut = controller.update_step(1U, 1U, 0.0);
+      for (unsigned i = 0U; !cut.decisions_complete && i < 64U; ++i)
+        cut = controller.update_step(1U, 1U, 0.0);
+      require(cut.complete && cut.decisions_complete && cut.draws.size() == 1U &&
+                  cut.draws.front().draw_index == 0U && cut.maximum_pixel_error == 0.5,
+              "cancelled exchange leaked old demand into the new view");
+      cancelled = true;
+      break;
+    }
+    if (changes == 1U && !notified) {
+      require(controller.accept_cut({}, 42U), "admission notification interrupted exchange");
+      require(!controller.accept_cut({quiet.source, urgent.source}, 42U),
+              "an incomplete exchange accepted a consumer replacement");
+      notified = true;
+    }
+  } while (!cut.decisions_complete);
+  if (cancel_after >= 0) require(cancelled, "cancellation did not exercise a pending exchange");
+  else {
+    require(changes == 6U && hidden_changes == 5U && cut.draws.size() == 21U &&
+                cut.maximum_pixel_error == 4.0 && cut.limited_by_draw_budget,
+            "nested exchange did not replace five donors with one urgent split");
+    std::set<std::string> physical;
+    for (const auto& draw : cut.draws) physical.insert(shared_images ?
+        budget.resource_key(draw.tile, draw.pixel_error) : std::to_string(draw.tile.level) + "/" +
+            std::to_string(draw.tile.row) + "/" + std::to_string(draw.tile.column));
+    require(cut.selected_texture_count == physical.size(), "exchange lost shared physical resource counts");
+    const auto retained = tiles(cut);
+    const auto repeat = controller.plan(input, budget);
+    require(repeat.change_count == 0U && tiles(repeat) == retained,
+            "unchanged input repeated the admitted exchange");
+  }
+}
+
+void verify_shared_exchange() {
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.maximum_texture_count = 5U;
+  budget.resource_key = [](const terra::imagery::node_key& key, double) {
+    const auto root = key.column >> key.level;
+    if (root == 2) return std::string("shared");
+    if (key.level == 0) return std::string(root == 0 ? "quiet" : "urgent");
+    if (key.row == 0 && key.column % 2 == 0) return std::string("shared");
+    return std::to_string(root) + "/" + std::to_string(key.row) + "/" + std::to_string(key.column);
+  };
+  auto quiet = surface(0U), urgent = surface(1U), fixed = surface(2U);
+  quiet.regions[0].pixels_per_uv = 1.3 * 256.0;
+  require(controller.plan({quiet}, budget).selected_texture_count == 4U,
+          "shared-exchange fixture did not retain fine images");
+  quiet.regions[0].pixels_per_uv = 1.2 * 256.0;
+  urgent.source.column = 1; urgent.regions[0].pixels_per_uv = 1.3 * 256.0;
+  fixed.source.column = 2; fixed.regions[0].pixels_per_uv = 0.5 * 256.0;
+  require(controller.begin({quiet, urgent, fixed}, budget), "shared exchange was rejected");
+  terra::frame::imagery_cut cut;
+  std::size_t rounds = 0U, changes = 0U;
+  do {
+    cut = controller.update_step(1U, 1U, 0.0);
+    changes += cut.change_count;
+    require(++rounds < 64U && cut.selected_texture_count <= 5U,
+            "shared exchange exceeded its physical-image budget");
+    if (changes == 1U) require(cut.rebuilding, "shared exchange published only its donor");
+  } while (!cut.decisions_complete);
+  require(changes == 2U && cut.draws.size() == 6U && cut.selected_texture_count == 5U &&
+              cut.maximum_pixel_error <= budget.requested_pixel_error,
+          "exchange failed to retain an image shared by donor, target and another root");
+}
+
 void verify_projective_snapshot() {
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
@@ -189,6 +338,13 @@ int main() {
   verify_projective_snapshot();
   verify_target_priority(false);
   verify_target_priority(true);
+  verify_impossible_exchange(false);
+  verify_impossible_exchange(true);
+  verify_shared_exchange();
+  for (const bool shared : {false, true}) {
+    verify_nested_exchange(-1, shared);
+    for (const int cancel_after : {0, 1, 4, 5}) verify_nested_exchange(cancel_after, shared);
+  }
   terra::frame::imagery_region projected;
   projected.projection = {{0, 1, 0, 0, 0, 1, 1, 0, 99}};
   projected.triangle = {{{{0, 0}}, {{0.001, 0}}, {{0, 1}}}};

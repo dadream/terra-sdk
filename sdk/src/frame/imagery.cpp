@@ -150,6 +150,18 @@ struct imagery_controller::implementation {
     node* parent = nullptr;
     bool split = false;
   };
+  using priority_queue = std::set<std::pair<double, std::string>>;
+  struct exchange_plan {
+    node* target = nullptr;
+    std::vector<node*> children;
+    std::vector<node*> donors;
+    priority_queue::const_iterator next;
+    priority_queue parents;
+    std::set<node*> added, removed;
+    std::map<std::string, std::int64_t> resource_delta;
+    std::size_t resources = 0U, draws = 0U, committed = 0U;
+    bool admitted = false;
+  };
   std::map<std::string, node> nodes;
   std::set<std::string> previous_splits;
   std::uint64_t revision = 0U;
@@ -161,11 +173,13 @@ struct imagery_controller::implementation {
   bool binding_failed = false;
   // Nodes remain alive across camera revisions; queue priorities belong to one
   // measurement revision and survive all bounded continuation steps.
-  std::set<std::pair<double, std::string>> refining;
-  std::set<std::pair<double, std::string>> restoring;
-  std::set<std::pair<double, std::string>> coarsening;
+  priority_queue refining;
+  priority_queue restoring;
+  priority_queue coarsening;
+  std::unique_ptr<exchange_plan> exchange;
   std::set<std::string> splits;
   std::size_t draws = 0U;
+  std::size_t minimum_draws = 0U;
   bool valid = false;
   bool measuring_cut = false;
   std::vector<node*> roots;
@@ -214,6 +228,10 @@ struct imagery_controller::implementation {
 
   void enqueue(node& value, bool restore = true) {
     const auto key = tile_key(value.tile);
+    // Admission receipts may wake an existing leaf while an exchange spans
+    // slices. A leaf must never remain in both scheduling queues.
+    refining.erase({-value.error, key});
+    restoring.erase({-value.error, key});
     const bool retained = previous_splits.count(key) != 0U;
     if (value.error <= budget.requested_pixel_error * (retained ? 0.8 : 1.0)) return;
     if (value.tile.level >= static_cast<int>(budget.maximum_level)) return;
@@ -303,6 +321,7 @@ struct imagery_controller::implementation {
 
   bool begin(std::vector<imagery_surface> input,
              const imagery_budget& limits) {
+    exchange.reset();
     valid = false;
     binding_failed = false;
     const auto& surfaces = this->surfaces;
@@ -352,6 +371,7 @@ struct imagery_controller::implementation {
     std::set<std::string> root_resources;
     for (const auto* root : this->roots) root_resources.insert(root->resource);
     if (binding_failed || root_resources.size() > budget.maximum_texture_count || root_draws > budget.maximum_draw_count) return false;
+    minimum_draws = root_draws;
     quality = result;
     valid = true;
     return true;
@@ -372,14 +392,98 @@ struct imagery_controller::implementation {
     refresh_coarsening(value.parent);
   }
 
+  void split(node& value, const std::vector<node*>& children_of_node) {
+    remove_leaf(value);
+    value.split = true;
+    for (node* child : children_of_node) {
+      add_leaf(*child);
+      enqueue(*child);
+    }
+    splits.insert(tile_key(value.tile));
+    refresh_coarsening(&value);
+    refresh_coarsening(value.parent);
+  }
+
+  bool eligible_donor(const node& donor, const node& target) const {
+    return (target.error > budget.requested_pixel_error &&
+              donor.error <= budget.requested_pixel_error) || donor.error < target.error * 0.8;
+  }
+
+  void exchange_resource(const std::string& resource, int delta) {
+    auto& plan = *exchange;
+    const auto existing = resources.find(resource);
+    auto& change = plan.resource_delta[resource];
+    const auto before = static_cast<std::int64_t>(existing == resources.end() ? 0U : existing->second) + change;
+    if (before == 0) ++plan.resources;
+    change += delta;
+    if (before + delta == 0) --plan.resources;
+  }
+
+  bool exchange_leaf(node* value) const {
+    return exchange->added.count(value) ||
+      (!exchange->removed.count(value) && leaves.count(tile_key(value->tile)));
+  }
+
+  bool exchange_parent(node* value) const {
+    return value && value->children_revision == revision && !value->children.empty() &&
+      std::isfinite(value->error) && std::all_of(value->children.begin(), value->children.end(),
+        [&](node* child) { return exchange_leaf(child); });
+  }
+
+  void begin_exchange(node& target, const std::vector<node*>& children_of_node,
+                      std::size_t next_draws) {
+    // Every surface outside the target still needs at least one draw, even
+    // after all possible donations. Reject impossible requests without churn.
+    const auto children_draws = next_draws - (draws - target.refs.size());
+    if (children_draws + minimum_draws - target.refs.size() > budget.maximum_draw_count ||
+        coarsening.empty() || !std::isfinite(target.error) ||
+        !eligible_donor(nodes.at(coarsening.begin()->second), target)) return;
+    exchange.reset(new exchange_plan());
+    auto& plan = *exchange;
+    plan.target = &target; plan.children = children_of_node;
+    plan.next = coarsening.begin(); plan.draws = next_draws; plan.resources = resources.size();
+    exchange_resource(target.resource, -1);
+    for (const auto* child : children_of_node) exchange_resource(child->resource, 1);
+  }
+
+  // Price one potential donation per priority step. The actual cut and queues
+  // stay intact until the complete replacement is feasible. Newly exposed
+  // parents join the same error order without copying the complete tree.
+  void price_exchange() {
+    auto& plan = *exchange;
+    if (plan.next == coarsening.end() && plan.parents.empty()) { exchange.reset(); return; }
+    const bool nested = !plan.parents.empty() &&
+      (plan.next == coarsening.end() || *plan.parents.begin() < *plan.next);
+    const auto item = nested ? *plan.parents.begin() : *plan.next++;
+    if (nested) plan.parents.erase(plan.parents.begin());
+    node& donor = nodes.at(item.second);
+    if (!eligible_donor(donor, *plan.target)) { exchange.reset(); return; }
+    // Never donate the target or an ancestor containing it.
+    for (const node* parent = plan.target; parent; parent = parent->parent) if (parent == &donor) return;
+    if (!exchange_parent(&donor)) return;
+    for (node* child : donor.children) {
+      plan.removed.insert(child); plan.added.erase(child);
+      exchange_resource(child->resource, -1);
+      plan.draws -= child->refs.size();
+    }
+    plan.added.insert(&donor);
+    exchange_resource(donor.resource, 1);
+    plan.draws += donor.refs.size();
+    plan.donors.push_back(&donor);
+    plan.admitted = plan.resources <= budget.maximum_texture_count && plan.draws <= budget.maximum_draw_count;
+    if (!plan.admitted && exchange_parent(donor.parent))
+      plan.parents.emplace(donor.parent->error, tile_key(donor.parent->tile));
+  }
+
   bool accept_cut(const std::vector<imagery::node_key>& tiles, std::uint64_t epoch) {
     if (epoch != admission_revision) {
       admission_revision = epoch;
       partition_blocked.clear();
-      if (!measuring_cut) for (const auto& leaf : leaves) enqueue(*leaf.second);
+      if (!measuring_cut) for (const auto& leaf : leaves)
+        if (!exchange || leaf.second != exchange->target) enqueue(*leaf.second);
     }
     if (tiles.empty()) return true;
-    if (!valid || measuring_cut) return false;
+    if (!valid || measuring_cut || exchange) return false;
     for (const auto& tile : tiles) {
       const auto found = nodes.find(tile_key(tile));
       if (found == nodes.end() || found->second.revision != revision) return false;
@@ -455,7 +559,7 @@ struct imagery_controller::implementation {
         refresh_coarsening(leaf.second->parent);
       }
     }
-    while (!measuring_cut && !coarsening.empty() && changes < maximum_changes && time_left()) {
+    while (!measuring_cut && !exchange && !coarsening.empty() && changes < maximum_changes && time_left()) {
       node& value = nodes.at(coarsening.begin()->second);
       if (resources.size() <= budget.maximum_texture_count && draws <= budget.maximum_draw_count &&
           value.error >= budget.requested_pixel_error * 0.8) break;
@@ -463,9 +567,22 @@ struct imagery_controller::implementation {
       collapse(value);
       ++changes;
     }
-    while (!measuring_cut && (!restoring.empty() || !refining.empty()) && changes < maximum_changes &&
+    while (!measuring_cut && (exchange || !restoring.empty() || !refining.empty()) && changes < maximum_changes &&
            priorities < maximum_priorities &&
            (maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds)) {
+      if (exchange) {
+        if (!exchange->admitted) { price_exchange(); ++priorities; continue; }
+        if (exchange->committed < exchange->donors.size()) {
+          node& donor = *exchange->donors[exchange->committed++];
+          coarsening.erase({donor.error, tile_key(donor.tile)});
+          collapse(donor);
+        } else {
+          split(*exchange->target, exchange->children);
+          exchange.reset();
+        }
+        ++changes;
+        continue;
+      }
       // History breaks ties, but an old split must not outrank a newly visible
       // region with greater error in the latest measured view.
       auto& queue = restoring.empty() ? refining : refining.empty() ||
@@ -481,35 +598,14 @@ struct imagery_controller::implementation {
       const bool textures_fit = split_resource_count(value, children_of_node) <= budget.maximum_texture_count;
       const bool draws_fit = next_draws <= budget.maximum_draw_count;
       if (!textures_fit || !draws_fit) {
-        // Target quality outranks retained surplus detail. The normal 20%
-        // hysteresis must not strand a feasible cut just above its target.
-        // Otherwise retain the margin against churn between limited regions.
-        if (std::isfinite(value.error) && !coarsening.empty() &&
-            ((value.error > budget.requested_pixel_error &&
-              coarsening.begin()->first <= budget.requested_pixel_error) ||
-             coarsening.begin()->first < value.error * 0.8)) {
-          node& coarse = nodes.at(coarsening.begin()->second);
-          coarsening.erase(coarsening.begin());
-          collapse(coarse);
-          refining.emplace(-value.error, key);
-          ++changes;
-        }
+        begin_exchange(value, children_of_node, next_draws);
         continue;
       }
-      remove_leaf(value);
-      value.split = true;
-      for (node* child : children_of_node) {
-        add_leaf(*child);
-        enqueue(*child);
-      }
-      splits.insert(key);
-      draws = next_draws;
-      refresh_coarsening(&value);
-      refresh_coarsening(value.parent);
+      split(value, children_of_node);
       ++changes;
     }
     if (binding_failed) return imagery_cut();
-    const bool rebuilding = measuring_cut || resources.size() > budget.maximum_texture_count || draws > budget.maximum_draw_count;
+    const bool rebuilding = measuring_cut || exchange || resources.size() > budget.maximum_texture_count || draws > budget.maximum_draw_count;
     result.rebuilding = rebuilding;
     result.decisions_complete = !rebuilding && restoring.empty() && refining.empty();
     result.change_count = changes;

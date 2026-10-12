@@ -5911,3 +5911,53 @@ imagery errors zero. Sampling is not per-frame pixel continuity or device FPS
 acceptance. Core package size remains 531,103 bytes (512 KiB advisory), with
 187,556-byte ABI20 Wasm unchanged and the standalone compressed Worker at
 124,686 bytes. Only local18766 is updated; server49 is unchanged.
+
+### Price complete Native budget exchanges (2026-10-12)
+
+A fixed-input regression exposes a deterministic budget exchange bug: with a
+total draw budget of eight, an urgent split needing twelve draws first coarsened
+another region from four leaves to one, failed to fit, and then restored those
+four leaves. Every new input epoch repeated the same unnecessary changes.
+The physical-image budget has an equivalent partial-donor failure case.
+
+The imagery controller now simulates a complete exchange before changing the
+cut. It prices donors in the existing error order, including newly exposed
+parents, unique physical-image references and draw counts. One donor is priced
+per priority operation; an admitted exchange commits one collapse/split per
+topology operation. Scratch data covers only visited active nodes/resources,
+not a copy of the persistent tree. The existing rebuilding flag prevents a
+consumer from publishing donor-only intermediate demand. Failed proposals
+leave topology intact; a new camera snapshot supersedes a pending proposal.
+Admission notifications can wake leaves without duplicating scheduling entries.
+
+This is a local topology transaction, not global-quality gating or joint byte
+admission for imagery, terrain, UV and retained display resources. Ordinary
+usable partial refinement still publishes through the existing Worker fit.
+Native tests cover impossible budgets, nested donors, shared physical images,
+notifications and cancellation before/during commitment; the real Wasm ABI
+test inspects single-step publications. Both regression paths reject the old
+implementation. Evidence: `viewer_verify_output/imagery_exchange_20261012/`.
+
+Warning-free desktop/native/Wasm, source and actual compressed contracts,
+native/Wasm parity and reproducibility, and 26 planar checks pass. Full Web
+remains 144/146: its second-lap Wasm peak grows from 29,491,200 to 29,884,416
+bytes (393,216 bytes), failing heap plateau and dependent completion; later
+checks do not run. This is not a memory-stability improvement. ABI20 Wasm is
+189,938 bytes; the standard-compressed core is 533,485 bytes, advisory only.
+
+Local flight/roam prepare in 20.48/12.57s and settle in 2.14/2.66s at
+1.0904/1.2246px, with zero sampled blank/missing counts and 5/13 terrain
+publications. Oblique still fails its 30s preparation deadline (30.02s): the
+214-image plan is 1.9479px, display error is unknown, and 20 UV cells remain
+queued (oldest 2.93s). Ledger usage is 175,931,488/176,160,768 bytes, including
+7,335,900 retired bytes. Its captured failure view still has substantial
+solid-color/coarse coverage; zero motion samples before preparation completes
+cannot establish visual continuity. Terrain HTTP errors are 3/18/57 and imagery
+errors zero. Live worksets differ, so no causal speed or memory gain is claimed.
+
+Oblique records 126 demand changes and no immediate exact inverse pair at the
+same camera/model. This narrow observation does not prove stable demand:
+flight still records 22 such pairs, including measurement previews replacing
+fitted partial refinement. Preview ownership and full replacement feasibility
+remain separate work. P0–P4 and industrial acceptance remain incomplete; only
+local18766 is updated, and all test-owned clients are stopped.

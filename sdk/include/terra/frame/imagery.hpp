@@ -55,7 +55,8 @@ struct imagery_draw {
 struct imagery_cut {
   bool complete = false;
   bool decisions_complete = false;
-  // Temporary root coverage while restoring a measured, budget-valid cut.
+  // Temporary root coverage while restoring a measured, budget-valid cut or
+  // pricing/completing a coarsen/refine exchange across bounded steps.
   // Keep the consumer's existing demand until rebuilding is false.
   bool rebuilding = false;
   std::size_t change_count = 0U;
