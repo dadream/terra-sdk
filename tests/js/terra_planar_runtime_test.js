@@ -130,6 +130,8 @@ class FakeRenderer {
   discardCandidate() {}
   releaseCandidate() {}
   setCameraFrame(snapshot) { this.cameraFrame = snapshot }
+  advanceResources() {}
+
   render() { return { submitted: 0, queued: 0 } }
   setMode(mode) { this.mode = mode }
   destroy() { this.destroyed = true; if (this.nativeBudget) this.nativeBudget.close() }

@@ -98,7 +98,10 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
     assert.strictEqual(requests.length, 0, 'Cancelled preparation started image I/O')
     assert.strictEqual(store.cache.reservations.size, 0)
     renderer.setPaused(false)
-    await until(() => prices.length === 2 && !renderer.pendingSubmission, 'Resumed preparation did not restart')
+    // Install the exact one-byte-short limit after display promotion has
+    // applied its normal viewport budget; the pricing task remains held.
+    await until(() => prices.length === 2 && !renderer.pendingSubmission && !renderer.renderRequested,
+      'Resumed preparation did not restart')
     // Optional cached display commands may be reclaimed; old images and meshes may not.
     const before = store.cache.bytes + renderer.geometry.bytes
     const completeBytes = 4 * store.requestBytes() + store.minimumWorkspaceBytes() + uvBytes + serialBytes

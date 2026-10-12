@@ -142,22 +142,30 @@ the current upgrade decision and remaining contracts are at the start of
 Directory extraction is the first step of the runtime upgrade, not completion
 of the product plan. `sdk/js/runtime/frame_coordinator.js` currently provides
 one host display callback that processes camera animation, input, submission and state
-notification in that order. Repeated model wake-ups are coalesced by key into a
-separate task after the frame. Pause/destroy cancel owned callbacks; finite I/O
+notification in that order. `enqueueWork()` coalesces model/resource wake-ups by
+key into an independent host task. Each turn processes at most one captured job
+per key and yields after a cooperative 4ms slice; individual producers retain
+their own work limits. Pause/destroy cancel owned callbacks; finite I/O
 retry and batching timers still belong to their resource owners. The existing
 geometry/texture presentation and receipt rules remain unchanged.
 
-This still couples background progress to display delivery: `afterFrame()` waits
-for the next display callback before scheduling its task, and WebGL resource
-wake-ups enter `render()` through the same callback. The next P2 change must
-separate bounded background task scheduling and resource receipt/upload progress
-from drawing, retaining one camera/display clock and the existing ownership and
-publication barriers. Desktop `terrain_model_thread::run()` independently calls
+WebGL `advanceResources()` prepares images/UV, polls completion receipts and
+issues admitted uploads without waiting for a display callback. The host wires
+`requestResources(delay)` and `cancelResources()` to its task coordinator;
+pending receipts request a bounded delayed poll, and idle work has no timer.
+Only `render()` publishes a replacement display surface and surrenders its old
+pins. Completed resources merely request the next necessary display, which uses
+the latest camera. One display plus one resource submission remains the GPU
+bound; each batch publishes only after its own receipt. This is independent
+scheduling on the same JS/GL context, not concurrent GPU execution or immunity
+to a synchronous long task. Desktop `terrain_model_thread::run()` independently calls
 `update_refine()`; only cut exchange consults display frame counters. It does not
 make desktop GL uploads independent of their rendering context. The fixed-frame
 software-GL cost measurements and held-display callback proof are documented at
-the start of `SDK_PRODUCTIZATION_PLAN.md`. Clock separation is not implemented
-yet; two GPU submission lanes alone do not establish that independence.
+the start of `SDK_PRODUCTIZATION_PLAN.md`. Held-display contracts cover task and
+upload progress, receipt barriers, old display ownership, latest-camera
+submission, pause, context loss and destruction. Full scene feasibility and
+industrial performance remain separate acceptance requirements.
 
 `sdk/js/diagnostics/timing.js` retains 240 samples per series. State snapshots
 refresh recent P50/P95/P99 at most four times a second; explicit

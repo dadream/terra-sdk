@@ -202,6 +202,8 @@ class FakeRenderer {
     this.interactionStates.push(active)
   }
 
+  advanceResources() {}
+
   render() {
     this.renderCount += 1
     return { submitted: 0, queued: 0 }
@@ -905,15 +907,16 @@ async function testMeshCapacityBackpressure() {
   const occupied = runtime.resourceLedger.reserve('test-owned', 1)
   const quality = {state: 'ready', ready: true, settled: true, limitationReasons: []}
   renderer.stats = () => ({quality})
-  let attempts = 0
+  let attempts = 0, recoveries = 0
+  const recover = abi.advanceTerrain.bind(abi)
+  abi.advanceTerrain = (...args) => { ++recoveries; return recover(...args) }
   abi.updateStep = () => {
     ++attempts
     throw Object.assign(new Error('capacity fixture'), {status: 9, requests: []})
   }
   try {
     await runtime.refresh(); await settle(5)
-    assert(runtime.meshRecovery, 'Capacity refusal did not schedule coarsening recovery')
-    runtime.frameClock.tick(); await settle(5)
+    assert.strictEqual(recoveries, 1, 'Capacity recovery waited for the held display clock')
     assert.strictEqual(runtime.meshRecovery, null, 'An unchanged model kept recovery alive')
     assert.strictEqual(attempts, 1, 'Capacity refusal entered the ordinary retry loop')
     assert.strictEqual(runtime.meshFrames.presented, displayed, 'Refusal lost the displayed owner')
@@ -928,9 +931,7 @@ async function testMeshCapacityBackpressure() {
       assert.strictEqual(budget.maximumChangeCount, 0, 'Initial refusal allowed retry to grow topology')
       return update()
     }
-    occupied.release(); await settle(2)
-    assert(runtime.frameClock.work.has('terrain'), 'Released capacity did not wake terrain work')
-    runtime.frameClock.tick(); await settle(8)
+    occupied.release(); await settle(8)
     assert.strictEqual(runtime.state().terrainSelection.meshCapacityBlocked, false)
     assert.strictEqual(runtime.state().renderer.quality.state, 'ready')
   } finally {runtime.destroy()}
@@ -1629,21 +1630,22 @@ async function testWorkerRecoverySchedulesTerrain() {
     request: () => ({promise: Promise.resolve(response(payload())), abort() {}})})
   await settle(5)
   const runtime = result.runtime, camera = runtime.camera
-  let next, attempts = 0, scheduled = 0
+  let next, attempts = 0
   runtime.createWorker = async () => {
     ++attempts
     if (attempts < 3) throw new Error('Restart failed')
     next = new FakeAbi()
     return next
   }
-  runtime.canvas.requestAnimationFrame = () => { ++scheduled }
+  runtime.canvas.requestAnimationFrame = () => 1 // Hold display delivery throughout recovery.
   old.destroy()
   await runtime.recoverWorker(new Error('Injected timeout'))
   assert.strictEqual(attempts, 3, 'Recovery must retry a bounded number of failed starts')
   assert.strictEqual(runtime.abi, next)
   assert.strictEqual(next.loadedManifest, runtime.manifest)
   assert.strictEqual(runtime.camera, camera, 'Recovery reset the latest camera')
-  assert(scheduled > 0, 'Recovery set a pending flag without scheduling terrain work')
+  await settle(8)
+  assert(next.updateCount > 0, 'Recovery waited for display delivery before advancing terrain')
   assert.strictEqual(runtime.scheduler.paused, false)
   assert(runtime.recordCache.entries.size > 0, 'Recovery discarded reusable terrain data')
   runtime.destroy()

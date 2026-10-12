@@ -53,6 +53,8 @@ class TerraWebGlRenderer {
     this.onDiagnostic = this.options.onDiagnostic || (() => {})
     this.onContextChange = this.options.onContextChange || (() => {})
     this.requestRenderCallback = this.options.requestRender || (() => {})
+    this.requestResourcesCallback = this.options.requestResources || (() => {})
+    this.cancelResourcesCallback = this.options.cancelResources || (() => {})
     this.atmosphereCapable = this.options.atmosphereCapable === true
     this.atmosphereEnabled = this.options.atmosphereEnabled === true
     this.planetRadius = Number(this.options.planetRadius) || 6371000
@@ -388,9 +390,10 @@ class TerraWebGlRenderer {
 
   setPaused(paused) {
     this.paused = Boolean(paused)
+    if (this.paused) this.cancelResourcesCallback()
     if (this.paused) { this.surfaceCommands.clear(); this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
-    if (!this.paused) this.requestRender()
+    if (!this.paused) { this.requestResources(); this.requestRender() }
   }
 
   geometryForDraw(draw) {
@@ -923,7 +926,7 @@ class TerraWebGlRenderer {
       this.coverageDraws, this.renderDraws), (retainedDraws || []).concat(
         Array.from(this.presentedTextures.values()).map(texture => ({ texture }))), Boolean(coarsening))
     if (coarsening) this.syncPartitionDemand()
-    this.promoteCurrentSurfaceIfReady()
+    this.promoteCurrentSurfaceIfReady(false)
   }
 
   currentGeometryKeys() {
@@ -1102,7 +1105,7 @@ class TerraWebGlRenderer {
     }
   }
 
-  promoteCurrentSurfaceIfReady() {
+  promoteCurrentSurfaceIfReady(publish = true) {
     if (this.heldCandidate) return this.handoff.wait('model-replacement')
     if (this.current && this.current.indices !== this.uploadedIndices &&
         (!this.preparedIndices || this.preparedIndices.source !== this.current.indices)) {
@@ -1143,6 +1146,9 @@ class TerraWebGlRenderer {
           {queued: this.partitionQueue.length, active: Boolean(this.partitionActive)})
       }
     }
+    // Background preparation may start compatible UV work, but only the
+    // display clock may replace the old surface and surrender its GPU pins.
+    if (!publish) return true
     if (this.displaySurface &&
       this.displaySurface.current === this.current &&
       this.displaySurface.renderDraws === renderDraws &&
@@ -1461,13 +1467,16 @@ class TerraWebGlRenderer {
 
   requestResources() {
     this.resourcesRequested = true
-    this.requestRenderCallback()
+    this.wakeResources()
   }
 
-  render(force = true) {
-    if (!this.gl || this.paused || this.checkContextLoss() || !this.current) return null
-    if (force) this.renderRequested = true
-    const startedAt = monotonicNow()
+  wakeResources(delay = 0) {
+    if (!this.destroyed && !this.paused && !this.contextLost) this.requestResourcesCallback(delay)
+  }
+
+  // Both clocks may enter this non-reentrant JS code, but only render() draws.
+  // The host calls advanceResources() from its independent background queue.
+  prepareResources(publish = false) {
     if (this.resourceAdmissionDirty) {
       this.resourceAdmissionDirty = false
       this.textures.advance()
@@ -1498,8 +1507,8 @@ class TerraWebGlRenderer {
         // issuing its upload. One resource batch can follow it; another draw
         // still waits, so camera updates cannot create an unbounded GPU queue.
         if (this.resourcesRequested && !this.submissions.uploading) this.updateGpuResources()
-        this.requestRenderCallback()
-        return null
+        this.wakeResources(16)
+        return false
       }
     }
     // Uploaded geometry is preparation, not necessarily a changed display.
@@ -1508,12 +1517,28 @@ class TerraWebGlRenderer {
     if (this.geometryPublicationPending) {
       this.geometryPublicationPending = false
       const previous = this.displaySurface
-      this.promoteCurrentSurfaceIfReady()
+      const ready = this.promoteCurrentSurfaceIfReady(publish)
       const surface = this.localReplacementSurface()
-      const geometryChanged = previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface
+      const geometryChanged = previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface ||
+        !publish && ready && (!previous || previous.current !== this.current)
       if (geometryChanged) this.renderRequested = true
       if (this.partitionPublication.advance()) this.renderRequested = true
     }
+    return true
+  }
+
+  advanceResources() {
+    if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return
+    if (!this.prepareResources()) return
+    if (this.resourcesRequested) this.updateGpuResources()
+    if (this.renderRequested) this.requestRenderCallback()
+  }
+
+  render(force = true) {
+    if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return null
+    if (force) this.renderRequested = true
+    const startedAt = monotonicNow()
+    if (!this.prepareResources(true)) return null
     if (!this.renderRequested) {
       if (this.resourcesRequested) this.updateGpuResources()
       return null
@@ -1552,7 +1577,7 @@ class TerraWebGlRenderer {
     try {
       if (this.visibility && this.visibility.target) this.visibility.target.submit(batch)
       this.submissions.submit(batch, true)
-      this.requestRenderCallback()
+      this.wakeResources(16)
     } catch (error) {
       batch.cancel(this.checkContextLoss())
       this.surfaceCommands.clear()
@@ -1585,7 +1610,7 @@ class TerraWebGlRenderer {
       if (!this.pendingSubmission && this.visibility && this.visibility.target) this.visibility.target.submit(batch)
       if (this.asyncGpu) {
         this.submissions.submit(batch)
-        if (this.submissions.uploading) { uploaded = false; this.requestRenderCallback() }
+        if (this.submissions.uploading) { uploaded = false; this.wakeResources(16) }
       } else batch.commit()
     } catch (error) {
       batch.cancel()
@@ -1878,6 +1903,7 @@ class TerraWebGlRenderer {
     }
     if (this.contextLost) return
     this.contextLost = true
+    this.cancelResourcesCallback()
     this.surfaceCommands.clear()
     if (this.visibility) this.visibility.destroy(true)
     this.visibility = null
@@ -1936,6 +1962,7 @@ class TerraWebGlRenderer {
   }
 
   destroy() {
+    this.cancelResourcesCallback()
     this.surfaceCommands.clear()
     if (this.visibility) this.visibility.destroy(this.contextLost)
     this.visibility = null

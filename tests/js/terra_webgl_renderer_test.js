@@ -758,14 +758,18 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     renderer.current.frame.coverageComplete = false
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false, 'Incomplete terrain coverage retired the old cut')
     renderer.current.frame.coverageComplete = true
+    const oldSurface = renderer.displaySurface
     renderer.setImageryPlan(2, plan, measurements)
-    assert(renderer.displaySurface.useGeometryCoverage, 'Ready coarse coverage waited for unrelated detail uploads')
-    assert.strictEqual(renderer.displaySurface.renderDraws.length, 0,
-      'Coarse admission rebuilt fine partitions before replacement geometry was resident')
+    assert.strictEqual(renderer.displaySurface, oldSurface, 'Planning replaced display before its clock ran')
+    assert(renderer.promoteCurrentSurfaceIfReady(false), 'Ready coarse coverage waited for unrelated detail uploads')
+    assert(renderer.geometryPinnedKeys.has(oldKey), 'Preparation retired the displayed geometry')
     assert(fine.every(key => renderer.textures.protectedKeys.has(key)), 'Old images were released before submission')
     // Separate command submission from the next allocation batch: only the
     // coarse mesh is resident at this exact handoff boundary.
     renderer.renderSurface()
+    assert(renderer.displaySurface.useGeometryCoverage)
+    assert.strictEqual(renderer.displaySurface.renderDraws.length, 0,
+      'Coarse admission rebuilt fine partitions before replacement geometry was resident')
     assert(renderer.stats().quality.geometryCoverageSubmitted > 0)
     const coarseSurface = renderer.renderedSurface
     assert(coarseSurface, 'GPU coarse coverage emitted no actual draw snapshot')
@@ -2441,6 +2445,7 @@ async function main() {
   await require('./imagery_output_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw, imageSource:true})
   await testPartitionPreparationWithoutRedraw()
   await testPartitionPreparationDuringGpuWait()
+  await require('./background_resource_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, frame, draw, publishFrame, stagePartitionJob, settle})
   await testReplacementPreparation()

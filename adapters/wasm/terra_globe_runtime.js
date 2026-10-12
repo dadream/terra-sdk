@@ -431,7 +431,7 @@ class TerraGlobeRuntime {
       onDrawsSubmitted: surface => {
         this.renderedSurface = surface
         ++this.renderedSurfaceRevision
-        this.frameClock.afterFrame('clearance', () => {
+        this.frameClock.enqueueWork('clearance', () => {
           if (this.renderedSurface && this.constrainCamera()) { this.previewCamera(); this.scheduleRefresh() }
         })
       },
@@ -460,6 +460,8 @@ class TerraGlobeRuntime {
       planImagery: (draws, measure, options) => this.abi && this.abi.imageryLayout && !this.abi.isWorker
         ? this.abi.planImagery(draws, measure, options) : null,
       requestRender: () => this.scheduleRender(),
+      requestResources: delay => this.scheduleResources(delay),
+      cancelResources: () => this.frameClock.cancelWork('resources'),
       onImageryPlanningChange: () => this.refreshImagery(),
       geometryCacheBytes: this.budget.geometryCacheBytes,
       partitionCacheBytes: this.budget.partitionCacheBytes,
@@ -492,7 +494,7 @@ class TerraGlobeRuntime {
     const rendererFactory = this.options.rendererFactory ||
       ((canvas, options) => new TerraWebGlRenderer(canvas, options))
     this.renderer = rendererFactory(this.canvas, rendererOptions)
-    const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render',
+    const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render', 'advanceResources',
       'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs', 'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
@@ -1796,7 +1798,7 @@ class TerraGlobeRuntime {
 
   queueTerrainRefresh() {
     this.refreshPending = true
-    this.frameClock.afterFrame('terrain', () => {
+    this.frameClock.enqueueWork('terrain', () => {
       if (this.destroyed || this.paused || this.interactionActive || !this.refreshPending) return
       this.refreshPending = false
       this.refresh()
@@ -1846,6 +1848,13 @@ class TerraGlobeRuntime {
 
   scheduleRender() {
     if (!this.destroyed && !this.paused && this.renderer) this.frameClock.invalidate()
+  }
+
+  scheduleResources(delay = 0) {
+    if (this.destroyed || this.paused || !this.renderer || this.renderer.contextLost) return
+    this.frameClock.enqueueWork('resources', () => {
+      if (!this.destroyed && !this.paused) this.renderer.advanceResources()
+    }, delay)
   }
 
   syncTerrainRequests(requests) {

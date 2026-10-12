@@ -1129,6 +1129,8 @@
     check('source_uv_partitions', true, JSON.stringify(sourceUv))
     const gpuProgress = await window.verifyGpuProgress(sdk)
     check('gpu_progress_during_fade', gpuProgress.maximumFences <= 2, JSON.stringify(gpuProgress))
+    const backgroundProgress = await window.verifyBackgroundProgress(sdk)
+    check('background_resource_progress', backgroundProgress.preparedWithoutDisplay, JSON.stringify(backgroundProgress))
     const visibility = await window.verifyTerrainVisibility(sdk)
     check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
     const displayTarget = await window.verifyDisplayTarget(sdk)

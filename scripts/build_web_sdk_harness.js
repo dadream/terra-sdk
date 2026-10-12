@@ -42,6 +42,7 @@ const bundle = browserBundle(root, {...browserExports,
   testGlAllocation: 'adapters/webgl/gl_allocation.js',
   testLedger: 'sdk/js/resources/resource_ledger.js',
   testSurface: 'sdk/js/terrain/terra_surface_plan.js',
+  testFrame: 'sdk/js/runtime/frame_coordinator.js',
   testMatrix: 'sdk/js/math/matrix.js',
   testFacing: 'sdk/js/terrain/surface_facing.js'})
 
@@ -57,6 +58,7 @@ const copies = [
   ['tests/web_sdk/terrain_visibility.js', 'terrain_visibility.js'],
   ['tests/web_sdk/display_target.js', 'display_target.js'],
   ['tests/web_sdk/gpu_progress.js', 'gpu_progress.js'],
+  ['tests/web_sdk/background_progress.js', 'background_progress.js'],
   ['tests/web_sdk/encoded_residency.js', 'encoded_residency.js'],
   ['tests/web_sdk/surface_publication.js', 'surface_publication.js'],
   ['tests/web_sdk/source_uv_partitions.js', 'source_uv_partitions.js'],

@@ -27,6 +27,51 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Independent Background Progress (2026-10-13)
+
+`FrameCoordinator.enqueueWork(key, callback, delay)` schedules coalesced host
+tasks independently of display callbacks. Each turn invokes at most one
+captured job per key and yields after a cooperative 4ms slice; this cannot
+interrupt an individual synchronous producer. Camera animation, input and
+display submission still use one display clock and only the latest camera.
+
+Custom renderer adapters must implement `advanceResources()`. Runtime renderer
+options now provide `requestResources(delay)` and `cancelResources()`; WebGL
+uses them for admitted uploads, CPU image/UV preparation and completion polls.
+Pause, context loss and destruction cancel owned work. Idle work does not poll.
+Preparation retains the old display surface and its pins until the display
+clock publishes a legal replacement. One display and one resource batch remain
+the submission bound, and each resource waits for its own GPU receipt. No old
+adapter contract wrapper is provided. ABI20, Worker v19 and Wasm are unchanged.
+
+Source/distributed contracts hold display callbacks while terrain and uploads
+progress, then verify latest-camera submission and lifecycle cleanup. A real
+WebGL fixture delays an image response and a display fence, verifies independent
+upload completion with unchanged old pixels, then presents the new color with
+one subsequent display. Mutations disabling independent scheduling or resource
+progress fail their focused contracts. Test fixture failures found during the
+full run (an outdated Worker mock and a null decoded-image seed) were corrected.
+
+Desktop/native/Wasm, source/distributed modules and planar Web pass without
+compiler warnings; core size 547,838 bytes is advisory. The full Web phase
+reaches 210/211: strict warmed heap peaks both equal 27,525,120 bytes this run;
+offline flight reaches 1.2436px imagery with 17 motion samples and no sampled
+blank/missing imagery, while terrain remains limited. Oblique preparation times
+out with 16.7629px planned/displayed error and terrain/texture/source-level
+limitations; later roaming is not executed. The complete release gate remains
+failed. Evidence is under `background_clock_20261013`; this increment does not
+establish whole-scene feasibility or industrial performance acceptance.
+
+Live Tianditu flight completes with 1.0904px imagery and no endpoint limitation
+(14.049s preparation, 3.179s settlement; 42 motion samples). Roaming reaches
+1.2246px (14.748s preparation, 1.942s settlement; 73 motion samples). Neither
+has sampled blank/missing imagery. Oblique fails preparation at 30.090s before
+motion: planned error is 1.6087px, displayed error remains 3989.3103px, with
+terrain/texture limitations and pending resource/GPU work. No causal speedup
+is claimed from different online workloads. Local18766 is updated,49 is unchanged,
+and test clients are closed. Whole-scene admission/publication, heap stability,
+default mobile-adapter lifecycle and hardware acceptance remain open.
+
 ## Bounded Display/Upload Overlap (2026-10-13)
 
 WebGL2 admits one display batch and one resource batch with separate completion

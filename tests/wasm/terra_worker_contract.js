@@ -263,6 +263,7 @@ async function main() {
           },
           setCameraFrame(snapshot) { this.previews.push(snapshot) },
           holdCandidate() { return null }, discardCandidate() {}, releaseCandidate() {},
+          advanceResources() {},
           render() { if (!this.hold && this.current && this.current.coverageComplete) options.onPresented(this.current.sequence) },
           stats: () => ({}), destroy() {}
         }

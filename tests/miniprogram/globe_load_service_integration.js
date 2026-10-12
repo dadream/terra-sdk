@@ -73,6 +73,8 @@ class CaptureRenderer {
   discardCandidate() {}
   releaseCandidate() {}
 
+  advanceResources() {}
+
   render() {
     // This is a CPU data-loading probe, not WebGL presentation evidence.
     if (this.frame && this.frame.coverageComplete) this.options.onPresented(this.frame.sequence)
