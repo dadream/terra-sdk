@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v16', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v17', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./prepared_uv_contract').bootstrapWorker(client, manifest, fs.readFileSync(path.join(__dirname,
       '../../testdata/miniprogram/golden/globe_root_0_record.bin')), frames.ledger)
@@ -194,8 +194,8 @@ async function main() {
     await assert.rejects(client.planImagery(packet.frame.sequence-1, imagery), /Stale Worker imagery/)
     const resource = frames.resources.values().next().value
     const cells = [
-      { key: 'left', bounds: { minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 1 } },
-      { key: 'right', bounds: { minimumU: 0.5, maximumU: 1, minimumV: 0, maximumV: 1 } }
+      { key: 'left', sourceUv: true, bounds: { minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 1 } },
+      { key: 'right', sourceUv: true, bounds: { minimumU: 0.5, maximumU: 1, minimumV: 0, maximumV: 1 } }
     ]
     const expectedParts = partitionSurface(resource.model, cells)
     const costs = await client.createPartitionPlanTask(resource.resourceId, cells).promise
@@ -211,7 +211,8 @@ async function main() {
       {limited: true, requiredBytes}, 'Worker allocated output beyond the receiver credit')
     const parts = await client.createPartitionTask(resource.resourceId, cells, requiredBytes).promise
     assert.deepStrictEqual(parts, expectedParts, 'Worker partitions differ from the surface oracle')
-    assert(parts.length > 0 && parts.some(part => part.indices.length > 0 || part.positions.length > 0))
+    assert(parts.length > 0 && parts.some(part => part.indices.length > 0))
+    assert(parts.every(part => !part.positions.length && !part.uv.length), 'Worker duplicated source vertices')
     assert.strictEqual(client.pending.size, 0)
     // The same preview contract applies to the planar fallback path.
     const planar = Object.assign({}, manifest, { transform: 'planar', radius: 0,

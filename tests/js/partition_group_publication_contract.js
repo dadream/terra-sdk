@@ -3,11 +3,12 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 
-module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, frame, draw}) {
+module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, frame, draw, sourceUv = false}) {
   const originalPerformance = global.performance
   let clock = 1000
   global.performance = {now: () => clock}
   const gl = new AsyncGl(), jobs = []
+  if (sourceUv) {gl.getShaderPrecisionFormat = () => ({precision:23});gl.texStorage2D = () => {}}
   const renderer = new Renderer(new FakeCanvas(gl), {mode: 'height', workerPlanning: true,
     textureTransitionMs: 0, urlForTile: () => 'unused', uploadBudgetObjects: 3,
     createPartitionTask(id, cells, geometry, maximumBytes) {
@@ -82,6 +83,18 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
       !renderer.pendingSubmission && !renderer.renderRequested, 'Final world group did not publish')
     assert.strictEqual(displays, start + 3, 'The completed shared group did not cause exactly one display update')
     assert(Array.from(renderer.presentation.cells.values()).every(s => s.b.level === 1))
+    assert.strictEqual(renderer.sourceUvPartitions, sourceUv)
+    if (sourceUv) {
+      assert.strictEqual(renderer.imageryPlanningOptions().sourceUvScale,2048)
+      assert.strictEqual(renderer.partitionCell({...draws[0],imageryCellScale:4096,
+        imageryCellOffsetX:0,imageryCellOffsetY:0}).sourceUv,false,
+        'Deep imagery lost subtexel precision in common source UV')
+    }
+    if (sourceUv) for (const g of renderer.geometry.values()) for (const p of g.partitions.values()) {
+      assert.strictEqual(p.vertexCount, 0)
+      assert(!p.positionBuffer && !p.uvBuffer)
+      assert.strictEqual(p.byteSize, p.indexCount * 2)
+    }
     assert.strictEqual(renderer.partitionCpuBytes + renderer.partitionReservedBytes, 0)
   } finally {
     renderer.destroy()

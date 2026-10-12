@@ -1096,6 +1096,8 @@
       'WebAssembly global is available')
     installBrowserCanvasAdapter()
     const wasm = await instantiateWasm()
+    const sourceUv = await window.verifySourceUvPartitions(sdk)
+    check('source_uv_partitions', true, JSON.stringify(sourceUv))
     const gpuProgress = await window.verifyGpuProgress(sdk)
     check('gpu_progress_during_fade', gpuProgress.maximumFences === 1, JSON.stringify(gpuProgress))
     const visibility = await window.verifyTerrainVisibility(sdk)

@@ -283,5 +283,6 @@ new CooperativeTask(plan.surfaceMeasurements(correlated,[0,0,0],plan.projectionC
   const asynchronous=await new CooperativeTask(plan.fitPartitionSteps(initial,{
     maximumPartitionBytes:priced.quality.partitionBytes-1,targetPixelError:1.25},()=>model)).run()
   assert.deepStrictEqual(asynchronous,fitted,'Resumable admission changed the accepted cut')
+  await require('./source_uv_partition_contract')()
   console.log('Surface projection and partition contracts passed.')
 }).catch(error=>{console.error(error);process.exitCode=1})

@@ -2,7 +2,7 @@ const partitionSurface = require('../js/reference/partition_surface')
 const assert = require('assert')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 const {preparedPartitionBytes} = require('../../adapters/wasm/prepared_partitions')
-const cells = [0, 1, 2, 3].map(i => ({key: String(i), bounds: {
+const cells = [0, 1, 2, 3].map(i => ({key: String(i), sourceUv: i % 2 === 0, bounds: {
   minimumU: i / 3, maximumU: (i + 1) / 3, minimumV: 0.25, maximumV: 0.75}}))
 
 function read(abi, packet) {

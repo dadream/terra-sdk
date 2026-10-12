@@ -592,7 +592,7 @@ function partitionEntry(surface, cell) {
     partitionCaches.set(surface, cache)
   }
   partitionLru.delete(cache.template); partitionLru.set(cache.template, true)
-  const b = cell.bounds, key = [b.minimumU, b.maximumU, b.minimumV, b.maximumV].join('/')
+  const b = cell.bounds, key = [!!cell.sourceUv, b.minimumU, b.maximumU, b.minimumV, b.maximumV].join('/')
   let entry = cache.get(key)
   if (!entry) {
     entry = { owner: cache, key, bytes: 96 + key.length * 2 }
@@ -615,33 +615,48 @@ function trimPartitions() {
     } else entry.owner.delete(entry.key)
   }
 }
-function* partitionTopology(surface, cell, entry) {
-  if (entry.topology) { ++partitionCacheHits; return entry.topology }
-  const faces = surface.faces, uv = surface.uv, bounds = cell.bounds
-  const indices = [], texture = [], anchors = [], weights = []
+// Both pricing and production consume the same UV selection. Source-UV draws
+// keep original vertices, including boundary contact and interpolation roundoff.
+// Low-precision fragment platforms still receive geometrically clipped pieces.
+function* partitionPieces(surface, cell) {
+  const uv = surface.uv, faces = surface.faces, b = cell.bounds
+  const margin = cell.sourceUv ? 2 ** -20 : 0
+  const bounds = {minimumU:b.minimumU-margin, maximumU:b.maximumU+margin,
+    minimumV:b.minimumV-margin, maximumV:b.maximumV+margin}
   let processed = 0
   for (const f of partitionFaces(surface, bounds)) {
-    const ids = [faces[f], faces[f + 1], faces[f + 2]]
-    const polygon = ids.map((i, j) => [uv[i * 2], uv[i * 2 + 1], +(j === 0), +(j === 1), +(j === 2)])
-    const minU = Math.min(...polygon.map(p => p[0])), maxU = Math.max(...polygon.map(p => p[0]))
-    const minV = Math.min(...polygon.map(p => p[1])), maxV = Math.max(...polygon.map(p => p[1]))
-    if (maxU > bounds.minimumU && minU < bounds.maximumU && maxV > bounds.minimumV && minV < bounds.maximumV) {
-      if (minU >= bounds.minimumU && maxU <= bounds.maximumU && minV >= bounds.minimumV && maxV <= bounds.maximumV) indices.push(...ids)
+    const ids = [faces[f], faces[f+1], faces[f+2]]
+    let minU=Infinity,minV=Infinity,maxU=-Infinity,maxV=-Infinity
+    for (const id of ids) {
+      const u=uv[id*2],v=uv[id*2+1]
+      minU=Math.min(minU,u);maxU=Math.max(maxU,u);minV=Math.min(minV,v);maxV=Math.max(maxV,v)
+    }
+    if (maxU>bounds.minimumU && minU<bounds.maximumU && maxV>bounds.minimumV && minV<bounds.maximumV) {
+      if (cell.sourceUv || minU>=b.minimumU && maxU<=b.maximumU && minV>=b.minimumV && maxV<=b.maximumV) yield {ids}
       else {
-        let clipped = clipPolygon(polygon, 0, bounds.minimumU, true)
-        clipped = clipPolygon(clipped, 0, bounds.maximumU, false)
-        clipped = clipPolygon(clipped, 1, bounds.minimumV, true)
-        clipped = clipPolygon(clipped, 1, bounds.maximumV, false)
-        for (let i = 2; i < clipped.length; ++i) {
-          const p = clipped[0], q = clipped[i - 1], r = clipped[i]
-          if (Math.abs((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0])) < 1e-16) continue
-          for (const point of [p, q, r]) {
-            texture.push(point[0], point[1]); anchors.push(...ids); weights.push(point[2], point[3], point[4])
-          }
+        const polygon=ids.map((id,j)=>[uv[id*2],uv[id*2+1],+(j===0),+(j===1),+(j===2)])
+        let clipped=clipPolygon(polygon,0,b.minimumU,true)
+        clipped=clipPolygon(clipped,0,b.maximumU,false)
+        clipped=clipPolygon(clipped,1,b.minimumV,true)
+        clipped=clipPolygon(clipped,1,b.maximumV,false)
+        for (let i=2;i<clipped.length;++i) {
+          const p=clipped[0],q=clipped[i-1],r=clipped[i]
+          if (Math.abs((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]))>=1e-16) yield {ids,points:[p,q,r]}
         }
       }
     }
-    if (++processed % 64 === 0) yield
+    if (++processed % 64 === 0) yield null
+  }
+}
+function* partitionTopology(surface, cell, entry) {
+  if (entry.topology) { ++partitionCacheHits; return entry.topology }
+  const indices = [], texture = [], anchors = [], weights = []
+  for (const piece of partitionPieces(surface, cell)) {
+    if (!piece) { yield; continue }
+    if (!piece.points) indices.push(...piece.ids)
+    else for (const p of piece.points) {
+      texture.push(p[0],p[1]); anchors.push(...piece.ids); weights.push(p[2],p[3],p[4])
+    }
   }
   const topology = { indices: new Uint16Array(indices), uv: new Float32Array(texture),
     anchors: new Uint16Array(anchors), weights: new Float64Array(weights) }
@@ -687,26 +702,9 @@ function* partitionCost(surface, cells, cache = true) {
     const entry = cache ? partitionEntry(surface, cell) : {}
     if (entry.cost !== undefined) { bytes += entry.cost; ++partitionCacheHits; continue }
     let cost = 0
-    const uv = surface.uv, faces = surface.faces, b = cell.bounds
-    let processed = 0
-    for (const f of partitionFaces(surface, b)) {
-      const polygon = [faces[f], faces[f+1], faces[f+2]].map(i => [uv[i*2], uv[i*2+1]])
-      const minU=Math.min(...polygon.map(p=>p[0])),maxU=Math.max(...polygon.map(p=>p[0]))
-      const minV=Math.min(...polygon.map(p=>p[1])),maxV=Math.max(...polygon.map(p=>p[1]))
-      if (maxU>b.minimumU && minU<b.maximumU && maxV>b.minimumV && minV<b.maximumV) {
-        if (minU>=b.minimumU && maxU<=b.maximumU && minV>=b.minimumV && maxV<=b.maximumV) cost += 6
-        else {
-          let clipped=clipPolygon(polygon,0,b.minimumU,true)
-          clipped=clipPolygon(clipped,0,b.maximumU,false)
-          clipped=clipPolygon(clipped,1,b.minimumV,true)
-          clipped=clipPolygon(clipped,1,b.maximumV,false)
-          for(let i=2;i<clipped.length;++i) {
-            const p=clipped[0],q=clipped[i-1],r=clipped[i]
-            if(Math.abs((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]))>=1e-16) cost+=60
-          }
-        }
-      }
-      if (++processed % 64 === 0) yield
+    for (const piece of partitionPieces(surface, cell)) {
+      if (!piece) yield
+      else cost += piece.points ? 60 : 6
     }
     entry.cost=cost; bytes+=cost; if (cache) trimPartitions()
   }
@@ -758,7 +756,7 @@ function* fitPartitionSteps(initial, options, modelFor) {
       if (!groups.has(id)) groups.set(id, { model: modelFor(draw), cells: new Map() })
       const t = textureCellTransform(source, draw.texture)
       const key = `${draw.texture.level}/${draw.texture.matrix}/${draw.texture.row}/${draw.texture.column}`
-      groups.get(id).cells.set(key, { bounds: {
+      groups.get(id).cells.set(key, { sourceUv: t.scale <= options.sourceUvScale, bounds: {
         minimumU: -t.offsetX / t.scale, maximumU: (1 - t.offsetX) / t.scale,
         minimumV: -t.offsetY / t.scale, maximumV: (1 - t.offsetY) / t.scale } })
     })

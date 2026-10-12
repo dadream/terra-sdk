@@ -667,3 +667,22 @@ usable plan. The loader requires ABI 20 rather than interpreting older binaries
 as always producing usable demand. The synchronous planner already returns only
 a completed cut. Source changes, cancellation and mesh ownership retain their
 existing lifecycle rules; this flag adds no whole-view quality barrier.
+
+
+### Source geometry partition capability (ABI 20 / Worker v17)
+
+Worker v17 includes `cell.sourceUv` in prepared/resident UV cost and production
+requests, and the maximum `sourceUvScale` in imagery partition fitting. A true
+cell flag selects
+original triangle indices; position/UV output arrays are empty. False uses
+geometrically clipped output for platforms without centroid fragment UV support.
+The flag is selected by the renderer capability, not the external imagery source.
+Host and Worker must use the same version; there is no v16 compatibility path.
+Both forms retain the existing output-credit, cancellation and transfer ownership
+rules. GPU object charges count only nonempty position/UV/index buffers.
+
+The source-UV path requires WebGL2 centroid interpolation and highp precision.
+Its scale bound is `2^19 / tile_size` (16 normalized Float32 steps per texel).
+Cells beyond this bound still use their requested imagery level with clipped
+geometry and directly interpolated cell UV. The GPU partition carries the actual
+cell mode so the shader uses the same representation admitted by the producer.

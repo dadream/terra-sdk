@@ -542,9 +542,15 @@ class TerraWebGlRenderer {
     return this.preparePartitions(cells)
   }
 
+  sourceUvScale() {
+    // Leave at least 16 Float32 UV steps per source texel. Deeper cuts use
+    // clipped vertices and interpolate normalized cell UV instead.
+    return this.sourceUvPartitions ? 2 ** 19 / ((this.options.textureDescriptor || {}).tile_size || 256) : 0
+  }
+
   partitionCell(draw) {
     const scale = draw.imageryCellScale
-    return { key: tileKey(draw.texture), bounds: {
+    return { key: tileKey(draw.texture), sourceUv: scale <= this.sourceUvScale(), bounds: {
       minimumU: -draw.imageryCellOffsetX / scale,
       maximumU: (1 - draw.imageryCellOffsetX) / scale,
       minimumV: -draw.imageryCellOffsetY / scale,
@@ -778,7 +784,7 @@ class TerraWebGlRenderer {
       const parts = [], work = this.uploadBatch && this.uploadBatch.budget
       let bytes = 0, objects = 0
       for (const part of job.parts) {
-        const size = partitionByteSize(part), count = size ? 3 : 0
+        const size = partitionByteSize(part), count = +(part.indices.length > 0) + (part.positions.length ? 2 : 0)
         if (work && !work.fits(bytes + size, objects + count, parts.length === 0)) break
         parts.push(part); bytes += size; objects += count
       }
@@ -803,13 +809,14 @@ class TerraWebGlRenderer {
         const uploaded = []
         for (const part of parts) {
           const byteSize = partitionByteSize(part)
-          const buffers = byteSize ? {
-            positionBuffer: resources.buffer(gl.ARRAY_BUFFER, part.positions),
-            uvBuffer: resources.buffer(gl.ARRAY_BUFFER, part.uv),
-            indexBuffer: resources.buffer(gl.ELEMENT_ARRAY_BUFFER, part.indices)
-          } : {}
+          const buffers = {}
+          if (part.positions.length) {
+            buffers.positionBuffer = resources.buffer(gl.ARRAY_BUFFER, part.positions)
+            buffers.uvBuffer = resources.buffer(gl.ARRAY_BUFFER, part.uv)
+          }
+          if (part.indices.length) buffers.indexBuffer = resources.buffer(gl.ELEMENT_ARRAY_BUFFER, part.indices)
           uploaded.push({key: part.cell.key, asset: Object.assign(buffers, {
-            indexCount: part.indices.length, vertexCount: part.positions.length / 3,
+            sourceUv: part.cell.sourceUv, indexCount: part.indices.length, vertexCount: part.positions.length / 3,
             byteSize, lastUsed: monotonicNow() })})
         }
         return uploaded
@@ -1358,6 +1365,7 @@ class TerraWebGlRenderer {
 
   imageryPlanningOptions() {
     return { descriptor: this.options.textureDescriptor,
+      sourceUvScale: this.sourceUvScale(),
       targetPixelError: this.options.imageryPixelError || 1.25,
       maximumSubdivisionLevels: this.options.maximumImagerySubdivisionLevels,
       maximumDraws: this.options.maximumImageryDraws,

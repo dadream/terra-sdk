@@ -5468,3 +5468,99 @@ is unchanged. Remaining work includes conservative local demand/physical
 residency, joint full-group imagery/UV/geometry admission, Wasm heap stability,
 representation ownership extraction, independent walking elevation/navigation,
 typed API and weak-network/target-device acceptance. The P0–P4 goal stays active.
+
+
+## Original geometry for imagery partitions (Worker v17)
+
+WebGL2 contexts with at least 23 reported fragment precision bits now render
+imagery cells with the original CBDAM position/UV buffers and a selected source
+triangle index buffer when source UV retains at least 16 Float32 steps per
+physical texture texel. The maximum cell scale is `2^19 / tile_size`; deeper
+cells retain geometric clipping and interpolate normalized cell UV directly.
+The capability bound is carried as `sourceUvScale` into cut fitting, and each
+priced/produced cell carries its actual `sourceUv` choice. It does not cap imagery
+LOD or relax SSE. A 2^20-scale cell fixture verifies all interior gradient pixels;
+a mutation using interpolated source UV for that cell fails the precision check.
+The portable partition producer has one shared,
+cooperatively scheduled piece iterator for pricing and production. Its source-UV
+mode conservatively selects triangle UV boxes, including edge contact; it never
+interpolates new positions. Prepared-native UV pricing, Worker partition pricing,
+whole-cut fitting and actual output all carry this capability. Cache identity
+includes the mode. GPU staging creates only nonempty buffers and charges their
+actual object count as well as bytes. C ABI 20 is unchanged; Worker v17 rejects
+older hosts because partition cost and representation must agree.
+
+The renderer uses GLSL ES 3.00 centroid highp UV interpolation for this path.
+Fragment highp by itself is insufficient: an MSAA fragment can have covered
+samples with its centre outside the source triangle. Extrapolated UV can enter
+a cell which source-UV selection correctly did not select geometrically.
+Centroid interpolation stays inside the primitive; see the interpolation rules
+in the [GLSL ES 3.00 specification](https://registry.khronos.org/OpenGL/specs/es/3.0/GLSL_ES_Specification_3.00.pdf).
+WebGL1 and insufficient-precision contexts retain geometric clipping, using the
+same pricing/production iterator and the original mediump shader contract. This
+is a platform capability distinction, not a retained old Worker protocol.
+
+All cells interpolate the common source UV before their transforms. Internal
+cell edges are half-open, so drawing order does not choose between two textures
+at the same boundary. Outer edges are left to source primitive coverage, retaining
+MSAA silhouette samples. Texture sampling precedes discard to preserve implicit
+sampling derivatives. Existing texture binding, fade, stencil coverage and
+submission receipts continue to own presentation. Equivalent draws still use
+the existing command cache; no extra display loop or unbounded query pass is added.
+
+The fixed oblique snapshot used by the preceding visibility investigations has
+171 partitioned meshes and 511 cells. Geometric clipping requires 5,088,552 output
+bytes (1,901,796 indices and 64,248 interpolated vertices); source indices require
+4,117,512 bytes (2,058,756 indices, no interpolated vertices). Output falls 19.1%,
+while submitted triangles rise 4.7%. These are payload/primitive counts, not a
+claim about GPU time: rasterization and discarded fragments still have costs.
+The two-triangle/64-cell contract uses 768 rather than 7,680 output bytes.
+
+Real WebGL2 tests with four samples validate original-strip versus selected-index
+pixels, partial-cell coverage, reversed cell ordering, the unsplit silhouette,
+and depth EQUAL against the original source depth. Three projections include
+oblique and near-plane clipping; eight subpixel sliver phases exercise centroid
+selection. A mutation removing only centroid fails at the first sliver phase.
+Real WebGL1 and forced-low-precision WebGL2 exercise geometric clipping. Worker
+and prepared-native tests verify exact output costs, credit refusal and immutable
+source indices. Group publication is checked under both platform capabilities.
+Evidence is under `viewer_verify_output/source_uv_20261012/`.
+
+This removes a geometry mismatch which blocked direct source-depth reasoning;
+it does not make the prior offline visibility oracle a production certificate.
+Production feedback is unchanged. Local visible-UV evidence still needs matching
+program/depth ownership and invalidation, with bounded query work. Physical-image
+byte planning, minimum complete-group admission, shared geometry/UV/imagery
+ownership, heap stability and the remaining P0–P4 application requirements remain
+open. The discarded depth-plane experiment is retained only in ignored evidence;
+it did not reduce the 355-image conservative target and is not in the runtime.
+
+
+Final validation for this increment: warning-free CMake/desktop baseline (16
+baseline CTests and 28 SDK contracts), native/Wasm parity, prepared/Worker costs,
+source and exact minified contracts pass. The final Web run records 144/146:
+new source-geometry, MSAA and deep-UV checks pass; second-lap Wasm peak still grows
+327,680 bytes (320 KiB), failing the plateau and dependent completion checks.
+Later harness checks do not execute. Both isolated mutations fail at their
+intended assertions. All 26 planar checks and installed native/C/Web consumers
+pass. Core size is 524,242/524,288 bytes; Wasm is unchanged at 187,556 bytes /
+ABI 20. No quality, budget or deadline gate was relaxed.
+
+The final local 18766 artifacts match current browser/Worker sources and verified
+Wasm; the Worker-v17 README is included in the actual release archive. Final
+live flight/roam preparations take 23.96/11.65s and post-motion settlements
+2.18/1.42s, with 1.0904/1.2246px endpoint error and zero sampled blank/missing
+coverage. Both have zero encoded/decoded inputs at settlement. They still retain
+25,225,200/12,698,400 bytes of retired host-mesh charges: imagery settlement does
+not establish retirement or total heap stability. Oblique fails after 30.07s in
+preparation: the 214-image cut measures 1.8448px, actual display maximum error is
+not yet finite, and 16 UV cells remain queued (oldest 2.85s, active 330ms). The
+shared ledger is 175,321,089/176,160,768 bytes with 11,754,600 retired bytes;
+30 hidden meshes have been accepted. These failures remain required work.
+
+Terrain HTTP errors are 3/12/54 and imagery errors zero for these runs. They are
+uncontrolled live/cache checks, not comparative speed or target-device FPS
+proofs. Per-frame pixel continuity remains unproven. The final control-plane
+cleanup finds no test-owned browsers, contexts, automation, profiles, temporary
+servers or containers. The linger-enabled manual service remains running; server
+49 is unchanged. Full P0–P4 completion is not claimed.

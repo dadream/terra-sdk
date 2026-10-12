@@ -170,6 +170,7 @@ function drawSurface(renderer, force = true) {
         draw.origin[1] - viewFrame.cameraPosition[1],
         draw.origin[2] - viewFrame.cameraPosition[2])
       gl.uniform1f(uniforms.heightOrigin, draw.origin[2])
+      if (renderer.sourceUvPartitions) gl.uniform1i(uniforms.clipCell, part && part.sourceUv ? 1 : 0)
       gl.uniform2f(uniforms.cellUvScale,
         draw.imageryCellScale || 1, draw.imageryCellScale || 1)
       gl.uniform2f(uniforms.cellUvOffset,

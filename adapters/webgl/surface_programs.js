@@ -1,153 +1,155 @@
 const {invariant} = require('../../sdk/js/core/terra_globe_common')
 
-const VERTEX_SHADER = [
-  'attribute vec3 a_position;',
-  'attribute vec2 a_uv;',
-  'uniform mat4 u_projection_view;',
-  'uniform vec3 u_origin;',
-  'uniform float u_height_origin;',
-  'uniform vec2 u_cell_uv_scale;',
-  'uniform vec2 u_cell_uv_offset;',
-  'uniform vec2 u_uv_scale;',
-  'uniform vec2 u_uv_offset;',
-  'uniform vec2 u_old_uv_scale;',
-  'uniform vec2 u_old_uv_offset;',
-  'uniform float u_debug_mode;',
-  'uniform float u_texture_state;',
-  'uniform float u_fog_density;',
-  'varying mediump vec2 v_cell_uv;',
-  'varying mediump vec2 v_uv;',
-  'varying mediump vec2 v_old_uv;',
-  'varying mediump float v_height;',
-  'varying mediump float v_fog_visibility;',
-  'void main() {',
-  '  vec3 relativePosition = a_position + u_origin;',
-  '  gl_Position = u_projection_view * vec4(relativePosition, 1.0);',
-  '  v_cell_uv = a_uv * u_cell_uv_scale + u_cell_uv_offset;',
-  '  v_uv = v_cell_uv * u_uv_scale + u_uv_offset;',
-  '  v_old_uv = v_cell_uv * u_old_uv_scale + u_old_uv_offset;',
-  '  v_height = a_position.z + u_height_origin;',
-  '  v_fog_visibility = exp(-u_fog_density * length(relativePosition));',
-  '}'
-].join('\n')
+const UV_UNIFORMS = 'uniform vec2 u_cell_uv_scale,u_cell_uv_offset,u_uv_scale,u_uv_offset,u_old_uv_scale,u_old_uv_offset;'
+// Centroid keeps MSAA interpolation inside the original primitive. WebGL1
+// uses geometric clipping; fragment highp alone does not provide this guarantee.
+const UV_VARYINGS = `#ifdef SOURCE_UV
+centroid varying highp vec2 v_source,v_cell;
+#else
+varying mediump vec2 v_cell;
+varying mediump vec2 v_uv;
+varying mediump vec2 v_old;
+#endif
+varying mediump float v_height,v_fog;`
 
-const FRAGMENT_SHADER = [
-  'precision mediump float;',
-  'uniform sampler2D u_texture;',
-  'uniform sampler2D u_old_texture;',
-  'uniform float u_texture_mix;',
-  'uniform float u_render_mode;',
-  'uniform vec2 u_height_range;',
-  'uniform float u_debug_mode;',
-  'uniform float u_texture_state;',
-  'uniform vec3 u_fog_color;',
-  'varying mediump vec2 v_cell_uv;',
-  'varying mediump vec2 v_uv;',
-  'varying mediump vec2 v_old_uv;',
-  'varying mediump float v_height;',
-  'varying mediump float v_fog_visibility;',
-  'void main() {',
-  '  if (u_render_mode > 0.5) {',
-  '    float value = clamp((v_height - u_height_range.x) /',
-  '      max(0.001, u_height_range.y - u_height_range.x), 0.0, 1.0);',
-  '    vec3 low = vec3(0.08, 0.28, 0.42);',
-  '    vec3 middle = vec3(0.35, 0.62, 0.30);',
-  '    vec3 high = vec3(0.94, 0.91, 0.78);',
-  '    gl_FragColor = vec4(value < 0.5 ? mix(low, middle, value * 2.0) :',
-  '      mix(middle, high, (value - 0.5) * 2.0), 1.0);',
-  '  } else {',
-  '    vec4 color = texture2D(u_texture, v_uv);',
-  '    if (u_texture_mix < 1.0) color = mix(',
-  '      texture2D(u_old_texture, v_old_uv), color, u_texture_mix);',
-  '    if (u_debug_mode > 0.5) {',
-  '      float edge = min(min(v_cell_uv.x, 1.0 - v_cell_uv.x),',
-  '        min(v_cell_uv.y, 1.0 - v_cell_uv.y));',
-  '      vec3 stateColor = u_texture_state < 0.5 ? vec3(0.1, 0.9, 0.4) :',
-  '        (u_texture_state < 1.5 ? vec3(1.0, 0.65, 0.1) : vec3(1.0, 0.2, 0.2));',
-  '      color.rgb = mix(color.rgb, stateColor, edge < 0.008 ? 0.85 : 0.12);',
-  '    }',
-  '    gl_FragColor = color;',
-  '  }',
-  '  gl_FragColor.rgb = mix(u_fog_color, gl_FragColor.rgb,',
-  '    clamp(v_fog_visibility, 0.0, 1.0));',
-  '}'
-].join('\n')
+const VERTEX_SHADER = `attribute vec3 a_position;
+attribute vec2 a_uv;
+uniform mat4 u_projection_view;
+uniform vec3 u_origin;
+uniform float u_height_origin,u_fog_density;
+${UV_UNIFORMS}
+${UV_VARYINGS}
+void main() {
+vec3 relative=a_position+u_origin;
+gl_Position=u_projection_view*vec4(relative,1.0);
+v_cell=a_uv*u_cell_uv_scale+u_cell_uv_offset;
+#ifdef SOURCE_UV
+v_source=a_uv;
+#else
+v_uv=v_cell*u_uv_scale+u_uv_offset;
+v_old=v_cell*u_old_uv_scale+u_old_uv_offset;
+#endif
+v_height=a_position.z+u_height_origin;
+v_fog=exp(-u_fog_density*length(relative));
+}`
 
-const ATMOSPHERE_VERTEX_SHADER = [
-  'attribute vec2 a_clip_position;',
-  'varying highp vec2 v_clip_position;',
-  'void main() {',
-  '  v_clip_position = a_clip_position;',
-  '  gl_Position = vec4(a_clip_position, 1.0, 1.0);',
-  '}'
-].join('\n')
+const FRAGMENT_SHADER = `#ifdef SOURCE_UV
+precision highp float;
+${UV_UNIFORMS}
+uniform bool u_clip_cell;
+#else
+precision mediump float;
+#endif
+uniform sampler2D u_texture;
+uniform sampler2D u_old_texture;
+uniform float u_texture_mix,u_render_mode,u_debug_mode,u_texture_state;
+uniform vec2 u_height_range;
+uniform vec3 u_fog_color;
+${UV_VARYINGS}
+void main() {
+if (u_render_mode>0.5) {
+float value=clamp((v_height-u_height_range.x)/
+max(0.001,u_height_range.y-u_height_range.x),0.0,1.0);
+vec3 low=vec3(0.08,0.28,0.42);
+vec3 middle=vec3(0.35,0.62,0.30);
+vec3 high=vec3(0.94,0.91,0.78);
+gl_FragColor=vec4(value<0.5?mix(low,middle,value*2.0):
+mix(middle,high,(value-0.5)*2.0),1.0);
+} else {
+#ifdef SOURCE_UV
+vec2 lo=-u_cell_uv_offset/u_cell_uv_scale;
+vec2 hi=(1.0-u_cell_uv_offset)/u_cell_uv_scale;
+vec2 cell=u_clip_cell?v_source*u_cell_uv_scale+u_cell_uv_offset:v_cell;
+vec2 v_uv=cell*u_uv_scale+u_uv_offset;
+vec2 v_old=cell*u_old_uv_scale+u_old_uv_offset;
+#else
+vec2 cell=v_cell;
+#endif
+vec4 color=texture2D(u_texture,v_uv);
+if (u_texture_mix<1.0) color=mix(
+texture2D(u_old_texture,v_old),color,u_texture_mix);
+#ifdef SOURCE_UV
+if (u_clip_cell&&((lo.x>0.0&&v_source.x<lo.x)||
+(lo.y>0.0&&v_source.y<lo.y)||
+(hi.x<1.0&&v_source.x>=hi.x)||
+(hi.y<1.0&&v_source.y>=hi.y))) discard;
+#endif
+if (u_debug_mode>0.5) {
+float edge=min(min(cell.x,1.0-cell.x),
+min(cell.y,1.0-cell.y));
+vec3 stateColor=u_texture_state<0.5?vec3(0.1,0.9,0.4):
+(u_texture_state<1.5?vec3(1.0,0.65,0.1):vec3(1.0,0.2,0.2));
+color.rgb=mix(color.rgb,stateColor,edge<0.008?0.85:0.12);
+}
+gl_FragColor=color;
+}
+gl_FragColor.rgb=mix(u_fog_color,gl_FragColor.rgb,
+clamp(v_fog,0.0,1.0));
+}`
 
-const ATMOSPHERE_FRAGMENT_SHADER = [
-  'precision highp float;',
-  'uniform mat4 u_inverse_projection_view;',
-  'uniform vec3 u_camera_scaled;',
-  'uniform vec3 u_east;',
-  'uniform vec3 u_north;',
-  'uniform vec3 u_up;',
-  'uniform vec3 u_sun_direction;',
-  'uniform float u_sun_visible;',
-  'uniform sampler2D u_sky_texture;',
-  'varying highp vec2 v_clip_position;',
-  'void main() {',
-  '  vec4 nearPoint = u_inverse_projection_view *',
-  '    vec4(v_clip_position, -1.0, 1.0);',
-  '  vec4 farPoint = u_inverse_projection_view *',
-  '    vec4(v_clip_position, 1.0, 1.0);',
-  '  vec3 nearWorld = nearPoint.xyz / nearPoint.w;',
-  '  vec3 farWorld = farPoint.xyz / farPoint.w;',
-  '  vec3 ray = normalize(farWorld - nearWorld);',
-  '  vec3 localRay = vec3(dot(ray, u_east), dot(ray, u_north),',
-  '    dot(ray, u_up));',
-  '  float azimuth = fract(atan(localRay.x, localRay.y) /',
-  '    6.28318530718 + 1.0);',
-  '  float zenith = clamp(acos(clamp(localRay.z, -1.0, 1.0)) /',
-  '    1.57079632679, 0.0, 1.0);',
-  '  vec3 sky = texture2D(u_sky_texture, vec2(azimuth, zenith)).rgb;',
-  '  float cameraRadius = length(u_camera_scaled);',
-  '  float shellRadius = 1.025;',
-  '  float rayOffset = dot(u_camera_scaled, ray);',
-  '  float closestRadius = sqrt(max(0.0, dot(u_camera_scaled,',
-  '    u_camera_scaled) - rayOffset * rayOffset));',
-  '  float discriminant = rayOffset * rayOffset -',
-  '    (dot(u_camera_scaled, u_camera_scaled) - shellRadius * shellRadius);',
-  '  float exitDistance = -rayOffset + sqrt(max(0.0, discriminant));',
-  '  float intersects = step(0.0, discriminant) * step(0.0, exitDistance);',
-  '  float limb = pow(clamp((shellRadius - closestRadius) /',
-  '    (shellRadius - 1.0), 0.0, 1.0), 0.35);',
-  '  float atmosphere = cameraRadius <= shellRadius ? 1.0 : intersects * limb;',
-  '  vec3 color = mix(vec3(0.003, 0.007, 0.016), sky, atmosphere);',
-  '  float sunAngle = dot(localRay, normalize(u_sun_direction));',
-  '  float sunHalo = smoothstep(0.9903, 0.9992, sunAngle) *',
-  '    u_sun_visible;',
-  '  float sunDisc = smoothstep(0.9992, 0.9999, sunAngle) *',
-  '    u_sun_visible;',
-  '  color += vec3(1.0, 0.58, 0.18) * sunHalo * 0.28;',
-  '  color = mix(color, vec3(1.0, 0.94, 0.72), sunDisc);',
-  '  gl_FragColor = vec4(color, 1.0);',
-  '}'
-].join('\n')
+const ATMOSPHERE_VERTEX_SHADER = `attribute vec2 a_clip_position;
+varying highp vec2 v_clip_position;
+void main() {
+v_clip_position=a_clip_position;
+gl_Position=vec4(a_clip_position,1.0,1.0);
+}`
 
-const OVERLAY_VERTEX_SHADER = [
-  'attribute vec3 a_position;',
-  'uniform vec3 u_origin;',
-  'uniform mat4 u_projection_view;',
-  'uniform float u_point_size;',
-  'void main() {',
-  '  gl_Position = u_projection_view * vec4(a_position + u_origin, 1.0);',
-  '  gl_PointSize = u_point_size;',
-  '}'
-].join('\n')
+const ATMOSPHERE_FRAGMENT_SHADER = `precision highp float;
+uniform mat4 u_inverse_projection_view;
+uniform vec3 u_camera_scaled,u_east,u_north,u_up,u_sun_direction;
+uniform float u_sun_visible;
+uniform sampler2D u_sky_texture;
+varying highp vec2 v_clip_position;
+void main() {
+vec4 nearPoint=u_inverse_projection_view*
+vec4(v_clip_position,-1.0,1.0);
+vec4 farPoint=u_inverse_projection_view*
+vec4(v_clip_position,1.0,1.0);
+vec3 nearWorld=nearPoint.xyz/nearPoint.w;
+vec3 farWorld=farPoint.xyz/farPoint.w;
+vec3 ray=normalize(farWorld-nearWorld);
+vec3 localRay=vec3(dot(ray,u_east),dot(ray,u_north),
+dot(ray,u_up));
+float azimuth=fract(atan(localRay.x,localRay.y)/
+6.28318530718+1.0);
+float zenith=clamp(acos(clamp(localRay.z,-1.0,1.0))/
+1.57079632679,0.0,1.0);
+vec3 sky=texture2D(u_sky_texture,vec2(azimuth,zenith)).rgb;
+float radius=length(u_camera_scaled);
+float shellRadius=1.025;
+float offset=dot(u_camera_scaled,ray);
+float closest=sqrt(max(0.0,dot(u_camera_scaled,
+u_camera_scaled)-offset*offset));
+float discriminant=offset*offset -
+(dot(u_camera_scaled,u_camera_scaled)-shellRadius*shellRadius);
+float exitDistance=-offset+sqrt(max(0.0,discriminant));
+float intersects=step(0.0,discriminant)*step(0.0,exitDistance);
+float limb=pow(clamp((shellRadius-closest)/
+(shellRadius-1.0),0.0,1.0),0.35);
+float atmosphere=radius<=shellRadius?1.0:intersects*limb;
+vec3 color=mix(vec3(0.003,0.007,0.016),sky,atmosphere);
+float sunAngle=dot(localRay,normalize(u_sun_direction));
+float sunHalo=smoothstep(0.9903,0.9992,sunAngle)*
+u_sun_visible;
+float sunDisc=smoothstep(0.9992,0.9999,sunAngle)*
+u_sun_visible;
+color+=vec3(1.0,0.58,0.18)*sunHalo*0.28;
+color=mix(color,vec3(1.0,0.94,0.72),sunDisc);
+gl_FragColor=vec4(color,1.0);
+}`
 
-const OVERLAY_FRAGMENT_SHADER = [
-  'precision mediump float;',
-  'uniform vec4 u_color;',
-  'void main() { gl_FragColor = u_color; }'
-].join('\n')
+const OVERLAY_VERTEX_SHADER = `attribute vec3 a_position;
+uniform vec3 u_origin;
+uniform mat4 u_projection_view;
+uniform float u_point_size;
+void main() {
+gl_Position=u_projection_view*vec4(a_position+u_origin,1.0);
+gl_PointSize=u_point_size;
+}`
+
+const OVERLAY_FRAGMENT_SHADER = `precision mediump float;
+uniform vec4 u_color;
+void main() { gl_FragColor=u_color; }`
 
 function createShader(gl, type, source) {
   const shader = gl.createShader(type)
@@ -211,14 +213,20 @@ function initializePrograms(renderer, providedGl) {
   }
   renderer.gl = gl
   renderer.asyncGpu = ['fenceSync', 'clientWaitSync', 'deleteSync', 'flush'].every(name => typeof gl[name] === 'function')
-  renderer.program = createProgram(gl)
+  const precision = gl.getShaderPrecisionFormat && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)
+  renderer.sourceUvPartitions = !!gl.texStorage2D && !!precision && precision.precision >= 23
+  const prefix = '#version 300 es\n#define SOURCE_UV\n'
+  renderer.program = renderer.sourceUvPartitions ? createProgram(gl,
+    prefix + VERTEX_SHADER.replace(/attribute/g, 'in').replace(/varying/g, 'out'),
+    prefix + 'out highp vec4 pixel;\n' + FRAGMENT_SHADER.replace(/varying/g, 'in')
+      .replace(/texture2D/g, 'texture').replace(/gl_FragColor/g, 'pixel')) : createProgram(gl)
   renderer.visibility = renderer.options.createTerrainVisibility && renderer.options.createTerrainVisibility(renderer)
   if (renderer.atmosphereCapable) {
     renderer.atmosphereProgram = createProgram(gl, ATMOSPHERE_VERTEX_SHADER, ATMOSPHERE_FRAGMENT_SHADER)
   }
   renderer.overlayProgram = createProgram(gl, OVERLAY_VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER)
   const terrain = locations(gl, renderer.program, 'position uv',
-    'projection_view origin height_origin cell_uv_scale cell_uv_offset uv_scale uv_offset texture old_texture old_uv_scale old_uv_offset texture_mix render_mode height_range debug_mode texture_state fog_density fog_color', 'terrain')
+    'projection_view origin height_origin cell_uv_scale cell_uv_offset uv_scale uv_offset texture old_texture old_uv_scale old_uv_offset texture_mix render_mode height_range debug_mode texture_state fog_density fog_color' + (renderer.sourceUvPartitions ? ' clip_cell' : ''), 'terrain')
   renderer.attributes = terrain.attributes; renderer.uniforms = terrain.uniforms
   if (renderer.atmosphereProgram) {
     const sky = locations(gl, renderer.atmosphereProgram, 'clip_position',

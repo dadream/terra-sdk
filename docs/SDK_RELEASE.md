@@ -1279,3 +1279,37 @@ high-water stays within 2 MiB and decoded pixels within 512 KiB. Terrain HTTP
 errors are 3/13/57; these live timings do not establish a controlled speedup or
 industrial performance. Test-owned traffic/automation is stopped; the manual
 background service remains running. P0–P4 remain incomplete.
+
+
+### Reuse source terrain geometry for imagery cells (ABI 20 / Worker v17)
+
+Capable WebGL2 contexts use original CBDAM vertices/UVs and per-cell source
+triangle indices. Cell transforms and half-open internal boundaries are applied
+to a common centroid highp UV in the fragment shader. Low-precision and WebGL1
+contexts retain geometric clipping; fragment highp alone is not enough for MSAA
+edge correctness. Worker v17 carries the representation through prepared and
+resident partition pricing, production and whole-cut budget fitting. Old Worker
+pairs are rejected. Upload admission counts only actual nonempty buffers.
+Cells beyond `2^19 / tile_size` scale retain geometric clipping and interpolate
+normalized cell UV, avoiding source-UV quantization at deep imagery levels. This
+choice is included in cost/cache identity and does not reduce imagery LOD.
+Source formats, terrain topology, imagery SSE and memory limits are unchanged.
+
+The frozen oblique case has 511 cells across 171 meshes: partition output falls
+from 5,088,552 to 4,117,512 bytes, removing 64,248 interpolated vertices. Submitted
+triangles increase about 4.7%, so this is not an asserted GPU speedup. Actual
+source-depth visibility, capacity planning and full-group admission remain open.
+
+Warning-free CMake/desktop baseline, native/Wasm parity, prepared/Worker cost
+contracts and source/minified contracts pass. Real WebGL2/4xMSAA tests verify
+silhouette, partial coverage, draw-order-independent cell boundaries and original
+source depth across three projections and eight subpixel sliver phases. Removing
+centroid in an isolated mutation fails the sliver coverage test. WebGL1 and forced
+low-precision WebGL2 retain their geometric clipping path. The full Web gate
+passes 144/146 recorded checks, still failing the second-lap Wasm heap plateau
+(+327,680 bytes / 320 KiB) and dependent completion check; subsequent harness
+checks do not execute. No memory, quality or deadline threshold was relaxed.
+
+Wasm remains 187,556 bytes / ABI 20; the minified core is 524,242/524,288 bytes.
+Evidence: `viewer_verify_output/source_uv_20261012/`. P0–P4 and overall industrial
+navigation acceptance remain incomplete.

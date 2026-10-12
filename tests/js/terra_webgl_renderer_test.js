@@ -2335,6 +2335,7 @@ async function main() {
   await testGeometryUploadWithoutRedraw()
   await testTextureUploadWithoutRedraw()
   await require('./partition_group_publication_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw})
+  await require('./partition_group_publication_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw, sourceUv:true})
   await testPartitionPreparationWithoutRedraw()
   await testPartitionPreparationDuringGpuWait()
   await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,
