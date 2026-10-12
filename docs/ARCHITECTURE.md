@@ -5136,3 +5136,113 @@ work, without raising budgets or relaxing quality/deadlines. Test-owned clients,
 profiles, containers and temporary services are closed; the manual background
 service remains active with linger enabled. Server 49 is unchanged. P0–P4 remain
 incomplete.
+
+## Local UV demand and image transition capacity (2026-10-12)
+
+The next capacity experiment keeps the existing frozen snapshot
+`1ca0a03436a913880937fecfe670f032c25a1c0cd25705208ebbdcdcd06d708f`,
+Wasm, view, viewport and 1.25px quality unchanged. It separates whole-mesh
+visibility from visibility inside a mesh. `build_visibility_replay.js` now stages
+`visible_uv_replay.js`; the optional `uvDepth=0..4` query enables an offline UV
+oracle. The ordinary tile replay is unchanged when that parameter is absent.
+
+The oracle redraws original noncoverage terrain into depth before probing UV
+cells, so removing an imagery demand never removes its occluder. Each visible
+parent expands to four children; conservative sample queries test clipped
+original triangles with the same relative matrix, CW culling and LEQUAL depth.
+The work is bounded to 64 live additional queries, 32,768 total queries, depth
+four and 45s between batches. Fence waits retain their existing 30s bound, and
+the browser runner has a 90s outer timeout. All handles and the context close
+on success or failure. This is a fixed raster oracle, not conservative proof
+for production UV partitions whose rounded intersection vertices may differ.
+
+The synthetic control distinguishes a visible front quad, a fully hidden back
+quad, an offscreen quad, a backfacing quad and one visible quarter-UV domain.
+Every depth preserves exactly the expected two visible domains. The fixed scene
+uses 12,342 queries in 5.02s, with at most 64 live additional query handles.
+Its visible-cell counts at depths 0..4 are 170, 323, 742, 1,757 and 4,433.
+Offline elapsed time excludes production redraws, measurement preparation and
+network; it is not a navigation-performance result.
+
+`analyze_visible_uv.js` validates snapshot/Wasm hashes, view, sequence, immutable
+draw descriptors, unique UV cells and parent containment before replaying the
+native planner. It intersects existing measured regions with the visible UV
+domains without modifying measurement history. Projective triangles are clipped
+and triangulated, not merely assigned a smaller bounding rectangle; scalar
+density bounds remain conservative. Controls verify retained polygon area,
+outside-triangle rejection, source immutability and image-transition ownership.
+The unit contract is included in `verify_web_sdk.sh`.
+
+| Fixed-view demand | Target images at <=1.25px | Maximum error | Images with coarse coverage |
+| --- | ---: | ---: | ---: |
+| Original measured demand | 403 | 1.2485px | 413 |
+| Whole visible meshes | 283 | 1.2404px | 293 |
+| Visible 2x2 UV cells | 268 | 1.2236px | 278 |
+| Visible 4x4, 8x8 or 16x16 UV cells | 265 | 1.2236px | 275 |
+
+At the existing 214-target limit the local-UV plan still reaches only 1.5116px;
+even 256 targets reach 1.3049px. GPU steady-state payload for the 265 targets
+and ten coverage images is 96,119,100 bytes (91.67 MiB). The 275 physical images
+cannot fit the current 256-entry policy, independently of byte admission.
+Visibility alone therefore does not close the current acceptance failure.
+
+The tool also constructs an **image-only** sequential handoff witness. Targets
+are deduplicated by physical resource identity and grouped by source siblings;
+both ends of an old blend remain resident until every overlapping demanded
+region has its target. Coverage remains held. A group completes its submission
+and fade before the next group proceeds. This is a constructive path, not an
+optimality proof or the production scheduler; failures of this greedy search
+would not prove that no other path exists.
+
+For the depth-two and finer oracle, the all-at-once old/new/coverage union is
+404 images / 141,207,696 bytes. The sequential witness peaks at 276 images /
+96,468,624 bytes and ends at 275 images. A proposed transient envelope containing
+one bounded encoded-input/assembly slot (1 MiB aggregate) and two decoded-image
+slots (512 KiB total) gives an image-only peak of 98,041,488 bytes (93.5 MiB).
+This requires encoded inputs to be transient and the current entry limit to be
+replaced with byte-based group admission. It does **not** describe current
+`EncodedTextureStore`, which retains Blobs, nor permit concurrent inputs beyond
+that envelope. Slot ownership must serialize work when necessary and hold bytes
+until input or GPU work actually finishes. Context restoration then obtains
+missing inputs again through the normal source scheduler.
+
+This witness excludes UV outputs, geometry, other shared-ledger owners, metadata,
+driver allocations and latency. It does not prove overall feasibility, smooth
+interaction or that a conservative production UV observer can obtain the same
+demand. These are explicit next implementation gates. No limits, production
+visibility, shaders, SDK bundles or user service policy were changed here.
+
+Evidence is under `viewer_verify_output/local_uv_capacity_20261012/`. Reproduce:
+
+```bash
+node scripts/build_visibility_replay.js SNAPSHOT PLAN OUTPUT
+# Serve OUTPUT locally; run index.html?control=1&uvDepth=4 and index.html?uvDepth=4
+# with the bounded browser runner, extract visibility-evidence, then close it.
+node scripts/analyze_visible_uv.js SNAPSHOT PLAN UV_REPORT CAPACITY_REPORT
+node tests/js/visible_uv_replay_test.js
+```
+
+Use the paired snapshot/plan from `occlusion_demand_20261012/`; an unpaired
+camera or cut is rejected. The scripts access only local files and the temporary
+loopback server. The manual 18766 background service remains at `11309ff`,
+and no server-49 traffic or deployment is needed for this experiment. The full
+P0–P4 goal, production capacity/visibility work and industrial acceptance remain
+open.
+
+Validation for this increment:
+
+- `verify_baseline.sh` passed, including the warning-free build, 16 CTests,
+  service/builders and viewer/nav3d checks. The new clipping/ownership contract,
+  offline browser control and fixed-view replay passed; the replay reported no
+  GL error. A deliberately mismatched snapshot was rejected before replay.
+- The unchanged-runtime Web gate still failed: 143/145 recorded checks passed.
+  `replay_memory_plateau` and its dependent `harness_complete` failed as the
+  second-lap Wasm high-water mark rose from 29,229,056 to 29,491,200 bytes
+  (+256 KiB). Later checks did not run. Variation from the previous +384 KiB
+  result is not an improvement claim; this increment changes no SDK runtime.
+- Browser, Worker and Wasm artifact hashes still match deployed `11309ff`.
+  SDK rebuilding and deployment are not applicable to these diagnostic-only
+  changes. The baseline build above was retained as the repository commit gate.
+- All test-owned containers, browsers, profiles, temporary servers and display
+  processes were closed. The user-owned systemd service remains active with
+  lingering enabled. Evidence and cleanup checks used no upstream data traffic.

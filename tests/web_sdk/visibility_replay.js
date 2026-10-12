@@ -84,6 +84,20 @@ void (async()=>{
    if (ratio<0.2 || ratio>0.3) throw new Error('Cell clipping control failed')
    report.controlPassed=true
   }
+  const uvDepth=new URLSearchParams(location.search).get('uvDepth')
+  if(uvDepth!==null) {
+   const draws=input.sourceDraws||input.draws
+   report.visibleUv=await window.probeVisibleUv({gl,draw,fence,draws,depth:Number(uvDepth)})
+   if(input.expected) {
+    for(const level of report.visibleUv.levels) {
+     if(level.visible.length!==2*Math.pow(4,level.depth)||
+       level.visible.some(cell=>cell.id!==1&&cell.id!==5)||
+       level.visible.some(cell=>cell.id===5&&(cell.x/cell.scale<.5||cell.y/cell.scale<.5)))
+      throw Error('UV probe admitted occluded, offscreen, backfacing or out-of-domain cells')
+    }
+    report.visibleUv.controlPassed=true
+   }
+  }
   report.glError=gl.getError();if(report.glError!==gl.NO_ERROR)throw new Error('GL error '+report.glError)
   report.scope='Frozen native target geometry; CW/backface, full viewport, perspective UV cells, depth LEQUAL; excludes coarse coverage, actual textures, camera motion and production partition rounding. Conservative raster queries are diagnostic, not a culling certificate.'
   report.passed=true
