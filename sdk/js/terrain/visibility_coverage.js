@@ -13,10 +13,10 @@ function visibilityCoverage(submitted, geometry, hidden) {
     if (!clipped) group.full = true
     else group.cells.push([draw.imageryCellScale || 1, draw.imageryCellOffsetX || 0, draw.imageryCellOffsetY || 0])
   }
-  return JSON.stringify(Array.from(groups, ([key, group]) => {
+  return new Map(Array.from(groups, ([key, group]) => {
     if (group.full) return [key, 1]
     const model = geometry.get(key), hull = model && model.model && model.model.hull
-    const raw = () => [key, group.cells.map(cell => cell.join(':')).sort()]
+    const raw = () => [key, {cells: group.cells.map(cell => cell.join(':')).sort()}]
     if (!hull || hull.length < 3 || hull.some(p => p.some(v => !Number.isFinite(v) || v < 0 || v > 1))) return raw()
     const root = {}
     for (const [scale, offsetX, offsetY] of group.cells) {
@@ -42,7 +42,22 @@ function visibilityCoverage(submitted, geometry, hidden) {
       return children.every(child => child === 1) ? 1 : children
     }
     return [key, visit(root, 0, 0, 1)]
-  }).sort((a, b) => a[0].localeCompare(b[0])))
+  }))
 }
 
-module.exports = {visibilityCoverage}
+// Evidence remains conservative when immutable occluders gain coverage. Raw
+// fallback cells support equality only; never guess containment for them.
+function coversVisibility(required, current, hiddenKeys) {
+  const contains = (before, after) => {
+    if (before === 0 || after === 1) return true
+    if (after === undefined || before === 1 || after === 0) return false
+    if (!Array.isArray(before) || !Array.isArray(after)) return JSON.stringify(before) === JSON.stringify(after)
+    return before.every((child, i) => contains(child, after[i]))
+  }
+  for (const [key, before] of required) {
+    if (!hiddenKeys.has(key) && !contains(before, current.get(key))) return false
+  }
+  return true
+}
+
+module.exports = {visibilityCoverage, coversVisibility}

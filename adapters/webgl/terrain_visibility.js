@@ -1,6 +1,6 @@
 const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
 const {visibilityMembers} = require('../../sdk/js/terrain/visibility_evidence')
-const {visibilityCoverage} = require('../../sdk/js/terrain/visibility_coverage')
+const {visibilityCoverage, coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
 
 // Browser entry injects this observer. It shares the renderer's completion
 // boundary; no private RAF, timer, framebuffer, terrain copy or GPU fence.
@@ -9,6 +9,9 @@ class TerrainVisibility {
     this.renderer = renderer
     this.gl = renderer.gl
     this.pending = []
+    // Renderer ownership survives a context/observer replacement. A prior
+    // plan receipt must never acknowledge a new observer's first snapshot.
+    this.revision = renderer.visibilityRevision || 0
     const gl = this.gl, shaders = []
     try {
       this.program = gl.createProgram()
@@ -45,7 +48,7 @@ class TerrainVisibility {
     if (!this.valid()) { this.reset(this.renderer.contextLost); return null }
     return this.evidence && this.evidence.hidden.length ? this.evidence : null
   }
-  hidden(id) { return Boolean(this.snapshot() && this.hiddenIds.has(id)) }
+  hidden(id) { return Boolean(this.snapshot() && this.publishedIds.has(id)) }
 
   reset(lost = false) {
     if (!lost) this.pending.forEach(item => this.gl.deleteQuery(item.query))
@@ -53,6 +56,30 @@ class TerrainVisibility {
     this.owner = this.evidence = null
     this.draws = null
     this.hiddenIds = new Set()
+    this.hiddenKeys = new Set()
+    this.publishedIds = new Set()
+    this.scope = null
+    this.done = false
+  }
+
+  publish() {
+    if (this.hiddenIds.size === this.publishedIds.size) return
+    const r = this.renderer, quality = r.current.imageryPlan && r.current.imageryPlan.quality
+    if (!quality) return
+    // One published snapshot at a time. Continue gathering query results while
+    // the Worker finishes its immutable plan; do not rebase it every GPU batch.
+    if (this.evidence && (quality.visibilityRevision !== this.evidence.revision ||
+        quality.planningComplete === false || quality.cameraCurrent === false)) return
+    this.publishedIds = new Set(this.hiddenIds)
+    this.evidence = {schema: 'terra.terrain-visibility.v2', revision: ++this.revision,
+      projectionView: Array.from(r.current.frame.projectionView),
+      cameraPosition: Array.from(r.current.frame.cameraPosition),
+      members: visibilityMembers(this.draws), viewport: [this.width, this.height],
+      hidden: Array.from(this.publishedIds).sort((a, b) => a - b)}
+    r.visibilityRevision = this.revision
+    r.measurements.clear()
+    if (r.options.onImageryPlanningChange) r.options.onImageryPlanningChange()
+    r.requestRender()
   }
 
   observe(surface, stencilEnabled, submitted) {
@@ -64,11 +91,13 @@ class TerrainVisibility {
     // previews or makes a settled all-visible view replan an identical cut.
     if (!this.valid() && (r.plannedCameraVersion !== r.cameraVersion ||
         !r.current.imageryPlan || !r.current.imageryPlan.quality.limitedByTextureBudget)) return
-    // Image partitions can change the actually submitted occluders without a
-    // new native mesh ID. Ignore only proven hidden members when comparing a
-    // completed scene; their removal cannot remove a nearest visible surface.
+    if (this.valid() && this.failed) return
+    // Adding coverage cannot expose a hidden surface. Losing an occluder can;
+    // discard both published and pending proof before consuming query results.
+    // Proven hidden members contribute no nearest surface and are not dependencies.
     const scope = hidden => visibilityCoverage(submitted, r.geometry, hidden)
-    const changed = this.valid() && this.scope !== scope(this.evidence ? this.hiddenIds : new Set())
+    let coverage = scope(this.valid() ? this.hiddenIds : new Set())
+    const changed = this.valid() && !coversVisibility(this.scope, coverage, this.hiddenKeys)
     if (changed && this.snapshot()) {
       this.reset()
       this.invalidated = true
@@ -83,9 +112,9 @@ class TerrainVisibility {
       // Demand uses resource IDs. Multiple instances at different origins
       // would need per-instance evidence; keep them unknown for this backend.
       this.failed = new Set(this.draws.map(draw => draw.resourceId)).size !== this.draws.length
-      this.scope = scope(new Set())
+      coverage = this.scope = scope(new Set())
     }
-    if (this.failed || this.evidence) return
+    if (this.failed) return
     try {
       // observe() runs only after the preceding shared GPU submission completed.
       // Query availability is still explicit; a delayed/failed query is unknown.
@@ -94,24 +123,20 @@ class TerrainVisibility {
         r.requestRender(); return
       }
       for (const item of this.pending) {
-        if (!gl.getQueryParameter(item.query, gl.QUERY_RESULT)) this.hiddenIds.add(item.id)
+        if (!gl.getQueryParameter(item.query, gl.QUERY_RESULT)) {
+          this.hiddenIds.add(item.id); this.hiddenKeys.add(item.key)
+        }
         gl.deleteQuery(item.query)
       }
       this.pending = []
+      this.publish()
       if (this.index === this.draws.length) {
-        this.scope = scope(this.hiddenIds)
-        this.evidence = {schema: 'terra.terrain-visibility.v1',
-          projectionView: Array.from(r.current.frame.projectionView),
-          cameraPosition: Array.from(r.current.frame.cameraPosition),
-          members: visibilityMembers(this.draws), viewport: [this.width, this.height],
-          hidden: Array.from(this.hiddenIds).sort((a, b) => a - b)}
-        r.measurements.clear()
-        if (this.hiddenIds.size) {
-          if (r.options.onImageryPlanningChange) r.options.onImageryPlanningChange()
-          r.requestRender()
-        }
+        this.done = true
         return
       }
+      // New queries may rely on the newly added coverage as well. A single
+      // conservative dependency union avoids storing a footprint per query.
+      this.scope = coverage
       gl.useProgram(this.program)
       gl.colorMask(false, false, false, false); gl.depthMask(false)
       gl.disable(gl.CULL_FACE); gl.disable(gl.STENCIL_TEST)
@@ -122,10 +147,12 @@ class TerrainVisibility {
         const rectangles = geometry && visibilityBounds(geometry.model, draw, r.current.frame,
           {width: this.width, height: this.height})
         if (!rectangles) continue
-        if (!rectangles.length) { this.hiddenIds.add(draw.resourceId); continue }
+        if (!rectangles.length) {
+          this.hiddenIds.add(draw.resourceId); this.hiddenKeys.add(draw.geometryKey); continue
+        }
         const query = gl.createQuery()
         if (!query) throw new Error('Terrain visibility query allocation failed')
-        this.pending.push({query, id: draw.resourceId})
+        this.pending.push({query, id: draw.resourceId, key: draw.geometryKey})
         gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, query)
         try {
           for (const rectangle of rectangles) {
@@ -138,9 +165,14 @@ class TerrainVisibility {
       this.started = Date.now()
       r.requestRender()
     } catch (error) {
+      const published = Boolean(this.evidence)
       this.reset()
       this.owner = r.current; this.version = r.cameraVersion
       this.failed = true
+      if (published) {
+        this.invalidated = true
+        if (r.options.onImageryPlanningChange) r.options.onImageryPlanningChange()
+      }
       r.onDiagnostic('terrain_visibility_unavailable', {message: error.message})
     } finally {
       gl.colorMask(true, true, true, true); gl.depthMask(true)

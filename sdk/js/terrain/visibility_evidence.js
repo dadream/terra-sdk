@@ -9,7 +9,8 @@ function visibilityMembers(draws) {
 // Occlusion depends on all occluders, not only on the hidden mesh's immutable
 // ID. Reject a changed scene/view instead of contaminating reusable SSE data.
 function hiddenResources(evidence, frame, draws, viewport) {
-  if (!evidence || evidence.schema !== 'terra.terrain-visibility.v1' ||
+  if (!evidence || evidence.schema !== 'terra.terrain-visibility.v2' ||
+      !Number.isSafeInteger(evidence.revision) || evidence.revision <= 0 ||
       !same(evidence.projectionView, frame.projectionView, 16) ||
       !same(evidence.cameraPosition, frame.cameraPosition, 3) ||
       !same(evidence.viewport, [viewport.width, viewport.height], 2) ||

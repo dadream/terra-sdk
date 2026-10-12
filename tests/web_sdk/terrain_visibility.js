@@ -40,6 +40,7 @@ window.verifyTerrainVisibility = async function (sdk) {
     const frame={projectionView:identity,cameraPosition:[0,0,0]}
     const draws=Array.from({length:25},(_,i)=>({resourceId:i+1,geometryKey:'mesh:1:'+(i+1),origin:[0,0,0],firstIndex:0,indexCount:4,flags:0}))
     const boxes=[[-.8,-.8,-.2,.8,.8,-.2],[-.4,-.4,.2,.4,.4,.2],[.82,-.2,.2,.95,.2,.2],[-.2,-.2,-1.1,.2,.2,.2],[2,0,0,3,1,0]]
+    boxes[10]=boxes[1]
     const geometry=new Map(draws.map((d,i)=>{
       const b=boxes[i]||boxes[0]
       return [d.geometryKey,{model:{hull:[[0,0],[1,0],[1,1],[0,1]],faces:new Uint16Array([0,1,2,1,3,2]),blocks:[{
@@ -57,28 +58,44 @@ window.verifyTerrainVisibility = async function (sdk) {
     await completed()
     const before=pixels()
     gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.ALWAYS,1,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE)
-    for(let i=0;i<10 && !observer.snapshot();++i) {
-      observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+    let earlyIndex, firstRevision
+    for(let i=0;i<10 && !observer.done;++i) {
+      // The first visible occluder is already present. Adding the last mesh
+      // must not cancel the first query batch or discard its hidden result.
+      observer.observe({current:r.current},true,(i ? draws : draws.slice(0,-1)).map(draw=>[draw,false]))
       check(gl.isEnabled(gl.STENCIL_TEST) && gl.getParameter(gl.DEPTH_WRITEMASK) &&
         gl.getParameter(gl.COLOR_WRITEMASK).every(Boolean),'Visibility changed draw state')
       check(live.size<=8,'Visibility query queue exceeded one bounded batch')
+      if(observer.snapshot() && earlyIndex===undefined) {
+        earlyIndex=observer.index;firstRevision=observer.snapshot().revision
+        check(earlyIndex<draws.length,'Visibility waited for the whole scene')
+      }
       await completed()
     }
     check(observer.snapshot() && JSON.stringify(observer.snapshot().hidden)==='[2,5]','Conservative visibility misclassified terrain')
-    check(notifications===1 && requests>1,'Visibility did not publish exactly one completed scene')
+    check(observer.done && observer.hiddenIds.has(11) && !observer.hidden(11) && notifications===1,
+      'Visibility updates rebased an unacknowledged Worker snapshot')
+    r.current.imageryPlan.quality.visibilityRevision=firstRevision
+    r.current.imageryPlan.quality.planningComplete=false
+    observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+    check(notifications===1,'Incomplete Worker plan admitted another visibility snapshot')
+    r.current.imageryPlan.quality.planningComplete=true
+    observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+    check(notifications===2 && observer.hidden(11) && observer.snapshot().revision>firstRevision,
+      'Worker completion did not release the next accumulated snapshot')
     const after=pixels();check(before.every((v,i)=>v===after[i]),'Visibility changed color pixels')
     observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
-    check(notifications===1 && live.size===0,'Settled visibility restarted its sweep')
+    check(notifications===2 && live.size===0,'Settled visibility restarted its sweep')
     const partitioned=draws.flatMap(draw=>[0,1,2,3].map(i=>[{
       ...draw,imageryCellScale:2,imageryCellOffsetX:-(i%2),imageryCellOffsetY:-Math.floor(i/2)
     },true]))
     observer.observe({current:r.current},true,partitioned)
-    check(notifications===1 && live.size===0 && observer.snapshot(),
+    check(notifications===2 && live.size===0 && observer.snapshot(),
       'Equivalent imagery subdivision invalidated terrain visibility')
     // A changed submitted occluder/UV footprint invalidates demand even if the
     // native mesh set and camera have not changed. Geometry itself stays drawn.
     observer.observe({current:r.current},true,partitioned.slice(1))
-    check(observer.invalidated && !observer.snapshot() && !observer.hidden(2) && notifications===2,
+    check(observer.invalidated && !observer.snapshot() && !observer.hidden(2) && notifications===3,
       'Changed submitted coverage retained old occlusion')
     await completed()
     ++r.cameraVersion
@@ -96,9 +113,40 @@ window.verifyTerrainVisibility = async function (sdk) {
     r.current.imageryPlan.quality.limitedByTextureBudget=false
     observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
     check(live.size===0,'Affordable imagery triggered unnecessary visibility work')
+    // A backend failure after partial publication must revoke that evidence,
+    // release its pending owners and stop retrying the same failed epoch.
+    r.current.imageryPlan.quality.limitedByTextureBudget=true
+    canvas.width=128
+    gl.disable(gl.CULL_FACE);gl.useProgram(program)
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT)
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
+    for(let i=0;i<2;++i) {
+      observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+      await completed()
+    }
+    check(observer.snapshot() && live.size>0,'Failure fixture did not hold partial evidence and pending queries')
+    const getQuery=gl.getQueryParameter.bind(gl),diagnostic=r.onDiagnostic, failures=[]
+    try {
+      gl.getQueryParameter=()=>{throw new Error('Injected query receipt failure')}
+      r.onDiagnostic=kind=>failures.push(kind)
+      observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+      check(observer.invalidated && !observer.snapshot() && live.size===0,
+        'Query failure retained published visibility or pending owners')
+      observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+      check(failures.length===1 && live.size===0,'Failed visibility epoch retried continuously')
+    } finally {gl.getQueryParameter=getQuery;r.onDiagnostic=diagnostic}
+    const previousRevision=observer.revision
+    observer.destroy();observer=new TerrainVisibility(r)
+    for(let i=0;i<2;++i) {
+      observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+      await completed()
+    }
+    check(observer.snapshot() && observer.snapshot().revision>previousRevision,
+      'Observer replacement reused an old Worker receipt revision')
     check(gl.getError()===gl.NO_ERROR,'Visibility fixture generated a GL error')
-    return {maximumQueries,notifications,pixelsUnchanged:true,conservativeHidden:[2,5],
-      equivalentSubdivision:true,invalidated:true}
+    return {maximumQueries,notifications,pixelsUnchanged:true,conservativeHidden:[2,5,11],
+      earlyIndex,workerBackpressure:true,coverageExpansion:true,equivalentSubdivision:true,
+      failureRevoked:true,receiptGeneration:true,invalidated:true}
   } finally {
     if(sync)gl.deleteSync(sync)
     if(observer)observer.destroy()

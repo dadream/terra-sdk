@@ -1434,13 +1434,14 @@ class TerraGlobeRuntime {
     const applyResult = (result, streaming) => {
       if (result.superseded) { this.imageryRefreshPending = true; return }
       if (this.destroyed || this.paused) return
+      const currentOptions = this.renderer.imageryPlanningOptions()
       if (source !== (this.imageryRevision || 0) ||
-          planningSignature !== signature(this.renderer.imageryPlanningOptions())) {
+          planningSignature !== signature(currentOptions)) {
         // Source and capacity changes need a fresh plan. A partition eviction
         // alone can reuse this snapshot; GPU admission still checks its bytes.
         if (streaming && this.abi.cancelImagery) {
           this.imageryRefreshPending = true
-          this.abi.cancelImagery()
+          this.abi.cancelImagery(options, currentOptions)
         } else this.scheduleImageryContinuation()
         return
       }

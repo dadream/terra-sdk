@@ -4691,3 +4691,111 @@ must not count coarse stencil roots as fine-terrain occluders. Do not solve thes
 failures by lengthening the deadline or weakening quality/capacity gates.
 All bounded test browsers, profiles, containers and temporary servers are closed;
 the user-requested background service stays running.
+
+### Incremental visibility publication and monotone coverage
+
+The first production observer required an entire scene sweep before publishing
+any hidden demand. Its exact coverage comparison also restarted a sweep when
+immutable occluders only gained UV coverage. Both delayed useful evidence in the
+30s oblique preparation trace. `visibility_coverage.js` now returns canonical
+coverage trees and tests containment: retaining or expanding the required
+occluder footprint preserves a proof; losing any required footprint revokes it.
+Unsupported UV cells retain exact comparison. Confirmed hidden meshes cannot
+be nearest visible occluders and are excluded from these dependencies.
+
+The observer publishes the first completed nonempty query batch. It can continue
+observing while the Worker consumes that snapshot, but accumulates subsequent
+results until the current plan reports both the matching `visibilityRevision`
+and completed planning. Collection and publication have separate hidden sets;
+unpublished IDs never alter rendered quality or outgoing demand. A shared
+dependency footprint covers accumulated proof and newly issued queries, avoiding
+one scene-footprint copy per query. Adding coverage cannot expose a previously
+hidden surface; new query batches extend the required footprint to include any
+added occluders they may use. Actual loss revokes partial as well as complete
+evidence before query results are consumed. Query errors after publication also
+revoke it, release pending owners and disable that failed epoch.
+
+Worker v16 / `terra.terrain-visibility.v2` make the positive revision receipt
+explicit and reject old or invalid contracts; ABI 20/Wasm are unchanged. This
+does not introduce another scheduler, timer, GPU fence or topology model. The
+desktop `terrain_model_thread` likewise separates persistent refinement from
+batched cut publication, although it does not implement this depth-feedback
+algorithm. Here the publication boundary follows actual Worker completion, not
+a fixed number of CPU frames or a second time threshold.
+
+The real WebGL fixture publishes its first result at mesh 16/25, continues
+collecting without rebasing an unacknowledged Worker snapshot, then publishes the
+accumulated result after acknowledgement. It also covers expansion during a
+pending batch, equivalent subdivision, footprint loss, query failure after
+publication, and cancellation. The fixed offline scene still excludes the same
+53 meshes after 48 bounded batches; neither its final precision nor capacity
+requirements change merely because the evidence arrives earlier.
+
+The first live partial-publication run exposed a second dependency error:
+`TerrainWorkerHost` cancelled its entire imagery job on every visibility change,
+discarding suspended projection work and exact-refinement progress. In the
+oblique trace, evidence revisions 10–14 appeared but never received matching
+completed plans; repeated previews also changed submitted coverage and revoked
+the proof again. That failed run is retained in
+`visibility_progress_20261012/before-rebase-fix/`.
+
+Visibility now updates only the retained job's demand input. The native demand
+and partition-admission signatures still change, while the frozen camera's
+measurement iterator, exact set and precise-region progress survive publication
+and revocation. Evidence for a different mesh/view is rejected by the existing
+validator; it cannot hide a region in an older retained projection epoch. Source
+replacement and major camera changes still cancel through the original rules.
+The regression contract injects both publication and withdrawal into a suspended
+job and checks that its progress and ownership survive until explicit teardown.
+Reinstating the previous cancellation condition fails that contract.
+
+The complete transport boundary also distinguishes an obsolete response from a
+paused task. Runtime supplies the old and current options when cancelling an
+obsolete stream. The browser client requests a retained rebase only when they
+match after excluding visibility and partition-admission revision. The Worker
+then ends that RPC while keeping projection ownership for the next compatible
+request. An ordinary cancellation (including pause and progress-handler failure)
+still clears planning. Pause additionally queues an all-stream cancellation at a
+task boundary, so retained work between two RPCs is released even when no active
+request remains. Tests run through the actual client/Worker dispatcher, checking
+that one suspended iterator survives a visibility rebase, then closes on active
+or idle pause with no dispatcher ports left open. This closes the second
+cancellation path found in `before-stream-fix/`; direct host tests alone did not
+cover the streamed response cancellation used by the browser.
+
+Final evidence is under `viewer_verify_output/visibility_progress_20261012/`.
+CMake, 16 CTests and the complete desktop baseline pass without compiler warnings.
+Source and compressed-package visibility, Worker, renderer and runtime contracts
+pass; the standalone client recovery and real-Wasm Worker contracts also pass.
+The final real WebGL contract covers partial publication, monotone coverage,
+Worker backpressure, query failure and observer receipt generations. Package
+reproducibility/native consumers, site and planar 26/26 pass. The core is
+524,169/524,288 bytes (119 bytes remaining); Wasm and its hash are unchanged.
+The final full-Web gate is **142/144**, still failing `replay_memory_plateau`
+and `harness_complete`, with 262,144 bytes (256 KiB) second-lap heap growth.
+
+The local 18766 service has matching browser/Worker v16 hashes. Final live flight
+and roam pass with zero blank/missing samples; preparation/settlement are
+25.46s/3.81s and 17.04s/4.82s. These are not controlled performance comparisons.
+An earlier flight attempt in `before-stream-fix/` failed the preparation deadline
+without any published visibility feedback and includes a 15s terrain request;
+its failure remains evidence of unstable preparation, not a proven attribution
+to either this change or the upstream alone.
+
+Final oblique still fails at the original 30s deadline. At 26.52s, revision 13
+is accepted by the Worker with eight hidden meshes while only 24/374 have been
+scanned: useful partial feedback no longer requires a whole-scene completion.
+Coverage changes still revoke evidence, however. At the deadline the plan has
+213 textures, about 2.125px error and pending partition admission, with terrain
+capacity also limiting convergence. The final screenshot has terrain and imagery
+but retains visibly uneven detail; it is not a continuity or industrial-quality
+pass. The restored camera state in the failure report is not the rendered test
+pose; use the pre-restore planner input and samples for comparisons.
+
+Remaining visibility work must distinguish changes outside the relevant projected
+footprint from loss of an actual occluder, and avoid unnecessary global revocation
+through minimal valid dependencies. That requires a conservative proof, not
+ignoring all coverage changes. Local visible-region demand, feasible texture and
+terrain handoff, heap stability, weak-network and pixel-continuity acceptance
+remain open. All test-owned clients, containers and temporary servers are closed;
+the manual service remains running. No deployment was made to server 49.

@@ -53,9 +53,9 @@ must contain no `warning:` match.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v15` initialization handshake, including finite
+  ends require the `terra.worker.v16` initialization handshake, including finite
   mesh-copy and partition-output credits, prepared UV cost sampling, model-free projection metadata, exact mixed-cut
-  retention receipts and scene-bound optional imagery visibility. A mismatched or unversioned Worker is rejected;
+  retention receipts and revisioned partial imagery visibility. A mismatched or unversioned Worker is rejected;
   this JavaScript protocol is independent of C ABI 20.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
@@ -81,6 +81,27 @@ feedback before that deadline. Conservative full-mesh feedback alone neither
 fits the target quality into the existing cache nor closes the industrial
 application gate. See `ARCHITECTURE.md` for fixed-scene costs and remaining work.
 No server-49 deployment was performed; all test-owned automation was stopped.
+
+### Incremental visibility and projection ownership (Worker v16)
+
+Visibility v2 publishes partial results with a revision receipt. Retaining or
+expanding immutable occluder coverage preserves proof; actual coverage loss and
+query failure revoke it. Subsequent results wait for the Worker to finish the
+previous snapshot. Host, client and runtime now distinguish an obsolete response
+from a cancelled task: visibility rebases preserve suspended projection work;
+pause releases it even between RPCs. Observer replacement cannot reuse an old
+receipt revision. ABI 20 and the 187,556-byte Wasm remain unchanged.
+
+Source/compressed contracts, desktop baseline, real WebGL, package/native
+consumers, site and planar 26/26 pass. Core size is 524,169/524,288 bytes. The
+final complete Web gate remains **142/144**, with 256 KiB second-lap Wasm heap
+growth. The local background service on 18766 serves matching browser/Worker
+artifacts. Final flight and roam pass with no blank/missing samples; an earlier
+flight preparation failure is retained in the evidence and limits stability
+claims. Oblique accepts eight hidden-mesh results before the sweep finishes,
+but still fails the 30s deadline at about 2.125px with terrain/partition limits.
+This remains a development increment. Industrial acceptance is incomplete;
+no server-49 deployment was made, and all test-owned automation is closed.
 
 ## Errors And Resource Ownership
 

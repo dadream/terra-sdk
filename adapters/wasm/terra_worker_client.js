@@ -194,9 +194,16 @@ class TerrainWorkerClient {
       snapshot: this.getCameraSnapshot() }, [], onProgress)
   }
 
-  cancelImagery() {
+  cancelImagery(previous, next) {
+    if (!previous && !next) {
+      this.worker.postMessage({type: 'cancel-imagery', all: true})
+      return
+    }
+    const signature = value => JSON.stringify(Object.assign({}, value,
+      {visibility: undefined, admissionRevision: undefined}))
+    const rebase = Boolean(previous && next && signature(previous) === signature(next))
     this.pending.forEach((pending, id) => {
-      if (pending.type === 'imagery') this.worker.postMessage({type: 'cancel-imagery', id})
+      if (pending.type === 'imagery') this.worker.postMessage({type: 'cancel-imagery', id, rebase})
     })
   }
 

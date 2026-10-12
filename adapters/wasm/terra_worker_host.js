@@ -269,10 +269,17 @@ class TerrainWorkerHost {
       // snapshot after a scale jump. CPU models, partitions and native history
       // remain reusable; only the obsolete camera-dependent work is retired.
       if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
-          JSON.stringify(previous.message.imagery.visibility) !== JSON.stringify(message.imagery.visibility) ||
           previous.viewRevision !== message.viewRevision &&
           (projectedChange ? projectedChange.rebase : scaleChanged || orientationChanged || footprintChanged))) {
         this.clearPlanning()
+      }
+      if (this.imageryJob) {
+        // Visibility changes demand, not the frozen camera's projection work.
+        // Rebase the native cut through its admission signature while keeping
+        // exact refinements and suspended measurement iterators. Evidence for
+        // another mesh/view remains unknown until a matching epoch consumes it.
+        this.imageryJob.message.imagery = Object.assign({}, this.imageryJob.message.imagery,
+          {visibility: message.imagery.visibility})
       }
       if (!this.imageryJob) {
         this.checkView(message)
@@ -627,6 +634,7 @@ class TerrainWorkerHost {
         abi.acceptImagery(plan, this.admissionEpoch)
       }
       plan.quality.occludedMeshCount = hidden.size
+      plan.quality.visibilityRevision = hidden.size ? imagery.visibility.revision : 0
       this.imageryLevels = plan.levels
       measurements = this.exportMeasurements(measured)
       plan.quality.measurementRegionCount = Array.from(measured.values()).reduce((n,m)=>n+(m.regions || []).length,0)
@@ -734,6 +742,7 @@ function install(scope, options) {
   const respond = async message => {
     const previousCandidate = host.frames.candidate
     try {
+      if (message.type === 'cancel-imagery') { host.clearPlanning(); return }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
         partitions.forEach(job => { job.cancelled = true })
       }
@@ -745,7 +754,7 @@ function install(scope, options) {
       if (!message.cancelled) value = await host.handle(message)
       if (message.cancelled) {
         if (partitionWork(message.type)) host.cancelPartition(message.id)
-        else host.clearPlanning()
+        else if (!message.rebase) host.clearPlanning()
         value = {superseded: true}
       }
       const progress = Boolean(!message.cancelled && value &&
@@ -806,8 +815,19 @@ function install(scope, options) {
   scope.onmessage = event => {
     const message = event.data
     if (message.type === 'cancel-imagery') {
+      if (message.all) {
+        streams.forEach(stream => { stream.cancelled = true; stream.rebase = false })
+        // A compatible rebase may be idle between RPCs while still owning a
+        // projection iterator. Release it at a task boundary, never mid-slice.
+        work.push({type: 'cancel-imagery'})
+        pump()
+        return
+      }
       const stream = streams.get(message.id)
-      if (stream) stream.cancelled = true
+      if (stream) {
+        stream.cancelled = true
+        stream.rebase = message.rebase === true
+      }
       return
     }
     if (message.type === 'cancel-partition') {
