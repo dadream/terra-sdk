@@ -62,7 +62,7 @@ for (const cancel of [true, false]) {
 }
 console.log('Terrain surface replacement tests passed.')
 
-const {identityReplacementPlan, bindReplacementPlan} = require('../../sdk/js/terrain/surface_replacement')
+const {identityReplacementPlan, atomicReplacementPlan, bindReplacementPlan} = require('../../sdk/js/terrain/surface_replacement')
 const oldCut = surface([a,b]), newCut = surface([changedA,changedB])
 const identity = identityReplacementPlan(oldCut.draws, [b.draw, a.draw, a.draw, {resourceId: 99, flags: 1}])
 assert.deepStrictEqual(identity, {groups: [{before: [1], after: [1]}, {before: [2], after: [2]}]})
@@ -73,6 +73,12 @@ for (const next of [[], [a.draw], [a.draw, changedB.draw], newCut.draws])
 assert.strictEqual(identityReplacementPlan([], []), null)
 const proof = {groups: [{before:[1,2],after:[3,4]}]}
 assert.strictEqual(bindReplacementPlan(proof, oldCut, newCut).length, 1)
+const atomic = atomicReplacementPlan(oldCut.draws, newCut.draws)
+assert.deepStrictEqual(atomic, {atomic: true, groups: [{before:[1,2],after:[3,4]}]})
+assert.strictEqual(bindReplacementPlan(atomic, oldCut, newCut).length, 1)
+assert.strictEqual(bindReplacementPlan(atomic, surface([a]), newCut), null,
+  'Complete-cut proof accepted a different submitted membership')
+assert.strictEqual(atomicReplacementPlan([], []), null)
 for (const bad of [null, {groups:[]}, {groups:[{before:[1],after:[3,4]}]},
   {groups:[{before:[1,2,2],after:[3,4]}]}, {groups:[{before:[1,2],after:[3,9]}]},
   {groups:[{before:[1,2],after:[3,4]}, {before:[],after:[]}]}])

@@ -65,8 +65,9 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
     const surface = value => Object.assign({}, value, {meshResources: value.resources})
     const proof = await reference.createReplacementTask(surface(frames.presented), surface(packet), false).run()
     assert(proof, 'Mixed meshes do not establish complete safe boundaries')
-    assert.deepStrictEqual(normalize(packet.replacementPlan.groups), normalize(proof.map(g => ({
-      before:g.before.map(d=>d.resourceId), after:g.after.map(d=>d.resourceId)}))))
+    const oracle = proof.map(g => ({before:g.before.map(d=>d.resourceId), after:g.after.map(d=>d.resourceId)}))
+    const expected = packet.replacementPlan.atomic ? [{before:oracle.flatMap(g=>g.before), after:oracle.flatMap(g=>g.after)}] : oracle
+    assert.deepStrictEqual(normalize(packet.replacementPlan.groups), normalize(expected))
   }
   const verifyImagery = async packet => {
     if (!worker) return
@@ -111,6 +112,21 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         await present(packet)
         if (packet.draws.length===4 && !requests.length) break
       }
+      // The complete old/new destinations fit. Prove the atomic membership
+      // against full mesh boundaries without invoking native edge work, for
+      // both flat and mountainous records, direct Wasm and the real Worker.
+      const scansBeforeAtomic = boundaryRuns
+      await abi.setPlanarLevel(0)
+      const atomic = await read()
+      assert.strictEqual(boundaryRuns, scansBeforeAtomic, 'An admitted complete cut sampled boundaries')
+      assert(atomic.replacementPlan.atomic)
+      assert.strictEqual(atomic.draws.length, 2)
+      await verifyProof(atomic); await present(atomic)
+      await abi.setPlanarLevel(1)
+      const restored = await read()
+      assert.strictEqual(restored.draws.length, 4)
+      assert.strictEqual(boundaryRuns, scansBeforeAtomic, 'An admitted refinement sampled boundaries')
+      await verifyProof(restored); await present(restored)
       const old = frames.presented
       assert.strictEqual(old.draws.length,4)
       const size = old.draws[0].vertexCount*20
@@ -153,6 +169,9 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         let released = false
         frames.prepareOutputs = packet => ({
           async prepare(value) {
+            if (value.replacementPlan.atomic) await assert.rejects(
+              abi.send({type:'select-groups', planId:packet.nativePlan.id, groups:[0]}),
+              /Stale mesh group selection/, 'Atomic proof authorized a partial native cut')
             for (const draw of value.draws) {
               if (prices.has(draw.resourceId)) continue
               const bytes = preparedPartitionBytes(draw)
@@ -215,6 +234,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         const before=frames.presented, first=await read()
         if (refusedGroup) assert(refusedGroup.count >= 2, 'First group must remain blocked across native trim')
         refusedGroup = null
+        assert(!first.replacementPlan.atomic, 'Partial production retained an atomic proof')
         assert.strictEqual(first.draws.length,3)
         assert.strictEqual(first.updateState.pendingMeshGroups,1)
         assert.strictEqual(first.frame.decisionsComplete,false,'Partial production claimed target convergence')

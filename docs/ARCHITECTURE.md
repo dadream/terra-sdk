@@ -6413,3 +6413,69 @@ ownership but does not close whole-scene planning feasibility, cold-start
 convergence, Canvas/HTMLImage parity or heap plateau. Industrial acceptance and
 the full architecture objective remain incomplete. Only the local18766 service
 is updated; the bounded test clients are closed after verification.
+
+
+### Complete candidate admission before boundary refinement (2026-10-13)
+
+Boundary sampling proves which subsets of two immutable terrain cuts can be
+mixed safely. Replacing both complete memberships atomically needs no sampled
+edge comparison: no old/new interface remains. `MeshFrames.describe` now uses
+an atomic membership group when neither identity nor a reusable native proof
+applies. `admitProduction` first prices and admits the complete native, Worker,
+host, GPU and inherited UV outputs through the existing transaction. Only a
+refused complete candidate starts a credited native boundary task and attempts
+its precise local groups. `MeshOutputPlan` still freezes the imagery footprint,
+reserves destination storage before production, and retains images until the
+presentation receipt. The renderer cannot publish a ready proper subset of the
+atomic group. This can wait for more destinations than a fine proof would;
+the benefit is avoiding whole-cut edge work for an already affordable candidate,
+not a guarantee of lower presentation latency on every device.
+
+The initial native-residency guard also rejected an otherwise feasible local
+replacement when its complete target was already cached. Borrowing all target
+entries made them non-reclaimable for that trial. Selection of a smaller group
+releases the other target borrows, so only the selected cut's recalculated cost
+can establish infeasibility. Both direct and Worker paths now defer that decision
+to the existing per-candidate admission. A whole-cut membership proof never
+permits native `select-groups`; the Worker requires its refined proof first.
+Protocol v18 rejects mismatched host/Worker pairs; the C ABI20 is unchanged.
+
+Real mesh contracts compare atomic membership against the union of independent
+full-array boundary results. Partial proofs still compare exact groups, including
+an indivisible mountainous boundary. Cached out-and-back setup exercises the
+false refusal under native, shared and GPU pressure. Isolated restoration of
+each early-refusal path fails; eager edge work also fails the admitted-cut
+no-sampling assertion. Browser pixel coverage and full application acceptance
+are validated separately; no resource budget, quality target, deadline or heap
+plateau assertion is relaxed.
+
+A preceding diagnostic (`viewer_verify_output/heap_workspace_20261013/`) proved
+that equal displayed mesh IDs do not establish equal cached/intermediate work:
+measured lap peaks were 29,753,344/29,884,416 bytes, while resident mesh cache
+entries increased from 365 to 372 (15,658,500 to 15,958,800 bytes). Named growth
+stacks reached `surface_replacement_plan::add_sides` via 65,536-byte allocations.
+This changes attribution, not leak or performance conclusions: diagnostic binary
+layout and timing differ. A prior per-allocation allocator inspection timed out;
+its failed evidence remains separate. Both runs cleaned their owned processes.
+Implementation evidence: `viewer_verify_output/candidate_admission_20261013/`.
+
+Final validation passes desktop/native/Wasm and source/compressed contracts,
+with zero compiler warnings, plus planar Web. The complete browser check is
+206/207: old pixels survive a ready proper subset of an atomic replacement, and
+both regions change only after the complete destination is available. Warmed
+heap peaks match at 27,459,584 bytes; this one run does not prove long-term
+stability. The public flight reaches its destination but fails 30s settlement
+at 2.0773156px, with 68 target images, idle I/O and stable ownership. This remains
+a capacity/quality failure rather than pending downloads.
+
+Local Tianditu roaming passes at 1.2246112px (15.061s preparation and 2.305s
+settlement). Flight and oblique time out in preparation after 30.020s and
+30.036s without motion. Flight has no staged images but a pending draw and
+159.046px reported display error. Oblique finishes the 375-item observation
+sweep, accepts 63 hidden members, and still plans 1.6704px; 17 images remain
+staged, with displayed error 4566.678px. These live worksets are not controlled
+performance comparisons. The core package is 542,575 bytes under the advisory
+size policy. ABI20 Wasm remains 189,938 bytes with SHA-256
+`1228029beda3a2a9e8c829108931da1fe13225ab583179ff64b4de7c4f295d42`.
+Local18766 serves this increment; no49 deployment. Shared target/transition
+feasibility, HTMLImage/Canvas parity and P0–P4 application acceptance stay open.

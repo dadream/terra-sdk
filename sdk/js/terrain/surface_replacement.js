@@ -15,6 +15,15 @@ function identityReplacementPlan(before, after) {
     ? {groups: oldIds.map(id => ({before: [id], after: [id]}))} : null
 }
 
+// Replacing both complete cuts atomically cannot introduce an old/new seam.
+// This proof needs only immutable membership, not edge samples. It authorizes
+// no proper subset: capacity-limited publication must first refine it natively.
+function atomicReplacementPlan(before, after) {
+  const oldIds = surfaceIds(before), newIds = surfaceIds(after)
+  return oldIds.length || newIds.length
+    ? {atomic: true, groups: [{before: oldIds, after: newIds}]} : null
+}
+
 function selectReplacementGroups(proof, selected) {
   const groups = new Set(selected)
   return {groups: proof.groups.flatMap((group, i) => groups.has(i) ? [group] :
@@ -41,4 +50,4 @@ function bindReplacementPlan(proof, before, after) {
   return maps.every((map, i) => map.size === seen[i].size) ? result : null
 }
 
-module.exports = {surfaceIds, identityReplacementPlan, selectReplacementGroups, bindReplacementPlan}
+module.exports = {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups, bindReplacementPlan}

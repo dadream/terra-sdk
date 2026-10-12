@@ -15,7 +15,7 @@ async function main() {
   const gpu = new ResourceCache({ledger, owner: 'geometry-gpu'})
   const channel = new MessageChannel()
   let productions = 0
-  let boundaries = 0
+  let boundaries = 0, boundaryRuns = 0
   let copies = 0, sequence = 0, ids = [1], failCopy = 0, failTransfer = false
   const abi = {
     incrementalLayout: true, setViewport() {}, setCamera() {}, setGlobeTarget() {},
@@ -31,7 +31,7 @@ async function main() {
     },
     discardMeshPlan() {},
     replacementWorkBytes() { ++boundaries; return 4 },
-    createReplacementTask() { return {async run() { return {groups: []} }, cancel() {}} },
+    createReplacementTask() { ++boundaryRuns; return {async run() { return {groups: []} }, cancel() {}} },
     updateStep: () => ({sequence: ++sequence, projectionView: new Float64Array(16), cameraPosition: [0,0,2]}),
     getUpdateState: () => ({modelRevision: sequence}),
     getMeshResources: () => ids.map(resourceId => ({resourceId, vertexCount: 3,
@@ -89,6 +89,8 @@ async function main() {
     assert.strictEqual(frames.presented.resources.get(1), first.resources.get(1))
     ledger.setLimit(240)
     await read(); await present()
+    assert.strictEqual(boundaryRuns, 0, 'An admitted complete Worker transfer sampled boundaries')
+    assert(frames.presented.replacementPlan.atomic)
     assert.strictEqual(ledger.bytes, 180)
     assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
       'Retiring a frame forgot the renderer/query borrower')

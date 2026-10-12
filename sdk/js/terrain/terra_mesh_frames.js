@@ -1,6 +1,6 @@
 const { invariant } = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
-const {surfaceIds, identityReplacementPlan, selectReplacementGroups} = require('./surface_replacement')
+const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups} = require('./surface_replacement')
 const {ownMesh} = require('../resources/mesh_ownership')
 
 // CPU copies are owned resources, rather than slices of a concatenated frame.
@@ -27,24 +27,23 @@ class MeshFrames {
       native = abi.setResourceLedger(this.ledger)
       packet = this.describe(abi, threshold, budget)
       const plan = packet.nativePlan
-      if (plan.residentBytes - plan.reclaimableBytes > plan.maximumBytes)
-        throw Object.assign(new Error('Native mesh capacity is occupied'), {status: 9})
       const beforeIds = this.presented ? surfaceIds(this.presented.draws) : []
-      if (beforeIds.length && !packet.replacementPlan) {
+      const refine = async () => {
         const bytes = abi.replacementWorkBytes(plan, beforeIds)
         const scratch = this.reserveNativeWork(abi, 'terrain-boundary-work', bytes)
         if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'), {status: 9})
         let task
         try {
           task = this.replacementTask = abi.createReplacementTask(plan, beforeIds, bytes)
-          packet.replacementPlan = await task.run()
-          invariant(this.replacementTask === task && packet.replacementPlan, 'Boundary planning was cancelled')
+          const proof = await task.run()
+          invariant(this.replacementTask === task && proof, 'Boundary planning was cancelled')
+          return proof
         } finally { if (this.replacementTask === task) this.replacementTask = null; scratch.release() }
       }
       const admitted = await this.admitProduction(packet,
         value => this.missing(value.draws).reduce((n, draw) => n + draw.vertexCount * 20, 0),
         (bytes, acquire) => this.reserveNativeWork(abi, 'mesh-transfer', bytes, acquire),
-        group => abi.selectMeshGroups(plan, [group]))
+        group => abi.selectMeshGroups(plan, [group]), refine)
       packet = admitted.packet; credit = admitted.credit; outputs = admitted.outputs
       if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
       const missing = this.missing(packet.draws)
@@ -79,7 +78,7 @@ class MeshFrames {
     return lease
   }
 
-  async admitProduction(packet, copyBytes, reserve, select) {
+  async admitProduction(packet, copyBytes, reserve, select, refine) {
     let outputs
     const preparation = this.prepareOutputs && this.prepareOutputs(packet)
     let transferred = false
@@ -87,6 +86,9 @@ class MeshFrames {
       const tryReserve = async value => {
         outputs = undefined
         const plan = value.nativePlan
+        // A full candidate borrows cached targets which a smaller group may
+        // release again. Native feasibility belongs to each selected cut;
+        // rejecting the full candidate before group selection loses that path.
         if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes) return null
         const bytes = plan.additionalBytes + copyBytes(value)
         if (preparation && !await preparation.prepare(value)) return null
@@ -98,9 +100,15 @@ class MeshFrames {
       }
       let credit = await tryReserve(packet)
       if (credit) { transferred = true; return {packet, credit, outputs} }
-      const proof = packet.replacementPlan
       if (this.presented && this.presented.frame.coverageComplete !== false &&
-          packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && proof) {
+          packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && packet.replacementPlan) {
+        if (packet.replacementPlan.atomic) {
+          invariant(typeof refine === 'function', 'Partial production requires boundary refinement')
+          packet.replacementPlan = await refine()
+          invariant(packet.replacementPlan && !packet.replacementPlan.atomic,
+            'Partial production requires a native boundary proof')
+        }
+        const proof = packet.replacementPlan
         const draws = new Map(packet.draws.map(draw => [draw.resourceId, draw]))
         const groups = proof.groups.map((group, index) => ({group, index}))
           .filter(({group}) => group.before.length !== group.after.length ||
@@ -123,7 +131,8 @@ class MeshFrames {
     invariant(!this.candidate, 'A mesh frame is awaiting presentation')
     const packet = abi.prepareMeshFrame(threshold, budget)
     if (this.presented) packet.replacementPlan = identityReplacementPlan(this.presented.draws, packet.draws) ||
-      abi.reuseReplacementPlan(packet.nativePlan, surfaceIds(this.presented.draws))
+      abi.reuseReplacementPlan(packet.nativePlan, surfaceIds(this.presented.draws)) ||
+      atomicReplacementPlan(this.presented.draws, packet.draws)
     return packet
   }
 

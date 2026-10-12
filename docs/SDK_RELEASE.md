@@ -27,6 +27,40 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Candidate Admission Before Boundary Refinement (2026-10-13)
+
+Complete terrain candidates first attempt joint Native/Worker/host/GPU/UV
+admission. An admitted candidate uses one atomic old/new membership group;
+its old display survives until all destinations are ready. Native edge sampling
+is needed only after complete admission fails and partial publication is
+necessary. Reusable fine proofs retain their existing path. Worker protocol is
+v18; C ABI20 and the Wasm input are unchanged.
+
+A separate admission bug rejected cached targets before trying smaller groups:
+the complete candidate temporarily borrowed those cache entries, so they appeared
+non-reclaimable. Native feasibility is now evaluated per selected candidate.
+Real Wasm/Worker fixtures cover cached returns, flat and mountainous boundaries,
+shared/native/GPU constraints, retirement and atomic versus partial proofs.
+Restoring either early-refusal path or eager sampling is rejected by isolated
+mutations. Complete release and application acceptance remain separate.
+
+Final phased validation passes desktop/native/Wasm, source and compressed
+module contracts, and planar Web without compiler warnings. Full Web is
+206/207: atomic publication pixel checks pass and both warmed Wasm peaks equal
+27,459,584 bytes. Its public flight executes motion but fails the 30s settlement
+at 2.0773px with 68 image targets, despite idle requests and stable resources.
+One passing heap replay does not establish long-term heap stability.
+
+Local Tianditu roaming completes (15.061s preparation, 2.305s settlement,
+1.2246px). Flight/oblique fail preparation at 30.020s/30.036s before motion,
+with display errors 159.046px/4566.678px. Oblique completes its 375-item sweep
+and accepts 63 hidden members, but still plans 1.6704px and has 17 staged images.
+Changing live worksets do not establish a speedup; zero motion samples cannot
+prove continuity. Core size is 542,575 bytes, advisory only. Shared feasibility,
+Canvas/HTMLImage parity and industrial acceptance remain open. Final assets are
+deployed only to local18766; evidence is in
+`viewer_verify_output/candidate_admission_20261013/`.
+
 ## Blend Endpoint Comparison Increment (2026-10-13)
 
 Draw comparison ignores a sampler only at its exact zero-weight endpoint. It

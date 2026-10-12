@@ -29,10 +29,12 @@ async function main() {
     assert.strictEqual(failedMessages[3].sequence, 7, 'Failed preparation left the producer candidate held')
     assert.strictEqual(receiver.pending.size, 0)
   } finally { receiver.destroy() }
-  // Boundary scratch is admitted separately, before any mesh copies, and lives
-  // until its Worker operation has ended or the Worker has been terminated.
+  // After complete destinations are refused, boundary scratch is admitted
+  // before any mesh copies and lives until its operation ends or the Worker dies.
   for (const outcome of ['capacity', 'copy-capacity', 'error', 'destroy', 'success']) {
     const frames = new MeshFrames(), events = []
+    frames.presented = {frame: {coverageComplete: true}, draws: [], resources: new Map()}
+    if (outcome !== 'success') frames.reserveOutputs = () => null
     frames.ledger.setLimit(outcome === 'capacity' ? 127 : 128)
     let workerClient, terminated = false
     const worker = {terminate() {terminated = true}, postMessage(message) {
@@ -47,9 +49,11 @@ async function main() {
       Promise.resolve().then(() => workerClient.receive(message.type === 'replacement' && outcome === 'error'
         ? {nativeBytes: 0, id: message.id, error: 'boundary failed'}
         : {nativeBytes: 0, id: message.id, value: message.type === 'step'
-          ? {sequence: 1, draws: outcome === 'copy-capacity' ? [{resourceId: 1, vertexCount: 9}] : [],
+          ? {sequence: 1, frame: {coverageComplete: true}, replacementPlan: {atomic: true, groups: []},
+            draws: outcome === 'copy-capacity' ? [{resourceId: 1, vertexCount: 9}] : [],
             missing: outcome === 'copy-capacity' ? [1] : [], boundaryBytes: 128, requests: [],
             nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 100}}
+          : message.type === 'replacement' ? {groups: []}
           : message.type === 'materialize' ? {frame: {sequence: 1}, updateState: {}, draws: [],
             additions: [], indices: new Uint16Array([0,1,2])} : true}))
     }}
@@ -61,7 +65,7 @@ async function main() {
           error.capacityRevision === frames.ledger.availabilityRevision : undefined)
       assert.strictEqual(frames.ledger.bytes, 0, 'Finished boundary work leaked credit')
       assert.strictEqual(events.includes('materialize'), outcome === 'success')
-      assert.strictEqual(events.includes('replacement'), outcome !== 'capacity')
+      assert.strictEqual(events.includes('replacement'), outcome !== 'capacity' && outcome !== 'success')
       if (outcome === 'destroy') assert(terminated)
     } finally {workerClient.destroy(); frames.clear()}
   }

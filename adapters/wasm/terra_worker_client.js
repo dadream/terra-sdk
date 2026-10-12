@@ -214,27 +214,17 @@ class TerrainWorkerClient {
       generation: this.generation,
       residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
     if (selected.superseded) return selected
-    const capacityRevision = frames.ledger.availabilityRevision
     let native = selected.nativePlan
-    if (native.residentBytes - native.reclaimableBytes > native.maximumBytes) {
-      await this.send({type: 'discard-plan', planId: native.id})
-      throw Object.assign(new Error('Native mesh capacity is occupied'),
-        {status: 9, requests: selected.requests, modelRevision: selected.modelRevision, capacityRevision})
-    }
-    if (selected.boundaryBytes) {
+    const refine = async () => {
       let scratch
       try {
         scratch = await this.reserveNativeWork('terrain-boundary-work', selected.boundaryBytes)
         if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
           {status: 9, requests: selected.requests, modelRevision: selected.modelRevision,
             capacityRevision: frames.ledger.availabilityRevision})
-        selected.replacementPlan = await this.send({type: 'replacement', planId: native.id, maximumBytes: scratch.bytes})
-      } catch (error) {
-        if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
-        throw error
+        return await this.send({type: 'replacement', planId: native.id, maximumBytes: scratch.bytes})
       } finally { if (scratch) scratch.release() }
     }
-    // Our completed scratch release cannot wake a refused mesh transfer again.
     selected.draws.forEach(draw => { draw.workerGeneration = this.generation })
     let reservation, outputs
     try {
@@ -245,7 +235,7 @@ class TerrainWorkerClient {
           .reduce((n, draw) => n + draw.vertexCount * 20 *
             (Number(missing.has(draw.resourceId)) + Number(!frames.resources.has(draw.resourceId))), 0)
       }, (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
-      index => this.send({type: 'select-groups', planId: native.id, groups: [index]}))
+      index => this.send({type: 'select-groups', planId: native.id, groups: [index]}), refine)
       selected = admitted.packet; reservation = admitted.credit; outputs = admitted.outputs; native = selected.nativePlan
     }
     catch (error) {

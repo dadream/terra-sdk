@@ -28,8 +28,9 @@ module.exports = async function verifyRetention(abi, worker, ledger) {
       const normalize = groups => groups.map(g => [g.before.slice().sort((a,b)=>a-b),
         g.after.slice().sort((a,b)=>a-b)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))
       assert(packet.replacementPlan && reference, 'Planar mesh publication lost its boundary proof')
-      assert.deepStrictEqual(normalize(packet.replacementPlan.groups), normalize(reference.map(g => ({
-        before:g.before.map(d=>d.resourceId), after:g.after.map(d=>d.resourceId)}))),
+      const oracle = reference.map(g => ({before:g.before.map(d=>d.resourceId), after:g.after.map(d=>d.resourceId)}))
+      const expected = packet.replacementPlan.atomic ? [{before:oracle.flatMap(g=>g.before), after:oracle.flatMap(g=>g.after)}] : oracle
+      assert.deepStrictEqual(normalize(packet.replacementPlan.groups), normalize(expected),
       'Planar or mixed native cut differs from full-mesh boundary reference')
     }
     assert(!frames.ledger.stats().owners['terrain-boundary-work'], 'Mesh publication retained planning credit')

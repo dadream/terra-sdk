@@ -693,11 +693,16 @@
     // These synthetic triangles only change their interior height. Their exact
     // boundary proof has one independent replacement per unchanged footprint.
     // Real native proofs are compared against full arrays in Wasm/Worker tests.
-    const publish = (sequence, patches) => {
+    const publish = (sequence, patches, atomic = false) => {
       const before = renderer.displaySurface && renderer.displaySurface.current
       const replacementPlan = before ? {groups: patches.map(patch => ({
         before: before.draws.filter(draw => draw.fragment === patch.draw.fragment).map(draw => draw.resourceId),
         after: [patch.draw.resourceId]}))} : null
+      if (atomic) {
+        replacementPlan.atomic = true
+        replacementPlan.groups = [{before: before.draws.map(draw=>draw.resourceId),
+          after: patches.map(patch=>patch.draw.resourceId)}]
+      }
       renderer.setMeshFrame({sequence,coverageComplete:true,
         projectionView:new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),cameraPosition:[10,20,30]},
         patches.map(p=>p.draw),new Map(patches.map(p=>[p.draw.resourceId,p.resource])),indices,
@@ -760,6 +765,24 @@
         successorLower.every((v,i)=>v===frozenLower[i]) &&
         successorUpper.some((v,i)=>Math.abs(v-frozenUpper[i])>10) && renderer.geometry.bytes<=240,
         JSON.stringify({frozenLower,frozenUpper,successorLower,successorUpper}))
+      // An atomic proof authorizes only the whole replacement. Even when one
+      // destination is ready, neither its pixels nor its receipt may publish.
+      const atomicLocal = local.length
+      publish(5,[patch(8,false,0.1),patch(9,true,0.4)],true)
+      await waitFor('one atomic destination ready',()=>{
+        renderer.render()
+        return renderer.geometry.has('mesh:8') && !renderer.geometry.has('mesh:9')
+      },10000)
+      await renderForReadback(renderer)
+      check('atomic_preparation_pixels', !receipts.includes(5) && local.length===atomicLocal &&
+        pixel(96,96).every((v,i)=>v===successorLower[i]) && pixel(160,160).every((v,i)=>v===successorUpper[i]),
+        'A ready subset of an atomic cut leaves both old regions and their ownership intact')
+      renderer.setBudget({geometryCacheBytes:320})
+      await waitFor('complete atomic receipt',()=>{renderer.render();return receipts.includes(5)},10000)
+      await renderForReadback(renderer)
+      check('atomic_complete_pixels', pixel(96,96).some((v,i)=>Math.abs(v-successorLower[i])>10) &&
+        pixel(160,160).some((v,i)=>Math.abs(v-successorUpper[i])>10),
+        'Both regions change only after the complete atomic destination is available')
     } finally {
       gl.clientWaitSync=waitSync;gl.drawElements=drawElements
       renderer.destroy()

@@ -137,7 +137,7 @@ class TerrainWorkerHost {
           result = this.frames.describe(this.abi, message.threshold, message.budget)
         }
         const beforeIds = displayed ? surfaceIds(displayed.draws) : []
-        const boundaryBytes = beforeIds.length && !result.replacementPlan
+        const boundaryBytes = result.replacementPlan && result.replacementPlan.atomic
           ? this.abi.replacementWorkBytes(result.nativePlan, beforeIds) : 0
         this.pendingMesh = {result, message, beforeIds}
         result.boundaryBytes = boundaryBytes
@@ -163,7 +163,8 @@ class TerrainWorkerHost {
     }
     if (message.type === 'select-groups') {
       const pending = this.pendingMesh
-      common.invariant(pending && pending.result.nativePlan.id === message.planId && pending.result.replacementPlan,
+      common.invariant(pending && pending.result.nativePlan.id === message.planId &&
+        pending.result.replacementPlan && !pending.result.replacementPlan.atomic,
         'Stale mesh group selection')
       if (!pending.proof) pending.proof = pending.result.replacementPlan
       const result = this.abi.selectMeshGroups(pending.result.nativePlan, message.groups)
@@ -177,7 +178,7 @@ class TerrainWorkerHost {
         pending.result.nativePlan.id === message.planId,
         'Stale mesh transfer')
       common.invariant(!pending.result.boundaryBytes || pending.result.replacementPlan,
-        'Boundary proof must precede mesh production')
+        'A complete-cut or boundary proof must precede mesh production')
       common.invariant(Number.isSafeInteger(message.maximumNativeBytes) &&
         message.maximumNativeBytes >= pending.result.nativePlan.additionalBytes &&
         message.maximumNativeBytes <= 0xffffffff, 'Native mesh production is not credited')

@@ -67,16 +67,21 @@ async function testAdmission() {
   }
   await assert.rejects(frames.read(abi, 1, {}), /mesh copy failed/)
   unchanged()
-  const wait = deferred()
+  const wait = deferred(), boundaryEntered = deferred()
   const cancelledFrames = new MeshFrames()
   cancelledFrames.adopt(packet(1, [1])); cancelledFrames.present(1)
+  next.frame.coverageComplete = true
+  // Boundary work now starts only after the complete destinations are denied.
+  cancelledFrames.reserveOutputs = () => null
   const cancellable = Object.assign({}, abi, {nativeBudget: null, createReplacementTask() {
-    return {run: () => wait.promise, cancel: () => wait.resolve(null)}
+    return {run: () => {boundaryEntered.resolve(); return wait.promise}, cancel: () => wait.resolve(null)}
   }})
   const pending = cancelledFrames.read(cancellable, 1, {})
+  const rejected = assert.rejects(pending, /cancelled/)
+  await boundaryEntered.promise
   assert.strictEqual(cancelledFrames.ledger.stats().owners['terrain-boundary-work'].reserved, 128)
   cancelledFrames.clear()
-  await assert.rejects(pending, /cancelled/)
+  await rejected
   assert.strictEqual(cancelledFrames.ledger.bytes, 0, 'Clear leaked suspended native scratch')
   let copies = 0
   abi.copyMeshResource = draw => { ++copies; return Object.assign({}, next.additions.find(value => value.resourceId === draw.resourceId)) }
