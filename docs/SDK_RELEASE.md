@@ -1234,3 +1234,48 @@ The full Web gate still fails at 143/145 recorded checks: the second-lap Wasm
 high-water mark rises by 327,680 bytes (320 KiB), failing memory plateau and its
 dependent completion check. Later sections do not run. This increment does not
 resolve memory stability or establish overall P0–P4 acceptance.
+
+
+### Bounded transient browser imagery inputs (ABI 20 unchanged)
+
+Uploaded browser globe images now retain only mipmapped GPU content. Encoded
+Blobs and decoded pixels belong to a bounded input/decode/upload pipeline and
+are released on successful GPU completion. For 256-pixel tiles, all encoded
+requests and pending inputs share a 2 MiB envelope; the existing imagery and
+shared-ledger limits still include their bytes. Temporary pipeline waiting does
+not trigger capacity-driven coarsening. Obsolete unsubmitted inputs retire;
+cancellation/source changes hold credits until actual work ends.
+
+Context recovery re-fetches coverage and the actual displayed cut through the
+normal source/admission/scheduler, including fine images no longer in the coarse
+target. An unavailable source is degraded and retryable; offline GPU recovery
+is no longer guaranteed. Planar/canvas image ownership is unchanged. Entry-count
+planning and full geometry/UV/imagery group feasibility remain open.
+
+Evidence: `viewer_verify_output/transient_imagery_20261012/`. Saturated-input,
+late cancellation, source switch, decoder/upload failure, historical-cut recovery
+and retry contracts pass. Real WebGL2 verifies unchanged PNG pixels and restored
+orientation, four total requests for two images including recovery, a 2 MiB
+input high-water bound and 512 KiB decoded overlap. GPU-only residency is 349,524
+bytes per 256-pixel texture, with zero retained encoded bytes after completion.
+
+The full warning-free CMake/desktop baseline and native/Wasm parity, source and
+minified contracts pass. Wasm remains 187,556 bytes, ABI 20. Core package size is
+524,283/524,288 bytes (5 bytes remaining). Full Web still fails at 143/145 recorded
+checks: the second-lap Wasm heap peak rises 393,216 bytes (384 KiB), failing memory
+plateau and its dependent completion check; later checks do not execute. No
+quality, memory or deadline threshold has been relaxed.
+
+The offline expanded-triangle visibility prototype remains diagnostic only:
+355 target images still require a conditional image-only peak of 123.5 MiB,
+over 96 MiB, before its costly duplicate query inputs. It is not deployed in the
+runtime graph and does not solve oblique residency. Local 18766 serves the verified artifacts; server 49 is unchanged. All 26 planar
+checks and installed consumers pass. Flight/roam pass bounded live checks with
+24.15/11.50s preparation, 2.22/4.21s settlement, 1.0904/1.2246px endpoint error and
+zero sampled blank/missing coverage. Both finish with no encoded/decoded inputs.
+Oblique still fails at 30.10s preparation, limited to a 214-image/1.8393px plan,
+with two UV cells queued and GPU/work pending. Across the three runs input
+high-water stays within 2 MiB and decoded pixels within 512 KiB. Terrain HTTP
+errors are 3/13/57; these live timings do not establish a controlled speedup or
+industrial performance. Test-owned traffic/automation is stopped; the manual
+background service remains running. P0–P4 remain incomplete.

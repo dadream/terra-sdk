@@ -86,6 +86,8 @@ void (async()=>{
   }
   const uvDepth=new URLSearchParams(location.search).get('uvDepth')
   if(uvDepth!==null) {
+   if(new URLSearchParams(location.search).get('conservative')==='1' && new URLSearchParams(location.search).get('triangles')==='1')
+    throw Error('Choose one conservative experiment; each must compare with the original raster oracle')
    const draws=input.sourceDraws||input.draws
    report.visibleUv=await window.probeVisibleUv({gl,draw,fence,draws,depth:Number(uvDepth)})
    if(input.expected) {
@@ -108,6 +110,17 @@ void (async()=>{
     }
     report.visibleUv.oracleSuperset=true
     report.visibleUv.preparation={steps:input.uvBounds.steps,durationMs:input.uvBounds.durationMs}
+    if(input.expected)report.visibleUv.controlPassed=true
+   }
+   if(new URLSearchParams(location.search).get('triangles')==='1') {
+    const oracle=report.visibleUv
+    report.visibleUv=await window.probeTriangleVisibility({gl,draw,fence,input,depth:Number(uvDepth)})
+    for(let i=0;i<oracle.levels.length;++i) {
+     const key=c=>[c.id,c.scale,c.x,c.y].join(':')
+     const retained=new Set(report.visibleUv.levels[i].visible.map(key))
+     if(oracle.levels[i].visible.some(c=>!retained.has(key(c))))throw Error('Triangle bounds lost an oracle-visible cell')
+    }
+    report.visibleUv.oracleSuperset=true
     if(input.expected)report.visibleUv.controlPassed=true
    }
   }

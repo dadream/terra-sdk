@@ -5,9 +5,12 @@ const { TextureStore, textureByteSize } = require('../webgl/texture_store')
 class EncodedTextureStore extends TextureStore {
   constructor(renderer, options) {
     super(renderer, options)
-    this.resourceBytes = (width, height, asset) => textureByteSize(width, height) + (asset && asset.blob ? asset.blob.size : 0)
-    this.cache.owner = 'imagery-encoded-and-gpu'
+    this.resourceBytes = textureByteSize
+    this.cache.owner = 'imagery-pipeline-and-gpu'
     this.preparing = null
+    this.inputBytes = 0
+    this.inputHighWaterBytes = 0
+    this.inputBlocked = new Set()
     this.configureDimensions()
   }
 
@@ -16,6 +19,9 @@ class EncodedTextureStore extends TextureStore {
     this.tileSize = Number(descriptor && descriptor.tile_size) || 256
     this.decodeBytes = this.tileSize * this.tileSize * 4
     this.encodedLimit = Math.max(65536, this.decodeBytes * 2)
+    // Two worst-case body/assembly envelopes; all downloaded and retained
+    // inputs share this bound, independent of cache size or request count.
+    this.maximumInputBytes = this.encodedLimit * 4
     this.estimatedTileBytes = this.resourceBytes(this.tileSize, this.tileSize)
   }
 
@@ -31,8 +37,45 @@ class EncodedTextureStore extends TextureStore {
     return textureByteSize(this.tileSize, this.tileSize) + this.encodedLimit * 2
   }
 
+  reserveRequest(key) {
+    const size = this.encodedLimit * 2
+    if (this.inputBytes + size > this.maximumInputBytes) {
+      this.inputBlocked.add(key)
+      return null
+    }
+    const reservation = this.cache.reserve(key, this.requestBytes())
+    if (!reservation) return null
+    this.inputBytes += size
+    this.inputHighWaterBytes = Math.max(this.inputHighWaterBytes, this.inputBytes)
+    const input = {bytes: size, transferred: false, resize: bytes => {
+      if (bytes === input.bytes) return
+      this.inputBytes += bytes - input.bytes
+      input.bytes = bytes
+      this.inputBlocked.clear()
+      this.scheduleAdvance()
+    }, release: () => input.resize(0)}
+    const cancel = reservation.cancel
+    reservation.input = input
+    reservation.cancel = () => {
+      if (!input.transferred) input.release()
+      return cancel()
+    }
+    return reservation
+  }
+
+  requestBlocked(key) {
+    // Temporary pipeline backpressure must not trigger capacity-driven
+    // presentation coarsening or report a permanently infeasible target.
+    if (!this.inputBlocked.has(key)) super.requestBlocked(key)
+  }
+
+  schedule(key, tile, priority) {
+    if (!this.inputBlocked.has(key)) super.schedule(key, tile, priority)
+  }
+
   assetBytes(asset) {
-    return this.resourceBytes(asset.width, asset.height, asset) + (asset.image ? asset.width * asset.height * 4 : 0)
+    return this.resourceBytes(asset.width, asset.height) + (asset.blob ? asset.blob.size : 0) +
+      (asset.image ? asset.width * asset.height * 4 : 0)
   }
 
   validateImage(image, tileSize) {
@@ -41,7 +84,7 @@ class EncodedTextureStore extends TextureStore {
     throw new Error('Texture dimensions differ from the imagery descriptor')
   }
 
-  requestAsset(url) {
+  requestAsset(url, reservation) {
     const {tileSize, encodedLimit} = this
     const controller = new AbortController()
     let timedOut = false
@@ -69,7 +112,12 @@ class EncodedTextureStore extends TextureStore {
         reader.releaseLock()
       }
       return new Blob(chunks, {type: response.headers.get('content-type') || ''})
-    }).then(blob => ({blob, image: null, texture: null, width: tileSize, height: tileSize, url})).catch(error => {
+    }).then(blob => {
+      const input = reservation.input
+      input.resize(blob.size)
+      input.transferred = true
+      return {blob, input, image: null, texture: null, width: tileSize, height: tileSize, url}
+    }).catch(error => {
       if (timedOut) throw new Error('Texture image request timed out')
       throw error
     }).finally(() => clearTimeout(timer))
@@ -81,6 +129,9 @@ class EncodedTextureStore extends TextureStore {
     if (!asset.blob) return // Externally supplied images remain their own recovery source.
     asset.image.close()
     asset.image = null
+    asset.blob = null
+    asset.input.release()
+    asset.input = null
     this.cache.resize(key, this.assetBytes(asset), entry)
     this.uploadingAsset(key, entry)
   }
@@ -139,6 +190,12 @@ class EncodedTextureStore extends TextureStore {
   prepareUploads(keys = this.uploadKeys()) {
     if (this.disposed || this.renderer.contextLost || this.scheduler.paused) return
     const task = this.preparing
+    // Unsubmitted obsolete inputs must not fill the bounded pipeline while
+    // the current view waits for admission. In-flight decoders retain their
+    // retired entry until completion, just like submitted uploads.
+    for (const [key, entry] of this.cache.entries) {
+      if (!keys.has(key) && !entry.value.texture && !entry.value.uploading) this.cache.delete(key)
+    }
     // An obsolete prepared image must not monopolize the lane. An in-flight
     // GPU submission owns another hold and keeps its input until its receipt.
     if (task && task.ready && !keys.has(task.key) && task.entry.holds === 1) {
@@ -164,7 +221,46 @@ class EncodedTextureStore extends TextureStore {
     super.processUploads(deadline, keys)
   }
 
+  wantedKeys(now) {
+    const keys = super.wantedKeys(now)
+    if (this.recovering) this.renderer.presentedTextures.forEach((tile, key) => keys.add(key))
+    return keys
+  }
+
+  isWanted(key) {
+    return super.isWanted(key) || this.recovering && this.renderer.presentedTextures.has(key)
+  }
+
+  scheduleFrontier() {
+    if (this.recovering) {
+      this.recovering = Array.from(this.renderer.presentedTextures.keys()).some(key => !this.gpuReady(key))
+      // Missing coverage gets the first slots, then the actual display,
+      // before optional new target detail uses this same bounded pipeline.
+      const recovery = new Map([...this.currentRoots, ...this.renderer.presentedTextures])
+      Array.from(recovery).sort((a, b) => a[1].level - b[1].level).forEach(([key, tile]) => {
+        if (!this.cache.has(key) && !this.failed.has(key) && !this.retryTimers.has(key) &&
+            !this.scheduler.active.has(key) && !this.scheduler.queued.has(key)) {
+          this.schedule(key, tile, 1000000 - tile.level)
+        }
+      })
+    }
+    super.scheduleFrontier()
+  }
+
+  restoreContext() {
+    // Uploaded images have no CPU recovery copy. The displayed cut remains
+    // the authority, even when its fine tiles are absent from today's plan.
+    for (const [key, entry] of this.cache.entries) {
+      entry.value.texture = null
+      if (!entry.value.blob && !entry.value.image) this.cache.delete(key)
+    }
+    this.recovering = true
+    super.restoreContext()
+  }
+
   clear() {
+    this.recovering = false
+    this.inputBlocked.clear()
     if (this.preparing) {
       this.preparing.cancelled = true
       if (this.preparing.ready) this.finishPreparation(this.preparing)
@@ -174,7 +270,10 @@ class EncodedTextureStore extends TextureStore {
 
   disposeAsset(asset) {
     super.disposeAsset(asset)
-    if (asset) asset.blob = asset.image = null
+    if (asset) {
+      if (asset.input) asset.input.release()
+      asset.input = asset.blob = asset.image = null
+    }
   }
 
   stats() {
@@ -185,6 +284,15 @@ class EncodedTextureStore extends TextureStore {
       if (entry.value.image) decodedBytes += entry.value.width * entry.value.height * 4
     }
     result.encodedBytes = encodedBytes
+    result.inputBytes = this.inputBytes
+    result.maximumInputBytes = this.maximumInputBytes
+    result.inputHighWaterBytes = this.inputHighWaterBytes
+    result.waitingInputRequests = this.inputBlocked.size
+    result.recoveringPresentation = Boolean(this.recovering)
+    if (this.recovering && Array.from(this.renderer.presentedTextures.keys()).some(key => this.failed.has(key))) {
+      result.blockedByFailure = true
+      result.state = 'degraded'
+    }
     result.decodedBytes = decodedBytes
     result.preparingImages = this.preparing && !this.preparing.ready ? 1 : 0
     result.decodePhase = this.preparing ? this.preparing.ready ? 'upload' : 'decode' : 'idle'

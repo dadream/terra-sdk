@@ -140,9 +140,11 @@ async function main() {
     fs.writeFileSync(path.join(output, 'control.json'), JSON.stringify(fixture))
     fs.copyFileSync(path.join(root, 'tests/web_sdk/visibility_replay.js'), path.join(output, 'raster.js'))
     fs.copyFileSync(path.join(root, 'tests/web_sdk/visible_uv_replay.js'), path.join(output, 'visible_uv.js'))
+    fs.copyFileSync(path.join(root, 'tests/web_sdk/triangle_visibility_replay.js'), path.join(output, 'triangle_visibility.js'))
     fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8">' +
       '<link rel="icon" href="data:,"><title>Offline terrain visibility</title>' +
-      '<canvas></canvas><pre id="visibility-evidence"></pre><script src="visible_uv.js"></script><script src="raster.js"></script>')
+      '<canvas></canvas><pre id="visibility-evidence"></pre><script src="visible_uv.js"></script>' +
+      '<script src="triangle_visibility.js"></script><script src="raster.js"></script>')
     console.log(JSON.stringify({ output, capacities, draws: plan.draws.length, tileGpuBytes }))
   } finally { abi.destroy() }
 }

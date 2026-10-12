@@ -539,7 +539,11 @@ class TextureStore {
     return this.requiredPriorities.get(key) || 0
   }
 
-  requestBytes() { return Math.ceil(this.estimatedTileBytes) }
+  reserveRequest(key) { return this.cache.reserve(key, Math.ceil(this.estimatedTileBytes)) }
+  requestBlocked(key) {
+    this.admissionBlocked.add(key)
+    this.blockedByCapacity = true
+  }
 
   requestAsset(url) {
     const task = imageTask(this.canvas, url, 15000, this.renderer.options.fetchTextures)
@@ -561,17 +565,16 @@ class TextureStore {
       // Reserve decoded-image and mipmapped GPU capacity before starting I/O.
       // The lease remains charged through fetch/decode, then becomes the cache
       // entry without a second allocation window.
-      const reservation = this.cache.reserve(key, this.requestBytes())
+      const reservation = this.reserveRequest(key)
       if (!reservation) {
-        this.admissionBlocked.add(key)
-        this.blockedByCapacity = true
+        this.requestBlocked(key)
         return {promise: Promise.resolve(), abort() {}}
       }
       let url
       let task
       try {
         url = this.urlForTile(tile)
-        task = this.requestAsset(url)
+        task = this.requestAsset(url, reservation)
       } catch (error) {
         reservation.cancel()
         this.failed.set(key, tile)

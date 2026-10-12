@@ -12,7 +12,7 @@ async function main() {
     abort() { this.signal.aborted = true }
   }
   const decodes = [], images = [], stores = [], uploads = []
-  let requests = 0, cancelledBodies = 0, oversized = false, wakeups = 0
+  let requests = 0, cancelledBodies = 0, oversized = false, wakeups = 0, bodyBytes = 100
   global.createImageBitmap = blob => new Promise((resolve, reject) => {
     assert(blob && blob.size > 0)
     decodes.push({resolve: (size = 16) => {
@@ -29,7 +29,7 @@ async function main() {
   const response = () => {
     let read = false
     return {ok: true, headers: {get: () => 'image/png'}, body: {getReader: () => ({
-      read: async () => read ? {done: true} : (read = true, {done: false, value: new Uint8Array(oversized ? 65537 : 100)}),
+      read: async () => read ? {done: true} : (read = true, {done: false, value: new Uint8Array(oversized ? 65537 : bodyBytes)}),
       cancel: async () => { ++cancelledBodies }, releaseLock() {}
     })}}
   }
@@ -78,50 +78,53 @@ async function main() {
     assert.strictEqual(entry.value.image.closed, 0, 'CPU pixels were freed before GPU completion')
     uploads.shift().commit({id: 1})
     assert.strictEqual(entry.value.image, null)
-    assert.strictEqual(entry.byteSize, resident)
-    assert.strictEqual(store.cache.bytes, resident)
-    assert.strictEqual(store.renderer.resourceLedger.bytes, resident)
+    assert.strictEqual(entry.byteSize, gpu)
+    assert.strictEqual(entry.value.blob, null)
+    assert.strictEqual(store.inputBytes, 0)
+    assert.strictEqual(store.cache.bytes, gpu)
+    assert.strictEqual(store.renderer.resourceLedger.bytes, gpu)
     store.renderer.presentedTextures.set(key, tile); store.refreshProtection()
     const requestCount = requests
 
-    store.restoreContext()
-    store.renderer.resourceLedger.setLimit(resident)
-    store.processUploads(Infinity)
-    assert.strictEqual(decodes.length, 0, 'Context recovery decoded before receiving memory credit')
-    assert.strictEqual(entry.byteSize, resident)
+    store.renderer.resourceLedger.setLimit(gpu)
+    store.restoreContext(); await tick()
+    assert.strictEqual(requests, requestCount, 'Recovery fetched without staging credit')
+    assert.strictEqual(store.cache.bytes, 0)
     store.renderer.resourceLedger.setLimit(400000)
-    store.processUploads(Infinity)
-    assert.strictEqual(entry.byteSize, resident + 1024)
-    store.processUploads(Infinity)
-    assert.strictEqual(decodes.length, 0) // Decoder starts at the next microtask.
-    await tick()
-    assert.strictEqual(decodes.length, 1, 'Recovery started duplicate decode jobs')
-    await completeDecode()
-    store.processUploads(Infinity)
-    uploads.shift().commit({id: 2})
-    assert.strictEqual(requests, requestCount, 'Recovery fetched an image with retained encoded content')
-    assert.strictEqual(store.cache.bytes, resident)
+    store.advance(); await tick()
+    const recovered = store.cache.entries.get(key)
+    assert(recovered && recovered !== entry, 'Recovery kept an unusable GPU-only entry')
+    store.processUploads(Infinity); await tick(); await completeDecode()
+    store.processUploads(Infinity); uploads.shift().commit({id: 2})
+    assert.strictEqual(requests, requestCount + 1)
+    assert.strictEqual(store.cache.bytes, gpu)
+    assert.strictEqual(store.inputBytes, 0)
 
-    // An upload cancellation releases pixels but keeps the encoded recovery
-    // source. The next GPU generation must enter the same bounded decoder.
-    store.restoreContext(); store.processUploads(Infinity); await tick(); await completeDecode()
+    // An upload cancellation releases pixels but keeps its bounded input;
+    // retrying the upload does not require an extra HTTP request.
+    store.restoreContext(); await tick()
+    store.processUploads(Infinity); await tick(); await completeDecode()
     store.processUploads(Infinity)
     uploads.shift().cancel()
-    assert(entry.value.blob && !entry.value.image)
-    assert.strictEqual(entry.byteSize, resident)
-    store.restoreContext(); store.processUploads(Infinity); await tick(); await completeDecode()
-    store.processUploads(Infinity)
-    uploads.shift().commit({id: 3})
-    assert.strictEqual(store.cache.bytes, resident)
+    const cancelledEntry = store.cache.entries.get(key)
+    assert(cancelledEntry.value.blob && !cancelledEntry.value.image)
+    const beforeRetry = requests
+    store.processUploads(Infinity); await tick(); await completeDecode()
+    store.processUploads(Infinity); uploads.shift().commit({id: 3})
+    assert.strictEqual(requests, beforeRetry)
+    assert.strictEqual(store.cache.bytes, gpu)
 
-    // Source replacement keeps an in-flight decoder's whole entry charged.
-    store.restoreContext(); store.processUploads(Infinity); await tick()
-    const heldBytes = store.cache.bytes
+    // Source replacement retains a running decoder and its encoded input.
+    store.restoreContext(); await tick()
+    store.processUploads(Infinity); await tick()
+    const heldBytes = store.cache.bytes, heldInput = store.inputBytes
     store.setSource(() => 'https://replacement.invalid', [])
     assert.strictEqual(store.cache.bytes, heldBytes)
+    assert.strictEqual(store.inputBytes, heldInput)
     assert.strictEqual(store.cache.stats().retainedEntries, 1)
     await completeDecode()
     assert.strictEqual(store.cache.bytes, 0)
+    assert.strictEqual(store.inputBytes, 0)
     assert.strictEqual(store.renderer.resourceLedger.bytes, 0)
     store.destroy()
 
@@ -140,7 +143,7 @@ async function main() {
     failing.processUploads(Infinity); await tick(); await completeDecode()
     failing.processUploads(Infinity); uploads.shift().commit({id: 4})
     failing.renderer.presentedTextures.set(key, tile); failing.refreshProtection()
-    failing.restoreContext(); failing.processUploads(Infinity); await tick(); await completeDecode(true)
+    failing.restoreContext(); await tick(); failing.processUploads(Infinity); await tick(); await completeDecode(true)
     assert(failing.failed.has(key), 'Recovery decode failure was hidden')
     assert.strictEqual(failing.cache.bytes + failing.cache.reservedBytes, 0)
     failing.destroy()
@@ -162,7 +165,7 @@ async function main() {
     uploads.shift().commit({id: 6})
     pair.renderer.presentedTextures.set(key,tile)
     pair.renderer.presentedTextures.set('0/1/0/0',second); pair.refreshProtection()
-    pair.restoreContext(); pair.processUploads(Infinity); await tick()
+    pair.restoreContext(); await tick(); pair.processUploads(Infinity); await tick()
     assert.strictEqual(decodes.length, 1, 'Recovery decoded the whole visible cut at once')
     await completeDecode(); pair.processUploads(Infinity); await tick()
     assert.strictEqual(decodes.length, 1, 'Recovery could not prepare one image behind an accepted upload')
@@ -214,6 +217,91 @@ async function main() {
     assert.strictEqual(backlog.stats().decodedBytes, 0)
     backlog.destroy()
 
+    // Saturate the input window with slow GPU receipts. Network concurrency
+    // and an otherwise roomy cache must not bypass the aggregate byte limit.
+    const saturated = makeStore()
+    saturated.cache.maximumEntries = saturated.requestedMaximumEntries = 64
+    saturated.cache.maximumBytes = saturated.requestedMaximumBytes = 4 * 1024 * 1024
+    saturated.renderer.resourceLedger.setLimit(4 * 1024 * 1024)
+    saturated.scheduler.maximumConcurrent = 8
+    bodyBytes = 65536
+    const many = Array.from({length: 16}, (_,column) => ({level: 3, matrix: 4, row: 0, column}))
+    const started = requests
+    saturated.sync(many.map(texture => ({texture})), [])
+    for (let i = 0; i < 30; ++i) await tick()
+    assert.strictEqual(requests - started, 3, 'Downloads bypassed the shared body/assembly window')
+    assert(saturated.inputBytes <= saturated.maximumInputBytes)
+    assert(saturated.inputHighWaterBytes <= saturated.maximumInputBytes)
+    assert.strictEqual(saturated.admissionBlocked.size, 0, 'Pipeline waiting was reported as resident capacity failure')
+    assert.strictEqual(saturated.estimatedTileBytes, gpu, 'Encoded sizes inflated steady GPU demand')
+    const stalledWakes = wakeups
+    for (let i = 0; i < 8; ++i) await tick()
+    assert.strictEqual(wakeups, stalledWakes, 'Full input pipeline busy-polled admission')
+    saturated.processUploads(Infinity); await tick(); await completeDecode(); saturated.processUploads(Infinity)
+    await tick(); await completeDecode()
+    for (let i = 0; i < 8; ++i) { saturated.processUploads(Infinity); await tick() }
+    assert.strictEqual(saturated.stats().decodedBytes, 2048)
+    assert.strictEqual(requests - started, 3, 'GPU stall admitted an unbounded input backlog')
+    for (let i = 0; i < 150 && many.some(tile => !saturated.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))); ++i) {
+      if (uploads.length) uploads.shift().commit({id: 100+i})
+      saturated.processUploads(Infinity); await tick()
+      if (decodes.length) await completeDecode()
+      assert(saturated.inputBytes <= saturated.maximumInputBytes)
+    }
+    assert(many.every(tile => saturated.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))))
+    assert.strictEqual(saturated.inputBytes, 0)
+    assert.strictEqual(saturated.cache.bytes, 16 * gpu)
+    saturated.destroy(); bodyBytes = 100
+
+    // Cancellation cannot return credits until the actual fetch has ended.
+    const late = makeStore()
+    let finishFetch
+    late.renderer.options.fetchTextures = () => new Promise(resolve => { finishFetch = () => resolve(response()) })
+    late.sync([{texture: tile}], []); await tick()
+    const lateBytes = late.inputBytes, lateLedger = late.renderer.resourceLedger.bytes
+    assert(lateBytes > 0)
+    late.setSource(() => 'https://replacement.invalid', [])
+    assert.strictEqual(late.inputBytes, lateBytes)
+    assert.strictEqual(late.renderer.resourceLedger.bytes, lateLedger)
+    finishFetch(); await tick(); await tick()
+    assert.strictEqual(late.inputBytes, 0)
+    assert.strictEqual(late.renderer.resourceLedger.bytes, 0)
+    late.destroy()
+
+    // A fine displayed tile may no longer belong to the coarse target plan.
+    // Context recovery still downloads it through bounded normal admission.
+    const historical = makeStore()
+    const fine = {level: 2, matrix: 3, row: 0, column: 0}, fineKey = '2/3/0/0'
+    historical.sync([{texture: fine}], []); await tick()
+    historical.processUploads(Infinity); await tick(); await completeDecode()
+    historical.processUploads(Infinity); uploads.shift().commit({id: 400})
+    historical.renderer.presentedTextures.set(fineKey, fine)
+    historical.sync([{texture: tile}], [], true)
+    assert(!historical.desired.has(fineKey))
+    historical.restoreContext(); historical.sync([{texture: tile}], [], true)
+    for (let i = 0; i < 25 && !historical.gpuReady(fineKey); ++i) {
+      historical.processUploads(Infinity); await tick()
+      if (decodes.length) await completeDecode()
+      if (uploads.length) uploads.shift().commit({id: 401+i})
+    }
+    assert(historical.gpuReady(fineKey), 'Recovery lost the actual fine display behind a coarse target')
+    const online = historical.renderer.options.fetchTextures
+    historical.renderer.options.fetchTextures = async () => { throw new Error('Source unavailable') }
+    historical.restoreContext()
+    for (let i = 0; i < 8; ++i) await tick()
+    assert(historical.failed.has(fineKey))
+    assert.strictEqual(historical.stats().state, 'degraded', 'A failed historical display was reported as ready')
+    assert.strictEqual(historical.inputBytes, 0)
+    historical.renderer.options.fetchTextures = online
+    assert(historical.retryFailed())
+    for (let i = 0; i < 25 && !historical.gpuReady(fineKey); ++i) {
+      historical.processUploads(Infinity); await tick()
+      if (decodes.length) await completeDecode()
+      if (uploads.length) uploads.shift().commit({id: 500+i})
+    }
+    assert(historical.gpuReady(fineKey), 'Recovery retry did not restore the fine displayed tile')
+    historical.destroy()
+
     const switched = makeStore()
     switched.sync([{texture: tile}], []); await tick()
     switched.processUploads(Infinity); await tick()
@@ -226,11 +314,11 @@ async function main() {
     switched.sync([{texture: tile}], []); await tick()
     switched.processUploads(Infinity); await tick(); await completeDecode(false,32)
     switched.processUploads(Infinity); uploads.shift().commit({id: 8})
-    assert.strictEqual(switched.cache.bytes, textureByteSize(32,32) + 100)
+    assert.strictEqual(switched.cache.bytes, textureByteSize(32,32))
     switched.destroy()
 
-    // Moving away after decode must release the lane, while keeping useful
-    // encoded content available for a later return without another download.
+    // Moving away releases obsolete pipeline content; returning re-enters
+    // normal request admission, without monopolizing decoding.
     const moving = makeStore()
     moving.sync([{texture: tile}, {texture: second}], []); await tick(); await tick()
     moving.processUploads(Infinity); await tick(); await completeDecode()
@@ -239,14 +327,14 @@ async function main() {
     moving.sync([{texture: second}], [])
     moving.processUploads(Infinity); await tick()
     assert.strictEqual(staleImage.closed, 1)
-    assert.strictEqual(stale.byteSize, resident)
-    assert(stale.value.blob && !stale.value.image)
+    assert(!moving.cache.has(key))
+    assert(!stale.value.blob && !stale.value.image)
     assert.strictEqual(decodes.length, 1, 'A no-longer-uploadable image monopolized decoding')
     await completeDecode(); moving.processUploads(Infinity); uploads.shift().commit({id: 9})
-    moving.sync([{texture: tile}], [])
+    moving.sync([{texture: tile}], []); await tick()
     moving.processUploads(Infinity); await tick(); await completeDecode()
     moving.processUploads(Infinity); uploads.shift().commit({id: 10})
-    assert.strictEqual(requests, fetched)
+    assert.strictEqual(requests, fetched + 1)
     moving.destroy()
 
     // An obsolete submitted upload keeps its bitmap and credit through the
@@ -291,7 +379,7 @@ async function main() {
     }
   }
   assert(images.every(image => image.closed === 1), 'Decoded images survived teardown')
-  assert(stores.every(store => store.renderer.resourceLedger.bytes === 0 && !store.preparing))
-  console.log('Encoded imagery admission, fence lifetime, offline recovery, pressure, cancellation and failure passed')
+  assert(stores.every(store => store.renderer.resourceLedger.bytes === 0 && !store.preparing && store.inputBytes === 0))
+  console.log('Encoded imagery admission, fence lifetime, scheduled recovery, pressure, cancellation and failure passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

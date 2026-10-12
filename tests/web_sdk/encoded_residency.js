@@ -1,4 +1,4 @@
-// Actual PNG decoding, GPU completion, orientation and offline context recovery.
+// Actual PNG decoding, GPU completion, orientation and scheduled context recovery.
 // This fixture owns no network service and closes its GL context in all paths.
 window.verifyEncodedResidency = async function (sdk) {
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 32
@@ -88,23 +88,27 @@ window.verifyEncodedResidency = async function (sdk) {
     await until(() => { pump(); return store.gpuReady(key) && store.gpuReady(secondKey) }, 'PNG images did not reach GPU')
     const entry = store.cache.entries.get(key), bytes = entry.byteSize, pixels = read(entry.value.texture)
     require(pixels.join(',') === '240,32,16,255,16,48,224,255', 'Decoded orientation/color changed: '+pixels)
-    require(!entry.value.image && entry.value.blob.size === blob.size, 'GPU receipt retained decoded pixels')
-    require(bytes === 349524 + blob.size && !store.cache.reservedBytes, 'Encoded/GPU ownership differs from actual payload')
+    require(!entry.value.image && !entry.value.blob, 'GPU receipt retained CPU imagery inputs')
+    require(bytes === 349524 && !store.cache.reservedBytes && store.inputBytes === 0,
+      'GPU residency differs from actual payload')
+    require(store.inputHighWaterBytes <= store.maximumInputBytes, 'Inputs exceeded the aggregate window')
     renderer.presentedTextures.set(key,tile); store.refreshProtection()
     renderer.presentedTextures.set(secondKey,second); store.refreshProtection()
     const fetched = requests
-    renderer.options.fetchTextures = () => { ++requests; throw Error('Offline recovery must not request images') }
     lose.loseContext()
     await until(() => renderer.contextLost, 'Context loss event missing')
     lose.restoreContext()
     await until(() => !renderer.contextLost, 'Context did not restore')
     await until(() => { pump(); return store.gpuReady(key) && store.gpuReady(secondKey) }, 'Encoded images did not restore')
-    require(read(entry.value.texture).join(',') === pixels.join(','), 'Restored pixels changed')
-    require(!entry.value.image && entry.byteSize === bytes && requests === fetched, 'Recovery retained pixels or used HTTP')
+    const restored = store.cache.entries.get(key)
+    require(read(restored.value.texture).join(',') === pixels.join(','), 'Restored pixels changed')
+    require(!restored.value.image && !restored.value.blob && restored.byteSize === bytes && requests === fetched + 2,
+      'Recovery did not re-enter source scheduling or retained CPU inputs')
     require(gl.getError() === gl.NO_ERROR, 'Encoded recovery produced a GL error')
     require(maximumDecodedBytes <= 524288, 'Decode/upload overlap exceeded two bitmaps')
     return {recovered: true, preparedDuringDraw: true, requests, imageCount: 2, maximumDecodedBytes,
-      encodedBytes: blob.size, residentBytes: bytes, pixels}
+      inputHighWaterBytes: store.inputHighWaterBytes, maximumInputBytes: store.maximumInputBytes,
+      encodedBytes: store.stats().encodedBytes, residentBytes: bytes, pixels}
   } finally {
     releaseDownloads()
     gl.clientWaitSync = clientWait

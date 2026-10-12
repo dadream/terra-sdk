@@ -1101,7 +1101,7 @@
     const visibility = await window.verifyTerrainVisibility(sdk)
     check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
     const encoded = await window.verifyEncodedResidency(sdk)
-    check('encoded_imagery_offline_recovery', encoded.recovered, JSON.stringify(encoded))
+    check('encoded_imagery_scheduled_recovery', encoded.recovered, JSON.stringify(encoded))
     const publication = await window.verifySurfacePublication(sdk)
     check('surface_publication_pixels', publication.length === 2, JSON.stringify(publication))
     viewer = await sdk.viewer.TerraViewer.create({

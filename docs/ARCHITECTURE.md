@@ -5360,3 +5360,111 @@ Final control-plane cleanup found no test-owned container, automation, profile,
 temporary server or display process. The manual service remains active with
 lingering enabled. The whole goal remains active; the unsuccessful capacity
 hypothesis and the independent numeric fix are recorded separately.
+
+
+### Bounded transient imagery inputs and scheduled recovery (2026-10-12)
+
+Browser globe imagery no longer retains one encoded Blob per uploaded GPU
+texture. The steady resource cost is RGBA8 including its complete mip chain.
+Encoded payload and decoded pixels belong to the preparation/upload pipeline;
+GPU success closes the bitmap, drops the Blob and refunds their actual payload.
+The GPU entry remains reusable. A rejected pre-staging upload retains its ready
+slot; a staged cancellation keeps bounded encoded input for another decode.
+Planar/canvas image ownership is unchanged.
+
+Before HTTP starts, admission reserves the GPU destination plus both the maximum
+streamed chunks and assembled Blob. A second, aggregate input window covers all
+requests, downloaded Blobs, decoding inputs and upload inputs together. It is
+four times the per-image encoded limit: 2 MiB for a declared 256-pixel tile.
+This admits two worst-case body/assembly envelopes rather than letting request
+concurrency or GPU-cache entry count determine the input backlog. Completion
+shrinks the envelope to the actual Blob size; only actual disposal returns it.
+Source changes and destroy preserve credits for late network/decode/GPU work.
+The existing imagery-cache and shared-ledger byte limits still include these
+payloads; this window does not increase either limit. The browser's own network,
+decoder and driver allocations are not a managed-payload guarantee.
+
+Temporary input-window waiting has its own set and wake condition. It must not
+enter `admissionBlocked`, which the renderer uses for capacity-driven handoff.
+That would turn an ordinary upload backlog into unnecessary presentation
+coarsening. Obsolete, unsubmitted pipeline entries are retired so they cannot
+occupy the window while the new view waits. Uploaded GPU cache entries are kept.
+GPU residency estimates no longer grow with each image's compressed size.
+
+A lost context destroys the only resident copy of uploaded images. Recovery
+therefore re-enters the normal source resolver, request scheduler and admission
+path, with coverage ahead of detail. The actual displayed texture cut remains
+authoritative even when a fine texture is absent from the new coarse target.
+Missing displayed keys are wanted until they recover or cease to be displayed;
+late/source-mismatched results cannot publish. Failed recovery is degraded and
+supports the existing explicit retry policy. Offline recovery is no longer
+promised; an available upstream or browser HTTP cache is needed. Pending Blobs
+and external canvas images can still provide their existing inputs.
+
+The existing decode/ready lane remains one image, overlapping an accepted GPU
+upload under its own receipt. The default two-image decoded bound is 512 KiB
+for 256-pixel images. This increment does not replace the target entry cap,
+complete imagery/UV/geometry group admission, or prove oblique feasibility.
+
+**Evidence and scope.** `tests/js/encoded_texture_store_test.js` saturates an
+8-request scheduler with large bodies while holding GPU completion. Only three
+completed worst-case inputs fit behind their body/assembly reservations; no
+busy polling or false resident-capacity failure occurs, and all 16 images
+subsequently reach GPU-only residency. It also covers late cancellation, source
+replacement, decoder failure, upload rejection/cancellation, historical fine
+cut recovery, unavailable source and explicit retry. Real-WebGL evidence and
+release results are recorded below.
+
+**Visibility feasibility experiment.** The prior unfinished triangle-outline
+replay is retained as an offline diagnostic, not a production backend. Against
+the same immutable oblique snapshot and original-triangle oracle, expanded
+triangle queries retain every oracle-visible cell, but require 355 target images
+at depth 2 and 1.24035px error. Their conditional image-only replacement witness
+is 123.50 MiB, already over 96 MiB. The prototype additionally allocates
+16,981,632 bytes of duplicate query geometry and invokes 111,527,724 vertices
+across 4,214 queries in 5.678 seconds (at most 64 live queries). These costs reject
+it as the current runtime solution. Superset agreement on a frozen oracle does
+not certify rounded production partitions or camera-change invalidation.
+Evidence: `viewer_verify_output/triangle_visibility_20261012/`.
+
+The earlier ideal-oracle 93.5 MiB witness assumed a 1 MiB encoded window. This
+implementation deliberately allows 2 MiB to overlap bounded input preparation;
+using its envelope would raise that conditional witness by 1 MiB, before any
+UV/geometry costs. Neither witness proves current production feasibility, and
+no quality, total-memory or convergence threshold was relaxed.
+
+
+Validation for this increment: the complete warning-free CMake/desktop baseline
+passed (16 baseline CTests, 28 SDK native contracts, builders/services and
+viewer/nav3d). The formal SDK release command passed native/Wasm reproducibility,
+ABI parity and source/minified contracts, then stopped at the known full-Web
+memory gate: 143/145 checks, second-lap heap peak +393,216 bytes (384 KiB), followed
+by the dependent completion failure. Later harness checks did not run. The real
+WebGL encoded-image fixture runs before that failure and passed: two uploaded
+images retain zero encoded/decoded bytes; context recovery resolves the source
+again (four fixture requests total), preserving PNG orientation/colors. Input
+high-water is 2,097,152 bytes and decoded overlap is at most 524,288 bytes.
+All 26 planar checks and installed native/C/Web package consumers passed.
+Wasm is unchanged at 187,556 bytes, ABI 20; the core is 524,283/524,288 bytes.
+Only 5 bytes remain in the existing core package budget, so future shared-module
+work must address the dependency graph rather than silently relax its limit.
+
+Local 18766 serves the final browser/Worker/Wasm artifacts, verified against the
+worktree. Live flight/roam pass bounded endpoint checks: preparation takes
+24.15/11.50s, post-motion settlement 2.22/4.21s, endpoint error 1.0904/1.2246px,
+and zero sampled blank/missing coverage. Flight preparation remains terrain-
+budget limited. Both settled traces have zero encoded, input and decoded bytes.
+Oblique fails at 30.10s in preparation before motion: its 214-image target plan
+is limited to 1.8393px; actual maximum display error is not yet finite. It has
+accepted 58 hidden meshes, with two UV cells queued and GPU/work still pending.
+All three runs stay within the 2 MiB encoded and 512 KiB decoded bounds. Terrain
+HTTP errors are 3/13/57 and imagery errors zero in the respective timing traces.
+Live cache/network conditions differ; these timings do not prove a controlled
+speedup, per-frame continuity or real-device FPS.
+
+All owned test clients, browsers, contexts, temporary servers, containers and
+profiles are closed. The manual background service remains active; server 49
+is unchanged. Remaining work includes conservative local demand/physical
+residency, joint full-group imagery/UV/geometry admission, Wasm heap stability,
+representation ownership extraction, independent walking elevation/navigation,
+typed API and weak-network/target-device acceptance. The P0–P4 goal stays active.
