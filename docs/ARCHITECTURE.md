@@ -4864,3 +4864,76 @@ continuity and independent walking-height requests remain open. The local
 18766 service serves verified matching artifacts; no server-49 deployment was
 performed and all test-owned browsers, containers and temporary servers are
 closed. P0–P4 remain incomplete.
+
+## Explicit UV partition demand ownership (2026-10-12)
+
+Keeping an immutable mesh alive is not evidence that all its queued UV cells
+are still wanted. Previously, visible requests survived imagery-plan changes
+until the mesh left the pinned set; only one coarsening path explicitly removed
+superseded cells. A deterministic same-mesh demand replacement now rejects
+that implementation. This is a request-lifecycle bug within the broader
+terrain/imagery publication architecture, not a change to CBDAM or the pyramid.
+
+`PartitionPublication` now retains the union of display-preparation cells and
+candidate-handoff cells. Rebuilding one set preserves the other. The existing
+`MeshOutputPlan.protects()` supplies a third owner for an admitted immutable
+footprint, including cells whose pending credit has already moved to a producer.
+The renderer prunes after a complete preparation pass, and synchronizes demand
+on camera/coarsening changes through the same presentation selector. Empty
+queues with no active or ready job skip that extra selection work.
+
+Queued unowned cells are removed; an active or ready batch is discarded only
+when none of its cells remain wanted. Active cancellation retires its charge
+until the producer actually settles. Ready, not-yet-submitted output releases
+its CPU/GPU reservations. Resident display buffers and submitted GPU batches
+retain their existing receipt lifetime. Partial batches may still finish
+unneeded cells to avoid restarting useful work; this is not instantaneous
+per-cell cancellation or a bound on presentation-selection CPU time.
+
+The regression also covers handoff survival across display changes, consumed
+mesh credit, cancellation followed by re-demand and late completion, unrelated
+pending cells, cached buffers and a zero-charge destroyed ledger. The desktop
+reference remains persistent background refinement followed by publication of
+a usable cut. The browser additionally needs explicit asynchronous demand and
+receipt ownership; desktop terrain-coupled texture levels do not supply this
+UV-output cancellation contract.
+
+The preceding diagnostic `partition_flow_20261012/` recorded multi-second queue
+waits, but its 508 cells unmatched against the most recently observed draw sets
+are not all proven obsolete: preparation can replace that observed set with a
+fallback. The deterministic regression establishes the lifecycle defect; live
+navigation must separately establish its performance contribution. Evidence for
+this increment is under `viewer_verify_output/partition_demand_20261012/`.
+
+Final source/compressed contracts, CMake 16 CTests, desktop baseline,
+native/Wasm parity and reproducibility, package consumers, site and planar
+26/26 pass without compiler warnings. Core size is 524,276/524,288 bytes;
+ABI 20, Worker v16 and the 187,556-byte Wasm are unchanged. Full Web remains
+142/144: lap-two Wasm heap grows 327,680 bytes, failing the plateau check and
+dependent completion assertion. This is not a complete release pass.
+
+Local roam passes with 15.68s preparation, 4.60s settlement, 1.225px endpoint
+error and zero sampled blank/missing coverage. Flight fails preparation at
+30.22s before motion: its 150-texture plan measures 1.228px, but 38 partition
+cells and a 2.84s mesh handoff remain. Imagery requests are idle with all target
+textures resident; no terrain or imagery HTTP error was recorded in that run.
+Queue-wait P95 is 1.58s versus partition-task P95 32.5ms and software-GL draw
+receipt P95 288.5ms. These mixed phase statistics do not isolate the cause of
+the missed deadline, but show why downloading more tiles is not its solution.
+
+Oblique still fails preparation at 30.01s. The final terrain cut is presented,
+16 partition cells remain and eight hidden-mesh results have been accepted
+before a full sweep completes. The 214-texture plan measures 1.951px, while
+25 blocked texture groups need 84 cells and 54 terrain HTTP errors are recorded.
+The screenshot retains a broad coarse foreground and uneven detail. This is
+neither a visual-quality pass nor proof of a controlled speedup; the live scene
+and software-GL workload differ between runs. Failed preparation has no motion
+samples, so its zero counters must not be reported as navigation coverage passes.
+All three scenes keep sampled decoded pixels within 512 KiB.
+
+Next work must separate useful partition production from unchanged-scene draw
+submissions, prove complete transition admission and local visible demand, and
+close heap stability. Keep the existing deadlines, quality and capacity limits.
+Final matching bundles are deployed to the local 18766 background service;
+test-owned clients and temporary services are stopped. Server 49 is unchanged.
+Full industrial navigation and P0–P4 remain incomplete.

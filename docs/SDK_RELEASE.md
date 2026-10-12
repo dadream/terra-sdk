@@ -124,6 +124,24 @@ stability or overall performance. Industrial acceptance remains incomplete.
 The verified local 18766 service is updated; test-owned automation is closed.
 No application or data service was deployed to server 49.
 
+### UV partition demand ownership
+
+Display preparation and candidate handoff now explicitly own queued UV cells;
+the admitted mesh footprint remains protected after production credit transfer.
+Superseded visible cells are removed, wholly obsolete batches are cancelled,
+and active/GPU work retains its actual completion lifetime. Empty queues skip
+extra camera-path selection. ABI 20, Worker v16 and Wasm are unchanged; core
+size is 524,276/524,288 bytes.
+
+Source/compressed contracts, desktop baseline, packages, site and planar 26/26
+pass. Full Web remains 142/144 with 320 KiB lap-two heap growth. Local roam
+passes bounded checks; flight and oblique fail the original 30s preparation
+deadline. Flight's images are resident but mesh/partition publication remains
+pending; oblique also remains capacity limited with uneven visible detail.
+No overall performance, visual-continuity or industrial acceptance is claimed.
+See `ARCHITECTURE.md` for evidence and the remaining work. Local 18766 has
+matching artifacts, all test-owned traffic is stopped, and server 49 is unchanged.
+
 ## Errors And Resource Ownership
 
 C calls return `terra_status`. Read context-specific details with

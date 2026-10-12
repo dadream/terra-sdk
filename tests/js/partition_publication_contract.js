@@ -25,6 +25,12 @@ module.exports = function verifyDependencies() {
   a.partitions.set(key(tile(1)), {})
   assert(publication.advance() && publication.ready('shared') && publication.ready('adjacent'))
   assert(!publication.advance(), 'An unchanged readiness state repeatedly woke display')
+  publication.setHandoff([draw('generation1:a',3,'handoff')])
+  publication.prepare([draw('generation1:a',4,'display')])
+  assert(publication.wanted('generation1:a',key(tile(3))) && publication.wanted('generation1:a',key(tile(4))))
+  assert(!publication.wanted('generation1:a',key(tile(0))), 'Visible mesh retained a superseded UV request')
+  publication.setHandoff([])
+  assert(!publication.wanted('generation1:a',key(tile(3))), 'Retired handoff kept its requests')
   publication.prepare([draw('generation2:a',0,'replacement')])
   assert(!publication.advance(), 'A retired generation satisfied its successor')
   mesh('generation2:a').partitions.set(key(tile(0)), {})
@@ -32,4 +38,5 @@ module.exports = function verifyDependencies() {
   assert(!publication.advance(), 'Disposed view dependencies survived cancellation or reset')
   assert.strictEqual(publication.pending.size, 0)
   assert.strictEqual(publication.meshes.size, 0)
+  assert(!publication.wanted('generation1:a',key(tile(4))), 'Cancelled presentation retained demand')
 }

@@ -1071,24 +1071,16 @@ class TerraWebGlRenderer {
     this.partitionQueue = []; this.partitionUploads = []
   }
 
-  partitionCellVisible(draw, cell) {
-    if (this.terrainBoundImagery) return true
-    const measured = this.measureDraw(draw), b = cell.bounds
-    return measured.visible !== false && (!measured.regions || measured.regions.some(region => {
-      const uv = region.uv
-      return uv.maximumU > b.minimumU && uv.minimumU < b.maximumU &&
-        uv.maximumV > b.minimumV && uv.minimumV < b.maximumV
-    }))
+  syncPartitionDemand() {
+    if (!this.partitionQueue.length && !this.partitionActive && !this.partitionUploads.length) return
+    const retained = this.displaySurface && this.displaySurface.current !== this.current ? this.displaySurface.renderDraws : []
+    this.partitionPublication.setHandoff(this.presentationDraws(this.renderDraws.concat(retained), false))
+    this.prunePartitionRequests(true)
   }
 
-  prunePartitionRequests(visibility = true) {
-    const draws = new Map()
-    if (visibility) {
-      if (this.displaySurface) this.displaySurface.current.draws.forEach(draw => draws.set(draw.geometryKey, draw))
-      if (this.current) this.current.draws.forEach(draw => draws.set(draw.geometryKey, draw))
-    }
-    const needed = (job, cell) => this.meshOutputPlan && this.meshOutputPlan.has(job.geometry.key, cell.key) || this.geometryPinnedKeys.has(job.geometry.key) &&
-      (!visibility || !draws.has(job.geometry.key) || this.partitionCellVisible(draws.get(job.geometry.key), cell))
+  prunePartitionRequests(demand = false) {
+    const needed = (job, cell) => this.meshOutputPlan && this.meshOutputPlan.protects(job.geometry.key, cell.key) || this.geometryPinnedKeys.has(job.geometry.key) &&
+      (!demand || this.partitionPublication.wanted(job.geometry.key, cell.key))
     this.partitionQueue = this.partitionQueue.filter(job => {
       job.cells = job.cells.filter(cell => {
         if (needed(job, cell)) return true
@@ -1099,6 +1091,12 @@ class TerraWebGlRenderer {
     })
     const active = this.partitionActive
     if (active && !active.cells.some(cell => needed(active, cell))) this.cancelPartitionTask()
+    if (demand) this.partitionUploads = this.partitionUploads.filter(job => {
+      if (job.cells.some(cell => needed(job, cell))) return true
+      job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
+      this.releasePartitionInput(job)
+      return false
+    })
   }
 
   processPartitionUploads(deadline) {
@@ -1255,6 +1253,10 @@ class TerraWebGlRenderer {
           imageryCellScale: 1, imageryCellOffsetX: 0, imageryCellOffsetY: 0, imageryClipCell: false }))
       }
     })
+    // Visibility alone cannot keep queued UV output alive. These are the
+    // complete display-preparation and candidate-handoff frontiers. Submitted
+    // GPU partitions remain owned until their existing display receipt retires.
+    this.prunePartitionRequests(true)
     return result
   }
 
@@ -1350,20 +1352,7 @@ class TerraWebGlRenderer {
     this.textures.sync(this.geometryCoverageDraws.concat(
       this.coverageDraws, this.renderDraws), (retainedDraws || []).concat(
         Array.from(this.presentedTextures.values()).map(texture => ({ texture }))), Boolean(coarsening))
-    if (coarsening) {
-      const retained = this.displaySurface && this.displaySurface.current !== this.current
-        ? this.displaySurface.renderDraws : []
-      const wanted = new Set(this.presentationDraws(this.renderDraws.concat(retained), false).filter(draw =>
-        draw.imageryClipCell).map(draw => `${draw.geometryKey}:${tileKey(draw.texture)}`))
-      this.partitionQueue = this.partitionQueue.filter(job => {
-        job.cells = job.cells.filter(cell => {
-          if (wanted.has(`${job.geometry.key}:${cell.key}`)) return true
-          job.geometry.partitionPending.delete(cell.key)
-          return false
-        })
-        return job.cells.length > 0
-      })
-    }
+    if (coarsening) this.syncPartitionDemand()
     this.promoteCurrentSurfaceIfReady()
   }
 
@@ -1449,7 +1438,7 @@ class TerraWebGlRenderer {
     }
     this.currentGeometryKeys().forEach((key) => pinned.add(key))
     this.geometryPinnedKeys = pinned
-    this.prunePartitionRequests(false)
+    this.prunePartitionRequests()
     if (this.current && this.displaySurface && this.displaySurface.current === this.current) {
       const bytes = Array.from(pinned).reduce((total, key) => {
         const entry = this.geometry.entries.get(key)
@@ -1566,10 +1555,11 @@ class TerraWebGlRenderer {
     // measured coarsening view and its resident cover have passed the gates above.
     const renderDraws = useGeometryCoverage && this.pendingQualityStats.coarsening &&
       this.missingCurrentGeometryCount() > 0 ? this.coverageDraws : this.renderDraws
+    this.partitionPublication.setHandoff([])
     if (!useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
         this.presentedTextures.size) {
       let compatible = true
-      this.presentationDraws(this.renderDraws, false).forEach(draw => {
+      this.partitionPublication.setHandoff(this.presentationDraws(this.renderDraws, false)).forEach(draw => {
         if (!draw.imageryClipCell) return
         const geometry = this.geometry.get(draw.geometryKey), cell = this.partitionCell(draw)
         if (!geometry || !geometry.partitions.has(cell.key)) {
@@ -1637,7 +1627,7 @@ class TerraWebGlRenderer {
     const plan = this.replacement
     if (!plan.groups) return displayed
     const blocked = new Set()
-    ;(this.mode === 'texture' ? this.presentationDraws(this.renderDraws, false) : []).forEach(draw => {
+    this.partitionPublication.setHandoff(this.mode === 'texture' ? this.presentationDraws(this.renderDraws, false) : []).forEach(draw => {
       const geometry = this.geometry.get(draw.geometryKey)
       if (!geometry) { blocked.add(draw.geometryKey); return }
       if (draw.imageryClipCell) {
@@ -1916,7 +1906,7 @@ class TerraWebGlRenderer {
       width: this.canvas.width, height: this.canvas.height,
       devicePixelRatio: this.options.devicePixelRatio || 1
     }, invertMatrix4(this.current.frame.projectionView))
-    this.prunePartitionRequests()
+    this.syncPartitionDemand()
     this.requestRender()
   }
 

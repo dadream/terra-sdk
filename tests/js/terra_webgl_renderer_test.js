@@ -2308,6 +2308,7 @@ async function testDependentMeshReclamation() {
 
 async function main() {
   require('./partition_publication_contract')()
+  await require('./partition_demand_contract')({Renderer, FakeGl, FakeCanvas, stagePartitionJob, settle})
   require('./visibility_submission_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, publishFrame, frame, draw})
   await testMeshOwnership()

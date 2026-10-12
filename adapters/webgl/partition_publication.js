@@ -11,14 +11,29 @@ class PartitionPublication {
     this.clear()
   }
 
-  clear() { this.meshes = new Map(); this.pending = new Map() }
+  clear(keepHandoff = false) {
+    this.meshes = new Map(); this.pending = new Map(); this.required = new Set()
+    if (!keepHandoff) this.handoff = new Set()
+  }
+
+  setHandoff(draws) {
+    this.handoff = new Set(draws.filter(draw => draw.imageryClipCell)
+      .map(draw => draw.geometryKey + ':' + key(draw.texture)))
+    return draws
+  }
+
+  wanted(mesh, cell) {
+    const id = mesh + ':' + cell
+    return this.required.has(id) || this.handoff.has(id)
+  }
 
   prepare(draws) {
-    this.clear()
+    this.clear(true)
     for (const draw of draws) {
       const id = draw.geometryKey
       if (!this.meshes.has(id)) this.meshes.set(id, [])
       this.meshes.get(id).push(draw)
+      if (draw.imageryClipCell) this.required.add(id + ':' + key(draw.texture))
       const group = draw.imageryTarget ? this.groupFor(draw) : id
       if (!this.pending.has(group)) this.pending.set(group, new Set())
       this.pending.get(group).add(id)
