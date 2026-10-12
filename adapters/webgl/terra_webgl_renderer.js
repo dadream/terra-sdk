@@ -948,8 +948,11 @@ class TerraWebGlRenderer {
   }
 
   rebuildImageryDraws() {
-    this.partitionPublication.clear()
-    if (!this.current) return
+    if (!this.current) { this.partitionPublication.clear(); return }
+    // A new desired plan does not remove the prepared display dependencies.
+    // Keep that complete snapshot until preparePartitions replaces it. Clearing
+    // it here makes promotion/pin reconciliation cancel still-needed UV work
+    // before the next presentation has even computed its dependency graph.
     const descriptor = this.options.textureDescriptor
     const matrixLevelOffset = Number.isInteger(
       descriptor && descriptor.matrix_level_offset)

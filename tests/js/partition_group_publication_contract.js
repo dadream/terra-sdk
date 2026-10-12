@@ -7,16 +7,26 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
   const originalPerformance = global.performance
   let clock = 1000
   global.performance = {now: () => clock}
-  const gl = new AsyncGl(), jobs = []
+  const gl = new AsyncGl(), jobs = [], prices = []
   if (sourceUv) {gl.getShaderPrecisionFormat = () => ({precision:23});gl.texStorage2D = () => {}}
   const renderer = new Renderer(new FakeCanvas(gl), {mode: 'height', workerPlanning: true,
     textureTransitionMs: 0, urlForTile: () => 'unused', uploadBudgetObjects: 3,
+    createPartitionPlanTask(id, cells, geometry) {
+      const work = surface.createPartitionPlanTask(geometry.model, cells)
+      const task = {id, cancelled: false}
+      const gate = prices.length ? Promise.resolve() : new Promise(resolve => { task.finish = resolve })
+      task.cancel = () => {task.cancelled = true; work.cancel(); if (task.finish) task.finish()}
+      task.promise = gate.then(() => work.run())
+      prices.push(task)
+      return task
+    },
     createPartitionTask(id, cells, geometry, maximumBytes) {
       const work = surface.createPartitionTask(geometry.model, cells, maximumBytes)
       let finish
       const gate = new Promise(resolve => { finish = resolve })
-      jobs.push({id, cells, finish})
-      return {promise: gate.then(() => work.run()), cancel() {work.cancel(); finish()}}
+      const task = {id, cells, finish, cancelled: false}
+      jobs.push(task)
+      return {promise: gate.then(() => work.run()), cancel() {task.cancelled = true; work.cancel(); finish()}}
     }})
   const tick = async () => {
     clock += 40; gl.complete(); renderer.render(false)
@@ -60,7 +70,26 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
       }
     })
     renderer.setImageryPlan(1, plan(fine), measured)
+    await until(() => prices.length === 1 && !renderer.pendingSubmission, 'Fine UV pricing did not start')
+    const group = renderer.partitionGroups.current
+    // Worker plans can complete repeatedly on the same camera and mesh cut.
+    // Rebuilding desired imagery must not expose an empty preparation graph
+    // to promotion, cancel the borrowed producer, or restart its pricing lane.
+    for (let i = 0; i < 3; ++i) {
+      renderer.setImageryPlan(1, plan(fine), measured)
+      assert(!prices[0].cancelled, 'A compatible plan refresh cancelled in-flight UV pricing')
+      assert.strictEqual(renderer.partitionGroups.current, group)
+      assert(renderer.partitionGroups.valid(group), 'Plan refresh lost prepared display dependencies')
+    }
+    prices[0].finish()
     await until(() => jobs.length === 1 && !renderer.pendingSubmission, 'Fine UV producer did not start')
+    const reserved = renderer.partitionReservedBytes, workspace = renderer.partitionCpuBytes
+    renderer.setImageryPlan(1, plan(fine), measured)
+    assert(!jobs[0].cancelled, 'A compatible plan refresh cancelled admitted UV production')
+    assert.strictEqual(renderer.partitionGroups.current, group)
+    assert.strictEqual(renderer.partitionReservedBytes, reserved, 'Plan refresh refunded promised destinations')
+    assert.strictEqual(renderer.partitionCpuBytes, workspace, 'Plan refresh retired a borrowed workspace')
+    await until(() => !renderer.pendingSubmission && !renderer.renderRequested, 'Compatible plan refresh did not present')
     const start = displays
     assert.strictEqual(jobs[0].id, 101)
     jobs[0].finish()

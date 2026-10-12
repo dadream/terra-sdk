@@ -6088,3 +6088,70 @@ and old display ownership. Merely deleting group validity guards could strand
 an incomplete publication without reserved space. The conservative visible
 demand remains above the precision budget as well. P0–P4 and full release are
 not complete; test-owned clients are stopped and only local18766 is updated.
+
+### Retain preparation dependencies until their complete replacement
+
+`rebuildImageryDraws` rebuilds desired imagery, not the prepared display graph.
+It now retains the previous `PartitionPublication` until `preparePartitions`
+synchronously replaces it with the next complete presentation footprint. A
+missing current model still clears the graph. Source replacement, generation
+changes, reset, pause and actual presentation-demand replacement retain their
+existing invalidation rules. No group-validity or complete-output admission
+check is relaxed, and no new cache is introduced.
+
+Previously the rebuild cleared that graph before calling surface promotion.
+Promotion reconciled geometry pins and refreshed partition groups against the
+temporary empty demand. Unchanged borrowed meshes and images could therefore
+lose both their in-flight pricing and admitted production. The next render
+reconstructed the same dependencies and restarted preparation. The surface
+planner already caches completed per-cell UV costs/topology; that cache cannot
+make premature cancellation of the owning publication correct.
+
+The bounded oblique trace in `viewer_verify_output/uv_pricing_20261013/before/`
+records 43 invalid groups: 35 demand removals, two removals with retired pins,
+four expansions and two combined replacements. Thirty groups' first release
+passes through promotion/pin reconciliation. No image identity, mesh-owner or
+partition-map mismatch was observed. Of 91 pricing attempts, 27 ended invalid
+(3.22s combined elapsed time), and 64 obtained credit; none was a valid direct
+credit refusal. These counts distinguish pricing cancellation from subsequent
+production invalidation and do not attribute all oblique delay to this bug.
+
+The renderer contract holds real UV pricing open while repeatedly installing
+compatible plans, then repeats the refresh with admitted production outstanding.
+It verifies task identity, promised output bytes and borrowed workspace survive.
+Both clipped and source-UV representations use this regression. Restoring the old
+clear in an isolated copy fails with `A compatible plan refresh cancelled
+in-flight UV pricing`. Existing contracts continue to require full world-group
+completion, independent-group progress, genuine demand cancellation and late
+receipt ownership. Compatible demand expansion can still require repricing a
+larger complete group; joint image/UV/display admission remains separate work.
+
+The full desktop/native/Wasm baseline and source/distributed-module contracts
+pass without compiler warnings; planar Web passes all 26 checks. Core package
+size is 535,122 bytes under the advisory 512 KiB policy. ABI20 Wasm remains
+189,938 bytes. Both measured Web memory laps peak at 29,556,736 bytes. Full Web
+still fails at 203/204 recorded checks: the HTMLImage flight fixture ends at
+2.0773px against 1.25px; later public roam/oblique fixture checks do not execute.
+
+Local Tianditu flight/roam pass with final errors 1.0904/1.2246px, zero sampled
+blank/missing coverage, and 3.78/2.36s post-motion settlement. Preparation takes
+22.26/13.96s. Oblique still fails before motion at 30.03s: planned error is
+1.6704px, display error is unresolved, four UV cells are queued (oldest 1.97s),
+and one upload batch is waiting. Its 23 group invalidations comprise four retired
+mesh pins during promotion and 19 demand changes during complete dependency
+replacement. No promotion-stage empty-demand invalidation remains in this trace.
+Fifteen of 50 pricing attempts become invalid (1.24s combined duration); the
+other 35 obtain credit. There is again no observed valid direct UV credit refusal.
+These network/workset runs are not a controlled performance comparison.
+
+The oblique ledger holds 176,147,635/176,160,768 bytes, with 94,721,004 image GPU
+bytes and 4,032,600 retired mesh bytes. Its image pipeline holds 2,620,203 of
+2,621,440 bytes, with 82 input requests waiting. Keeping preparation alive does
+not solve that joint image/UV/old-display occupancy, nor the conservative visible
+target exceeding the quality budget. Terrain HTTP errors are 3/12/57 for
+flight/roam/oblique; imagery errors are zero. The failure capture retains visible
+coarse regions and cannot prove complete coverage or motion continuity. Its
+HUD camera is restored by scenario cleanup, so that screenshot is not an
+independent camera-pose measurement. P0–P4 remain open. Final package/site checks,
+local18766 asset identity and test-resource cleanup accompany this increment;
+server49 is unchanged.

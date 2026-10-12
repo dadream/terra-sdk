@@ -87,6 +87,24 @@ not industrial acceptance. The core package is 535,117 bytes; 512 KiB remains an
 advisory reference. ABI20/Wasm bytes are unchanged. Local18766 is updated; server49
 is unchanged and all test-owned browsers/temporary services are closed.
 
+The 2026-10-13 preparation-lifetime increment keeps a complete UV publication
+graph until its replacement is ready to install. Compatible imagery-plan
+refreshes no longer cancel in-flight pricing or admitted production through a
+temporary empty graph. The same contract passes against source and distributed
+modules; restoring the old clear fails the regression. Desktop/native/Wasm and
+26 planar checks pass without compiler warnings. The core package is 535,122
+bytes (advisory), with the same 189,938-byte ABI20 Wasm. Both measured memory
+laps peak at 29,556,736 bytes.
+
+Full Web remains failed at 203/204 checks with the same 2.0773px flight endpoint.
+Local Tianditu flight/roam pass; oblique still fails preparation at 30.03s with
+1.6704px planned error and unknown display error. Its promotion-stage group
+invalidations now all correspond to retired mesh pins; demand changes can still
+invalidate other groups. Shared resources remain almost full and image inputs
+still wait. This fixes one demonstrated cause, not industrial acceptance or
+joint resource feasibility. Evidence is under
+`viewer_verify_output/uv_pricing_20261013/`; only local18766 is updated.
+
 ## Compatibility Policy
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
