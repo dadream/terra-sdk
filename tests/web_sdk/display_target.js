@@ -52,11 +52,15 @@ window.verifyDisplayTarget = async function (sdk) {
         minimum: [-.5,-.5,i ? .2 : -.2], maximum: [.5,.5,i ? .2 : -.2]}]}}]))
     const surface = {current: r.current}, submitted = draws.map(draw => [draw, false])
     target = new DisplayTarget(r); check(target.supported && target.samples > 0, 'Missing requested MSAA target capability')
-    target.prepare(); check(!target.valid() && ledger.bytes > 0, 'Allocation published without GPU completion')
+    observer = new sdk.testVisibility.TerrainVisibility(r); observer.target = target
+    r.current.imageryPlan.quality.limitedByTextureBudget = false
+    target.prepare(observer.needsDepth())
+    check(!batch && !target.valid() && ledger.bytes === 0, 'Affordable view allocated unused display attachments')
+    r.current.imageryPlan.quality.limitedByTextureBudget = true
+    target.prepare(observer.needsDepth()); check(!target.valid() && ledger.bytes > 0, 'Allocation published without GPU completion')
     await complete(); check(target.valid(), 'Completed target did not publish')
     const charged = 64 * 64 * 4 * (2 * target.samples + 1)
     check(ledger.bytes === charged, 'Display attachments were not fully priced')
-    observer = new sdk.testVisibility.TerrainVisibility(r); observer.target = target
     for (const gap of [-1,0,1,2,3,'overlay']) {
       observer.reset(); target.begin()
       check(gl.getParameter(gl.SAMPLES) === target.samples, 'Observation changed sample count')
@@ -90,6 +94,12 @@ window.verifyDisplayTarget = async function (sdk) {
       for (let i = 0; i < 8 && !observer.done; ++i) {
         check(!observer.needsDraw(surface), 'Retained observation requested a terrain redraw')
         if (i === 0) observer.resume(surface, submitted); else observer.advance()
+        if (i === 0) {
+          r.current.imageryPlan.quality.limitedByTextureBudget = false
+          check(observer.needsDepth(), 'Affordable feedback revoked an unfinished sweep')
+          target.prepare(observer.needsDepth())
+          check(target.valid() && ledger.bytes === charged, 'Query samples lost their ownership')
+        }
         await complete()
         r.current.imageryPlan.quality.visibilityRevision = observer.revision
       }
@@ -98,22 +108,49 @@ window.verifyDisplayTarget = async function (sdk) {
         'Retained samples misclassified gap ' + gap + ': ' + Array.from(observer.hiddenIds))
       results.push({gap, hidden: observer.hiddenIds.size})
       check(gl.getError() === gl.NO_ERROR, 'Retained observation generated a GL error')
+      check(!observer.needsDepth(), 'Completed proof kept unused depth storage')
+      const proof = observer.snapshot()
+      target.prepare(observer.needsDepth())
+      check(!target.current && ledger.bytes === 0 && observer.snapshot() === proof,
+        'Releasing completed depth discarded proof or retained its attachments')
+      r.current.imageryPlan.quality.limitedByTextureBudget = true
+      observer.reset(); target.prepare(observer.needsDepth()); await complete()
     }
+    // Camera motion revokes demand even when the target is still borrowed by
+    // a submitted pass. The same receipt, not elapsed time, releases storage.
+    target.begin()
+    const moving = target.current
+    ++r.cameraVersion
+    target.prepare(observer.needsDepth())
+    check(!target.current && !moving.released && ledger.bytes === charged,
+      'Camera motion refunded depth before its GPU receipt')
+    await complete()
+    check(moving.released && ledger.bytes === 0, 'Camera receipt retained obsolete depth')
+    r.plannedCameraVersion = r.cameraVersion
+    target.prepare(observer.needsDepth())
+    check(batch && ledger.bytes === charged, 'New limited view failed to request samples')
+    r.interactionActive = true
+    target.prepare(observer.needsDepth())
+    check(ledger.bytes === charged, 'Demand cancellation refunded an in-flight allocation')
+    await complete()
+    check(!target.current && ledger.bytes === 0, 'Cancelled allocation became a display target')
+    r.interactionActive = false
+    target.prepare(observer.needsDepth()); await complete()
     const old = target.current
     target.begin(); canvas.width = 80
     const nextBytes = 80 * 64 * 4 * (2 * target.samples + 1)
     ledger.setLimit(charged + nextBytes - 1)
-    target.prepare()
+    target.prepare(true)
     check(!target.current && old.busy && ledger.bytes === charged && !old.released && !batch,
       'Resize refunded in-flight storage or overcommitted replacement')
     await complete()
     check(old.released && ledger.bytes === 0, 'Receipt did not retire old attachments')
-    target.prepare(); await complete()
+    target.prepare(true); await complete()
     check(target.valid() && ledger.bytes === nextBytes, 'Resize did not recover after physical admission')
     // Failure to create a fence must retain both an old depth borrower and a
     // just-allocated replacement, even though GL has deleted the latter handles.
     target.begin(); canvas.width = 96; ledger.setLimit(1024 * 1024)
-    target.prepare(); target.submit(batch)
+    target.prepare(true); target.submit(batch)
     const fence = gl.fenceSync.bind(gl)
     let failed = false
     try {
@@ -125,14 +162,15 @@ window.verifyDisplayTarget = async function (sdk) {
       nextBytes + 96 * 64 * 4 * (2 * target.samples + 1), 'Failed fence refunded queued attachment storage')
     await complete()
     check(ledger.bytes === 0 && target.retired.size === 0, 'Recovery receipt did not release failed allocations')
-    canvas.width = 80; target.prepare(); await complete()
+    canvas.width = 80; target.prepare(true); await complete()
     ++r.cameraVersion
     check(!target.reusable(surface) && !observer.snapshot(), 'Camera change reused depth proof')
     target.begin(); observer.destroy(); observer = null
     check(ledger.bytes === 0, 'Explicit teardown retained attachment ownership')
     check(gl.getError() === gl.NO_ERROR, 'Target teardown generated a GL error')
     return {samples: target.samples, charged, results, batches, independentQueries: true,
-      colorUnchanged: true, resizeAdmission: true, receiptRetirement: true, failedFenceRetained: true, teardownReleased: true}
+      colorUnchanged: true, resizeAdmission: true, receiptRetirement: true, failedFenceRetained: true, teardownReleased: true,
+      demandDriven: true, proofPreserved: true, cancelledAllocationReleased: true}
   } finally {
     if (batch) batch.cancel(gl.isContextLost())
     if (observer) observer.destroy(gl.isContextLost()); else if (target) target.destroy(gl.isContextLost())

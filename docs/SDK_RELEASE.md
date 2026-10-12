@@ -27,6 +27,34 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Demand-driven Retained Depth Increment (2026-10-13)
+
+The browser requests retained MSAA color/depth/resolve attachments only for an
+eligible visibility sweep. Completed immutable evidence survives attachment
+release. A running sweep retains samples through affordable planning feedback;
+camera motion and withdrawn allocations release ownership at GPU receipts.
+Antialiasing, conservative unknown samples, shared resource limits, target error
+and scene deadlines are unchanged. `transition.displayTarget.needed` exposes
+the demand separately from preparation, residency and retirement.
+
+The real-GPU contract passes demand, sample/color preservation, proof retention,
+cancellation, resize and failed-fence checks. Full Web remains failed (204/205):
+this run's two warmed heap peaks are both 28,180,480 bytes, but the public flight
+endpoint stalls at 1.9358px with 68 image targets. This change does not repair or
+exclude the previously observed 64-KiB heap variation. Source/package contracts,
+native/Wasm and desktop baselines pass without compiler warnings. The core is
+542,277 bytes (advisory); ABI20 Wasm remains 189,938 bytes.
+
+Bounded local Tianditu roaming completes with 16.450s preparation, 2.090s
+settlement and 1.2246px display error. Flight and oblique fail preparation at
+30.067s/30.159s without running motion. Flight has downloaded all 177 demanded
+images but 14 are still GPU-staged; display precision is not established. Its
+retained-depth charge is now zero, as in roaming. Oblique retains 40,504,320
+bytes when needed, but 44 observation calls do not prove a completed sweep:
+final progress is 8/374. These changing live worksets do not support a controlled
+speedup claim. Evidence: `viewer_verify_output/depth_demand_20261013/`.
+Only local service 18766 is updated; industrial and P0–P4 acceptance remain open.
+
 ## Joint Imagery/UV Production Increment (2026-10-13)
 
 The browser encoded-image path prices the complete prospective UV footprint

@@ -52,6 +52,18 @@ class TerrainVisibility {
   }
   hidden(id) { return Boolean(this.snapshot() && this.publishedIds.has(id)) }
 
+  needsDepth() {
+    const r = this.renderer
+    if (!r.current || r.interactionActive || r.heldCandidate ||
+        r.displaySurface && r.displaySurface.current !== r.current) return false
+    // Completing a sweep can make the plan affordable. Keep its samples until
+    // all queries and accumulated proof have finished, independent of that
+    // feedback; release them once only the immutable visibility evidence remains.
+    if (this.valid()) return !this.failed && (!this.done || this.hiddenIds.size !== this.publishedIds.size)
+    return r.plannedCameraVersion === r.cameraVersion && Boolean(r.current.imageryPlan &&
+      r.current.imageryPlan.quality.limitedByTextureBudget)
+  }
+
   wake() {
     if (this.target && this.target.valid()) this.renderer.requestResources()
     else this.renderer.requestRender()
@@ -141,6 +153,7 @@ class TerrainVisibility {
       this.publish()
       if (this.index === this.draws.length) {
         this.done = true
+        this.wake()
         return
       }
       // New queries may rely on the newly added coverage as well. A single

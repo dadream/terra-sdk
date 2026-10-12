@@ -1576,7 +1576,7 @@ class TerraWebGlRenderer {
 
   stageAuxiliaryResources() {
     const gl = this.gl, indices = this.current.indices
-    if (this.visibility && this.visibility.target) this.visibility.target.prepare()
+    if (this.visibility && this.visibility.target) this.visibility.target.prepare(this.visibility.needsDepth())
     if (indices !== this.uploadedIndices && (!this.preparedIndices || this.preparedIndices.source !== indices)) {
       this.stageResources('indices', {bytes: indices.byteLength, objects: 1}, resources => resources.buffer(gl.ELEMENT_ARRAY_BUFFER, indices), buffer => {
         if (!this.current || this.current.indices !== indices) return false

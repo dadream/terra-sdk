@@ -6225,8 +6225,17 @@ runtime. Full SDK release and P0–P4 remain incomplete.
 
 ### Retained multisample display and observation ownership
 
-The browser renderer now owns a `DisplayTarget` in the WebGL adapter. It renders
-the actual display into RGBA8 and DEPTH24_STENCIL8 attachments with the default
+The browser renderer owns a demand-driven `DisplayTarget` in the WebGL adapter.
+An affordable view renders directly to the default framebuffer. A camera-current,
+texture-capacity-limited plan may start a visibility sweep; only then does the
+resource lane request retained attachments. A started sweep keeps them through
+all queries and accumulated proof publication, even if its feedback makes the
+plan affordable. Completion releases attachments but retains the immutable
+visibility evidence. Interaction, a new camera or a held terrain replacement
+withdraws attachment demand. Withdrawal during allocation rejects publication
+at its receipt; a borrowed target retires through the existing GPU receipt.
+
+While needed, it renders the actual display into RGBA8 and DEPTH24_STENCIL8 attachments with the default
 framebuffer's sample count. Only color is resolved to a single-sample texture
 and presented with a full-screen triangle. Depth is neither resolved nor
 reconstructed from a different terrain pass. Unsupported capabilities or failed
@@ -6249,7 +6258,7 @@ without rebuilding the display command list or repainting terrain. Eight query
 objects cover at most 128 projected blocks per submission, with at most two
 draws per block. Camera presentation has priority. There is no additional RAF,
 timer, fence queue, geometry copy or unbounded query queue. Diagnostics expose
-`transition.displayTarget` with sample count, physical payload bytes, preparation,
+`transition.displayTarget` with demand, sample count, physical payload bytes, preparation,
 retirement and observation-pass counts; non-display submission timing includes
 these queries as well as uploads.
 

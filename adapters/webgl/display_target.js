@@ -57,7 +57,15 @@ class DisplayTarget {
     value.lease.release()
   }
 
-  prepare() {
+  prepare(needed) {
+    this.needed = Boolean(needed)
+    // The default framebuffer already owns presentation. Retain a second
+    // color/depth surface only while a visibility sweep needs its samples.
+    // Submitted work keeps physical ownership until the existing GPU receipt.
+    if (!this.needed) {
+      if (this.current) { this.release(this.current); this.current = null }
+      return
+    }
     if (!this.supported || this.pending || this.valid()) return
     const r = this.renderer, gl = this.gl, width = r.canvas.width, height = r.canvas.height
     const key = width + ':' + height
@@ -114,7 +122,7 @@ class DisplayTarget {
         }
       }, value => {
         this.pending = false
-        if (this.destroyed || !this.valid(value)) { lease.release(); return false }
+        if (this.destroyed || !this.needed || !this.valid(value)) { lease.release(); return false }
         lease.mark('resident')
         this.current = value
         r.surfaceCommands.clear()
@@ -183,7 +191,7 @@ class DisplayTarget {
     const values = Array.from(this.retired)
     if (this.current) values.push(this.current)
     if (this.pending) values.push(this.pending)
-    return {samples: this.samples, ready: Boolean(this.valid()), preparing: Boolean(this.pending),
+    return {samples: this.samples, needed: Boolean(this.needed), ready: Boolean(this.valid()), preparing: Boolean(this.pending),
       retired: this.retired.size, observationPasses: this.observationPasses || 0,
       bytes: values.reduce((sum, value) => sum + value.width * value.height * 4 * (2 * Math.max(1, this.samples) + 1), 0)}
   }
