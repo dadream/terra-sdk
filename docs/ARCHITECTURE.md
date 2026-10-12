@@ -5961,3 +5961,59 @@ flight still records 22 such pairs, including measurement previews replacing
 fitted partial refinement. Preview ownership and full replacement feasibility
 remain separate work. P0–P4 and industrial acceptance remain incomplete; only
 local18766 is updated, and all test-owned clients are stopped.
+
+### Demand ownership across camera measurements (2026-10-12)
+
+The prior flight trace showed late fitted cuts alternating with measurement
+previews. The renderer protected demand only within one camera version, and
+also used the plan version to decide whether measurement deltas were valid.
+A late plan could therefore erase newer projection measurements; a preview
+could revoke useful requests on the same immutable surface.
+
+`sdk/js/imagery/imagery_demand.js` now owns the portable merge policy. Spatial
+demand can survive compatible camera/model publications, while measurements
+carry their own camera version. A preview cannot coarsen fitted demand unless
+a current finite whole-surface bound proves the candidate meets the requested
+error (or it only refines existing coverage). Same-view precision retains its
+supporting measurements. A late fitted result can advance unmet demand without
+reintroducing oversampling after current-view coverage is already sufficient.
+Certified preview coverage is marked separately from Native fitted error.
+Only a fitted same-view measurement is retained against another preview;
+provisional measurements can tighten from unknown/infinite to a finite bound
+while the spatial demand stays in place. A dedicated near-plane regression
+catches freezing that provisional measurement along with the retained cut.
+Source changes clear measurement evidence; immutable geometry/Worker identity
+still filters reusable cuts. Retained or unmeasured demand remains incomplete.
+
+The regression checks outstanding request identity, late useful refinement,
+certified ascent coarsening, late-result rejection, visibility and source reset.
+The old implementation deterministically replaces its fine request with a root
+and fails. This extracts one ownership policy, not the complete presentation
+manager or joint terrain/imagery/UV/display byte transaction. Evidence is under
+`viewer_verify_output/demand_ownership_20261012/`.
+
+Desktop baseline, native/Wasm parity and reproducibility, source and exact
+standard-compressed contracts, and all 26 planar checks pass without compiler
+warnings. The final Web gate remains 144/146: first/second-lap Wasm peaks are
+29,163,520/29,556,736 bytes, failing the unchanged heap-plateau assertion and
+dependent completion (393,216-byte growth); later sections do not run. Core
+size is 534,815 bytes (512 KiB advisory), with the unchanged 189,938-byte ABI20
+Wasm. Initial evidence and the near-plane regression failure are retained.
+
+Final deployed flight/roam prepare in 21.22/12.33s and settle in 2.10/2.67s at
+1.0904/1.2246px, with zero sampled blank/missing counts and 6/10 terrain
+publications. Oblique still fails preparation at 30.00s: 214 planned images,
+1.8448px planned error, unknown display error, and 31 queued UV cells (oldest
+4.29s). Its ledger holds 176,108,336/176,160,768 bytes, including 7,250,100
+retired bytes. The failure precedes motion sampling; its zero blank/missing
+counters do not prove visual continuity. Terrain HTTP errors are 3/15/54;
+imagery errors are zero. Live worksets differ, so no causal speedup is claimed.
+
+Flight records 126 demand changes with 11 adjacent exact inverse pairs at the
+same camera/model; ten only add/remove supplemental demand, and one replaces
+tiles in both directions. Roam/oblique record 256/164 changes with no adjacent
+inverse pair. This is a narrow observation, not proof of global demand
+stability or per-frame pixel continuity. Cross-model spatial ownership,
+physical-byte target feasibility, joint replacement admission, heap stability
+and P0–P4 acceptance remain open. Only local18766 is updated; all test-owned
+clients are stopped and server49 remains unchanged.

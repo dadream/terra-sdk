@@ -1005,7 +1005,10 @@ async function testSameCameraDemandContinuity() {
     renderer.setCameraFrame({cameraPosition: [11,20,30], projectionView: frame().projectionView})
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 6, cameraPosition: [11,20,30]}),
       [target, coverage], resources, indices, {modelRevision: 6, workerGeneration: 1})
-    assert.strictEqual(renderer.current.imageryPlan, undefined, 'A preview carried old-camera demand')
+    assert(renderer.textures.targetDesired.has(key), 'Camera/model publication revoked reusable image work')
+    assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, false,
+      'Reusing spatial demand claimed current-view precision')
+    assert.strictEqual(renderer.current.workerMeasurements.size, 0, 'A new camera reused old projection measurements')
     publish(7, 1)
     install()
     renderer.options.devicePixelRatio = 2
@@ -1019,6 +1022,86 @@ async function testSameCameraDemandContinuity() {
     publish(10, 2)
     assert.strictEqual(renderer.current.imageryPlan, undefined, 'Worker generations shared model measurements')
   } finally { renderer.destroy() }
+}
+
+async function testMovingCameraDemandOwnership() {
+  const canvas = new FakeCanvas(new FakeGl())
+  const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
+    urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
+    textureDescriptor: {kind:'global-geodetic', matrix_level_offset:1, maximum_level:8, minimum_level:0, bounds:[[-180,-90],[180,90]],
+      level_zero_columns:2, level_zero_rows:1, tile_size:256},
+    terrainBoundImagery:false, workerPlanning:true, textureRequestGraceMs:0,
+    maximumTextureRequests:64, maximumTextureRetries:0
+  })
+  try {
+    const target = Object.assign(draw(4), {textureNode:{level:1,root:6,row:3,column:4},resourceId:51, origin:[0,0,0], vertexCount:4, indexCount:4})
+    const resource = {positions:new Float32Array([-1,-1,0,1,-1,0,-1,1,0,1,1,0]),
+      textureUv:new Float32Array([0,0,1,0,0,1,1,1])}
+    const resources = new Map([[51,resource]]), indices = new Uint16Array([0,2,1,3])
+    renderer.setMeshFrame(Object.assign(frame(), {sequence:1,coverageComplete:true}),
+      [target], resources, indices, {modelRevision:1,workerGeneration:1})
+    renderer.render()
+    await loadAllImages(canvas)
+    const fine = Object.assign({}, target, {sourceTexture:target.texture,imageryPixelError:1,
+      texture:{level:6,matrix:7,row:48,column:64}})
+    const plan = (draws, quality) => ({draws,levels:new Set(),quality:Object.assign({
+      targetPixelError:1.25,planningComplete:false,cameraCurrent:true},quality)})
+    const measured = pixelsPerUv => [{resourceId:51,visible:true,pixelsPerUv,centerDistance:0}]
+    const install = (p, m = []) => renderer.setImageryPlan(renderer.current.frame.sequence,p,m)
+    const demand = () => Array.from(renderer.textures.targetDesired.keys()).sort()
+    install(plan([fine],{planningComplete:true}),measured(1024))
+    await settle()
+    const expected = demand(), requests = new Map(renderer.textures.scheduler.active)
+    assert(requests.size, 'Moving-camera fixture needs unfinished image work')
+    renderer.setCameraFrame({cameraPosition:[11,20,30],projectionView:frame().projectionView})
+    install(plan([fine],{cameraCurrent:false}))
+    assert.strictEqual(renderer.current.workerMeasurements.size,0,'Old camera supplied fresh measurements')
+    const preview = () => plan([renderer.rootImageryDraw(target)],{measurementPending:true})
+    for (let i=0;i<3;++i) {
+      install(preview(),measured(16384))
+      assert.deepStrictEqual(demand(),expected,'New-view preview revoked fitted immutable demand')
+      requests.forEach((request,key) => assert.strictEqual(renderer.textures.scheduler.active.get(key),request,
+        'Preview cancelled an applicable in-flight request'))
+      install(plan([fine],{cameraCurrent:false}))
+      assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv,16384,
+        'Late demand erased current-view measurement ownership')
+      assert.strictEqual(renderer.measureDraw(fine).pixelsPerUv,16384,
+        'Old plan identity invalidated a current camera measurement')
+      assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete,false)
+    }
+    // A snapshot from a slightly earlier camera still advances useful work
+    // while the actual view requires finer imagery; continuous motion must not
+    // wait until the pointer stops before refinement can progress.
+    const finer = Object.assign({},fine,{texture:{level:7,matrix:8,row:96,column:128}})
+    install(plan([finer],{cameraCurrent:false}))
+    assert(demand().includes('7/8/96/128'),'Late usable refinement waited for a stationary camera')
+    const advanced = demand()
+    install(preview(),measured(16384))
+    assert.deepStrictEqual(demand(),advanced,'Coverage preview replaced useful late refinement')
+    // Certified large-ascent coverage must release oversized target demand,
+    // and another late fine result must not resurrect that oversampling.
+    renderer.setCameraFrame({cameraPosition:[12,20,30],projectionView:frame().projectionView})
+    install(plan([renderer.rootImageryDraw(target)],{measurementPending:true,coarsening:true}),measured(0.5))
+    const coarse = demand()
+    assert(!coarse.includes('7/8/96/128'),'A safe coarse bound could not retire obsolete fine demand')
+    install(plan([finer],{cameraCurrent:false}))
+    assert.deepStrictEqual(demand(),coarse,'A late snapshot resurrected obsolete fine demand')
+    assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv,0.5)
+    renderer.setCameraFrame({cameraPosition:[13,20,30],projectionView:frame().projectionView})
+    install(plan([finer],{cameraCurrent:false}))
+    install(preview(),measured(Infinity))
+    assert(demand().includes('7/8/96/128'),'Unknown near-plane projection discarded useful demand')
+    install(preview(),measured(16384))
+    assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv,16384,
+      'Retaining spatial demand froze an unknown preview instead of accepting its tighter measurement')
+    install(plan([],{measurementPending:true}),[{resourceId:51,visible:false,pixelsPerUv:0}])
+    assert(!renderer.presentationDraws(renderer.renderDraws,false).length,
+      'Retained spatial demand overrode current invisibility')
+    renderer.setImagerySource(Object.assign({},renderer.options.textureDescriptor,{maximum_level:7}),
+      tile => `https://other.example/${tile.level}/${tile.column}/${tile.row}`)
+    assert.strictEqual(renderer.current.workerMeasurements.size,0,'Source replacement retained projection evidence')
+  } finally {renderer.destroy();await settle()}
+  assert.strictEqual(renderer.textures.scheduler.active.size,0)
 }
 
 async function testPanPartitionCoverage() {
@@ -2366,6 +2449,7 @@ async function main() {
   await testLocalGeometryReplacement(false, false, true)
   await testLocalGeometryReplacement(true, false, true)
   await testSameCameraDemandContinuity()
+  await testMovingCameraDemandOwnership()
   await testPanPartitionCoverage()
   assert.strictEqual(isPowerOfTwo(256), true)
   assert.strictEqual(isPowerOfTwo(255), false)

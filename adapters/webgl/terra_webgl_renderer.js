@@ -14,6 +14,7 @@ const {initializePrograms} = require('./surface_programs')
 const {normalized, defaultAtmosphere, renderAtmosphere, renderOverlays} = require('./surface_effects')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
+const {mergeImageryDemand} = require('../../sdk/js/imagery/imagery_demand')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const {patchKeyString, ResourceCache,
   textureKeyString: tileKey, invariant} = require('../../sdk/js/core/terra_globe_common')
@@ -342,6 +343,10 @@ class TerraWebGlRenderer {
     if (this.current) this.current.draws = this.current.draws.map(draw => adapter.prepareDraw(draw))
     this.options.urlForTile = urlForTile
     if (this.current) this.current.imageryPlan = null
+    if (this.current) {
+      this.current.workerMeasurements = new Map()
+      this.current.measurementCameraVersion = -1
+    }
     if (this.current && this.options.workerPlanning) {
       const draws = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE))
         .map(draw => this.rootImageryDraw(draw))
@@ -394,7 +399,9 @@ class TerraWebGlRenderer {
     const geometry = this.geometryForDraw(draw)
     const fromWorker = this.current && this.current.workerMeasurements &&
       this.current.workerMeasurements.get(draw.resourceId)
-    const preview = this.plannedCameraVersion !== this.cameraVersion
+    const preview = this.options.workerPlanning && !this.terrainBoundImagery
+      ? !this.current || this.current.measurementCameraVersion !== this.cameraVersion
+      : this.plannedCameraVersion !== this.cameraVersion
     const measured = preview || this.options.workerPlanning && !this.terrainBoundImagery && !fromWorker
       ? this.terrainBoundImagery ? {pixelsPerUv:Infinity,visible:true,centerDistance:0} :
         surfacePlan.previewSurface(geometry && geometry.model, draw.origin, this.projectionContext) :
@@ -1362,66 +1369,20 @@ class TerraWebGlRenderer {
   setImageryPlan(sequence, plan, measurements) {
     if (!this.current || this.current.frame.sequence !== sequence) return false
     const targets = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE))
-    const targetIds = new Set(targets.map(draw => draw.resourceId))
-    const resources = new Map(targets.map(draw => [draw.geometryKey, draw]))
     const previous = this.current.imageryPlan
-    const sameView = previous && this.plannedCameraVersion === this.cameraVersion &&
-      plan.quality.cameraCurrent !== false
-    const retain = sameView && !previous.quality.provisional
-    if (sameView && this.current.workerMeasurements) {
-      const combined = new Map(this.current.workerMeasurements)
-      measurements.forEach(m => combined.set(m.resourceId,m))
-      measurements = Array.from(combined.values()).filter(m => targetIds.has(m.resourceId))
-    }
-    const stable = new Map()
-    if (retain) previous.draws.forEach(draw => {
-      // Measurement previews describe provisional demand. Do not replace an
-      // already planned immutable surface with another root/upper-bound cut on
-      // each terrain publication; that repeatedly cancels useful downloads.
-      if (!resources.has(draw.geometryKey) || draw.imageryPixelError === undefined) return
-      if (!stable.has(draw.geometryKey)) stable.set(draw.geometryKey, [])
-      stable.get(draw.geometryKey).push(draw)
-    })
-    let candidates = plan.draws
-    const retainedIds = new Set()
-    if (stable.size) {
-      const incoming = new Set(candidates.map(draw => draw.geometryKey))
-      const invisible = new Set(measurements.filter(m => !m.visible || this.visibility && this.visibility.hidden(m.resourceId)).map(m => m.resourceId))
-      const preview = plan.quality.measurementPending === true
-      candidates = candidates.filter(draw => !preview || !stable.has(draw.geometryKey))
-      stable.forEach((items, key) => {
-        if ((preview || !incoming.has(key)) && !invisible.has(items[0].resourceId)) {
-          candidates = candidates.concat(items)
-          items.forEach(draw => retainedIds.add(draw.resourceId))
-        }
+    const sameView = this.plannedCameraVersion === this.cameraVersion
+    const measurementsCurrent = this.current.measurementCameraVersion === this.cameraVersion
+    const merged = mergeImageryDemand(targets, previous, plan,
+      this.current.workerMeasurements || new Map(), measurements, {
+        sameView, measurementsCurrent, workerPlanning: this.options.workerPlanning,
+        tileSize: (this.options.textureDescriptor || {}).tile_size || 256,
+        hidden: id => Boolean(this.visibility && this.visibility.hidden(id)),
+        rootDraw: draw => this.rootImageryDraw(draw)
       })
-    }
-    const currentMeasurements = this.current.workerMeasurements || new Map()
-    measurements = measurements.filter(m => !retainedIds.has(m.resourceId)).concat(
-      Array.from(retainedIds).filter(id => currentMeasurements.has(id)).map(id => currentMeasurements.get(id)))
-    const measuredIds = new Set(measurements.map(m => m.resourceId))
-    const invisibleIds = new Set(measurements.filter(m => m.visible === false || this.visibility && this.visibility.hidden(m.resourceId)).map(m => m.resourceId))
-    const planned = new Set()
-    const draws = candidates.filter(draw => resources.has(draw.geometryKey)).map(draw => {
-      planned.add(draw.geometryKey)
-      return draw
-    })
-    targets.forEach(draw => {
-      if (planned.has(draw.geometryKey)) return
-      draws.push(this.rootImageryDraw(draw))
-    })
-    // A demand cut is not a receipt for its measurement deltas. A new model
-    // or dropped old-view result may leave holes at the consumer. Keep planning
-    // pending so the Worker's completed snapshot can replay its measurements;
-    // unknown preview error must never become a settled precision limitation.
-    this.current.imageryPlan = Object.assign({}, plan, {draws,
-      quality: Object.assign({}, plan.quality, {
-        planningComplete: plan.quality.planningComplete !== false && !retainedIds.size && targets.every(draw =>
-          this.options.workerPlanning
-            ? measuredIds.has(draw.resourceId) && (planned.has(draw.geometryKey) || invisibleIds.has(draw.resourceId))
-            : planned.has(draw.geometryKey) || measuredIds.has(draw.resourceId))})})
-    this.current.workerMeasurements = new Map(measurements.filter(m =>
-      targetIds.has(m.resourceId)).map(m => [m.resourceId, m]))
+    this.current.imageryPlan = merged.plan
+    this.current.workerMeasurements = merged.measurements
+    this.current.measurementCameraVersion = plan.quality.cameraCurrent !== false || measurementsCurrent
+      ? this.cameraVersion : -1
     this.current.planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))
     this.rebuildImageryDraws()
     this.requestRender()
@@ -1502,9 +1463,8 @@ class TerraWebGlRenderer {
       previous.draws.length === draws.length &&
       previous.draws.every((draw, i) => draw.resourceId === draws[i].resourceId && draw.flags === draws[i].flags)
     const planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))
-    const retainPlan = !imageryPlan && sameCamera && sameWorker && previous.imageryPlan &&
+    const retainPlan = sameWorker && previous.imageryPlan &&
       !previous.imageryPlan.quality.provisional &&
-      this.plannedCameraVersion === this.cameraVersion &&
       previous.planningSignature === planningSignature
     if (sameCamera && sameGeometry && this.plannedCameraVersion === this.cameraVersion &&
         previous.planningSignature === planningSignature) {
@@ -1526,26 +1486,35 @@ class TerraWebGlRenderer {
       this.requestRender()
       return
     }
-    const knownMeasurements = sameCamera && sameWorker && this.plannedCameraVersion === this.cameraVersion
+    const measurementsCurrent = sameCamera && sameWorker && previous.measurementCameraVersion === this.cameraVersion
+    const knownMeasurements = measurementsCurrent
       ? new Map(previous.workerMeasurements || []) : new Map()
-    ;(measurements || []).forEach(m => knownMeasurements.set(m.resourceId, m))
+    const currentMeasurementUpdates = !imageryPlan || imageryPlan.quality.cameraCurrent !== false
+    if (currentMeasurementUpdates && !imageryPlan) (measurements || []).forEach(m => knownMeasurements.set(m.resourceId, m))
     const currentIds = new Set(draws.map(draw => draw.resourceId))
     for(const id of knownMeasurements.keys()) if(!currentIds.has(id)) knownMeasurements.delete(id)
     // Model identity owns geometry/visibility invalidation. Only a changed
     // projection or eye position invalidates the displayed camera epoch.
     if (!sameCamera) this.cameraVersion += 1
-    this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState, imageryPlan, planningSignature,
-      replacementPlan, workerMeasurements: knownMeasurements }
+    this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState,
+      imageryPlan: retainPlan ? previous.imageryPlan : undefined, planningSignature,
+      replacementPlan, workerMeasurements: knownMeasurements,
+      measurementCameraVersion: measurementsCurrent || !imageryPlan && currentMeasurementUpdates && measurements && measurements.length
+        ? this.cameraVersion : -1 }
     let startedAt = monotonicNow()
     this.enqueueGeometry(draws, outputs)
     this.updateGeometryPins()
     recordTiming(this.performanceStats.geometryPrepare, monotonicNow() - startedAt)
     startedAt = monotonicNow()
-    if (retainPlan) {
-      // Keep same-camera downloads alive through terrain publications. Filter
-      // the cut by immutable resources; new models still need measurement.
-      this.setImageryPlan(frame.sequence, previous.imageryPlan,
-        Array.from((previous.workerMeasurements || new Map()).values()))
+    if (imageryPlan) this.setImageryPlan(frame.sequence, imageryPlan, measurements || [])
+    else if (retainPlan) {
+      // Reuse spatial demand on matching immutable meshes across camera epochs;
+      // only measurements of the actual camera can prove its current quality.
+      const cameraCurrent = sameCamera && this.plannedCameraVersion === this.cameraVersion
+      this.setImageryPlan(frame.sequence, Object.assign({}, previous.imageryPlan, {
+        quality: Object.assign({}, previous.imageryPlan.quality, {
+          cameraCurrent, planningComplete: cameraCurrent && previous.imageryPlan.quality.planningComplete})
+      }), Array.from(knownMeasurements.values()))
     } else this.rebuildImageryDraws()
     recordTiming(this.performanceStats.imageryRebuild, monotonicNow() - startedAt)
     this.requestRender()

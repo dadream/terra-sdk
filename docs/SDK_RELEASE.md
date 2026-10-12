@@ -1498,3 +1498,22 @@ display error. Measurement-preview demand reversals also remain observable
 during flight. Industrial acceptance remains incomplete. Evidence, deployed
 asset identities and cleanup are in `viewer_verify_output/imagery_exchange_20261012/`.
 Only the persistent local18766 service is updated; server49 remains unchanged.
+
+### Separate spatial demand from camera measurements (2026-10-12)
+
+The portable imagery demand merge policy now retains applicable image work
+across camera/model publications while tracking measurement freshness separately.
+Current bounds can authorize coarse coverage during ascent; late fitted results
+can advance unmet demand without undoing that proof. Provisional near-plane
+measurements can still tighten while the spatial cut is retained. The regression
+observes in-flight request identity and rejects the old preview replacement.
+
+Warning-free desktop/native/Wasm, source/compressed contracts, and 26 planar
+checks pass. Core size is 534,815 bytes under the advisory size policy; ABI20
+Wasm stays 189,938 bytes. Full Web remains 144/146 due to 393,216-byte second-lap
+heap growth and dependent completion. Flight/roam finish at target quality;
+oblique still times out at 30.00s with a 1.8448px plan and unknown display error.
+One bidirectional tile replacement remains observable in the final flight
+trace. Global demand stability and industrial acceptance remain incomplete.
+Evidence, including the corrected near-plane case, final deployment and cleanup,
+is in `viewer_verify_output/demand_ownership_20261012/`. Only local18766 is updated.
