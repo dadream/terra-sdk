@@ -631,6 +631,8 @@ async function testCandidateReplacement() {
     if (renderer.held === token) renderer.held = null
   }
   try {
+    for (let attempt = 0; attempt < 20 && !runtime.meshFrames.candidate && !runtime.lastError; ++attempt) await settle()
+    assert(runtime.meshFrames.candidate, runtime.lastError || 'Initial candidate did not finish preparation')
     await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
     abi.nextModel = 2; await runtime.refresh()
     const candidate = runtime.meshFrames.candidate
@@ -737,6 +739,8 @@ async function testSameViewCandidateProgress() {
       return renderer
     }})
   try {
+    for (let attempt = 0; attempt < 20 && !runtime.meshFrames.candidate && !runtime.lastError; ++attempt) await settle()
+    assert(runtime.meshFrames.candidate, runtime.lastError || 'Initial candidate did not finish preparation')
     assert(!outputs[0].released, 'Frame transfer released the handoff plan before its first draw')
     await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
     assert(outputs[0].released)
@@ -1092,6 +1096,7 @@ async function testStaleTerrainResponseUsesCurrentGeneration() {
       }
     }
   })
+  for (let attempt = 0; attempt < 20 && !resolveRequest && !result.runtime.lastError; ++attempt) await settle()
   assert.strictEqual(typeof resolveRequest, 'function')
   const requestRevision = result.runtime.cameraRevision
   result.runtime.setInteractionActive(true)

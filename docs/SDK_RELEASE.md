@@ -27,6 +27,42 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Shared Asynchronous Reclamation (2026-10-13)
+
+Shared-budget refusal now requests coalesced asynchronous reclamation before
+retrying complete admission. Native idle cache participates for image/UV as well
+as terrain producers. Only cache-only meshes can be trimmed, and only actual
+receipts refund the ledger. The requested shortfall is calculated after legal
+synchronous victims; no partial eviction or speculative credit is allowed.
+Zero-refund attempts do not repeat within one native operation revision, and
+pending reclamation is treated as image backpressure rather than an immediate
+reason to coarsen. Uncontended direct-Wasm admission remains synchronous.
+
+Worker protocol v19 carries the native operation revision and trim receipt;
+C ABI20 and the Wasm binary remain unchanged. Runtime memory diagnostics include
+`reclamation` state and counters. Payload refunds do not shrink the Wasm heap.
+Source and real-Wasm/Worker regressions cover pressure, delayed refunds, display
+protection, cancellation and no-op bounds. The isolated notification-removal
+mutation is rejected. Full gate/application results are separate, under
+`native_reclamation_20261013` evidence.
+
+Desktop/native/Wasm, source/distributed contracts and planar Web pass without
+compiler warnings. Core size is 544,789 bytes (advisory). Full Web fails at
+164/166: warmed measured heap peaks are 27,394,048/27,525,120 bytes; subsequent
+navigation is not executed. Separate offline flight reaches 1.2436px imagery,
+but retains a terrain-budget limitation. Offline roaming remains at 5.9712px
+despite idle requests and 8,279,700 bytes of actual native reclamation; offline
+oblique preparation also times out. These do not override the full gate.
+
+Live Tianditu roaming passes (15.289s preparation, 2.173s settlement, 1.2246px;
+46 motion samples, no sampled blank/missing imagery). Flight/oblique fail their
+unchanged preparation deadline at 30.034s/30.005s, before motion. They still have
+3/19 staged images and display errors of 159.046px/2,283.339px; neither triggers
+shared reclamation. Shared scene feasibility, GPU publication/visibility,
+heap stability and default mobile-adapter lifecycle remain open. Local18766 is
+updated and all test clients are stopped; no49 deployment. Overall release and
+industrial acceptance remain incomplete.
+
 ## Shared Browser Image Production (2026-10-13)
 
 Fixed-size browser globe sources share complete image/UV group admission,

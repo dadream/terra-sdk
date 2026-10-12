@@ -380,7 +380,11 @@ class TerrainWorkerHost {
       this.pendingMesh = null
       return true
     }
-    if (message.type === 'trim-native') { this.abi.trimMeshCache(); return true }
+    if (message.type === 'trim-native') {
+      common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0,
+        'Native cache trim requires a byte deficit')
+      return this.abi.reclaimNative(message.needed)
+    }
     if (message.type === 'discard') {
       if (this.planSequence === message.sequence && !this.imageryJob) this.clearPlanning()
       return this.frames.discard(message.sequence)
@@ -735,6 +739,7 @@ function install(scope, options) {
   }
   let running = false, draining = false
   const nativeBytes = () => host.abi && !host.destroyed ? host.abi.meshPayloadBytes() : 0
+  const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
   const streams = new Map(), partitions = new Map()
   const respond = async message => {
     const previousCandidate = host.frames.candidate
@@ -756,7 +761,7 @@ function install(scope, options) {
       }
       const progress = Boolean(!message.cancelled && value &&
         (partitionWork(message.type) ? value.pending : message.stream && (value.pending || value.continuation)))
-      scope.postMessage({ id: message.id, value, progress, nativeBytes: nativeBytes() }, transferList(value))
+      scope.postMessage({ id: message.id, value, progress, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }, transferList(value))
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
     } catch (error) {
@@ -764,9 +769,9 @@ function install(scope, options) {
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
-        ? { id: message.id, value: { superseded: true }, nativeBytes: nativeBytes() }
+        ? { id: message.id, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }
         : { id: message.id, error: common.redactSensitiveText(error.message || String(error)),
-          status: error.status, requests: error.requests, nativeBytes: nativeBytes() })
+          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() })
     }
   }
   const drainControls = async () => {

@@ -122,18 +122,33 @@ module.exports = async function verifyRetention(abi, worker, ledger) {
   budget.maximumMeshBytes = Array.from(frames.resources.values()).reduce((n, r) =>
     n + r.positions.byteLength + r.textureUv.byteLength, 0)
   assert(abi.nativeBudget.actual > budget.maximumMeshBytes, 'Fixture lacks idle native cache')
-  if (worker) await abi.send({type: 'trim-native'})
-  else abi.trimMeshCache()
+  const memory = frames.ledger, previousLimit = memory.maximumBytes
+  const idleBytes = abi.nativeBudget.actual - budget.maximumMeshBytes, beforeReclaim = memory.bytes
+  memory.setLimit(beforeReclaim)
+  assert.strictEqual(memory.reserve('imagery-pressure-fixture', idleBytes), null)
+  assert.strictEqual(memory.bytes, beforeReclaim, 'Pressure refunded native memory before its receipt')
+  await memory.reclamation.pending
   assert.strictEqual(abi.nativeBudget.actual, budget.maximumMeshBytes,
-    'Acknowledged idle native reclamation did not refund the shared ledger')
+    'Cross-owner pressure did not reclaim idle native payload')
+  const imageCredit = memory.reserve('imagery-pressure-fixture', idleBytes)
+  assert(imageCredit, 'The acknowledged native refund did not fund another owner')
+  imageCredit.release(); memory.setLimit(previousLimit)
   const compact = await read()
   assert.strictEqual(compact.updateState.meshBytes, budget.maximumMeshBytes)
   assert.strictEqual(compact.additions.length, 0)
   assert(await receipts.present(compact.frame.sequence))
   assert.strictEqual(frames.ledger.stats().owners['mesh-native'].resident, budget.maximumMeshBytes)
-  if (worker) await abi.send({type: 'trim-native'})
-  else abi.trimMeshCache()
+  memory.setLimit(memory.bytes)
+  assert.strictEqual(memory.reserve('blocked-imagery-fixture', 1), null)
+  await memory.reclamation.pending
+  const attempts = memory.reclamation.attempts
+  for (let i = 0; i < 8; ++i) {
+    assert.strictEqual(memory.reserve('blocked-imagery-fixture', 1), null)
+    await memory.reclamation.pending
+  }
+  assert.strictEqual(memory.reclamation.attempts, attempts, 'Stable held native data was repeatedly scanned')
   assert.strictEqual(abi.nativeBudget.actual, budget.maximumMeshBytes,
     'Cache trim released presented native resources')
+  memory.setLimit(previousLimit)
   frames.clear()
 }

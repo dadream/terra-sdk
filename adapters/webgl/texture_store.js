@@ -527,6 +527,9 @@ class TextureStore {
 
   reserveRequest(key) { return this.cache.reserve(key, Math.ceil(this.estimatedTileBytes)) }
   requestBlocked(key) {
+    // An asynchronous refund is backpressure, not yet a reason to coarsen
+    // displayed detail. Its completion wakes one fresh admission attempt.
+    if (this.cache.ledger.reclamation.pending) return
     this.admissionBlocked.add(key)
     this.blockedByCapacity = true
   }

@@ -244,7 +244,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         if (budget.maximumMeshBytes) assert(first.updateState.meshBytes<=budget.maximumMeshBytes)
         assert.strictEqual(frames.ledger.stats().overBudgetBytes,0)
         await verifyProof(first); await verifyImagery(first); await present(first)
-        if (worker) await abi.send({type:'trim-native'})
+        if (worker) await abi.send({type:'trim-native',needed:abi.nativeBudget.actual})
         else abi.trimMeshCache()
         assert.strictEqual(abi.nativeBudget.actual,size*3,
           'Persistent proof retained retired or unselected native arrays')

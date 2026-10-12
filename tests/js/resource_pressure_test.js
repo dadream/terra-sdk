@@ -1,0 +1,109 @@
+const assert = require('assert')
+const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
+const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
+const {TextureStore} = require('../../adapters/webgl/texture_store')
+const tick = async () => {for(let i=0;i<12;++i)await Promise.resolve()}
+
+async function main() {
+  // Synchronous victims cannot be partially evicted to speculate on a remote
+  // refund. Pressure alone owns no destination and grants no credit.
+  const ledger=new ResourceLedger(100), replies=[], calls=[]
+  let client, revision=1, nativeBytes=80, held=50
+  const worker={terminate(){},postMessage(message){
+    assert.strictEqual(message.type,'trim-native')
+    calls.push(message)
+    replies.push(()=>{
+      const released=Math.min(message.needed,nativeBytes-held)
+      nativeBytes-=released
+      client.receive({id:message.id,value:released,nativeBytes,nativeRevision:revision})
+    })
+  }}
+  client=new TerrainWorkerClient(worker,{workerTimeoutMs:1000})
+  client.nativeBytes=nativeBytes;client.nativeRevision=revision;client.setResourceLedger(ledger)
+  let discarded=0
+  const cache=new ResourceCache({ledger,maximumBytes:100,dispose(){++discarded}})
+  cache.set('idle',{},10)
+  const blocked=()=>cache.reserveBatch([['image-a',20],['image-b',20]],10,'image-and-UV')
+  let images
+  try {
+    assert.strictEqual(blocked(),null)
+    assert.strictEqual(discarded,0,'Rejected group evicted only its synchronous victims')
+    assert(ledger.reclamation.pending)
+    // Only the 30-byte deficit after the planned idle victim needs trimming.
+    for(let i=0;i<50;++i)assert.strictEqual(blocked(),null)
+    await tick()
+    assert.strictEqual(calls.length,1)
+    assert.strictEqual(calls[0].needed,30)
+    assert.strictEqual(ledger.bytes,90,'Unacknowledged reclaim funded another producer')
+    const renderer={resourceLedger:ledger,canvas:{},options:{},requestResources(){}}
+    const textures=new TextureStore(renderer,{urlForTile:()=>'',maximumBytes:100})
+    textures.requestBlocked('waiting')
+    assert(!textures.blockedByCapacity && !textures.admissionBlocked.size,
+      'An unacknowledged reclaim coarsened the old display')
+    for(let i=0;i<50;++i)assert.strictEqual(blocked(),null)
+    const pending=ledger.reclamation.pending
+    replies.shift()();await pending
+    assert.strictEqual(calls.length,1,'Equivalent in-flight failures caused duplicate trims')
+    assert.strictEqual(ledger.bytes,60)
+    images=blocked();assert(images)
+    assert.strictEqual(discarded,1)
+    assert.strictEqual(ledger.bytes,100)
+    assert.strictEqual(ledger.reserve('extra',1),null);await tick()
+    assert.strictEqual(calls.length,2)
+    replies.shift()();await ledger.reclamation.pending
+    // The display holds all remaining native payload. Unrelated JS cache
+    // churn must not scan the same native ownership state indefinitely.
+    for(let i=0;i<50;++i){assert.strictEqual(ledger.reserve('extra',1),null);await tick()}
+    assert.strictEqual(calls.length,2)
+    textures.requestBlocked('exhausted')
+    assert(textures.blockedByCapacity)
+    assert.strictEqual(ledger.reclamation.stats().reclaimedBytes,30)
+    // A real receipt can release native references without changing payload.
+    ++revision;client.nativeRevision=revision;held=40
+    assert.strictEqual(ledger.reserve('extra',1),null);await tick()
+    assert.strictEqual(calls.length,3)
+    replies.shift()();await ledger.reclamation.pending
+    const extra=ledger.reserve('extra',1);assert(extra);extra.release()
+    textures.destroy()
+  } finally {
+    if(images){images.release();images.credit.release()}
+    cache.clear();client.destroy()
+  }
+  assert.strictEqual(ledger.bytes,0)
+  assert.strictEqual(ledger.reclamation.stats().owners,0)
+
+  // Independent asynchronous owners share one shortfall instead of each
+  // flushing the entire deficit. Disposal cancels jobs not yet dispatched.
+  const shared=new ResourceLedger(100), first=shared.reserve('first',50),second=shared.reserve('second',50)
+  let one=0,two=0
+  shared.reclamation.register({revision:()=>0,reclaim:async needed=>{
+    ++one;const bytes=Math.min(10,needed);first.resize(first.bytes-bytes);return bytes
+  }})
+  const stop=shared.reclamation.register({revision:()=>0,reclaim:async needed=>{
+    ++two;assert.strictEqual(needed,10);second.resize(second.bytes-needed);return needed
+  }})
+  assert.strictEqual(shared.reserve('images',20),null)
+  await shared.reclamation.pending
+  assert.strictEqual(one,1);assert.strictEqual(two,1);assert.strictEqual(shared.bytes,80)
+  const claimant=shared.reserve('images',20);assert(claimant)
+  assert.strictEqual(shared.reserve('cancelled',20),null);stop()
+  await shared.reclamation.pending
+  assert.strictEqual(two,1,'Disposed provider was invoked from a queued request')
+  claimant.release();first.release();second.release()
+
+  const failing=new ResourceLedger(10), faults=[]
+  const owned=new NativeMeshBudget(failing,10,{revision:()=>0,trim:async()=>{throw Error('failed reclaim')},failed:error=>faults.push(error)})
+  assert.strictEqual(failing.reserve('image',1),null)
+  await failing.reclamation.pending
+  assert.strictEqual(failing.bytes,10,'A failed reclaim refunded live ownership')
+  assert.strictEqual(faults.length,1)
+  assert.strictEqual(failing.reserve('image',1),null);await tick()
+  assert.strictEqual(faults.length,1)
+  owned.close()
+  assert.strictEqual(failing.bytes,0)
+  console.log('Shared asynchronous pressure, actual receipts, partial trimming, no-op epochs and cancellation passed')
+}
+const deadline=setTimeout(()=>{console.error('Resource pressure contract timed out');process.exit(1)},10000)
+main().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>clearTimeout(deadline))

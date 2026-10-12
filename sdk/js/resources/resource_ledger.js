@@ -1,3 +1,5 @@
+const {ResourceReclamation} = require('./resource_reclamation')
+
 // Shared admission for explicitly owned allocations. This measures SDK payload
 // ownership, not browser/process memory or GPU driver residency. Wasm heap and
 // borrowed JS views must not be added here as if they were new allocations.
@@ -13,6 +15,7 @@ class ResourceLedger {
     this.dependentReclaimedBytes = 0
     this.leases = new Set()
     this.listeners = new Set()
+    this.reclamation = new ResourceReclamation(() => this.available())
   }
 
   size(bytes) {
@@ -94,7 +97,10 @@ class ResourceLedger {
         if (projected <= this.maximumBytes) break
       }
     }
-    if (this.maximumBytes && projected > this.maximumBytes) return false
+    if (this.maximumBytes && projected > this.maximumBytes) {
+      this.reclamation.request(projected - this.maximumBytes)
+      return false
+    }
     const before = this.bytes
     const dependentBytes = Array.from(released).reduce((n, lease) => n + (selected.has(lease) ? 0 : lease.bytes), 0)
     this.reclaiming = true
@@ -173,7 +179,8 @@ class ResourceLedger {
     return {maximumBytes: this.maximumBytes, bytes: this.bytes, highWaterBytes: this.highWaterBytes,
       reclaimedBytes: this.reclaimedBytes, dependentReclaimedBytes: this.dependentReclaimedBytes,
       overBudgetBytes: this.maximumBytes ? Math.max(0, this.bytes - this.maximumBytes) : 0,
-      reservedBytes: totals.reserved, residentBytes: totals.resident, retiredBytes: totals.retired, owners}
+      reservedBytes: totals.reserved, residentBytes: totals.resident, retiredBytes: totals.retired,
+      reclamation: this.reclamation.stats(), owners}
   }
 }
 

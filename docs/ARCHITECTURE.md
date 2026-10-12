@@ -6560,3 +6560,66 @@ settlement). Flight/oblique fail 30.132s/30.047s preparation before motion, with
 13/22 staged images. Their reported display errors are 326.151px/18,266.712px;
 these failed preparations do not establish motion continuity. Local18766 is
 updated; 49 is unchanged. Industrial acceptance and the full goal remain open.
+
+
+## Shared Asynchronous Resource Reclamation (2026-10-13)
+
+`ResourceLedger` now reports a failed shared-budget admission to the portable
+`ResourceReclamation` coordinator. The deficit is computed after pricing all
+legal synchronous victims, but those victims are not partly evicted when the
+complete admission fails. Concurrent pressure requests are coalesced; remote
+owners are asked to release only the remaining shortfall. No predicted refund
+becomes credit. Existing native allocation observations and completion receipts
+remain the authority for changing ledger bytes.
+
+`NativeMeshBudget` registers the native owner with this coordinator. Direct Wasm
+and the Worker trim only cache-only meshes, preserving candidate, display and
+other native borrowers. The trim target is calculated at execution from current
+payload, rather than from a potentially stale pre-RPC snapshot. A successful
+partial trim leaves the remaining idle cache available for later pressure; a
+zero-refund attempt is not repeated within the same native operation revision.
+The revision advances at native allocation/ownership operations, conservatively
+including an operation that may leave ownership unchanged. Trimming itself and
+unrelated image/cache churn do not advance it. It is not a claim of exact mesh
+identity or an absence of all redundant scans during active topology work.
+
+Worker protocol v19 carries that monotonic revision and returns actual reclaimed
+payload bytes. Missing/regressing revisions reject the Worker. The C ABI remains
+20 and the Wasm binary is unchanged. Owner teardown unregisters future work;
+in-flight ownership still ends through the existing actual completion or Worker
+termination path. Diagnostics add `resourceMemory.reclamation` with pending
+state, owner count, attempts, failures and reclaimed payload bytes. This is
+payload accounting, not a reduction in Wasm linear-memory length or process RSS.
+
+Native producers await the same coordinator after refusal; uncontended direct
+Wasm admission retains its synchronous path. Image producers treat a pending
+refund as temporary backpressure rather than immediately coarsening the display.
+Completion wakes another complete admission attempt even after a no-op result,
+so actual permanent limits remain reportable without a retry loop.
+
+Contracts cover atomic refusal with synchronous victims, coalesced delayed
+Worker receipts, partial trimming, multiple owners, no-op epochs, cancelled
+providers, failures, and retained display resources. Real direct Wasm and Worker
+fixtures create idle native cache, apply pressure from an image allocation and
+verify both the actual refund and protection of presented meshes. Removing the
+pressure notification fails that real-Wasm contract. Evidence is under
+`viewer_verify_output/native_reclamation_20261013/`; complete application and
+heap acceptance are recorded separately.
+
+Validation: desktop/native/Wasm, source and actual compressed-module contracts,
+and planar Web pass with zero compiler warnings. Full Web is 164/166: the strict
+heap plateau fails at 27,394,048/27,525,120 bytes after fixed warmup, before public
+navigation. The core package is 544,789 bytes under the advisory size policy.
+Independent offline flight completes with imagery at 1.2436px but terrain still
+limited. Offline roaming reaches an idle 5.9712px cut despite reclaiming 8,279,700
+native bytes; oblique preparation also times out. This is evidence that the
+missing reclamation path is real but is not complete-scene feasibility.
+
+Local Tianditu roaming reaches 1.2246px after 15.289s preparation and 2.173s
+settlement, with 46 motion samples and no sampled blank/missing imagery. Flight
+and oblique fail preparation at 30.034s/30.005s before motion, still displaying
+159.046px/2,283.339px with 3/19 staged images. Neither invokes shared reclamation;
+image/UV/GPU publication work remains pending. No speedup or continuity claim is
+made from those failed preparations. The unchanged deadlines/quality/heap gates
+remain required. Local18766 is updated, test-owned traffic is stopped, and
+whole-scene planning, publication/visibility and platform parity remain open.

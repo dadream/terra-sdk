@@ -447,7 +447,7 @@ class TerraGlobeRuntime {
         const promise = (async () => {
           const bytes = preparedPartitionBytes(draw, !this.meshFrames.indices), owner = 'prepared-partition-work'
           const lease = this.abi.isWorker ? await this.abi.reserveNativeWork(owner, bytes) :
-            await this.meshFrames.reserveNativeWork(this.abi, owner, bytes)
+            await this.meshFrames.reserveNativeWork(owner, bytes)
           if (!lease) return null
           try {
             if (cancelled) return null

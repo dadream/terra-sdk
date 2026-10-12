@@ -39,6 +39,7 @@ async function main() {
   // refunding its credit, just as the remote path terminates a corrupt Worker.
   const direct = Object.create(TerraAbi.prototype)
   direct.context = 1
+  direct.nativeRevision = 0
   direct.nativeBudget = new NativeMeshBudget(ledger)
   direct.nativeBudget.begin(ledger.reserve('mesh-native', 10))
   let destroyed = false
@@ -56,10 +57,10 @@ async function main() {
     const frames = new MeshFrames(new ResourceLedger(100))
     let client, trimReply, materializeReply, produced = 0, terminated = false
     const worker = {terminate() {terminated = true}, postMessage(message) {
-      const reply = (value, bytes, error) => client.receive({id: message.id, value, nativeBytes: bytes, error})
+      const reply = (value, bytes, error) => client.receive({id: message.id, value, nativeRevision: 0, nativeBytes: bytes, error})
       if (message.type === 'step') Promise.resolve().then(() => reply({sequence: 1, draws: [], missing: [], requests: [],
         nativePlan: {id: 4, residentBytes: 80, additionalBytes: 40, reclaimableBytes: 60, maximumBytes: 200}}, 80))
-      else if (message.type === 'trim-native') trimReply = () => reply(true, 20)
+      else if (message.type === 'trim-native') trimReply = () => reply(60, 20)
       else if (message.type === 'materialize') {
         ++produced
         assert.strictEqual(message.maximumNativeBytes, 40)

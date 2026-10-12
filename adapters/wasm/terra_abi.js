@@ -89,6 +89,7 @@ function readDraw(view, offset) {
 
 class TerraAbi {
   constructor(module) {
+    this.nativeRevision = 0
     invariant(module && module.exports, 'Terra Wasm module is required')
     this.module = module
     this.exports = module.exports
@@ -358,7 +359,10 @@ class TerraAbi {
         'Native mesh ledger cannot change while occupied')
       this.nativeBudget.close(); this.nativeBudget = null
     }
-    if (!this.nativeBudget) this.nativeBudget = new NativeMeshBudget(ledger, this.meshPayloadBytes())
+    if (!this.nativeBudget) this.nativeBudget = new NativeMeshBudget(ledger, this.meshPayloadBytes(), {
+      revision: () => this.nativeRevision,
+      trim: needed => this.reclaimNative(needed)
+    })
     invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
     return this.nativeBudget
   }
@@ -370,6 +374,9 @@ class TerraAbi {
   nativeCall(name, ...args) {
     try { return this.module.call(name, ...args) }
     finally {
+      // nativeCall wraps mesh allocation/ownership mutations. Trimming is a
+      // response to pressure, not a reason to repeat an unchanged no-op scan.
+      if (name !== 'terra_trim_mesh_cache') ++this.nativeRevision
       if (this.nativeBudget) {
         try { this.nativeBudget.observe(this.meshPayloadBytes()) }
         catch (error) { this.destroy(); throw error }
@@ -377,8 +384,14 @@ class TerraAbi {
     }
   }
 
-  trimMeshCache() {
-    requireStatus(this.nativeCall('terra_trim_mesh_cache', this.context, 0), 'terra_trim_mesh_cache')
+  trimMeshCache(maximumBytes = 0) {
+    requireStatus(this.nativeCall('terra_trim_mesh_cache', this.context, maximumBytes), 'terra_trim_mesh_cache')
+  }
+
+  reclaimNative(needed) {
+    const before = this.meshPayloadBytes()
+    this.trimMeshCache(Math.max(0, before - needed))
+    return before - this.meshPayloadBytes()
   }
 
   lastError() {

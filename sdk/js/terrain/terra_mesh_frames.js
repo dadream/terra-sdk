@@ -30,7 +30,7 @@ class MeshFrames {
       const beforeIds = this.presented ? surfaceIds(this.presented.draws) : []
       const refine = async () => {
         const bytes = abi.replacementWorkBytes(plan, beforeIds)
-        const scratch = this.reserveNativeWork(abi, 'terrain-boundary-work', bytes)
+        const scratch = await this.reserveNativeWork('terrain-boundary-work', bytes)
         if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'), {status: 9})
         let task
         try {
@@ -42,7 +42,7 @@ class MeshFrames {
       }
       const admitted = await this.admitProduction(packet,
         value => this.missing(value.draws).reduce((n, draw) => n + draw.vertexCount * 20, 0),
-        (bytes, acquire) => this.reserveNativeWork(abi, 'mesh-transfer', bytes, acquire),
+        (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
         group => abi.selectMeshGroups(plan, [group]), refine)
       packet = admitted.packet; credit = admitted.credit; outputs = admitted.outputs
       if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
@@ -72,10 +72,11 @@ class MeshFrames {
     }
   }
 
-  reserveNativeWork(abi, owner, bytes, acquire = () => this.ledger.reserve(owner, bytes)) {
-    let lease = acquire()
-    if (!lease) { abi.trimMeshCache(); lease = acquire() }
-    return lease
+  reserveNativeWork(owner, bytes, acquire = () => this.ledger.reserve(owner, bytes)) {
+    const lease = acquire()
+    // Direct-Wasm admission remains synchronous when capacity is available.
+    // Only a refused producer needs to await another owner's real refund.
+    return lease || Promise.resolve(this.ledger.reclamation.pending).then(acquire)
   }
 
   async admitProduction(packet, copyBytes, reserve, select, refine) {

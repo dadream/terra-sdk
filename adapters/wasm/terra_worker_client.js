@@ -17,6 +17,7 @@ class TerrainWorkerClient {
     this.isWorker = true
     this.lastMemoryBytes = 0
     this.viewRevision = 0
+    this.nativeRevision = 0
     this.generation = nextGeneration++
     this.meshCredits = new Map()
     this.nextMeshCredit = 1
@@ -78,6 +79,10 @@ class TerrainWorkerClient {
     }
     const pending = this.pending.get(message.id)
     if (!pending) return
+    if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision) {
+      this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
+    }
+    this.nativeRevision = message.nativeRevision
     if (this.nativeBudget) {
       try { this.nativeBudget.observe(message.nativeBytes) }
       catch (error) { this.crash(error); return }
@@ -307,13 +312,17 @@ class TerrainWorkerClient {
         'Native mesh ledger cannot change while occupied')
       this.nativeBudget.close(); this.nativeBudget = null
     }
-    if (!this.nativeBudget) this.nativeBudget = new NativeMeshBudget(ledger, this.nativeBytes || 0)
+    if (!this.nativeBudget) this.nativeBudget = new NativeMeshBudget(ledger, this.nativeBytes || 0, {
+      revision: () => this.nativeRevision,
+      trim: needed => this.send({type: 'trim-native', needed}),
+      failed: error => { if (!this.destroyed && this.options.onError) this.options.onError(error) }
+    })
     common.invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
   }
 
   async reserveNativeWork(owner, bytes, acquire = () => this.nativeBudget.ledger.reserve(owner, bytes)) {
     let lease = acquire()
-    if (!lease) { await this.send({type: 'trim-native'}); lease = acquire() }
+    if (!lease) { await this.nativeBudget.ledger.reclamation.pending; lease = acquire() }
     return lease
   }
 
