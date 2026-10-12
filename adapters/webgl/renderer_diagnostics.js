@@ -129,8 +129,11 @@ function rendererStats(renderer, exactTimings) {
         asynchronous: renderer.asyncGpu,
         budget: renderer.lastUploadBudget || null,
         pending: Boolean(pendingSubmission),
+        batches: renderer.submissions.batches.length,
+        uploading: renderer.submissions.uploading,
         kind: pendingSubmission ? (pendingSubmission.drawn ? 'draw' : 'resource') : null,
-        bytes: pendingSubmission ? pendingSubmission.items.reduce((n, item) => n + item.prepared.bytes, 0) : 0,
+        bytes: renderer.submissions.batches.reduce((sum, batch) =>
+          sum + batch.items.reduce((n, item) => n + item.prepared.bytes, 0), 0),
         waitMs: pendingSubmission ? monotonicNow() - pendingSubmission.startedAt : 0
       },
       handoff: renderer.handoff.snapshot(),

@@ -27,6 +27,39 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Bounded Display/Upload Overlap (2026-10-13)
+
+WebGL2 admits one display batch and one resource batch with separate completion
+receipts. An admitted upload can follow an unfinished display, while publication
+still waits for that upload's own fence and allocation validation. New camera
+draws coalesce behind this bounded queue. Allocation error attribution remains
+single-batch; resource byte/object limits and shared memory admission are
+unchanged. Retained-depth observation resumes after display completion.
+
+Source and distributed-module contracts verify delayed independent receipts,
+unpublished pending resources, cancellation and error handling. Disabling
+overlap fails the delayed-draw UV regression. Real GPU fixtures keep their
+color/fade/recovery checks and assert the new two-batch bound. ABI20, Worker v19
+and the Wasm input remain unchanged. This does not by itself establish whole
+scene feasibility or industrial application acceptance. Evidence is under
+`gpu_lanes_20261013`.
+
+Desktop/native/Wasm, source/distributed modules and planar Web pass with zero
+compiler warnings; core size 546,075 bytes is advisory. Full Web remains
+164/166: actual GPU color/recovery and local/atomic publication checks pass,
+but the strict heap plateau fails at 27,656,192/27,721,728 bytes. Later public
+navigation is not executed. Independent offline flight reaches 1.2436px imagery
+with terrain still limited; roaming stops at 5.3589px and oblique preparation
+times out. These independent checks do not replace full acceptance.
+
+Live Tianditu roaming reaches 1.2246px (15.237s preparation, 0.887s settlement,
+71 motion samples without sampled blank/missing imagery). Flight/oblique fail
+30.005s/30.027s preparation before motion, with 4/8 staged images. Flight still
+displays 285.614px; oblique display error is unknown and its plan is 1.6086px.
+All three traces observe two bounded batches. No causal speedup is claimed
+from differing online intermediate workloads. Local18766 is updated,49 is
+unchanged and test clients are stopped. Full industrial acceptance is open.
+
 ## Shared Asynchronous Reclamation (2026-10-13)
 
 Shared-budget refusal now requests coalesced asynchronous reclamation before

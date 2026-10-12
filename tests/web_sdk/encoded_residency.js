@@ -61,7 +61,8 @@ window.verifyEncodedResidency = async function (sdk) {
       textureUv: new Float32Array([0,0,1,0,0,1,1,1])}])), new Uint16Array([1,0,3,2]), {modelRevision: 1})
     store.sync([{texture: tile}, {texture: second}], [])
     await until(() => requests === 2, 'Encoded downloads did not start')
-    await until(() => { pump(); return renderer.pendingSubmission && renderer.pendingSubmission.drawn },
+    await until(() => { pump(); return renderer.pendingSubmission && renderer.pendingSubmission.drawn &&
+      !renderer.submissions.uploading },
       'Terrain draw did not enter a GPU submission')
     const drawSubmission = renderer.pendingSubmission
     require(!drawSubmission.items.some(item => item.label === 'imagery texture'), 'Draw already uploaded an image')
@@ -73,14 +74,10 @@ window.verifyEncodedResidency = async function (sdk) {
       'Image decoding waited for an unrelated GPU draw receipt')
     for (let i = 0; i < 8; ++i) { pump(); await new Promise(resolve => setTimeout(resolve, 5)) }
     require(renderer.pendingSubmission === drawSubmission && !store.gpuReady(key) && !store.gpuReady(secondKey),
-      'CPU preparation bypassed the GPU submission gate')
-    require(store.stats().decodedBytes === 262144, 'Pending draw allowed more than one prepared bitmap')
-    gl.clientWaitSync = clientWait
-    await until(() => {
-      pump()
-      return renderer.pendingSubmission && renderer.pendingSubmission.items.some(item => item.label === 'imagery texture')
-    }, 'Image upload did not enter a GPU submission')
-    gl.clientWaitSync = () => gl.TIMEOUT_EXPIRED
+      'Pending GPU work published imagery without its own completion receipt')
+    require(renderer.submissions.batches.length === 2 && renderer.submissions.batches[1].items.some(item => item.label === 'imagery texture'),
+      'An unrelated draw blocked the admitted image upload')
+    require(store.stats().decodedBytes <= 524288, 'Pending draw exceeded the upload plus decode input window')
     for (let i = 0; i < 8; ++i) { pump(); await new Promise(resolve => setTimeout(resolve, 5)) }
     require(store.stats().decodedBytes >= 262144 && store.stats().decodedBytes <= 524288,
       'GPU upload and one next decode did not stay bounded: ' + store.stats().decodedBytes)

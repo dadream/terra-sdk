@@ -717,14 +717,17 @@
       const beforeLower=pixel(96,96), beforeUpper=pixel(160,160)
       check('retained_cut_geometry_ready', !renderer.displaySurface.useGeometryCoverage &&
         !renderer.currentSelectionReady(), 'Resident geometry stays usable while terrain priorities remain pending')
-      publish(2,[patch(3,false,0.3),patch(4,true,0.3)])
-      await waitFor('boundary proof bound',()=>{renderer.render();return renderer.replacement && renderer.replacement.groups},10000)
+      // Hold the existing display before candidate preparation can upload and
+      // publish a local group. Preparation speed is not a synchronization gate.
       held=true
-      const beforeDraws=draws, plan=renderer.replacement
+      const beforeDraws=draws
+      publish(2,[patch(3,false,0.3),patch(4,true,0.3)])
+      await waitFor('candidate upload submitted',()=>{renderer.render();return renderer.submissions.uploading},10000)
+      const plan=renderer.current.replacementPlan
       for (let i=0;i<3;++i) { renderer.render(); await new Promise(resolve=>setTimeout(resolve,0)) }
-      check('local_preparation_without_gpu',draws===beforeDraws && renderer.pendingSubmission &&
+      check('local_preparation_before_receipt',draws===beforeDraws && renderer.pendingSubmission &&
         plan.groups.length===2 && local.length===0 && receipts.length===1,
-        'Prepared dependencies bound behind an unfinished submission without issuing draws or receipts')
+        'Admitted candidate upload retains its proof and old display until its own completion receipt')
       held=false
       await waitFor('local group submitted',()=>{const result=renderer.render();return result && local.length},10000)
       const lower=pixel(96,96), upper=pixel(160,160)
@@ -1125,7 +1128,7 @@
     const sourceUv = await window.verifySourceUvPartitions(sdk)
     check('source_uv_partitions', true, JSON.stringify(sourceUv))
     const gpuProgress = await window.verifyGpuProgress(sdk)
-    check('gpu_progress_during_fade', gpuProgress.maximumFences === 1, JSON.stringify(gpuProgress))
+    check('gpu_progress_during_fade', gpuProgress.maximumFences <= 2, JSON.stringify(gpuProgress))
     const visibility = await window.verifyTerrainVisibility(sdk)
     check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
     const displayTarget = await window.verifyDisplayTarget(sdk)

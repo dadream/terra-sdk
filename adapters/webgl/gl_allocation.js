@@ -75,8 +75,9 @@ function prepareGl(gl, label, build) {
   }
 }
 
-// One frame's commands and staged allocations share a completion boundary.
-// A frame-only submission never performs an allocation error-query round trip.
+// One ordered command group owns a completion boundary. The renderer queues
+// display-only and allocation batches separately; display receipts never make
+// an allocation error-query round trip.
 class GlSubmission {
   constructor(gl, onValidation, budget) {
     this.gl = gl

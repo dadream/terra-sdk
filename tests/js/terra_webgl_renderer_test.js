@@ -1974,12 +1974,18 @@ async function testPartitionPreparationDuringGpuWait() {
       positions: new Float32Array(0), uv: new Float32Array(0)}))); await tick()
     for (let i = 0; i < 4; ++i) { renderer.render(false); await tick() }
     assert.strictEqual(renderer.pendingSubmission, submission)
-    assert.strictEqual(uploads(), before, 'Preparation submitted GPU work before the previous receipt')
+    assert.strictEqual(uploads(), before + 8, 'A pending display blocked an admitted partition upload')
+    assert.strictEqual(geometry.partitions.size, 0, 'Uncompleted uploads were published')
+    assert.strictEqual(gl.syncs.size, 2, 'Display and resource lanes did not remain bounded')
     assert.strictEqual(plans.length, 1, 'A full CPU ready slot admitted another partition task')
-    assert.strictEqual(renderer.partitionUploads.length, 1)
+    assert.strictEqual(renderer.partitionUploads.length, 0)
+    // Completing the earlier draw is not proof that the later upload finished.
+    submission.sync.ready = true
+    renderer.render(false); await tick()
+    assert.strictEqual(geometry.partitions.size, 0)
+    assert.strictEqual(gl.syncs.size, 1)
     gl.complete(); renderer.render(false); await tick()
-    assert(uploads() > before, 'The released GPU lane did not consume the prepared output')
-    assert.strictEqual(gl.syncs.size, 1, 'Preparation bypassed the single GPU submission limit')
+    assert.strictEqual(geometry.partitions.size, 8, 'The actual upload receipt did not publish its partitions')
   } finally { renderer.destroy() }
   await tick()
   assert.strictEqual(gl.syncs.size, 0)

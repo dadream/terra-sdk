@@ -90,7 +90,7 @@ window.verifyGpuProgress = async function (sdk) {
     clock += 201
     const done = await sample()
     require(close(done,blue) && !renderer.presentation.active, 'Coarse fade failed to finish')
-    require(maximumFences === 1, 'Resource progress exceeded the single GPU submission bound')
+    require(maximumFences <= 2, 'Resource progress exceeded one display plus one upload batch')
     return {firstUploads, middle, deadlinePixel, done, maximumFences}
   } finally {
     if (renderer) renderer.destroy()

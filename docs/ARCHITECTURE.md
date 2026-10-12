@@ -6623,3 +6623,56 @@ image/UV/GPU publication work remains pending. No speedup or continuity claim is
 made from those failed preparations. The unchanged deadlines/quality/heap gates
 remain required. Local18766 is updated, test-owned traffic is stopped, and
 whole-scene planning, publication/visibility and platform parity remain open.
+
+## Independent Bounded GPU Submission Lanes (2026-10-13)
+
+The previous single submission slot blocked admitted image/UV uploads until an
+unrelated display completed. The last local flight trace had draw-receipt p95
+303.7ms versus resource-only p95 16.3ms. Those are instrumented browser
+measurements, not a hardware throughput claim. Desktop `texture_manager` queues
+uploads while binding textures; it does not place a host-side completion wait
+before every upload. Web retains explicit validation and ownership receipts.
+
+`SubmissionQueue` now admits at most one display batch followed by one resource
+batch. An upload can be issued while the display receipt is pending. It still
+publishes only after its own fence and allocation validation, never from the
+preceding display receipt. There remains only one allocation batch for GL error
+attribution. Another camera draw waits for the bounded queue and uses the latest
+camera. Destination/workspace admission, byte/object upload limits and display
+coalescing are unchanged; this is command overlap, not parallel GL execution.
+
+Retained-depth observations wait for the display's own receipt. Its completion
+wakes the observation lane even when an intervening upload consumed the resource
+wake, so pipelines cannot strand visibility scans or refund their storage early.
+Context loss and teardown cancel both batches. Diagnostics report batch count,
+resource-lane occupancy and aggregate pending allocation bytes.
+Receipt wait timings are elapsed host observations from each fence insertion;
+overlapping waits include earlier queued work and must not be summed or treated
+as isolated GPU execution times.
+
+Controlled renderer tests hold the draw fence open, complete UV production,
+verify uploads are issued but not published, then signal the draw and upload
+independently. Other tests cover error validation, cancellation, context loss,
+unchanged-frame suppression, latest-camera coalescing and retained-depth wakeup.
+The isolated mutation disabling overlap is rejected by the delayed-draw UV test.
+Actual WebGL checks retain the existing pixel, fade and context-recovery proofs.
+Evidence is under `viewer_verify_output/gpu_lanes_20261013/`; application and heap
+acceptance remain separate from these submission contracts.
+
+Desktop/native/Wasm, source/distributed contracts and planar Web pass without
+compiler warnings. Full Web is 164/166: actual GPU color, recovery and local/
+atomic terrain publication pass, but the unchanged strict heap plateau fails
+at 27,656,192/27,721,728 bytes. Old GPU fixture assumptions were replaced with
+explicit held submission boundaries; no quality, timeout or warmup was relaxed.
+Core size is 546,075 bytes, advisory. Independent offline flight reaches 1.2436px
+imagery while terrain remains limited; roaming stops at 5.3589px and oblique
+preparation times out.
+
+Live Tianditu roaming passes at 1.2246px with 15.237s preparation, 0.887s
+settlement and 71 motion samples without sampled blank/missing imagery. Flight
+and oblique still fail preparation before motion at 30.005s/30.027s, with 4/8
+staged images. Flight display error is 285.614px; oblique error remains unknown
+and its plan is 1.6086px. All three traces use the two bounded batches. This
+confirms overlap, not an overall performance resolution or causal speedup.
+Shared working-set feasibility, oblique visibility, heap stability and platform
+parity remain open. Local18766 is updated and test-owned automation is stopped.

@@ -27,7 +27,9 @@ module.exports = async function verifyPartitionPublication({Renderer, AsyncGl, F
         let expected = draws()
         renderer.render(false)
         for (let i = 0; i < cells.length; ++i) {
-          assert.strictEqual(renderer.pendingSubmission.items.length, 1)
+          const uploads = renderer.submissions.batches.filter(batch => !batch.drawn)
+          assert.strictEqual(uploads.length, 1)
+          assert.strictEqual(uploads[0].items.length, 1)
           assert.strictEqual(renderer.pendingSubmission.drawn, interrupt === 'camera' && i === 2)
           // Exceed the resource coalescing deadline: the task itself, rather
           // than a lucky clock interval, must prevent intermediate redraws.
@@ -42,9 +44,10 @@ module.exports = async function verifyPartitionPublication({Renderer, AsyncGl, F
           assert(geometry.partitions.has(cells[i].key))
           assert.strictEqual(draws(), expected,
             'An incomplete partition task inserted unchanged terrain before its remaining uploads')
-          assert.strictEqual(gl.syncs.size, Number(i < cells.length - 1), 'Partition uploads exceeded one GPU submission')
+          assert.strictEqual(gl.syncs.size, Number(i < cells.length - 1) + Number(interrupt === 'camera' && i === 1),
+            'Partition uploads exceeded one resource batch plus the requested camera draw')
           if (interrupt === 'destroy') break
-          // A camera draw may share the following resource submission.
+          // The requested camera draw has its own earlier completion receipt.
           if (renderer.pendingSubmission && renderer.pendingSubmission.drawn && i < cells.length - 1)
             assert.strictEqual(interrupt, 'camera')
         }

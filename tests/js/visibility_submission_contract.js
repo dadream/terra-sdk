@@ -26,6 +26,13 @@ module.exports = function ({Renderer, AsyncGl, FakeCanvas, publishFrame, frame, 
     assert(observations[0].submitted.every(([d])=>!(d.flags&1)),'Coarse coverage polluted visibility depth')
     assert(gl.calls.filter(c=>c.name==='drawElements').length>observations[0].drawsBefore,
       'Fixture did not draw coarse coverage after visibility')
+    let advances = 0
+    renderer.visibility.advance = () => { ++advances }
+    renderer.requestResources()
+    renderer.render(false)
+    assert.strictEqual(advances, 0, 'Visibility reused display depth before its completion receipt')
+    gl.complete(); renderer.render(false)
+    assert.strictEqual(advances, 1, 'Pipelined uploads consumed the pending visibility wake')
   } finally {renderer.destroy()}
   assert.strictEqual(destroyed,1,'Visibility lifetime was not owned by renderer')
 }
