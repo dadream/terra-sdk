@@ -4962,12 +4962,20 @@ failed at the unchanged 30s deadline; these counts are not a measured speedup.
 Display preparation now resolves the local terrain cut, usable UV partitions,
 current/previous imagery bindings and blend values before deciding whether to
 issue GPU drawing. Resource readiness and ownership may advance without changing
-the picture. `SurfaceCommands` compares exact command inputs against the last
+the picture. `SurfaceCommands` compares visible command inputs against the last
 successful display: projection, camera, viewport, immutable buffer/texture
 identities, index ranges, origins, UV transforms, blend values, coverage state,
 materials and effect resources. There is no hash or tile-count equivalence
 shortcut. Resources are immutable after publication in the SDK pipeline;
 external GL mutations require explicit forced drawing.
+
+At the exact blend endpoints, comparison retains only the contributing sampler:
+alpha 0 uses the old image and alpha 1 uses the new image. Every intermediate
+alpha still compares both textures and transforms; there is no tolerance or
+approximate color match. The new binding's diagnostic state remains an input
+even at alpha 0, since the shader's grid colors use it independently of image
+weight. This affects drawing equality only, not the presentation pair's resource
+holds, transition clock, geometry/UV coverage or forced-draw behavior.
 
 Only the compact Float64 input snapshot persists. WebGL identities live in a
 WeakMap, not in strong retained mesh/image references. The payload is charged to

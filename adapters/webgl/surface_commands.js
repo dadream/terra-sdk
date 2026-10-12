@@ -1,5 +1,6 @@
-// Exact last-submitted command inputs. Object identities are weak; the retained
-// numeric payload has a ledger charge and can be reclaimed before real assets.
+// Exact visible command inputs. A zero-weight blend endpoint cannot change
+// color; its resource ownership still belongs to the presentation cut. Object
+// identities are weak and numeric comparison storage has a reclaimable charge.
 class SurfaceCommands {
   constructor(ledger) {
     this.ledger = ledger
@@ -23,14 +24,20 @@ class SurfaceCommands {
       id(r.atmosphere), id(r.atmosphereProgram), id(r.atmosphereBuffer), id(r.atmosphereTexture),
       r.planetRadius, id(r.overlays), id(r.overlayBuffer), id(r.overlayProgram)].forEach(emit)
     for (const {draw, geometry, part, binding, oldBinding, alpha} of commands) {
+      // Match the shader at the two exact endpoints only. Keep both samplers
+      // for every intermediate blend, and keep the new binding's debug state:
+      // diagnostic colors can change even while its image has zero weight.
+      const color = alpha === 0 ? oldBinding : binding
+      const oldColor = alpha === 0 || alpha === 1 ? color : oldBinding
       ;[id(geometry.positionBuffer), id(geometry.uvBuffer),
         id(part && part.positionBuffer), id(part && part.uvBuffer), id(part && part.indexBuffer),
         part ? part.vertexCount || 0 : -1, part ? part.indexCount || 0 : -1,
         draw.firstIndex, draw.indexCount, draw.flags || 0, ...draw.origin,
         draw.imageryCellScale || 1, draw.imageryCellOffsetX || 0, draw.imageryCellOffsetY || 0,
-        id(binding.texture), binding.scale, binding.offsetX, binding.offsetY,
-        id(oldBinding.texture), oldBinding.scale, oldBinding.offsetX, oldBinding.offsetY,
-        alpha, binding.kind === 'exact' ? 0 : binding.kind === 'fallback' ? 1 : 2].forEach(emit)
+        id(color.texture), color.scale, color.offsetX, color.offsetY,
+        id(oldColor.texture), oldColor.scale, oldColor.offsetX, oldColor.offsetY,
+        alpha === 0 ? 1 : alpha,
+        binding.kind === 'exact' ? 0 : binding.kind === 'fallback' ? 1 : 2].forEach(emit)
     }
   }
 

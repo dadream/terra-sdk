@@ -27,6 +27,27 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Blend Endpoint Comparison Increment (2026-10-13)
+
+Draw comparison ignores a sampler only at its exact zero-weight endpoint. It
+still compares both images for every intermediate blend and preserves geometry,
+UV coverage, camera, material and diagnostic-color checks. Presentation resource
+holds and timing are unchanged. WebGL1/2 fixtures compare skipped endpoint pixels
+against forced real shader draws, including different textures and transforms;
+intermediate blends and diagnostic colors must repaint. Source and compressed
+contracts pass; an isolated restoration of the old comparison is rejected.
+
+Desktop/native/Wasm baselines pass without compiler warnings. Core size is
+542,324 bytes (advisory); ABI20 Wasm remains 189,938 bytes. Full Web is still
+failed (162/164): warmed lap peaks are 28,311,552 and 28,377,088 bytes. Later
+public navigation steps did not run. Independent local Tianditu roaming passes
+with 15.691s preparation, 1.800s settlement and 1.2246px display error. Flight and
+oblique fail preparation at 30.064s/30.117s, with 326.151px/18,266.712px display
+error, without starting motion. A prior counting probe timed out in DevTools
+without producing counters; neither that probe nor changing live worksets proves
+a quantified speedup. This comparison fix does not close convergence or memory
+acceptance. Evidence: `viewer_verify_output/blend_endpoints_20261013/`.
+
 ## Demand-driven Retained Depth Increment (2026-10-13)
 
 The browser requests retained MSAA color/depth/resolve attachments only for an

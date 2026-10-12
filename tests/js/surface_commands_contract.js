@@ -27,7 +27,8 @@ module.exports = function () {
   }
   changed(command.binding,'texture',{}) // Same tile key can acquire a new GPU image.
   changed(command.binding,'offsetX',0.25)
-  changed(command.oldBinding,'scale',0.5)
+  command.oldBinding.scale = 0.5
+  assert(cache.matches(r,plan), 'An unused old sampler invalidated completed color')
   changed(command,'alpha',0.75)
   changed(command.geometry,'positionBuffer',{})
   changed(command.draw,'firstIndex',3)
@@ -38,6 +39,28 @@ module.exports = function () {
   changed(r,'overlays',{points:[]})
   changed(r,'atmosphere',{})
   changed(r.canvas,'height',65)
+  const shown = command.binding
+  command.oldBinding = shown
+  command.binding = {texture:{},scale:0.5,offsetX:0.25,offsetY:0.5,kind:'exact'}
+  command.alpha = 0
+  assert(cache.matches(r,plan), 'Starting a blend repainted its unchanged old endpoint')
+  command.binding.texture = {}; command.binding.offsetY = 0.25
+  assert(cache.matches(r,plan), 'Zero-weight destination changed displayed color')
+  changed(command.oldBinding,'texture',{})
+  changed(command.oldBinding,'offsetY',0.25)
+  changed(command.binding,'kind','fallback')
+  command.alpha = 0.5
+  assert(!cache.matches(r,plan), 'An intermediate blend reused its old endpoint')
+  cache.retain(r,plan)
+  changed(command.binding,'texture',{})
+  changed(command.binding,'offsetX',0.5)
+  changed(command.oldBinding,'texture',{})
+  changed(command.oldBinding,'scale',0.5)
+  changed(command,'alpha',0.75)
+  command.alpha = 1
+  cache.retain(r,plan)
+  command.oldBinding = {texture:{},scale:0.25,offsetX:0.5,offsetY:0.75}
+  assert(cache.matches(r,plan), 'Completed blend retained inactive sampler inputs')
   assert.strictEqual(ledger.bytes,cache.values.byteLength)
   const bytes=ledger.bytes
   cache.clear();ledger.setLimit(bytes-1)
