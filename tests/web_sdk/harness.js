@@ -1099,6 +1099,8 @@
     const wasm = await instantiateWasm()
     const gpuProgress = await window.verifyGpuProgress(sdk)
     check('gpu_progress_during_fade', gpuProgress.maximumFences === 1, JSON.stringify(gpuProgress))
+    const visibility = await window.verifyTerrainVisibility(sdk)
+    check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
     const encoded = await window.verifyEncodedResidency(sdk)
     check('encoded_imagery_offline_recovery', encoded.recovered, JSON.stringify(encoded))
     viewer = await sdk.viewer.TerraViewer.create({

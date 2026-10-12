@@ -413,6 +413,7 @@ class TerraWebGlRenderer {
     this.gl = gl
     this.asyncGpu = ['fenceSync', 'clientWaitSync', 'deleteSync', 'flush'].every(name => typeof gl[name] === 'function')
     this.program = createProgram(gl)
+    this.visibility = this.options.createTerrainVisibility && this.options.createTerrainVisibility(this)
     if (this.atmosphereCapable) {
       this.atmosphereProgram = createProgram(gl, ATMOSPHERE_VERTEX_SHADER, ATMOSPHERE_FRAGMENT_SHADER)
     }
@@ -739,6 +740,7 @@ class TerraWebGlRenderer {
   }
 
   measureTextureDraw(draw, resolvedLevel) {
+    if (this.visibility && this.visibility.hidden(draw.resourceId)) return 0
     const m = this.measureDraw(draw)
     const source = draw.sourceTexture || draw.texture
     const key = `${tileKey(source)}:${tileKey(draw.texture)}:${resolvedLevel}`
@@ -1465,9 +1467,9 @@ class TerraWebGlRenderer {
     if (this.uploadQueue.length && (previousPins.size !== pinned.size ||
         Array.from(previousPins).some(key => !pinned.has(key)))) this.requestResources()
     if (this.partitionBudgetLimited && this.partitionNotifiedRevision !== this.partitionAdmissionRevision &&
-        this.options.onImageryCapacityChange) {
+        this.options.onImageryPlanningChange) {
       this.partitionNotifiedRevision = this.partitionAdmissionRevision
-      this.options.onImageryCapacityChange()
+      this.options.onImageryPlanningChange()
     }
   }
 
@@ -1701,6 +1703,7 @@ class TerraWebGlRenderer {
       maximumSubdivisionLevels: this.options.maximumImagerySubdivisionLevels,
       maximumDraws: this.options.maximumImageryDraws,
       maximumTextures: this.textures.targetCapacity(),
+      visibility: this.visibility && this.visibility.snapshot(),
       maximumPartitionBytes: Math.floor((this.options.partitionCacheBytes ||
         this.options.geometryCacheBytes || 16 * 1024 * 1024) / 3),
       admissionRevision: this.partitionAdmissionRevision || 0,
@@ -1735,7 +1738,7 @@ class TerraWebGlRenderer {
     const retainedIds = new Set()
     if (stable.size) {
       const incoming = new Set(candidates.map(draw => draw.geometryKey))
-      const invisible = new Set(measurements.filter(m => !m.visible).map(m => m.resourceId))
+      const invisible = new Set(measurements.filter(m => !m.visible || this.visibility && this.visibility.hidden(m.resourceId)).map(m => m.resourceId))
       const preview = plan.quality.measurementPending === true
       candidates = candidates.filter(draw => !preview || !stable.has(draw.geometryKey))
       stable.forEach((items, key) => {
@@ -1749,7 +1752,7 @@ class TerraWebGlRenderer {
     measurements = measurements.filter(m => !retainedIds.has(m.resourceId)).concat(
       Array.from(retainedIds).filter(id => currentMeasurements.has(id)).map(id => currentMeasurements.get(id)))
     const measuredIds = new Set(measurements.map(m => m.resourceId))
-    const invisibleIds = new Set(measurements.filter(m => m.visible === false).map(m => m.resourceId))
+    const invisibleIds = new Set(measurements.filter(m => m.visible === false || this.visibility && this.visibility.hidden(m.resourceId)).map(m => m.resourceId))
     const planned = new Set()
     const draws = candidates.filter(draw => resources.has(draw.geometryKey)).map(draw => {
       planned.add(draw.geometryKey)
@@ -2145,8 +2148,13 @@ class TerraWebGlRenderer {
     let missingCount = 0
     let minimumResolvedLevel = Number.POSITIVE_INFINITY
     let maximumResolvedLevel = Number.NEGATIVE_INFINITY
+    let visibilityObserved = false
     for (let index = 0; index < terrainDraws.length; ++index) {
       const draw = terrainDraws[index]
+      if (!visibilityObserved && draw.flags & DRAW_FLAG_COVERAGE) {
+        visibilityObserved = true
+        if (this.visibility) this.visibility.observe(surface, previewCoverage && stencil, submittedDraws)
+      }
       if (previewCoverage && stencil && (draw.flags & DRAW_FLAG_COVERAGE)) {
         // Fill only newly exposed pixels. A coarse root must never overwrite
         // detailed terrain or create z-fighting during camera-only motion.
@@ -2243,6 +2251,7 @@ class TerraWebGlRenderer {
       submittedDraws.push([draw, Boolean(part)])
       if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
     }
+    if (!visibilityObserved && this.visibility) this.visibility.observe(surface, previewCoverage && stencil, submittedDraws)
     if (previewCoverage && stencil) gl.disable(gl.STENCIL_TEST)
     gl.disable(gl.CULL_FACE)
     const terrainSubmitted = submitted
@@ -2281,7 +2290,7 @@ class TerraWebGlRenderer {
           this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
     }
     const coverageSubmitted = geometryCoverageDrawCount
-    if (coverageSubmitted > 0) {
+    if (coverageSubmitted > 0 || this.visibility && this.visibility.invalidated) {
       maximumResolvedError = Number.POSITIVE_INFINITY
     }
     this.drawStats = { submitted, queued: this.uploadQueue.length }
@@ -2652,6 +2661,8 @@ class TerraWebGlRenderer {
     }
     if (this.contextLost) return
     this.contextLost = true
+    if (this.visibility) this.visibility.destroy(true)
+    this.visibility = null
     this.submitDraws(null)
     if (this.pendingSubmission) this.pendingSubmission.cancel(true)
     this.pendingSubmission = null
@@ -2708,6 +2719,8 @@ class TerraWebGlRenderer {
   }
 
   destroy() {
+    if (this.visibility) this.visibility.destroy(this.contextLost)
+    this.visibility = null
     this.heldCandidate = null
     this.destroyed = true
     if (this.releaseMemoryListener) this.releaseMemoryListener()

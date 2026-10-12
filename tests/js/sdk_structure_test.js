@@ -14,6 +14,8 @@ assert(!moduleGraph(root, browserExports).has(workerExports.worker), 'The UI bun
 const miniGraph = moduleGraph(root, miniprogramEntries)
 assert(!Array.from(miniGraph.keys()).some(file => file.startsWith('adapters/browser/') ||
   /terra_worker_|worker_protocol/.test(file)), 'Mini Program includes browser Worker code')
+assert(!miniGraph.has('adapters/webgl/terrain_visibility.js') &&
+  !miniGraph.has('sdk/js/terrain/visibility_evidence.js'), 'Browser depth feedback leaked into the Mini Program graph')
 assert(miniGraph.has('adapters/wasm/terra_abi.js'), 'Mini Program lost direct Wasm execution')
 assert(!miniGraph.has('adapters/wasm/imagery_view_change.js') && worker.has('adapters/wasm/imagery_view_change.js'),
   'Worker view-rebase policy leaked into the direct runtime')

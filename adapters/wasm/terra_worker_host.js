@@ -1,3 +1,4 @@
+const {hiddenResources} = require('../../sdk/js/terrain/visibility_evidence')
 const {projectedViewChange} = require('./imagery_view_change')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const loader = require('./terra_wasm')
@@ -268,6 +269,7 @@ class TerrainWorkerHost {
       // snapshot after a scale jump. CPU models, partitions and native history
       // remain reusable; only the obsolete camera-dependent work is retired.
       if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
+          JSON.stringify(previous.message.imagery.visibility) !== JSON.stringify(message.imagery.visibility) ||
           previous.viewRevision !== message.viewRevision &&
           (projectedChange ? projectedChange.rebase : scaleChanged || orientationChanged || footprintChanged))) {
         this.clearPlanning()
@@ -441,7 +443,7 @@ class TerrainWorkerHost {
     const epoch = this.imageryJob, coarse = epoch.coarsening, abi = this.abi
     const signature = JSON.stringify([modelRevision, meshIdentity, camera, viewport,
       imagery && [imagery.descriptor, imagery.devicePixelRatio, imagery.maximumTextures,
-        imagery.maximumDraws, imagery.targetPixelError, imagery.resetHistory, imagery.terrainBound]])
+        imagery.maximumDraws, imagery.targetPixelError, imagery.resetHistory, imagery.terrainBound, imagery.visibility]])
     if (imagery && !imagery.terrainBound) {
       const same = signature === this.planningSignature
       const admission = JSON.stringify([signature, imagery])
@@ -569,7 +571,9 @@ class TerrainWorkerHost {
         if (abi.acceptImagery) abi.acceptImagery(null, ++this.admissionEpoch)
         this.admissionSignature = admission
       }
-      const measure = draw => measured.get(draw.resourceId)
+      const hidden = hiddenResources(imagery.visibility, frame, result.draws, viewport)
+      const invisible = {visible: false, pixelsPerUv: 0, centerDistance: 0, regions: []}
+      const measure = draw => hidden.has(draw.resourceId) ? invisible : measured.get(draw.resourceId)
       if (this.partitionFit && this.partitionFit.signature !== admission) {
         this.partitionFit.work.return(); this.partitionFit = null
       }
@@ -622,6 +626,7 @@ class TerrainWorkerHost {
       if (plan.quality.planningComplete !== false && abi.acceptImagery) {
         abi.acceptImagery(plan, this.admissionEpoch)
       }
+      plan.quality.occludedMeshCount = hidden.size
       this.imageryLevels = plan.levels
       measurements = this.exportMeasurements(measured)
       plan.quality.measurementRegionCount = Array.from(measured.values()).reduce((n,m)=>n+(m.regions || []).length,0)

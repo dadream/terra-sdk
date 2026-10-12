@@ -592,7 +592,7 @@ class TextureStore {
         const bytes = this.resourceBytes(asset.width, asset.height, asset)
         if (bytes > this.estimatedTileBytes) {
           this.estimatedTileBytes = bytes
-          if (this.renderer.options.onImageryCapacityChange) this.renderer.options.onImageryCapacityChange()
+          if (this.renderer.options.onImageryPlanningChange) this.renderer.options.onImageryPlanningChange()
         }
         this.retries.delete(key)
         this.failed.delete(key)

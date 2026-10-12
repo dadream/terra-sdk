@@ -4583,3 +4583,111 @@ The CMake build, 16 CTests and complete desktop baseline pass without compiler
 warnings. Final generator output matches the tested replay; a mismatched-view
 input is rejected before staging. No SDK runtime or distribution inputs changed.
 The prior 141/143 full-Web failure and heap-plateau issue remain open.
+
+### Conservative scene visibility in browser imagery demand
+
+The browser entry now injects `adapters/webgl/terrain_visibility.js`; portable
+projection bounds and evidence validation live in `sdk/js/terrain/visibility_bounds.js`
+and `visibility_evidence.js`. The observer is excluded from the Mini Program
+dependency graph. Worker protocol v15 carries `terra.terrain-visibility.v1` evidence;
+ABI 20 and the dataset/imagery models are unchanged. WebGL1 or direct runtimes
+without the observer keep conservative geometric demand through the same planner.
+
+An observation starts only for a camera-current imagery plan limited by texture
+capacity. It issues at most eight WebGL2 conservative sample queries per rendered
+frame, each containing at most sixteen block rectangles. It borrows the existing
+renderer completion boundary and has no private fence, timer, RAF, framebuffer
+or terrain copy. Queries are checked for availability after that boundary, with
+a bounded receipt deadline. Pause emits no background traffic; view replacement,
+context loss, destruction and errors release query ownership. Empty all-visible
+evidence does not restart imagery planning. Driver-private query/program storage
+is bounded by object count; this is not a measurement of driver memory bytes.
+
+Querying raw terrain triangles against their own UV partitions is unsafe because
+of independent interpolation and rounding. The observer instead projects complete
+block AABBs with the actual relative Float32 matrix, bounds rounding error, expands
+screen edges by a pixel and uses the nearest conservative depth. Near-plane/eye
+intersections, incomplete bounds and unsupported multiple instances of one resource
+remain unknown. Boxes can be far too conservative on folded terrain; unknown is
+not an instruction to coarsen. Queries run after fine terrain and before coarse
+stencil coverage or overlays, with color/depth writes disabled and GL state restored.
+
+An evidence epoch binds the camera, physical viewport, full immutable mesh members
+(including origin/index spans and Worker generation) and the actually submitted
+occluder/UV footprint. `visibility_coverage.js` normalizes dyadic UV cells over
+the immutable convex UV hull: complete child coverage equals its parent, while
+a missing covered child remains different. Ordinary image subdivision therefore
+does not create an invalidate/replan feedback loop. Unsupported hulls/cells use
+exact footprint comparison and can invalidate conservatively. Even unchanged
+native mesh IDs cannot preserve evidence after that footprint changes.
+Invalidated evidence triggers fresh planning; the
+same frame's quality cannot report a resolved error based on the old proof.
+Duplicate resource instances are not supported by this first per-resource feedback
+contract and produce unknown visibility rather than incorrectly hiding both.
+
+Terrain geometry is still drawn with available ancestor imagery. Only current
+imagery demand and texel-error accounting consume the hidden set; losing an
+occluder therefore cannot punch a geometry hole. Worker validation overlays an
+invisible measurement for that planning call, leaving reusable projection values
+and history untouched. Missing/invalid evidence restores the ordinary demand.
+The renderer accepts omitted imagery rows only for current confirmed hidden IDs,
+and keeps explicit root-image placeholders for their terrain. The generalized
+internal planning callback also handles capacity changes; no old callback alias
+or old Worker protocol is retained.
+
+Evidence under `viewer_verify_output/visibility_contract_20261012/` distinguishes
+the ideal raster set from this conservative backend. Of 374 noncoverage terrain
+meshes, an offline original-geometry raster finds 170 with visible depth samples.
+Replanning those meshes needs 283 textures for 1.240px. The conservative block
+observer excludes only 53 meshes, none in that visible oracle set; native replay
+then needs 392 textures for 1.249px, versus 403 without feedback. At 214 slots it
+reaches 1.839px rather than 1.921px. The original sweep uses 48 bounded batches
+against a frozen depth buffer; its 235.5ms offline elapsed time does not include
+48 production terrain redraws and is not a navigation speedup claim. It still
+does not make the fixed 96 MiB / 256-entry policy feasible at the target quality.
+
+Contracts cover complete block bounds, Float32 projection at earth-scale origins,
+near-plane uncertainty, changed neighbors/camera/viewport, duplicate instances,
+and raw measurement preservation. Real WebGL2 checks enforce eight live queries,
+unchanged color pixels, restored depth/stencil state, one completed publication,
+equivalent parent/child coverage, missing submitted coverage and query-owner cancellation. Renderer integration
+checks that hidden imagery never removes terrain draws and that observations
+precede coarse coverage. Remaining work includes finer visible-region demand,
+actual old/new handoff admission, heap stability and the full application gates.
+
+Final validation and limits for this increment:
+
+- CMake/16 CTests and the complete desktop baseline pass without compiler
+  warnings. Source and compressed-package renderer/Worker contracts, real-Wasm
+  Worker transfer, dependency boundaries and both offline WebGL checks pass.
+  Package reproducibility, extracted native consumers, product site and planar
+  checks also pass. The core is 524,156/524,288 bytes; the 132-byte margin is
+  unchanged by the browser-only coverage normalizer. Wasm remains 187,556 bytes.
+- The final full-Web run is **142/144**, not a release-gate pass. Only
+  `replay_memory_plateau` and its dependent `harness_complete` fail; second-lap
+  maximum Wasm heap is 327,680 bytes above the first lap (320 KiB).
+  `web-final/report.json` preserves all samples and the successful visibility
+  contract, including equivalent image subdivision.
+- Local service 18766 serves the rebuilt browser and Worker v15 together;
+  bounded fetched hashes match the staged artifacts. No application deployment
+  was made to server 49. Live flight and roam complete with zero blank/missing
+  samples and continuing terrain publications. Their preparation/settlement
+  durations are 23.37s/3.61s and 15.68s/5.66s respectively. They produce no
+  completed hidden-set feedback; they do not demonstrate a visibility speedup.
+- Oblique preparation still fails the unchanged 30s deadline. Stable observation
+  begins around 22s; changes in submitted coverage restart the sweep, which is
+  only at mesh 144/374 at the deadline. No completed evidence is accepted by the
+  Worker in that run. Desired error remains 2.014px at 214 target slots, with
+  terrain and texture capacity limitations. The camera increment in the final
+  failed state is scenario restoration, not evidence of a moving preparation
+  camera. See `after/oblique/group-trace.json` and `navigation-failure.json`.
+
+This closes a conservative feedback **contract**, not the industrial oblique
+requirement. Whole-scene completion is still too expensive and too dependent on
+coverage stability. Follow-up work must establish monotone coverage dependencies
+and useful partial publication, then local visible-region demand and feasible
+handoff admission. It must preserve invalidation when occluders disappear and
+must not count coarse stencil roots as fine-terrain occluders. Do not solve these
+failures by lengthening the deadline or weakening quality/capacity gates.
+All bounded test browsers, profiles, containers and temporary servers are closed;
+the user-requested background service stays running.

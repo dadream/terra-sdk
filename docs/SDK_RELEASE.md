@@ -47,18 +47,40 @@ must contain no `warning:` match.
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
   every repository consumer; legacy compatibility wrappers are not maintained.
-- The current C ABI is version 19 and uses caller-owned buffers and size-tagged
+- The current C ABI is version 20 and uses caller-owned buffers and size-tagged
   structures. Incompatible layout or semantic changes require a new ABI version;
   mismatched clients are rejected.
 - Terrain service schema and media types are version 1. Unknown schema or ABI
   versions are rejected instead of guessed.
 - Browser runtime and terrain Worker bundles must be deployed together. Both
-  ends require the `terra.worker.v14` initialization handshake, including finite
-  mesh-copy and partition-output credits, prepared UV cost sampling, model-free projection metadata and exact mixed-cut
-  retention receipts. A mismatched or unversioned Worker is rejected;
-  this JavaScript protocol is independent of C ABI 19.
+  ends require the `terra.worker.v15` initialization handshake, including finite
+  mesh-copy and partition-output credits, prepared UV cost sampling, model-free projection metadata, exact mixed-cut
+  retention receipts and scene-bound optional imagery visibility. A mismatched or unversioned Worker is rejected;
+  this JavaScript protocol is independent of C ABI 20.
 - Desktop viewer/nav3d adoption is separate from the SDK package. Their frozen
   baseline and globe gates remain the behavioral oracle during extraction.
+
+### Browser visibility feedback increment (2026-10-12)
+
+Browser Worker v15 accepts optional scene-bound visibility evidence. The WebGL2
+observer uses bounded conservative queries and leaves terrain/ancestor coverage
+drawn; Mini Program and unsupported backends keep geometric imagery demand.
+Camera, mesh, viewport or actual coverage changes invalidate evidence. Equivalent
+parent-to-child image subdivision preserves it. ABI 20/Wasm are unchanged.
+
+Source and compressed-package contracts, desktop baseline, package/native
+consumers, site and planar checks pass. Core size is 524,156/524,288 bytes.
+The complete Web gate remains **142/144** because the second replay lap grows
+the Wasm heap by 320 KiB; the harness completion check therefore also fails.
+This is a development increment, not a fully accepted SDK release.
+
+The local background service on 18766 has matching browser/Worker artifacts.
+Live flight and roam pass the bounded checks with no blank or missing samples.
+Oblique preparation still fails at 30s and adopts no completed visibility
+feedback before that deadline. Conservative full-mesh feedback alone neither
+fits the target quality into the existing cache nor closes the industrial
+application gate. See `ARCHITECTURE.md` for fixed-scene costs and remaining work.
+No server-49 deployment was performed; all test-owned automation was stopped.
 
 ## Errors And Resource Ownership
 

@@ -3,6 +3,7 @@ const { TerraGlobeRuntime, TerraPlanarRuntime } = require('../wasm/terra_globe_r
 const { TerrainWorkerClient } = require('../wasm/terra_worker_client')
 const { browserRequest } = require('./browser_request')
 const { createTextureStore } = require('./encoded_texture_store')
+const {createTerrainVisibility} = require('../webgl/terrain_visibility')
 
 // Platform creation belongs to the entry. The shared runtime owns scheduling
 // and passes the same lifecycle callbacks when restarting a failed Worker.
@@ -12,6 +13,7 @@ class TerraViewer extends api.TerraViewer {
       request: browserRequest,
       createWorker: TerrainWorkerClient.create,
       createTextureStore,
+      createTerrainVisibility,
       createRuntime(value) {
         const Runtime = value.mode === 'globe' ? TerraGlobeRuntime : TerraPlanarRuntime
         return Runtime.create(value)
