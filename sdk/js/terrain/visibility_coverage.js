@@ -47,15 +47,20 @@ function visibilityCoverage(submitted, geometry, hidden) {
 
 // Evidence remains conservative when immutable occluders gain coverage. Raw
 // fallback cells support equality only; never guess containment for them.
-function coversVisibility(required, current, hiddenKeys) {
-  const contains = (before, after) => {
+function coversVisibility(required, current, hiddenKeys, irrelevant) {
+  const contains = (key, before, after, x, y, scale) => {
     if (before === 0 || after === 1) return true
-    if (after === undefined || before === 1 || after === 0) return false
-    if (!Array.isArray(before) || !Array.isArray(after)) return JSON.stringify(before) === JSON.stringify(after)
-    return before.every((child, i) => contains(child, after[i]))
+    // Only canonical cells have a spatial meaning. Unknown/raw signatures
+    // retain exact equality, even when a caller supplies an offscreen proof.
+    const known = value => value === undefined || value === 0 || value === 1 || Array.isArray(value)
+    if (!known(before) || !known(after)) return JSON.stringify(before) === JSON.stringify(after)
+    if ((after === undefined || after === 0) && irrelevant && irrelevant(key, x, y, scale)) return true
+    if (!Array.isArray(before) && !Array.isArray(after)) return false
+    return [0,1,2,3].every(i => contains(key, Array.isArray(before) ? before[i] : 1,
+      Array.isArray(after) ? after[i] : 0, x * 2 + i % 2, y * 2 + Math.floor(i / 2), scale * 2))
   }
   for (const [key, before] of required) {
-    if (!hiddenKeys.has(key) && !contains(before, current.get(key))) return false
+    if (!hiddenKeys.has(key) && !contains(key, before, current.get(key), 0, 0, 1)) return false
   }
   return true
 }

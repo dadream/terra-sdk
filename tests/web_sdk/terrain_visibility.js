@@ -46,6 +46,13 @@ window.verifyTerrainVisibility = async function (sdk) {
       return [d.geometryKey,{model:{hull:[[0,0],[1,0],[1,1],[0,1]],faces:new Uint16Array([0,1,2,1,3,2]),blocks:[{
         minimum:b.slice(0,3),maximum:b.slice(3),faces:[0,3]}]}}]
     }))
+    // One immutable occluder spans both the screen and an offscreen UV half.
+    // Image selection can remove that half without changing any depth sample.
+    const first=geometry.get(draws[0].geometryKey).model
+    first.blocks[0].uv={minimumU:0,maximumU:.5,minimumV:0,maximumV:1}
+    first.blocks.push({minimum:[2,-.8,-.2],maximum:[3,.8,-.2],faces:[6,9],
+      uv:{minimumU:.5,maximumU:1,minimumV:0,maximumV:1}})
+    first.faces=new Uint16Array(12)
     const r={gl,canvas,program,current:{frame,draws,imageryPlan:{quality:{limitedByTextureBudget:true}}},
       cameraVersion:1,plannedCameraVersion:1,geometry,
       options:{onImageryPlanningChange(){++notifications}},measurements:new Map(),
@@ -92,9 +99,14 @@ window.verifyTerrainVisibility = async function (sdk) {
     observer.observe({current:r.current},true,partitioned)
     check(notifications===2 && live.size===0 && observer.snapshot(),
       'Equivalent imagery subdivision invalidated terrain visibility')
+    const visiblePartitions=partitioned.filter(([draw]) => draw.resourceId!==1 || draw.imageryCellOffsetX===0)
+    const beforeLoss=observer.snapshot()
+    observer.observe({current:r.current},true,visiblePartitions)
+    check(observer.snapshot()===beforeLoss && !observer.invalidated && notifications===2 && live.size===0,
+      'Offscreen UV coverage loss restarted visibility')
     // A changed submitted occluder/UV footprint invalidates demand even if the
     // native mesh set and camera have not changed. Geometry itself stays drawn.
-    observer.observe({current:r.current},true,partitioned.slice(1))
+    observer.observe({current:r.current},true,visiblePartitions.slice(1))
     check(observer.invalidated && !observer.snapshot() && !observer.hidden(2) && notifications===3,
       'Changed submitted coverage retained old occlusion')
     await completed()
@@ -146,6 +158,7 @@ window.verifyTerrainVisibility = async function (sdk) {
     check(gl.getError()===gl.NO_ERROR,'Visibility fixture generated a GL error')
     return {maximumQueries,notifications,pixelsUnchanged:true,conservativeHidden:[2,5,11],
       earlyIndex,workerBackpressure:true,coverageExpansion:true,equivalentSubdivision:true,
+      offscreenCoveragePreserved:true,visibleCoverageRevoked:true,
       failureRevoked:true,receiptGeneration:true,invalidated:true}
   } finally {
     if(sync)gl.deleteSync(sync)

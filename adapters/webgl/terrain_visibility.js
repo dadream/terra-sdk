@@ -1,6 +1,7 @@
 const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
 const {visibilityMembers} = require('../../sdk/js/terrain/visibility_evidence')
 const {visibilityCoverage, coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
+const {offscreenCoverage} = require('./visibility_dependencies')
 
 // Browser entry injects this observer. It shares the renderer's completion
 // boundary; no private RAF, timer, framebuffer, terrain copy or GPU fence.
@@ -97,7 +98,7 @@ class TerrainVisibility {
     // Proven hidden members contribute no nearest surface and are not dependencies.
     const scope = hidden => visibilityCoverage(submitted, r.geometry, hidden)
     let coverage = scope(this.valid() ? this.hiddenIds : new Set())
-    const changed = this.valid() && !coversVisibility(this.scope, coverage, this.hiddenKeys)
+    const changed = this.valid() && !coversVisibility(this.scope, coverage, this.hiddenKeys, offscreenCoverage(r))
     if (changed && this.snapshot()) {
       this.reset()
       this.invalidated = true

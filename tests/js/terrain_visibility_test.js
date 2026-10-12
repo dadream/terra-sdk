@@ -4,6 +4,7 @@ const {visibilityMembers, hiddenResources} = require('../../sdk/js/terrain/visib
 const {visibilityCoverage, coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
 const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../../sdk/js/core/terra_globe_common')
 const {TerrainWorkerHost} = require('../../adapters/wasm/terra_worker_host')
+const {offscreenCoverage} = require('../../adapters/webgl/visibility_dependencies')
 
 async function verifyTerrainVisibility() {
   const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
@@ -73,6 +74,54 @@ async function verifyTerrainVisibility() {
     assert(!coversVisibility(raw,partial,new Set()) && !coversVisibility(partial,raw,new Set()),
       'Unknown raw coverage guessed containment')
   }
+
+  // Reproduce the real fixed-camera coverage loss without live services.
+  // A whole hull becoming one quarter used to discard every pending query.
+  const fixture = require('./reference/visibility_dependency_fixture')
+  const blocks = fixture.blocks.map(b => ({...b, faces: new Array(b.triangleCount).fill(0)}))
+  const captured = {hull: fixture.hull, blocks,
+    faces: {length: blocks.reduce((n,b) => n+b.faces.length*3,0)}}
+  const r = {current: {draws: [fixture.draw], frame: fixture.frame},
+    canvas: {width: fixture.viewport[0], height: fixture.viewport[1]},
+    geometry: new Map([[fixture.draw.geometryKey, {model: captured}]])}
+  const required = new Map([[fixture.draw.geometryKey, fixture.before]])
+  const available = new Map([[fixture.draw.geometryKey, fixture.after]])
+  assert(!coversVisibility(required, available, new Set()))
+  assert(coversVisibility(required, available, new Set(), offscreenCoverage(r)),
+    'Offscreen imagery subdivision revoked fixed-view visibility')
+  assert(!coversVisibility(required, new Map(), new Set(), offscreenCoverage(r)),
+    'Losing the remaining visible quarter retained depth evidence')
+  let guessedRaw = false
+  assert(!coversVisibility(new Map([['raw',{cells:['2:0:0']}]]),new Map(),new Set(),
+    () => {guessedRaw=true;return true}))
+  assert(!guessedRaw,'Raw coverage was interpreted as a canonical UV cell')
+
+  const fullUv = {minimumU:0,minimumV:0,maximumU:1,maximumV:1}
+  const draw = draws[0], key = draw.geometryKey
+  const outside = {faces:[0], minimum:[2,-.2,0],maximum:[3,.2,.2],uv:fullUv}
+  const one = block => ({faces:{length:3}, blocks:[block]})
+  const screen = {current:{draws:[draw],frame},canvas:{width:128,height:128},
+    geometry:new Map([[key,{model:one(outside)}]])}
+  assert(offscreenCoverage(screen)(key,0,0,1))
+  for(const block of [
+    {...outside,minimum:[1.001,-.2,0]}, // Physical pixel margin.
+    {...outside,minimum:[2,-.2,-1.1]}, // Near-plane intersection is unknown.
+    {...outside,uv:undefined},
+    {...outside,minimum:[NaN,0,0]},
+    {...outside,maximum:undefined}
+  ]) {
+    screen.geometry.set(key,{model:one(block)})
+    assert(!offscreenCoverage(screen)(key,0,0,1),'Uncertain block discarded an occluder')
+  }
+  screen.geometry.clear()
+  assert(!offscreenCoverage(screen)(key,0,0,1),'Absent geometry was treated as offscreen')
+  screen.current.draws = Array.from({length:9},(_,i) => ({...draw,geometryKey:'block:'+i}))
+  screen.current.draws.forEach(d => screen.geometry.set(d.geometryKey,
+    {model:{faces:{length:48},blocks:Array.from({length:16},()=>outside)}}))
+  const bounded = offscreenCoverage(screen)
+  for(let i=0;i<8;++i)assert(bounded('block:'+i,0,0,1))
+  assert(!bounded('block:8',0,0,1),'Dependency projection exceeded its 128-block allowance')
+  assert(bounded('block:0',0,0,1),'Repeated cells consumed the block allowance again')
 
   const host = new TerrainWorkerHost()
   const raw = new Map(draws.map(d=>[d.resourceId,{visible:true,pixelsPerUv:100,regions:[]}]))

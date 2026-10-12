@@ -81,10 +81,11 @@ The desktop viewer/nav3d remains the unchanged regression reference. This change
 adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
 formats and the deployed upstream data services remain unchanged. The unified
-model was introduced in ABI 4. The current C ABI is 19 and the Worker protocol
-is `terra.worker.v14`: immutable mesh preparation, complete boundary groups,
+model was introduced in ABI 4. The current C ABI is 20 and the Worker protocol
+is `terra.worker.v16`: immutable mesh preparation, complete boundary groups,
 native/JS/GPU credit before production, exact mixed-cut receipts, and prepared
-UV sampling support the current handoff. Historical increments below describe
+UV sampling support the current handoff. Revisioned partial visibility changes
+demand without cancelling compatible projection work. Historical increments below describe
 their original versions. Development interfaces are replaced without old-ABI
 compatibility.
 
@@ -4799,3 +4800,67 @@ ignoring all coverage changes. Local visible-region demand, feasible texture and
 terrain handoff, heap stability, weak-network and pixel-continuity acceptance
 remain open. All test-owned clients, containers and temporary servers are closed;
 the manual service remains running. No deployment was made to server 49.
+
+## Screen-relevant visibility dependencies (2026-10-12)
+
+The saved live diagnostic `visibility_dependencies_20261012/scope.json` records
+14 coverage losses at one camera version (39) and one model sequence (40).
+The first changes a whole immutable mesh into its lower-left UV quarter. Its
+12 complete triangle blocks prove that every removed portion is outside the
+physical viewport. Treating this as loss of a screen occluder unnecessarily
+restarted the sweep. The other recorded losses are not automatically classified
+as false invalidations by this one counterexample.
+
+`sdk/js/terrain/visibility_coverage.js` now traverses canonical missing cells
+and accepts an optional irrelevant-region proof. Raw/unknown coverage still
+requires exact equality or complete replacement coverage. The browser-owned
+`adapters/webgl/visibility_dependencies.js` supplies that proof from immutable
+whole-triangle UV bounds and the same expanded Float32 projection bounds used
+by occlusion queries. Only a cell that intersects no potentially onscreen block
+is irrelevant; a centroid test or unexpanded rectangle cannot establish this.
+Missing/invalid bounds, incomplete blocks, eye/near-plane intersections and
+exhausted work allowance remain unknown and revoke evidence as before.
+
+The helper belongs to one observer call and projects at most 128 blocks, in
+addition to the existing query batch's at most 128 blocks/eight GPU queries.
+Multiple missing cells reuse that call's result. It retains no extra terrain
+copy or cross-frame cache and creates no GPU queries, fences or timers. Camera,
+viewport and immutable scene guards are unchanged. This is conservative scope
+reduction, not reuse of stale depth after an actual occluder disappears, and it
+does not exclude extra terrain from imagery demand on its own.
+
+The committed fixture keeps only the captured block summaries, camera and UV
+coverage. It needs no upstream data; the previous implementation fails it.
+Source/compressed contracts cover visible loss, unknown/raw cells, near-plane
+and pixel margins, missing metadata, and the CPU allowance. The real WebGL test
+preserves both the evidence revision and pixels after offscreen loss, then
+revokes the evidence when onscreen coverage is removed. Desktop baseline and
+16 CTests pass with no compiler warnings, as do package/native consumers, site
+and planar 26/26. ABI 20, Worker v16 and the Wasm binary are unchanged. Mini
+Program core size remains 524,169/524,288 bytes; the browser helper is excluded
+from its dependency graph.
+
+Final evidence is under `viewer_verify_output/visibility_scope_20261012/`.
+The full Web gate is still **142/144**: `replay_memory_plateau` and the dependent
+completion assertion fail. Second-lap heap growth is 458,752 bytes (448 KiB);
+this change does not establish a heap plateau or an overall memory improvement.
+Local flight and roam pass with zero sampled blank/missing frames, with
+preparation/settlement of 27.82s/3.10s and 15.88s/4.18s. Live network, retained
+caches and incomplete pixel sampling prevent controlled speed/continuity claims.
+
+Oblique preparation still fails at 30.03s. Its final pre-restore plan needs 214
+textures at 2.014px; the mesh handoff has waited about 8.1s for partitions and
+42 cells remain queued. There are 57 recorded terrain HTTP errors, with no
+accepted visibility evidence before the deadline. Their causal contribution
+has not been isolated. Mixed display/candidate ownership prevents this run
+from proving that a stable full-scene sweep no longer restarts. The screenshot
+still has a large coarse foreground and uneven detail; neither imagery quality
+nor hiking support has passed. Keep the original error target and deadlines.
+
+Next work must close the terrain/UV handoff prerequisite and local visible
+imagery demand with actual transition costs; scope reduction alone cannot fit
+an infeasible cut into the cache. Heap stability, weak-network handling, pixel
+continuity and independent walking-height requests remain open. The local
+18766 service serves verified matching artifacts; no server-49 deployment was
+performed and all test-owned browsers, containers and temporary servers are
+closed. P0–P4 remain incomplete.

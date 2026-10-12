@@ -103,6 +103,27 @@ but still fails the 30s deadline at about 2.125px with terrain/partition limits.
 This remains a development increment. Industrial acceptance is incomplete;
 no server-49 deployment was made, and all test-owned automation is closed.
 
+### Screen-relevant visibility dependencies
+
+Canonical UV coverage may shrink without revoking evidence only when immutable
+whole-triangle bounds prove every removed portion lies outside the expanded
+physical viewport. Unknown/raw coverage, near-plane intersections, incomplete
+metadata, visible loss or exhausted proof work remain conservative. The browser
+helper uses at most 128 CPU block projections per observer call, in addition to
+the unchanged bounded GPU batch, and creates no persistent terrain copy. ABI 20,
+Worker v16, Wasm and the 524,169-byte Mini Program core are unchanged.
+
+The saved live counterexample rejects the previous implementation. Source and
+compressed contracts, real WebGL pixels/revocation, desktop baseline, package
+consumers, site and planar 26/26 pass. Full Web remains **142/144**, with 448 KiB
+second-lap heap growth. Local flight and roam pass bounded coverage/endpoint
+checks; oblique still fails its 30s preparation deadline, at about 2.014px with
+214 target textures, incomplete partition handoff and 57 terrain HTTP errors.
+That run accepts no visibility evidence and does not establish improved sweep
+stability or overall performance. Industrial acceptance remains incomplete.
+The verified local 18766 service is updated; test-owned automation is closed.
+No application or data service was deployed to server 49.
+
 ## Errors And Resource Ownership
 
 C calls return `terra_status`. Read context-specific details with
