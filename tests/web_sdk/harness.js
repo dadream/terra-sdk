@@ -24,6 +24,7 @@
   const navigationScenarios = []
   const captures = []
   const imageryTrace = []
+  const memoryReplay = {warmupLaps: 1, viewsPerLap: 8, samples: []}
   let imageryProgress = ''
   const requestAttempts = new Map()
   let viewer = null
@@ -1057,6 +1058,7 @@
   }
 
   function finish(report) {
+    report.memoryReplay = memoryReplay
     if (!report.passed && runtime && runtime.renderer) {
       const r = runtime.renderer
       report.pendingWork = { refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
@@ -1272,36 +1274,49 @@
       approximatelyEqual(top.state.camera.tiltRadians, 0, 1e-12),
     'Top-down preserves north-up heading')
 
-    const replayMemory = []
-    // Enter at the final view so both laps contain the same 7 -> 0 transition.
-    // First visits to different headings grow the persistent cache; only an
-    // identical second lap can establish the strict no-growth plateau.
+    // Populate this route's cache before comparing two measured laps. The
+    // first traversal changes the resident working set: a boundary task near
+    // its start runs beside less cached geometry than the same task next lap.
+    // Use one fixed warmup, never extend it until a failing trace passes.
+    const viewsPerLap = memoryReplay.viewsPerLap
+    // Every lap includes the same final-heading -> first-heading transition.
     const entryView = viewer.camera.getView()
     entryView.rangeMeters = manifest.transform.radius * 2.6
     entryView.headingDegrees = 7 * 37
     entryView.tiltDegrees = 45
     viewer.camera.setView(entryView)
     await waitForRenderedFrame(undefined, 1, progressiveImagery)
-    for (let cycle = 0; cycle < 16; ++cycle) {
+    for (let cycle = 0; cycle < (memoryReplay.warmupLaps + 2) * viewsPerLap; ++cycle) {
       viewer.resize(cycle % 2 ? { width: 640, height: 360, devicePixelRatio: 1 }
         : { width: 1280, height: 720, devicePixelRatio: 1 })
       const view = viewer.camera.getView()
       view.rangeMeters = manifest.transform.radius * (cycle % 2 ? 2.6 : 0.3)
-      view.headingDegrees = (cycle % 8) * 37
+      view.headingDegrees = (cycle % viewsPerLap) * 37
       view.tiltDegrees = cycle % 2 ? 45 : 0
       const previous = runtime.state().frame.sequence
       viewer.camera.setView(view)
       const settled = await waitForRenderedFrame(previous, 1, { allowProgressiveImagery: true })
       const p = settled.renderer.performance
-      check(`replay_${cycle}_capacity`, settled.renderer.geometry.bytes <= p.geometryCapacityBytes &&
+      const warmup = cycle < viewsPerLap
+      const name = warmup ? `warmup_${cycle}` : `replay_${cycle - viewsPerLap}`
+      check(`${name}_capacity`, settled.renderer.geometry.bytes <= p.geometryCapacityBytes &&
         settled.renderer.textures.bytes <= p.textureCapacityBytes && p.partitionBytes <= p.partitionCapacityBytes,
       'Geometry, image/texture, and partition resources remain within admission capacities')
-      check(`replay_${cycle}_coverage`, settled.renderer.textures.missingRatio === 0,
+      check(`${name}_coverage`, settled.renderer.textures.missingRatio === 0,
         'Repeated zoom and heading changes retain complete displayed coverage')
-      replayMemory.push(settled.performance.wasmMemoryBytes)
+      memoryReplay.samples.push({lap: Math.floor(cycle / viewsPerLap), view: cycle % viewsPerLap,
+        warmup, memoryBytes: settled.performance.wasmMemoryBytes,
+        meshIdentity: runtime.meshFrames.presented.meshIdentity})
     }
-    check('replay_memory_plateau', Math.max(...replayMemory.slice(8)) <= Math.max(...replayMemory.slice(0, 8)),
-      replayMemory.join(','))
+    const measured = memoryReplay.samples.filter(sample => !sample.warmup)
+    const firstLap = measured.slice(0, viewsPerLap), secondLap = measured.slice(viewsPerLap)
+    check('replay_workset_repeatable', firstLap.every((sample, index) =>
+      sample.meshIdentity === secondLap[index].meshIdentity),
+    'Both measured laps display the same immutable geometry at corresponding views')
+    check('replay_memory_plateau', Math.max(...secondLap.map(sample => sample.memoryBytes)) <=
+      Math.max(...firstLap.map(sample => sample.memoryBytes)),
+    JSON.stringify({warmup: memoryReplay.samples.filter(sample => sample.warmup).map(sample => sample.memoryBytes),
+      measured: measured.map(sample => sample.memoryBytes)}))
 
     // Unlike the settled replays, these bursts reverse direction without
     // waiting for either terrain or imagery. DOM wheel handling is verified

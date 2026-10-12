@@ -48,6 +48,26 @@ Outputs are written to `workspace_old/package/release/`. Browser evidence is
 written to `viewer_verify_output/web_sdk/report.html`. Build and package logs
 must contain no `warning:` match.
 
+The repeated-navigation memory gate uses one fixed eight-view warmup followed by
+two measured laps. Every view, including warmup, checks coverage and resource
+capacity. Corresponding measured views must display the same immutable mesh
+IDs, and the final lap's Wasm capacity peak must not exceed the preceding lap's.
+`memoryReplay` retains all samples in success and failure reports. Warmup never
+extends automatically to obtain a pass. This checks a warmed, fixed route; it
+does not establish absence of leaks for every application or equate linear-memory
+capacity with live allocations.
+
+The 2026-10-12 correction is supported by allocator diagnostics under
+`viewer_verify_output/heap_plateau_20261012/`: a cold lap populated geometry
+cache while later boundary tasks ran beside the complete resident set. The
+unmodified production Wasm then reaches identical 29,556,736-byte peaks in both
+measured laps. An isolated mutation retaining an additional MiB at each measured
+view fails the unchanged no-growth comparison (36,241,408 to 44,695,552 bytes).
+Full Web acceptance remains failed: 203/204 recorded checks pass, but the first
+public flight scenario times out after motion with 2.0773px imagery error against
+1.25px. Subsequent public roam/oblique scenarios are not executed. Earlier motion,
+Worker-recovery and context-restoration checks pass; this is not a full release.
+
 ## Compatibility Policy
 
 - C++ requires C++14. During development, replaced APIs are updated directly in
