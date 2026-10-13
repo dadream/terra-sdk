@@ -722,7 +722,10 @@ function* partitionPlanSteps(surface, cells, cache = true) {
   }
   return plan
 }
-function createPartitionPlanTask(surface, cells) { return new CooperativeTask(partitionPlanSteps(surface, cells)) }
+// Cost steps yield per small face block or cached cell. Use the same operation
+// ceiling as prepared UV sampling while retaining CooperativeTask's 4ms limit;
+// eight such steps otherwise pay repeated timer/RPC turns for very little work.
+function createPartitionPlanTask(surface, cells) { return new CooperativeTask(partitionPlanSteps(surface, cells), 64) }
 // Prepared UV scratch belongs to the caller. Never retain it in the topology
 // cache beyond this task, including cancellation. No positions are required.
 function* uvPartitionSteps(uv, faces, cells) {

@@ -137,6 +137,7 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
   }
   assert.strictEqual(ledger.bytes, 0, 'Prepared handoff leaked resources')
   await verifyEarlyRefusal(Renderer, canvas)
+  await require('./mesh_resident_preparation_contract')(Renderer, canvas)
 }
 
 // The native boundary proof may expose a small complete successor even when

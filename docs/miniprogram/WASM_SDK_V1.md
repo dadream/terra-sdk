@@ -42,6 +42,14 @@ reclamation must acknowledge real refunds before a retry. Refusal selects a
 boundary-proven local group; final production still acquires exact credit.
 Diagnostics expose preparation attempts, early refusals and priced meshes/cells;
 this does not establish bounded whole-candidate pricing or application acceptance.
+Prepared terrain reuses an existing immutable geometry's UV model and partition
+cost cache when available. Its renderer cache entry stays retained until the
+cost task completes, including cancellation acknowledgements after eviction.
+The Worker uses the existing resident partition request; retired Worker resources
+use the renderer-owned model. Geometry without a resident model still uses bounded
+Native UV sampling. Cost tasks use up to 64 small steps with the existing 4ms
+clock check. Pausing explicitly cancels pending terrain preparation and keeps
+in-flight input ownership until completion; it does not refund outstanding work.
 Repeated region vectors use a resource ID and transmitted revision. Metadata and
 complete snapshot membership are still sent; only changed numeric payloads need
 transfer and reconstruction. Cache membership is pruned to the producer's frame

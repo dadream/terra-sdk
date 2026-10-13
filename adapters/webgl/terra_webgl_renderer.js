@@ -392,6 +392,7 @@ class TerraWebGlRenderer {
     this.paused = Boolean(paused)
     if (this.paused && this.visibility && this.visibility.proofs) this.visibility.proofs.clear()
     if (this.paused) this.cancelResourcesCallback()
+    if (this.paused && this.meshOutputPlan) this.meshOutputPlan.release()
     if (this.paused) { this.surfaceCommands.clear(); this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
     if (!this.paused) { this.requestResources(); this.requestRender() }

@@ -27,6 +27,46 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Resident geometry cost reuse (2026-10-13)
+
+Terrain preparation reuses an existing immutable geometry model and its partition
+cost cache. Worker requests use the resident partition path; retired Worker input
+falls back to the renderer-owned model. Geometry without a resident model still
+uses Native prepared UV sampling. Cost tasks allow 64 small operations with the
+existing 4ms clock check. A cache retain lasts until completion/cancellation
+acknowledgement, including eviction. Pause now explicitly cancels preparation;
+unacknowledged work remains charged. C ABI22 / Worker v23 are unchanged.
+
+Direct and Worker-backed contracts compare costs with independent UV sampling,
+verify shared cost reuse, new meshes, and delayed cancellation/retirement.
+Disabling reuse fails the resampling counterexample. Desktop/service/native/Wasm,
+source/distributed contracts and planar Web (26/26) pass without compiler warnings.
+Core size is 558,069 bytes (advisory); Wasm remains 192,735 bytes with the same hash.
+
+Full Web is still **218/220**. Flight settles in 3.016s at 1.1942px and roaming in
+2.613s at 1.1471px. Oblique prepares in 20.210s at 1.2166px, then times out at
+30.010s with actual/planned 1.2625px. Motion samples (18/18/17) have no blank or
+missing imagery, but oblique has zero publications and zero mesh changes. All
+405 unique keys from 406 requests are captured, including 32 absence responses.
+All 24 heap samples complete; the two measured laps peak at 27,918,336 bytes.
+Different intermediate worksets do not establish causal timing/quality changes.
+
+At 1.808s the same 189-mesh oblique candidate is still pricing: 54 costs complete,
+51 through resident models and three through sampling. Known UV output is 182,094
+bytes and producer payload 943,800 bytes. Desired/prepared/presented views are
+200/99/92; 215 partition cells remain queued, oldest age 1.418s. No new feasibility
+refusal occurs during this movement. Reuse removes redundant sampling but does
+not close the serial whole-candidate barrier. Bounded batching or complete local
+publication remains necessary. Old partition footprints cannot be inherited
+without coverage proof: imagery drawing may crop them to the old visible regions.
+
+Endpoint images are ready and work is idle, but the 137-target plan is still
+terrain/texture limited. Shared ownership is 83,412,798/92,274,688 bytes;
+26,632,320 Native height bytes are separate. Whole-scene allocation, independent
+height demand and industrial navigation/device acceptance remain incomplete.
+Package/site/local deployment success does not override the failed full gate.
+Evidence: `viewer_verify_output/resident_uv_20261013/`.
+
 ## Feasibility before terrain UV preparation (2026-10-13)
 
 Cache batch feasibility and actual admission share the same dependency-aware
