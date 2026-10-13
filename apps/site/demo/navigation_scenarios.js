@@ -68,7 +68,7 @@
     if (signal && signal.aborted) throw new Error('Navigation scenario cancelled')
     active.add(viewer)
     let frame = null, timeout = null, abort = null
-    const report = { schema: 'terra.navigation-evidence.v3', scenario: name, status: 'running',
+    const report = { schema: 'terra.navigation-evidence.v4', scenario: name, status: 'running',
       comparison: { environment: 'live-network', cache: 'retained',
         scope: 'conditioned-endpoints; motion workload and network are not fixed' },
       timingScope: 'bounded recent samples; metric count and windowCount disclose truncation', phaseTimeline: [],
@@ -78,7 +78,8 @@
       maximumTextureReservedBytes: 0, maximumTexturePipelineBytes: 0,
       maximumTextureAccountedBytes: 0, maximumHandoffWaitMs: 0,
       targetMetSamples: 0, limitedSamples: 0,
-      terrainPublicationCount: 0, terrainMeshChangeCount: 0,
+      terrainPublicationCount: 0, terrainPartialPublicationCount: 0, terrainFullPublicationCount: 0,
+      terrainMeshChangeCount: 0,
       // This baseline deliberately records the currently supported orbit view.
       // It must not be presented as acceptance of a pedestrian-height camera.
       cameraModel: 'orbit', requestedDurationMs: duration }
@@ -87,7 +88,7 @@
       rangeMeters: name === 'roam' ? 12000 : radius * (name === 'flight' ? 0.08 : 0.0015),
       headingDegrees: 14.5, tiltDegrees: name === 'oblique' ? 76.3 : 30 }
     let presentedSequence = initial.terrainSelection && initial.terrainSelection.presentedSequence
-    let modelRevision = initial.terrainSelection && initial.terrainSelection.presentedModelRevision
+    let submission = initial.terrainSelection && initial.terrainSelection.submitted
     const phase = name => {
       report.phase = name
       report.phaseTimeline.push({phase: name, atMs: now()})
@@ -160,11 +161,14 @@
       const selection = state.terrainSelection || {}
       const handoff = renderer.transition && renderer.transition.handoff
       if (selection.presentedSequence !== undefined && selection.presentedSequence !== presentedSequence) {
-        ++report.terrainPublicationCount; presentedSequence = selection.presentedSequence
+        ++report.terrainFullPublicationCount; presentedSequence = selection.presentedSequence
       }
-      if (selection.presentedModelRevision !== undefined && selection.presentedModelRevision !== modelRevision) {
-        ++report.terrainMeshChangeCount; modelRevision = selection.presentedModelRevision
+      if (selection.submitted && submission) {
+        report.terrainPublicationCount += selection.submitted.submissions - submission.submissions
+        report.terrainPartialPublicationCount += selection.submitted.partialSubmissions - submission.partialSubmissions
+        report.terrainMeshChangeCount += selection.submitted.meshRevision - submission.meshRevision
       }
+      submission = selection.submitted
       if (!drawn) ++report.blankSamples
       if (quality.missingCount > 0) ++report.missingSamples
       if (quality.targetMet) ++report.targetMetSamples
@@ -198,7 +202,7 @@
       await condition('preparation')
       const prepared = readState()
       presentedSequence = prepared.terrainSelection.presentedSequence
-      modelRevision = prepared.terrainSelection.presentedModelRevision
+      submission = prepared.terrainSelection.submitted
       viewer.diagnostics.reset()
       phase('motion')
       if (name === 'flight') viewer.camera.flyTo([2.35, 48.86, 0], {

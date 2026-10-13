@@ -44,8 +44,8 @@ void (async function () {
       document.getElementById('scenario-name').value = name
       const report = await demo.runScenario(name)
       reports.push(report)
-      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v3', reports})
-      if (!report || report.schema !== 'terra.navigation-evidence.v3' || report.status !== 'complete' ||
+      result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v4', reports})
+      if (!report || report.schema !== 'terra.navigation-evidence.v4' || report.status !== 'complete' ||
           report.preparation.status !== 'stable' || report.settlement.status !== 'stable' ||
           !report.preparation.final.quality.targetMet || !report.settlement.final.quality.targetMet ||
           report.preparation.final.gpu.pending || report.settlement.final.gpu.pending ||
@@ -58,7 +58,7 @@ void (async function () {
         throw new Error(name + ': terrain updates starved during deployed navigation')
       }
     }
-    result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v3', reports,
+    result.textContent = JSON.stringify({schema: 'terra.deployed-navigation-evidence.v4', reports,
       endpointObservedBeforeRestore: true, comparison: 'live network and retained caches; not a fixed-workload benchmark'})
     const panel = document.getElementById('scenario-controls')
     if (panel.hidden || document.getElementById('scenario-report').disabled) throw new Error('Scenario controls did not complete')

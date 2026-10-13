@@ -1,5 +1,54 @@
 # Terra SDK Architecture
 
+## Demand-driven measurement domains (2026-10-13)
+
+The persistent mesh retains its original 4×4 UV block summaries. Initial coverage
+and live-camera previews continue to use those roots. Precise projection work
+may subdivide a clipped or deep block into four triangle subsets, to a maximum
+of two additional levels and only above 64 faces. Fully visible shallow children
+use the existing conservative derivative bound; requested precision still scans
+their actual faces. Remaining clipped/deep leaves retain projective triangles.
+Subdividing the measurement domain reduces region production without changing
+CBDAM topology, imagery nodes or the screen-error target.
+
+`terrain/surface_blocks` builds both root and transient child summaries. Child
+construction yields every 64 faces and reacquires borrowed views after each
+yield. Children own scalar bounds, derivative intervals and face IDs; they are
+local to the measurement traversal, never attached to the mesh or transported as
+another model. Cancellation closes the traversal, while the existing job loan
+protects source geometry. The depth-first frontier is bounded by root count and
+split depth. Degenerate one-child splits fall back to the existing face path.
+
+Precision refinement does not trust child summaries as original root identities.
+When required, it recomputes the complete tight measurement through the same
+bounded traversal. Completed numeric regions may enter the existing limited
+history; child model metadata does not. Worker v28/C ABI25 and resource admission
+remain unchanged. Temporary work and conservative overestimation still have a
+cost; a successful final error/coverage check is required separately from local
+CPU reduction.
+
+Display progress is measured separately from whole-frame model publication.
+`terrain/submitted_terrain` observes `onSurfaceSubmitted`, which is invoked only
+after a terrain draw uses the prepared display cut. It keeps sorted immutable
+mesh IDs and their originating native generation, not geometry ownership. A
+restarted Worker does not relabel a retained predecessor surface. Camera/imagery
+changes, draw order and coverage roots cannot increment the mesh revision;
+queued uploads cannot produce a receipt. Mixed local replacement submissions
+are counted even when their remainder is superseded before whole-frame adoption.
+`terrainSelection.submitted` exposes cumulative submissions, partial submissions,
+mesh revision and the last submitted terrain cut's mesh count. Navigation evidence v4 uses these deltas
+and separately reports sampled whole-frame publication transitions. Counts
+describe successful cut submissions, not fence completion or pixel quality.
+
+Imagery preparation refusals also distinguish progress from temporary ownership.
+Two rejected groups must not invalidate each other solely by returning borrowed
+geometry/image holds. `PartitionGroups` records the availability stamp before a
+probe; when pricing observes no external availability change and release changes
+neither owned bytes nor allocation count/context, it carries existing refusals
+to the restored stamp. Actual refunds, demand changes and external availability
+changes invalidate normally. This keeps capacity recovery reachable without a
+retry timer, another price cache or weaker resource admission.
+
 ## Bounded projection input preparation (2026-10-13)
 
 The visibility hierarchy acquires position/index views once per synchronous

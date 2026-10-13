@@ -27,6 +27,71 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Demand-driven measurement domains (2026-10-13)
+
+Persistent 4×4 mesh summaries and initial coverage remain unchanged. Projection
+subdivides only clipped/deep blocks above 64 faces, through at most two additional
+quadtree levels. Shallow visible children use existing derivative bounds; tight
+requests still scan actual faces, while clipped/deep leaves retain projective
+regions. This reduces region production, not the required screen accuracy.
+
+`terrain/surface_blocks` builds root and task-local child summaries. Subdivision
+yields every 64 faces and reacquires Wasm views on resume. Child metadata never
+enters the persistent mesh or wire model; cancellation releases the traversal
+under the existing source loan. Precision refinement can recompute the tight
+result when child UV identities differ from roots. ABI25/Worker v28, Wasm and
+resource admission remain unchanged. Intermediate bounds can be more conservative;
+final target error and coverage must still be verified.
+
+Three costly actual meshes produce 609/798/177 regions instead of
+2326/2095/2183. Across normal/tight modes, 1502 visible samples with 64 independent
+UV directions per point show no underestimated derivative. Final global tight
+bounds match the previous values; region representations intentionally differ.
+Tests cover refinement, Wasm growth, cancellation and immutable roots; restoring
+whole-block region production fails the regression. Final cooperative replay
+medians over 15 alternating runs fall from 23.7–31.1ms to 2.6–14.4ms across those
+six measurements; this is not an application-wide performance guarantee.
+Evidence: `viewer_verify_output/hierarchical_measurement_20261013/`.
+
+The first Web gate failed its oblique terrain-progress assertion because the
+old metric observed only whole-frame versions, omitting retained mixed local
+submissions. `terrainSelection.submitted` now counts actual display-cut receipts
+and immutable mesh-set changes, including partial publication. Queued uploads,
+camera/imagery changes and coverage roots cannot fabricate mesh progress.
+Navigation evidence v4 consumes cumulative deltas and reports sampled whole-frame
+transitions separately; motion must still submit changed terrain and satisfy the
+existing endpoint deadlines. Renderer and report regressions cover this distinction.
+The failed evidence remains under `web_before_submission_metrics/`.
+
+A later complete run exposed a real 30-second oblique settlement failure: 17
+target images remained missing despite completed planning, with 5713 group price
+attempts. The failure is preserved in `web_before_refusal_fix/`; an additional
+bounded trace did not reproduce its timing. A deterministic two-group regression
+did reproduce mutual refusal invalidation when failed probes returned temporary
+loans without creating capacity. Refusals now survive that exact restoration
+only when no external availability, payload, allocation-count or demand-context
+change occurred. Real refunds and changed budgets still wake admission. This
+adds neither a retry timer nor a persistent price cache and keeps original
+quality, resource and deadline checks. The regression failed before the fix.
+
+Final verification completed on 2026-10-14: baseline, 29 SDK tests, installed
+consumers, Wasm/Worker, source/exact-packaged contracts, Web 238/238 and planar
+Web 26/26 passed with zero compiler warnings. Core size is 620,507 bytes
+(advisory); Wasm remains 208,833 bytes. Flight/oblique/roam retained coverage in
+18/18/15 samples, with 6/2/7 actual mesh changes and 0/3/2 partial submissions.
+These counts cannot be compared directly with the former whole-frame metric.
+Rapid zoom recovered in 536ms, levels 8→2, error 0.75206px. All three heap-replay
+lap peaks were 28,770,304 bytes; final managed totals fit the 92,274,688-byte limit.
+
+Oblique preparation/settlement took 12.059/6.632 seconds, final error 1.24137px,
+still terrain-budget limited. Cumulative group pricing increased from 117 at
+preparation end to 266 at settlement, without the failed run's thousands of
+attempts. The previous committed version measured 16.093/7.336 seconds; varying
+intermediate models and software GL prevent treating the difference as a device
+guarantee. Multi-second settlement remains unfinished product work. Only local
+port 18766 is updated; live imagery, weak-network long runs, near-ground walking,
+physical-device acceptance and complete P0–P4 remain open.
+
 ## Projection input preparation and region compaction (2026-10-13)
 
 Visibility-tree construction acquires borrowed position/index views once per

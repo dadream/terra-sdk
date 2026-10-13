@@ -6,7 +6,7 @@ function fixture() {
   let phase
   const frames = new Map(), timers = new Map(), calls = [], phases = []
   const state = {terrain: {active: 0, queued: 0}, resources: {budgetExhausted: false, pendingMeshGroups: 0, pendingPriorityUpdateCount: 0},
-    terrainSelection: {desiredViewRevision: 1, preparedViewRevision: 1, presentedViewRevision: 1, presentedSequence: 1, presentedModelRevision: 1},
+    terrainSelection: {submitted: {submissions: 1, partialSubmissions: 0, meshRevision: 1}, desiredViewRevision: 1, preparedViewRevision: 1, presentedViewRevision: 1, presentedSequence: 1, presentedModelRevision: 1},
     work: {pendingAnimations: 0, pendingInputs: 0, pendingWork: 0, pendingRender: false},
     transition: {gpuSubmission: {pending: false}, handoff: {phase: 'presented'}, partitions: {queuedCells: 0, uploading: 0, activeMs: 0}},
     quality: {covered: true, quiescent: true, terrainSelectionCurrent: true, ready: true, missingCount: 0, targetMet: true, resolvedMaxPixelError: 1.2, limitationReasons: []}}
@@ -51,7 +51,7 @@ async function main() {
     assert.notDeepStrictEqual(f.viewer.camera.getView(), original, 'restored before endpoint observation')
     await f.until('complete')
     const report = await pending
-    assert.strictEqual(report.schema, 'terra.navigation-evidence.v3')
+    assert.strictEqual(report.schema, 'terra.navigation-evidence.v4')
     assert.strictEqual(report.blankSamples, 0)
     assert.strictEqual(report.samples.length, 5)
     assert.strictEqual(report.maximumWasmBytes, 42)
@@ -67,6 +67,24 @@ async function main() {
     assert.deepStrictEqual(report.settlement.final.view, report.finalView)
     assert.deepStrictEqual(f.viewer.camera.getView(), original)
     assert.deepStrictEqual(f.phases, ['preparation','motion','settlement','complete'])
+    f.clean()
+  }
+  // Mixed geometry may be retained between whole-model publications. Count its
+  // actual submissions, including multiple receipts between sampled frames.
+  {
+    const f = fixture(), pending = scenarios.run(f.viewer, 'oblique', f.options)
+    await f.until('motion')
+    const submitted = f.state.terrainSelection.submitted
+    submitted.submissions += 3; submitted.partialSubmissions += 3; submitted.meshRevision += 2
+    await f.frame()
+    // A camera/imagery redraw can produce a receipt without new terrain.
+    ++submitted.submissions
+    await f.until('complete')
+    const report = await pending
+    assert.strictEqual(report.terrainPublicationCount, 4)
+    assert.strictEqual(report.terrainPartialPublicationCount, 3)
+    assert.strictEqual(report.terrainFullPublicationCount, 0)
+    assert.strictEqual(report.terrainMeshChangeCount, 2)
     f.clean()
   }
   // Neither motion nor metric reset may begin while old GPU/model work remains.

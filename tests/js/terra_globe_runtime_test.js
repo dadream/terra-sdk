@@ -338,6 +338,17 @@ async function testSuccessfulLoadAndControls() {
   const submitted = {draws: [], resources: new Map(), indices: new Uint16Array()}
   result.renderer.options.onSurfaceSubmitted({draws: [], meshResources: new Map()}, false)
   assert.strictEqual(result.runtime.renderedSurface, null, 'Ownership receipt fabricated submitted geometry')
+  const retained = {draws: [{resourceId: 9, workerGeneration: 1}]}
+  result.renderer.options.onSurfaceSubmitted(retained, false)
+  const progress = result.runtime.state().terrainSelection.submitted
+  const generation = abi.generation
+  abi.generation = 2
+  result.renderer.options.onSurfaceSubmitted(retained, false)
+  assert.strictEqual(result.runtime.state().terrainSelection.submitted.meshRevision, progress.meshRevision,
+    'A restarted Worker relabelled the retained display cut')
+  result.renderer.options.onSurfaceSubmitted({draws: [{resourceId: 9, workerGeneration: 2}]}, false)
+  assert.strictEqual(result.runtime.state().terrainSelection.submitted.meshRevision, progress.meshRevision + 1)
+  abi.generation = generation
   result.renderer.options.onDrawsSubmitted(submitted)
   assert.strictEqual(result.runtime.renderedSurface, submitted)
   assert.strictEqual(result.runtime.renderedSurfaceRevision, 1)

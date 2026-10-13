@@ -2009,15 +2009,19 @@ async function testPartitionPreparationDuringGpuWait() {
 
 async function testReplacementPreparation() {
   const {patch, surface} = require('./terrain_surface_fixture')
+  const {SubmittedTerrain} = require('../../sdk/js/terrain/submitted_terrain')
   const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
   for (const cancel of [null, 'supersede', 'refused', 'refused-loss', 'pause', 'reset', 'loss', 'destroy']) {
     const old = surface([patch(51, lower, undefined, 4), patch(52, upper, undefined, 4)])
     const next = surface([patch(53, lower, undefined, 4), patch(54, upper, undefined, 4)])
-    const gl = new AsyncGl(), receipts = [], local = []
+    const gl = new AsyncGl(), receipts = [], local = [], progress = new SubmittedTerrain()
     const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
       mode: 'height', managedResources: true, geometryCacheBytes: 900,
       urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence),
-      onSurfaceSubmitted: (value, partial) => { if (partial) local.push(value) }
+      onSurfaceSubmitted: (value, partial) => {
+        progress.submit(value, partial)
+        if (partial) local.push(value)
+      }
     })
     const publish = (sequence, value) => renderer.setMeshFrame(Object.assign(frame(), {
       sequence, coverageComplete: true}), value.draws, value.meshResources, old.indices,
@@ -2029,6 +2033,8 @@ async function testReplacementPreparation() {
         gl.complete(); renderer.render(false)
         return receipts.includes(1)
       })
+      const initialProgress = progress.snapshot()
+      assert.strictEqual(initialProgress.meshRevision, 1)
       publish(2, next)
       assert.strictEqual(renderer.candidateMadeProgress(2), false,
         'An admitted candidate was replaceable before its first display change')
@@ -2040,6 +2046,8 @@ async function testReplacementPreparation() {
       assert(plan && plan.groups && renderer.pendingSubmission)
       assert.strictEqual(renderer.candidateMadeProgress(2), false,
         'Queued GPU work was mistaken for a changed display')
+      assert.deepStrictEqual(progress.snapshot(), initialProgress,
+        'Queued uploads fabricated a display-cut receipt')
       const replace = ['supersede', 'refused', 'refused-loss'].includes(cancel)
       if (cancel && !replace) {
         // An admitted native proof must not outlive the owning candidate.
@@ -2060,6 +2068,9 @@ async function testReplacementPreparation() {
         assert(local.some(value => value.meshResources.has(53) && value.meshResources.has(52)),
           'A prepared independent group did not publish after GPU admission')
         assert.deepStrictEqual(receipts, [1])
+        assert.strictEqual(progress.snapshot().meshRevision, initialProgress.meshRevision + 1,
+          'A submitted mixed cut was omitted from terrain progress')
+        assert.strictEqual(progress.snapshot().partialSubmissions, initialProgress.partialSubmissions + 1)
         assert.strictEqual(renderer.candidateMadeProgress(2), true,
           'A submitted independent group did not permit latest-model replacement')
         if (replace) {
@@ -2441,6 +2452,7 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  require('./submitted_terrain_test').testSubmittedTerrain()
   require('./partition_publication_contract')()
   await require('./partition_demand_contract')({Renderer, FakeGl, FakeCanvas, stagePartitionJob, settle})
   await require('./partition_pipeline_contract')({Renderer, FakeGl, FakeCanvas})

@@ -180,6 +180,47 @@ async function main() {
   direct.groups.release()
   assert.strictEqual(store.cache.reservedBytes, 40)
   admission.retain(new Set(), new Map()); direct.close()
+  // Two rejected probes may borrow and release geometry without creating any
+  // capacity. They must not invalidate each other's refusal and spin forever.
+  const refused = fixture(1000), q = refused.r, images = q.textures
+  Object.assign(q, {current: {draws: []}, renderDraws: [], partitionUploads: [],
+    presentation: new ImageryPresentation(), presentedTextures: new Map(), presentationBridges: [],
+    measureDraw: () => ({visible: true}), measureTextureDraw: () => 2,
+    presentationGoal: draw => draw.texture})
+  Object.assign(images, {desired: new Map(), targetDesired: new Map(), currentRoots: new Map(),
+    availableKeys: new Set(), failed: new Set(), requiresResident: () => true,
+    directTargets: true, generation: 1, admissionBlocked: new Set()})
+  const children = [0, 1].map(column => {
+    const tile = {level: 1, matrix: 1, row: 0, column}
+    const group = new Map([[key(tile), tile]])
+    images.desired.set(key(tile), tile); images.targetDesired.set(key(tile), tile)
+    q.renderDraws.push({geometryKey: column, texture: tile})
+    q.geometry.set(column, {key: column, partitions: new Map(), model: {hull: [[0,0],[1,0],[1,1],[0,1]]}}, 10)
+    q.geometryPinnedKeys.add(column)
+    return group
+  })
+  images.resourceGroups = () => children.map(group => ['root', group])
+  for (const group of children) {
+    assert.strictEqual(refused.groups.prepareImagery(group, () => false), 'waiting')
+    await tick()
+  }
+  for (let i = 0; i < 8; ++i) for (const group of children) {
+    assert.strictEqual(refused.groups.prepareImagery(group, () => false), 'blocked',
+      'A failed borrowed-only probe restarted another rejected group')
+  }
+  assert.strictEqual(refused.groups.pricing.groups, 2)
+  // A real limit/eligibility change must still allow a fresh attempt.
+  q.resourceLedger.setLimit(2000)
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting')
+  await tick()
+  assert.strictEqual(refused.groups.pricing.groups, 3)
+  assert.strictEqual(refused.groups.prepareImagery(children[1], () => false), 'waiting')
+  q.resourceLedger.setLimit(3000) // Real change while the second probe is pending.
+  await tick()
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+    'A concurrent external refund was hidden by the probe release')
+  await tick()
+  refused.close()
   console.log('Complete UV groups, shared workspace, independent admission and late cancellation passed')
 }
 

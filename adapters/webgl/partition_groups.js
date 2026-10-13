@@ -44,9 +44,30 @@ class PartitionGroups {
   }
 
   admissionKey() {
+    return this.renderer.resourceLedger.availabilityRevision + ':' + this.admissionContext()
+  }
+
+  admissionContext() {
     const r = this.renderer
-    return [r.resourceLedger.availabilityRevision, r.partitionAdmissionRevision || 0,
+    return [r.partitionAdmissionRevision || 0,
       r.partitionCapacityBytes, r.cameraVersion, r.textures.generation].join(':')
+  }
+
+  refuse(group, name) {
+    const ledger = this.renderer.resourceLedger, stamp = this.admissionKey()
+    const context = this.admissionContext(), bytes = ledger.bytes, leases = ledger.leases.size
+    // A failed probe temporarily borrows live geometry/images. Releasing those
+    // same loans restores the pre-probe state; it does not fund another group.
+    // Preserve only refusals from that exact state. External changes during
+    // pricing, real refunds and changed demand still invalidate them normally.
+    const prior = stamp === group.probeStamp ? Array.from(this.refused)
+      .filter(([, value]) => value === stamp).map(([key]) => key) : []
+    this.release(group)
+    const next = this.admissionKey()
+    if (ledger.bytes === bytes && ledger.leases.size === leases && this.admissionContext() === context) {
+      prior.forEach(key => this.refused.set(key, next))
+    }
+    this.refused.set(name, next)
   }
 
   // Synchronous request admission waits for a bounded asynchronous UV price.
@@ -71,7 +92,7 @@ class PartitionGroups {
     if (draws.some(draw => !r.geometry.entries.has(draw.geometryKey) ||
         draw.imageryTarget && !children.has(key(draw.imageryTarget)) && !store.gpuReady(key(draw.imageryTarget)))) return 'waiting'
     const group = this.current = {rows: new Map(), required: new Set(), pending: new Map(), images: [],
-      releases: [], generation: r.partitionGeneration, demand: false, task: null,
+      releases: [], generation: r.partitionGeneration, demand: false, task: null, probeStamp: this.admissionKey(),
       future: new Map(children), futureName: name, source: store.generation, reserve,
       draws: r.renderDraws, members: imageryMembers(r.renderDraws, children)}
     const imageIds = new Set()
@@ -100,8 +121,8 @@ class PartitionGroups {
       group.task = null
       if (!group.pool || !this.valid(group)) {
         const blocked = this.valid(group)
-        this.release()
-        if (blocked) this.refused.set(name, this.admissionKey())
+        if (blocked) this.refuse(group, name)
+        else this.release(group)
       } else this.refresh()
       this.wakeImagery()
       if (!r.destroyed && !r.paused && !r.contextLost) r.requestResources()

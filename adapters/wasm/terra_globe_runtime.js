@@ -28,6 +28,7 @@ const {partitionGroupPlan} = require('./resident_partition_plan')
 const { TerraWebGlRenderer } = require('../webgl/terra_webgl_renderer')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { MeshReceipts } = require('../../sdk/js/terrain/mesh_receipts')
+const {SubmittedTerrain} = require('../../sdk/js/terrain/submitted_terrain')
 const ground = require('../../sdk/js/terrain/terra_ground')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
@@ -361,6 +362,7 @@ class TerraGlobeRuntime {
     this.meshCapacityBlocked = false
     this.renderedSurface = null
     this.renderedSurfaceRevision = 0
+    this.submittedTerrain = new SubmittedTerrain()
     this.lastError = ''
     this.cameraAnimation = null
     this.cameraRefreshTimer = null
@@ -453,6 +455,7 @@ class TerraGlobeRuntime {
         })
       },
       onSurfaceSubmitted: (surface, partial) => {
+        this.submittedTerrain.submit(surface, partial)
         if (partial) this.meshReceipts.retain(surface.frame.sequence, surface.draws)
       },
       createPartitionPlanTask: this.workerEnabled
@@ -2245,6 +2248,7 @@ class TerraGlobeRuntime {
         this.abi && this.abi.nativeBudget ? {meshBytes: this.abi.nativeBudget.actual} : null) : null,
       resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
+        submitted: this.submittedTerrain.snapshot(),
         meshCapacityBlocked: this.meshCapacityBlocked,
         supersededCandidateCount: this.supersededCandidateCount,
         retiredMeshCount: this.meshFrames.retiredCount,
