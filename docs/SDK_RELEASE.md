@@ -27,6 +27,41 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Transferable projection measurements (2026-10-13)
+
+Worker v20 transports projection regions in a Float64 buffer plus small per-mesh
+metadata. The receiving adapter reconstructs the same exact measurement inputs.
+The retained Worker snapshot is not detached or mutated, and completed plans
+still carry full supporting measurements. Old Worker/host pairs are rejected;
+C ABI20, precision, visibility, terrain topology and resource limits are unchanged.
+
+The fixed 177-mesh, 76,444-region snapshot round-trips exactly. After one warmup,
+Node object cloning takes 193–200ms; packing, ownership transfer and reconstruction
+take 101–119ms combined (about 52–70ms of receiving-side reconstruction). This is
+a fixed-input transport experiment, not navigation or frame-time acceptance.
+Contracts cover actual MessageChannel detachment, retained source independence,
+repeated exports, signed zero/Infinity, optional projective bounds, exact SSE,
+malformed packets and installed Worker/client progressive/final replies.
+Evidence: `viewer_verify_output/scene_admission_20261013/`.
+
+Desktop/service/native/Wasm, source/distributed contracts and planar Web pass
+without compiler warnings. Core remains 548,598 bytes (advisory); Wasm remains
+189,988 bytes. Full Web is still 218/220: oblique preparation now reaches 1.2166px
+in 19.743s and runs 17 motion samples with no blank/missing imagery, but settlement
+times out at 30.009s, idle with no missing targets and 1.3852px under terrain/texture
+limits. Flight settles at 0.9351px in 3.116s; roaming at 1.1471px in 2.545s with
+terrain limitation. Their 18/18 motion samples retain coverage. All 432 keys are
+captured with zero request failures; 31 absence replies are handled. All 24 fixed
+memory samples pass, with equal 27,394,048-byte measured-lap peaks. The complete
+release gate remains failed; subsequent package/site gates are run separately.
+
+An independent trace still ends with terrain-memory work pending. Its frozen
+measurement replay needs 132 target images for 1.2430px, versus 129 at 1.2853px.
+Those images alone cost 46,137,168 bytes; adding the current global support,
+replacement reserve and decode workspace exceeds the 48MiB image allowance.
+The replay does not establish UV/GPU or whole-scene feasibility. Minimum coverage,
+optional prefetch, old display and production workspace still need joint admission.
+
 ## Keyed terrain navigation evidence (2026-10-13)
 
 Web navigation now replays a fixed 1,819-record terrain snapshot by actual CBDAM

@@ -4,6 +4,7 @@ const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
 const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
+const {unpackMeasurements} = require('./measurement_transport')
 let nextGeneration = 1
 
 class TerrainWorkerClient {
@@ -79,6 +80,10 @@ class TerrainWorkerClient {
     }
     const pending = this.pending.get(message.id)
     if (!pending) return
+    if (message.value && message.value.measurements) {
+      try { message.value.measurements = unpackMeasurements(message.value.measurements) }
+      catch (error) { this.crash(error); return }
+    }
     if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision) {
       this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
     }

@@ -14,12 +14,20 @@ selects patches, decodes terrain records, and emits deterministic frame data.
 
 ## Build And Verify
 
-Run from the repository root in WSL:
+Run from the repository root on the current Linux workstation:
 
 ```bash
 bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
+
+The current Worker protocol is v20. Projection measurements cross the Worker
+boundary as transferable Float64 region buffers and small per-mesh metadata.
+The host reconstructs the same exact projection inputs; source meshes and cached
+Worker measurements retain ownership. Partial and completed snapshots use the
+same layout, and older Worker/host pairs are rejected. C ABI20 is unchanged.
+This reduces structured-clone work; it does not relax imagery precision,
+resource admission, or the outstanding industrial navigation acceptance gates.
 
 The build uses `docker/Dockerfile.wasm`, Emscripten 3.1.5, and
 `adapters/wasm/CMakePresets.json`. The verifier builds both native and Wasm

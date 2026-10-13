@@ -82,12 +82,23 @@ adopts its spatial topology and deterministic diamond correspondence in the SDK;
 it does not migrate the desktop runtime onto the new Web scheduler. CBDAM data
 formats and the deployed upstream data services remain unchanged. The unified
 model was introduced in ABI 4. The current C ABI is 20 and the Worker protocol
-is `terra.worker.v16`: immutable mesh preparation, complete boundary groups,
+is `terra.worker.v20`: immutable mesh preparation, complete boundary groups,
 native/JS/GPU credit before production, exact mixed-cut receipts, and prepared
 UV sampling support the current handoff. Revisioned partial visibility changes
 demand without cancelling compatible projection work. Historical increments below describe
 their original versions. Development interfaces are replaced without old-ABI
 compatibility.
+
+Worker v20 moves projection-region payload across the platform boundary in a
+transferred Float64 buffer with per-mesh spans. The Worker retains its immutable
+measurement objects; only a fresh wire allocation is detached. The receiving
+adapter reconstructs the exact UV bounds, triangles, projective coefficients,
+optional numerator bounds and scalar values before publication. Full snapshots
+remain full snapshots, so dropped previews do not remove later supporting data.
+No geometric quantization, changed SSE, or old-protocol compatibility is added.
+The browser still owns measurement reconstruction and display-side SSE work;
+this transport change alone is not complete-scene feasibility or a frame-time
+guarantee.
 
 The frame scheduler receives an opaque physical resource key from the imagery
 adapter. Refinement and coarsening account for deduplicated images, while nodes

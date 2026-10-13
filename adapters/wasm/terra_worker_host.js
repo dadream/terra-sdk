@@ -10,6 +10,7 @@ const { holdMeshes, ownMeshWork } = require('../../sdk/js/resources/mesh_ownersh
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
+const {packMeasurements} = require('./measurement_transport')
 const { WorkerTurn } = require('./worker_turn')
 const { refineMeasurements } = require('./measurement_refinement')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
@@ -761,6 +762,10 @@ function install(scope, options) {
       }
       const progress = Boolean(!message.cancelled && value &&
         (partitionWork(message.type) ? value.pending : message.stream && (value.pending || value.continuation)))
+      // Do not detach or rewrite the host's retained measurements: later
+      // completed plans must still carry their full supporting snapshot.
+      if (value && value.measurements) value = Object.assign({}, value,
+        {measurements: packMeasurements(value.measurements)})
       scope.postMessage({ id: message.id, value, progress, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }, transferList(value))
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
