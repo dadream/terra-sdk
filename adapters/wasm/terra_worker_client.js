@@ -184,6 +184,9 @@ class TerrainWorkerClient {
   createPartitionPlanTask(resourceId, cells) {
     return this.partitionTask({type: 'partition-plan', resourceId, cells})
   }
+  createPartitionGroupPlanTask(rows, onRows) {
+    return this.partitionTask({type: 'partition-group-plan', rows}, value => onRows(value.rows))
+  }
   createMeshPartitionPlanTask(planId, rows, maximumBytes, onRows) {
     return this.partitionTask({type: 'mesh-partition-plan', planId, maximumBytes,
       rows: rows.map(row => ({resourceId: row.draw.resourceId, cells: row.cells}))}, value => onRows(value.rows))

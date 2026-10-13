@@ -122,7 +122,11 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v27, paired with C ABI25. `terra_camera_v3` keeps
+The current Worker protocol is v28, paired with C ABI25. Imagery admission prices
+each complete resident mesh group in one bounded Worker batch. Missing retired
+models use retained host geometry; cancellation awaits the final producer receipt.
+Neither path produces UV arrays before complete-group resource admission.
+`terra_camera_v3` keeps
 the 40-byte layout and replaces the reserved word with an explicit orbit/eye
 model; eye distance is zero and the globe target/height is the eye position.
 The v2 camera type and size export are removed. Projection measurements cross the Worker

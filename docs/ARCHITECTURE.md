@@ -1,5 +1,22 @@
 # Terra SDK Architecture
 
+## Resident imagery group pricing (2026-10-13)
+
+Image admission prices the complete canonical mesh footprint in one Worker RPC.
+`adapters/wasm/resident_partition_plan` snapshots and borrows every resident input
+before yielding, then reuses `PartitionPlanBatch` to compute scalar costs with
+the existing 64-operation/4ms slice limits. Terrain/control work can run between
+slices; no host reply is needed to begin the next mesh. Streamed scalar rows do
+not reserve outputs. Only the complete validated group can fund imagery and UV
+destinations, using the original ledger and workspace limits.
+
+Worker protocol v28 adds this group operation; C ABI25 and Wasm are unchanged.
+Retired/recovered models missing from the Worker are priced in one bounded host
+batch from retained geometry. Cancellation waits for the producer receipt before
+releasing borrowed input; source replacement cancels queued batches too. Pricing
+group/mesh/batch counters are exposed in renderer partition diagnostics.
+This removes per-mesh RPC waits, not exact SSE measurement or GPU completion.
+
 ## Wide-range display depth (2026-10-13)
 
 Projection, CBDAM selection and screen-error measurement keep the existing rigid

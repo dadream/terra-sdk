@@ -24,6 +24,7 @@ const {
   validateRecordPayload
 } = require('../../sdk/js/core/terra_globe_common')
 const {preparedPartitionBytes, createPreparedPartitionBatch} = require('./prepared_partitions')
+const {partitionGroupPlan} = require('./resident_partition_plan')
 const { TerraWebGlRenderer } = require('../webgl/terra_webgl_renderer')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { MeshReceipts } = require('../../sdk/js/terrain/mesh_receipts')
@@ -456,6 +457,10 @@ class TerraGlobeRuntime {
       },
       createPartitionPlanTask: this.workerEnabled
         ? (id, cells, geometry) => partitionTask(true, id, cells, geometry) : null,
+      createPartitionGroupPlanTask: rows => partitionGroupPlan(
+        rows, this.abi.isWorker ? this.abi : null, geometry =>
+          geometry.key === `mesh:${this.abi.generation}:${geometry.resourceId}` &&
+          this.meshFrames.resources.has(geometry.resourceId)),
       createPartitionTask: this.workerEnabled
         ? (id, cells, geometry, maximumBytes) => partitionTask(false, id, cells, geometry, maximumBytes) : null,
       createMeshPartitionPlanTask: (planId, rows, onRows) => {

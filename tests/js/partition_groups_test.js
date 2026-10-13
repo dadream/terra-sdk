@@ -47,6 +47,27 @@ function fixture(limit) {
 }
 
 async function main() {
+  // A complete world group is priced in one batch, but still reserves no
+  // output until every mesh cost has arrived and the entire footprint fits.
+  for (const capacity of [59, 100]) {
+    const batched = fixture(capacity), b = batched.r
+    b.partitionPublication.prepare([...batched.add(1, 'batch'), ...batched.add(2, 'batch')])
+    let finish, calls = 0
+    b.options.createPartitionGroupPlanTask = rows => {
+      ++calls
+      assert.strictEqual(rows.length, 2)
+      return {cancel() {}, promise: new Promise(resolve => { finish = () => resolve(new Map(rows.map(row =>
+        [row.geometry.key, row.cells.map(cell => ({key:cell.key, bytes:12}))]))) })}
+    }
+    batched.groups.prepare()
+    assert.strictEqual(calls, 1, 'The complete group was not submitted in one batch')
+    assert.strictEqual(b.resourceLedger.bytes, 0)
+    finish(); await tick()
+    assert.strictEqual(calls, 1)
+    assert.strictEqual(batched.tasks.length, 0, 'Batch returned to the host for each mesh')
+    assert.strictEqual(b.partitionReservedBytes, capacity === 59 ? 0 : 48)
+    batched.close()
+  }
   // A+C share a world group. Neither its first mesh nor its first cell may
   // consume output bytes when the complete destination cannot fit.
   for (const shared of [false, true]) {

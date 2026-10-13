@@ -27,6 +27,42 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Resident image-group pricing (2026-10-13)
+
+One image replacement group now uses one Worker RPC for all resident mesh costs,
+instead of waiting for the main thread between every mesh. The existing batch
+iterator retains its 64-operation/4ms slices and yields to terrain/control work.
+All immutable group inputs are borrowed before the first yield, so retirement
+cannot invalidate a later row. Explicitly missing or prior-generation inputs use
+retained host models in one cooperative batch. Cancellation waits for the final
+producer receipt; complete-group admission still precedes array/image production.
+
+Worker protocol v28 rejects mismatched hosts. C ABI25, Wasm, SSE targets and
+runtime resource budgets are unchanged. Partition diagnostics report priced
+groups, meshes and batches. This removes per-mesh communication stalls; it does
+not eliminate projection measurement or GPU completion costs. The preceding
+software-GL oblique run settled in 11.840s, with terrain work ending around 3s
+and mean draw receipts around 99ms; those timings do not isolate one bottleneck
+or certify physical-device performance.
+
+Baseline, 29 SDK tests, installed consumers, Wasm/Worker and source/exact-packaged
+contracts passed; Web passed 238/238 and planar Web 26/26, with zero compiler
+warnings. Core size is 617,427 bytes (advisory); Wasm remains 208,833 bytes.
+Flight/oblique/roam retained coverage in 18/18/15 samples with 5/2/7 mesh changes.
+Rapid zoom settled in 948ms, level8 to level2 at 0.75206px. All three memory replay
+lap peaks were 28,835,840 bytes over 24 samples.
+
+Oblique preparation took 15.960s and endpoint settlement 11.755s at 1.24125px,
+still terrain-budget limited. This is close to the previous 11.840s and does not
+demonstrate a material settlement improvement. During settlement 153 mesh prices
+used 103 batches. After terrain finished around 4.1s, incomplete plans still
+changed imagery target counts from 109 to 139 to 160, before reaching a complete
+142-target plan around 10.9s. Mean draw receipt wait was 96.4ms in software GL.
+Further profiling must separate projection/native planning, demand publication
+and GPU waits before changing scheduling again. Full P0–P4 acceptance remains
+open. Evidence: `viewer_verify_output/imagery_group_batch_20261013/`; deploy locally
+on port18766 only.
+
 ## Wide-range depth encoding (2026-10-13)
 
 Far/near ratios above 32768 use logarithmic fragment depth on WebGL2 and on WebGL1

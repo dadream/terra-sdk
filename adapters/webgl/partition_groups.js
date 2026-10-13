@@ -12,6 +12,7 @@ class PartitionGroups {
   constructor(renderer) {
     this.renderer = renderer; this.current = null
     this.refused = new Map(); this.prepared = new Map()
+    this.pricing = {groups: 0, meshes: 0, batches: 0}
   }
 
   valid(group) {
@@ -271,7 +272,7 @@ class PartitionGroups {
   }
 
   async price(group) {
-    const r = this.renderer, keep = []
+    const r = this.renderer, keep = [], rows = []
     let bytes = 0
     for (const [id, row] of group.rows) {
       if (!this.valid(group)) return
@@ -281,10 +282,26 @@ class PartitionGroups {
         return !part && !(r.meshOutputPlan && r.meshOutputPlan.has(id, cell.key))
       })
       if (!missing.length) continue
-      const task = group.task = r.options.createPartitionPlanTask && row.geometry.resourceId
-        ? r.options.createPartitionPlanTask(row.geometry.resourceId, missing, row.geometry)
-        : surface.createPartitionPlanTask(row.geometry.model, missing)
-      const plan = await (task.promise || task.run())
+      rows.push({id, geometry: row.geometry, cells: missing})
+    }
+    this.pricing.groups += 1; this.pricing.meshes += rows.length
+    let costs
+    if (rows.length && r.options.createPartitionGroupPlanTask) {
+      ++this.pricing.batches
+      const task = group.task = r.options.createPartitionGroupPlanTask(rows)
+      costs = await task.promise
+      if (!this.valid(group)) return
+      invariant(costs instanceof Map, 'Invalid partition group output plan')
+    }
+    for (const {id, geometry, cells: missing} of rows) {
+      if (!this.valid(group)) return
+      let plan = costs && costs.get(geometry.key)
+      if (!costs) {
+        const task = group.task = r.options.createPartitionPlanTask && geometry.resourceId
+          ? r.options.createPartitionPlanTask(geometry.resourceId, missing, geometry)
+          : surface.createPartitionPlanTask(geometry.model, missing)
+        plan = await (task.promise || task.run())
+      }
       if (!this.valid(group)) return
       invariant(Array.isArray(plan) && plan.length === missing.length && plan.every((item, i) =>
         item.key === missing[i].key && Number.isSafeInteger(item.bytes) && item.bytes >= 0), 'Invalid partition output plan')

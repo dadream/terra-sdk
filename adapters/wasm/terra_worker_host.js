@@ -14,10 +14,11 @@ const {MeasurementSender} = require('./measurement_transport')
 const {bindMeshModel} = require('./borrowed_mesh')
 const { WorkerTurn } = require('./worker_turn')
 const {createPreparedPartitionBatch} = require('./prepared_partitions')
+const {residentPartitionPlan} = require('./resident_partition_plan')
 const { refineMeasurements } = require('./measurement_refinement')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
-function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-partition-plan'].includes(type) }
+function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-partition-plan', 'partition-group-plan'].includes(type) }
 
 function exportMeasurements(measured) {
   return Array.from(measured, ([resourceId, m]) => ({resourceId,
@@ -361,6 +362,8 @@ class TerrainWorkerHost {
               return resource && resource.model ? {model: resource.model, release: holdMeshes([resource])} : null
             })
           job.releaseMeshes = () => {} // Each child releases its own model/scratch.
+        } else if (message.type === 'partition-group-plan') {
+          job = residentPartitionPlan(message.rows, this.frames.resources)
         } else {
           const resource = this.frames.resources.get(message.resourceId)
           // A started job owns its immutable model across terrain publications.
@@ -376,7 +379,8 @@ class TerrainWorkerHost {
         if (message.type === 'mesh-partition-plan') common.invariant(this.pendingMesh &&
           this.pendingMesh.result.nativePlan.id === message.planId, 'Stale prepared partition batch')
         const result = job.step()
-        if (!result.done) return Object.assign({pending: true}, message.type === 'mesh-partition-plan' ? result.value : null)
+        if (!result.done) return Object.assign({pending: true},
+          ['mesh-partition-plan', 'partition-group-plan'].includes(message.type) ? result.value : null)
         this.partitionJobs.delete(message.id)
         job.releaseMeshes()
         return result.value

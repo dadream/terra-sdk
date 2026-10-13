@@ -148,6 +148,7 @@ function rendererStats(renderer, exactTimings) {
         submitted: replacement.committed.size
       } : null,
       partitions: {
+        pricing: Object.assign({}, renderer.partitionGroups.pricing),
         preparedGroups: renderer.partitionGroups.prepared.size,
         queuedCells: renderer.partitionQueue.reduce((n, job) => n + job.cells.length, 0),
         oldestQueuedMs: renderer.partitionQueue.reduce((n, job) => job.cells.reduce((age, cell) =>

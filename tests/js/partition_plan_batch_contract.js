@@ -4,6 +4,7 @@ const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 
 module.exports = async function verifyPartitionBatch() {
+  await require('./resident_partition_plan_contract')()
   let operations = 0, holds = 0, released = 0
   const rows = [1,2,3].map(resourceId => ({draw: {resourceId}}))
   const create = row => {
