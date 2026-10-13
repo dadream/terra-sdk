@@ -27,6 +27,66 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Funded navigation query continuation (2026-10-14)
+
+Enabled globe navigation reserves one reusable default query workspace before
+rendering/detail production. Network priority alone previously could not prevent
+resident imagery from consuming the space required to begin the query. The quote
+uses the same native/input/copy/export accounting as actual jobs: 3,068,984 bytes
+at patch dimension64, within the unchanged global total. Serial default queries
+borrow the funded credit; exceptional larger requests admit only the extra bytes
+and return to the default footprint after completion. Far views/pause retain the
+reserve; source replacement/destroy retire it with receipt-owned active loans.
+Planar/disabled navigation has no mandatory reservation. Insufficient total
+capacity remains an explicit failure, and resource admission does not promise
+source precision or data availability.
+
+Tests cover two default queries when displayed images occupy every remaining
+byte, no double charging, larger jobs, late input/native receipts, teardown and
+source replacement. The original runtime fails the funded-start assertion. A
+separate reproduced race allowed an old query's delayed Wasm submission receipt
+to populate the replacement source's record cache. Query identity is now checked
+after submission before caching the response. Original/refined behavior is one
+stale record versus none. Diagnostics distinguish required, funded and unused
+progress bytes; active query ownership is a subset, not an extra charge.
+
+This establishes query admission progress. Terrain-group progress and adaptive
+steady imagery shares still require their own allocation policy; no full P0–P4
+claim is made. Evidence: `viewer_verify_output/query_reserve_20261014/`.
+
+The first Web run stopped at check18 on the obsolete assertion that completion
+leaves no height-query lease. Its report shows zero active/queued/input/loan
+ownership and the full 3,068,984-byte reserve returned. The updated contract
+requires those zeros plus an exact default reserved balance and no resident or
+retired query loan; result and camera assertions remain. Preserve the first
+failure at `web_before_reserve_contract/failed-report.json`. Precision and
+settlement thresholds are unchanged.
+The next run stopped at check69: independent memory reconciliation omitted
+unused query reserves and differed by exactly 3,068,984 bytes. It now sums active
+loans and unused progress credit as disjoint amounts; equality with the ledger
+and the global ceiling remain strict. Preserve that report separately at
+`web_before_accounting_contract/failed-report.json`.
+
+Final engineering validation passed baseline, 29 SDK tests, installed consumers,
+Wasm/Worker, source/compressed contracts, complete release gates, Web250/250 and
+planar26/26, with zero compiler warnings. Both early failures remain recorded.
+Ordinary flight/oblique/roam had 18/17/18 samples, 5/2/11 mesh changes and no
+sampled blank/missing coverage. Imagery reached 0.93515/1.24309/1.14708px, while
+oblique/roam terrain remained budget-limited. Oblique preparation/stabilization
+was 11.677/7.777s. Weak-network oblique remained at 1.45842px, preserving the
+strict 30s precision timeout and capacity-limited classification. Rapid zoom
+recovered in 1,315ms (level8→2). These observations are worse than the preceding
+run's counterparts, not a texture-performance improvement. The reserve reduces
+immediately available space; motion workload/timing are not fixed, so its impact
+still needs isolated evaluation alongside terrain/imagery allocation.
+
+Network replay had 39 transient 503s, 37 successful retries and 382 reordered
+responses; teardown left no jobs or timers. The idle query pool had its full
+3,068,984-byte reserve returned and no active/queued/borrowed job. All three heap
+lap peaks were 27,852,800 bytes over 24 samples. Core 623,520 bytes is advisory;
+Wasm 209,225 bytes and ABI25/Worker v28 remain unchanged. Deploy only local port18766;
+full P0–P4 remains incomplete.
+
 ## Transfer owned production credit into complete groups (2026-10-14)
 
 An imagery workspace may retain an idle parallel-input envelope while pending
@@ -1656,7 +1716,7 @@ invalidations now all correspond to retired mesh pins; demand changes can still
 invalidate other groups. Shared resources remain almost full and image inputs
 still wait. This fixes one demonstrated cause, not industrial acceptance or
 joint resource feasibility. Evidence is under
-`viewer_verify_output/uv_pricing_20261013/`; only local18766 is updated.
+`viewer_verify_output/uv_pricing_20261013/`; only local port18766 is updated.
 
 ## Compatibility Policy
 
@@ -3072,7 +3132,7 @@ native/Wasm parity and reproducibility pass (`package-policy.log`); Wasm remains
 Flight/roam finish at target quality; oblique still times out at the unchanged
 30s preparation deadline. This is an engineering increment, not an accepted
 industrial SDK release. Evidence, deployment and cleanup are recorded under
-`viewer_verify_output/partition_groups_20261012/`; only local18766 is updated.
+`viewer_verify_output/partition_groups_20261012/`; only local port18766 is updated.
 
 ### Price imagery candidates before publishing request demand (2026-10-12)
 

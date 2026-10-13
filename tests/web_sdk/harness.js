@@ -1067,7 +1067,10 @@
     const {state, framebuffer} = snapshot
     const memory = state.resourceMemory, resources = state.renderer
     const accounted = state.terrain.bytes + state.terrain.reservedBytes +
-      state.terrainQueries.ownedBytes + state.terrainQueries.regions.bytes + state.terrainQueries.regions.reservedBytes +
+      // Active loans plus unused protected credit are disjoint, including
+      // a retiring old-source query while the replacement owns a new reserve.
+      state.terrainQueries.ownedBytes + state.terrainQueries.progressAvailableBytes +
+      state.terrainQueries.regions.bytes + state.terrainQueries.regions.reservedBytes +
       resources.geometry.bytes + resources.geometry.reservedBytes +
       resources.textures.bytes + resources.textures.reservedBytes +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
@@ -1293,12 +1296,18 @@
     const heightView = JSON.stringify(viewer.camera.getView())
     const independentHeight = await viewer.queryTerrain([-122.42, 37.77], {
       sampleSpacingMeters: 1e8, timeoutMs: 15000})
+    const queryOwnership = runtime.heightQueries.stats()
+    const queryPool = runtime.resourceLedger.stats().owners['height-query']
     check('independent_height_query', independentHeight.status === 'ready' &&
       independentHeight.source === 'cbdam-query' && independentHeight.level === 0 &&
       independentHeight.verticalAccuracyMeters === null && Number.isFinite(independentHeight.heightMeters) &&
       JSON.stringify(viewer.camera.getView()) === heightView &&
-      !Array.from(runtime.resourceLedger.leases).some(value => value.owner === 'height-query'),
-      JSON.stringify(independentHeight))
+      queryOwnership.active === 0 && queryOwnership.queued === 0 && queryOwnership.ownedBytes === 0 &&
+      queryOwnership.requests === 0 && queryOwnership.progressRequiredBytes > 0 &&
+      queryOwnership.progressAvailableBytes === queryOwnership.progressRequiredBytes &&
+      queryOwnership.progressBytes === queryOwnership.progressRequiredBytes && queryPool &&
+      queryPool.reserved === queryOwnership.progressRequiredBytes && !queryPool.resident && !queryPool.retired,
+      JSON.stringify({result: independentHeight, ownership: queryOwnership, pool: queryPool}))
     const nearbyHeight = await viewer.queryTerrain([-122.421, 37.771], {
       sampleSpacingMeters: 1e8, timeoutMs: 15000})
     check('independent_height_region_reuse', nearbyHeight.cacheHit && nearbyHeight.status === 'ready' &&

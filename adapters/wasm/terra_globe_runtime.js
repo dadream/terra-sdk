@@ -423,6 +423,8 @@ class TerraGlobeRuntime {
       (this.options.workerFactory || typeof Worker !== 'undefined'))
     const rawManifest = this.options.manifest || await this.fetchManifest()
     this.manifest = this.validateRuntimeManifest(rawManifest)
+    if (this.manifest.transform === 'cylindrical' && this.groundDemands.options.enabled)
+      this.heightQueries.reserveProgress()
     const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
     this.budget = deriveFrameBudget(viewport, {}, this.frameQuality)
     this.budget.maximumResourceBytes = this.resourceLedger.maximumBytes

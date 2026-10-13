@@ -49,6 +49,24 @@ regions, never copied as a height at a different position. Far views, pause,
 Worker replacement and destroy cancel demand. Existing query transport, caches
 and shared resource budgets also govern automatic requests.
 
+An enabled globe navigation policy funds one reusable default query workspace
+before rendering/detail production starts. Its quote includes native query
+capacity, both input slots, Worker/host copies and region export (3,068,984 bytes
+for patch dimension 64). These bytes are reserved inside `maximumResourceBytes`;
+they do not enlarge the total. Completed/cancelled queries return credit only
+after producer receipts, so later default queries do not compete with resident
+imagery for the same workspace. Far views and pause retain the reserve; source
+replacement and destroy retire it. Planar or disabled navigation has no mandatory
+reserve. Explicit larger queries must admit their extra bytes and refund them
+when finished. A total too small to fund the reserve still reports query capacity
+failure; neither data availability nor a successful high-precision result is
+promised by resource admission.
+
+`terrainQueries.progressRequiredBytes` is the default quote, `progressBytes` is
+the funded pool including an active loan, and `progressAvailableBytes` is its
+unused part. `ownedBytes` is the active query's loan, not an additional allocation
+to sum with the pool. Global ownership remains in `resourceMemory`.
+
 `viewer.camera.getTerrainState()` exposes independent eye/front status, source
 sample spacing, limitations and unknown vertical accuracy. Failed requests park;
 `viewer.camera.retryTerrain()` retries explicitly. Capacity release wakes a

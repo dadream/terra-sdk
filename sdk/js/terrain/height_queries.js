@@ -1,10 +1,20 @@
 const {finiteNumber, invariant, patchKeyString, joinServiceUrl, replaceTemplate,
   validateRecordPayload} = require('../core/terra_globe_common')
 const {HeightRegions} = require('./height_regions')
+const {ResourceWorkspace} = require('../resources/resource_workspace')
 
 const error = (code, message) => Object.assign(new Error(message), {code})
 const reasonNames = [[1, 'no-data'], [2, 'request-failed'], [4, 'source-level'],
   [8, 'resource-budget'], [16, 'invalid-data']]
+
+const defaultQueryBytes = manifest => Math.max(2 * 1024 * 1024, manifest.patchDimension ** 2 * 128)
+function queryFootprint(manifest, maximumBytes) {
+  const n = manifest.patchDimension + 1, ingressBytes = n * n * 16 + 4096
+  // Two host responses, Worker clones, Native encoded buffers and region
+  // export. The same quote funds both a default progress reserve and each job.
+  const regionBytes = n * (n + 1) / 2 * 4 + 104
+  return {ingressBytes, totalBytes: maximumBytes + 512 * 1024 + 6 * ingressBytes + 2 * regionBytes}
+}
 
 function queryOptions(u, v, options = {}) {
   const value = {u: finiteNumber(u, 'Query U'), v: finiteNumber(v, 'Query V'),
@@ -30,6 +40,27 @@ class HeightQueries {
     this.runtime = runtime; this.queue = []; this.active = null; this.next = 0
     this.absences = new Set()
     this.regions = new HeightRegions(runtime.resourceLedger)
+    this.progress = null
+  }
+
+  // Navigation establishes this before display/detail production. A serial
+  // default query then consumes owned credit, even when other pools are full.
+  // This reserve is part of the existing ledger total, not extra headroom.
+  reserveProgress() {
+    const runtime = this.runtime
+    if (this.progress && (this.progress.manifest !== runtime.manifest || this.progress.origin !== runtime.serviceOrigin)) {
+      this.progress.workspace.retire(); this.progress = null
+    }
+    if (!this.progress) this.progress = {manifest: runtime.manifest, origin: runtime.serviceOrigin,
+      bytes: queryFootprint(runtime.manifest, defaultQueryBytes(runtime.manifest)).totalBytes,
+      workspace: new ResourceWorkspace('height-query')}
+    const {workspace, bytes} = this.progress
+    const missing = Math.max(0, bytes - workspace.bytes)
+    if (!missing) return true
+    const credit = runtime.resourceLedger.reserve('height-query', missing)
+    if (!credit) return false
+    workspace.accept(credit)
+    return true
   }
 
   prepare(u, v, options = {}) {
@@ -39,13 +70,14 @@ class HeightQueries {
     if (this.manifest !== runtime.manifest || this.origin !== runtime.serviceOrigin) {
       this.manifest = runtime.manifest; this.origin = runtime.serviceOrigin
       this.absences.clear(); this.regions.clear()
+      if (this.progress) this.reserveProgress()
     }
     const globe = runtime.manifest.transform === 'cylindrical'
     invariant(u >= (globe ? -180 : runtime.manifest.minimumU) && u <= (globe ? 180 : runtime.manifest.maximumU) &&
       v >= (globe ? -90 : runtime.manifest.minimumV) && v <= (globe ? 90 : runtime.manifest.maximumV),
     'Terrain query outside dataset coordinates')
     if (options.maximumBytes === undefined)
-      value.maximumBytes = Math.max(value.maximumBytes, runtime.manifest.patchDimension ** 2 * 128)
+      value.maximumBytes = defaultQueryBytes(runtime.manifest)
     value.maximumLevel = Math.min(value.maximumLevel,
       runtime.manifest.maximumDataLevel === undefined ? 39 : runtime.manifest.maximumDataLevel)
     return value
@@ -97,7 +129,11 @@ class HeightQueries {
     if (this.active) this.cancel(this.active, cause)
     for (const job of this.queue.slice()) this.cancel(job, cause)
   }
-  destroy() { this.cancelAll(); this.regions.clear(); this.absences.clear() }
+  destroy() {
+    this.cancelAll(); this.regions.clear(); this.absences.clear()
+    if (this.progress) this.progress.workspace.retire()
+    this.progress = null
+  }
 
   check(job) {
     if (job.cancelled) throw job.cancelled
@@ -133,19 +169,29 @@ class HeightQueries {
   async run(job) {
     const runtime = this.runtime, abi = job.abi
     const n = runtime.manifest.patchDimension + 1
-    job.ingressBytes = n * n * 16 + 4096
-    // Two host responses + Worker clones + Native encoded buffers. A response
-    // shared with rendering is conservatively funded again for the query loan.
-    const regionBytes = n * (n + 1) / 2 * 4 + 104
-    const totalBytes = job.options.maximumBytes + 512 * 1024 + 6 * job.ingressBytes + 2 * regionBytes
+    const {ingressBytes, totalBytes} = queryFootprint(job.manifest, job.options.maximumBytes)
+    job.ingressBytes = ingressBytes
+    const progress = this.progress
+    const acquire = () => {
+      if (!progress) return runtime.resourceLedger.reserve('height-query', totalBytes)
+      const workspace = progress.workspace
+      if (workspace.retired) return null
+      const missing = Math.max(0, totalBytes - workspace.availableBytes)
+      if (missing) {
+        const extra = runtime.resourceLedger.reserve('height-query', missing)
+        if (!extra) return null
+        workspace.accept(extra)
+      }
+      return workspace.take(totalBytes)
+    }
     let credit, id
     try {
       this.check(job)
       const cached = this.regions.sample(job.options, job.manifest)
       if (cached) return cached
-      credit = runtime.resourceLedger.reserve('height-query', totalBytes)
+      credit = acquire()
       if (!credit) { await runtime.resourceLedger.reclamation.pending; this.check(job)
-        credit = runtime.resourceLedger.reserve('height-query', totalBytes) }
+        credit = acquire() }
       if (!credit) throw error('terrain_query_capacity', 'Terrain query resources are occupied')
       job.credit = credit
       this.check(job)
@@ -197,7 +243,10 @@ class HeightQueries {
       await Promise.allSettled(Array.from(job.inputs.values()))
       await Promise.allSettled(Array.from(job.producers))
       try { if (id && !abi.destroyed) await abi.endHeightQuery(id) }
-      finally { if (credit) credit.release() }
+      finally {
+        if (credit) credit.release()
+        if (progress) progress.workspace.trim(progress.bytes)
+      }
     }
   }
 
@@ -245,6 +294,7 @@ class HeightQueries {
         }
         const bytes = validateRecordPayload(response.data, response.header)
         await submit(bytes)
+        this.check(job)
         const reservation = runtime.recordCache.reserve(key, bytes.byteLength)
         if (reservation) { try { reservation.commit(bytes.slice()) } finally { reservation.cancel() } }
         return
@@ -262,6 +312,9 @@ class HeightQueries {
 
   stats() { return {active: this.active ? 1 : 0, queued: this.queue.length,
     ownedBytes: this.active && this.active.credit ? this.active.credit.bytes : 0,
+    progressBytes: this.progress ? this.progress.workspace.bytes : 0,
+    progressAvailableBytes: this.progress ? this.progress.workspace.availableBytes : 0,
+    progressRequiredBytes: this.progress ? this.progress.bytes : 0,
     requests: this.active ? this.active.inputs.size : 0, regions: this.regions.stats()} }
 }
 

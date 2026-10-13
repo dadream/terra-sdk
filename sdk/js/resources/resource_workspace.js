@@ -60,6 +60,7 @@ class ResourceWorkspace {
     this.children.add(lease)
     let closed = false
     return {
+      get bytes() { return closed ? 0 : lease.bytes },
       mark: phase => lease.mark(this.retired ? 'retired' : phase),
       resize: size => {
         if (!Number.isSafeInteger(size) || size < 0) throw new Error('Invalid workspace allocation')
@@ -82,11 +83,14 @@ class ResourceWorkspace {
     }
   }
 
-  trim() {
+  trim(requiredBytes = 0) {
+    if (!Number.isSafeInteger(requiredBytes) || requiredBytes < 0) throw new Error('Invalid workspace requirement')
     if (!this.credit) return
-    this.bytes -= this.credit.bytes
-    this.credit.release()
-    this.credit = null
+    const bytes = Math.min(this.availableBytes, Math.max(0, this.bytes - requiredBytes))
+    if (!bytes && requiredBytes) return
+    this.bytes -= bytes
+    if (bytes === this.credit.bytes) { this.credit.release(); this.credit = null }
+    else this.credit.split(bytes).release()
     this.changed()
   }
 

@@ -327,6 +327,9 @@ async function testResourceBudgetOwnership() {
       assert.strictEqual(runtime.resourceLedger.maximumBytes, limit)
       assert.strictEqual(renderer.options.resourceLedger, runtime.resourceLedger)
       assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
+      const queries = runtime.heightQueries.stats()
+      assert(queries.progressRequiredBytes > 0 && queries.progressBytes === queries.progressRequiredBytes,
+        'Navigation started without a funded query continuation reserve')
       assert.strictEqual(renderer.options.additionalResourceBytes, undefined,
         'Renderer still owns the total via a record-cache allowance')
       runtime.resize({width: 1600, height: 900, devicePixelRatio: 2})
@@ -345,6 +348,13 @@ async function testResourceBudgetOwnership() {
     assert.throws(() => new runtimeModule.TerraGlobeRuntime({canvas: canvas(), maximumResourceBytes: value}),
       /positive safe integer/)
   }
+  const abi = new FakeAbi()
+  abi.getRequests = () => []
+  const {runtime} = await createRuntime({abi, terrainNavigation: {enabled: false}})
+  assert.strictEqual(runtime.heightQueries.stats().progressBytes, 0,
+    'Disabled navigation retained a mandatory query reserve')
+  runtime.destroy()
+  assert.strictEqual(runtime.resourceLedger.bytes, 0)
 }
 
 async function testSuccessfulLoadAndControls() {

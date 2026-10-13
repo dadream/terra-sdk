@@ -27,8 +27,8 @@ const response = () => {
 const region = () => ({dimension: 64, geometrySpacingMeters: 25, heightScale: 1,
   corners: [-134217728, 0, -134217728, -134217728, 268435456, -134217728, -134217728, 0, 134217728],
   heights: new Int32Array(2145).fill(123)})
-async function completeInputs(f) {
-  for (let i = 0; i < 3; ++i) {
+async function completeInputs(f, offset = 0) {
+  for (let i = offset; i < offset + 3; ++i) {
     for (let spin = 0; spin < 50 && f.started.length <= i; ++spin) await tick()
     f.started[i].resolve(response())
     for (let spin = 0; spin < 50 && f.submits.length <= i; ++spin) await tick()
@@ -119,6 +119,95 @@ function fixture() {
 
 async function main() {
   await sharedTransport()
+
+  // A default navigation query keeps a funded serial path even when pinned
+  // imagery occupies every remaining byte. Completion returns the same credit
+  // to the next query, instead of racing image admission for a fresh reserve.
+  const protectedQuery = fixture()
+  let imagery
+  try {
+    assert(protectedQuery.queries.reserveProgress())
+    const memory = protectedQuery.runtime.resourceLedger
+    const initial = protectedQuery.queries.stats(), required = initial.progressRequiredBytes
+    assert.strictEqual(initial.progressBytes, required)
+    assert.strictEqual(initial.progressAvailableBytes, required)
+    assert(required > 2 * 1024 * 1024, 'Progress quote omitted query input/export workspace')
+    memory.setLimit(required + 20)
+    imagery = memory.reserve('displayed-imagery', 20)
+    assert(imagery)
+    assert.strictEqual(memory.reserve('detail', 1), null)
+    for (let i = 0; i < 2; ++i) {
+      const result = protectedQuery.queries.query(116 + i, 40)
+      await completeInputs(protectedQuery, i * 3)
+      assert.strictEqual((await result).status, 'ready')
+      await tick()
+      const state = protectedQuery.queries.stats()
+      assert.strictEqual(state.progressBytes, required)
+      assert.strictEqual(state.progressAvailableBytes, required)
+      assert.strictEqual(state.ownedBytes, 0)
+      assert.strictEqual(memory.bytes, memory.maximumBytes, 'Funded query charged a second envelope or lost its reserve')
+      assert.strictEqual(memory.reserve('detail', 1), null)
+    }
+    assert.strictEqual(memory.highWaterBytes, memory.maximumBytes)
+  } finally { if (imagery) imagery.release(); await protectedQuery.close() }
+
+  // An explicit larger query may borrow spare global space. Only its default
+  // continuation reserve survives; a source change/destroy cannot refund a
+  // still-running input or native submission to another module.
+  const larger = fixture()
+  try {
+    assert(larger.queries.reserveProgress())
+    const original = larger.queries.stats().progressBytes
+    const pending = larger.queries.query(116, 40, {maximumBytes: 4 * 1024 * 1024})
+    await completeInputs(larger)
+    await pending; await tick()
+    assert.strictEqual(larger.queries.stats().progressBytes, original,
+      'An exceptional query permanently enlarged the navigation reserve')
+    const controller = new TestAbortController()
+    larger.runtime.recordCache.clear()
+    const delayed = larger.queries.query(0, 0, {signal: controller.signal})
+    const rejected = assert.rejects(delayed, cause => cause.code === 'terrain_query_cancelled')
+    for (let i = 0; i < 20 && larger.started.length < 5; ++i) await tick()
+    larger.started[3].resolve(response())
+    for (let i = 0; i < 20 && larger.submits.length < 4; ++i) await tick()
+    larger.queries.destroy()
+    assert(larger.runtime.resourceLedger.stats().retiredBytes >= original,
+      'Destroy refunded the protected query before its input/native receipts')
+    larger.submits[3].resolve(); await rejected; await tick()
+    assert.strictEqual(larger.queries.stats().progressBytes, 0)
+    assert(!Array.from(larger.runtime.resourceLedger.leases).some(v => v.owner === 'height-query'))
+  } finally { await larger.close() }
+
+  const insufficient = fixture()
+  try {
+    insufficient.runtime.resourceLedger.setLimit(16)
+    assert.strictEqual(insufficient.queries.reserveProgress(), false)
+    assert.strictEqual(insufficient.queries.stats().progressBytes, 0)
+    await assert.rejects(insufficient.queries.query(0, 0), cause => cause.code === 'terrain_query_capacity')
+    assert.strictEqual(insufficient.started.length, 0)
+  } finally { await insufficient.close() }
+
+  const replaced = fixture()
+  try {
+    assert(replaced.queries.reserveProgress())
+    const oldProgress = replaced.queries.progress
+    const pending = replaced.queries.query(116, 40)
+    const rejected = assert.rejects(pending, cause => cause.code === 'terrain_query_cancelled')
+    for (let i = 0; i < 20 && replaced.started.length < 2; ++i) await tick()
+    replaced.started[0].resolve(response())
+    for (let i = 0; i < 20 && !replaced.submits.length; ++i) await tick()
+    replaced.runtime.manifest = Object.assign({}, replaced.runtime.manifest)
+    replaced.runtime.serviceOrigin = 'http://replacement.invalid'
+    assert(replaced.queries.reserveProgress())
+    assert(oldProgress.workspace.retired)
+    assert.strictEqual(oldProgress.workspace.bytes, oldProgress.bytes,
+      'Replacing the source refunded an in-flight native query')
+    replaced.submits[0].resolve(); await rejected; await tick()
+    assert.strictEqual(oldProgress.workspace.bytes, 0)
+    assert.strictEqual(replaced.queries.stats().progressAvailableBytes, replaced.queries.stats().progressRequiredBytes)
+    assert.strictEqual(replaced.runtime.recordCache.entries.size, 0,
+      'An old query published a late record into the replacement source cache')
+  } finally { await replaced.close() }
   const f = fixture()
   try {
     const result = f.queries.query(116, 40)
