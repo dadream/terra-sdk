@@ -27,6 +27,49 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Bounded terrain UV batches, Worker v24 (2026-10-13)
+
+Terrain cost preparation sends one ordered batch of missing mesh/cell prices.
+The portable task applies a shared 64-step/4ms slice across children and owns only
+the current row's model or Native scratch. Worker scheduling resumes it without
+a host request per mesh. Completed scalar costs stream to admission; a failed
+lower-bound check stops work and waits for cancellation acknowledgement before
+refund/retry. Known costs survive retries and local-group selection. Scratch is
+credited once at the largest row's size. Callback failure also awaits cleanup.
+Resident models retain their cost cache; missing models use Native sampling.
+The replaced single-mesh preparation RPC is removed. C ABI22 is unchanged.
+
+Contracts cover bounded nested work, one active input, exact resident/sampled
+costs, cancellation/retirement, callback failure, stale/duplicate membership,
+insufficient scratch, index bootstrap and real-Wasm batch ordering. Desktop,
+service, Native/Wasm, source/distributed contracts and planar Web (26/26) pass;
+compiler warnings are zero. Core size is 560,165 bytes (advisory); Wasm remains
+192,735 bytes with SHA-256
+`7e3e12935a989a5cbd3e0f1b4cf18a26cd3c32b392ecfa251134d7aa38ed4775`.
+
+Full Web still fails 218/220: `navigation_oblique_complete` and the enclosing
+`harness_complete`. Flight settles in 3.199s at 0.93515px and roam in 2.194s at
+1.14708px. Oblique prepares in 16.893s at 1.21660px, then fails settlement after
+30.006s at 1.26751px against the unchanged 1.25px target. All 137 selected images
+are ready and work is idle; terrain/texture capacity still limits quality.
+The 18/15/17 flight/roam/oblique movement samples have no blank/missing imagery,
+but oblique has one publication and zero mesh changes. This is not industrial
+navigation acceptance, and differing cuts prevent causal timing comparisons.
+
+At oblique movement 1.804s, candidate 67 has admitted 192 meshes after pricing
+64 (56 resident, 8 sampled), using six batches/30 slices including scratch-related
+rechecks. UV known cost is 305,406 bytes and producer payload 3,517,800 bytes.
+Prepared view 136 trails desired 199; presented view remains 100. There are 258
+queued cells, oldest 0.956s, plus an upload. Removing per-mesh round trips does
+not finish the partition/upload/publication chain. The endpoint shared ledger is
+83,413,576/92,274,688 bytes; 26,031,720 Native height bytes are counted separately.
+Whole-scene allocation, bounded complete replacement work and independent height/
+navigation demands remain open. The offline fixture serves 383 unique requested
+keys, 33 absence responses and no missing captures. All 24 heap samples complete;
+the two measured lap peaks are both 27,983,872 bytes. Evidence is under
+`viewer_verify_output/batch_uv_20261013/`. Local 18766 is the only deployment
+target; full release and P0–P4 remain incomplete.
+
 ## Resident geometry cost reuse (2026-10-13)
 
 Terrain preparation reuses an existing immutable geometry model and its partition

@@ -178,19 +178,34 @@ class TerrainWorkerClient {
   createPartitionPlanTask(resourceId, cells) {
     return this.partitionTask({type: 'partition-plan', resourceId, cells})
   }
-  createPreparedPartitionTask(planId, draw, cells, indices, maximumBytes) {
-    return this.partitionTask({type: 'prepared-partition-plan', planId,
-      resourceId: draw.resourceId, cells, maximumBytes})
+  createMeshPartitionPlanTask(planId, rows, maximumBytes, onRows) {
+    return this.partitionTask({type: 'mesh-partition-plan', planId, maximumBytes,
+      rows: rows.map(row => ({resourceId: row.draw.resourceId, cells: row.cells}))}, value => onRows(value.rows))
   }
-  partitionTask(message) {
+  partitionTask(message, onProgress) {
     const id = this.nextId
-    let cancelled = false
-    const promise = this.send(message)
-      .then(result => cancelled || result && result.superseded ? null : result)
-    return {promise, cancel: () => {
+    let cancelled = false, failure
+    const cancel = () => {
       cancelled = true
-      if (!this.destroyed && this.pending.has(id)) this.worker.postMessage({type: 'cancel-partition', id})
-    }}
+      if (!this.destroyed && this.pending.has(id)) {
+        try { this.worker.postMessage({type: 'cancel-partition', id}) }
+        catch (error) { this.crash(error) }
+      }
+    }
+    const progress = value => {
+      if (!cancelled && onProgress) {
+        try { if (onProgress(value) === false) cancel() }
+        catch (error) { failure = error; cancel() }
+      }
+    }
+    const promise = this.send(message, [], progress).then(result => {
+      if (!(result && result.superseded)) progress(result)
+      if (failure) throw failure
+      return cancelled || result && result.superseded ? null : result
+    })
+    // A callback failure waits for the cancellation receipt too. The caller
+    // must not refund work credit while the producer still owns its input.
+    return {promise, cancel}
   }
 
   planImagery(sequence, imagery, onProgress) {

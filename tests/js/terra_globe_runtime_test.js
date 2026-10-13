@@ -878,8 +878,9 @@ async function testHandoffPlanLifetime() {
       renderer.partitionBytes = renderer.partitionReservedBytes = renderer.partitionCpuBytes = 0
       renderer.prunePartitions = () => {}
       renderer.partitionCell = draw => ({key: key(draw.texture)})
-      options.createPreparedPartitionTask = (id, draw, cells) => ({
-        promise: Promise.resolve(cells.map(cell => ({key: cell.key, bytes: 66}))), cancel() {}})
+      options.createMeshPartitionPlanTask = (id, rows, onRows) =>
+        require('./reference/mesh_cost_batch')(rows, onRows,
+          row => row.cells.map(cell => ({key: cell.key, bytes: 66})))
       renderer.prepareMeshOutputs = packet => {
         const plan = new MeshOutputPlan(renderer, packet, draw => `mesh:${draw.resourceId}`)
         renderer.meshOutputPlan = plan; plans.push(plan)

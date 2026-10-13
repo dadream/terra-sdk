@@ -1712,7 +1712,7 @@ class TerraWebGlRenderer {
   renderOverlays(projectionView, cameraPosition) { return renderOverlays(this, projectionView, cameraPosition) }
 
   prepareMeshOutputs(packet) {
-    if (!this.options.createPreparedPartitionTask || this.mode !== 'texture' || !this.displaySurface ||
+    if (!this.options.createMeshPartitionPlanTask || this.mode !== 'texture' || !this.displaySurface ||
         !this.presentation.cells.size) return null
     const shown = new Set(this.displaySurface.current.draws.map(geometryKey))
     if (packet.draws.every(draw => shown.has(geometryKey(draw)))) return null

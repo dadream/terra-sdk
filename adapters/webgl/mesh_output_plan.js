@@ -1,7 +1,6 @@
 const {textureKeyString: key, invariant} = require('../../sdk/js/core/terra_globe_common')
 const {parentTextureTile, descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
-const {createPartitionPlanTask} = require('../../sdk/js/terrain/terra_surface_plan')
 
 // One terrain publication inherits a fixed spatial imagery cut. Later imagery
 // goals cannot enlarge its prerequisites while its meshes are being produced.
@@ -78,10 +77,11 @@ class MeshOutputPlan {
     const r = this.renderer, rows = new Map()
     const stats = r.meshPreparationStats || (r.meshPreparationStats = {
       attempts: 0, refusedBeforePricing: 0, refusedAfterPricing: 0, pricedMeshes: 0, pricedCells: 0,
-      residentMeshes: 0, sampledMeshes: 0})
+      residentMeshes: 0, sampledMeshes: 0, batches: 0, progressSlices: 0})
     const current = this.attempt = stats.last = {planId: this.planId,
       meshes: new Set(packet.draws.map(this.geometryKey)).size,
-      producerBytes, knownPartitionBytes: 0, pricedMeshes: 0, residentMeshes: 0, sampledMeshes: 0, state: 'checking'}
+      producerBytes, knownPartitionBytes: 0, pricedMeshes: 0, residentMeshes: 0, sampledMeshes: 0,
+      batches: 0, progressSlices: 0, state: 'checking'}
     ++stats.attempts
     for (const draw of this.draws(packet.draws)) {
       if (!draw.imageryClipCell) continue
@@ -90,18 +90,18 @@ class MeshOutputPlan {
     }
     this.required = rows
     const requests = new Map(packet.draws.map(draw => [this.geometryKey(draw), draw.vertexCount * 20]))
+    const check = () => {
+      if (!this.valid()) return false
+      const {bytes, reused} = this.requirements(true)
+      current.knownPartitionBytes = bytes
+      // Unpriced cells contribute zero: this is only a rejection lower bound.
+      // Keep old display ownership, borrowed destinations and pending work in
+      // the estimate. Actual output credit is still acquired after all costs.
+      return r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes <= r.partitionCapacityBytes &&
+        r.geometry.canReserveBatch(requests, producerBytes + 2 * bytes,
+          Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
+    }
     const feasible = async () => {
-      const check = () => {
-        if (!this.valid()) return false
-        const {bytes, reused} = this.requirements(true)
-        current.knownPartitionBytes = bytes
-        // Unpriced cells contribute zero: this is only a rejection lower bound.
-        // Keep old display ownership, borrowed destinations and pending work in
-        // the estimate. Actual output credit is still acquired after all costs.
-        return r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes <= r.partitionCapacityBytes &&
-          r.geometry.canReserveBatch(requests, producerBytes + 2 * bytes,
-            Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
-      }
       if (check()) return true
       const pending = r.resourceLedger.reclamation.pending
       if (pending) { await pending; if (check()) return true }
@@ -113,43 +113,49 @@ class MeshOutputPlan {
     }
     if (!await feasible()) return false
     for (const [id, row] of rows) {
-      if (this.rows.has(id)) continue
-      const geometry = r.geometry.get(id), prices = []
-      const missing = row.cells.filter(cell => {
+      if (!this.rows.has(id)) this.rows.set(id, {prices: new Map()})
+      const geometry = r.geometry.get(id), prices = this.rows.get(id).prices
+      for (const cell of row.cells) {
         const part = geometry && geometry.partitions.get(cell.key)
-        if (part) prices.push({key: cell.key, bytes: part.byteSize || 0})
-        return !part
-      })
-      if (missing.length) {
-        if (!this.valid()) return false
-        const cells = missing
-        current.state = 'pricing'
-        // An unchanged immutable resource already owns its UV model. Retain
-        // its cache allocation through cancellation/retirement, then reuse the
-        // same cost path and topology cache as imagery-only updates. Only new
-        // geometry needs Native UV sampling before materialization.
-        const release = geometry && geometry.model ? r.geometry.retain(id) : null
-        let task, value
-        try {
-          task = this.task = release ? (r.options.createPartitionPlanTask && geometry.resourceId
-            ? r.options.createPartitionPlanTask(geometry.resourceId, cells, geometry)
-            : createPartitionPlanTask(geometry.model, cells))
-            : r.options.createPreparedPartitionTask(this.planId, row.draw, cells)
-          value = await (task.promise || task.run())
-        } finally {
-          if (release) release()
-          if (this.task === task) this.task = null
-        }
-        if (!this.valid() || !value) return false
-        invariant(value.length === cells.length && value.every((item, i) => item.key === cells[i].key &&
-          Number.isSafeInteger(item.bytes) && item.bytes >= 0), 'Invalid prepared UV costs')
-        ++stats.pricedMeshes; stats.pricedCells += cells.length; ++current.pricedMeshes
-        const source = release ? 'residentMeshes' : 'sampledMeshes'
-        ++stats[source]; ++current[source]
-        prices.push(...value)
+        if (part) prices.set(cell.key, part.byteSize || 0)
       }
-      this.rows.set(id, {cells: row.cells, prices: new Map(prices.map(item => [item.key, item.bytes]))})
+    }
+    for (;;) {
+      const batch = Array.from(rows, ([id, row]) => ({geometryKey: id, draw: row.draw,
+        cells: row.cells.filter(cell => !this.rows.get(id).prices.has(cell.key))})).filter(row => row.cells.length)
+      if (!batch.length) break
+      if (!this.valid()) return false
+      let cursor = 0, stopped = false, task, value
+      current.state = 'pricing'; ++current.batches; ++stats.batches
+      try {
+        task = this.task = r.options.createMeshPartitionPlanTask(this.planId, batch, completed => {
+          if (!this.valid()) return false
+          ++current.progressSlices; ++stats.progressSlices
+          if (!completed.length) return true
+          for (const result of completed) {
+            const row = batch[cursor++]
+            invariant(row && result.resourceId === row.draw.resourceId &&
+              ['resident', 'sampled'].includes(result.source) && Array.isArray(result.prices) &&
+              result.prices.length === row.cells.length && result.prices.every((item, i) =>
+                item.key === row.cells[i].key && Number.isSafeInteger(item.bytes) && item.bytes >= 0),
+            'Invalid prepared UV costs')
+            const prices = this.rows.get(row.geometryKey).prices
+            result.prices.forEach(item => prices.set(item.key, item.bytes))
+            ++stats.pricedMeshes; stats.pricedCells += row.cells.length; ++current.pricedMeshes
+            const source = result.source + 'Meshes'
+            ++stats[source]; ++current[source]
+          }
+          // Stop at a bounded producer slice, then await cancellation before
+          // considering its refunded scratch. Known costs survive local-group
+          // selection; they never substitute for actual output reservations.
+          stopped = !check()
+          return !stopped
+        })
+        value = await task.promise
+      } finally { if (this.task === task) this.task = null }
+      if (!this.valid() || !value && !stopped) return false
       if (!await feasible()) return false
+      invariant(stopped || cursor === batch.length, 'Incomplete prepared UV batch')
     }
     current.state = 'priced'
     return this.valid()

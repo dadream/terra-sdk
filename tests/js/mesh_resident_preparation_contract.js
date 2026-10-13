@@ -1,6 +1,7 @@
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {createPreparedPartitionBatch, preparedPartitionBytes} = require('../../adapters/wasm/prepared_partitions')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 
@@ -9,7 +10,7 @@ function fixture(Renderer, canvas, options) {
     resourceLedger: ledger, urlForTile: () => '', geometryCacheBytes: 10000, partitionCacheBytes: 10000
   }, options))
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
-  const draw = resourceId => ({resourceId, texture: tile, vertexCount: 3})
+  const draw = resourceId => ({resourceId, texture: tile, vertexCount: 3, firstIndex: 0, indexCount: 3})
   const model = surface.prepareSurface(new Float32Array([0,0,0,1,0,0,0,1,0]),
     new Float32Array([0,0,1,0,0,1]), new Uint16Array([0,1,2]), 0, 3)
   const geometry = {key: 'mesh:1', resourceId: 1, model, partitions: new Map()}
@@ -22,24 +23,26 @@ function fixture(Renderer, canvas, options) {
 }
 
 module.exports = async function verifyResidentPreparation(Renderer, canvas) {
-  // Both direct and Worker-backed resident pricing must match independent
-  // scratch-only UV pricing. New meshes still use the prepared Native path.
-  for (const worker of [false, true]) {
+  // Resident pricing must match independent scratch-only UV pricing. New
+  // meshes still use Native; both kinds complete through one batch request.
+  {
     const sampled = [], resident = []
     let f, outputs
     f = fixture(Renderer, canvas, {
-      createPreparedPartitionTask(id, draw, cells) {
-        sampled.push(draw.resourceId)
-        const task = surface.createUvPartitionPlanTask(f.model.uv, f.model.faces, cells)
-        return {promise: task.run(), cancel: () => task.cancel()}
-      },
-      createPartitionPlanTask: worker ? (id, cells, geometry) => {
-        resident.push(id)
-        assert.strictEqual(geometry, f.geometry)
-        assert.strictEqual(f.r.geometry.entries.get('mesh:1').holds, 1, 'Resident cost work has no input owner')
-        const task = surface.createPartitionPlanTask(geometry.model, cells)
-        return {promise: task.run(), cancel: () => task.cancel()}
-      } : null
+      createMeshPartitionPlanTask(id, rows, onRows) {
+        const abi = {module: {call: () => 0}, createPreparedPartitionTask(id, draw, cells) {
+          sampled.push(draw.resourceId)
+          return surface.createUvPartitionPlanTask(f.model.uv, f.model.faces, cells)
+        }}
+        const task = createPreparedPartitionBatch(abi, id, rows, new Uint16Array([0,1,2]),
+          Math.max(...rows.map(row => preparedPartitionBytes(row.draw))), row => {
+            const entry = f.r.geometry.entries.get(row.geometryKey)
+            if (!entry) return null
+            resident.push(row.draw.resourceId)
+            return {model: entry.value.model, release: f.r.geometry.retain(row.geometryKey)}
+          })
+        return {promise: task.run(onRows), cancel: () => task.cancel()}
+      }
     })
     const {r, ledger, packet, geometry} = f
     try {
@@ -49,7 +52,8 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
         .map(item => [item.key, item.bytes]))
       assert(await plan.prepare(packet, 120))
       assert.deepStrictEqual(sampled, [2], 'A resident mesh was sampled from Native again')
-      assert.deepStrictEqual(resident, worker ? [1] : [])
+      assert.deepStrictEqual(resident, [1])
+      assert.strictEqual(r.meshPreparationStats.last.batches, 1)
       assert.deepStrictEqual(plan.rows.get('mesh:1').prices, expected)
       assert.deepStrictEqual(plan.rows.get('mesh:2').prices, expected)
       assert.strictEqual(r.geometry.entries.get('mesh:1').holds, 0)
@@ -74,10 +78,10 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
   let entered, complete, cancelled = false
   const started = new Promise(resolve => {entered = resolve})
   const f = fixture(Renderer, canvas, {
-    createPreparedPartitionTask() {assert.fail('Cancellation started another mesh')},
-    createPartitionPlanTask() {
+    createMeshPartitionPlanTask() {
+      const release = f.r.geometry.retain('mesh:1')
       entered()
-      return {promise: new Promise(resolve => {complete = resolve}), cancel() {cancelled = true}}
+      return {promise: new Promise(resolve => {complete = resolve}).finally(release), cancel() {cancelled = true}}
     }
   })
   const {r, ledger, packet} = f

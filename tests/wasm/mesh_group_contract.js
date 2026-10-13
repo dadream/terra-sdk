@@ -172,18 +172,24 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
             if (value.replacementPlan.atomic) await assert.rejects(
               abi.send({type:'select-groups', planId:packet.nativePlan.id, groups:[0]}),
               /Stale mesh group selection/, 'Atomic proof authorized a partial native cut')
-            for (const draw of value.draws) {
-              if (prices.has(draw.resourceId)) continue
-              const bytes = preparedPartitionBytes(draw)
+            const rows = value.draws.filter(draw => !prices.has(draw.resourceId))
+              .map(draw => ({draw, cells: preparedUv.cells}))
+            if (rows.length) {
+              const bytes = Math.max(...rows.map(row => preparedPartitionBytes(row.draw)))
               const lease = await abi.reserveNativeWork('prepared-partition-work', bytes)
               assert(lease)
               try {
-                const cancelled = abi.createPreparedPartitionTask(packet.nativePlan.id, draw,
-                  preparedUv.cells, frames.indices, bytes)
+                const cancelled = abi.createMeshPartitionPlanTask(packet.nativePlan.id, rows, bytes,
+                  () => assert.fail('Cancelled batch published costs'))
                 cancelled.cancel(); await cancelled.promise
-                const task = abi.createPreparedPartitionTask(packet.nativePlan.id, draw,
-                  preparedUv.cells, frames.indices, bytes)
-                prices.set(draw.resourceId, await task.promise)
+                const seen = []
+                const task = abi.createMeshPartitionPlanTask(packet.nativePlan.id, rows, bytes, completed => {
+                  for (const item of completed) {
+                    seen.push(item.resourceId); prices.set(item.resourceId, item.prices)
+                  }
+                })
+                assert(await task.promise)
+                assert.deepStrictEqual(seen, rows.map(row => row.draw.resourceId), 'Batch lost or duplicated mesh costs')
                 assert.strictEqual(abi.nativeBudget.actual, oldBytes)
               } finally { lease.release() }
             }

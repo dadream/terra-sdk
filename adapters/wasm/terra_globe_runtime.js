@@ -23,7 +23,7 @@ const {
   validatePlanarManifest,
   validateRecordPayload
 } = require('../../sdk/js/core/terra_globe_common')
-const {preparedPartitionBytes} = require('./prepared_partitions')
+const {preparedPartitionBytes, createPreparedPartitionBatch} = require('./prepared_partitions')
 const { TerraWebGlRenderer } = require('../webgl/terra_webgl_renderer')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { MeshReceipts } = require('../../sdk/js/terrain/mesh_receipts')
@@ -443,17 +443,25 @@ class TerraGlobeRuntime {
         ? (id, cells, geometry) => partitionTask(true, id, cells, geometry) : null,
       createPartitionTask: this.workerEnabled
         ? (id, cells, geometry, maximumBytes) => partitionTask(false, id, cells, geometry, maximumBytes) : null,
-      createPreparedPartitionTask: (planId, draw, cells) => {
+      createMeshPartitionPlanTask: (planId, rows, onRows) => {
         let task, cancelled = false
         const promise = (async () => {
-          const bytes = preparedPartitionBytes(draw, !this.meshFrames.indices), owner = 'prepared-partition-work'
+          const bytes = rows.reduce((maximum, row) => Math.max(maximum,
+            preparedPartitionBytes(row.draw, !this.meshFrames.indices)), 0), owner = 'prepared-partition-work'
           const lease = this.abi.isWorker ? await this.abi.reserveNativeWork(owner, bytes) :
             await this.meshFrames.reserveNativeWork(owner, bytes)
           if (!lease) return null
           try {
             if (cancelled) return null
-            task = this.abi.createPreparedPartitionTask(planId, draw, cells, this.meshFrames.indices, bytes)
-            return await (task.promise || task.run())
+            task = this.abi.isWorker ? this.abi.createMeshPartitionPlanTask(planId, rows, bytes, onRows) :
+              createPreparedPartitionBatch(this.abi, planId, rows, this.meshFrames.indices, bytes, row => {
+                const entry = this.renderer.geometry.entries.get(row.geometryKey), geometry = entry && entry.value
+                if (!geometry || !geometry.model) return null
+                const release = this.renderer.geometry.retain(row.geometryKey)
+                return release ? {model: geometry.model, release} : null
+              })
+            const result = await (task.promise || task.run(onRows))
+            return cancelled ? null : result
           } finally { lease.release() }
         })()
         return {promise, cancel: () => { cancelled = true; if (task) task.cancel() }}

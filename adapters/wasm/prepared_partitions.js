@@ -1,6 +1,7 @@
 const {invariant} = require('../../sdk/js/core/terra_globe_common')
 const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
-const {createUvPartitionPlanTask} = require('../../sdk/js/terrain/terra_surface_plan')
+const {createUvPartitionPlanTask, createPartitionPlanTask} = require('../../sdk/js/terrain/terra_surface_plan')
+const {PartitionPlanBatch} = require('../../sdk/js/terrain/partition_plan_batch')
 
 const SAMPLE_VERTICES = 1024
 
@@ -73,4 +74,20 @@ function* steps(abi, planId, draw, cells, indices) {
   }
 }
 
-module.exports = {preparedPartitionBytes, createPreparedPartitionTask}
+function createPreparedPartitionBatch(abi, planId, rows, indices, maximumBytes, resident) {
+  invariant(Number.isSafeInteger(maximumBytes) && maximumBytes >= 0 &&
+    rows.every(row => maximumBytes >= preparedPartitionBytes(row.draw, !indices)),
+    'Prepared batch scratch is not credited')
+  return new PartitionPlanBatch(rows, row => {
+    const status = abi.module.call('terra_get_prepared_mesh_uv', abi.context,
+      planId, row.draw.resourceId, 0, 0, 0)
+    if (status) throw Object.assign(new Error('Prepared UV plan is unavailable'), {status})
+    const input = resident(row)
+    if (!input) return {task: abi.createPreparedPartitionTask(planId, row.draw, row.cells, indices, maximumBytes),
+      source: 'sampled', release() {}}
+    try { return {task: createPartitionPlanTask(input.model, row.cells), source: 'resident', release: input.release} }
+    catch (error) { input.release(); throw error }
+  })
+}
+
+module.exports = {preparedPartitionBytes, createPreparedPartitionTask, createPreparedPartitionBatch}

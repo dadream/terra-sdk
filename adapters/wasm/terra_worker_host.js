@@ -13,10 +13,11 @@ const { WORKER_PROTOCOL } = require('./worker_protocol')
 const {MeasurementSender} = require('./measurement_transport')
 const {bindMeshModel} = require('./borrowed_mesh')
 const { WorkerTurn } = require('./worker_turn')
+const {createPreparedPartitionBatch} = require('./prepared_partitions')
 const { refineMeasurements } = require('./measurement_refinement')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
-function partitionWork(type) { return type === 'partition' || type === 'partition-plan' || type === 'prepared-partition-plan' }
+function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-partition-plan'].includes(type) }
 
 function exportMeasurements(measured) {
   return Array.from(measured, ([resourceId, m]) => ({resourceId,
@@ -343,13 +344,23 @@ class TerrainWorkerHost {
         'Partition output credit is required')
       let job = this.partitionJobs.get(message.id)
       if (!job) {
-        if (message.type === 'prepared-partition-plan') {
+        if (message.type === 'mesh-partition-plan') {
           const pending = this.pendingMesh
-          const draw = pending && pending.result.draws.find(draw => draw.resourceId === message.resourceId)
-          common.invariant(draw && pending.result.nativePlan.id === message.planId, 'Stale prepared partition plan')
-          job = this.abi.createPreparedPartitionTask(message.planId, draw, message.cells,
-            this.frames.indices, message.maximumBytes)
-          job.releaseMeshes = () => {} // Native plan owns metadata; this task owns only its scratch.
+          common.invariant(pending && pending.result.nativePlan.id === message.planId && Array.isArray(message.rows),
+            'Stale prepared partition batch')
+          const draws = new Map(pending.result.draws.map(draw => [draw.resourceId, draw])), seen = new Set()
+          const rows = message.rows.map(row => {
+            common.invariant(draws.has(row.resourceId) && !seen.has(row.resourceId) && Array.isArray(row.cells),
+              'Invalid prepared partition batch member')
+            seen.add(row.resourceId)
+            return {draw: draws.get(row.resourceId), cells: row.cells}
+          })
+          job = createPreparedPartitionBatch(this.abi, message.planId, rows, this.frames.indices,
+            message.maximumBytes, row => {
+              const resource = this.frames.resources.get(row.draw.resourceId)
+              return resource && resource.model ? {model: resource.model, release: holdMeshes([resource])} : null
+            })
+          job.releaseMeshes = () => {} // Each child releases its own model/scratch.
         } else {
           const resource = this.frames.resources.get(message.resourceId)
           // A started job owns its immutable model across terrain publications.
@@ -362,8 +373,10 @@ class TerrainWorkerHost {
         this.partitionJobs.set(message.id, job)
       }
       try {
+        if (message.type === 'mesh-partition-plan') common.invariant(this.pendingMesh &&
+          this.pendingMesh.result.nativePlan.id === message.planId, 'Stale prepared partition batch')
         const result = job.step()
-        if (!result.done) return {pending: true}
+        if (!result.done) return Object.assign({pending: true}, message.type === 'mesh-partition-plan' ? result.value : null)
         this.partitionJobs.delete(message.id)
         job.releaseMeshes()
         return result.value
@@ -758,6 +771,7 @@ function install(scope, options) {
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
     } catch (error) {
+      if (partitionWork(message.type)) host.cancelPartition(message.id)
       if (['step', 'replacement', 'materialize'].includes(message.type) && !previousCandidate) host.discardFailedStep()
       streams.delete(message.id)
       partitions.delete(message.id)

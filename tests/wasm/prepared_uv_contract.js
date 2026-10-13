@@ -97,8 +97,16 @@ async function bootstrapWorker(abi, manifest, root, ledger) {
         const lease = await abi.reserveNativeWork('prepared-partition-work', bytes)
         assert(lease)
         try {
-          const output = await abi.createPreparedPartitionTask(packet.nativePlan.id,draw,cells,null,bytes).promise
-          assert(output && output.length === cells.length)
+          const rows = [{draw, cells}], output = []
+          await assert.rejects(abi.createMeshPartitionPlanTask(packet.nativePlan.id, rows, bytes - 1, () => {}).promise,
+            /credited/)
+          await assert.rejects(abi.createMeshPartitionPlanTask(packet.nativePlan.id, rows.concat(rows), bytes, () => {}).promise,
+            /Invalid prepared partition batch member/)
+          await assert.rejects(abi.createMeshPartitionPlanTask(packet.nativePlan.id + 1, rows, bytes, () => {}).promise,
+            /Stale prepared partition batch/)
+          await abi.createMeshPartitionPlanTask(packet.nativePlan.id, rows, bytes,
+            completed => {output.push(...completed)}).promise
+          assert(output.length === 1 && output[0].prices.length === cells.length && output[0].source === 'sampled')
           assert.strictEqual(abi.nativeBudget.actual,0,'Index bootstrap generated terrain payload')
           tested = true
         } finally {lease.release()}

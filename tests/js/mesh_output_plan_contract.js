@@ -1,4 +1,5 @@
 const assert = require('assert')
+const costBatch = require('./reference/mesh_cost_batch')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
@@ -7,9 +8,11 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
   const ledger = new ResourceLedger(), prices = []
   const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
     geometryCacheBytes: 10000, partitionCacheBytes: 10000,
-    createPreparedPartitionTask(id, draw, cells) {
-      prices.push({id, draw, cells})
-      return {promise: Promise.resolve(cells.map(c => ({key: c.key, bytes: 66}))), cancel() {}}
+    createMeshPartitionPlanTask(id, rows, onRows) {
+      return costBatch(rows, onRows, ({draw, cells}) => {
+        prices.push({id, draw, cells})
+        return cells.map(c => ({key: c.key, bytes: 66}))
+      })
     },
     createPartitionPlanTask() { assert.fail('Pre-admitted UV was priced again') },
     createPartitionTask(id, cells, geometry, maximumBytes) {
@@ -149,9 +152,11 @@ async function verifyEarlyRefusal(Renderer, canvas) {
     const ledger = new ResourceLedger(limit), priced = []
     const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
       geometryCacheBytes: 10000, partitionCacheBytes: 10000,
-      createPreparedPartitionTask(id, draw, cells) {
-        priced.push(draw.resourceId)
-        return {promise: Promise.resolve(cells.map(c => ({key: c.key, bytes: 6}))), cancel() {}}
+      createMeshPartitionPlanTask(id, rows, onRows) {
+        return costBatch(rows, onRows, ({draw, cells}) => {
+          priced.push(draw.resourceId)
+          return cells.map(c => ({key: c.key, bytes: 6}))
+        })
       }})
     const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
     const draw = resourceId => ({resourceId, texture: tile, vertexCount: 3})

@@ -21,7 +21,7 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v23, paired with C ABI22. Projection measurements cross the Worker
+The current Worker protocol is v24, paired with C ABI22. Projection measurements cross the Worker
 boundary as transferable Float64 region buffers and small per-mesh metadata.
 The host reconstructs the same exact projection inputs; source meshes and cached
 Worker measurements retain ownership. Partial and completed snapshots use the
@@ -45,11 +45,17 @@ this does not establish bounded whole-candidate pricing or application acceptanc
 Prepared terrain reuses an existing immutable geometry's UV model and partition
 cost cache when available. Its renderer cache entry stays retained until the
 cost task completes, including cancellation acknowledgements after eviction.
-The Worker uses the existing resident partition request; retired Worker resources
-use the renderer-owned model. Geometry without a resident model still uses bounded
-Native UV sampling. Cost tasks use up to 64 small steps with the existing 4ms
-clock check. Pausing explicitly cancels pending terrain preparation and keeps
-in-flight input ownership until completion; it does not refund outstanding work.
+One batch prices the remaining meshes without a host round trip to start each
+mesh. Worker and direct-Wasm batches share a 64-step/4ms cooperative slice and
+own only the active row's input. Resident models reuse their cost cache; missing
+models use Native UV sampling. A single reservation covers the largest row's
+scratch, including index bootstrap. Completed scalar costs stream to admission;
+refusal cancels the batch and waits for its receipt before refunding scratch or
+selecting a smaller complete replacement group. Known costs survive this retry.
+Pausing explicitly cancels preparation. Callback errors also wait for producer
+acknowledgement; outstanding work cannot be refunded early. Worker v23 is rejected,
+and the replaced single-mesh preparation RPC is removed. Imagery-only partition
+operations and the Native per-mesh sampling primitive remain separate.
 Repeated region vectors use a resource ID and transmitted revision. Metadata and
 complete snapshot membership are still sent; only changed numeric payloads need
 transfer and reconstruction. Cache membership is pruned to the producer's frame

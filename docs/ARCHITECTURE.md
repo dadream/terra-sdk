@@ -1,5 +1,28 @@
 # Terra SDK Architecture
 
+## Bounded terrain UV preparation batches (2026-10-13)
+
+Worker v24 sends one ordered set of remaining mesh/cell costs for an immutable
+terrain candidate. The portable `PartitionPlanBatch` owns one child at a time
+and applies one 64-step/4ms cooperative slice across children. Completion drains
+scalar costs; Worker scheduling resumes the batch without another host request.
+The direct-Wasm adapter runs the same task with host yields. Queued rows hold
+descriptors only: model ownership is acquired when a row starts and released on
+completion, error or cancellation. Missing models use bounded Native UV sampling.
+
+One workspace reservation covers the largest row, including index recovery.
+Admission checks known costs after each productive slice. Refusal stops work and
+awaits cancellation acknowledgement before refunding workspace, retrying after
+Native reclamation, or selecting a boundary-proven local successor. Known prices
+survive retries; actual production still reserves all exact destinations. A
+consumer callback error also waits for producer cleanup. The old per-mesh
+preparation RPC is removed; C ABI22 and the imagery-only partition APIs remain.
+
+This removes repeated per-mesh host scheduling waits. It does not bound the total
+cost of a candidate, make an infeasible image cut feasible, or prove industrial
+navigation acceptance. Old view-cropped UV partitions are not inherited without
+coverage proof.
+
 ## Immutable terrain preparation and model lookahead (2026-10-13)
 
 C ABI22 prepares a render snapshot with shared immutable height inputs. The model
