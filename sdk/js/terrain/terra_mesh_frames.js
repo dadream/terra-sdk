@@ -45,7 +45,7 @@ class MeshFrames {
       const admitted = await this.admitProduction(packet,
         value => this.missing(value.draws).reduce((n, draw) => n + draw.vertexCount * 20, 0),
         (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
-        group => abi.selectMeshGroups(plan, [group]), refine)
+        groups => abi.selectMeshGroups(plan, groups), refine)
       packet = admitted.packet; credit = admitted.credit; outputs = admitted.outputs
       if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
       const missing = this.missing(packet.draws)
@@ -106,28 +106,65 @@ class MeshFrames {
         } : undefined
         return reserve(bytes, acquire)
       }
-      let credit = await tryReserve(packet)
-      if (credit) { transferred = true; return {packet, credit, outputs} }
-      if (this.presented && this.presented.frame.coverageComplete !== false &&
-          packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && packet.replacementPlan) {
+      const canMix = this.presented && this.presented.frame.coverageComplete !== false &&
+        packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && packet.replacementPlan
+      let groups, proof
+      const refineGroups = async () => {
         if (packet.replacementPlan.atomic) {
           invariant(typeof refine === 'function', 'Partial production requires boundary refinement')
           packet.replacementPlan = await refine()
           invariant(packet.replacementPlan && !packet.replacementPlan.atomic,
             'Partial production requires a native boundary proof')
         }
-        const proof = packet.replacementPlan
+        proof = packet.replacementPlan
         const draws = new Map(packet.draws.map(draw => [draw.resourceId, draw]))
-        const groups = proof.groups.map((group, index) => ({group, index}))
+        const before = new Map(this.presented.draws.map(draw => [draw.resourceId, draw]))
+        const vertices = (ids, map) => ids.reduce((n, id) => n + map.get(id).vertexCount, 0)
+        groups = proof.groups.map((group, index) => ({group, index,
+          cost: vertices(group.after, draws), oldCost: vertices(group.before, before)}))
           .filter(({group}) => group.before.length !== group.after.length ||
             group.after.some(id => !group.before.includes(id)))
-          .sort((a, b) => a.group.after.reduce((n, id) => n + draws.get(id).vertexCount, 0) -
-            b.group.after.reduce((n, id) => n + draws.get(id).vertexCount, 0))
+          .sort((a, b) => Number(b.cost < b.oldCost) - Number(a.cost < a.oldCost) || a.cost - b.cost || a.index - b.index)
+      }
+      const tryGroups = async indices => {
+        const mixed = await select(indices)
+        mixed.replacementPlan = selectReplacementGroups(proof, indices)
+        const credit = await tryReserve(mixed)
+        return credit ? {packet: mixed, credit, outputs} : null
+      }
+      let selectedBeforeFull = false
+      if (canMix && preparation && preparation.needsLocalProduction && preparation.needsLocalProduction(packet)) {
+        try { await refineGroups() }
+        catch (error) {
+          // A funded full production path may still fit when the additional
+          // boundary workspace cannot. Refusal is not a false local proof.
+          if (error.status !== 9) throw error
+        }
+        if (groups) {
+          const indices = preparation.productionGroups(packet, groups)
+          if (indices.length && indices.length < groups.length) {
+            selectedBeforeFull = true
+            const admitted = await tryGroups(indices)
+            if (admitted) { transferred = true; return admitted }
+            for (const {index} of groups) {
+              if (indices.length === 1 && indices[0] === index) continue
+              const admitted = await tryGroups([index])
+              if (admitted) { transferred = true; return admitted }
+            }
+            // Trial selection mutates the native prepared cut. Restore the
+            // complete target before pricing it as the last production path.
+            packet = await select(groups.map(item => item.index).sort((a, b) => a - b))
+            packet.replacementPlan = proof
+          }
+        }
+      }
+      let credit = await tryReserve(packet)
+      if (credit) { transferred = true; return {packet, credit, outputs} }
+      if (canMix && !selectedBeforeFull) {
+        if (!groups) await refineGroups()
         for (const {index} of groups) {
-          const mixed = await select(index)
-          mixed.replacementPlan = selectReplacementGroups(proof, [index])
-          credit = await tryReserve(mixed)
-          if (credit) { transferred = true; return {packet: mixed, credit, outputs} }
+          const admitted = await tryGroups([index])
+          if (admitted) { transferred = true; return admitted }
         }
       }
       throw Object.assign(new Error('Mesh production capacity is occupied'),

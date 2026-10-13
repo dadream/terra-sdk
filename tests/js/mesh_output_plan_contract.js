@@ -143,6 +143,7 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     r.destroy()
   }
   assert.strictEqual(ledger.bytes, 0, 'Prepared handoff leaked resources')
+  await require('./mesh_production_groups_contract')(Renderer, canvas)
   await verifyEarlyRefusal(Renderer, canvas)
   await require('./mesh_resident_preparation_contract')(Renderer, canvas)
 }
@@ -204,8 +205,8 @@ async function verifyEarlyRefusal(Renderer, canvas) {
       admitted = await frames.admitProduction(packet,
         value => value.draws.filter(d => d.resourceId === 2 || d.resourceId === 3).length * 60,
         (bytes, acquire) => frames.reserveNativeWork('mesh-transfer', bytes, acquire),
-        async index => {
-          assert.strictEqual(index, 0)
+        async indices => {
+          assert.deepStrictEqual(indices, [0])
           assert.strictEqual(boundaries, 1, 'A local candidate bypassed native boundary proof')
           return {draws: [after[0], before[1]], frame: packet.frame,
             nativePlan: Object.assign({}, packet.nativePlan, {additionalBytes: 60})}

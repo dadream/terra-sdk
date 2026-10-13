@@ -255,7 +255,7 @@ class TerrainWorkerClient {
           .reduce((n, draw) => n + draw.vertexCount * 20 *
             Number(!frames.resources.has(draw.resourceId)), 0)
       }, (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
-      index => this.send({type: 'select-groups', planId: native.id, groups: [index]}), refine)
+      groups => this.send({type: 'select-groups', planId: native.id, groups}), refine)
       selected = admitted.packet; reservation = admitted.credit; outputs = admitted.outputs; native = selected.nativePlan
     }
     catch (error) {

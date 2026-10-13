@@ -1,6 +1,7 @@
 const {textureKeyString: key, invariant} = require('../../sdk/js/core/terra_globe_common')
 const {parentTextureTile, descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
+const {UploadBudget} = require('./gl_allocation')
 
 // One terrain publication inherits a fixed spatial imagery cut. Later imagery
 // goals cannot enlarge its prerequisites while its meshes are being produced.
@@ -34,6 +35,49 @@ class MeshOutputPlan {
     const r = this.renderer
     return !this.closed && !r.destroyed && !r.contextLost && !r.paused &&
       this.mode === r.mode && this.generation === r.partitionGeneration
+  }
+
+  productionWindow() {
+    return new UploadBudget(this.renderer.options.uploadBudgetBytes, this.renderer.options.uploadBudgetObjects)
+  }
+
+  geometryCost(draws) {
+    const missing = new Map(draws.filter(draw => !this.renderer.geometry.has(this.geometryKey(draw)))
+      .map(draw => [draw.resourceId, draw.vertexCount * 20]))
+    return {bytes: Array.from(missing.values()).reduce((sum, bytes) => sum + bytes, 0), objects: 2 * missing.size}
+  }
+
+  needsLocalProduction(packet) {
+    const cost = this.geometryCost(packet.draws)
+    // This is only a known upload-work lower bound. UV prices and all actual
+    // memory destinations are still checked after selecting a complete cut.
+    const window = this.productionWindow(), requested = !window.fits(cost.bytes, cost.objects, false)
+    this.production = {requested, bytes: cost.bytes, objects: cost.objects,
+      maximumBytes: window.maximumBytes, maximumObjects: window.maximumObjects}
+    return requested
+  }
+
+  productionGroups(packet, groups) {
+    const draws = new Map(packet.draws.map(draw => [draw.resourceId, draw]))
+    const window = this.productionWindow(), selected = []
+    for (const {group, index} of groups) {
+      const cost = this.geometryCost(group.after.map(id => draws.get(id)))
+      // Coarsening has priority among groups which fit. An oversized first
+      // group must not block independent work that can publish this window.
+      if (!window.fits(cost.bytes, cost.objects, false)) continue
+      window.take(cost.bytes, cost.objects)
+      selected.push(index)
+    }
+    // When none fit, one indivisible group still progresses alone. Its seam
+    // dependency cannot be split merely to meet a preferred work window.
+    if (!selected.length && groups.length) {
+      const {group, index} = groups[0], cost = this.geometryCost(group.after.map(id => draws.get(id)))
+      window.take(cost.bytes, cost.objects)
+      selected.push(index)
+    }
+    this.production = Object.assign({}, this.production, {groups: groups.length,
+      preferredGroups: selected.length, preferredBytes: window.bytes, preferredObjects: window.objects})
+    return selected.sort((a, b) => a - b)
   }
 
   draws(draws) {
@@ -81,7 +125,7 @@ class MeshOutputPlan {
     const current = this.attempt = stats.last = {planId: this.planId,
       meshes: new Set(packet.draws.map(this.geometryKey)).size,
       producerBytes, knownPartitionBytes: 0, pricedMeshes: 0, residentMeshes: 0, sampledMeshes: 0,
-      batches: 0, progressSlices: 0, state: 'checking'}
+      batches: 0, progressSlices: 0, production: this.production, state: 'checking'}
     ++stats.attempts
     for (const draw of this.draws(packet.draws)) {
       if (!draw.imageryClipCell) continue

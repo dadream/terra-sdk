@@ -45,6 +45,16 @@ async function main() {
   preparation.ready(); preparation.renderer.render(false)
   await awaitingDraw; preparation.clean()
 
+  const transition = fixture()
+  let stable = false
+  const stableRead = nextSubmission(transition.renderer, Object.assign({accept: () => stable}, transition.options))
+  transition.ready(); transition.renderer.render()
+  assert.strictEqual(transition.timers.size, 1, 'Unstable submitted state completed a stable readback')
+  stable = true
+  transition.ready(); transition.renderer.render()
+  assert.strictEqual((await stableRead).submitted, 2)
+  transition.clean()
+
   const standalone = fixture(), driven = nextSubmission(standalone.renderer,
     Object.assign({drive: true}, standalone.options))
   standalone.frame()

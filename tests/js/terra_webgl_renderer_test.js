@@ -782,10 +782,21 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     assert(!renderer.geometryPinnedKeys.has(oldKey))
     assert(renderer.geometry.bytes <= renderer.options.geometryCacheBytes)
     assert.strictEqual(renderer.stats().quality.ready, false)
-    renderer.render()
+    const coveredSurface = renderer.displaySurface
+    let displayRequests = 0
+    renderer.requestRenderCallback = () => { ++displayRequests }
+    renderer.renderRequested = false
+    renderer.advanceResources()
+    assert.strictEqual(renderer.displaySurface, coveredSurface, 'Background work published ahead of the display clock')
+    assert(renderer.renderRequested && displayRequests > 0,
+      'The last upload did not wake the same-frame coverage-to-target publication')
+    renderer.render(false)
     assert.notStrictEqual(renderer.renderedSurface, coarseSurface,
       'The same candidate did not publish its newly drawn detail')
     assert.strictEqual(ground.surfaceHeight(renderer.renderedSurface, [0, 0], 0), 0.25)
+    renderer.renderRequested = false
+    assert(renderer.promoteCurrentSurfaceIfReady(false))
+    assert.strictEqual(renderer.renderRequested, false, 'Unchanged target kept waking the display clock')
     const snapshotCount = snapshots.length, detailed = renderer.renderedSurface
     renderer.render()
     assert.strictEqual(snapshots.length, snapshotCount, 'Identical draw sets invalidated surface-bound features')

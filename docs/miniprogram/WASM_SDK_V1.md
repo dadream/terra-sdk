@@ -62,6 +62,18 @@ the existing upload byte/object limits and admitted workspace. Independent ready
 mesh jobs share one submission fence. Inputs remain charged through completion or
 cancellation; only complete world/mesh footprints can publish. No extra memory
 pool or GPU queue is introduced, and C ABI22/Worker v24 remain unchanged.
+Textured terrain production now requests Native boundary groups before whole-cut
+UV pricing when new geometry exceeds the existing upload byte/object window.
+Among groups that fit, coarsening has priority, followed by smaller outputs. A batch of
+whole groups becomes the exact mixed Native cut before its complete imagery and
+resource admission. An indivisible group may progress alone only if no group fits; boundary workspace
+refusal retains the complete path, and failed local trials restore Native target
+selection before whole-cut pricing. Small candidates retain atomic membership.
+The geometry window does not bound total UV work or guarantee publication latency.
+Completing the last geometry upload also wakes same-frame coverage-to-target
+publication. Background preparation checks draw sets and coverage mode, while
+the display clock alone publishes them; frame identity alone cannot express
+this transition. An unchanged target does not schedule repeated redraws.
 Managed imagery separates steady residency from a bounded replacement peak.
 Final target planning retains root fallback and one serial workspace within the
 configured image budget. Complete sibling groups may temporarily borrow the

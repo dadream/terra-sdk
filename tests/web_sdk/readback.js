@@ -25,7 +25,10 @@
           // Keep the owner's display slot, but require actual drawing for a
           // default-framebuffer read. Equal preparation alone is not readback.
           const result = render.call(this, true)
-          if (result && renderer.surfaceDrawn !== false) finish(null, result)
+          // A prior readiness observation can become stale in this draw (for
+          // example, a newly published surface starts an imagery fade). Accept
+          // the submitted state, not readiness before awaiting its display slot.
+          if (result && renderer.surfaceDrawn !== false && (!value.accept || value.accept(result))) finish(null, result)
           return result
         } catch (error) { finish(error); throw error }
       }

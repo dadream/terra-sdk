@@ -127,6 +127,32 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       assert.strictEqual(restored.draws.length, 4)
       assert.strictEqual(boundaryRuns, scansBeforeAtomic, 'An admitted refinement sampled boundaries')
       await verifyProof(restored); await present(restored)
+      // A renderer's production window can request local progress even when
+      // the entire target fits. Use the real Native boundary proof and receipts.
+      frames.prepareOutputs = () => ({
+        needsLocalProduction: () => true,
+        productionGroups: (packet, groups) => groups.slice(0, 1).map(group => group.index),
+        prepare: async () => true,
+        reserve: (packet, bytes) => {
+          if (gpuOutputs) return frames.reserveOutputs(packet, bytes)
+          const credit = frames.ledger.reserve('mesh-transfer', bytes)
+          return credit && {credit, valid: () => true, release() {}}
+        }, release() {}
+      })
+      await abi.setPlanarLevel(0)
+      const local = await read()
+      assert(!local.replacementPlan.atomic, 'Large production did not request the real boundary proof')
+      assert.strictEqual(local.draws.length, flat ? 3 : 2,
+        'Production window split a seam dependency or waited for independent groups')
+      await verifyProof(local); await present(local)
+      const scanned = boundaryRuns
+      const remaining = await read()
+      assert.strictEqual(remaining.draws.length, 2)
+      assert.strictEqual(boundaryRuns, scanned, 'A fixed remaining target rescanned boundary samples')
+      await verifyProof(remaining); await present(remaining)
+      frames.prepareOutputs = null
+      await abi.setPlanarLevel(1)
+      await present(await read())
       const old = frames.presented
       assert.strictEqual(old.draws.length,4)
       const size = old.draws[0].vertexCount*20

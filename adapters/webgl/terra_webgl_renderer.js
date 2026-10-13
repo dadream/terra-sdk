@@ -1160,14 +1160,21 @@ class TerraWebGlRenderer {
     }
     // Background preparation may start compatible UV work, but only the
     // display clock may replace the old surface and surrender its GPU pins.
-    if (!publish) return true
-    if (this.displaySurface &&
+    const unchanged = this.displaySurface &&
       this.displaySurface.current === this.current &&
       this.displaySurface.renderDraws === renderDraws &&
       this.displaySurface.coverageDraws === this.coverageDraws &&
       this.displaySurface.geometryCoverageDraws ===
         this.geometryCoverageDraws &&
-      this.displaySurface.useGeometryCoverage === useGeometryCoverage) {
+      this.displaySurface.useGeometryCoverage === useGeometryCoverage
+    if (!publish) {
+      // The frame identity can stay the same while its temporary coarse cover
+      // becomes a fully drawable target. Its last upload must wake the display
+      // clock even if there will be no more resource or camera events.
+      if (!unchanged) this.renderRequested = true
+      return true
+    }
+    if (unchanged) {
       this.handoff.ready()
       this.notifyPresented()
       return true

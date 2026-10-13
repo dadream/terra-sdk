@@ -388,11 +388,11 @@
     }
   }
 
-  async function renderForReadback(renderer) {
+  async function renderForReadback(renderer, accept) {
     // Pending WebGL2 work retains the composed canvas but does not issue a
     // new draw. Yield to the browser until an actual submission before reading
     // the default framebuffer; never force the fence with finish/wait timeouts.
-    return window.TerraReadback(renderer, {drive: !runtime || renderer !== runtime.renderer})
+    return window.TerraReadback(renderer, {drive: !runtime || renderer !== runtime.renderer, accept})
   }
 
   async function verifyTextureBlend(renderer, surface, fineDraws) {
@@ -999,11 +999,20 @@
     }
   }
 
-  async function capture(name) {
-    await renderForReadback(runtime.renderer)
-    const gl = runtime.renderer.gl
-    const framebuffer = framebufferStats(gl)
-    const state = runtime.state()
+  async function capture(name, stable = false) {
+    let snapshot
+    await renderForReadback(runtime.renderer, () => {
+      const state = runtime.state(), quality = state.renderer.quality
+      if (stable && !(quality.resourceStable && !quality.transitioningCells && state.frame.decisionsComplete &&
+          !runtime.refreshing && !runtime.meshFrames.candidate && !runtime.refreshPending &&
+          !state.terrain.active && !state.terrain.queued && runtime.terrainRefreshTimer === null &&
+          runtime.cameraRefreshTimer === null)) return false
+      // Pixels and state belong to this accepted submission, before yielding to
+      // another publication/receipt between readiness and pixel observation.
+      snapshot = {state, framebuffer: framebufferStats(runtime.renderer.gl)}
+      return true
+    })
+    const {state, framebuffer} = snapshot
     const memory = state.resourceMemory, resources = state.renderer
     const accounted = state.terrain.bytes + state.terrain.reservedBytes +
       resources.geometry.bytes + resources.geometry.reservedBytes +
@@ -1531,7 +1540,7 @@
     await waitForRenderedFrame(beforeReset, 1, { requireStableTerrain: true })
     check('reset_sequence', runtime.state().frame.sequence > beforeReset,
       'SDK frame sequence advanced')
-    const reset = await capture('reset_world')
+    const reset = await capture('reset_world', true)
     check('reset_state',
       approximatelyEqual(reset.state.camera.distance, initial.state.camera.distance, 1e-9) &&
       approximatelyEqual(reset.state.camera.tiltRadians,
@@ -1586,7 +1595,7 @@
       runtime.renderedSurfaceRevision > lossRevision &&
       viewer.sampleRenderedSurface([116.4074,39.9042]).status === 'approximate',
       'Restored ground queries wait for real draw submission')
-    const restored = await capture('context_restored')
+    const restored = await capture('context_restored', true)
     check('context_restore_draw', restored.state.renderer.draws.submitted >= 4,
       `${restored.state.renderer.draws.submitted} draws`)
     check('context_restore_image',

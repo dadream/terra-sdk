@@ -27,6 +27,50 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Terrain production windows and coverage completion (2026-10-13)
+
+Large textured candidates request Native boundary proof before full-cut UV
+pricing. Complete groups that fit the existing upload byte/object window are
+preferred, coarsening first; an indivisible oversized group runs alone only when
+none fit. The exact mixed cut still funds all Native/host/GPU and UV destinations.
+Failed local trials restore the full Native target before pricing it. This is a
+geometry-work lower bound, not a whole-publication time bound.
+
+The last geometry upload now wakes display when the same frame can leave its
+temporary coarse cover. Background work compares draw sets and coverage mode,
+without publishing itself or repeatedly waking an unchanged target. The old
+frame-identity-only check could remain idle forever despite ready geometry and
+images. Source tests and its isolated counterexample verify this transition.
+Native direct/Worker tests validate selected boundaries, fixed-target reuse and
+indivisible seams. Byte/object windows, full fallback and ownership are covered.
+
+Browser readback now samples readiness and pixels synchronously at the actual
+submission. The original 10s timeout, pixel hash and quality criteria remain;
+this fixes a test race where a new fade could start after the prior stable check.
+Earlier failures are retained in the evidence directory. Final rapid zoom passes
+the unchanged 4s gate in 679ms, displaying level 8 to 2 at 0.80144px. Context
+restoration has exactly matching framebuffer hashes.
+
+Desktop/services/Native/Wasm, source/distributed contracts and planar Web 26/26
+pass with zero compiler warnings. Core size is 563,192 bytes (advisory), Wasm stays 192,735 bytes
+with SHA-256 `7e3e12935a989a5cbd3e0f1b4cf18a26cd3c32b392ecfa251134d7aa38ed4775`;
+C ABI22/Worker v24 are unchanged. Full Web remains failed at 220/223: oblique
+movement has two full updates, one publication and no mesh change. Flight/roam
+publish 3/5 times with 2/4 mesh changes. Their endpoint times/errors are
+2.850s/0.93515px and 2.556s/1.14708px. Oblique prepares in 15.678s and settles
+in 11.361s at 1.24113px. All 18/17/18 movement samples have no blank/missing
+images. Different working sets prevent single-variable performance claims.
+
+At oblique motion 1.809s, 8 of 10 boundary groups were selected with 171,600 new
+GPU geometry bytes, but 68 meshes still needed UV prices (67 already resident)
+and 47 cells waited, oldest 1.483s. Unchanged-mesh imagery prerequisites still
+delay local terrain publication. Shared endpoint ownership is 90,887,450 of
+92,274,688 bytes (peak 92,273,474); Native height 26,546,520 bytes is separate.
+All 433 unique terrain keys have captures; 436 requests include 34 absences.
+The 24 heap samples peak at 28,770,304 bytes in each lap. Evidence:
+`viewer_verify_output/terrain_windows_20261013/`. Overall release and P0–P4 remain
+incomplete; local 18766 remains the only application deployment target.
+
 ## Steady imagery capacity and funded replacement peaks (2026-10-13)
 
 Final image targets now fit the original steady byte budget, including fallback

@@ -1,5 +1,40 @@
 # Terra SDK Architecture
 
+## Boundary-proven terrain production windows (2026-10-13)
+
+A textured terrain candidate whose new GPU geometry exceeds the existing upload
+byte/object window requests Native boundary refinement before pricing the entire
+candidate. The immutable boundary proof authorizes complete independent groups;
+coarsening groups precede refinement among groups that fit, then smaller outputs
+are preferred. A batch of complete groups fits the current upload window. Only
+when none fit may an indivisible larger group proceed alone; it cannot block
+independent groups which can finish in the current window. The host selects that exact mixed cut in Native before UV
+preparation, then funds every Native/host/GPU and UV destination as usual.
+Unchanged meshes still prove the full imagery footprint, including newly exposed
+regions; old view-cropped partition draws are not inherited as coverage proof.
+
+This decouples preferred production size from memory feasibility: having room for
+the entire candidate no longer forces all its independent replacements to wait.
+Small candidates retain the complete-cut shortcut. Insufficient boundary scratch
+may fall back to the funded complete path. If trial local destinations all fail,
+Native selection is explicitly restored to the full target before pricing it.
+No group is split without a boundary proof, and old display ownership remains
+until submission receipts. Fixed-target partial successors reuse Native history.
+C ABI22/Worker v24 are unchanged; group selection already carries ordered arrays.
+
+The window is a known geometry-upload lower bound, not a bound on total UV cost,
+boundary work or elapsed time. Diagnostics record the requested window and its
+preferred group batch alongside actual candidate pricing. Indivisible dependencies,
+unchanged-mesh imagery preparation, and shared memory can still delay publication.
+
+Background readiness compares the entire proposed display surface, including
+its geometry-cover mode and draw sets. Finishing the last target upload must
+wake the display clock even when the candidate frame is already presented using
+temporary coverage. Preparation does not itself publish or release display
+owners; an unchanged target does not keep scheduling redraws. Comparing only
+frame identity can otherwise leave settled resources permanently behind a
+coarse cover, with no remaining resource event to wake the display.
+
 ## Steady imagery residency and replacement peaks (2026-10-13)
 
 Managed image producers plan final targets against the configured imagery bytes,
