@@ -4,7 +4,7 @@ const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
 const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
-const {unpackMeasurements} = require('./measurement_transport')
+const {MeasurementReceiver} = require('./measurement_transport')
 let nextGeneration = 1
 
 class TerrainWorkerClient {
@@ -19,6 +19,7 @@ class TerrainWorkerClient {
     this.lastMemoryBytes = 0
     this.viewRevision = 0
     this.nativeRevision = 0
+    this.measurementReceiver = new MeasurementReceiver()
     this.generation = nextGeneration++
     worker.onmessage = event => this.receive(event.data)
     worker.onerror = event => {
@@ -78,12 +79,15 @@ class TerrainWorkerClient {
       catch (error) { this.crash(error); return }
     }
     if (message.nativeBytes !== undefined) this.nativeBytes = message.nativeBytes
-    const pending = this.pending.get(message.id)
-    if (!pending) return
+    if (message.measurementReset) this.measurementReceiver.clear()
     if (message.value && message.value.measurements) {
-      try { message.value.measurements = unpackMeasurements(message.value.measurements) }
+      try { message.value.measurements = this.measurementReceiver.receive(message.value.measurements) }
       catch (error) { this.crash(error); return }
     }
+    // A cancelled RPC still advances the transport's reference state, even
+    // though its result must not be adopted by the renderer.
+    const pending = this.pending.get(message.id)
+    if (!pending) return
     if (pending.type === 'imagery' && message.value && message.value.measurementHistory) {
       this.measurementHistory = message.value.measurementHistory
     }
@@ -313,6 +317,7 @@ class TerrainWorkerClient {
   }
 
   closeNativeBudget() {
+    this.measurementReceiver.clear()
     if (this.nativeBudget) this.nativeBudget.close()
   }
 

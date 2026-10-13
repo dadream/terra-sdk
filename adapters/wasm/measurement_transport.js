@@ -70,4 +70,93 @@ function unpackMeasurements(packet) {
   return measurements
 }
 
-module.exports = {packMeasurements, unpackMeasurements}
+// Region vectors are immutable Worker outputs. Consecutive partial/full
+// snapshots may share them, even when their per-mesh metadata has changed.
+// Keep only IDs in the producer's frame pair or its emitted immutable snapshot.
+class MeasurementSender {
+  constructor() { this.sequence = 0; this.regions = new Map() }
+  clear() { this.regions.clear() }
+
+  prepare(measurements, retainedIds) {
+    const sequence = this.sequence + 1, keep = new Set(retainedIds), next = new Map()
+    this.regions.forEach((value, id) => { if (keep.has(id)) next.set(id, value) })
+    const ids = new Set()
+    const entries = measurements.map(measured => {
+      const id = measured.resourceId
+      invariant(Number.isSafeInteger(id) && id > 0 && !ids.has(id),
+        'Invalid measurement resource identity')
+      ids.add(id)
+      const entry = Object.assign({}, measured), previous = this.regions.get(id)
+      if (!measured.regions) { next.delete(id); return entry }
+      if (previous && previous.value === measured.regions) {
+        delete entry.regions
+        entry.regionRevision = previous.revision
+        next.set(id, previous)
+      } else {
+        entry.regionRevision = sequence
+        next.set(id, {revision: sequence, value: measured.regions})
+      }
+      return entry
+    })
+    const packet = Object.assign(packMeasurements(entries), {sequence, keep: Array.from(next.keys())})
+    // A failed postMessage must not teach the next packet an unsent reference.
+    return {packet, commit: () => {
+      invariant(this.sequence + 1 === sequence, 'Stale measurement transmission')
+      this.sequence = sequence; this.regions = next
+    }}
+  }
+}
+
+class MeasurementReceiver {
+  constructor() {
+    this.sequence = 0; this.regions = new Map()
+    this.snapshots = 0; this.numericBytes = 0; this.reusedRegions = 0
+  }
+  clear() { this.regions.clear() }
+  stats() {
+    return {snapshots: this.snapshots, numericBytes: this.numericBytes, reusedRegions: this.reusedRegions,
+      cachedMeshes: this.regions.size,
+      cachedRegions: Array.from(this.regions.values()).reduce((n, entry) => n + entry.value.length, 0)}
+  }
+
+  receive(packet) {
+    invariant(packet && packet.sequence === this.sequence + 1 && Array.isArray(packet.keep),
+      'Invalid measurement sequence')
+    const keep = new Set(packet.keep), next = new Map(), ids = new Set()
+    invariant(keep.size === packet.keep.length && packet.keep.every(id => Number.isSafeInteger(id) && id > 0),
+      'Invalid retained measurement identities')
+    this.regions.forEach((value, id) => { if (keep.has(id)) next.set(id, value) })
+    const measurements = unpackMeasurements(packet)
+    let reused = 0
+    for (const measured of measurements) {
+      const id = measured.resourceId, revision = measured.regionRevision
+      invariant(Number.isSafeInteger(id) && id > 0 && !ids.has(id), 'Invalid measurement resource identity')
+      ids.add(id)
+      if (revision === undefined) {
+        invariant(!measured.regions && !keep.has(id), 'Unversioned measurement regions')
+        next.delete(id)
+      } else {
+        invariant(Number.isSafeInteger(revision) && revision > 0 && revision <= packet.sequence && keep.has(id),
+          'Invalid measurement revision')
+        if (revision === packet.sequence) {
+          invariant(Array.isArray(measured.regions), 'Missing new measurement regions')
+          next.set(id, {revision, value: measured.regions})
+        } else {
+          const previous = this.regions.get(id)
+          invariant(!measured.regions && previous && previous.revision === revision,
+            'Unknown measurement reference')
+          measured.regions = previous.value
+          reused += previous.value.length
+        }
+        delete measured.regionRevision
+      }
+    }
+    invariant(next.size === keep.size, 'Unknown retained measurement identity')
+    // Reject a corrupt packet without partly replacing the last valid snapshot.
+    this.sequence = packet.sequence; this.regions = next
+    ++this.snapshots; this.numericBytes += packet.data.byteLength; this.reusedRegions += reused
+    return measurements
+  }
+}
+
+module.exports = {packMeasurements, unpackMeasurements, MeasurementSender, MeasurementReceiver}

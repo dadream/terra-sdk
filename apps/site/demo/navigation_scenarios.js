@@ -11,6 +11,7 @@
     return { view: state.view, frame: state.frame, quality: renderer.quality,
       draws: renderer.draws, terrain: state.terrain, selection: state.terrainSelection,
       resources: state.resources, memory: state.resourceMemory,
+      measurementTransport: state.performance && state.performance.workerMeasurementTransport,
       textures: renderer.textures, handoff: transition.handoff,
       gpu: transition.gpuSubmission, partitions: transition.partitions,
       work: state.performance && state.performance.frameCoordinator }

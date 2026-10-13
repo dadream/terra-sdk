@@ -27,6 +27,45 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Versioned measurement reuse in Worker v22 (2026-10-13)
+
+Unchanged immutable projection regions now cross the Worker boundary as resource
+and transmitted-version references. Every reply still carries full measurement
+membership and current metadata. Sending commits references only after a successful
+post; receiving validates sequence, membership and versions atomically. Cancelled
+RPC replies maintain transport order without publishing obsolete views. Retirement,
+source changes and explicit idle cancellation prune references without retaining
+Native geometry loans. C ABI21, quality targets and runtime reserves are unchanged.
+
+Desktop/service/native/Wasm, source/distributed contracts and planar Web pass with
+zero compiler warnings. Core is 551,127 bytes (advisory); Wasm remains 191,102 bytes
+with SHA-256 `6b74aaeed6084aa27b3d4329574d9bb9f3c17bdbef04c490c95204826c4271f2`.
+Full Web remains failed at **220/223**: oblique motion publishes one terrain frame
+with zero mesh changes. All three endpoint imagery targets pass in this run;
+flight settles in 2.966s at 0.9351px, oblique in 12.252s at 1.2445px after 19.744s
+preparation, and roaming in 3.046s at 1.1471px. Oblique and roaming retain terrain
+budget limitations. Their 18/17/18 motion samples have no blank/missing imagery.
+All 414 requested terrain keys are captured, including 32 absence responses.
+All 24 memory samples complete; both measured laps peak at 26,279,936 bytes.
+
+The real run transfers 94,704,544 numeric region bytes in 555 snapshots and reuses
+819,336 regions, avoiding 144,203,136 equivalent numeric bytes (60.36%). Metadata
+and total JS memory are outside these counters. Fixed-input replay of 179 meshes
+and 70,873 regions transfers 12,473,648 numeric bytes initially, zero on five
+repeats, with exact decoded equality. First/new region decoding and SSE remain
+unbounded by this reuse. Different intermediate cuts prevent causal timing claims.
+
+During oblique motion, UV work and geometry upload coincide with the prepared view
+remaining at revision 100 while the desired view reaches 195; mesh-capacity refusal
+is false in those samples. Independent Native progress, immutable preparation and
+receipt-based publication still need decoupling. The same zero-mesh-change motion
+was present in earlier runs whose endpoint failure prevented the later assertion.
+Endpoint shared ownership reaches 91,983,534/92,274,688 bytes; Native heights and
+decoded records are separate. Whole-scene admission, first-view work bounds and
+hardware acceptance remain open. Package/site/local-deployment verification is
+independent of the failed release gate. Evidence:
+`viewer_verify_output/joint_capacity_20261013/`.
+
 ## Native mesh loans in Worker v21 (2026-10-13)
 
 C ABI21 adds balanced immutable mesh loans. The Worker borrows Native position/UV

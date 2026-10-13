@@ -1,5 +1,28 @@
 # Terra SDK Architecture
 
+## Versioned projection-region transport (2026-10-13)
+
+Worker v22 keeps complete measurement snapshots at the consumer boundary while
+transmitting only changed immutable region vectors. Each region reference names
+a mesh resource and a successfully posted transport revision. Small per-mesh
+metadata is refreshed independently. The sender commits reference state only
+after `postMessage` succeeds; the receiver validates sequence, membership, spans
+and references before replacing its cache. A bad reference fails the Worker.
+There is no old-protocol fallback, quantization or alternate SSE model.
+
+The cache contains at most one region vector per resource in the producer's last
+reported frame pair or emitted snapshot. Each measurement packet prunes retired
+membership. It holds no Native mesh loans; a late numeric snapshot may legitimately
+outlive its geometry. Manifest changes, explicit idle cancellation and destruction
+clear the references. Even a reply whose RPC was cancelled updates the transport
+cache before its view result is ignored, preserving channel order without accepting
+obsolete geometry. Renderer snapshots may retain previous immutable vectors.
+
+Runtime diagnostics expose snapshot count, numeric bytes transferred, reused region
+count and retained membership. These are transport counters, not total JS memory.
+The first/new region vector still requires full decoding and later SSE evaluation;
+this reuse does not bound those tasks or complete whole-scene resource admission.
+
 ## Worker borrows immutable Native meshes (2026-10-13)
 
 C ABI21 exposes balanced `terra_acquire_mesh_resource` /

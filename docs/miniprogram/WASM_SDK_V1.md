@@ -21,13 +21,19 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v21, paired with C ABI21. Projection measurements cross the Worker
+The current Worker protocol is v22, paired with C ABI21. Projection measurements cross the Worker
 boundary as transferable Float64 region buffers and small per-mesh metadata.
 The host reconstructs the same exact projection inputs; source meshes and cached
 Worker measurements retain ownership. Partial and completed snapshots use the
 same layout, and older Worker/host pairs are rejected. Worker geometry now borrows
 immutable Native payloads through balanced acquire/release calls instead of
 retaining duplicate arrays. Host upload/recovery copies remain independent.
+Repeated region vectors use a resource ID and transmitted revision. Metadata and
+complete snapshot membership are still sent; only changed numeric payloads need
+transfer and reconstruction. Cache membership is pruned to the producer's frame
+owners plus its emitted snapshot, and source reset, idle cancellation and destruction clear
+references. Late cancelled replies update transport state without publishing a view.
+Unknown, skipped or stale references reject the Worker rather than reuse old data.
 This reduces structured-clone work; it does not relax imagery precision,
 resource admission, or the outstanding industrial navigation acceptance gates.
 
@@ -198,7 +204,7 @@ changes call `terra_reset_imagery` and invalidate pending jobs.
 
 Web applications supply `wasmUrl` and `workerUrl`. The Worker owns Wasm, terrain
 updates, surface measurement, imagery selection, and partition preparation.
-Worker protocol v21 returns descriptors before producing mesh payload. The host
+Worker protocol v22 returns descriptors before producing mesh payload. The host
 reserves Native production, its own upload/recovery copy and renderer destinations
 before authorizing materialization; `step` returns an adopted `MeshFrames` candidate.
 Worker loans add no payload charge. Background jobs hold those loans after frame

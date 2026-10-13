@@ -10,7 +10,7 @@ const { holdMeshes, ownMeshWork } = require('../../sdk/js/resources/mesh_ownersh
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
-const {packMeasurements} = require('./measurement_transport')
+const {MeasurementSender} = require('./measurement_transport')
 const {bindMeshModel} = require('./borrowed_mesh')
 const { WorkerTurn } = require('./worker_turn')
 const { refineMeasurements } = require('./measurement_refinement')
@@ -713,16 +713,21 @@ function transferList(value) {
 function install(scope, options) {
   const host = new TerrainWorkerHost(options), controls = [], work = []
   const turn = new WorkerTurn(scope)
+  const measurementSender = new MeasurementSender()
   let running = false, draining = false
   const nativeBytes = () => host.abi && !host.destroyed ? host.abi.meshPayloadBytes() : 0
   const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
   const streams = new Map(), partitions = new Map()
   const respond = async message => {
     const previousCandidate = host.frames.candidate
+    const measurementReset = message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest'
+    if (measurementReset) measurementSender.clear()
     try {
       if (message.type === 'cancel-imagery') {
         host.clearPlanning()
-        scope.postMessage({type: 'native-ownership', nativeBytes: nativeBytes(), nativeRevision: nativeRevision()})
+        measurementSender.clear()
+        scope.postMessage({type: 'native-ownership', measurementReset: true,
+          nativeBytes: nativeBytes(), nativeRevision: nativeRevision()})
         return
       }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
@@ -741,11 +746,14 @@ function install(scope, options) {
       }
       const progress = Boolean(!message.cancelled && value &&
         (partitionWork(message.type) ? value.pending : message.stream && (value.pending || value.continuation)))
-      // Do not detach or rewrite the host's retained measurements: later
-      // completed plans must still carry their full supporting snapshot.
-      if (value && value.measurements) value = Object.assign({}, value,
-        {measurements: packMeasurements(value.measurements)})
-      scope.postMessage({ id: message.id, value, progress, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }, transferList(value))
+      // The consumer still receives the complete supporting snapshot. Unchanged
+      // immutable regions use references to successfully transmitted versions.
+      const transmission = value && value.measurements
+        ? measurementSender.prepare(value.measurements, host.frames.resources.keys()) : null
+      if (transmission) value = Object.assign({}, value, {measurements: transmission.packet})
+      scope.postMessage({ id: message.id, value, progress, measurementReset,
+        nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }, transferList(value))
+      if (transmission) transmission.commit()
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
     } catch (error) {
@@ -753,8 +761,8 @@ function install(scope, options) {
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
-        ? { id: message.id, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }
-        : { id: message.id, error: common.redactSensitiveText(error.message || String(error)),
+        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }
+        : { id: message.id, measurementReset, error: common.redactSensitiveText(error.message || String(error)),
           status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() })
     }
   }
