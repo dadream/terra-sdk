@@ -70,6 +70,15 @@ resource admission. An indivisible group may progress alone only if no group fit
 refusal retains the complete path, and failed local trials restore Native target
 selection before whole-cut pricing. Small candidates retain atomic membership.
 The geometry window does not bound total UV work or guarantee publication latency.
+Unchanged displayed meshes can borrow a resident source-UV ancestor's indices,
+or their original strip, while the existing WebGL2 centroid/highp shader clips
+the frozen imagery cells. The complete immutable UV hull proves new-camera
+coverage; old visible cells are not a coverage certificate. New meshes, WebGL1
+and cells beyond the source-UV precision bound retain priced geometric clipping.
+Borrowed parent buffers remain protected through the handoff and subsequent
+displayed descendants. Submitted surface queries retain the clipped cell domain.
+This avoids new UV allocation at the cost of potentially drawing extra triangles
+until dedicated child partitions replace the temporary superset.
 Completing the last geometry upload also wakes same-frame coverage-to-target
 publication. Background preparation checks draw sets and coverage mode, while
 the display clock alone publishes them; frame identity alone cannot express

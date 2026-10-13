@@ -911,7 +911,7 @@
       const matrix = new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1])
       const frame = {sequence: 1, coverageComplete: true, projectionView: matrix, cameraPosition: [10,20,30]}
       const target = {resourceId: 1, flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
-        texture: {level: 2, matrix: 2, row: 3, column: 4}, origin: [0,0,0],
+        texture: {level: 2, matrix: 3, row: 3, column: 4}, origin: [0,0,0],
         firstVertex: 0, vertexCount: 4, firstIndex: 0, indexCount: 4}
       const root = Object.assign({}, target, {resourceId: 2, flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
       renderer.setMeshFrame(frame, [target, root], new Map([[1, {resourceId: 1,
@@ -990,6 +990,54 @@
       check('pan_query_ownership', !renderer.renderedSurface.resources.has(2) &&
         renderer.lastSubmittedSurface.meshResources.has(2),
         'Submitted queries release hidden coarse meshes while the complete representation retains ownership')
+      // A terrain handoff must not regenerate this unchanged mesh merely to
+      // recover cells outside its old camera crop. Exercise both an existing
+      // parent index superset and the original source strip in the real shader.
+      check('handoff_source_uv_capability', renderer.sourceUvPartitions,
+        'WebGL2 centroid/highp supports bounded source-UV cell clipping')
+      await renderForReadback(renderer)
+      const expectedPixels = new Uint8Array(surface.width * surface.height * 4)
+      renderer.gl.readPixels(0,0,surface.width,surface.height,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,expectedPixels)
+      const resident = geometry.partitionDraws.slice(), kept = resident[0], removed = resident[1]
+      // Remove every containing cached index superset for this cell, so the
+      // fixture necessarily exercises the original-strip fallback as well.
+      for (let tile = removed.texture; tile.level >= target.texture.level; tile = {
+        level: tile.level - 1, matrix: tile.matrix - 1, row: Math.floor(tile.row / 2), column: Math.floor(tile.column / 2)})
+        renderer.releasePartition(geometry, [tile.level,tile.matrix,tile.row,tile.column].join('/'))
+      geometry.partitionDraws = [kept]
+      const tile = kept.texture, child = {level: tile.level + 1, matrix: tile.matrix + 1,
+        row: tile.row * 2, column: tile.column * 2}
+      renderer.presentation.cells.set([child.level,child.matrix,child.row,child.column].join('/'),
+        {cell: child, a: root.texture, b: tile, alpha: 1, goal: 1, at: 0})
+      renderer.options.createMeshPartitionPlanTask = () => { throw Error('Unchanged mesh repriced UV during handoff') }
+      const packet = {draws: renderer.current.draws, nativePlan: {id: 100}}
+      const plan = renderer.prepareMeshOutputs({...packet, draws: packet.draws.concat({...target, resourceId: 3})})
+      let outputs
+      try {
+        if (!await plan.prepare(packet, 0)) throw Error('Resident handoff preparation failed')
+        outputs = plan.reserve(packet, 0)
+        if (!outputs || !outputs.valid()) throw Error('Resident handoff was not admitted')
+        const cells = plan.draws([renderer.current.draws[0]])
+        check('handoff_resident_uv_sources', cells.some(d => d.imageryIndexCell === renderer.partitionCell(kept).key) &&
+          cells.some(d => d.imageryDirectClip && !d.imageryIndexCell),
+          JSON.stringify({borrowed: cells.filter(d => d.imageryIndexCell).length,
+            original: cells.filter(d => d.imageryDirectClip && !d.imageryIndexCell).length,
+            cells: cells.length, kept: renderer.partitionCell(kept).key}))
+        await renderForReadback(renderer)
+        const actualPixels = new Uint8Array(expectedPixels.length)
+        renderer.gl.readPixels(0,0,surface.width,surface.height,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,actualPixels)
+        check('handoff_resident_uv_pixels', actualPixels.every((v,i) => v === expectedPixels[i]),
+          'Cropped old metadata and an absent child buffer preserve every terrain/image pixel')
+        const inherited = {mode: 'planar', runtime: {renderedSurface: renderer.renderedSurface, renderedSurfaceRevision: 2}}
+        const bounds = renderer.partitionCell(removed).bounds
+        const sample = sdk.viewer.TerraViewer.prototype.sampleRenderedSurface.call(inherited,
+          [bounds.minimumU + bounds.maximumU - 1, bounds.minimumV + bounds.maximumV - 1])
+        check('handoff_resident_uv_height', sample.heightMeters === 0,
+          'Newly covered cells query the original detailed terrain, not elevated coarse roots')
+      } finally {
+        if (outputs) {outputs.release(); outputs.credit.release()}
+        else plan.release()
+      }
     } finally {
       const gl = renderer.gl
       renderer.destroy()

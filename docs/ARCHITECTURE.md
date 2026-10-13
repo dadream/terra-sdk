@@ -1,5 +1,34 @@
 # Terra SDK Architecture
 
+## Resident UV index supersets during terrain handoff (2026-10-13)
+
+An unchanged mesh no longer needs new UV arrays merely to draw the frozen world
+imagery cut of a terrain replacement. `mesh_partition_source.js` chooses the
+closest resident source-UV index partition containing each cell, or the original
+mesh strip. The existing WebGL2 centroid/highp shader clips that conservative
+triangle superset to the requested cell. Image targets and world-cell blend
+ownership remain unchanged; this reuses geometry, not a different imagery LOD.
+
+The proof covers the complete immutable UV hull. It never inherits the old
+camera's cropped `partitionDraws` or visible measurement regions as full coverage.
+Only meshes already in the displayed cut can use this handoff path. New meshes,
+WebGL1 and cells beyond the existing source-UV precision bound still need the
+normal priced CPU/GPU outputs. No buffer is uploaded before admission, and
+borrowing does not allocate or charge another copy of the parent indices.
+
+Borrowed parent partitions participate in joint admission and remain protected
+until the terrain receipt. Afterwards, actual displayed descendant draws protect
+their parent buffer until normal imagery preparation replaces them. Submitted
+surface/visibility snapshots record the child's clipped domain, so picking and
+height queries cannot mistake the full source strip for the visible cell.
+The normal image path can later install smaller dedicated child partitions.
+
+This trades temporary extra vertex/fragment work for removing unchanged-mesh
+CPU preparation and GPU allocation barriers. A resident parent limits that work;
+falling back to the whole strip is not free. It does not bound new-mesh UV work,
+indivisible CBDAM replacements or whole-scene working sets. C ABI22/Worker v24
+and the shared resource envelope remain unchanged.
+
 ## Boundary-proven terrain production windows (2026-10-13)
 
 A textured terrain candidate whose new GPU geometry exceeds the existing upload

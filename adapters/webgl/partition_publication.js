@@ -17,7 +17,7 @@ class PartitionPublication {
   }
 
   setHandoff(draws) {
-    this.handoff = new Set(draws.filter(draw => draw.imageryClipCell)
+    this.handoff = new Set(draws.filter(draw => draw.imageryClipCell && !draw.imageryDirectClip)
       .map(draw => draw.geometryKey + ':' + key(draw.texture)))
     return draws
   }
@@ -33,7 +33,7 @@ class PartitionPublication {
       const id = draw.geometryKey
       if (!this.meshes.has(id)) this.meshes.set(id, [])
       this.meshes.get(id).push(draw)
-      if (draw.imageryClipCell) this.required.add(id + ':' + key(draw.texture))
+      if (draw.imageryClipCell && !draw.imageryDirectClip) this.required.add(id + ':' + key(draw.texture))
       const group = draw.imageryTarget ? this.groupFor(draw) : id
       if (!this.pending.has(group)) this.pending.set(group, new Set())
       this.pending.get(group).add(id)
@@ -51,7 +51,7 @@ class PartitionPublication {
       const geometry = this.geometry(id)
       // Replacing any world group needs the complete mesh UV footprint.
       if (geometry && draws.every(draw =>
-        (!draw.imageryClipCell || geometry.partitions.has(key(draw.texture))) &&
+        (!draw.imageryClipCell || draw.imageryDirectClip || geometry.partitions.has(key(draw.texture))) &&
         (!draw.imageryTarget || this.imageReady(key(draw.imageryTarget))))) ready.add(id)
     }
     let changed = false

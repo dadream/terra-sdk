@@ -32,7 +32,7 @@ class SurfaceCommands {
       ;[id(geometry.positionBuffer), id(geometry.uvBuffer),
         id(part && part.positionBuffer), id(part && part.uvBuffer), id(part && part.indexBuffer),
         part ? part.vertexCount || 0 : -1, part ? part.indexCount || 0 : -1,
-        draw.firstIndex, draw.indexCount, draw.flags || 0, ...draw.origin,
+        draw.firstIndex, draw.indexCount, draw.flags || 0, Number(Boolean(draw.imageryDirectClip)), ...draw.origin,
         draw.imageryCellScale || 1, draw.imageryCellOffsetX || 0, draw.imageryCellOffsetY || 0,
         id(color.texture), color.scale, color.offsetX, color.offsetY,
         id(oldColor.texture), oldColor.scale, oldColor.offsetX, oldColor.offsetY,

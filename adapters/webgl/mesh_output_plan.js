@@ -2,6 +2,8 @@ const {textureKeyString: key, invariant} = require('../../sdk/js/core/terra_glob
 const {parentTextureTile, descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
 const {UploadBudget} = require('./gl_allocation')
+const {meshPartitionSource} = require('./mesh_partition_source')
+const {intersectsCell} = require('../../sdk/js/terrain/terra_surface_plan')
 
 // One terrain publication inherits a fixed spatial imagery cut. Later imagery
 // goals cannot enlarge its prerequisites while its meshes are being produced.
@@ -23,11 +25,18 @@ class MeshOutputPlan {
     this.pending = new Map()
     this.requiredKeys = new Set()
     this.reused = new Map()
+    this.inherited = new Map()
+    this.borrowed = new Map()
     const images = new Set()
     this.states.forEach(state => {
       images.add(key(state.a)); images.add(key(state.b))
       for (let tile = parentTextureTile(state.cell); tile; tile = parentTextureTile(tile)) this.branches.add(key(tile))
     })
+    for (const draw of renderer.displaySurface.current.draws) {
+      if (draw.flags & 1) continue
+      const id = geometryKey(draw), geometry = renderer.geometry.get(id)
+      if (geometry && geometry.model) this.inherited.set(id, geometry)
+    }
     this.releaseImages = Array.from(images, id => renderer.textures.cache.retain(id)).filter(Boolean)
   }
 
@@ -87,7 +96,13 @@ class MeshOutputPlan {
       if (seen.has(id) || draw.flags & 1) continue
       seen.add(id)
       const source = draw.sourceTexture || draw.texture
+      const geometry = this.inherited.get(id)
       const visit = tile => {
+        const t = textureCellTransform(source, tile)
+        // This is the complete immutable hull, never a camera-cropped set of
+        // visible regions. New camera areas remain part of the handoff proof.
+        if (geometry && geometry.model.hull && !intersectsCell(geometry.model.hull,
+          -t.offsetX / t.scale, -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
         if (this.branches.has(key(tile))) {
           for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column)
             visit(descendantTextureTile(tile, 1, row, column))
@@ -106,10 +121,16 @@ class MeshOutputPlan {
                 r.plannedCameraVersion === r.cameraVersion &&
                 r.measureTextureDraw(draw, parent.level) <= (r.options.imageryPixelError || 1.25))) target = parent
         target = target || (state ? state.b : textures.presentationTileFor(tile))
-        const t = textureCellTransform(source, tile)
-        result.push(Object.assign({}, draw, {geometryKey: id, sourceTexture: source, texture: tile,
+        const cell = Object.assign({}, draw, {geometryKey: id, sourceTexture: source, texture: tile,
           imageryTarget: target, imageryHandover: true, imageryCellScale: t.scale,
-          imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY, imageryClipCell: tile.level > source.level}))
+          imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY, imageryClipCell: tile.level > source.level})
+        const parent = geometry && meshPartitionSource(r, geometry, cell)
+        if (parent) {
+          cell.imageryDirectClip = true
+          cell.imageryIndexCell = parent.cell
+          if (parent.part) this.borrowed.set(id + ':' + parent.cell, {geometry, key: parent.cell, part: parent.part})
+        }
+        result.push(cell)
       }
       visit(source)
     }
@@ -127,8 +148,11 @@ class MeshOutputPlan {
       producerBytes, knownPartitionBytes: 0, pricedMeshes: 0, residentMeshes: 0, sampledMeshes: 0,
       batches: 0, progressSlices: 0, production: this.production, state: 'checking'}
     ++stats.attempts
-    for (const draw of this.draws(packet.draws)) {
-      if (!draw.imageryClipCell) continue
+    const footprint = this.draws(packet.draws)
+    current.inheritedMeshes = new Set(footprint.filter(draw => this.inherited.has(draw.geometryKey)).map(draw => draw.geometryKey)).size
+    current.directCoverageCells = footprint.filter(draw => draw.imageryDirectClip).length
+    for (const draw of footprint) {
+      if (!draw.imageryClipCell || draw.imageryDirectClip) continue
       if (!rows.has(draw.geometryKey)) rows.set(draw.geometryKey, {draw, cells: []})
       rows.get(draw.geometryKey).cells.push(r.partitionCell(draw))
     }
@@ -206,7 +230,7 @@ class MeshOutputPlan {
   }
 
   requirements(partial = false) {
-    const r = this.renderer, missing = new Map(), reused = new Map()
+    const r = this.renderer, missing = new Map(), reused = new Map(this.borrowed)
     let bytes = 0
     for (const [id, row] of this.required) {
       const entry = r.geometry.entries.get(id), geometry = entry && entry.value, priced = this.rows.get(id)
@@ -246,7 +270,8 @@ class MeshOutputPlan {
     return outputs
   }
 
-  protects(id, cell) { return !this.closed && (this.reused.has(id + ':' + cell) || this.requiredKeys.has(id + ':' + cell)) }
+  protects(id, cell) { return !this.closed && (this.reused.has(id + ':' + cell) || this.requiredKeys.has(id + ':' + cell) ||
+    this.borrowed.has(id + ':' + cell)) }
   has(id, cell) { return !this.closed && this.pending.has(id + ':' + cell) }
   take(id, cells) {
     if (!this.pool || !cells.every(cell => this.has(id, cell.key))) return null
@@ -268,7 +293,7 @@ class MeshOutputPlan {
       this.pool.release()
     }
     this.releaseImages.splice(0).forEach(release => release())
-    this.rows.clear(); this.pending.clear(); this.reused.clear(); this.requiredKeys.clear()
+    this.rows.clear(); this.pending.clear(); this.reused.clear(); this.requiredKeys.clear(); this.inherited.clear(); this.borrowed.clear()
     if (r.meshOutputPlan === this) {
       r.meshOutputPlan = null
       // The submitted cut can now refine beyond its frozen handoff footprint.

@@ -63,7 +63,7 @@ function drawSurface(renderer, force = true) {
     if (!geometry || !geometry.positionBuffer || !geometry.uvBuffer) {
       continue
     }
-    const part = renderer.mode === 'texture' && draw.imageryClipCell
+    const part = renderer.mode === 'texture' && draw.imageryClipCell && (!draw.imageryDirectClip || draw.imageryIndexCell)
       ? renderer.partitionForDraw(geometry, draw) : null
     if (part && part.vertexCount === 0 && part.indexCount === 0) continue
     const candidate = draw.imageryHandover && textures.binding(draw.texture, draw.imageryTarget) ||
@@ -102,7 +102,7 @@ function drawSurface(renderer, force = true) {
     }
     commands.push({draw, geometry, part, binding, oldBinding, alpha})
     submitted += 1
-    submittedDraws.push([draw, Boolean(part)])
+    submittedDraws.push([draw, Boolean(part || draw.imageryDirectClip)])
     if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
   }
   const terrainSubmitted = submitted
@@ -175,7 +175,7 @@ function drawSurface(renderer, force = true) {
         draw.origin[1] - viewFrame.cameraPosition[1],
         draw.origin[2] - viewFrame.cameraPosition[2])
       gl.uniform1f(uniforms.heightOrigin, draw.origin[2])
-      if (renderer.sourceUvPartitions) gl.uniform1i(uniforms.clipCell, part && part.sourceUv ? 1 : 0)
+      if (renderer.sourceUvPartitions) gl.uniform1i(uniforms.clipCell, draw.imageryDirectClip || part && part.sourceUv ? 1 : 0)
       gl.uniform2f(uniforms.cellUvScale,
         draw.imageryCellScale || 1, draw.imageryCellScale || 1)
       gl.uniform2f(uniforms.cellUvOffset,
@@ -210,7 +210,7 @@ function drawSurface(renderer, force = true) {
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, renderer.indexBuffer)
         gl.drawElements(gl.TRIANGLE_STRIP, draw.indexCount, gl.UNSIGNED_SHORT, draw.firstIndex * 2)
       }
-      observedDraws.push([draw, Boolean(part)])
+      observedDraws.push([draw, Boolean(part || draw.imageryDirectClip)])
     }
     if (!visibilityObserved && observer) observer.observe(surface, (previewCoverage || retained) && stencil, submittedDraws)
     if (retained) {

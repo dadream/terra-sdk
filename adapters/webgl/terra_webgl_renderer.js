@@ -782,7 +782,7 @@ class TerraWebGlRenderer {
       this.displaySurface.geometryCoverageDraws || []).map(draw=>draw.geometryKey) : [])
     this.geometry.values().forEach(geometry => {
       const displayed = new Set((visible.has(geometry.key) ? geometry.partitionDraws || [] : []).filter(d => d.imageryClipCell)
-        .map(d => tileKey(d.texture)))
+        .map(d => d.imageryIndexCell || tileKey(d.texture)))
       geometry.partitions.forEach((part, key) => {
         if (displayed.has(key) || this.partitionGroups.protects(geometry.key, key) ||
             (geometry.partitionPending && geometry.partitionPending.has(key)) ||
@@ -820,7 +820,7 @@ class TerraWebGlRenderer {
     groups.forEach((items, key) => {
       const geometry = this.geometry.get(key)
       if (!geometry) { result.push(...items); return }
-      const cells = items.filter(draw => draw.imageryClipCell).map(draw => this.partitionCell(draw))
+      const cells = items.filter(draw => draw.imageryClipCell && !draw.imageryDirectClip).map(draw => this.partitionCell(draw))
       this.requestPartitionSet(geometry, cells, 2)
       if (cells.every(cell => geometry.partitions.has(cell.key)) && (!publish || publish(key, items))) {
         geometry.partitionDraws = items
@@ -843,7 +843,7 @@ class TerraWebGlRenderer {
   }
 
   partitionForDraw(geometry, draw) {
-    const part = geometry.partitions.get(tileKey(draw.texture))
+    const part = geometry.partitions.get(draw.imageryIndexCell || tileKey(draw.texture))
     if (part) { part.lastUsed = monotonicNow(); if (part.allocation) part.allocation.touch() }
     return part || { vertexCount: 0, indexCount: 0 }
   }
@@ -1145,7 +1145,7 @@ class TerraWebGlRenderer {
         this.presentedTextures.size) {
       let compatible = true
       this.partitionPublication.setHandoff(this.presentationDraws(this.renderDraws, false)).forEach(draw => {
-        if (!draw.imageryClipCell) return
+        if (!draw.imageryClipCell || draw.imageryDirectClip) return
         const geometry = this.geometry.get(draw.geometryKey), cell = this.partitionCell(draw)
         if (!geometry || !geometry.partitions.has(cell.key)) {
           compatible = false
@@ -1225,7 +1225,7 @@ class TerraWebGlRenderer {
     this.partitionPublication.setHandoff(this.mode === 'texture' ? this.presentationDraws(this.renderDraws, false) : []).forEach(draw => {
       const geometry = this.geometry.get(draw.geometryKey)
       if (!geometry) { blocked.add(draw.geometryKey); return }
-      if (draw.imageryClipCell) {
+      if (draw.imageryClipCell && !draw.imageryDirectClip) {
         const cell = this.partitionCell(draw)
         if (!geometry.partitions.has(cell.key)) {
           blocked.add(draw.geometryKey)

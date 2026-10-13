@@ -27,6 +27,49 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Resident UV index reuse in terrain handoffs (2026-10-13)
+
+Unchanged displayed meshes retain the same frozen imagery cut while borrowing
+the nearest resident source-UV parent indices, or their original strip. Existing
+WebGL2 centroid/highp clipping draws the requested cell without new UV arrays.
+The full immutable UV hull proves coverage; old camera-cropped cells do not.
+New meshes, WebGL1 and deep cells still price/fund geometric clipping. Parent
+buffers remain owned through the handoff and displayed descendants; surface
+queries record the actual clipped domain. Budgets and image quality are unchanged.
+
+Full Web passes 225/225, including the unchanged oblique terrain-progress gate.
+Flight/oblique/roam have 4/1/8 publications and 3/1/7 mesh changes; all 18 samples
+per scenario have no blank/missing images. Endpoints settle at 2.933s/0.93515px,
+12.109s/1.24318px and 1.947s/1.14708px. Oblique preparation takes 15.493s and
+terrain capacity remains limited. Rapid zoom settles in 743ms at 0.75206px,
+level 6 to 2, and context restoration preserves the framebuffer hash.
+
+At oblique movement 1.801s, a 175-mesh candidate selects 4 of 9 groups with
+128,700 new GPU bytes. Its 156 unchanged meshes reuse 184 source-UV cells;
+no UV pricing or queued/uploading partitions remain. Prepared/presented view 157
+still trails desired 199. Camera-to-submit P95 is 175.0/113.1/50.3ms on software
+GL; render CPU P95 is 12.8/21.5/2.2ms. These runs have different working sets and
+are not a controlled speed comparison or proof of 30FPS/two-frame device input.
+Borrowing can draw extra triangles until dedicated child indices replace it.
+
+Contracts cover full coverage, new-mesh admission, WebGL1/deep-cell fallback,
+borrowed ownership and teardown; disabling reuse fails the isolated test. A real
+fixture uses 18 borrowed cells plus one source-strip cell with identical pixels
+and detailed ground height, rather than coarse-root height. Initial fixture
+failures (missing display state, leftover parent indices, wrong source matrix
+offset) are retained; input corrections leave quality/pixel assertions intact.
+Desktop/services/Native/Wasm, source/distributed contracts and planar Web 26/26
+pass with no compiler warnings. Core is 564,940 bytes (advisory), Wasm 192,735 bytes with SHA-256
+`7e3e12935a989a5cbd3e0f1b4cf18a26cd3c32b392ecfa251134d7aa38ed4775`;
+C ABI22/Worker v24 are unchanged.
+
+Oblique shared residency is 90,916,962/92,274,688 bytes, peak 92,274,291; Native
+height 26,580,840 bytes is separate. All 447 unique terrain keys have captures,
+33 are absent. All 24 heap samples complete with 27,918,336-byte lap peaks.
+Evidence: `viewer_verify_output/mesh_uv_sources_20261013/`. Automated Web success
+does not complete P0–P4, independent height/navigation or device acceptance.
+Application deployment remains local 18766 only.
+
 ## Terrain production windows and coverage completion (2026-10-13)
 
 Large textured candidates request Native boundary proof before full-cut UV

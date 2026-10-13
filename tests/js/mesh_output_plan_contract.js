@@ -144,6 +144,7 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
   }
   assert.strictEqual(ledger.bytes, 0, 'Prepared handoff leaked resources')
   await require('./mesh_production_groups_contract')(Renderer, canvas)
+  await require('./mesh_partition_source_contract')(Renderer, canvas)
   await verifyEarlyRefusal(Renderer, canvas)
   await require('./mesh_resident_preparation_contract')(Renderer, canvas)
 }

@@ -55,7 +55,12 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
       assert.deepStrictEqual(resident, [1])
       assert.strictEqual(r.meshPreparationStats.last.batches, 1)
       assert.deepStrictEqual(plan.rows.get('mesh:1').prices, expected)
-      assert.deepStrictEqual(plan.rows.get('mesh:2').prices, expected)
+      const newCells = plan.draws([packet.draws[1]]).map(d => r.partitionCell(d))
+      const expectedNew = new Map((await surface.createUvPartitionPlanTask(f.model.uv, f.model.faces, newCells).run())
+        .map(item => [item.key, item.bytes]))
+      assert.deepStrictEqual(plan.rows.get('mesh:2').prices, expectedNew)
+      assert(Array.from(expectedNew).every(([key, bytes]) => expected.has(key) || bytes === 0),
+        'Whole-hull culling removed a nonempty cell')
       assert.strictEqual(r.geometry.entries.get('mesh:1').holds, 0)
       assert.strictEqual(r.meshPreparationStats.last.residentMeshes, 1)
       assert.strictEqual(r.meshPreparationStats.last.sampledMeshes, 1)

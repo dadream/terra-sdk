@@ -20,7 +20,7 @@ class PartitionGroups {
       !r.destroyed && !r.contextLost && !r.paused && Array.from(group.rows.values()).every(row =>
         r.geometryPinnedKeys.has(row.geometry.key) && r.geometry.entries.get(row.geometry.key) === row.owner && row.geometry.partitions === row.partitions &&
         (!group.demand || row.cells.every(cell => r.partitionPublication.wanted(row.geometry.key, cell.key)) &&
-          (r.partitionPublication.meshes.get(row.geometry.key) || []).every(draw => !draw.imageryClipCell ||
+          (r.partitionPublication.meshes.get(row.geometry.key) || []).every(draw => !draw.imageryClipCell || draw.imageryDirectClip ||
             group.required.has(row.geometry.key + ':' + key(draw.texture))))) &&
       group.images.every(([id, entry]) => r.textures.cache.entries.get(id) === entry) &&
       (!group.future || group.source === r.textures.generation &&
@@ -81,7 +81,7 @@ class PartitionGroups {
         group.rows.set(id, {geometry: owner.value, owner, partitions: owner.value.partitions, cells: []})
         group.releases.push(r.geometry.retain(id), holdMeshes([owner.value.resource]))
       }
-      if (draw.imageryClipCell) {
+      if (draw.imageryClipCell && !draw.imageryDirectClip) {
         const cell = r.partitionCell(draw), label = id + ':' + cell.key
         if (!group.required.has(label)) group.rows.get(id).cells.push(cell)
         group.required.add(label)
@@ -234,7 +234,7 @@ class PartitionGroups {
       const owner = r.geometry.entries.get(id)
       if (!owner) { this.release(); return false }
       const draws = ids ? publication.meshes.get(id) : []
-      const cells = ids ? draws.filter(draw => draw.imageryClipCell).map(draw => r.partitionCell(draw)) : first.cells
+      const cells = ids ? draws.filter(draw => draw.imageryClipCell && !draw.imageryDirectClip).map(draw => r.partitionCell(draw)) : first.cells
       const row = {geometry: owner.value, owner, partitions: owner.value.partitions, cells: Array.from(new Map(cells.map(cell => [cell.key, cell])).values())}
       group.rows.set(id, row)
       row.cells.forEach(cell => group.required.add(id + ':' + cell.key))

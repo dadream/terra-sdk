@@ -869,6 +869,7 @@ async function testHandoffPlanLifetime() {
       renderer = new FakeRenderer(options)
       renderer.requestRender = () => { ++presentationWakes; options.requestRender() }
       renderer.geometry = new ResourceCache({ledger: options.resourceLedger, owner: 'geometry'})
+      renderer.displaySurface = {current: {draws: []}} // This lifetime fixture borrows no displayed geometry.
       const images = new ResourceCache({ledger: options.resourceLedger, owner: 'images'})
       images.set(key(tile), {}, 1); images.set(key(leaf), {}, 1)
       renderer.textures = {cache: images, targetDesired: new Map(), gpuReady: () => false,

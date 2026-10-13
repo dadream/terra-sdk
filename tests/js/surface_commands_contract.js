@@ -34,6 +34,7 @@ module.exports = function () {
   changed(command.draw,'firstIndex',3)
   changed(command.draw,'origin',[0,1,0])
   changed(command.draw,'flags',1)
+  changed(command.draw,'imageryDirectClip',true)
   changed(plan,'previewCoverage',true)
   changed(plan.relative,12,0.1)
   changed(r,'overlays',{points:[]})
