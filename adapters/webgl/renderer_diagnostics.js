@@ -24,15 +24,16 @@ function rendererStats(renderer, exactTimings) {
   const covered = !renderer.contextLost && renderer.lastSubmittedSurface === current &&
     textureStats.missingRatio === 0 && displayingCurrent &&
     renderer.currentGeometryReady()
+  const visibilityProofsPending = renderer.visibility && renderer.visibility.proofs ? renderer.visibility.proofs.pending.size : 0
   const resourceStable = !renderer.presentation.active && textureStats.targetMissing === 0 &&
     textureStats.stagedTiles === 0 && textureStats.frontierTiles === 0 &&
-    geometryWorkComplete && qualityStats.planningComplete !== false
+    geometryWorkComplete && qualityStats.planningComplete !== false && !visibilityProofsPending
   const requestIdle = textureStats.active === 0 && textureStats.queued === 0
   const cameraCurrent = renderer.presentedCameraVersion === renderer.cameraVersion &&
     renderer.plannedCameraVersion === renderer.cameraVersion
   const targetMet = cameraCurrent && hasResolvedError && Number.isFinite(resolvedError) &&
     resolvedError <= qualityStats.targetPixelError * 1.001
-  const ready = renderer.currentSelectionReady() && !renderer.interactionActive && !renderer.presentation.active && qualityStats.planningComplete !== false &&
+  const ready = renderer.currentSelectionReady() && !renderer.interactionActive && !renderer.presentation.active && !visibilityProofsPending && qualityStats.planningComplete !== false &&
     covered &&
     geometryTargetComplete &&
     renderer.currentTargetGeometryReady() &&
@@ -81,6 +82,7 @@ function rendererStats(renderer, exactTimings) {
     terrainNodeCount: current && current.updateState && current.updateState.topologyNodeCount,
     transitionCoverageSubmitted,
     covered,
+    visibilityProofsPending,
     resourceStable,
     requestIdle,
     quiescent: resourceStable && requestIdle && cameraCurrent && !renderer.interactionActive,

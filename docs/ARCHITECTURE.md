@@ -6708,3 +6708,48 @@ and its plan is 1.6086px. All three traces use the two bounded batches. This
 confirms overlap, not an overall performance resolution or causal speedup.
 Shared working-set feasibility, oblique visibility, heap stability and platform
 parity remain open. Local18766 is updated and test-owned automation is stopped.
+
+## Bounded offscreen dependency proofs (2026-10-13)
+
+A fixed-camera capture on `85baaea` recorded eight visibility restarts. Replaying
+the captured meshes and canonical before/after UV coverage with the production
+source-UV boundary rules at four MSAA samples removed no screen coverage from
+the affected meshes. The initial diagnostic used different outer-edge clipping
+and is not valid evidence; `visibility_dependencies_20261013/raster_exact` is
+the corrected replay. This is a coverage check, not a scene timing comparison.
+
+The fast block proof remains bounded to 128 projections per observation. For
+unknown cells, `sdk/js/terrain/visibility_footprint.js` clips immutable triangles
+to the UV cell and an expanded homogeneous frustum. Error allowances precede
+clipping, cover Float32 coordinate cancellation and storage, and retain a
+physical pixel rim. A surviving polygon or invalid input remains unknown;
+backface rejection is not used. Each generator step visits at most 64 triangles.
+In the captured input, 27 of 30 queried cells can be proved offscreen; three
+remain conservatively unknown despite the raster replay showing no samples.
+
+`adapters/webgl/visibility_proofs.js` owns at most eight pending proofs and 512
+completed boolean results. Results use weak model identities and do not retain
+mesh payloads. Pending work borrows the existing mesh ownership charge and
+releases it on completion, cancellation, eviction, pause or context destruction.
+Camera, viewport, source generation and immutable scene changes clear the epoch.
+Ordinary imagery coverage changes preserve compatible work. The renderer's
+existing background preparation entry advances at most eight generator steps
+and yields after a cooperative 2ms allowance; it does not wait for a display or
+GPU receipt, allocate another mesh, or create a timer/query/fence.
+
+An unfinished proof never preserves old depth evidence. The first uncertain
+coverage loss still revokes it; subsequent compatible coverage changes can reuse
+a completed proof. Actual visible loss continues to invalidate the sweep. This
+reduces repeated conservative invalidations without making desired or unsubmitted
+geometry an occluder. Whole-scene resource feasibility and endpoint convergence
+still require application evidence; this mechanism alone does not prove them.
+
+Pending proofs prevent `ready`/`resourceStable`/`quiescent` and are reported as
+`quality.visibilityProofsPending`. Final live flight and roaming pass bounded
+checks; oblique still fails preparation with four cached proofs and an incomplete
+sweep. Proof after a first loss does not prevent that loss from revoking evidence;
+the next publication design must evaluate coverage before adopting the new UV
+footprint. Final offline Web also exposes a terrain continuation loop during
+available-workset warmup (frozen input, exhausted budget, no pending priority or
+mesh groups). These remaining dependencies and the full validation results are
+recorded in the current productization and release guides.

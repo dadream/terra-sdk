@@ -2,6 +2,7 @@ const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
 const {visibilityMembers} = require('../../sdk/js/terrain/visibility_evidence')
 const {visibilityCoverage, coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
 const {offscreenCoverage} = require('./visibility_dependencies')
+const {VisibilityProofs} = require('./visibility_proofs')
 const {DisplayTarget} = require('./display_target')
 
 // Browser entry injects this observer. It shares the renderer's completion
@@ -11,6 +12,7 @@ class TerrainVisibility {
     this.renderer = renderer
     this.gl = renderer.gl
     this.pending = []
+    this.proofs = new VisibilityProofs(renderer)
     // Renderer ownership survives a context/observer replacement. A prior
     // plan receipt must never acknowledge a new observer's first snapshot.
     this.revision = renderer.visibilityRevision || 0
@@ -118,7 +120,9 @@ class TerrainVisibility {
     // An observation-only batch cannot change the retained framebuffer. Its
     // established dependency footprint remains exact without rebuilding draws.
     let coverage = submitted ? scope(this.valid() ? this.hiddenIds : new Set()) : this.scope
-    const changed = submitted && this.valid() && !coversVisibility(this.scope, coverage, this.hiddenKeys, offscreenCoverage(r))
+    const fast = offscreenCoverage(r)
+    const changed = submitted && this.valid() && !coversVisibility(this.scope, coverage, this.hiddenKeys,
+      (key, x, y, scale) => fast(key, x, y, scale) || this.proofs.check(key, x, y, scale))
     if (changed && this.snapshot()) {
       this.reset()
       this.invalidated = true
@@ -246,6 +250,7 @@ class TerrainVisibility {
 
   destroy(lost = false) {
     this.reset(lost)
+    this.proofs.clear()
     if (this.target) this.target.destroy(lost)
     if (this.program && !lost) this.gl.deleteProgram(this.program)
     this.program = null

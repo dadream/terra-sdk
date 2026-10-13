@@ -390,6 +390,7 @@ class TerraWebGlRenderer {
 
   setPaused(paused) {
     this.paused = Boolean(paused)
+    if (this.paused && this.visibility && this.visibility.proofs) this.visibility.proofs.clear()
     if (this.paused) this.cancelResourcesCallback()
     if (this.paused) { this.surfaceCommands.clear(); this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
@@ -1477,6 +1478,7 @@ class TerraWebGlRenderer {
   // Both clocks may enter this non-reentrant JS code, but only render() draws.
   // The host calls advanceResources() from its independent background queue.
   prepareResources(publish = false) {
+    if (this.visibility && this.visibility.proofs) this.visibility.proofs.advance()
     if (this.resourceAdmissionDirty) {
       this.resourceAdmissionDirty = false
       this.textures.advance()

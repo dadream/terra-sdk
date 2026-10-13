@@ -258,12 +258,12 @@
     const requiredDraws = minimumDraws === undefined ? 1 : minimumDraws
     const allowProgressiveImagery = Boolean(options &&
       options.allowProgressiveImagery)
-    let progressSignature = '', lastProgressAt = performance.now()
+    let progressSignature = '', lastProgressAt = performance.now(), stableIdentity = '', stableSince = 0
     return waitFor('loaded globe frame', () => {
       // The runtime owns the display clock. Polling must not enqueue an extra
       // synchronous frame beside RAF; that hides/creates scheduling stalls.
       // Pixel capture below still explicitly draws immediately before readback.
-      runtime.renderer.requestRender()
+      if (!(options && options.requireStableAvailableTerrain)) runtime.renderer.requestRender()
       const state = runtime.state()
       const frame = state.frame
       const renderer = state.renderer
@@ -325,6 +325,23 @@
           renderer.quality.transitioningCells || !frame.decisionsComplete ||
           state.terrain.active || state.terrain.queued || runtime.terrainRefreshTimer !== null ||
           runtime.refreshPending || runtime.cameraRefreshTimer !== null)) return null
+      if (options && options.requireStableAvailableTerrain) {
+        // This memory fixture deliberately holds new terrain I/O unresolved.
+        // Wait for the complete available cut, not those frozen requests; do
+        // not sample halfway through a native update or a GPU retirement.
+        if (!terrainFrozen) throw new Error('Available-cut replay requires frozen terrain input')
+        const resources=state.resources, partitions=renderer.transition.partitions
+        const busy=runtime.refreshPending || runtime.terrainRefreshTimer!==null || runtime.cameraRefreshTimer!==null ||
+          runtime.imageryRefreshing || runtime.imageryRefreshPending || runtime.abi.pending.size ||
+          !resources || resources.pendingPriorityUpdateCount || resources.pendingMeshGroups ||
+          renderer.quality.visibilityProofsPending || renderer.quality.transitioningCells ||
+          renderer.transition.gpuSubmission.pending || partitions.queuedCells || partitions.activeMs || partitions.uploading ||
+          renderer.textures.targetMissing || renderer.textures.stagedTiles || renderer.textures.frontierTiles
+        if (busy) { stableSince=0;return null }
+        const identity=runtime.meshFrames.presented.meshIdentity
+        if (identity!==stableIdentity || !stableSince) {stableIdentity=identity;stableSince=performance.now();return null}
+        if (performance.now()-stableSince<250) return null
+      }
       if (previousSequence !== undefined && frame.sequence <= previousSequence) {
         return null
       }
@@ -1133,6 +1150,8 @@
     check('background_resource_progress', backgroundProgress.preparedWithoutDisplay, JSON.stringify(backgroundProgress))
     const visibility = await window.verifyTerrainVisibility(sdk)
     check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
+    const footprint = await window.verifyVisibilityFootprint(sdk)
+    check('terrain_visibility_footprint', footprint.proved > 0 && footprint.visible > 0, JSON.stringify(footprint))
     const displayTarget = await window.verifyDisplayTarget(sdk)
     check('retained_display_samples', displayTarget.independentQueries && displayTarget.receiptRetirement, JSON.stringify(displayTarget))
     const encoded = await window.verifyEncodedResidency(sdk)
@@ -1316,7 +1335,7 @@
     entryView.headingDegrees = 7 * 37
     entryView.tiltDegrees = 45
     viewer.camera.setView(entryView)
-    await waitForRenderedFrame(undefined, 1, progressiveImagery)
+    await waitForRenderedFrame(undefined, 1, {allowProgressiveImagery: true, requireStableAvailableTerrain: true})
     for (let cycle = 0; cycle < (memoryReplay.warmupLaps + 2) * viewsPerLap; ++cycle) {
       viewer.resize(cycle % 2 ? { width: 640, height: 360, devicePixelRatio: 1 }
         : { width: 1280, height: 720, devicePixelRatio: 1 })
@@ -1326,7 +1345,7 @@
       view.tiltDegrees = cycle % 2 ? 45 : 0
       const previous = runtime.state().frame.sequence
       viewer.camera.setView(view)
-      const settled = await waitForRenderedFrame(previous, 1, { allowProgressiveImagery: true })
+      const settled = await waitForRenderedFrame(previous, 1, { allowProgressiveImagery: true, requireStableAvailableTerrain: true })
       const p = settled.renderer.performance
       const warmup = cycle < viewsPerLap
       const name = warmup ? `warmup_${cycle}` : `replay_${cycle - viewsPerLap}`

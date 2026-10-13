@@ -27,6 +27,51 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Bounded Visibility Dependency Proofs (2026-10-13)
+
+The browser observer can supplement its fast block test with a portable,
+incremental triangle/frustum proof. Each step processes at most 64 triangles;
+the existing background entry runs up to eight steps with a cooperative 2ms
+allowance. Eight pending jobs borrow accounted mesh ownership, and at most 512
+boolean results hold no mesh payload. View, scene and source changes invalidate
+results; pause, eviction and destruction release work. Pending proofs appear
+in `quality.visibilityProofsPending` and prevent an idle/ready report.
+
+Unknown or unfinished cells still revoke old depth evidence. Completed proofs
+can prevent subsequent conservative invalidations; the first loss is not
+eliminated. A captured four-sample replay with the production UV boundary rules
+shows no lost coverage for eight restarts. Of 30 captured cells the conservative
+CPU method proves 27 offscreen and leaves three unknown. Source/distributed
+contracts include the actual observer integration and ownership lifecycle;
+removing that integration fails the isolated regression. The 72-case GPU fixture
+has 30 offscreen certificates and 30 visible cases, with no certified region
+producing pixels. These are bounded correctness checks, not hardware acceptance.
+
+Desktop/native/Wasm, source/compressed contracts and planar Web pass without
+compiler warnings. Core size is 548,462 bytes, advisory; ABI20, Worker v19 and
+189,938-byte Wasm are unchanged. The first Web run is 165/167: equal 27,656,192-byte
+heap peaks but unequal worksets. Sampling was occurring before terrain work
+finished. An intermediate wait incorrectly included fixture-frozen terrain I/O
+and stopped at 117/118. Final sampling waits for work on available data, without
+injecting display requests or changing the fixed warmup, strict workset/heap
+assertions, precision or deadline. Final Web stops at 121/122 on the third warmup
+view: model54, sequence1794, exhausted budget and repeated continuation despite
+no pending priorities/mesh groups. Only two warmup samples exist; heap comparison
+and later navigation were not run. Pending visibility proofs are zero. The
+complete release gate remains failed and the continuation/budget condition is open.
+
+Local Tianditu flight reaches 1.0904px (20.311s preparation, 1.562s settlement,
+41 motion samples); roaming reaches 1.2246px (19.266s/1.662s, 67 samples). Both
+have no sampled blank/missing imagery and no endpoint limitations. Oblique
+preparation still times out at 30.055s before motion, with coarse coverage and
+192 unavailable targets. Four offscreen proofs are cached, but the sweep is
+96/375 and its revision13 is not adopted; the shared ledger holds
+176,126,197/176,160,768 bytes, including the 40,504,320-byte display target.
+Whole-scene feasibility and pre-publication coverage dependencies remain open.
+Evidence is under `visibility_proofs_20261013`; local18766 is updated,49 unchanged,
+and all test-owned clients are stopped. This increment does not complete the
+industrial application, mobile lifecycle or hardware acceptance work.
+
 ## Request Priority from Available Coverage (2026-10-13)
 
 The portable imagery tree ranks refinement by the error bound of usable

@@ -7,6 +7,7 @@ const {TerrainWorkerHost} = require('../../adapters/wasm/terra_worker_host')
 const {offscreenCoverage} = require('../../adapters/webgl/visibility_dependencies')
 
 async function verifyTerrainVisibility() {
+  require('./visibility_proofs_contract')()
   const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
   const frame = {sequence: 1, projectionView: identity, cameraPosition: [0,0,0]}
   const viewport = {width: 128, height: 128}

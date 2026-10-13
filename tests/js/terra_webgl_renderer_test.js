@@ -3055,6 +3055,13 @@ async function main() {
   assert.strictEqual(presentationRenderer.stats().quality.resourceStable, true,
     'A stable capacity-limited cut must not be reported as endless work')
   assert.strictEqual(presentationRenderer.stats().quality.ready, false)
+  const savedVisibility = presentationRenderer.visibility
+  presentationRenderer.visibility = {proofs:{pending:new Map([['proof',{}]])}}
+  assert.strictEqual(presentationRenderer.stats().quality.visibilityProofsPending, 1)
+  assert.strictEqual(presentationRenderer.stats().quality.resourceStable, false,
+    'Unfinished visibility work was reported as an idle resource set')
+  assert.strictEqual(presentationRenderer.stats().quality.quiescent, false)
+  presentationRenderer.visibility = savedVisibility
   }
   presentationRenderer.destroy()
   assert.strictEqual(presentationRenderer.partitionBytes, 0)
