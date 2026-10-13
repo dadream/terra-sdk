@@ -84,11 +84,7 @@ class ResourceCache {
     return this.adoptReservation(key, lease, keep)
   }
 
-  // One producer must be able to finish every destination in its replacement
-  // group. Immutable cached or already-producing destinations are borrowed
-  // until the receiver pins them. Borrowing neither starts a second producer
-  // nor cancels the original producer when this group is abandoned.
-  reserveBatch(requests, producerBytes, producerOwner, keep = []) {
+  planBatch(requests, producerBytes, keep = []) {
     this.size(producerBytes)
     const wanted = new Map(), existing = new Map(), producing = new Map()
     for (const [key, bytes] of requests) {
@@ -108,9 +104,27 @@ class ResourceCache {
     const victims = this.makeRoom(null, this.bytes + this.reservedBytes + total,
       this.entries.size + this.retained.size + this.reservations.size + wanted.size, new Set(existing.keys()))
     if (!victims) return null
-    const credit = this.ledger.reserve(producerOwner, producerBytes + total,
-      victims, Array.from(existing.values(), entry => entry.lease)
-        .concat(Array.from(producing.values(), reservation => reservation.lease), keep))
+    return {wanted, existing, producing, bytes: producerBytes + total, victims,
+      keep: Array.from(existing.values(), entry => entry.lease)
+        .concat(Array.from(producing.values(), reservation => reservation.lease), keep)}
+  }
+
+  // A lower-bound check starts neither production nor eviction. Existing and
+  // in-flight destinations have exactly the same ownership rules as reserve.
+  canReserveBatch(requests, producerBytes, keep = []) {
+    const plan = this.planBatch(requests, producerBytes, keep)
+    return Boolean(plan && this.ledger.canReserve(plan.bytes, plan.victims, plan.keep))
+  }
+
+  // One producer must be able to finish every destination in its replacement
+  // group. Immutable cached or already-producing destinations are borrowed
+  // until the receiver pins them. Borrowing neither starts a second producer
+  // nor cancels the original producer when this group is abandoned.
+  reserveBatch(requests, producerBytes, producerOwner, keep = []) {
+    const plan = this.planBatch(requests, producerBytes, keep)
+    if (!plan) return null
+    const {wanted, existing, producing} = plan
+    const credit = this.ledger.reserve(producerOwner, plan.bytes, plan.victims, plan.keep)
     if (!credit) return null
     const held = Array.from(existing.keys(), key => this.retain(key)), pending = new Map()
     const borrowed = Array.from(producing, ([key, reservation]) => this.borrowReservation(key, reservation))

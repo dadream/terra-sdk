@@ -99,7 +99,7 @@ class MeshFrames {
         // rejecting the full candidate before group selection loses that path.
         if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes) return null
         const bytes = plan.additionalBytes + copyBytes(value)
-        if (preparation && !await preparation.prepare(value)) return null
+        if (preparation && !await preparation.prepare(value, bytes)) return null
         const acquire = preparation || this.reserveOutputs ? () => {
           outputs = preparation ? preparation.reserve(value, bytes) : this.reserveOutputs(value, bytes)
           return outputs && outputs.credit

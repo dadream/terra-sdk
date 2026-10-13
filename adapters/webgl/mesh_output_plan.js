@@ -72,14 +72,44 @@ class MeshOutputPlan {
     return result
   }
 
-  async prepare(packet) {
+  async prepare(packet, producerBytes) {
     if (!this.valid()) return false
     const r = this.renderer, rows = new Map()
+    const stats = r.meshPreparationStats || (r.meshPreparationStats = {
+      attempts: 0, refusedBeforePricing: 0, refusedAfterPricing: 0, pricedMeshes: 0, pricedCells: 0})
+    const current = this.attempt = stats.last = {planId: this.planId,
+      meshes: new Set(packet.draws.map(this.geometryKey)).size,
+      producerBytes, knownPartitionBytes: 0, pricedMeshes: 0, state: 'checking'}
+    ++stats.attempts
     for (const draw of this.draws(packet.draws)) {
       if (!draw.imageryClipCell) continue
       if (!rows.has(draw.geometryKey)) rows.set(draw.geometryKey, {draw, cells: []})
       rows.get(draw.geometryKey).cells.push(r.partitionCell(draw))
     }
+    this.required = rows
+    const requests = new Map(packet.draws.map(draw => [this.geometryKey(draw), draw.vertexCount * 20]))
+    const feasible = async () => {
+      const check = () => {
+        if (!this.valid()) return false
+        const {bytes, reused} = this.requirements(true)
+        current.knownPartitionBytes = bytes
+        // Unpriced cells contribute zero: this is only a rejection lower bound.
+        // Keep old display ownership, borrowed destinations and pending work in
+        // the estimate. Actual output credit is still acquired after all costs.
+        return r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes <= r.partitionCapacityBytes &&
+          r.geometry.canReserveBatch(requests, producerBytes + 2 * bytes,
+            Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
+      }
+      if (check()) return true
+      const pending = r.resourceLedger.reclamation.pending
+      if (pending) { await pending; if (check()) return true }
+      if (this.valid()) {
+        ++stats[current.pricedMeshes ? 'refusedAfterPricing' : 'refusedBeforePricing']
+        current.state = 'refused'
+      } else current.state = 'cancelled'
+      return false
+    }
+    if (!await feasible()) return false
     for (const [id, row] of rows) {
       if (this.rows.has(id)) continue
       const geometry = r.geometry.get(id), prices = []
@@ -91,6 +121,7 @@ class MeshOutputPlan {
       if (missing.length) {
         if (!this.valid()) return false
         const cells = missing
+        current.state = 'pricing'
         const task = this.task = r.options.createPreparedPartitionTask(this.planId, row.draw, cells)
         let value
         try { value = await task.promise }
@@ -98,26 +129,36 @@ class MeshOutputPlan {
         if (!this.valid() || !value) return false
         invariant(value.length === cells.length && value.every((item, i) => item.key === cells[i].key &&
           Number.isSafeInteger(item.bytes) && item.bytes >= 0), 'Invalid prepared UV costs')
+        ++stats.pricedMeshes; stats.pricedCells += cells.length; ++current.pricedMeshes
         prices.push(...value)
       }
       this.rows.set(id, {cells: row.cells, prices: new Map(prices.map(item => [item.key, item.bytes]))})
+      if (!await feasible()) return false
     }
-    this.required = rows
+    current.state = 'priced'
     return this.valid()
+  }
+
+  requirements(partial = false) {
+    const r = this.renderer, missing = new Map(), reused = new Map()
+    let bytes = 0
+    for (const [id, row] of this.required) {
+      const entry = r.geometry.entries.get(id), geometry = entry && entry.value, priced = this.rows.get(id)
+      for (const cell of row.cells) {
+        const part = geometry && geometry.partitions.get(cell.key), label = id + ':' + cell.key
+        if (part) reused.set(label, {geometry, key: cell.key, part})
+        else if (priced && priced.prices.has(cell.key)) {
+          const size = priced.prices.get(cell.key); missing.set(label, size); bytes += size
+        } else invariant(partial, 'Mesh output cell was not priced')
+      }
+    }
+    return {missing, reused, bytes}
   }
 
   reserve(packet, producerBytes) {
     if (!this.valid()) return null
-    const r = this.renderer, missing = new Map(), reused = new Map()
-    let bytes = 0
-    for (const [id] of this.required) {
-      const geometry = r.geometry.get(id), row = this.rows.get(id)
-      for (const cell of row.cells) {
-        const part = geometry && geometry.partitions.get(cell.key), label = id + ':' + cell.key
-        if (part) reused.set(label, {geometry, key: cell.key, part})
-        else { const size = row.prices.get(cell.key); missing.set(label, size); bytes += size }
-      }
-    }
+    const r = this.renderer, {missing, reused, bytes} = this.requirements()
+    this.attempt.state = 'capacity-refused'
     this.reused = reused // Local eviction must preserve these destinations too.
     if (2 * bytes > r.partitionCapacityBytes) return null
     r.prunePartitions(2 * bytes, r.partitionCapacityBytes)
@@ -126,6 +167,7 @@ class MeshOutputPlan {
       [this.geometryKey(draw), draw.vertexCount * 20])), producerBytes + 2 * bytes, 'mesh-transfer',
       Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
     if (!outputs) return null
+    this.attempt.state = 'admitted'
     this.pool = new OutputTransaction(outputs.credit.split(bytes, 'reserved', 'partition-output'),
       outputs.credit.split(bytes, 'reserved', 'partition-gpu'))
     this.pending = missing
@@ -152,6 +194,7 @@ class MeshOutputPlan {
     if (this.closed) return
     const active = this.valid()
     this.closed = true
+    if (this.attempt && ['checking', 'pricing'].includes(this.attempt.state)) this.attempt.state = 'cancelled'
     if (this.task) this.task.cancel()
     const r = this.renderer
     if (this.pool) {

@@ -28,6 +28,9 @@ async function main() {
   const blocked=()=>cache.reserveBatch([['image-a',20],['image-b',20]],10,'image-and-UV')
   let images
   try {
+    assert.strictEqual(cache.canReserveBatch([['image-a',20],['image-b',20]],10),false)
+    assert.strictEqual(ledger.bytes,90,'A feasibility query credited an unacknowledged refund')
+    assert.strictEqual(cache.reservations.size,0)
     assert.strictEqual(blocked(),null)
     assert.strictEqual(discarded,0,'Rejected group evicted only its synchronous victims')
     assert(ledger.reclamation.pending)
@@ -46,6 +49,9 @@ async function main() {
     const pending=ledger.reclamation.pending
     replies.shift()();await pending
     assert.strictEqual(calls.length,1,'Equivalent in-flight failures caused duplicate trims')
+    assert.strictEqual(ledger.bytes,60)
+    assert(cache.canReserveBatch([['image-a',20],['image-b',20]],10))
+    assert.strictEqual(discarded,0,'Feasibility evicted its planned synchronous victim')
     assert.strictEqual(ledger.bytes,60)
     images=blocked();assert(images)
     assert.strictEqual(discarded,1)

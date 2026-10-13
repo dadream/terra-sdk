@@ -34,6 +34,14 @@ changed samples copy only when shared, and retired sample bytes remain in the
 existing height budget. Late publication cannot replace a newer model's cache
 entry. The runtime allows one bounded topology lookahead during preparation,
 coalesces cameras, and waits for the active advance on completion or cancellation.
+The renderer checks the shared/local lower bound before UV pricing and as each
+mesh cost becomes known. Native/host/GPU destinations, retained inputs and both
+UV output copies participate; unpriced UV cells count as zero only for refusal.
+Feasibility reserves no output and evicts no synchronous cache victim. Native
+reclamation must acknowledge real refunds before a retry. Refusal selects a
+boundary-proven local group; final production still acquires exact credit.
+Diagnostics expose preparation attempts, early refusals and priced meshes/cells;
+this does not establish bounded whole-candidate pricing or application acceptance.
 Repeated region vectors use a resource ID and transmitted revision. Metadata and
 complete snapshot membership are still sent; only changed numeric payloads need
 transfer and reconstruction. Cache membership is pruned to the producer's frame

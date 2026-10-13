@@ -29,7 +29,7 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     r.displaySurface = {current: {draws: [old]}, renderDraws: []}
     r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})
     const plan = r.prepareMeshOutputs(packet)
-    assert(plan && await plan.prepare(packet))
+    assert(plan && await plan.prepare(packet, 60))
     const frozen = plan.draws(packet.draws)
     assert.strictEqual(frozen.length, 4)
     r.presentation.cells.clear()
@@ -88,7 +88,7 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     r.presentation.cells.clear()
     r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})
     const reused = r.prepareMeshOutputs(packet)
-    assert(await reused.prepare(packet))
+    assert(await reused.prepare(packet, 0))
     assert.strictEqual(prices.length, 1, 'Immutable resident partitions were priced again')
     ledger.setLimit(384)
     outputs = reused.reserve(packet, 0)
@@ -103,7 +103,7 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     // a child lease continues to own its bytes until its own cancellation ack.
     ledger.setLimit(0)
     const again = r.prepareMeshOutputs(packet)
-    assert(again && await again.prepare(packet))
+    assert(again && await again.prepare(packet, 60))
     outputs = again.reserve(packet, 60)
     assert(outputs)
     const owned = again.draws(packet.draws).map(d => r.partitionCell(d))
@@ -136,4 +136,92 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     r.destroy()
   }
   assert.strictEqual(ledger.bytes, 0, 'Prepared handoff leaked resources')
+  await verifyEarlyRefusal(Renderer, canvas)
+}
+
+// The native boundary proof may expose a small complete successor even when
+// the whole candidate cannot coexist with the old display. Skip its remaining
+// UV work without treating the lower bound as actual production credit.
+async function verifyEarlyRefusal(Renderer, canvas) {
+  const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+  for (const limit of [430, 530, 600]) {
+    const ledger = new ResourceLedger(limit), priced = []
+    const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
+      geometryCacheBytes: 10000, partitionCacheBytes: 10000,
+      createPreparedPartitionTask(id, draw, cells) {
+        priced.push(draw.resourceId)
+        return {promise: Promise.resolve(cells.map(c => ({key: c.key, bytes: 6}))), cancel() {}}
+      }})
+    const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
+    const draw = resourceId => ({resourceId, texture: tile, vertexCount: 3})
+    const before = [draw(1), draw(4)], after = [draw(2), draw(3)]
+    const packet = {draws: after, frame: {coverageComplete: true},
+      nativePlan: {id: 10, residentBytes: 0, additionalBytes: 120, reclaimableBytes: 0, maximumBytes: 10000},
+      replacementPlan: {atomic: true, groups: [{before: [1,4], after: [2,3]}]}}
+    const frames = new MeshFrames(ledger)
+    frames.presented = {draws: before, frame: {coverageComplete: true}}
+    let admitted, native, stop, boundaries = 0, refunded = 0
+    try {
+      before.forEach(d => {
+        const id = 'mesh:' + d.resourceId
+        r.geometry.set(id, {key: id, partitions: new Map(), partitionBytes: 0}, 60)
+        r.geometryPinnedKeys.add(id)
+      })
+      r.displaySurface = {current: {draws: before}, renderDraws: []}
+      r.presentation.cells.set(key(leaf), {cell: leaf, a: leaf, b: leaf})
+      const plan = r.prepareMeshOutputs(packet), retained = r.geometry.get('mesh:4')
+      for (const d of plan.draws([before[1]])) {
+        const cell = r.partitionCell(d), allocation = ledger.reserve('partition-gpu', 6)
+        allocation.mark('resident')
+        retained.partitions.set(cell.key, {byteSize: 6, allocation})
+        retained.partitionBytes += 6; r.partitionBytes += 6
+      }
+      frames.prepareOutputs = () => plan
+      if (limit === 600) {
+        native = ledger.reserve('mesh-native', 100)
+        native.mark('resident')
+        stop = ledger.reclamation.register({revision: () => 0, reclaim: async needed => {
+          const held = ledger.bytes
+          await Promise.resolve()
+          assert.strictEqual(ledger.bytes, held, 'Pending native work was refunded speculatively')
+          const bytes = Math.min(needed, native.bytes)
+          native.resize(native.bytes - bytes); refunded += bytes
+          return bytes
+        }})
+      }
+      ledger.setLimit(limit)
+      const proof = {groups: [{before: [1], after: [2]}, {before: [4], after: [3]}]}
+      admitted = await frames.admitProduction(packet,
+        value => value.draws.filter(d => d.resourceId === 2 || d.resourceId === 3).length * 60,
+        (bytes, acquire) => frames.reserveNativeWork('mesh-transfer', bytes, acquire),
+        async index => {
+          assert.strictEqual(index, 0)
+          assert.strictEqual(boundaries, 1, 'A local candidate bypassed native boundary proof')
+          return {draws: [after[0], before[1]], frame: packet.frame,
+            nativePlan: Object.assign({}, packet.nativePlan, {additionalBytes: 60})}
+        }, async () => { ++boundaries; return proof })
+      assert(admitted.outputs.valid())
+      if (native) {
+        assert.deepStrictEqual(priced, [2,3])
+        assert.strictEqual(boundaries, 0, 'A real native refund unnecessarily forced local replacement')
+        assert.strictEqual(refunded, 100)
+        assert.strictEqual(ledger.bytes, 600)
+        assert.strictEqual(r.meshPreparationStats.refusedBeforePricing + r.meshPreparationStats.refusedAfterPricing, 0)
+      } else {
+        assert.deepStrictEqual(priced, [2], 'An infeasible full candidate priced unrelated successor cells')
+        assert.deepStrictEqual(admitted.packet.draws.map(d => d.resourceId), [2,4])
+        assert.deepStrictEqual(admitted.packet.replacementPlan.groups, [proof.groups[0], {before: [4], after: [4]}])
+        assert.strictEqual(r.meshPreparationStats[limit === 430 ? 'refusedBeforePricing' : 'refusedAfterPricing'], 1)
+        assert.strictEqual(r.meshPreparationStats.pricedMeshes, 1)
+        assert.strictEqual(ledger.bytes, 372)
+      }
+      assert.strictEqual(retained.partitions.size, 4, 'The old display lost retained UV cells')
+    } finally {
+      if (admitted) {admitted.outputs.release(); admitted.credit.release()}
+      if (stop) stop()
+      if (native) native.release()
+      r.destroy()
+    }
+    assert.strictEqual(ledger.bytes, 0)
+  }
 }

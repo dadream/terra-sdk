@@ -41,11 +41,17 @@ class ResourceLedger {
     if (bytes !== before) this.available()
   }
 
-  // Plan every victim before evicting anything. Failed admission is atomic,
-  // including local-cache victims required independently of the shared limit.
-  makeRoom(bytes, victims = [], keep = []) {
-    if (this.reclaiming) return false
-    if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes)) return true
+  // The same victim plan serves feasibility checks and actual admission. A
+  // check owns no credit and evicts nothing; asynchronous native owners may
+  // refund real idle allocations before the caller checks again.
+  canReserve(bytes, victims = [], keep = []) {
+    return Boolean(this.planRoom(this.size(bytes), victims, keep))
+  }
+
+  planRoom(bytes, victims = [], keep = []) {
+    if (this.reclaiming) return null
+    if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes))
+      return {selected: new Set(), released: new Set()}
     const selected = new Set(), released = new Set(), protectedLeases = new Set(keep)
     const dependents = new Map(), remaining = new Map()
     // A dependent allocation is refunded only after every declared owner will
@@ -85,8 +91,8 @@ class ResourceLedger {
       return true
     }
     for (const lease of victims) {
-      if (!this.leases.has(lease) || !lease.reclaimable || !lease.reclaimable()) return false
-      if (!released.has(lease) && !select(lease)) return false
+      if (!this.leases.has(lease) || !lease.reclaimable || !lease.reclaimable()) return null
+      if (!released.has(lease) && !select(lease)) return null
     }
     if (this.maximumBytes && projected > this.maximumBytes) {
       const candidates = Array.from(this.leases).filter(lease => !released.has(lease) &&
@@ -99,8 +105,19 @@ class ResourceLedger {
     }
     if (this.maximumBytes && projected > this.maximumBytes) {
       this.reclamation.request(projected - this.maximumBytes)
-      return false
+      return null
     }
+    return {selected, released}
+  }
+
+  // Plan every victim before evicting anything. Failed admission is atomic,
+  // including local-cache victims required independently of the shared limit.
+  makeRoom(bytes, victims = [], keep = []) {
+    if (this.reclaiming) return false
+    if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes)) return true
+    const plan = this.planRoom(bytes, victims, keep)
+    if (!plan) return false
+    const {selected, released} = plan
     const before = this.bytes
     const dependentBytes = Array.from(released).reduce((n, lease) => n + (selected.has(lease) ? 0 : lease.bytes), 0)
     this.reclaiming = true

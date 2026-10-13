@@ -139,6 +139,8 @@ function rendererStats(renderer, exactTimings) {
         waitMs: pendingSubmission ? monotonicNow() - pendingSubmission.startedAt : 0
       },
       handoff: renderer.handoff.snapshot(),
+      meshPreparation: renderer.meshPreparationStats ? Object.assign({}, renderer.meshPreparationStats,
+        {active: Boolean(renderer.meshOutputPlan), last: Object.assign({}, renderer.meshPreparationStats.last)}) : null,
       localReplacement: replacement ? {
         preparing: Boolean(replacement.task),
         groups: replacement.groups ? replacement.groups.length : 0,

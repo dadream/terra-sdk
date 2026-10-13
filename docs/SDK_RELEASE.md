@@ -27,6 +27,47 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Feasibility before terrain UV preparation (2026-10-13)
+
+Cache batch feasibility and actual admission share the same dependency-aware
+victim planner. Checks reserve no output, evict no synchronous victim and create
+no borrow. Native pressure may request real asynchronous reclamation; preparation
+waits for that receipt and checks again. Base Native/host/GPU costs are checked
+before UV pricing, then known CPU/GPU partition costs are added after each mesh.
+Unknown cells contribute zero, so this is only a refusal lower bound. Publication
+still requires exact output credit. A refused full candidate uses the existing
+native boundary proof to select a complete local group, retaining the old display.
+C ABI22 and Worker v23 remain unchanged.
+
+Contracts cover refusal before and during pricing, reusable local costs, retained
+UV ownership, and actual native refunds allowing a full candidate. Disabling the
+early check fails the excess-pricing counterexample. Desktop/service/native/Wasm
+and source/distributed contracts pass without compiler warnings. Core size is
+557,627 bytes (advisory); Wasm remains 192,735 bytes with the prior SHA-256.
+
+Full Web still fails **218/220**. Flight settles in 2.900s at 0.9351px and roaming
+in 2.513s at 1.1471px. Oblique prepares in 19.793s at 1.2166px, then reaches the
+30.001s deadline at actual/planned 1.2673px. Motion samples (18/17/17) show no
+blank/missing imagery, but oblique still records one terrain publication and no
+mesh change. All 443 unique keys from 445 requests are captured, including 33
+absence replies. All 24 memory samples complete; measured laps both peak at
+27,852,800 bytes. Different intermediate cuts do not establish a speedup.
+
+The new preparation trace records two early refusals before oblique motion and
+none during it. At 1.801s one 193-mesh candidate is still pricing, with 34 meshes
+completed, 49,758 known UV bytes and 600,600 producer bytes; desired view 195
+still waits on prepared/displayed view 99. The partition queue has 159 cells,
+oldest age 1.511s. This locates continuing whole-candidate pricing work rather
+than a capacity rejection during movement. Reuse of immutable UV costs and
+bounded preparation of displayable groups remain to be completed.
+
+At the endpoint all targets are ready but the 137-target plan remains limited.
+Shared ownership is 83,387,826/92,274,688 bytes, including 49,632,408 image bytes;
+26,700,960 native height bytes are separately counted. Whole-scene allocation,
+industrial navigation and device acceptance remain open. Independent packaging
+and local deployment cannot override the failed full release gate. Evidence:
+`viewer_verify_output/early_admission_20261013/`.
+
 ## Immutable terrain preparation in C ABI22 / Worker v23 (2026-10-13)
 
 Prepared terrain shares immutable height samples with the model. Boundary proof
