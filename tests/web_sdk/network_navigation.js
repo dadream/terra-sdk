@@ -89,6 +89,11 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
       check('network_'+name+'_settled',!!result.networkOutcome,
         JSON.stringify({outcome:result.networkOutcome,durationMs:result.settlement.durationMs,
           error:result.settlement.final.quality.resolvedMaxPixelError}))
+      // Preserve capacity-limited classification for failure evidence, but it
+      // no longer satisfies the default-budget imagery precision regression.
+      check('network_'+name+'_imagery_target',result.networkOutcome==='target-met',
+        JSON.stringify({error:result.settlement.final.quality.resolvedMaxPixelError,
+          share:result.settlement.final.textures.resourceShare}))
     }
     report.beforeDestroy=viewer.getState()
     report.traffic=network.snapshot()

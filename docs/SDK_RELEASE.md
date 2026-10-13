@@ -27,6 +27,70 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Fund adaptive imagery shares within the global envelope (2026-10-14)
+
+The runtime starts with its existing viewport-based imagery share. Once the
+current camera plan is complete, all of its images are ready and texture capacity
+still limits precision, it may reserve another physical replacement group's
+worth of bytes. Only a successful reservation raises planning capacity; the
+global envelope does not grow. Terrain preparation, pending presentation,
+downloads and an unchanged previous capacity plan prevent speculative growth.
+An unchanged failed grant waits for actual ledger availability to change.
+An entry ceiling or a remainder smaller than one image must not consume a grant
+without raising target capacity.
+
+`ViewerCreateOptions.maximumImageryBytes` is an optional positive safe integer
+ceiling for the target share; by default it equals `maximumResourceBytes`.
+It does not guarantee that many bytes, nor include permission for extra global
+memory. Temporary replacement overlap still needs complete-group admission.
+Standalone renderers retain their fixed texture policy unless the host explicitly
+enables the adapter's `imageryShareMaximumBytes` option.
+
+The `imagery-share` owner holds unused grants. Complete GPU/image/workspace/UV
+admission can atomically combine a grant and existing producer surplus. Transfers
+preserve the total and do not advertise free capacity. `resourceShare.unusedBytes`
+is real owned credit; `grantedBytes` is policy allowance, not another allocation.
+Once spent, ownership belongs to the actual destination or producer, and future
+replacement groups must still obtain admission.
+
+If global terrain preparation admission fails, unused grants are returned and
+the target share falls back to its preference. Already displayed images remain
+held through the existing coarse replacement and submission receipts; their
+bytes cannot be refunded just because policy changed. Growth stays suspended
+until terrain admission succeeds. Camera motion alone does not revoke grants.
+Pause and source replacement retire unused grants while active work retains its
+own receipt obligations. Resource diagnostics reconcile the unused credit once.
+
+Deterministic cases cover exact-fit and one-byte-short multi-source groups,
+hard ceilings, unchanged-refusal wake suppression, pause/source cancellation,
+and terrain reclaiming unused image credit before asynchronous pricing. This
+does not guarantee that an arbitrarily large CBDAM replacement group or every
+view fits. Industrial precision, latency and device acceptance remain separate.
+The weak-network flight/oblique/roam regressions now require target precision
+within their original 30-second settlement deadline. A capacity-limited endpoint
+is still classified in failure evidence, but no longer passes those checks.
+
+Final baseline, 29 native SDK checks, install consumers, Wasm/Worker, source and
+compressed contracts, release gate, Web253/253 and planar26/26 passed without
+compiler warnings. Weak-network oblique made four successful grants in five
+attempts: 5,592,384 extra bytes raised target capacity from 139 to 155, reaching
+1.247455px. Its final ownership was 86,716,530 of the unchanged 92,274,688-byte
+envelope. Preparation/settlement still took 27.226/22.328s; terrain remains
+budget-limited. All three ordinary and all three network trajectories had no
+sampled blank or missing coverage. These variable motion workloads do not
+establish causal timing improvements or industrial latency acceptance.
+
+Rapid zoom recovered in 369ms, level7→2. The 24 heap samples had three equal lap
+peaks of 28,770,304 bytes. Network teardown left zero active requests/timers;
+39 of 40 injected 503s retried successfully, the remaining request was cancelled,
+and 402 deliveries were reordered. Query continuation returned all 3,068,984
+reserved bytes. Core size is 628,534 bytes (advisory), Wasm209,225; ABI25/Worker
+v28 are unchanged. Evidence, including the first replay and entry-ceiling
+counterexample, is under `viewer_verify_output/imagery_share_20261014/`.
+Deployment targets local18766 only. Large terrain-group progress, long-term
+cross-pool fairness, real-provider continuity, walking and device acceptance
+remain open; the full productization plan is not complete.
+
 ## Own terrain continuation credit through pricing (2026-10-14)
 
 Terrain preparation reserves the maximum of its known successor footprint and

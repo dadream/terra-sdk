@@ -139,23 +139,27 @@ class ResourceLedger {
     return true
   }
 
-  reserve(owner, bytes, victims = [], keep = [], funding = null) {
+  reserve(owner, bytes, victims = [], keep = [], funding = []) {
     bytes = this.size(bytes)
     let supplied = 0
-    if (funding) {
-      this.size(funding.bytes)
-      if (!this.leases.has(funding.lease) || funding.lease.phase !== 'reserved' ||
-          funding.bytes > funding.lease.bytes) throw new Error('Invalid resource funding')
-      supplied = Math.min(bytes, funding.bytes)
+    const sources = new Set(), transfers = []
+    for (const offer of funding) {
+      this.size(offer.bytes)
+      if (!this.leases.has(offer.lease) || offer.lease.phase !== 'reserved' ||
+          offer.bytes > offer.lease.bytes || sources.has(offer.lease)) throw new Error('Invalid resource funding')
+      sources.add(offer.lease)
+      const amount = Math.min(bytes - supplied, offer.bytes)
+      supplied += amount
+      transfers.push({offer, amount})
     }
     // Already owned credit is transferred only after the complete victim plan
     // succeeds. Protect its source, including indirect reclamation edges; a
     // refused group neither refunds the offer nor partially evicts its peers.
-    if (!this.makeRoom(bytes - supplied, victims, funding ? keep.concat(funding.lease) : keep)) return null
+    if (!this.makeRoom(bytes - supplied, victims, keep.concat(Array.from(sources)))) return null
     const credit = this.create(owner, bytes - supplied, 'reserved')
-    if (supplied) {
-      credit.merge(funding.lease.split(supplied, 'reserved', owner))
-      funding.bytes -= supplied
+    for (const {offer, amount} of transfers) if (amount) {
+      credit.merge(offer.lease.split(amount, 'reserved', owner))
+      offer.bytes -= amount
     }
     return credit
   }

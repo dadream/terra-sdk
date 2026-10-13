@@ -23,9 +23,9 @@ class ResourceWorkspace {
   // exchange; active producers and rejected offers keep their original owner.
   fund(requiredBytes, reserve) {
     const bytes = this.surplus(requiredBytes), credit = this.credit
-    if (!bytes) return reserve(null)
+    if (!bytes) return reserve([])
     const funding = {lease: credit, bytes}
-    try { return reserve(funding) }
+    try { return reserve([funding]) }
     finally {
       // Eviction may refund a child's input to this same credit. The consumed
       // offer, rather than its net balance change, is the transfer receipt.

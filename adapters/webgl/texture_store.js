@@ -7,6 +7,7 @@ const {
   textureKeyString
 } = require('../../sdk/js/core/terra_globe_common')
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
+const {ResourceShare} = require('../../sdk/js/resources/resource_share')
 const { availableImageryCut } = require('../../sdk/js/imagery/imagery_availability')
 const { ImageryPyramid } = require('../../sdk/js/imagery/terra_imagery_pyramid')
 const {imageryCapacity, MAXIMUM_IMAGERY_RESOURCES} = require('../../sdk/js/imagery/imagery_capacity')
@@ -121,6 +122,9 @@ class TextureStore {
       canEvict: (key) => !this.protectedKeys.has(key)
     })
     this.requestedMaximumBytes = this.cache.maximumBytes
+    this.resourceShare = options.maximumShareBytes === undefined ? null : new ResourceShare(
+      renderer.resourceLedger, 'imagery-share', this.requestedMaximumBytes, options.maximumShareBytes)
+    if (this.resourceShare) this.cache.maximumBytes = this.requestedMaximumBytes = this.resourceShare.bytes
     this.requestedMaximumEntries = this.cache.maximumEntries
     this.maximumRetries = Number.isInteger(options.maximumRetries)
       ? clamp(options.maximumRetries, 0, 3)
@@ -186,12 +190,57 @@ class TextureStore {
 
   minimumWorkspaceBytes() { return 0 }
 
+  setPreferredBytes(bytes) {
+    if (this.resourceShare) {
+      this.resourceShare.setPreferred(bytes)
+      bytes = this.resourceShare.bytes
+    }
+    this.requestedMaximumBytes = bytes
+    this.applyShareLimit()
+  }
+
+  applyShareLimit() {
+    if (this.resourceShare) this.requestedMaximumBytes = this.resourceShare.bytes
+    this.cache.maximumBytes = this.requestedMaximumBytes
+    this.cache.evict()
+  }
+
+  fundShare(reserve) { return this.resourceShare ? this.resourceShare.fund(reserve) : reserve([]) }
+
+  withdrawShare(pressure = false) {
+    if (!this.resourceShare) return false
+    const changed = this.resourceShare.revoke(pressure)
+    this.applyShareLimit()
+    return changed
+  }
+
+  growShare() {
+    const r = this.renderer, quality = r.current && r.current.imageryPlan && r.current.imageryPlan.quality
+    if (!this.resourceShare || this.resourceShare.pressured || !quality ||
+        !quality.planningComplete || quality.cameraCurrent === false || !quality.limitedByTextureBudget ||
+        quality.maximumTextureCount !== this.targetCapacity() || r.plannedCameraVersion !== r.cameraVersion ||
+        r.meshOutputPlan || r.heldCandidate || r.geometryPublicationPending ||
+        r.pendingSubmission || this.scheduler.active.size || this.scheduler.queued.size ||
+        !this.coarseCoverageReady() || !r.options.onImageryPlanningChange ||
+        Array.from(this.targetDesired.keys()).some(id => !this.gpuReady(id))) return false
+    const bytes = Math.min(this.resourceShare.maximumBytes - this.resourceShare.bytes,
+      Math.max(1, this.replacementEntries()) * Math.ceil(this.estimatedTileBytes))
+    // An entry ceiling or a sub-image remainder cannot buy another target.
+    // Do not occupy global credit when the planner cannot use the grant.
+    if (this.capacityPlan(this.requestedMaximumBytes + bytes).targets <= this.targetCapacity()) return false
+    if (!this.resourceShare.grow(bytes)) return false
+    this.applyShareLimit()
+    r.options.onImageryPlanningChange()
+    r.requestRender()
+    return true
+  }
+
   replacementEntries() { return Math.max(this.transitionReserveEntries, this.prefetchAncestors ? 4 : 0) }
 
   replacementHeadroomBytes() { return 0 }
 
-  capacityPlan() {
-    return imageryCapacity({maximumBytes: this.requestedMaximumBytes,
+  capacityPlan(maximumBytes = this.requestedMaximumBytes) {
+    return imageryCapacity({maximumBytes,
       maximumEntries: this.requestedMaximumEntries,
       imageBytes: this.estimatedTileBytes, workspaceBytes: this.minimumWorkspaceBytes(),
       coverageEntries: Math.max(this.coverageKeys.size, this.prefetchAncestors ? 1 : 0),
@@ -540,7 +589,9 @@ class TextureStore {
     return rank < 0 ? 0 : 900000 - rank
   }
 
-  reserveRequest(key) { return this.cache.reserve(key, Math.ceil(this.estimatedTileBytes)) }
+  reserveRequest(key) {
+    return this.fundShare(funding => this.cache.reserve(key, Math.ceil(this.estimatedTileBytes), funding))
+  }
   requestBlocked(key) {
     // An asynchronous refund is backpressure, not yet a reason to coarsen
     // displayed detail. Its completion wakes one fresh admission attempt.
@@ -806,6 +857,7 @@ class TextureStore {
 
   setPaused(paused) {
     if (paused) {
+      this.withdrawShare()
       this.scheduler.pause()
       if (this.advanceTimer) clearTimeout(this.advanceTimer)
       if (this.retainedTimer) clearTimeout(this.retainedTimer)
@@ -827,6 +879,7 @@ class TextureStore {
   }
 
   clear() {
+    this.withdrawShare()
     const maximumConcurrent = this.scheduler.maximumConcurrent
     const previousScheduler = this.scheduler
     this.generation += 1
@@ -935,6 +988,7 @@ class TextureStore {
       stagedTiles: this.stagedKeys.size,
       capacity,
       capacityPlan: this.capacityPlan(),
+      resourceShare: this.resourceShare ? this.resourceShare.stats() : null,
       targetCapacity: this.targetCapacity(),
       transitionCapacity: this.transitionCapacity(),
       transitionGroups: this.transitionGroupParents.size,

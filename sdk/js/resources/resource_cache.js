@@ -72,14 +72,14 @@ class ResourceCache {
     this.highWaterBytes = Math.max(this.highWaterBytes, this.bytes + this.reservedBytes)
   }
 
-  reserve(key, byteSize) {
+  reserve(key, byteSize, funding = []) {
     const size = this.size(byteSize)
     if (this.reservations.has(key)) return null
     const victims = this.makeRoom(key, this.bytes + this.reservedBytes + size,
       this.entries.size + this.retained.size + this.reservations.size + 1)
     if (!victims) return null
     const old = this.entries.get(key), keep = old ? [old.lease] : []
-    const lease = this.ledger.reserve(this.owner, size, victims, keep)
+    const lease = this.ledger.reserve(this.owner, size, victims, keep, funding)
     if (!lease) return null
     return this.adoptReservation(key, lease, keep)
   }
@@ -120,7 +120,7 @@ class ResourceCache {
   // group. Immutable cached or already-producing destinations are borrowed
   // until the receiver pins them. Borrowing neither starts a second producer
   // nor cancels the original producer when this group is abandoned.
-  reserveBatch(requests, producerBytes, producerOwner, keep = [], funding = null) {
+  reserveBatch(requests, producerBytes, producerOwner, keep = [], funding = []) {
     const plan = this.planBatch(requests, producerBytes, keep)
     if (!plan) return null
     const {wanted, existing, producing} = plan

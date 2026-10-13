@@ -4,12 +4,14 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyPreparationCredit(Renderer, canvas) {
-  for (const mode of ['complete', 'cancel', 'stopped', 'failed', 'short']) {
+  for (const mode of ['complete', 'cancel', 'stopped', 'failed', 'short', 'imagery-grant']) {
     const ledger = new ResourceLedger(mode === 'short' ? 707 : 708)
-    let entered, finish, fail, progress, cancelled = false, starts = 0, outputs, pending
+    let entered, finish, fail, progress, cancelled = false, starts = 0, outputs, pending, replans = 0
     const started = new Promise(resolve => {entered = resolve})
     const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
       geometryCacheBytes: 10000, partitionCacheBytes: 10000,
+      textureCacheBytes: 100, imageryShareMaximumBytes: 200,
+      onImageryPlanningChange() { ++replans },
       meshPartitionWorkspaceBytes: () => 648,
       createMeshPartitionPlanTask(id, rows, onRows, credit) {
         ++starts
@@ -30,6 +32,10 @@ module.exports = async function verifyPreparationCredit(Renderer, canvas) {
     try {
       r.geometry.set('mesh:1', {key: 'mesh:1', partitions: new Map()}, 60)
       r.geometryPinnedKeys.add('mesh:1')
+      if (mode === 'imagery-grant') {
+        assert(r.textures.resourceShare.grow(100))
+        assert.strictEqual(ledger.bytes, 160)
+      }
       r.displaySurface = {current: {draws: [draw(1)]}, renderDraws: []}
       r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})
       pending = r.prepareMeshOutputs(packet).admit(packet, 60)
@@ -51,19 +57,25 @@ module.exports = async function verifyPreparationCredit(Renderer, canvas) {
           fail(new Error('Pricing producer failed'))
           await assert.rejects(pending, /Pricing producer failed/)
         } else {
-          finish(mode === 'complete')
+          finish(mode === 'complete' || mode === 'imagery-grant')
           outputs = await pending
-          if (mode === 'complete') {
+          if (mode === 'complete' || mode === 'imagery-grant') {
             assert(outputs && outputs.valid())
             assert.strictEqual(outputs.credit.bytes, 60)
             assert.strictEqual(ledger.bytes, 708, 'Scratch and successor were charged twice')
             assert.strictEqual(ledger.highWaterBytes, 708)
             assert.strictEqual(r.partitionCpuBytes, 264)
             assert.strictEqual(r.partitionReservedBytes, 264)
+            if (mode === 'imagery-grant') {
+              assert.strictEqual(replans, 1)
+              assert.strictEqual(r.textures.resourceShare.stats().unusedBytes, 0)
+              assert.strictEqual(r.textures.resourceShare.bytes, 100)
+              assert.strictEqual(r.textures.resourceShare.pressured, false)
+            }
           } else assert.strictEqual(outputs, null)
         }
       }
-      if (mode !== 'complete') assert.strictEqual(ledger.bytes, 60)
+      if (mode !== 'complete' && mode !== 'imagery-grant') assert.strictEqual(ledger.bytes, 60)
     } finally {
       if (finish) finish(false)
       if (pending) await pending.catch(() => {})

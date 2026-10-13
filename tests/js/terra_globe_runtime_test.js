@@ -319,13 +319,15 @@ async function testResourceBudgetOwnership() {
   for (const maximumResourceBytes of [undefined, 96 * 1024 * 1024]) {
     const abi = new FakeAbi()
     abi.getRequests = () => []
-    const {runtime, renderer} = await createRuntime({abi, maximumResourceBytes,
+    const maximumImageryBytes = maximumResourceBytes === undefined ? undefined : 60 * 1024 * 1024
+    const {runtime, renderer} = await createRuntime({abi, maximumResourceBytes, maximumImageryBytes,
       recordCacheBytes: 24 * 1024 * 1024,
       viewport: {width: 640, height: 360, devicePixelRatio: 1}})
     try {
       const limit = maximumResourceBytes === undefined ? 88 * 1024 * 1024 : maximumResourceBytes
       assert.strictEqual(runtime.resourceLedger.maximumBytes, limit)
       assert.strictEqual(renderer.options.resourceLedger, runtime.resourceLedger)
+      assert.strictEqual(renderer.options.imageryShareMaximumBytes, maximumImageryBytes || limit)
       assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
       const queries = runtime.heightQueries.stats()
       assert(queries.progressRequiredBytes > 0 && queries.progressBytes === queries.progressRequiredBytes,
@@ -346,6 +348,8 @@ async function testResourceBudgetOwnership() {
   }
   for (const value of [0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '128']) {
     assert.throws(() => new runtimeModule.TerraGlobeRuntime({canvas: canvas(), maximumResourceBytes: value}),
+      /positive safe integer/)
+    assert.throws(() => new runtimeModule.TerraGlobeRuntime({canvas: canvas(), maximumImageryBytes: value}),
       /positive safe integer/)
   }
   const abi = new FakeAbi()

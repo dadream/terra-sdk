@@ -330,6 +330,8 @@ class TerraGlobeRuntime {
       ? deriveFrameBudget(this.options.viewport || {width: 1, height: 1}, {}, this.frameQuality).maximumResourceBytes
       : finiteResourceLimit(this.options.maximumResourceBytes)
     this.resourceLedger = new ResourceLedger(resourceLimit)
+    this.maximumImageryBytes = this.options.maximumImageryBytes === undefined
+      ? resourceLimit : finiteResourceLimit(this.options.maximumImageryBytes)
     this.releaseMeshListener = this.resourceLedger.subscribe(() => this.retryMeshCapacity())
     this.recordCache = new ResourceCache({
       ledger: this.resourceLedger, owner: 'record-cache',
@@ -505,6 +507,7 @@ class TerraGlobeRuntime {
       createTextureStore: this.options.createTextureStore,
       createTerrainVisibility: this.options.createTerrainVisibility,
       textureCacheBytes: this.budget.textureCacheBytes,
+      imageryShareMaximumBytes: this.maximumImageryBytes,
       maximumTextureEntries: this.budget.maximumTextureEntries,
       uploadBudgetMs: this.budget.uploadBudgetMs,
       mode: this.renderMode,

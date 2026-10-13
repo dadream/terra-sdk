@@ -191,7 +191,13 @@ class MeshOutputPlan {
       const needed = Math.max(plan.bytes, scratchBytes)
       const growth = Math.max(0, needed - workspace.bytes)
       if (growth) {
-        const credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep)
+        let credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep)
+        if (!credit && r.textures.withdrawShare && r.textures.withdrawShare(true)) {
+          // Unused imagery grants refund immediately. Displayed images keep
+          // their holds until a complete coarser replacement is submitted.
+          if (r.options.onImageryPlanningChange) r.options.onImageryPlanningChange()
+          credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep)
+        }
         if (!credit) return false
         workspace.accept(credit)
       }
@@ -310,6 +316,7 @@ class MeshOutputPlan {
       [this.geometryKey(draw), draw.vertexCount * 20])), producerBytes + 2 * bytes, 'mesh-transfer',
       Array.from(reused.values(), item => item.part.allocation).filter(Boolean), funding))
     if (!outputs) return null
+    if (r.textures.resourceShare) r.textures.resourceShare.pressured = false
     this.attempt.state = 'admitted'
     this.pool = new OutputTransaction(outputs.credit.split(bytes, 'reserved', 'partition-output'),
       outputs.credit.split(bytes, 'reserved', 'partition-gpu'))

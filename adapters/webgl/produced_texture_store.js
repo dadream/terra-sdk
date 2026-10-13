@@ -56,6 +56,12 @@ class ProducedTextureStore extends TextureStore {
     this.cache.maximumBytes = Math.max(1, this.requestedMaximumBytes - this.pipelineBytes())
   }
 
+  applyShareLimit() {
+    if (this.resourceShare) this.requestedMaximumBytes = this.resourceShare.bytes
+    this.updatePipelineLimit()
+    this.cache.evict()
+  }
+
   releaseIdleWorkspace() {
     if (!this.admitting && this.workspace && !this.inputJobs && !this.cache.reservations.size) this.workspace.trim()
   }
@@ -81,8 +87,8 @@ class ProducedTextureStore extends TextureStore {
       peakBytes - this.pipelineBytes() - growth + surplus)
     this.admitting = true
     try {
-      return this.groupAdmission.admit(children, this.requestBytes(), this.failed,
-        this.workspace, workspaceBytes, outputs, retained)
+      return this.fundShare(grants => this.groupAdmission.admit(children, this.requestBytes(), this.failed,
+        this.workspace, workspaceBytes, outputs, retained, grants))
     } finally {
       this.admitting = false
       this.updatePipelineLimit()

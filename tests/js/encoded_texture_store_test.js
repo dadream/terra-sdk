@@ -63,6 +63,60 @@ async function main() {
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, key = '0/0/0/0'
   const gpu = textureByteSize(16,16)
   try {
+    // Growth is a funded response to a settled, capacity-limited target. It
+    // must not repeatedly grow from a stale plan or while a terrain group owns
+    // preparation, and a smaller application ceiling still wins.
+    const preferred = 2 * 65536 + 8 * gpu
+    const adaptive = makeStore({maximumBytes: preferred, maximumShareBytes: preferred + 4 * gpu,
+      sharedMaximumBytes: preferred + 10 * gpu, maximumEntries: 100})
+    const ar = adaptive.renderer
+    let replans = 0
+    ar.options.onImageryPlanningChange = () => ++replans
+    ar.cameraVersion = ar.plannedCameraVersion = 1
+    ar.current = {imageryPlan: {quality: {planningComplete: true, cameraCurrent: true,
+      limitedByTextureBudget: true, maximumTextureCount: adaptive.targetCapacity()}}}
+    ar.meshOutputPlan = {}
+    assert.strictEqual(adaptive.growShare(), false)
+    ar.meshOutputPlan = null
+    assert(adaptive.growShare())
+    assert.strictEqual(replans, 1)
+    assert.strictEqual(adaptive.resourceShare.stats().unusedBytes, gpu)
+    assert.strictEqual(adaptive.growShare(), false, 'The unchanged plan grew another grant')
+    assert.strictEqual(ar.resourceLedger.maximumBytes, preferred + 10 * gpu)
+    adaptive.setPaused(true)
+    assert.strictEqual(ar.resourceLedger.bytes, 0, 'Pause kept unused expansion credit')
+    adaptive.destroy()
+
+    const entryBound = makeStore({maximumBytes: preferred, maximumShareBytes: preferred + 4 * gpu,
+      sharedMaximumBytes: preferred + 10 * gpu, maximumEntries: 2})
+    const er = entryBound.renderer
+    er.options.onImageryPlanningChange = () => assert.fail('Entry-limited share requested replanning')
+    er.current = {imageryPlan: {quality: {planningComplete: true, cameraCurrent: true,
+      limitedByTextureBudget: true, maximumTextureCount: entryBound.targetCapacity()}}}
+    assert.strictEqual(entryBound.growShare(), false,
+      'An entry ceiling consumed global credit without increasing target capacity')
+    assert.strictEqual(er.resourceLedger.bytes, 0)
+    assert.strictEqual(entryBound.resourceShare.stats().attempts, 0)
+    entryBound.destroy()
+
+    // Source cancellation after two different funding pools have contributed
+    // must keep accepted GPU/UV ownership until its own completion receipt.
+    const shared = makeStore({maximumBytes: preferred, maximumShareBytes: preferred + 4 * gpu,
+      sharedMaximumBytes: preferred + 4 * gpu})
+    assert(shared.resourceShare.grow(4 * gpu))
+    const sharedTargets = new Map([[key, tile]])
+    let sharedOutput
+    assert(shared.admitGroup(sharedTargets, shared.minimumWorkspaceBytes(),
+      {bytes: gpu, keep: [], accept: credit => { sharedOutput = credit }}))
+    assert.strictEqual(shared.resourceShare.stats().unusedBytes, 0)
+    const sharedInput = shared.reserveRequest(key)
+    assert(sharedInput)
+    shared.setSource(() => 'https://replacement.invalid', [])
+    assert.strictEqual(shared.resourceShare.bytes, preferred)
+    assert.strictEqual(shared.renderer.resourceLedger.bytes, 2 * gpu + shared.inputEnvelopeBytes)
+    sharedInput.cancel(); sharedOutput.release(); shared.destroy()
+    assert.strictEqual(shared.renderer.resourceLedger.bytes, 0)
+
     const extending = makeStore(), sibling = {level: 0, matrix: 0, row: 0, column: 1}
     assert(extending.admitGroup(new Map([[key, tile]])))
     extending.requestGroups.set(key, new Map([[key, tile], ['0/0/0/1', sibling]]))

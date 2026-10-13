@@ -157,6 +157,7 @@ class TerraWebGlRenderer {
       maximumConcurrent: this.options.maximumTextureRequests || 3,
       maximumEntries: this.options.maximumTextureEntries,
       maximumBytes: this.options.textureCacheBytes || 32 * 1024 * 1024,
+      maximumShareBytes: this.options.imageryShareMaximumBytes,
       estimatedTileBytes: textureByteSize(
         (this.options.textureDescriptor &&
           this.options.textureDescriptor.tile_size) || 256,
@@ -264,9 +265,7 @@ class TerraWebGlRenderer {
     }
     if (Number.isFinite(value.textureCacheBytes) &&
       value.textureCacheBytes > 0) {
-      this.textures.requestedMaximumBytes = value.textureCacheBytes
-      this.textures.cache.maximumBytes = Math.max(this.textures.cache.maximumBytes, value.textureCacheBytes)
-      this.textures.cache.evict()
+      this.textures.setPreferredBytes(value.textureCacheBytes)
     }
     if (Number.isFinite(value.maximumTextureRequests) &&
       value.maximumTextureRequests > 0) {
@@ -1504,6 +1503,7 @@ class TerraWebGlRenderer {
   // Both clocks may enter this non-reentrant JS code, but only render() draws.
   // The host calls advanceResources() from its independent background queue.
   prepareResources(publish = false) {
+    if (this.mode === 'texture') this.textures.growShare()
     if (this.visibility && this.visibility.proofs) this.visibility.proofs.advance()
     if (this.resourceAdmissionDirty) {
       this.resourceAdmissionDirty = false

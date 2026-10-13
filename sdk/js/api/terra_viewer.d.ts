@@ -242,6 +242,12 @@ export interface ViewerCreateOptions {
    * default query workspace inside this total. Insufficient capacity is
    * reported as limited quality. */
   maximumResourceBytes?: number
+  /** Positive safe integer ceiling for the imagery target share, in bytes;
+   * defaults to maximumResourceBytes. Starts with a viewport-sized preferred
+   * share, then may obtain credit inside the fixed global envelope. Temporary
+   * replacement overlap also requires global admission. Lowering the target
+   * share never refunds displayed images before their replacement receipts. */
+  maximumImageryBytes?: number
   serviceOrigin?: string
   manifestPath?: string
   textureId?: string
