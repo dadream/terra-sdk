@@ -40,7 +40,8 @@ module.exports = async function verifyPartitionSources(Renderer, canvas) {
       r.measureDraw = () => ({visible: false, regions: []})
       const packet = {draws: [old, draw(2)], nativePlan: {id: 10}}
       const plan = r.prepareMeshOutputs(packet)
-      assert(await plan.prepare(packet, 80))
+      outputs = await plan.admit(packet, 80)
+      assert(outputs && outputs.valid())
       assert.deepStrictEqual(priced, direct ? [2] : [1,2], 'Borrowing hid new/deep/WebGL1 UV output work')
       const footprint = plan.draws([old])
       assert.strictEqual(footprint.length, 7)
@@ -55,8 +56,6 @@ module.exports = async function verifyPartitionSources(Renderer, canvas) {
         assert.strictEqual(meshPartitionSource(r, geometry, {...footprint[0], imageryCellScale: 4096}), null,
           'Deep cell bypassed the source-UV precision bound')
       }
-      outputs = plan.reserve(packet, 80)
-      assert(outputs && outputs.valid())
       r.prunePartitions(10000, 10000)
       if (direct) assert.strictEqual(geometry.partitions.get(key(parent)), part, 'Borrowed parent was evicted before handoff')
       // After the plan receipt, a submitted descendant still owns its ancestor

@@ -37,8 +37,7 @@ async function verifyWindow(Renderer, FakeGl, FakeCanvas, limit) {
     r.displaySurface = {current: {draws: [{...draws[0], resourceId: 1000}]}, renderDraws: []}
     r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})
     const packet = {draws, nativePlan: {id: 20}}, plan = r.prepareMeshOutputs(packet)
-    assert(await plan.prepare(packet, 0))
-    outputs = plan.reserve(packet, 0)
+    outputs = await plan.admit(packet, 0)
     assert(outputs && outputs.valid())
     for (const draw of draws) r.requestPartitionSet(r.geometry.get('mesh:' + draw.resourceId),
       plan.draws([draw]).map(d => r.partitionCell(d)))

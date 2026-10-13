@@ -5,6 +5,7 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
+  await require('./mesh_admission_credit_contract')(Renderer, canvas)
   const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), prices = []
   const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
     geometryCacheBytes: 10000, partitionCacheBytes: 10000,
@@ -32,7 +33,10 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     r.displaySurface = {current: {draws: [old]}, renderDraws: []}
     r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})
     const plan = r.prepareMeshOutputs(packet)
-    assert(plan && await plan.prepare(packet, 60))
+    ledger.setLimit(707)
+    assert(plan)
+    assert.strictEqual(await plan.admit(packet, 60), null, 'UV destination omitted from joint admission')
+    assert.strictEqual(ledger.bytes, 60)
     const frozen = plan.draws(packet.draws)
     assert.strictEqual(frozen.length, 4)
     r.presentation.cells.clear()
@@ -53,11 +57,8 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     assert.deepStrictEqual(coarse.map(d => d.texture), frozen.map(d => d.texture))
     assert(coarse.every(d => key(d.imageryTarget) === key(tile)), 'Frozen footprints prevented a ready coarsening fade')
     r.textures.targetDesired.clear(); r.textures.gpuReady = ready; r.measureTextureDraw = measure
-    ledger.setLimit(707)
-    assert.strictEqual(plan.reserve(packet, 60), null, 'UV destination omitted from joint admission')
-    assert.strictEqual(ledger.bytes, 60)
     ledger.setLimit(708)
-    outputs = plan.reserve(packet, 60)
+    outputs = await plan.admit(packet, 60)
     assert(outputs && outputs.valid())
     assert.strictEqual(ledger.reserve('competitor', 1), null)
     assert.strictEqual(outputs.credit.bytes, 60)
@@ -95,10 +96,9 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     r.presentation.cells.clear()
     r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})
     const reused = r.prepareMeshOutputs(packet)
-    assert(await reused.prepare(packet, 0))
-    assert.strictEqual(prices.length, 1, 'Immutable resident partitions were priced again')
     ledger.setLimit(384)
-    outputs = reused.reserve(packet, 0)
+    outputs = await reused.admit(packet, 0)
+    assert.strictEqual(prices.length, 1, 'Immutable resident partitions were priced again')
     assert(outputs && outputs.valid(), 'Already resident destinations needed duplicate output credit')
     r.prunePartitions(10000, 10000)
     assert.strictEqual(geometry.partitions.size, 4, 'Admission evicted borrowed destinations')
@@ -110,8 +110,8 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     // a child lease continues to own its bytes until its own cancellation ack.
     ledger.setLimit(0)
     const again = r.prepareMeshOutputs(packet)
-    assert(again && await again.prepare(packet, 60))
-    outputs = again.reserve(packet, 60)
+    assert(again)
+    outputs = await again.admit(packet, 60)
     assert(outputs)
     const owned = again.draws(packet.draws).map(d => r.partitionCell(d))
     claimed = again.take('mesh:2', owned.slice(0,1))

@@ -160,7 +160,7 @@ async function main() {
   const directAbi = Object.assign({}, abi, {nativeBudget: null})
   direct.prepareOutputs = () => {
     const held = directLedger.reserve('handoff', 8)
-    return {prepare: async () => true, reserve: () => null, release: () => held.release()}
+    return {admit: async () => null, release: () => held.release()}
   }
   let refused
   try { await direct.read(directAbi, 1, {}) } catch (error) { refused = error }

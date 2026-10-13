@@ -137,8 +137,8 @@ class MeshOutputPlan {
     return result
   }
 
-  async prepare(packet, producerBytes) {
-    if (!this.valid()) return false
+  async admit(packet, producerBytes) {
+    if (!this.valid()) return null
     const r = this.renderer, rows = new Map()
     const stats = r.meshPreparationStats || (r.meshPreparationStats = {
       attempts: 0, refusedBeforePricing: 0, refusedAfterPricing: 0, pricedMeshes: 0, pricedCells: 0,
@@ -169,17 +169,18 @@ class MeshOutputPlan {
         r.geometry.canReserveBatch(requests, producerBytes + 2 * bytes,
           Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
     }
-    const feasible = async () => {
-      if (check()) return true
-      const pending = r.resourceLedger.reclamation.pending
-      if (pending) { await pending; if (check()) return true }
+    const refuse = () => {
       if (this.valid()) {
         ++stats[current.pricedMeshes ? 'refusedAfterPricing' : 'refusedBeforePricing']
         current.state = 'refused'
       } else current.state = 'cancelled'
-      return false
+      return null
     }
-    if (!await feasible()) return false
+    if (!check()) {
+      const pending = r.resourceLedger.reclamation.pending
+      if (pending) await pending
+      if (!check()) return refuse()
+    }
     for (const [id, row] of rows) {
       if (!this.rows.has(id)) this.rows.set(id, {prices: new Map()})
       const geometry = r.geometry.get(id), prices = this.rows.get(id).prices
@@ -192,7 +193,7 @@ class MeshOutputPlan {
       const batch = Array.from(rows, ([id, row]) => ({geometryKey: id, draw: row.draw,
         cells: row.cells.filter(cell => !this.rows.get(id).prices.has(cell.key))})).filter(row => row.cells.length)
       if (!batch.length) break
-      if (!this.valid()) return false
+      if (!this.valid()) return null
       let cursor = 0, stopped = false, task, value
       current.state = 'pricing'; ++current.batches; ++stats.batches
       try {
@@ -221,12 +222,24 @@ class MeshOutputPlan {
         })
         value = await task.promise
       } finally { if (this.task === task) this.task = null }
-      if (!this.valid() || !value && !stopped) return false
-      if (!await feasible()) return false
+      if (!this.valid() || !value && !stopped) return null
+      if (!check()) {
+        const pending = r.resourceLedger.reclamation.pending
+        if (pending) await pending
+        if (!check()) return refuse()
+      }
       invariant(stopped || cursor === batch.length, 'Incomplete prepared UV batch')
     }
     current.state = 'priced'
-    return this.valid()
+    // A successful quote must leave this continuation with all destinations
+    // funded. Yielding a boolean here lets another producer spend the same
+    // capacity before MeshFrames can acquire the complete replacement group.
+    const outputs = this.fund(packet, producerBytes)
+    if (outputs) return outputs
+    const pending = r.resourceLedger.reclamation.pending
+    if (!pending) return null
+    await pending
+    return this.fund(packet, producerBytes)
   }
 
   requirements(partial = false) {
@@ -245,7 +258,7 @@ class MeshOutputPlan {
     return {missing, reused, bytes}
   }
 
-  reserve(packet, producerBytes) {
+  fund(packet, producerBytes) {
     if (!this.valid()) return null
     const r = this.renderer, {missing, reused, bytes} = this.requirements()
     this.attempt.state = 'capacity-refused'

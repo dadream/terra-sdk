@@ -132,8 +132,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       frames.prepareOutputs = () => ({
         needsLocalProduction: () => true,
         productionGroups: (packet, groups) => groups.slice(0, 1).map(group => group.index),
-        prepare: async () => true,
-        reserve: (packet, bytes) => {
+        admit: async (packet, bytes) => {
           if (gpuOutputs) return frames.reserveOutputs(packet, bytes)
           const credit = frames.ledger.reserve('mesh-transfer', bytes)
           return credit && {credit, valid: () => true, release() {}}
@@ -194,7 +193,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         const oldBytes = abi.nativeBudget.actual, prices = new Map()
         let released = false
         frames.prepareOutputs = packet => ({
-          async prepare(value) {
+          async admit(value) {
             if (value.replacementPlan.atomic) await assert.rejects(
               abi.send({type:'select-groups', planId:packet.nativePlan.id, groups:[0]}),
               /Stale mesh group selection/, 'Atomic proof authorized a partial native cut')
@@ -219,9 +218,8 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
                 assert.strictEqual(abi.nativeBudget.actual, oldBytes)
               } finally { lease.release() }
             }
-            return false
+            return null
           },
-          reserve() { assert.fail('Rejected prepared work reached materialization') },
           release() { released = true }
         })
         try { await assert.rejects(read, e => e.status === 9) }

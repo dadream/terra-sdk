@@ -81,10 +81,8 @@ async function verifyFullFallback() {
     let nativeIds=[3,4], admitted, releases=0
     frames.prepareOutputs=()=>({needsLocalProduction:()=>true,
       productionGroups:(packet,groups)=>[groups[0].index],
-      prepare:async value=>{
+      admit:async (value,bytes)=>{
         assert.deepStrictEqual(value.draws.map(d=>d.resourceId),nativeIds,'Pricing stale native selection')
-        return true
-      },reserve:(value,bytes)=>{
         if(value.draws.some(d=>d.resourceId<3))return null
         return {credit:ledger.reserve('mesh-transfer',bytes),valid:()=>true,release(){++releases}}
       },release(){++releases}})

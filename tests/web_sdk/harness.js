@@ -1018,8 +1018,7 @@
       const plan = renderer.prepareMeshOutputs({...packet, draws: packet.draws.concat({...target, resourceId: 3})})
       let outputs
       try {
-        if (!await plan.prepare(packet, 0)) throw Error('Resident handoff preparation failed')
-        outputs = plan.reserve(packet, 0)
+        outputs = await plan.admit(packet, 0)
         if (!outputs || !outputs.valid()) throw Error('Resident handoff was not admitted')
         const cells = plan.draws([renderer.current.draws[0]])
         check('handoff_resident_uv_sources', cells.some(d => d.imageryIndexCell === renderer.partitionCell(kept).key) &&

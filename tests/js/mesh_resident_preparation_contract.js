@@ -50,7 +50,8 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
       const cells = plan.draws([packet.draws[0]]).map(d => r.partitionCell(d))
       const expected = new Map((await surface.createUvPartitionPlanTask(f.model.uv, f.model.faces, cells).run())
         .map(item => [item.key, item.bytes]))
-      assert(await plan.prepare(packet, 120))
+      outputs = await plan.admit(packet, 120)
+      assert(outputs && outputs.valid())
       assert.deepStrictEqual(sampled, [2], 'A resident mesh was sampled from Native again')
       assert.deepStrictEqual(resident, [1])
       assert.strictEqual(r.meshPreparationStats.last.batches, 1)
@@ -61,7 +62,8 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
       assert.deepStrictEqual(plan.rows.get('mesh:2').prices, expectedNew)
       assert(Array.from(expectedNew).every(([key, bytes]) => expected.has(key) || bytes === 0),
         'Whole-hull culling removed a nonempty cell')
-      assert.strictEqual(r.geometry.entries.get('mesh:1').holds, 0)
+      assert.strictEqual(r.geometry.entries.get('mesh:1').holds, 1,
+        'Funded admission did not retain its resident geometry destination')
       assert.strictEqual(r.meshPreparationStats.last.residentMeshes, 1)
       assert.strictEqual(r.meshPreparationStats.last.sampledMeshes, 1)
       const before = surface.partitionCacheStats()
@@ -69,8 +71,6 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
         Array.from(expected, ([key, bytes]) => ({key, bytes})))
       assert(surface.partitionCacheStats().hits >= before.hits + cells.length,
         'Resident preparation did not share the immutable UV cost cache')
-      outputs = plan.reserve(packet, 120)
-      assert(outputs && outputs.valid())
       assert.strictEqual(outputs.credit.bytes, 120)
     } finally {
       if (outputs) {outputs.release(); outputs.credit.release()}
@@ -90,7 +90,7 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
     }
   })
   const {r, ledger, packet} = f
-  const pending = r.prepareMeshOutputs(packet).prepare(packet, 120)
+  const pending = r.prepareMeshOutputs(packet).admit(packet, 120)
   try {
     await started
     r.geometry.delete('mesh:1')
@@ -100,7 +100,7 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
     assert(cancelled)
     assert.strictEqual(ledger.bytes, 60, 'Pause refunded an input before its cancellation receipt')
     complete(null)
-    assert.strictEqual(await pending, false)
+    assert.strictEqual(await pending, null)
     assert.strictEqual(ledger.bytes, 0)
     assert.strictEqual(r.geometry.stats().retainedEntries, 0)
   } finally {

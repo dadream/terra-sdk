@@ -27,6 +27,49 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Fund terrain outputs before returning admission (2026-10-14)
+
+Prepared terrain admission now returns one funded transaction instead of a
+successful quote followed by a separate reservation. The final cost check and
+acquisition of Native/host payload, GPU geometry and CPU/GPU UV destinations run
+without an asynchronous yield between them. Other producers cannot consume the
+quoted free capacity while the caller is waiting for its admission result.
+Real asynchronous reclamation still requires a receipt and a fresh capacity
+check. Displayed resources, reused UV destinations and producer-held child
+leases keep their existing ownership and release rules.
+
+A deterministic 708-byte fixture fits the complete terrain successor exactly.
+The original code fails when an imagery task acquires one byte between pricing
+and caller continuation; the updated code funds terrain first and refuses that
+competing byte. One-byte shortage, native refunds, local complete-group selection,
+resident reuse and cancellation remain checked. Internal renderer/test callers
+use `admit()` directly; no compatibility shim or Native/Worker ABI change is
+introduced. The initial full release run found two old Wasm test doubles; their
+failed log is preserved at
+`viewer_verify_output/terrain_admission_20261014/release-before-wasm-contract.log`.
+
+This closes a quote/admission race, not sustained terrain starvation or adaptive
+imagery-share allocation. Full industrial P0–P4 acceptance remains incomplete.
+
+Validation passed baseline, 29 SDK tests, installed consumers, Wasm/Worker,
+source/compressed contracts, full release gates, Web250/250 and planar26/26,
+with zero compiler warnings. Preserve both the original competition failure
+and the initial outdated-test-double failure. Ordinary flight/oblique/roam had
+18 samples each, 6/2/10 mesh changes and no sampled blank or missing coverage;
+imagery reached 0.93515/1.24022/1.14708px. Oblique/roam terrain remains limited.
+Oblique preparation/settlement was 11.011/6.795s; weak-network oblique remained
+1.46114px with its original strict 30s timeout and capacity-limited outcome.
+Rapid zoom recovered in 746ms, level8 to level2. Variable motion workloads do
+not establish an overall performance improvement from this change.
+
+The fault replay recorded 39 transient503s, 36 successful retries and 384
+out-of-order deliveries; remaining failed requests were cancelled. Active
+requests/timers were zero after teardown. The 24 heap samples had equal lap
+peaks of 28,704,768 bytes; the query pool returned all 3,068,984 reserved bytes.
+Core size is 623,636 bytes (advisory), Wasm209,225 bytes, ABI25/Worker v28
+unchanged. Deployment is local18766 only, with no49 server update. Evidence:
+`viewer_verify_output/terrain_admission_20261014/`.
+
 ## Funded navigation query continuation (2026-10-14)
 
 Enabled globe navigation reserves one reusable default query workspace before

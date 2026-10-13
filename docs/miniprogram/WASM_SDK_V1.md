@@ -843,10 +843,14 @@ publish a frame. Cancellation uses the existing partition acknowledgement path.
 Old Worker/host protocol pairs are rejected.
 
 The runtime renderer contract now includes `prepareMeshOutputs(packet)`. A returned
-plan prices the fixed imagery footprints before `MeshFrames` admits native/JS mesh
-payload, base GPU geometry and CPU/GPU partition destinations together. Reused
-parts stay borrowed through the terrain receipt. Claimed work keeps its credit
-until its own completion, even after the enclosing plan is cancelled.
+plan exposes `admit(packet, producerBytes)`: it prices the fixed imagery footprints
+and returns a funded output transaction covering native/JS mesh payload, base GPU
+geometry and CPU/GPU partition destinations together, or null on capacity refusal.
+The final successful cost check and reservation run without an intervening async
+yield; `MeshFrames` consumes the returned credit instead of requesting it again.
+Pending native refunds require their actual acknowledgement before rechecking.
+Reused parts stay borrowed through the terrain receipt. Claimed work keeps its
+credit until its own completion, even after the enclosing plan is cancelled.
 
 Production WebGL does not include an independent JavaScript imagery selector.
 Textured standalone renderers must receive a prepared imagery plan, a synchronous

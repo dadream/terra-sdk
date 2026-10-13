@@ -875,8 +875,9 @@ async function testPreparationModelProgress() {
     runtime.frameClock.work.clear()
     const previous = runtime.meshFrames.presented, publications = abi.updateCount
     renderer.prepareMeshOutputs = () => ({
-      prepare: () => new Promise(resolve => { release = () => resolve(true) }),
-      reserve: (packet, bytes) => renderer.reserveMeshOutputs(packet, bytes), release() {}
+      admit: (packet, bytes) => new Promise(resolve => {
+        release = () => resolve(renderer.reserveMeshOutputs(packet, bytes))
+      }), release() {}
     })
     const pending = runtime.refresh()
     for (let i = 0; i < 30 && budgets.length < 4; ++i) await settle()
