@@ -1,5 +1,21 @@
 # Terra SDK Architecture
 
+## Triangle projection kernel (2026-10-13)
+
+`sdk/js/terrain/triangle_projection` owns homogeneous triangle projection and
+clipping. It reads the currently borrowed position/UV views synchronously and
+allocates only clip vertices. Rejected faces never create derivative inputs;
+accepted clip planes preserve the polygon and only intersected planes allocate
+new vertices. UVs use the same homogeneous edge interpolation. Mixed-facing
+triangles use the existing conservative orientation test with scalar magnitudes.
+
+Surface measurement still owns block selection, precise SSE, projective regions
+and cooperative checkpoints. It reacquires Wasm-backed views after every yield;
+the kernel keeps no view, model, vertex cache or task across calls. No new runtime
+resource owner, protocol operation, sampling approximation or quality threshold
+is introduced. This separates the numerical hot path from the persistent Worker
+measurement lifecycle without changing the internal imagery pyramid.
+
 ## Settled-camera projection progress (2026-10-13)
 
 Worker view observation records when a newer revision arrives. Small continuous

@@ -41,8 +41,9 @@ function backFacing(clip) {
   const p=a[0]*(y*z-w*v),q=a[1]*(w*u-x*z),r=a[3]*(x*v-y*u)
   // Homogeneous orientation is unchanged by near-plane clipping. Include a
   // vertex-scale allowance for the renderer's float projection arithmetic.
-  const scale=Math.max(...clip.map(p=>Math.abs(p[0]))) *
-    Math.max(...clip.map(p=>Math.abs(p[1]))) * Math.max(...clip.map(p=>Math.abs(p[3])))
+  const scale=Math.max(Math.abs(a[0]),Math.abs(b[0]),Math.abs(c[0])) *
+    Math.max(Math.abs(a[1]),Math.abs(b[1]),Math.abs(c[1])) *
+    Math.max(Math.abs(a[3]),Math.abs(b[3]),Math.abs(c[3]))
   return p+q+r > MARGIN*(Math.abs(p)+Math.abs(q)+Math.abs(r)+scale)
 }
 

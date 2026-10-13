@@ -27,6 +27,44 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Triangle projection kernel (2026-10-13)
+
+The numerical triangle projection/clipping path now lives in
+`sdk/js/terrain/triangle_projection`. It reads borrowed arrays synchronously,
+builds only clip vertices before rejection, and allocates intersections only for
+crossed planes. Visible faces then compute their derivative inputs. Facing tests
+retain the same rounding margin with scalar magnitudes. SSE, clipping semantics,
+Worker checkpoints, resource budgets, ABI25/Worker v28 and Wasm remain unchanged;
+no vertex cache or additional retained owner is introduced.
+
+Six actual-input and six front-facing/oblique fixture measurements match the old
+complete results exactly. Alternating replay medians for the actual inputs fall
+from 1.99–5.20ms to 0.42–0.90ms; these have many rejected faces, so the gain cannot
+be extrapolated to the complete application. Front-facing cases benefit less,
+with some sub-millisecond timings effectively unchanged. Six hundred random
+homogeneous triangles and 24,000 barycentric samples check clip coverage and UV
+correspondence, including behind-eye vertices. Existing cooperative Wasm growth
+and Worker lifetime contracts still apply.
+
+Evidence: `viewer_verify_output/projection_kernel_20261013/`.
+
+Baseline, 29 SDK tests, installed consumers, Wasm/Worker, source/exact-packaged
+contracts, Web 238/238 and planar Web 26/26 passed without compiler warnings.
+Core size is 618,340 bytes (advisory), with unchanged 208,833-byte Wasm. Each of
+flight/oblique/roam retained coverage in 18 samples, with 2/1/9 mesh changes.
+Rapid zoom settled in 757ms, level8 to level2 at 0.75206px. All three memory replay
+lap peaks were 28,639,232 bytes over 24 samples; final managed payload stayed
+within the 92,274,688-byte budget.
+
+Oblique preparation/settlement took 13.727/8.695s versus the previous
+14.994/9.319s; final error was 1.24185px and terrain-budget remained limiting.
+Planning still took about 6.5s, followed by roughly 2s of imagery handoff. Rapid
+zoom was slower than the preceding 285ms run and reached level8 instead of level7.
+Different intermediate models, worksets and software-GL scheduling prevent
+interpreting either trajectory delta as a general or device-level speedup.
+This closes the identified temporary-allocation hot path, not overall latency
+or industrial P0–P4 acceptance. Deploy locally on port18766 only.
+
 ## Settled-camera projection progress (2026-10-13)
 
 After 160ms without a newer view, an unfinished old-camera projection may yield

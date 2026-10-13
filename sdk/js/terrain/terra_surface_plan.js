@@ -1,5 +1,6 @@
 const {PLANES, dot, spectral, spectral2, transform} = require('../math/projection')
 const {outsideFrustumBox} = require('./frustum_bounds')
+const {projectTriangle, clipTriangle} = require('./triangle_projection')
 const {facingContext, blockFacing, backFacing} = require('./surface_facing')
 // Camera-independent surface derivatives and UV partitions.
 const { textureCellTransform, parentTextureTile } = require('../imagery/terra_texture_tiles')
@@ -352,24 +353,13 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
         // A Worker may borrow native memory. Reacquire views after any yield;
         // a terrain/control turn may have grown and detached the old buffer.
         const positionValues=surface.positions,textureValues=surface.uv
-        // Read immutable input directly: typed-array slice/Array.from would
-        // allocate seven copied buffers for every measured triangle.
-        const ids=[faces[f],faces[f+1],faces[f+2]]
-        const positions=ids.map(i=>{const j=i*3;return [positionValues[j],positionValues[j+1],positionValues[j+2]]})
-        const tex=ids.map(i=>[textureValues[i*2],textureValues[i*2+1]])
-        const clip=positions.map((p,i)=>transform(m,p.map((v,j)=>v+origin[j])).concat(tex[i]))
+        const clip=projectTriangle(positionValues,textureValues,faces,f,origin,m)
         let polygon=facing===0 && backFacing(clip) ? [] : clip
-        if(!shallow) for (const plane of PLANES) {
-          const clipped=[]
-          for(let j=0;j<polygon.length;++j) {
-            const a=polygon[j],b=polygon[(j+1)%polygon.length],da=plane(a),db=plane(b)
-            if(da>=0) clipped.push(a)
-            if((da<0)!==(db<0)) clipped.push(interpolate(a,b,da/(da-db)))
-          }
-          polygon=clipped
-          if(!polygon.length) break
-        }
+        if(!shallow && polygon.length) polygon=clipTriangle(polygon)
         if(polygon.length>=3) {
+          const ids=[faces[f],faces[f+1],faces[f+2]]
+          const positions=ids.map(i=>{const j=i*3;return [positionValues[j],positionValues[j+1],positionValues[j+2]]})
+          const tex=clip.map(p=>[p[4],p[5]])
           const u1=tex[1][0]-tex[0][0],v1=tex[1][1]-tex[0][1]
           const u2=tex[2][0]-tex[0][0],v2=tex[2][1]-tex[0][1],det=u1*v2-u2*v1
           if(Math.abs(det)>=1e-16) {
