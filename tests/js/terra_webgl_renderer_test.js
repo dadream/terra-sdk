@@ -2030,12 +2030,16 @@ async function testReplacementPreparation() {
         return receipts.includes(1)
       })
       publish(2, next)
+      assert.strictEqual(renderer.candidateMadeProgress(2), false,
+        'An admitted candidate was replaceable before its first display change')
       // Explicitly prepare the proof whose cancellation this fixture checks;
       // same-camera upload progress need not first redraw the old surface.
       renderer.localReplacementSurface()
       gl.complete(); renderer.render(false)
       const plan = renderer.replacement, commands = gl.calls.length
       assert(plan && plan.groups && renderer.pendingSubmission)
+      assert.strictEqual(renderer.candidateMadeProgress(2), false,
+        'Queued GPU work was mistaken for a changed display')
       const replace = ['supersede', 'refused', 'refused-loss'].includes(cancel)
       if (cancel && !replace) {
         // An admitted native proof must not outlive the owning candidate.
@@ -2056,6 +2060,8 @@ async function testReplacementPreparation() {
         assert(local.some(value => value.meshResources.has(53) && value.meshResources.has(52)),
           'A prepared independent group did not publish after GPU admission')
         assert.deepStrictEqual(receipts, [1])
+        assert.strictEqual(renderer.candidateMadeProgress(2), true,
+          'A submitted independent group did not permit latest-model replacement')
         if (replace) {
           const held = renderer.holdCandidate(2), submitted = renderer.displaySurface
           assert(held && held.draws.some(draw => draw.resourceId === 53))

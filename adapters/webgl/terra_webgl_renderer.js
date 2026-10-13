@@ -1333,6 +1333,22 @@ class TerraWebGlRenderer {
     this.updateGeometryPins()
   }
 
+  candidateMadeProgress(sequence) {
+    const current = this.current, display = this.displaySurface, plan = this.replacement
+    if (!current || current.frame.sequence !== sequence || !display ||
+        this.lastSubmittedSurface !== display.current) return false
+    if (display.current === current && !display.useGeometryCoverage) return true
+    // Upload/admission and unchanged groups are not display progress. Keep a
+    // moving view from cancelling every candidate before any changed region
+    // reaches the display. Once one complete group submits, newer work can
+    // replace the remainder while retaining that exact mixed cut.
+    return Boolean(plan && plan.current === current && Array.from(plan.committed).some(index => {
+      const group = plan.groups[index]
+      return group.before.length !== group.after.length || group.after.some(draw =>
+        !group.before.some(old => old.resourceId === draw.resourceId))
+    }))
+  }
+
   holdCandidate(sequence) {
     const display = this.displaySurface
     if (this.heldCandidate || this.paused || this.contextLost || !this.current ||

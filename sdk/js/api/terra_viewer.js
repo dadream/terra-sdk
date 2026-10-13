@@ -371,12 +371,22 @@ class TerraViewer {
       invariant(this.motionController,
         'Camera motion is only available in globe mode')
       this.runtime.cancelAnimation()
+      invariant(this.runtime.getView().schema !== 'terra.eye-view.v1',
+        'Orbit motions require an orbit view; use camera.setView to select it')
       return callback()
     }
     return {
       getView: () => viewerCall('camera_failed', () => this.runtime.getView()),
       getTerrainState: () => viewerCall('camera_failed', () => this.runtime.getTerrainState()),
       retryTerrain: () => viewerCall('camera_failed', () => this.runtime.retryTerrain()),
+      walkBy: async change => {
+        try {
+          cancelMotion(); this.runtime.cancelAnimation()
+          return await this.runtime.walkController.start(change)
+        } catch (cause) { throw viewerError(cause.code || 'camera_walk_failed', cause) }
+      },
+      stopWalking: () => this.runtime.walkController.cancel(),
+      getWalkState: () => this.runtime.walkController.state(),
       setView: (view, options) => viewerCall('invalid_view', () => {
         cancelMotion()
         return this.runtime.setView(view, options)
@@ -428,6 +438,7 @@ class TerraViewer {
         })),
       cancelAnimation: () => {
         cancelMotion()
+        if (this.runtime.walkController) this.runtime.walkController.cancel()
         return this.runtime.cancelAnimation()
       },
       applyInteraction: (change) => viewerCall('invalid_interaction', () => {

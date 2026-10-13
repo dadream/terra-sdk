@@ -174,7 +174,7 @@ double globe_camera::target_latitude_degrees() const {
   return target_latitude_degrees_;
 }
 
-void globe_camera::set_distance(double distance) { distance_ = distance; }
+void globe_camera::set_distance(double distance) { distance_ = distance; eye_mode_ = false; }
 bool globe_camera::set_target_height(double height_metres) {
   if (!std::isfinite(height_metres) || height_metres <= -radius_ || height_metres > radius_ * 20.0) return false;
   target_height_ = height_metres;
@@ -198,7 +198,22 @@ bool globe_camera::set_target_degrees(double longitude_degrees,
   target_latitude_degrees_ = latitude_degrees;
   return true;
 }
+bool globe_camera::set_eye(double longitude, double latitude, double height,
+                           double heading, double pitch) {
+  constexpr double half_pi = 1.57079632679489661923;
+  if (!std::isfinite(longitude) || longitude < -180.0 || longitude > 180.0 ||
+      !std::isfinite(latitude) || latitude < -90.0 || latitude > 90.0 ||
+      !std::isfinite(height) || height <= -radius_ || height > radius_ * 20.0 ||
+      !std::isfinite(heading) || !std::isfinite(pitch) ||
+      pitch <= -half_pi || pitch >= half_pi) return false;
+  target_longitude_degrees_ = longitude; target_latitude_degrees_ = latitude;
+  target_height_ = height; yaw_radians_ = heading; tilt_radians_ = -half_pi - pitch;
+  distance_ = 0.0; eye_mode_ = true;
+  return true;
+}
+
 void globe_camera::reset() {
+  eye_mode_ = false;
   distance_ = initial_distance_;
   target_height_ = 0.0;
   tilt_radians_ = 0.0;
@@ -233,7 +248,8 @@ camera_snapshot globe_camera::snapshot() const {
   // includes mountains beyond the reference-sphere horizon in grazing views.
   const double far_plane = std::max(distance_ * 1.1,
       std::max(horizon * 1.1, horizon + radius_ * std::sqrt(0.0201)));
-  const double near_plane = std::max(0.01, std::min(far_plane / 10000.0, distance_ / 1000.0));
+  const double near_plane = eye_mode_ ? 0.1 :
+      std::max(0.01, std::min(far_plane / 10000.0, distance_ / 1000.0));
   result.near_plane = near_plane;
   result.far_plane = far_plane;
   result.projection = perspective(vertical_fov_radians_, aspect_ratio_,

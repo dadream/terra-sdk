@@ -52,6 +52,9 @@ class globe_camera {
   void set_tilt_radians(double tilt_radians);
   void rotate_yaw_radians(double yaw_radians);
   bool set_target_degrees(double longitude_degrees, double latitude_degrees);
+  // Fixed eye in globe coordinates; pitch is positive above the local horizon.
+  bool set_eye(double longitude_degrees, double latitude_degrees,
+               double height_metres, double heading_radians, double pitch_radians);
   void reset();
 
   camera_snapshot snapshot() const;
@@ -69,6 +72,7 @@ class globe_camera {
   double yaw_radians_;
   double target_longitude_degrees_;
   double target_latitude_degrees_;
+  bool eye_mode_ = false;
 };
 
 class planar_camera {

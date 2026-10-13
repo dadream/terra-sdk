@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v26', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v27', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const directQuery = await require('./height_query_contract')(oracle)
     const workerQuery = await require('./height_query_contract')(client, true)
@@ -69,7 +69,10 @@ async function main() {
     const lowViews = [-400, 0, 1600].flatMap(targetHeightMeters => [0, 80, 88].map(tilt => ({
       distance: 2, targetHeightMeters, tiltRadians: -tilt * Math.PI / 180, yawRadians: 1.1,
       longitudeDegrees: 116.5623, latitudeDegrees: 40.74863})))
-    views.concat(lowViews).forEach(view => {
+    const eyeViews = [-60, 0, 60].flatMap(pitch => [0, 90, 180, 270].map(heading => ({
+      model: 'eye', distance: 0, targetHeightMeters: 510, tiltRadians: -(90 + pitch) * Math.PI / 180,
+      yawRadians: heading * Math.PI / 180, longitudeDegrees: 116.5623, latitudeDegrees: 40.74863})))
+    views.concat(lowViews, eyeViews).forEach(view => {
       client.setCamera(view); client.setGlobeTarget(view.longitudeDegrees, view.latitudeDegrees)
       oracle.setCamera(view); oracle.setGlobeTarget(view.longitudeDegrees, view.latitudeDegrees)
       const preview = client.getCameraSnapshot(), expected = oracle.getCameraSnapshot()

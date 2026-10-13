@@ -1,5 +1,34 @@
 # Terra SDK Architecture
 
+## Fixed eye camera and sampled terrain walking (2026-10-13)
+
+`sdk/frame/globe_camera::set_eye` fixes the eye at geographic position/height;
+heading and pitch are independent of translation. C ABI25 replaces the camera
+record with 40-byte `terra_camera_v3`, using an explicit orbit/eye model. Eye
+distance is zero; eye clipping uses 0.1m near distance. Wasm, Worker v27 and the
+immediate JS snapshot use the same pose. The old camera type/size export is removed.
+
+`sdk/js/camera/eye_view` owns the public geographic pose and metre displacement.
+`terrain_walk` owns one bounded movement command and one query at a time. It
+samples admitted CBDAM regions synchronously when possible, parks movement on
+missing data and resumes without accumulating missed motion time. Runtime view
+replacement, pause/recovery and destroy revoke the command; query settlement
+waits for producer cleanup. Background notifications cannot interrupt the state
+transaction. No browser-only or desktop controller dependency enters SDK core.
+
+This is sampled ground following with explicit data limitations. It does not
+prove swept collision, near-depth precision or continuous walking frame quality.
+The API distinguishes eye-view position from orbit-view target; consumers must
+narrow the view schema, and model switches are explicit rather than hidden conversions.
+
+An admitted terrain candidate has a display-progress barrier even while the
+camera moves. Normal supersession waits for a changed complete boundary group
+to submit, then retains the exact mixed cut before retiring the remaining work.
+Preparation, GPU upload and unchanged groups do not release this barrier. This
+prevents repeated camera epochs from starving every candidate; background model
+updates retain their cumulative topology budget and explicit teardown can still
+cancel all work. It is a progress rule, not a frame-time guarantee.
+
 ## Reusable independent height regions (2026-10-13)
 
 Continuous eye/front demands must not repeat complete CBDAM reconstruction for

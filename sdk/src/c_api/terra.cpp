@@ -153,7 +153,7 @@ struct terra_prepared_mesh_frame {
 struct terra_context {
   terra_terrain_manifest_v3 manifest{};
   terra_viewport_v1 viewport{};
-  terra_camera_v2 camera{};
+  terra_camera_v3 camera{};
   bool manifest_loaded = false;
   bool viewport_set = false;
   bool camera_set = false;
@@ -1281,6 +1281,8 @@ terra_status make_camera_snapshot(
                 "manifest and viewport are required before camera snapshot");
   }
   if (context->manifest.transform == TERRA_TRANSFORM_PLANAR) {
+    if (context->camera_set && context->camera.model != TERRA_CAMERA_ORBIT)
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "eye camera requires globe terrain");
     const terra::core::bounds2d bounds(
         terra::core::vector2d{{context->manifest.minimum_u,
                                context->manifest.minimum_v}},
@@ -1334,6 +1336,11 @@ terra_status make_camera_snapshot(
     camera.set_tilt_radians(context->camera.tilt_radians);
     camera.rotate_yaw_radians(context->camera.yaw_radians);
   }
+  if (context->camera_set && context->camera.model == TERRA_CAMERA_EYE &&
+      !camera.set_eye(context->globe_target_longitude_degrees,
+          context->globe_target_latitude_degrees, context->camera.target_height_metres,
+          context->camera.yaw_radians, -1.57079632679489661923 - context->camera.tilt_radians))
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid eye camera");
   snapshot = camera.snapshot();
   return TERRA_STATUS_OK;
 }
@@ -1485,8 +1492,8 @@ std::uint32_t terra_sizeof_viewport_v1(void) {
   return static_cast<std::uint32_t>(sizeof(terra_viewport_v1));
 }
 
-std::uint32_t terra_sizeof_camera_v2(void) {
-  return static_cast<std::uint32_t>(sizeof(terra_camera_v2));
+std::uint32_t terra_sizeof_camera_v3(void) {
+  return static_cast<std::uint32_t>(sizeof(terra_camera_v3));
 }
 
 std::uint32_t terra_sizeof_camera_snapshot_v1(void) {
@@ -1671,12 +1678,16 @@ terra_status terra_set_viewport(terra_context* context,
 }
 
 terra_status terra_set_camera(terra_context* context,
-                              const terra_camera_v2* camera) {
+                              const terra_camera_v3* camera) {
   if (context == nullptr || !valid_input(camera)) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
                 "invalid camera argument");
   }
-  if (!std::isfinite(camera->distance) || camera->distance <= 0.0 ||
+  const bool eye = camera->model == TERRA_CAMERA_EYE;
+  if (camera->model > TERRA_CAMERA_EYE || !std::isfinite(camera->distance) ||
+      (eye ? camera->distance != 0.0 : camera->distance <= 0.0) ||
+      (eye && (camera->tilt_radians >= 0.0 || camera->tilt_radians <= -3.14159265358979323846 ||
+          (context->manifest_loaded && context->manifest.transform != TERRA_TRANSFORM_CYLINDRICAL))) ||
       !std::isfinite(camera->tilt_radians) ||
       !std::isfinite(camera->yaw_radians) ||
       !std::isfinite(camera->target_height_metres)) {

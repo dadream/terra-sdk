@@ -231,7 +231,7 @@ int main(int argc, char** argv) {
                "submit preview root");
     require_ok(terra_fail_record(context, TERRA_REQUEST_DETAIL, &detail_key),
                "keep preview root coarse");
-    terra_camera_v2 preview_camera{};
+    terra_camera_v3 preview_camera{};
     preview_camera.struct_size = sizeof(preview_camera);
     preview_camera.distance = 10000.0;
     require_ok(terra_set_camera(context, &preview_camera), "set preview camera");

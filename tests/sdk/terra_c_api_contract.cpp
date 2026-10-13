@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
             "ABI version changed");
     require(terra_sizeof_terrain_manifest_v3() == sizeof(terra_terrain_manifest_v3) &&
                 terra_sizeof_viewport_v1() == sizeof(terra_viewport_v1) &&
-                terra_sizeof_camera_v2() == sizeof(terra_camera_v2) &&
+                terra_sizeof_camera_v3() == sizeof(terra_camera_v3) &&
                 terra_sizeof_camera_snapshot_v1() ==
                     sizeof(terra_camera_snapshot_v1) &&
                 terra_sizeof_patch_key_v1() == sizeof(terra_patch_key_v1) &&
@@ -470,7 +470,7 @@ int main(int argc, char** argv) {
                 stats.last_sequence == 4U,
             "ABI statistics changed");
 
-    terra_camera_v2 camera{};
+    terra_camera_v3 camera{};
     camera.struct_size = sizeof(camera);
     camera.distance = 20000000.0 - manifest.radius;
     camera.tilt_radians = 0.7853981633974483;
@@ -704,7 +704,7 @@ int main(int argc, char** argv) {
     receipt.sequence = coverage_frame.sequence;
     require_status(terra_present_frame(coverage_context, &receipt),
                    TERRA_STATUS_OK, "retain the presented mesh set");
-    terra_camera_v2 moved_camera{};
+    terra_camera_v3 moved_camera{};
     moved_camera.struct_size = sizeof(moved_camera);
     moved_camera.distance = 15000000.0 - manifest.radius;
     moved_camera.tilt_radians = 0.3;

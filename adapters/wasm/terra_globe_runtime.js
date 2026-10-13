@@ -34,6 +34,8 @@ const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {TerrainTransport} = require('../../sdk/js/terrain/terrain_transport')
 const {HeightQueries} = require('../../sdk/js/terrain/height_queries')
 const {GroundDemands} = require('../../sdk/js/terrain/ground_demands')
+const eyeView = require('../../sdk/js/camera/eye_view')
+const {TerrainWalk} = require('../../sdk/js/camera/terrain_walk')
 
 const STATUS_OK = 0
 const STATUS_BUFFER_TOO_SMALL = 6
@@ -393,6 +395,7 @@ class TerraGlobeRuntime {
       onError: error => this.diagnostic('frame_callback_failed', {
         message: redactSensitiveText(error.message || String(error)) })
     })
+    this.walkController = new TerrainWalk(this)
     this.groundDemands = new GroundDemands(this, () => {
       this.frameClock.enqueueWork('ground-clearance', () => {
         if (this.destroyed || this.paused || this.workerRecovering) return
@@ -574,6 +577,7 @@ class TerraGlobeRuntime {
     if (Date.now() - (this.workerRecoveryAt || 0) > 30000) this.workerRecoveryCount = 0
     const old = this.abi
     this.workerRecovering = true
+    this.walkController.cancel()
     this.groundDemands.reset()
     this.heightQueries.cancelAll('terrain_query_cancelled')
     this.scheduler.pause()
@@ -809,6 +813,7 @@ class TerraGlobeRuntime {
 
   normalizeView(view) {
     invariant(view && typeof view === 'object', 'ViewState is required')
+    if (view.schema === eyeView.SCHEMA) return eyeView.normalize(view, this.manifest.radius)
     invariant(!view.schema || view.schema === 'terra.view-state.v2',
       'ViewState schema is unsupported')
     const mode = this.viewMode()
@@ -846,6 +851,7 @@ class TerraGlobeRuntime {
   }
 
   getView() {
+    if (this.camera.model === 'eye') return eyeView.fromCamera(this.camera)
     return {
       schema: 'terra.view-state.v2',
       mode: this.viewMode(),
@@ -862,6 +868,8 @@ class TerraGlobeRuntime {
   }
 
   assignView(view) {
+    if (view.schema === eyeView.SCHEMA) { Object.assign(this.camera, eyeView.toCamera(view)); return }
+    this.camera.model = 'orbit'
     this.camera.longitudeDegrees = view.target.longitudeDegrees
     this.camera.latitudeDegrees = view.target.latitudeDegrees
     this.camera.distance = view.rangeMeters
@@ -871,6 +879,7 @@ class TerraGlobeRuntime {
   }
 
   interpolateView(start, target, t, headingDelta) {
+    if (start.schema === eyeView.SCHEMA) return eyeView.interpolate(start, target, t, headingDelta)
     return {
       schema: 'terra.view-state.v2',
       mode: start.mode,
@@ -894,6 +903,9 @@ class TerraGlobeRuntime {
   setView(view, options) {
     const normalized = this.normalizeView(view)
     const animation = options || {}
+    invariant(!animation.animate || normalized.schema === this.getView().schema,
+      'Animated view changes require the same camera model')
+    this.walkController.cancel()
     if (animation.animate) {
       this.animateView(normalized, animation.durationMs)
       return normalized
@@ -1074,6 +1086,7 @@ class TerraGlobeRuntime {
   }
 
   applyZoomScale(value, name) {
+    invariant(this.camera.model !== 'eye', 'Zoom requires an orbit view')
     const scale = finiteNumber(value, name || 'Zoom scale')
     invariant(scale > 0, `${name || 'Zoom scale'} must be positive`)
     const limits = this.rangeLimits(), previous = this.camera.distance
@@ -1084,6 +1097,18 @@ class TerraGlobeRuntime {
   applyInteraction(change) {
     const value = change || {}
     this.cancelAnimation()
+    if (this.camera.model === 'eye') {
+      const scale = this.fovRadians / this.budget.physicalHeight * (this.budget.devicePixelRatio || 1)
+      this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
+        finiteNumber(value.headingDegrees || 0, 'Look heading') * DEGREES_TO_RADIANS -
+        finiteNumber(value.xPixels || 0, 'Look X') * scale)
+      this.camera.tiltRadians = clamp(this.camera.tiltRadians -
+        finiteNumber(value.tiltDegrees || 0, 'Look pitch') * DEGREES_TO_RADIANS -
+        finiteNumber(value.yPixels || 0, 'Look Y') * scale, -179.5 * DEGREES_TO_RADIANS, -0.5 * DEGREES_TO_RADIANS)
+      if (this.previewCamera()) this.scheduleInteractionRefresh()
+      else this.refresh()
+      return
+    }
     const panX = finiteNumber(value.xPixels || 0,
       'Interaction pan X')
     const panY = finiteNumber(value.yPixels || 0,
@@ -1156,6 +1181,7 @@ class TerraGlobeRuntime {
   }
 
   panBy(change) {
+    if (this.camera.model === 'eye') { this.applyInteraction(change); return }
     const value = change || {}
     this.cancelAnimation()
     this.applyPanPixels(finiteNumber(value.xPixels, 'Pan X'),
@@ -1164,6 +1190,7 @@ class TerraGlobeRuntime {
   }
 
   zoomBy(scale, options) {
+    invariant(this.camera.model !== 'eye', 'Zoom requires an orbit view')
     this.cancelAnimation()
     const effectiveScale = this.applyZoomScale(scale, 'Zoom scale')
     const anchor = options && options.anchor
@@ -1182,6 +1209,7 @@ class TerraGlobeRuntime {
   }
 
   orbitBy(change) {
+    if (this.camera.model === 'eye') { this.applyInteraction(change); return }
     const value = change || {}
     this.cancelAnimation()
     this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
@@ -1194,6 +1222,7 @@ class TerraGlobeRuntime {
   }
 
   setTilt(tiltDegrees) {
+    invariant(this.camera.model !== 'eye', 'Use eye view pitch or orbitBy to look in eye mode')
     const value = finiteNumber(tiltDegrees, 'Tilt')
     invariant(value >= 0 && value <= 89.5,
       'Tilt is outside [0, 89.5]')
@@ -1203,6 +1232,7 @@ class TerraGlobeRuntime {
   }
 
   reset() {
+    this.walkController.cancel()
     this.cancelAnimation()
     this.camera = geographicCamera(this.manifest.radius,
       this.budget.physicalWidth, this.budget.physicalHeight, this.fovRadians,
@@ -1311,6 +1341,7 @@ class TerraGlobeRuntime {
   }
 
   focusInitialTarget(rangeMeters) {
+    this.camera.model = 'orbit'
     const range = rangeMeters === undefined ? this.manifest.radius * 0.45 :
       finiteNumber(rangeMeters, 'Focus range')
     const limits = this.rangeLimits()
@@ -1566,7 +1597,8 @@ class TerraGlobeRuntime {
       if (this.destroyed || this.paused || this.refreshing || this.meshFrames.candidate !== candidate ||
           candidate.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision) ||
           this.presentingSequence || !model || model.pendingPriorityUpdateCount > 0 ||
-          !(model.modelRevision > candidate.updateState.modelRevision)) return
+          !(model.modelRevision > candidate.updateState.modelRevision) ||
+          !this.renderer.candidateMadeProgress(candidate.frame.sequence)) return
       held = this.renderer.holdCandidate(candidate.frame.sequence)
       if (!held) return
     }
@@ -2202,6 +2234,7 @@ class TerraGlobeRuntime {
       cameraGround: this.cameraGround ? Object.assign({}, this.cameraGround,
         {demand: this.groundDemands.state()}) : null,
       view: this.camera && this.getView(),
+      walk: this.walkController.state(),
       budget: this.budget,
       resources: this.lastSurface ? Object.assign({}, this.lastSurface.updateState,
         this.abi && this.abi.nativeBudget ? {meshBytes: this.abi.nativeBudget.actual} : null) : null,
@@ -2264,6 +2297,7 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = true
+    this.walkController.cancel()
     this.groundDemands.pause()
     this.heightQueries.cancelAll()
     this.frameClock.setPaused(true)
@@ -2309,6 +2343,7 @@ class TerraGlobeRuntime {
     this.cancelInteractionRefresh()
     this.cancelTerrainRefresh()
     this.destroyed = true
+    this.walkController.cancel()
     this.groundDemands.destroy()
     this.heightQueries.destroy()
     this.terrainTransport.destroy()

@@ -280,7 +280,7 @@ int main(int argc, char** argv) {
                 maximum_height > minimum_height,
             "real planar record produced a flat or invalid surface");
 
-    terra_camera_v2 camera{};
+    terra_camera_v3 camera{};
     camera.struct_size = sizeof(camera);
     camera.distance = 3000.0;
     camera.tilt_radians = -0.7853981633974483;

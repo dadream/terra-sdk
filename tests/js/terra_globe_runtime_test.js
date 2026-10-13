@@ -163,6 +163,7 @@ class FakeAbi {
 }
 
 class FakeRenderer {
+  candidateMadeProgress() { return true }
   prepareMeshOutputs() { return null }
   reserveMeshOutputs(packet, bytes) {
     const credit = this.options.resourceLedger.reserve('mesh-transfer', bytes)
@@ -768,6 +769,19 @@ async function testSameViewCandidateProgress() {
     assert(!runtime.frameClock.work.has('terrain'), 'Deferred topology kept scheduling itself without a receipt')
     assert.strictEqual(abi.updateCount, 2, 'Intermediate models were materialized without presentation progress')
     assert(runtime.refreshPending)
+    // Camera input may wake priority work but cannot repeatedly retire output
+    // which has yet to submit any changed group. The same credit still applies.
+    runtime.renderer.candidateMadeProgress = () => false
+    for (let move = 0; move < 12; ++move) {
+      runtime.camera.longitudeDegrees += 0.01
+      runtime.frameClock.work.clear()
+      await runtime.refresh()
+      assert.strictEqual(runtime.meshFrames.candidate, candidate,
+        'Continuous movement cancelled a candidate before display progress')
+      assert(!output.released)
+      assert.strictEqual(advanceBudgets[advanceBudgets.length - 1].maximumChangeCount, 0)
+    }
+    assert.strictEqual(abi.updateCount, 2)
     await runtime.presentMeshFrame(candidate.frame.sequence)
     assert(output.released, 'Presentation did not release the handoff destinations')
     await runtime.refresh()

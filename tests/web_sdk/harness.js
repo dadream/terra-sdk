@@ -248,7 +248,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 24,
+    check('wasm_abi', module.exports.terra_abi_version() === 25,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -1755,7 +1755,48 @@
       viewer.camera.getView().rangeMeters === 1, JSON.stringify(nearGround))
     check('near_ground_snapshot_complete', navigationTerrain.stats().missingKeys.length === 0,
       JSON.stringify(navigationTerrain.stats()))
+    const eyeStart = {schema: 'terra.eye-view.v1', mode: 'globe', position: {
+      longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, heightMeters: nearGround.queriedHeightMeters + 2},
+      headingDegrees: 14.5, pitchDegrees: -5}
+    viewer.camera.setView(eyeStart)
+    const eyePosition = viewer.camera.getView().position
+    viewer.camera.orbitBy({headingDegrees: 30, tiltDegrees: 10})
+    check('eye_turn_position', JSON.stringify(viewer.camera.getView().position) === JSON.stringify(eyePosition),
+      JSON.stringify(viewer.camera.getView()))
+    viewer.camera.setView(eyeStart)
+    const walkSamples = []
+    const walkSubmits = runtime.performanceSnapshot().frameCoordinator.submit.count
+    let walkDone = false, walkFailure = null
+    const walking = viewer.camera.walkBy({forwardMeters: 6, speedMetersPerSecond: 4}).then(
+      result => {walkDone = result}, error => {walkFailure = error})
+    await waitFor('six metre ground walk', () => {
+      if (walkFailure) throw walkFailure
+      const state = runtime.state()
+      walkSamples.push({view: state.view, walk: state.walk, ground: state.cameraGround,
+        draws: state.renderer.draws.submitted, missing: state.renderer.textures.missing,
+        bytes: state.resourceMemory.bytes, limit: state.resourceMemory.maximumBytes})
+      return walkDone
+    }, 30000)
+    await walking
+    check('eye_walk_distance', walkDone.distanceMeters === 6 && walkSamples.length >= 4 &&
+      walkSamples.every(s => s.view.schema === 'terra.eye-view.v1' && s.bytes <= s.limit), JSON.stringify(walkDone))
+    check('eye_walk_submissions', runtime.performanceSnapshot().frameCoordinator.submit.count - walkSubmits >= 4,
+      String(runtime.performanceSnapshot().frameCoordinator.submit.count - walkSubmits))
+    check('eye_walk_clearance', walkSamples.every(s => s.ground.terrainSampleAvailable &&
+      s.ground.eyeHeightMeters - s.ground.terrainHeightMeters >= 1.99), JSON.stringify(walkSamples))
+    let walkingImage, walkingDataUrl
+    viewer.environment.setAtmosphere({enabled: false})
+    await renderForReadback(runtime.renderer, () => {
+      walkingImage = framebufferStats(runtime.renderer.gl);walkingDataUrl = canvas.toDataURL('image/png');return true
+    })
+    check('eye_walk_image', walkingImage.nonBackgroundPixels > 10000 && walkingImage.sampledColorCount >= 3,
+      JSON.stringify(walkingImage))
+    check('eye_walk_snapshot_complete', navigationTerrain.stats().missingKeys.length === 0,
+      JSON.stringify(navigationTerrain.stats()))
     const report = publicReport(wasm, true)
+    report.walking = {samples: walkSamples, result: walkDone, framebuffer: walkingImage,
+      image: walkingDataUrl,
+      scope: '6m sampled CBDAM ground following; not swept collision or device FPS acceptance'}
     finish(report)
     viewer.destroy()
   }

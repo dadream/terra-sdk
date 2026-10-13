@@ -14,7 +14,7 @@ export interface PlanarTarget {
   heightMeters?: number
 }
 
-export interface ViewState {
+export interface OrbitViewState {
   schema: 'terra.view-state.v2'
   mode: ViewerMode
   target: GlobeTarget | PlanarTarget
@@ -22,6 +22,28 @@ export interface ViewState {
   rangeMeters: number
   headingDegrees: number
   tiltDegrees: number
+}
+
+/** Position is the eye itself. Looking never orbits a hidden target. */
+export interface EyeViewState {
+  schema: 'terra.eye-view.v1'
+  mode: 'globe'
+  position: {longitudeDegrees: number; latitudeDegrees: number; heightMeters: number}
+  headingDegrees: number
+  /** Positive above the local horizon; -89.5..89.5 degrees. */
+  pitchDegrees: number
+}
+export type ViewState = OrbitViewState | EyeViewState
+
+export interface WalkState {
+  state: 'idle' | 'walking' | 'terrain-wait' | 'stopped' | 'complete'
+  pending: boolean
+  distanceMeters?: number
+  requestedDistanceMeters?: number
+  terrainStatus?: 'ready' | 'limited'
+  sampleSpacingMeters?: number
+  verticalAccuracyMeters?: null
+  reason?: string
 }
 
 export interface PointerValue {
@@ -224,6 +246,12 @@ export interface CameraApi {
   getView(): ViewState
   getTerrainState(): CameraTerrainState
   retryTerrain(): void
+  /** Ground-following command, at most 100m; missing terrain parks movement.
+   * This samples CBDAM heights and does not perform a swept collision test. */
+  walkBy(change: {forwardMeters?: number; rightMeters?: number; speedMetersPerSecond?: number;
+    eyeHeightMeters?: number}): Promise<{distanceMeters: number; view: EyeViewState; terrain: WalkState}>
+  stopWalking(): boolean
+  getWalkState(): WalkState
   setView(view: ViewState, options?: {
     animate?: boolean
     durationMs?: number

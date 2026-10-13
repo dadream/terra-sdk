@@ -61,7 +61,7 @@ function cameraSnapshot(manifest, camera, viewport) {
     const altitude = Math.max(0, height + q / (Math.sqrt(anchor * anchor + q) + anchor))
     const horizon = Math.sqrt(altitude * (2 * radius + altitude))
     far = Math.max(distance * 1.1, horizon * 1.1, horizon + radius * Math.sqrt(0.0201))
-    near = Math.max(0.01, Math.min(far / 10000, distance / 1000))
+    near = camera.model === 'eye' ? 0.1 : Math.max(0.01, Math.min(far / 10000, distance / 1000))
   } else {
     const diagonal = Math.hypot(manifest.maximumU - manifest.minimumU,
       manifest.maximumV - manifest.minimumV)

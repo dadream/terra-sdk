@@ -267,7 +267,30 @@ int main(int argc, char** argv) {
         camera.target_latitude_degrees() != 0.0) {
       throw std::runtime_error("globe camera reset target changed");
     }
-    std::cout << "Terra::frame physical camera poses and side planes match the M2 golden.\n";
+    for (const double heading : {0.0, 90.0, 180.0, 270.0}) {
+      for (const double pitch : {-80.0, 0.0, 35.0, 80.0}) {
+        if (!camera.set_eye(longitude_degrees, latitude_degrees, 502.0,
+                            heading * pi / 180.0, pitch * pi / 180.0))
+          throw std::runtime_error("valid eye rejected");
+        const auto eye = camera.snapshot();
+        const auto local_eye = transform_point(eye.view, eye.position);
+        if (eye.distance != 0.0 || eye.near_plane != 0.1 || eye.far_plane <= eye.near_plane)
+          throw std::runtime_error("eye clipping uses a fictitious orbit range");
+        double vertical = 0.0;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          if (std::fabs(eye.position[axis] - target_unit[axis] * (radius + 502.0)) > 1e-6 ||
+              std::fabs(local_eye[axis]) > 1e-6)
+            throw std::runtime_error("looking moved the fixed eye");
+          vertical -= eye.view[8U + axis] * target_unit[axis];
+        }
+        if (std::fabs(vertical - std::sin(pitch * pi / 180.0)) > 1e-12)
+          throw std::runtime_error("eye pitch is not relative to the local horizon");
+        const auto before = camera.snapshot();
+        if (camera.set_eye(181.0, 0.0, 0.0, 0.0, 0.0) || camera.snapshot().view != before.view)
+          throw std::runtime_error("invalid eye changed the pose");
+      }
+    }
+    std::cout << "Terra::frame golden orbit and fixed-eye poses passed.\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << "\n";

@@ -68,6 +68,34 @@ sphere is only a provisional floor and diagnostics report terrain height as null
 available CBDAM/rendered terrain, not a vertical-accuracy guarantee, complete
 collision avoidance or a first-person walking controller.
 
+## Eye views and sampled walking
+
+`camera.setView` also accepts `{schema: 'terra.eye-view.v1', mode: 'globe',
+position: {longitudeDegrees, latitudeDegrees, heightMeters}, headingDegrees,
+pitchDegrees}`. Position is the actual eye. Pitch is positive above the local
+horizon (-89.5..89.5 degrees). Looking does not orbit or translate that position.
+`getView` returns the selected view schema; narrow it before accessing `target`
+or `position`. `panBy`, `orbitBy` and pointer drag look around in eye mode. Orbit
+zoom/tilt and orbit motions require an orbit view. Use `setView` to switch models;
+animated interpolation requires matching models. Eye near clipping is 0.1m.
+
+In an eye view, `await camera.walkBy({forwardMeters: 5, rightMeters: 0,
+speedMetersPerSecond: 1.4, eyeHeightMeters: 2})` follows sampled CBDAM terrain.
+Distance is limited to 100m per command and speed to 20m/s. Eye height must meet
+the runtime clearance floor. Steps use at most 50ms of movement time. Missing
+regions park movement until the budgeted query completes; waiting time is not
+converted to a later jump. Valid source-limited terrain may be followed and is
+reported as limited, with vertical accuracy unknown. Failure leaves the last
+position intact. `stopWalking`, another view, pause, Worker recovery and destroy
+cancel movement, retaining query ownership until its actual cleanup receipt.
+`getWalkState()` and the `walkstate` event expose progress and terrain waits.
+
+This is sampled ground following, including descent, not a swept body collision
+test or vertical-accuracy guarantee. Continuous collision, steep-slope policy,
+near-depth artifacts and physical-device walking performance remain separate
+acceptance requirements. The demo's debug controls enter ground view at its
+current target, walk 5m, stop, and restore the preceding orbit view.
+
 ## Build And Verify
 
 Run from the repository root on the current Linux workstation:
@@ -77,7 +105,10 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v26, paired with C ABI24. Projection measurements cross the Worker
+The current Worker protocol is v27, paired with C ABI25. `terra_camera_v3` keeps
+the 40-byte layout and replaces the reserved word with an explicit orbit/eye
+model; eye distance is zero and the globe target/height is the eye position.
+The v2 camera type and size export are removed. Projection measurements cross the Worker
 boundary as transferable Float64 region buffers and small per-mesh metadata.
 The host reconstructs the same exact projection inputs; source meshes and cached
 Worker measurements retain ownership. Partial and completed snapshots use the

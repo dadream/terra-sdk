@@ -155,7 +155,9 @@
     document.getElementById(id).addEventListener('click', () => {
       if (!state.viewer) return
       try {
-        callback(state.viewer)
+        Promise.resolve(callback(state.viewer)).catch(error => {
+          if (!['camera_walk_cancelled', 'terrain_query_cancelled'].includes(error.code)) showError(error)
+        })
       } catch (error) {
         showError(error)
       }
@@ -266,6 +268,33 @@
   }
 
   function wireControls() {
+    let orbitView = null, enterController = null
+    const leaveGround = () => {
+      if (enterController) enterController.abort()
+      enterController = null
+      if (!state.viewer) return
+      state.viewer.camera.stopWalking()
+      if (orbitView) state.viewer.camera.setView(orbitView)
+      orbitView = null
+    }
+    command('walk-enter', async viewer => {
+      if (!isGlobe || viewer.camera.getView().schema === 'terra.eye-view.v1') return
+      if (enterController) enterController.abort()
+      const controller = enterController = new AbortController(), view = viewer.camera.getView()
+      try {
+        const point = view.target
+        const terrain = await viewer.queryTerrain([point.longitudeDegrees, point.latitudeDegrees], {signal: controller.signal})
+        if (controller.signal.aborted || viewer !== state.viewer) return
+        if (!terrain.available) throw new Error('Terrain unavailable at the requested ground position')
+        orbitView = view
+        viewer.camera.setView({schema: 'terra.eye-view.v1', mode: 'globe', position: {
+          longitudeDegrees: point.longitudeDegrees, latitudeDegrees: point.latitudeDegrees, heightMeters: terrain.heightMeters + 2},
+          headingDegrees: view.headingDegrees, pitchDegrees: -5})
+      } finally { if (enterController === controller) enterController = null }
+    })
+    command('walk-forward', viewer => viewer.camera.walkBy({forwardMeters: 5}))
+    command('walk-stop', viewer => viewer.camera.stopWalking())
+    command('walk-exit', leaveGround)
     elements.move.addEventListener('click', () => setInteractionMode('move'))
     elements.look.addEventListener('click', () => setInteractionMode('look'))
     command('pan-left', (viewer) => viewer.camera.panBy({ xPixels: -64, yPixels: 0 }))
@@ -284,6 +313,7 @@
     }))
     command('north-up', (viewer) => viewer.camera.northUp())
     command('reset-view', (viewer) => {
+      leaveGround()
       if (isGlobe) viewer.camera.showGlobe()
       else viewer.camera.reset()
     })
@@ -362,6 +392,7 @@
     canvas.addEventListener('wheel', (event) => {
       if (!state.viewer) return
       event.preventDefault()
+      if (state.viewer.camera.getView().schema === 'terra.eye-view.v1') return
       const rect = canvas.getBoundingClientRect()
       const scale = Math.max(0.75, Math.min(1.33,
         Math.exp(event.deltaY * 0.001)))
@@ -396,7 +427,14 @@
       ? `${number(value.p95Ms, 1)}ms×${value.count}` : '—'
     const atmosphere = current.atmosphere || {}
     const view = current.view || {}
-    const target = view.target || {}
+    const eyeMode = view.schema === 'terra.eye-view.v1'
+    document.getElementById('walk-enter').disabled = eyeMode
+    document.getElementById('walk-forward').disabled = !eyeMode || Boolean(current.walk && current.walk.pending)
+    document.getElementById('walk-stop').disabled = !current.walk || !current.walk.pending
+    document.getElementById('walk-exit').disabled = !eyeMode
+    for (const id of ['zoom-in', 'zoom-out', 'top-down', 'tilt-45', 'observe-sun'])
+      document.getElementById(id).disabled = eyeMode
+    const target = view.target || view.position || {}
     const presentationFrame = rendererPerformance.render &&
       rendererPerformance.render.count
     elements.frame.textContent = `${text('demo.frame')} ${presentationFrame || 0} · ` +
@@ -434,8 +472,8 @@
       `${text('demo.debug.modeLabel')} ${mode} ${text('demo.debug.transport')} ` +
         `${publicHttp ? text('demo.debug.ipAdapter') : text('demo.debug.direct')}`,
       `${text('demo.debug.target')} ${targetText}`,
-      `${text('demo.debug.range')} ${number(view.rangeMeters, 1)}m ` +
-        `${text('demo.debug.tilt')} ${number(view.tiltDegrees, 1)} ` +
+      `${view.schema === 'terra.eye-view.v1' ? 'eye' : text('demo.debug.range')} ${number(view.rangeMeters || 0, 1)}m ` +
+        `${text('demo.debug.tilt')} ${number(view.tiltDegrees === undefined ? 90 + view.pitchDegrees : view.tiltDegrees, 1)} ` +
         `${text('demo.debug.heading')} ${number(view.headingDegrees, 1)}`,
       `${text('demo.debug.terrain')} ${frame.loadedRecordCount || 0} ` +
         `${text('demo.debug.records')} ${frame.failedRecordCount || 0} ` +

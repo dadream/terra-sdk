@@ -27,6 +27,44 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Fixed eye and sampled walking (2026-10-13)
+
+C ABI25 / Worker v27 adds explicit eye poses alongside orbit cameras, replacing
+the camera type/size export with `terra_camera_v3`. The view schema
+`terra.eye-view.v1` uses actual eye position, heading and horizon-relative pitch.
+Turning keeps position fixed. Native and immediate JS snapshots share the pose
+and 0.1m near plane. Public TypeScript views are a discriminated orbit/eye union.
+
+`camera.walkBy` follows sampled CBDAM terrain over a bounded metre displacement,
+including descent. Missing terrain parks movement; old query cleanup completes
+before replacement work, and wait time never becomes a catch-up jump. The demo
+offers ground entry, a 5m walk, stop and exit. Source precision remains explicit.
+This is not swept collision or complete near-depth/physical-device acceptance;
+those and the remaining P0–P4 work are still outstanding.
+
+Release verification also exposed starvation in the existing orbit roam: camera
+revisions repeatedly superseded admitted geometry before any changed region was
+displayed. Supersession now requires a submitted changed boundary group (or the
+complete candidate). Unchanged groups and pending uploads do not qualify. Forced
+cleanup remains available, and background topology keeps its existing cumulative
+credit. Deterministic moving-camera and GPU tests exercise the boundary; removing
+the guard fails the regression. The original failed trajectory is retained in
+`viewer_verify_output/eye_walk_20261013/web_before_candidate_progress`.
+
+Final validation passed baseline, 29 SDK tests, installed consumers, Wasm/Worker,
+source/exact packaged contracts, Web 236/236 and planar Web 26/26 without compiler
+warnings. The 6m walk produced 98 display submissions and 76 state samples with
+clearance maintained; source spacing remained limited at 152.8708m and vertical
+accuracy unknown. The atmosphere-disabled 640×360 synthetic green image proves
+basic terrain drawing only. ABI migration failures (parity constant and native C
+example) remain in the evidence folder; the final C consumer exercises eye pose.
+
+Flight/oblique/roam each retained coverage in 18 samples, with 3/2/13 mesh changes.
+Rapid zoom settled in 495ms, level8 to level2, 0.91463px. Oblique preparation still
+took 15.844s and endpoint settlement 11.157s with terrain-budget limitation; this
+is not industrial smoothness acceptance. Each memory replay lap peaked at
+27,918,336 Wasm bytes. Core size is 612,920 bytes (advisory), Wasm 208,833 bytes.
+
 ## Eye/front demand and orbit clearance (2026-10-13)
 
 Globe runtimes now automatically query the actual eye and projected front point

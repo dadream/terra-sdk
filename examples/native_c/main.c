@@ -21,8 +21,9 @@ static int require_ok(terra_context* context,
 int main(void) {
   terra_terrain_manifest_v3 manifest;
   terra_viewport_v1 viewport;
-  terra_camera_v2 camera;
+  terra_camera_v3 camera;
   terra_frame_v1 frame;
+  terra_camera_snapshot_v1 eye;
   terra_context* context;
   int passed = 1;
 
@@ -76,6 +77,22 @@ int main(void) {
   if (passed) {
     printf("Terra SDK C example: sequence %llu, %u requests\n",
            (unsigned long long)frame.sequence, frame.request_count);
+  }
+
+  /* A fixed eye can look horizontally without moving around a target. */
+  camera.model = TERRA_CAMERA_EYE;
+  camera.distance = 0.0;
+  camera.target_height_metres = 512.0;
+  camera.tilt_radians = -1.5707963267948966;
+  camera.yaw_radians = 1.5707963267948966;
+  memset(&eye, 0, sizeof(eye));
+  eye.struct_size = sizeof(eye);
+  passed = passed && require_ok(context, terra_set_camera(context, &camera), "set fixed eye");
+  passed = passed && require_ok(context, terra_get_camera_snapshot(context, &eye), "get fixed eye");
+  if (passed && (eye.camera_position[2] < manifest.radius + 511.999999 ||
+                 eye.camera_position[2] > manifest.radius + 512.000001)) {
+    fprintf(stderr, "Fixed eye moved when its heading changed\n");
+    passed = 0;
   }
 
   terra_destroy(context);

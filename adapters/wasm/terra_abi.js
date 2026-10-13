@@ -106,7 +106,7 @@ class TerraAbi {
     const exported = {
       manifest: 'terra_sizeof_terrain_manifest_v3',
       viewport: 'terra_sizeof_viewport_v1',
-      camera: 'terra_sizeof_camera_v2',
+      camera: 'terra_sizeof_camera_v3',
       cameraSnapshot: 'terra_sizeof_camera_snapshot_v1',
       terrainSample: 'terra_sizeof_terrain_sample_v1',
       heightQuery: 'terra_sizeof_height_query_state_v1',
@@ -529,10 +529,12 @@ class TerraAbi {
   }
 
   setCamera(camera) {
+    invariant(camera.model === undefined || camera.model === 'orbit' || camera.model === 'eye', 'Unknown camera model')
     const pointer = this.alloc(this.layout.camera)
     try {
       const view = this.module.refreshMemory().dataView
       view.setUint32(pointer, this.layout.camera, true)
+      view.setUint32(pointer + 4, camera.model === 'eye' ? 1 : 0, true)
       view.setFloat64(pointer + 8, camera.distance, true)
       view.setFloat64(pointer + 32, camera.targetHeightMeters === undefined ? 0 : camera.targetHeightMeters, true)
       view.setFloat64(pointer + 16, camera.tiltRadians, true)
