@@ -125,6 +125,7 @@ class TextureStore {
     this.resourceShare = options.maximumShareBytes === undefined ? null : new ResourceShare(
       renderer.resourceLedger, 'imagery-share', this.requestedMaximumBytes, options.maximumShareBytes)
     if (this.resourceShare) this.cache.maximumBytes = this.requestedMaximumBytes = this.resourceShare.bytes
+    this.grantsBeforeImagesReady = 0
     this.requestedMaximumEntries = this.cache.maximumEntries
     this.maximumRetries = Number.isInteger(options.maximumRetries)
       ? clamp(options.maximumRetries, 0, 3)
@@ -220,15 +221,19 @@ class TextureStore {
         !quality.planningComplete || quality.cameraCurrent === false || !quality.limitedByTextureBudget ||
         quality.maximumTextureCount !== this.targetCapacity() || r.plannedCameraVersion !== r.cameraVersion ||
         r.meshOutputPlan || r.heldCandidate || r.geometryPublicationPending ||
-        r.pendingSubmission || this.scheduler.active.size || this.scheduler.queued.size ||
-        !this.coarseCoverageReady() || !r.options.onImageryPlanningChange ||
-        Array.from(this.targetDesired.keys()).some(id => !this.gpuReady(id))) return false
+        !this.coarseCoverageReady() || !r.options.onImageryPlanningChange) return false
+    // Planning describes the current view independently of image readiness.
+    // Active inputs and GPU submissions already own their resource credit;
+    // waiting for them here would serialize every capacity-limited image cut
+    // before the final affordable target could even be requested. A grant only
+    // changes demand; existing group admission and receipts still own display.
     const bytes = Math.min(this.resourceShare.maximumBytes - this.resourceShare.bytes,
       Math.max(1, this.replacementEntries()) * Math.ceil(this.estimatedTileBytes))
     // An entry ceiling or a sub-image remainder cannot buy another target.
     // Do not occupy global credit when the planner cannot use the grant.
     if (this.capacityPlan(this.requestedMaximumBytes + bytes).targets <= this.targetCapacity()) return false
     if (!this.resourceShare.grow(bytes)) return false
+    if (Array.from(this.targetDesired.keys()).some(id => !this.gpuReady(id))) ++this.grantsBeforeImagesReady
     this.applyShareLimit()
     r.options.onImageryPlanningChange()
     r.requestRender()
@@ -988,7 +993,8 @@ class TextureStore {
       stagedTiles: this.stagedKeys.size,
       capacity,
       capacityPlan: this.capacityPlan(),
-      resourceShare: this.resourceShare ? this.resourceShare.stats() : null,
+      resourceShare: this.resourceShare ? Object.assign(this.resourceShare.stats(),
+        {grantsBeforeImagesReady: this.grantsBeforeImagesReady}) : null,
       targetCapacity: this.targetCapacity(),
       transitionCapacity: this.transitionCapacity(),
       transitionGroups: this.transitionGroupParents.size,

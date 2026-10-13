@@ -27,14 +27,65 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Plan funded image targets independently of completed images (2026-10-14)
+
+In the `5dc17ae` weak-network oblique replay, current-view planning completed at
+5.711s after motion stopped, but the first adaptive grant waited until 16.311s.
+The remaining capacity steps waited for each preceding image cut to finish,
+ending at 22.328s. Planning completion and image/display completion were coupled
+even though current producers already owned their continuation resources.
+
+`TextureStore.growShare()` now depends on complete current-view planning and
+available coarse coverage. Pending requests, missing target images and a pending
+GPU submission do not block its additional funded grant. Capacity/source/camera
+validation, the application ceiling, terrain preparation priority, shared ledger
+and atomic complete-group admission remain enforced. Raising target capacity
+changes demand only: it cannot release an in-flight input, publish unfinished
+pixels or replace the acknowledged display. Each new capacity still requires a
+new current plan before obtaining another grant.
+
+`textures.resourceShare.grantsBeforeImagesReady` counts grants issued while the
+previous image target still had unfinished GPU resources. A delayed-fetch
+contract keeps a real request and another queued request outstanding while four
+successive capacity plans progress. It checks old coverage, query ownership,
+duplicate-grant suppression, the hard ceiling, pause and delayed cancellation
+receipts. The old implementation fails before the first grant. The browser
+oblique regression also requires planning to advance before images finish;
+1.25px and the original 30-second deadline remain unchanged.
+
+Evidence is under `viewer_verify_output/imagery_target_progress_20261014/`.
+The preserved phase trace identifies the old wait; it does not isolate all CPU,
+network or software-GPU costs, nor prove industrial latency from a single run.
+
+Final baseline, 29 native SDK checks, install consumers, Wasm/Worker, source and
+compressed contracts, complete release gate, Web254/254 and planar26/26 passed,
+with zero compiler warnings. In the final weak-network oblique replay, the first
+complete-plan sample and first grant both occurred at 7.100s; all four grants
+were observed by 7.627s, each before the preceding target images were ready.
+Capacity reached 155 within the same 92,274,688-byte envelope. Settlement still
+took 19.091s to reach 1.247847px, with 86,669,238 bytes finally owned. Preparation
+took 24.859s. The old 22.328s and new 19.091s samples have different moving terrain
+workloads and cannot establish a controlled timing improvement. The deterministic
+contract and grant trace establish removal of the image-completion barrier.
+
+Ordinary and network flight/oblique/roam had no sampled blank/missing coverage;
+oblique and roam terrain remain budget-limited. Rapid zoom recovered in 444ms,
+level8→2. The 24 heap samples had three equal lap peaks of 27,918,336 bytes.
+Network replay recorded 48 transient503s, 41 successful retries and 399 reordered
+deliveries; destruction left zero active requests/timers. Query continuation
+returned all 3,068,984 bytes. Core size is 628,589 bytes (advisory); Wasm209,225,
+ABI25/Worker v28 are unchanged. Deployment is local18766 only. Image production,
+GPU latency, large terrain-group progress and the remaining P0–P4 work stay open.
+
 ## Fund adaptive imagery shares within the global envelope (2026-10-14)
 
 The runtime starts with its existing viewport-based imagery share. Once the
-current camera plan is complete, all of its images are ready and texture capacity
+current camera plan is complete and texture capacity
 still limits precision, it may reserve another physical replacement group's
 worth of bytes. Only a successful reservation raises planning capacity; the
-global envelope does not grow. Terrain preparation, pending presentation,
-downloads and an unchanged previous capacity plan prevent speculative growth.
+global envelope does not grow. Terrain preparation and an unchanged previous
+capacity plan prevent speculative growth. Image/GPU readiness is independent,
+as described in the target-planning change above.
 An unchanged failed grant waits for actual ledger availability to change.
 An entry ceiling or a remainder smaller than one image must not consume a grant
 without raising target capacity.

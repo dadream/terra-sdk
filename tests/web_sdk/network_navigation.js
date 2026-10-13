@@ -94,6 +94,11 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
       check('network_'+name+'_imagery_target',result.networkOutcome==='target-met',
         JSON.stringify({error:result.settlement.final.quality.resolvedMaxPixelError,
           share:result.settlement.final.textures.resourceShare}))
+      if (name === 'oblique') {
+        const share = result.settlement.final.textures.resourceShare
+        check('network_oblique_plans_before_images',share && share.grantsBeforeImagesReady > 0,
+          JSON.stringify(share))
+      }
     }
     report.beforeDestroy=viewer.getState()
     report.traffic=network.snapshot()

@@ -63,7 +63,8 @@ async function main() {
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, key = '0/0/0/0'
   const gpu = textureByteSize(16,16)
   try {
-    // Growth is a funded response to a settled, capacity-limited target. It
+    await require('./imagery_share_progress_contract')(makeStore, tile, gpu, tick)
+    // Growth is a funded response to a complete, capacity-limited plan. It
     // must not repeatedly grow from a stale plan or while a terrain group owns
     // preparation, and a smaller application ceiling still wins.
     const preferred = 2 * 65536 + 8 * gpu
