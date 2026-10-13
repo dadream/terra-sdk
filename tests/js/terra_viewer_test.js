@@ -394,6 +394,13 @@ async function testResidentQueries() {
     return queryResult
   }
   assert.deepStrictEqual(await viewer.queryTerrain([25, 30], options), queryResult)
+  const terrainState = {active: true, eye: {status: 'limited'}, front: null}
+  runtime.getTerrainState = () => terrainState
+  let retried = 0
+  runtime.retryTerrain = () => ++retried
+  assert.strictEqual(viewer.camera.getTerrainState(), terrainState)
+  viewer.camera.retryTerrain()
+  assert.strictEqual(retried, 1)
   runtime.queryTerrain = async () => { throw Object.assign(new Error('cancelled'), {code: 'terrain_query_cancelled'}) }
   await assert.rejects(viewer.queryTerrain([25, 30]), cause => cause.code === 'terrain_query_cancelled')
   viewer.mode = 'globe'

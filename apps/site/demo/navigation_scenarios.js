@@ -11,6 +11,8 @@
     return { view: state.view, frame: state.frame, quality: renderer.quality,
       draws: renderer.draws, terrain: state.terrain, selection: state.terrainSelection,
       resources: state.resources, memory: state.resourceMemory,
+      ground: state.cameraGround && state.cameraGround.demand,
+      groundConstraintRevision: state.cameraGround && state.cameraGround.appliedDemandRevision,
       measurementTransport: state.performance && state.performance.workerMeasurementTransport,
       textures: renderer.textures, handoff: transition.handoff,
       meshPreparation: transition.meshPreparation,
@@ -30,6 +32,8 @@
     if (!s.resources || s.resources.budgetExhausted || s.resources.pendingMeshGroups ||
         s.resources.pendingPriorityUpdateCount) reasons.push('terrain-work')
     if (!s.terrain || s.terrain.active || s.terrain.queued) reasons.push('terrain-requests')
+    if (s.ground && s.ground.active && (s.ground.pending || s.groundConstraintRevision !== s.ground.revision ||
+        ['eye', 'front'].some(role => s.ground[role] && s.ground[role].status === 'pending'))) reasons.push('ground-demand')
     if (!s.gpu || s.gpu.pending) reasons.push('gpu-completion')
     if (!s.handoff || s.handoff.phase !== 'presented') reasons.push('handoff')
     if (!s.partitions || s.partitions.queuedCells || s.partitions.uploading || s.partitions.activeMs) reasons.push('partitions')

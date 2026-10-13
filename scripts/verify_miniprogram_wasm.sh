@@ -132,6 +132,8 @@ set +e
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/height_queries_test.js
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/ground_demands_test.js
+  docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/submission_queue_test.js
 
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
@@ -347,7 +349,7 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 # must not change public properties, scheduling or rendering.
 for contract in terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
-  terra_worker_scheduling terra_globe_runtime resource_cache resource_reclamation native_mesh_budget resource_pressure height_queries submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer; do
+  terra_worker_scheduling terra_globe_runtime resource_cache resource_reclamation native_mesh_budget resource_pressure height_queries ground_demands submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"

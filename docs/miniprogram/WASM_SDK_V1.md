@@ -34,6 +34,40 @@ Regions are reclaimable (maximum 32 / 2 MiB) and are cleared on dataset/service
 origin replacement and destroy. They are not rendered meshes or a guarantee of
 walking clearance. `terrainQueries.regions` reports bytes, entries and cache hits.
 
+## Near-camera terrain demands
+
+Globe runtimes automatically request CBDAM terrain under the actual eye and along
+its tangent viewing direction. `terrainNavigation` configures `enabled` (true),
+`sampleSpacingMeters` (30), `lookAheadMeters` (50) and `activationHeightMeters`
+(20,000 metres of absolute eye altitude). The front sample is prefetch, not a
+swept collision test. Planar runtimes do not activate this globe policy.
+
+Only one automatic query is owned at a time, with the eye first. Nearby motion
+retains useful reconstruction; a large jump cancels old work and waits for its
+cleanup receipt. Late results are resampled at current coordinates from admitted
+regions, never copied as a height at a different position. Far views, pause,
+Worker replacement and destroy cancel demand. Existing query transport, caches
+and shared resource budgets also govern automatic requests.
+
+`viewer.camera.getTerrainState()` exposes independent eye/front status, source
+sample spacing, limitations and unknown vertical accuracy. Failed requests park;
+`viewer.camera.retryTerrain()` retries explicitly. Capacity release wakes a
+capacity-limited demand; no idle polling is needed. A new geographic demand or
+resume also allows a fresh attempt.
+
+Query arrival and camera correction use separate background steps. Diagnostics
+`cameraGround.appliedDemandRevision` identifies the demand revision consumed by
+the last constraint; `cameraGround.demand` always reports current query state.
+A ready query alone does not acknowledge that its height constrained the camera.
+
+Clearance uses the higher of available query and rendered heights. It raises the
+target elevation while retaining range, heading and tilt; it does not lengthen
+the orbit range at grazing angles. If neither height exists, the reference
+sphere is only a provisional floor and diagnostics report terrain height as null.
+`minimumTerrainClearanceMeters` defaults to 2. This is clearance relative to
+available CBDAM/rendered terrain, not a vertical-accuracy guarantee, complete
+collision avoidance or a first-person walking controller.
+
 ## Build And Verify
 
 Run from the repository root on the current Linux workstation:

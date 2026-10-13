@@ -203,6 +203,8 @@
     'demo.debug.terrainLod': ['地形精度', 'terrain precision'],
     'demo.debug.eyeHeight': ['眼点高度', 'eye altitude'],
     'demo.debug.terrainHeight': ['地面高度', 'ground elevation'],
+    'demo.debug.eye': ['眼下地形', 'terrain under eye'],
+    'demo.debug.front': ['前方地形', 'terrain ahead'],
     'demo.debug.noData': ['无细节数据', 'absent detail'],
     'demo.debug.geometry': ['几何', 'geometry'],
     'demo.debug.expected': ['预期', 'expected'],

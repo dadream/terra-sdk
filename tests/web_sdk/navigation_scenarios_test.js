@@ -26,6 +26,7 @@ function fixture() {
     getState() { return JSON.parse(JSON.stringify({ radiusMeters: 6371000, datasetId: 'fixture', imageryId: 'fixture', view,
       budget: {physicalWidth: 640, physicalHeight: 360}, performance: {wasmMemoryBytes: 42, frameCoordinator: state.work},
       terrain: state.terrain, resources: state.resources, terrainSelection: state.terrainSelection,
+      cameraGround: {demand: state.ground, appliedDemandRevision: state.appliedDemandRevision},
       renderer: {draws: {submitted: 4}, textures: {bytes: 21, reservedBytes: 5, pipelineBytes: 11},
         quality: state.quality, transition: state.transition} })) }
   }
@@ -69,11 +70,16 @@ async function main() {
     f.clean()
   }
   // Neither motion nor metric reset may begin while old GPU/model work remains.
-  for (const block of ['gpu', 'model', 'view']) {
+  for (const block of ['gpu', 'model', 'view', 'ground', 'clearance']) {
     const f = fixture()
     if (block === 'gpu') f.state.transition.gpuSubmission.pending = true
     if (block === 'model') f.state.resources.pendingMeshGroups = 1
     if (block === 'view') f.state.terrainSelection.presentedViewRevision = 0
+    if (block === 'ground') f.state.ground = {active: true, pending: true, eye: {status: 'pending'}}
+    if (block === 'clearance') {
+      f.state.ground = {active: true, pending: false, revision: 2, eye: {status: 'limited'}, front: {status: 'limited'}}
+      f.state.appliedDemandRevision = 1
+    }
     const running = scenarios.run(f.viewer, 'flight', f.options)
     for (let i = 0; i < 4; ++i) await f.frame()
     assert(!f.calls.includes('reset') && !f.calls.includes('flight'))
@@ -81,6 +87,8 @@ async function main() {
     f.state.resources.pendingMeshGroups = 0
     f.state.terrainSelection.presentedViewRevision = 1
     f.state.terrainSelection.presentedSequence = 20
+    f.state.ground = {active: true, pending: false, eye: {status: 'limited'}, front: {status: 'limited'}}
+    f.state.appliedDemandRevision = undefined
     await f.until('complete')
     const report = await running
     assert.strictEqual(report.terrainPublicationCount, 0, 'preparation counted as moving work')

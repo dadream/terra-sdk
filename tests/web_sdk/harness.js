@@ -1722,6 +1722,13 @@
           evidence.terrainPublicationCount > 0 && evidence.terrainMeshChangeCount > 0,
           JSON.stringify({ updates: evidence.performance.runtime.fullUpdate.count,
             publications: evidence.terrainPublicationCount, meshChanges: evidence.terrainMeshChangeCount }))
+        if (name === 'oblique') {
+          const demand = evidence.settlement.final.ground
+          check('navigation_oblique_independent_ground', demand && demand.active && !demand.pending &&
+            ['eye', 'front'].every(role => demand[role] && Number.isFinite(demand[role].heightMeters) &&
+              ['ready', 'limited'].includes(demand[role].status) &&
+              demand[role].reasons.every(reason => ['no-data', 'source-level'].includes(reason))), JSON.stringify(demand))
+        }
       } catch (error) {
         if (!navigationError) navigationError = error
         if (error.report) error.report.comparison.environment = 'offline-keyed-terrain; synthetic-geographic-imagery'
@@ -1730,6 +1737,24 @@
       }
     }
     if (navigationError) throw navigationError
+    const nearView = viewer.camera.getView()
+    nearView.target = {longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, heightMeters: 0}
+    nearView.rangeMeters = 1; nearView.tiltDegrees = 89.5; nearView.headingDegrees = 14.5
+    viewer.camera.setView(nearView)
+    await waitFor('independent eye and front terrain', () => {
+      const demand = viewer.camera.getTerrainState()
+      const ground = runtime.state().cameraGround
+      return demand.active && !demand.pending && ground && ground.appliedDemandRevision === demand.revision &&
+        ground.queriedHeightMeters !== null && ['eye', 'front'].every(role =>
+        demand[role] && Number.isFinite(demand[role].heightMeters) &&
+        ['ready', 'limited'].includes(demand[role].status))
+    }, 30000)
+    const nearGround = runtime.state().cameraGround
+    check('near_ground_independent_clearance', nearGround.queriedHeightMeters !== null &&
+      nearGround.eyeHeightMeters - nearGround.terrainHeightMeters >= 1.99 &&
+      viewer.camera.getView().rangeMeters === 1, JSON.stringify(nearGround))
+    check('near_ground_snapshot_complete', navigationTerrain.stats().missingKeys.length === 0,
+      JSON.stringify(navigationTerrain.stats()))
     const report = publicReport(wasm, true)
     finish(report)
     viewer.destroy()

@@ -166,6 +166,36 @@ export interface AtmosphereOptions {
   exposure?: number
 }
 
+export interface TerrainNavigationOptions {
+  /** Enabled by default for globe views. No first-person movement controller is implied. */
+  enabled?: boolean
+  /** Horizontal CBDAM sample spacing; default 30 m, not vertical accuracy. */
+  sampleSpacingMeters?: number
+  /** Projected viewing direction on the globe; default 50 m. */
+  lookAheadMeters?: number
+  /** Query only below this absolute eye altitude; default 20,000 m. */
+  activationHeightMeters?: number
+}
+
+export interface GroundDemandPoint {
+  longitudeDegrees: number
+  latitudeDegrees: number
+  status: 'pending' | 'ready' | 'limited' | 'unavailable'
+  heightMeters: number | null
+  sampleSpacingMeters: number | null
+  verticalAccuracyMeters: null
+  reasons: string[]
+}
+
+export interface CameraTerrainState {
+  active: boolean
+  /** Includes an aborted producer until its cleanup receipt. */
+  pending: boolean
+  revision: number
+  eye: GroundDemandPoint | null
+  front: GroundDemandPoint | null
+}
+
 export interface ViewerCreateOptions {
   canvas: unknown
   mode: ViewerMode
@@ -181,6 +211,8 @@ export interface ViewerCreateOptions {
   initialTarget?: GlobeTarget | PlanarTarget
   interaction?: InteractionOptions
   atmosphere?: AtmosphereOptions
+  terrainNavigation?: TerrainNavigationOptions
+  minimumTerrainClearanceMeters?: number
   serviceOrigin?: string
   manifestPath?: string
   textureId?: string
@@ -190,6 +222,8 @@ export interface ViewerCreateOptions {
 
 export interface CameraApi {
   getView(): ViewState
+  getTerrainState(): CameraTerrainState
+  retryTerrain(): void
   setView(view: ViewState, options?: {
     animate?: boolean
     durationMs?: number

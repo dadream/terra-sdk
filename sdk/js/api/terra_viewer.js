@@ -375,6 +375,8 @@ class TerraViewer {
     }
     return {
       getView: () => viewerCall('camera_failed', () => this.runtime.getView()),
+      getTerrainState: () => viewerCall('camera_failed', () => this.runtime.getTerrainState()),
+      retryTerrain: () => viewerCall('camera_failed', () => this.runtime.retryTerrain()),
       setView: (view, options) => viewerCall('invalid_view', () => {
         cancelMotion()
         return this.runtime.setView(view, options)

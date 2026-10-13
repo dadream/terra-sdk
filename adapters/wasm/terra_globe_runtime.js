@@ -33,6 +33,7 @@ const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_til
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {TerrainTransport} = require('../../sdk/js/terrain/terrain_transport')
 const {HeightQueries} = require('../../sdk/js/terrain/height_queries')
+const {GroundDemands} = require('../../sdk/js/terrain/ground_demands')
 
 const STATUS_OK = 0
 const STATUS_BUFFER_TOO_SMALL = 6
@@ -392,6 +393,13 @@ class TerraGlobeRuntime {
       onError: error => this.diagnostic('frame_callback_failed', {
         message: redactSensitiveText(error.message || String(error)) })
     })
+    this.groundDemands = new GroundDemands(this, () => {
+      this.frameClock.enqueueWork('ground-clearance', () => {
+        if (this.destroyed || this.paused || this.workerRecovering) return
+        if (this.constrainCamera()) { this.previewCamera(); this.scheduleRefresh() }
+        this.publishState()
+      })
+    })
   }
 
   static async create(options) {
@@ -566,6 +574,7 @@ class TerraGlobeRuntime {
     if (Date.now() - (this.workerRecoveryAt || 0) > 30000) this.workerRecoveryCount = 0
     const old = this.abi
     this.workerRecovering = true
+    this.groundDemands.reset()
     this.heightQueries.cancelAll('terrain_query_cancelled')
     this.scheduler.pause()
     this.scheduler.clear()
@@ -986,32 +995,53 @@ class TerraGlobeRuntime {
     if (this.manifest.transform !== 'cylindrical') return false
     const signature = [this.camera.longitudeDegrees, this.camera.latitudeDegrees,
       this.camera.distance, this.camera.targetHeightMeters, this.camera.tiltRadians, this.camera.yawRadians,
-      this.renderedSurfaceRevision].join('|')
+      this.renderedSurfaceRevision, this.groundDemands && this.groundDemands.revision].join('|')
     if (signature === this.clearanceSignature) return false
     const clearance = this.options.minimumTerrainClearanceMeters === undefined
       ? 2 : finiteNumber(this.options.minimumTerrainClearanceMeters, 'Terrain clearance')
     invariant(clearance >= 0 && clearance <= 10000, 'Terrain clearance is invalid')
     let changed = false
-    for (let pass = 0; pass < 2; ++pass) {
+    for (let pass = 0; pass < 3; ++pass) {
       const snapshot = cameraSnapshot(this.manifest, this.camera, {
         width: this.budget.physicalWidth, height: this.budget.physicalHeight, fovRadians: this.fovRadians })
       const radius = this.manifest.radius, length = Math.hypot(...snapshot.cameraPosition)
+      if (this.groundDemands) this.groundDemands.update(snapshot)
+      const demand = this.groundDemands && this.groundDemands.samples.eye
       const up = snapshot.cameraPosition.map(v => v / length)
       const surface = ground.surfaceHit(this.renderedSurface,
         { origin: up.map(v => v * (radius + 100000)), direction: up.map(v => -v) })
-      const elevation = surface ? Math.hypot(...surface) - radius : 0
-      this.cameraGround = { eyeHeightMeters: length - radius, terrainHeightMeters: elevation,
-        minimumClearanceMeters: clearance, terrainSampleAvailable: Boolean(surface) }
+      const visibleHeight = surface ? Math.hypot(...surface) - radius : null
+      const queriedHeight = demand && demand.available ? demand.heightMeters : null
+      const available = visibleHeight !== null || queriedHeight !== null
+      const elevation = available ? Math.max(visibleHeight === null ? -Infinity : visibleHeight,
+        queriedHeight === null ? -Infinity : queriedHeight) : 0
+      this.cameraGround = { eyeHeightMeters: length - radius, terrainHeightMeters: available ? elevation : null,
+        appliedDemandRevision: this.groundDemands ? this.groundDemands.revision : 0,
+        minimumClearanceMeters: clearance, terrainSampleAvailable: available,
+        renderedHeightMeters: visibleHeight, queriedHeightMeters: queriedHeight,
+        constraintSource: queriedHeight !== null && queriedHeight >= (visibleHeight === null ? -Infinity : visibleHeight)
+          ? 'cbdam-query' : surface ? 'rendered-surface' : 'reference-sphere',
+        demand: this.groundDemands ? this.groundDemands.state() : null }
       const height = elevation + clearance
       if (length - radius >= height - 0.01) break
       const targetHeight = this.camera.targetHeightMeters || 0
-      const c = (radius + targetHeight) * Math.cos(this.camera.tiltRadians)
-      const q = (height - targetHeight) * (2 * radius + height + targetHeight)
-      this.camera.distance = Math.min(this.rangeLimits().maximum, q / (Math.sqrt(c * c + q) + c))
+      // Raise the anchor, preserving the requested range and orientation. At
+      // grazing angles increasing range would move the eye far from its region.
+      const c = this.camera.distance * Math.cos(this.camera.tiltRadians)
+      const s = this.camera.distance * Math.sin(this.camera.tiltRadians)
+      const eyeHeight = length - radius
+      this.camera.targetHeightMeters = targetHeight + (height - eyeHeight) * (2 * radius + height + eyeHeight) /
+        (Math.sqrt((radius + height) ** 2 - s * s) + radius + targetHeight + c)
       changed = true
     }
     this.clearanceSignature = changed ? null : signature
     return changed
+  }
+
+  getTerrainState() { return this.groundDemands.state() }
+  retryTerrain() {
+    this.groundDemands.retry(); this.clearanceSignature = null
+    if (!this.paused && !this.destroyed) this.scheduleRefresh()
   }
 
   applyPanPixels(deltaX, deltaY) {
@@ -2169,7 +2199,8 @@ class TerraGlobeRuntime {
         vertexCount: this.lastFrame.vertexCount
       },
       camera: this.camera && Object.assign({}, this.camera),
-      cameraGround: this.cameraGround || null,
+      cameraGround: this.cameraGround ? Object.assign({}, this.cameraGround,
+        {demand: this.groundDemands.state()}) : null,
       view: this.camera && this.getView(),
       budget: this.budget,
       resources: this.lastSurface ? Object.assign({}, this.lastSurface.updateState,
@@ -2233,6 +2264,7 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = true
+    this.groundDemands.pause()
     this.heightQueries.cancelAll()
     this.frameClock.setPaused(true)
     if (this.abi && this.abi.cancelImagery) this.abi.cancelImagery()
@@ -2254,6 +2286,8 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = false
+    this.groundDemands.resume()
+    this.clearanceSignature = null
     this.frameClock.setPaused(false)
     this.retryMeshCapacity()
     this.scheduler.resume()
@@ -2275,6 +2309,7 @@ class TerraGlobeRuntime {
     this.cancelInteractionRefresh()
     this.cancelTerrainRefresh()
     this.destroyed = true
+    this.groundDemands.destroy()
     this.heightQueries.destroy()
     this.terrainTransport.destroy()
     this.releaseMeshListener()

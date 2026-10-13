@@ -454,7 +454,15 @@
           (quality.terrainSelectionCurrent === false ? text('demo.status.refining') : text('demo.status.ready'))}`,
       `${text('demo.debug.noData')} ${current.resources && current.resources.noDataRecordCount || 0} ` +
         `${text('demo.debug.eyeHeight')} ${current.cameraGround ? number(current.cameraGround.eyeHeightMeters, 1) : '-'}m ` +
-        `${text('demo.debug.terrainHeight')} ${current.cameraGround ? number(current.cameraGround.terrainHeightMeters, 1) : '-'}m`,
+        `${text('demo.debug.terrainHeight')} ${current.cameraGround && current.cameraGround.terrainHeightMeters !== null
+          ? number(current.cameraGround.terrainHeightMeters, 1) : '-'}m`,
+      ...(!current.cameraGround || !current.cameraGround.demand || !current.cameraGround.demand.active ? [] :
+        ['eye', 'front'].map(role => {
+          const point = current.cameraGround.demand[role]
+          return `${text('demo.debug.' + role)} ${point ? point.status : '-'} ` +
+            `${point && point.sampleSpacingMeters !== null ? number(point.sampleSpacingMeters, 1) + 'm' : '-'} ` +
+            `${point ? point.reasons.join(', ') : ''}`
+        })),
       `${text('demo.imagery')} ${textures.state || '-'} ` +
         `${text('demo.debug.roots')} ${textures.cachedRoots || 0}/` +
         `${textures.rootDesired || 0} ${text('demo.debug.requests')} ` +

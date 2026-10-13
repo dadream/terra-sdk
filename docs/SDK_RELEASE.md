@@ -27,6 +27,37 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Eye/front demand and orbit clearance (2026-10-13)
+
+Globe runtimes now automatically query the actual eye and projected front point
+below 20km absolute eye altitude. `terrainNavigation` controls activation and
+spacing; `camera.getTerrainState()` reports independent source precision and
+limitations, while `retryTerrain()` explicitly retries parked failures. Queries
+share existing CBDAM reconstruction, region reuse, GET transport and resource
+admission. One automatic owner survives nearby movement; jumps/pause/recovery
+cancel it and wait for cleanup. Late point values cannot constrain a new location.
+
+Clearance raises target elevation while preserving orbit range and orientation.
+It uses the higher available CBDAM query/rendered surface; missing terrain remains
+unknown, with only a provisional reference-sphere floor. The front sample is
+prefetch, not swept collision. Unknown vertical accuracy remains null. First-person
+walking, near-depth precision and full P0–P4 acceptance remain outstanding.
+
+Validation: baseline, Native installed consumers, source/exact packaged contracts,
+Wasm/Worker, Web 230/230 and planar Web 26/26 passed without compiler warnings. At 89.5° tilt and
+1m orbit range, independent CBDAM height constrained the eye to approximately 2m
+above the model without changing range. Eye/front data remained limited at
+152.8708m source spacing. The first run caught an asynchronous query/constraint
+window; current demand state and `appliedDemandRevision` now distinguish receipt
+from camera application. Failure evidence is retained under
+`viewer_verify_output/ground_demands_20261013/web_before_constraint_receipt`.
+
+Flight/oblique/roam retained coverage in 18/17/18 samples. Rapid zoom settled in
+683ms (displayed level6 to level2, 0.75206px); oblique settlement still took
+11.732s and reported terrain-budget limitation. These are engineering regression
+results, not industrial frame-rate or walking acceptance. The core is 603,478
+bytes; Wasm remains 208,310 bytes with the same ABI24/Worker v26. 512KiB is advisory.
+
 ## Reusable point-query regions (2026-10-13)
 
 C ABI24 / Worker v26 retains the completed CBDAM target fragment and transfers it

@@ -194,6 +194,10 @@ async function main() {
     assert.strictEqual(reused.started.length, 3)
     assert.deepStrictEqual(reused.releases, [1], 'Nearby sampling reconstructed another native query')
     assert.strictEqual(reused.queries.stats().regions.entries, 1)
+    assert.strictEqual(reused.queries.peek(116.002, 40.002).heightMeters, 123)
+    assert.strictEqual(reused.queries.peek(0, 0), null)
+    assert.strictEqual(reused.queries.peek(116, 40, {sampleSpacingMeters: 1}), null)
+    assert.throws(() => reused.queries.peek(181, 0), /outside dataset/)
     const controller = new TestAbortController(); controller.abort()
     await assert.rejects(reused.queries.query(116, 40, {signal: controller.signal}),
       cause => cause.code === 'terrain_query_cancelled')

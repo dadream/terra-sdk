@@ -78,6 +78,11 @@ class FakeAbi {
     this.loadedManifest = value
   }
 
+  beginHeightQuery() { return {id: 1} }
+  stepHeightQuery() { return {state: 6, reasons: 1, requests: [], sample: {available: false}} }
+  endHeightQuery() {}
+  getHeightQueryRegion() { return null }
+
   setViewport(width, height, fovRadians) {
     this.viewports.push({ width, height, fovRadians })
   }
@@ -1497,6 +1502,7 @@ function testPanProjectionAndClearance() {
         if (mode === 'cylindrical') {
           runtime.camera.distance = 1
           assert(runtime.constrainCamera(), 'terrain clearance must use the actual eye, not the orbit range')
+          assert.strictEqual(runtime.camera.distance, 1, 'clearance changed the requested observation range')
           const eye = cameraSnapshot(runtime.manifest, runtime.camera, viewport).cameraPosition
           assert(Math.hypot(...eye) - runtime.manifest.radius >= 1.99)
         }

@@ -13,10 +13,10 @@ SHA-256. Kind 1 is a root and kind 2 a detail. The dataset uses patch dimension
 64, cylindrical bounds `[-180,-90]..[180,90]`, radius 6,378,000 metres and height
 scale 1/64 metre. Do not reinterpret residuals as absolute elevations.
 
-The capture has 1,819 entries: eight roots, 1,523 successful details and 288
+The capture has 1,825 entries: eight roots, 1,525 successful details and 292
 detail 404 bodies with the actual `error.code=patch_not_found` envelope.
-Payload size is 2,369,768 bytes; SHA-256 is
-`0c4e73cf023109e5ebdeb47dd0e8cc8b9e2fd7af9b8739eec6242373d9f4e482`.
+Payload size is 2,373,066 bytes; SHA-256 is
+`d0f3e87588bfd6d5beb8f45c8defbd4aaa1843f70985c53d4be1bf04bd1b407a`.
 Confirmed absence follows the SDK's inherited-height/zero-residual contract.
 An uncaptured key is **not** confirmed absence and must fail the test.
 
@@ -26,6 +26,14 @@ The collection reused 531 records from the earlier service diagnosis, fetched
 then fetched one key exposed by a real browser orbit. Prefetch traversal is not
 rendering or convergence evidence. The live service does not publish a snapshot
 revision; committed response hashes identify this fixed test input.
+
+The eye/front supplement preserved every existing body and added six real
+responses (two details and four confirmed absences). It sampled 279 prescribed
+orbit/roam/near-eye views, independently requesting 30m CBDAM spacing under the
+eye and 50m along the tangent viewing direction below 20km eye altitude. Queries
+used admitted-region reuse. The six added keys, view coordinates and bounded
+collection settings are recorded in `capture.json`. Prefetch sampling is not
+evidence of rendered walking performance.
 
 The harness loads the complete local payload before navigation, validates exact
 key lookup and preserves status/body. Unknown requests are reported even when

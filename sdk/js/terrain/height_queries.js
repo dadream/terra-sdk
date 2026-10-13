@@ -32,7 +32,7 @@ class HeightQueries {
     this.regions = new HeightRegions(runtime.resourceLedger)
   }
 
-  query(u, v, options = {}) {
+  prepare(u, v, options = {}) {
     const value = queryOptions(u, v, options), runtime = this.runtime
     invariant(!runtime.destroyed && !runtime.paused && runtime.abi && !runtime.abi.destroyed,
       'Terrain query runtime is unavailable')
@@ -48,6 +48,15 @@ class HeightQueries {
       value.maximumBytes = Math.max(value.maximumBytes, runtime.manifest.patchDimension ** 2 * 128)
     value.maximumLevel = Math.min(value.maximumLevel,
       runtime.manifest.maximumDataLevel === undefined ? 39 : runtime.manifest.maximumDataLevel)
+    return value
+  }
+
+  peek(u, v, options = {}) {
+    return this.regions.sample(this.prepare(u, v, options), this.runtime.manifest)
+  }
+
+  query(u, v, options = {}) {
+    const value = this.prepare(u, v, options), runtime = this.runtime
     if (options.signal && options.signal.aborted)
       return Promise.reject(error('terrain_query_cancelled', 'Terrain query cancelled'))
     const cached = this.regions.sample(value, runtime.manifest)
