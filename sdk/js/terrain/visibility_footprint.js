@@ -71,4 +71,14 @@ function* offscreenCell(model, draw, frame, viewport, cell) {
   return true
 }
 
-module.exports = {offscreenCell}
+// One publication depends on all removed cells. Accumulate the certificate in
+// the suspended job, so an LRU entry per cell cannot starve a large footprint.
+function* offscreenCells(model, draw, frame, viewport, cells) {
+  for (const cell of cells) {
+    if (!(yield* offscreenCell(model, draw, frame, viewport, cell))) return false
+    yield
+  }
+  return true
+}
+
+module.exports = {offscreenCell, offscreenCells}

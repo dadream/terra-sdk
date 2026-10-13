@@ -60,7 +60,7 @@ module.exports = async function ({Renderer, AsyncGl, FakeCanvas, frame, draw, pu
     renderer.requestRender(); tick()
     assert(count() > before, 'A reclaimed command snapshot suppressed repaint')
     await idle(); before = count()
-    renderer.visibility = {needsDraw:()=>true, observe(){}, destroy(){}}
+    renderer.visibility = {needsDraw:()=>true, publicationGuard:()=>null, observe(){}, destroy(){}}
     renderer.requestRender(); tick()
     assert(count() > before, 'A pending visibility sweep lost its depth/query pass')
     await idle()

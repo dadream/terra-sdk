@@ -6782,3 +6782,36 @@ Desktop `terrain_model_thread::run()` also distinguishes available fetcher data
 when yielding, but remains a background loop; the SDK uses host event wakeups.
 This fix does not bound the cost of cut construction itself or close the separate
 imagery visibility/publication and whole-scene budget dependencies.
+
+## Coverage proof precedes UV adoption (2026-10-13)
+
+The renderer's `preparePartitions()` asks the browser visibility observer for a
+publication guard. It applies only to the current immutable terrain and camera,
+outside interaction and terrain handoff. Equal coverage and additions pass the
+fast path. A proposed loss that the shared block budget cannot prove irrelevant
+starts an incremental triangle proof; existing partition draws stay adopted
+until the result arrives. GPU partition readiness alone does not permit adoption.
+
+`VisibilityProofs.checkCoverage()` returns true for preserved coverage, false
+for visible/unknown loss, and null while a proof is pending or its queue is full.
+One job accumulates every required cell for one mesh proposal, so more than 512
+missing cells do not compete for 512 independent cached certificates. Its key
+includes weak immutable-model identity, origin and canonical before/after trees;
+results carry no mesh, and jobs borrow existing accounted mesh ownership. The
+eight-job, eight-step and cooperative 2ms bounds remain unchanged. Completing
+either outcome wakes rendering; false permits adoption followed by mandatory
+post-submission invalidation rather than permanently holding old imagery.
+
+The post-submission observer remains authoritative. It adopts the newly verified
+coverage signature even after completing its sweep or while waiting for a query.
+Otherwise eviction of a certificate for an already-accepted historical loss
+could revoke unchanged current coverage. New camera/model/source epochs retain
+normal invalidation and cancellation. This ordering neither makes unsubmitted
+geometry an occluder nor solves scene-wide budget and precision feasibility.
+
+Contracts exercise the real renderer adoption and resource-preparation entries,
+large proposals, both proof outcomes, obsolete-camera cancellation and ownership.
+Three isolated bypass mutations fail. Full Web reaches an idle but still limited
+16.5127px oblique cut; live Tianditu still times out with changing terrain and no
+completed proof. These remain failed application checks, recorded in the release
+and productization guides; no quality or deadline threshold was relaxed.

@@ -5,7 +5,7 @@ module.exports = function ({Renderer, AsyncGl, FakeCanvas, publishFrame, frame, 
   let destroyed = 0
   const renderer = new Renderer(new FakeCanvas(gl), {mode: 'height', urlForTile: () => 'unused',
     createTerrainVisibility() { return {
-      snapshot() { return null }, hidden() { return true },
+      snapshot() { return null }, hidden() { return true }, publicationGuard() { return null },
       observe(surface, stencil, submitted) {
         observations.push({submitted: submitted.slice(),
           drawsBefore: gl.calls.filter(c => c.name === 'drawElements').length})

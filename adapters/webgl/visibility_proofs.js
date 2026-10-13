@@ -1,4 +1,5 @@
-const {offscreenCell} = require('../../sdk/js/terrain/visibility_footprint')
+const {offscreenCells} = require('../../sdk/js/terrain/visibility_footprint')
+const {coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
 const {ownMeshWork} = require('../../sdk/js/resources/mesh_ownership')
 const {monotonicNow} = require('../../sdk/js/diagnostics/timing')
 
@@ -33,23 +34,34 @@ class VisibilityProofs {
     return true
   }
 
-  check(key, x, y, scale) {
+  // true: coverage preserved, false: unknown/visible loss, null: proof pending.
+  // Pending includes a full queue; a completion wakes publication to retry it.
+  checkCoverage(key, before, after, fast) {
+    if (before === undefined || before === 0) return true
     if (!this.synchronize()) return false
+    const cells = []
+    if (!coversVisibility(new Map([[key, before]]), new Map([[key, after]]), new Set(),
+      (id, x, y, scale) => {
+        if (!fast || !fast(id, x, y, scale)) cells.push({x, y, scale})
+        return true
+      })) return false
+    if (!cells.length) return true
     const r = this.renderer, geometry = r.geometry.get(key), model = geometry && geometry.model
     if (!model || !model.positions || !model.uv || !model.faces) return false
     const draw = r.current.draws.find(draw => draw.geometryKey === key && !(draw.flags & 1))
     if (!draw) return false
     if (!this.models.has(model)) this.models.set(model, ++this.nextModel)
-    const id = `${this.models.get(model)}:${draw.origin.join(',')}:${scale}:${x}:${y}`
+    const id = `${this.models.get(model)}:${draw.origin.join(',')}:${JSON.stringify([before, after || 0])}`
     if (this.results.has(id)) return this.results.get(id)
-    // Pending/overflow means unknown, never permission to retain old evidence.
+    // A whole footprint owns one bounded job and one boolean result. Its input
+    // trees belong to this call; neither the result nor its key retains a mesh.
     if (!this.pending.has(id) && this.pending.size < 8) {
-      const work = ownMeshWork(offscreenCell(model, draw, r.current.frame,
-        {width: this.width, height: this.height}, {x, y, scale}), [geometry.resource])
+      const work = ownMeshWork(offscreenCells(model, draw, r.current.frame,
+        {width: this.width, height: this.height}, cells), [geometry.resource])
       this.pending.set(id, {key, model, work})
       r.requestResources()
     }
-    return false
+    return null
   }
 
   advance() {
@@ -73,7 +85,9 @@ class VisibilityProofs {
           this.pending.delete(id)
           if (this.results.size >= 512) this.results.delete(this.results.keys().next().value)
           this.results.set(id, result.value === true)
-          if (result.value === true) r.requestRender()
+          // Both outcomes unblock publication. A visible/unknown loss may be
+          // adopted, but observe() must then revoke the old depth evidence.
+          r.requestRender()
         }
       }
       if (monotonicNow() >= deadline) break

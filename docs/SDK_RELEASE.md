@@ -27,6 +27,42 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Coverage proof before partition publication (2026-10-13)
+
+For an unchanged view and immutable terrain, UV adoption now waits for bounded
+coverage proof while retaining the actual preceding draws. Both positive and
+negative completions wake publication. Unknown or visible loss still revokes
+old visibility evidence after submission; changing the camera bypasses obsolete
+work. One certificate covers the whole mesh proposal, preventing per-cell result
+eviction from starving a large change. Verified coverage replaces the observer's
+dependency even after its sweep ends or while query receipts remain pending.
+
+Desktop/native/Wasm, source/distributed contracts and planar Web pass without
+compiler warnings. Three isolated mutations fail: bypassing the publication
+guard, retaining an obsolete scope, and suppressing negative completion wakeup.
+The existing 72-case GPU footprint check passes (30 proved offscreen,30 visible,
+four MSAA samples). Core size is 548,578 bytes, advisory only; Wasm remains
+189,988 bytes, C ABI20 and Worker v19 unchanged.
+
+Full Web remains 211/212. All 24 fixed warmup/replay samples complete with matching
+measured worksets and equal measured-lap heap peaks of 27,721,728 bytes. Offline
+flight prepares in 3.159s and settles imagery at 1.2129px in 10.147s, with 18
+motion samples and no sampled blank/missing imagery; terrain remains limited.
+Oblique preparation fails at 30.014s: resource/proof work is idle, but both the
+plan and displayed error are 16.5127px with terrain/texture/source limitations.
+Roaming does not execute. Completing the feasible cut does not meet the requested
+1.25px precision, and the overall release gate still fails.
+
+Bounded live Tianditu preparation fails both before and after the change. Before,
+displayed/planned error is 50.3101/1.8384px and the sweep is 176/374. After,
+preparation reaches 30.182s with terrain I/O and handoff still pending, no final
+precision measurement, 343 fallback draws and no missing imagery. Terrain keeps
+invalidating the sweep; no proof completes in that run. Both runs report 57
+failed terrain records. They do not establish a causal performance comparison
+or prove online oblique convergence. Whole-scene feasibility, source precision,
+terrain data availability and mobile/hardware acceptance remain open. Evidence:
+`viewer_verify_output/visibility_publication_20261013/`.
+
 ## Terrain I/O parking across preparation (2026-10-13)
 
 Terrain continuations now describe interrupted runnable work, not elapsed time

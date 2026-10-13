@@ -1,6 +1,6 @@
 const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
 const {visibilityMembers} = require('../../sdk/js/terrain/visibility_evidence')
-const {visibilityCoverage, coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
+const {visibilityCoverage} = require('../../sdk/js/terrain/visibility_coverage')
 const {offscreenCoverage} = require('./visibility_dependencies')
 const {VisibilityProofs} = require('./visibility_proofs')
 const {DisplayTarget} = require('./display_target')
@@ -53,6 +53,32 @@ class TerrainVisibility {
     return this.evidence && this.evidence.hidden.length ? this.evidence : null
   }
   hidden(id) { return Boolean(this.snapshot() && this.publishedIds.has(id)) }
+
+  publicationGuard() {
+    const r = this.renderer
+    if (!this.valid() || this.failed || !this.scope || r.interactionActive || r.heldCandidate ||
+        !r.displaySurface || r.displaySurface.current !== r.current) return null
+    // Share the fast projection allowance across this entire preparation pass.
+    const fast = offscreenCoverage(r)
+    return (key, draws) => {
+      const geometry = r.geometry.get(key)
+      if (!geometry || !geometry.partitionDraws || this.hiddenKeys.has(key) || !this.scope.has(key)) return true
+      const previous = geometry.partitionDraws
+      if (previous.length === draws.length && previous.every((old, i) => {
+        const next = draws[i]
+        return (old.flags & 1) === (next.flags & 1) && Boolean(old.imageryClipCell) === Boolean(next.imageryClipCell) &&
+          (!old.imageryClipCell || (old.imageryCellScale || 1) === (next.imageryCellScale || 1) &&
+            (old.imageryCellOffsetX || 0) === (next.imageryCellOffsetX || 0) &&
+            (old.imageryCellOffsetY || 0) === (next.imageryCellOffsetY || 0))
+      })) return true
+      const coverage = visibilityCoverage(draws.map(draw => [draw, Boolean(draw.imageryClipCell)]),
+        r.geometry, this.hiddenIds)
+      // Keep actual old coverage while CPU proof advances. A completed unknown
+      // result allows the change; only the post-submission observer may decide
+      // whether its old visibility evidence still applies.
+      return this.proofs.checkCoverage(key, this.scope.get(key), coverage.get(key), fast) !== null
+    }
+  }
 
   needsDepth() {
     const r = this.renderer
@@ -121,8 +147,8 @@ class TerrainVisibility {
     // established dependency footprint remains exact without rebuilding draws.
     let coverage = submitted ? scope(this.valid() ? this.hiddenIds : new Set()) : this.scope
     const fast = offscreenCoverage(r)
-    const changed = submitted && this.valid() && !coversVisibility(this.scope, coverage, this.hiddenKeys,
-      (key, x, y, scale) => fast(key, x, y, scale) || this.proofs.check(key, x, y, scale))
+    const changed = submitted && this.valid() && Array.from(this.scope).some(([key, before]) =>
+      !this.hiddenKeys.has(key) && this.proofs.checkCoverage(key, before, coverage.get(key), fast) !== true)
     if (changed && this.snapshot()) {
       this.reset()
       this.invalidated = true
@@ -140,6 +166,10 @@ class TerrainVisibility {
       coverage = this.scope = scope(new Set())
     }
     if (this.failed) return
+    // Adopt the verified footprint even after the sweep is complete. Otherwise
+    // a later cache eviction would make an already-proved old loss uncertain
+    // again, despite no further change to the submitted surface.
+    this.scope = coverage
     try {
       // observe() runs only after the preceding shared GPU submission completed.
       // Query availability is still explicit; a delayed/failed query is unknown.
@@ -162,7 +192,6 @@ class TerrainVisibility {
       }
       // New queries may rely on the newly added coverage as well. A single
       // conservative dependency union avoids storing a footprint per query.
-      this.scope = coverage
       gl.useProgram(this.program)
       gl.colorMask(false, false, false, false); gl.depthMask(false)
       gl.disable(gl.CULL_FACE)

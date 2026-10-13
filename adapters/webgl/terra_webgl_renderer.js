@@ -805,13 +805,14 @@ class TerraWebGlRenderer {
 
   preparePartitions(draws) {
     const groups = this.partitionPublication.prepare(draws)
+    const publish = this.visibility && this.visibility.publicationGuard()
     const result = []
     groups.forEach((items, key) => {
       const geometry = this.geometry.get(key)
       if (!geometry) { result.push(...items); return }
       const cells = items.filter(draw => draw.imageryClipCell).map(draw => this.partitionCell(draw))
       this.requestPartitionSet(geometry, cells, 2)
-      if (cells.every(cell => geometry.partitions.has(cell.key))) {
+      if (cells.every(cell => geometry.partitions.has(cell.key)) && (!publish || publish(key, items))) {
         geometry.partitionDraws = items
         result.push(...items)
       } else if (geometry.partitionDraws) {
