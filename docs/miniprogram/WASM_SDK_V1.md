@@ -21,11 +21,13 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v20. Projection measurements cross the Worker
+The current Worker protocol is v21, paired with C ABI21. Projection measurements cross the Worker
 boundary as transferable Float64 region buffers and small per-mesh metadata.
 The host reconstructs the same exact projection inputs; source meshes and cached
 Worker measurements retain ownership. Partial and completed snapshots use the
-same layout, and older Worker/host pairs are rejected. C ABI20 is unchanged.
+same layout, and older Worker/host pairs are rejected. Worker geometry now borrows
+immutable Native payloads through balanced acquire/release calls instead of
+retaining duplicate arrays. Host upload/recovery copies remain independent.
 This reduces structured-clone work; it does not relax imagery precision,
 resource admission, or the outstanding industrial navigation acceptance gates.
 
@@ -59,7 +61,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 20 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 21 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -101,7 +103,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 20; older binaries are rejected.
+This development release requires ABI 21; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -138,13 +140,20 @@ Web runtime reports `terrain-memory` and parks rather than spinning.
 `terra_get_mesh_resources` returns 104-byte descriptors with immutable content
 IDs. Position/UV views are local to each resource; `first_vertex` gives the
 cumulative logical offset for statistics and consumer-side reconstruction, not
-an offset into those local views. Copy a new resource once. The former native
+an offset into those local views. Copy a new resource once when crossing to the
+rendering host; Worker jobs borrow the native resource. The former native
 concatenated position/UV buffers and separate draw query are removed in ABI 14.
 After its complete cut reaches the GPU, acknowledge the current sequence with
 `terra_present_frame` (16-byte receipt). The previous presented cut remains
 referenced until then, except when a local retention receipt replaces that owner
-with the exact mixed display under ABI 14. Borrowed views require a live current/presented resource;
-hosts must not retain views into freed or grown Wasm memory. The Web host allows
+with the exact mixed display under ABI 14. `terra_acquire_mesh_resource` pins an
+already materialized resource independently of display ownership; each successful
+acquire must balance one `terra_release_mesh_resource`. Cache trimming cannot free
+borrowed payloads, and manifest reset rejects outstanding loans. Context destruction
+ends all loans. Native pointers remain stable while borrowed, but Wasm memory growth
+detaches old JS views: adapter getters rebind to the new buffer, and cooperative
+jobs reacquire views after yielding. Never transfer the native memory buffer.
+The Web host allows
 one candidate and discards obsolete camera/source results before adoption.
 
 `terra_retain_meshes(context, receipt, resource_ids, count)` replaces the display
@@ -189,11 +198,14 @@ changes call `terra_reset_imagery` and invalidate pending jobs.
 
 Web applications supply `wasmUrl` and `workerUrl`. The Worker owns Wasm, terrain
 updates, surface measurement, imagery selection, and partition preparation.
-Worker protocol v6 returns descriptors before allocating JS mesh payload. The
-host reserves Worker and host copies together before authorizing materialization;
-`step` returns an already-adopted `MeshFrames` candidate. Copies remain charged
-while renderers or background work retain them after frame retirement. Native
-mesh admission remains a separate domain; this is not total process memory.
+Worker protocol v21 returns descriptors before producing mesh payload. The host
+reserves Native production, its own upload/recovery copy and renderer destinations
+before authorizing materialization; `step` returns an adopted `MeshFrames` candidate.
+Worker loans add no payload charge. Background jobs hold those loans after frame
+retirement, so Native payload accounting includes them until the final release.
+The host copy and GPU buffers retain independent lifetimes and receipts. Native,
+host and GPU mesh allocations participate in the shared resource ledger; native
+height/decoded-record storage has separate limits. Neither ledger is total process memory.
 The UI previews camera matrices, uploads admitted GPU buffers within a shared
 frame deadline, and acknowledges presentation. Hosts without Worker support use
 the same C API synchronously; they do not gain background execution. The

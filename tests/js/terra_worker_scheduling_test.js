@@ -12,8 +12,8 @@ async function publish(send, message) {
   const selected = await send(message)
   if (message.type !== 'step') return selected
   if (selected.boundaryBytes) await send({type: 'replacement', planId: selected.nativePlan.id, maximumNativeBytes: selected.nativePlan.additionalBytes, maximumBytes: selected.boundaryBytes})
-  return send({type: 'materialize', sequence: selected.sequence, planId: selected.nativePlan.id, maximumNativeBytes: selected.nativePlan.additionalBytes,
-    credits: selected.missing.map(id => [id, id])})
+  return send({type: 'materialize', sequence: selected.sequence, planId: selected.nativePlan.id,
+    maximumNativeBytes: selected.nativePlan.additionalBytes})
 }
 const handle = (host, message) => publish(value => host.handle(value), message)
 
@@ -54,6 +54,7 @@ function testMeasurementHistory() {
 }
 
 async function main() {
+  require('./borrowed_mesh_test')()
   await require('./measurement_transport_test')()
   testMeasurementHistory()
   await require('./terrain_visibility_test')()
@@ -124,7 +125,6 @@ async function main() {
   }
   let onProgress
   const scope = { postMessage(message) {
-    if (message.type === 'mesh-ownership') return
     if (message.progress) { if (onProgress) onProgress(message); return }
     const response = responses.get(message.id)
     responses.delete(message.id)
@@ -148,8 +148,8 @@ async function main() {
     }
     throw new Error('Worker fixture planning did not finish')
   }
-  await assert.rejects(send({type: 'initialize', protocol: 'terra.worker.v19'}), /protocol mismatch/)
-  await send({ type: 'initialize', protocol: 'terra.worker.v20' })
+  await assert.rejects(send({type: 'initialize', protocol: 'terra.worker.v20'}), /protocol mismatch/)
+  await send({ type: 'initialize', protocol: 'terra.worker.v21' })
   // Tests inject a ready ABI; production initializes this from loadManifest.
   await send({type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   scope.onmessage({ data: { type: 'view', revision: 1 } })
@@ -263,7 +263,7 @@ async function main() {
   await assert.rejects(handle(host, {type: 'initialize', protocol: 'terra.worker.v4'}), /protocol mismatch/)
   await assert.rejects(handle(host, {type: 'initialize', protocol: 'terra.worker.v10'}), /protocol mismatch/)
   assert.strictEqual(host.abi, null, 'Protocol mismatch allocated a native owner')
-  await handle(host, { type: 'initialize', protocol: 'terra.worker.v20' })
+  await handle(host, { type: 'initialize', protocol: 'terra.worker.v21' })
   await handle(host, {type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await handle(host, Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
   await planHost(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
@@ -378,7 +378,7 @@ async function main() {
       flags: 0, firstIndex: 0, indexCount: 3, origin: [0,0,0],
       textureNode: {level: 1, root: Math.floor(i/2), row: 0, column: i}, texture: {level: 2, matrix: 2, row: 0, column: i}}))
   })})
-  await handle(streaming, {type: 'initialize', protocol: 'terra.worker.v20'})
+  await handle(streaming, {type: 'initialize', protocol: 'terra.worker.v21'})
   await handle(streaming, {type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await handle(streaming, Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
   const realClock = Date.now
@@ -406,7 +406,7 @@ async function main() {
       [Object.assign(target(1),{flags:1}),target(cutRevision)],
     planImageryAsync:async draws=>({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
-  await handle(retiring, {type:'initialize', protocol:'terra.worker.v20'})
+  await handle(retiring, {type:'initialize', protocol:'terra.worker.v21'})
   await handle(retiring, {type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await handle(retiring, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   retiredModel=retiring.frames.resources.get(1).model
@@ -459,7 +459,7 @@ async function main() {
       return {draws, levels: new Set(), quality: {planningComplete: nativeContinuations.length >= 3}}
     }
   })})
-  await handle(refining, {type: 'initialize', protocol: 'terra.worker.v20'})
+  await handle(refining, {type: 'initialize', protocol: 'terra.worker.v21'})
   await handle(refining, {type: 'call', method: 'loadManifest', args: [{radius: 6378000}]})
   await handle(refining, Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
   let refined
@@ -481,7 +481,7 @@ async function main() {
     getUpdateState: () => ({modelRevision:1}),
     planImageryAsync: async draws => ({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
-  await handle(zoom, {type:'initialize', protocol:'terra.worker.v20'})
+  await handle(zoom, {type:'initialize', protocol:'terra.worker.v21'})
   await handle(zoom, {type:'call',method:'loadManifest',args:[{radius:6378000}]})
   zoom.manifest = {radius:6371000}
   await handle(zoom, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
@@ -566,7 +566,7 @@ async function main() {
       meetsTarget: !genuineLimit && (!(budgetLimit || levelLimit) || exactVisits>=2)}})
   })})
   let exactVisits = 0, budgetLimit = false, levelLimit = false, genuineLimit = false, unchanged, preciseVisits = 0
-  await handle(economical, {type:'initialize', protocol:'terra.worker.v20'})
+  await handle(economical, {type:'initialize', protocol:'terra.worker.v21'})
   await handle(economical, {type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await handle(economical, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   economical.imageryScale = 1
@@ -626,7 +626,7 @@ async function main() {
     planImageryAsync:async draws=>({draws,levels:new Set(),
       quality:{planningComplete:++backgroundRounds>=40, meetsTarget:backgroundRounds>=40}})
   })})
-  await handle(autonomous, {type:'initialize', protocol:'terra.worker.v20'})
+  await handle(autonomous, {type:'initialize', protocol:'terra.worker.v21'})
   await handle(autonomous, {type:'call',method:'loadManifest',args:[{radius:6378000}]})
   await handle(autonomous, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   autonomous.yieldWork=async()=>{++yields;return !queued || autonomous.imageryJob.coarsening}
@@ -690,9 +690,10 @@ async function main() {
       }
     }
   }
-  let measurementPackets = 0
+  let measurementPackets = 0, ownershipPackets = 0
   const streamScope = {MessageChannel: ObservedChannel,
     postMessage: (message, transfer) => {
+      if (message.type === 'native-ownership') ++ownershipPackets
       if (message.value && message.value.measurements) {
         ++measurementPackets
         assert(message.value.measurements.data instanceof Float64Array)
@@ -704,7 +705,7 @@ async function main() {
   install(streamScope, {abi: streamAbi})
   const client = new TerrainWorkerClient(streamWorker, {})
   try {
-    await client.send({type: 'initialize', protocol: 'terra.worker.v20'})
+    await client.send({type: 'initialize', protocol: 'terra.worker.v21'})
     await client.send({type: 'call',method: 'loadManifest',args: [{radius:6378000}]})
     await publish(message => client.send(message), Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
     const request = Object.assign({type: 'imagery', sequence: 1, imagery, stream: true}, view)
@@ -730,6 +731,7 @@ async function main() {
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.strictEqual(streamRounds, stopped, 'Cancelled stream kept running after pause')
     assert.strictEqual(client.pending.size, 0)
+    assert(ownershipPackets > 0, 'Idle cancellation omitted its Native ownership report')
     assert.strictEqual(ports.size, 0, 'Cancelled stream retained dispatch ports')
     // An obsolete visibility reply ends its RPC, but its projection iterator
     // belongs to the next compatible demand. A pause must still release it.

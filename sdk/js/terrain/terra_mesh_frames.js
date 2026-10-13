@@ -3,7 +3,7 @@ const {ResourceLedger} = require('../resources/resource_ledger')
 const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups} = require('./surface_replacement')
 const {ownMesh} = require('../resources/mesh_ownership')
 
-// CPU copies are owned resources, rather than slices of a concatenated frame.
+// Each immutable resource owns a CPU copy or a loan from the native producer.
 // Keep the displayed cut until its replacement has actually reached the GPU.
 class MeshFrames {
   constructor(ledger = new ResourceLedger(), owner = 'mesh-host') {
@@ -49,7 +49,12 @@ class MeshFrames {
       const missing = this.missing(packet.draws)
       native.begin(credit.split(packet.nativePlan.additionalBytes, 'reserved', 'mesh-native'))
       missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20, 'reserved', this.owner)))
-      const result = this.copy(abi, Object.assign({}, packet, {outputs}), leases)
+      const result = this.copy(abi, Object.assign({}, packet, {outputs}), draw => {
+        const lease = leases.get(draw.resourceId)
+        leases.delete(draw.resourceId)
+        try { return ownMesh(abi.copyMeshResource(draw), lease) }
+        catch (error) { lease.release(); throw error }
+      })
       outputs = null // The candidate now owns every unclaimed destination.
       return result
     } catch (error) {
@@ -137,17 +142,14 @@ class MeshFrames {
     return packet
   }
 
-  copy(abi, packet, leases, maximumNativeBytes) {
+  copy(abi, packet, acquire, maximumNativeBytes) {
     const draws = packet.draws
     const additions = new Map()
     try {
       abi.materializeMeshFrame(packet, maximumNativeBytes)
       for (const draw of draws) {
         if (this.resources.has(draw.resourceId) || additions.has(draw.resourceId)) continue
-        const lease = leases.get(draw.resourceId)
-        try { additions.set(draw.resourceId, ownMesh(abi.copyMeshResource(draw), lease)) }
-        catch (error) { lease.release(); throw error }
-        leases.delete(draw.resourceId)
+        additions.set(draw.resourceId, acquire(draw))
       }
       return this.adopt(Object.assign({}, packet, {indices: this.indices || abi.getIndices(),
         additions: Array.from(additions.values())}))

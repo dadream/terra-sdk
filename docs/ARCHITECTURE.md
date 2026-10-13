@@ -1,5 +1,30 @@
 # Terra SDK Architecture
 
+## Worker borrows immutable Native meshes (2026-10-13)
+
+C ABI21 exposes balanced `terra_acquire_mesh_resource` /
+`terra_release_mesh_resource` loans. A loan holds the same immutable resource as
+the Native cache and display; it adds no position/UV allocation. The weak registry
+accounts each payload once, including loans retained by background work after
+the displayed cut changes. Trimming skips borrowed resources, manifest reset
+rejects live loans, and context destruction releases them all.
+
+Worker v21 uses these loans for measurement and partition inputs. Frame/job
+reference counting ends the Native loan only after the final borrower releases it.
+Getter-backed arrays rebind after Wasm memory growth; cooperative triangle loops
+reacquire views on resumption. Block-local refinement preserves those getters,
+and the independent partition-template cache copies the UV data it retains.
+Only upload/recovery payloads sent to the rendering host are copied and transferred.
+The Native, host and GPU payloads keep separate admission and receipt lifetimes;
+there is no fourth Worker payload reservation. Idle cancellation and late RPC
+completion report actual Native ownership even without an outstanding request.
+
+This adapts desktop shared-reference lifetime to one Worker/Wasm owner, without
+introducing shared-memory threads or exposing native buffers to transfer. It does
+not establish joint scene feasibility: current display, replacement geometry,
+imagery, UV output and production workspace still have to fit together. Package
+size is advisory; runtime admission, precision and convergence remain independent.
+
 ## Current Layers
 
 ```text

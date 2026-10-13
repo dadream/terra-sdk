@@ -15,7 +15,9 @@ function* refineMeasurements(model, origin, context, previous) {
   // Identity ties each summary to its immutable block. Foreign summaries must
   // take the complete measurement path rather than silently omit a block.
   if (blocks.length !== loose.size) return yield* surface.surfaceMeasurements(model, origin, context, false, true)
-  const tightened = yield* surface.surfaceMeasurements(Object.assign({}, model, {blocks}), origin, context, false, true)
+  // Preserve the model's native-view getters across cooperative yields.
+  const selected = Object.assign(Object.create(model), {blocks})
+  const tightened = yield* surface.surfaceMeasurements(selected, origin, context, false, true)
   const regions = tightened.regions.concat(projected)
   return Object.assign({}, previous, {
     regions, refinable: false,

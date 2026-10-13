@@ -336,7 +336,8 @@ class TerraAbi {
       'terra_materialize_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
-      'terra_get_mesh_texture_view', 'terra_present_frame', 'terra_retain_meshes']
+      'terra_get_mesh_texture_view', 'terra_acquire_mesh_resource', 'terra_release_mesh_resource',
+      'terra_present_frame', 'terra_retain_meshes']
       .concat(Object.values(BOUNDARY), Object.values(sizes).map(value => value[0]))
     functions.forEach(name => invariant(typeof this.exports[name] === 'function',
       `Missing Terra incremental ABI function: ${name}`))
@@ -793,6 +794,10 @@ class TerraAbi {
       result.push(draw)
     }
     return result
+  }
+
+  borrowMeshResource(draw) {
+    return require('./borrowed_mesh').borrowMesh(this, draw)
   }
 
   copyMeshResource(draw) {

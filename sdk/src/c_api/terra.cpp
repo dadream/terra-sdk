@@ -171,6 +171,7 @@ struct terra_context {
   std::uint32_t next_mesh_plan_id = 1U;
   std::vector<std::shared_ptr<terra_mesh_resource>> presented_surfaces;
   std::map<std::uint32_t, std::weak_ptr<terra_mesh_resource>> mesh_registry;
+  std::map<std::uint32_t, std::pair<std::shared_ptr<terra_mesh_resource>, std::uint32_t>> mesh_loans;
   std::map<terra_surface_key, std::weak_ptr<terra_mesh_resource>,
            terra_surface_key_less> live_surfaces;
   std::uint32_t next_mesh_id = 1U;
@@ -1549,6 +1550,8 @@ terra_status terra_load_terrain_manifest(terra_context* context,
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
                 "invalid manifest argument");
   }
+  if (!context->mesh_loans.empty())
+    return fail(context, TERRA_STATUS_INVALID_STATE, "native mesh loans must end before manifest reset");
   terra_terrain_manifest_v3 input{};
   std::memcpy(&input, manifest,
               std::min<std::size_t>(manifest->struct_size, sizeof(input)));
@@ -2863,6 +2866,31 @@ terra_status terra_get_mesh_resources(const terra_context* context,
                                       std::size_t* count) {
   return copy_vector(context, context == nullptr ? nullptr : &context->output.mesh_resources,
       resources, capacity, count);
+}
+
+terra_status terra_acquire_mesh_resource(terra_context* context, std::uint32_t id) {
+  if (!context || !id) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh loan");
+  const auto found = context->mesh_registry.find(id);
+  const auto resource = found == context->mesh_registry.end() ? nullptr : found->second.lock();
+  if (!resource || resource->mesh.positions_xyz.empty())
+    return fail(context, TERRA_STATUS_INVALID_STATE, "mesh payload is unavailable");
+  TERRA_C_API_TRY {
+    auto& loan = context->mesh_loans[id];
+    if (loan.second == UINT32_MAX)
+      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "mesh loan count exhausted");
+    loan.first = resource;
+    ++loan.second;
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "mesh loan allocation failed")
+}
+
+terra_status terra_release_mesh_resource(terra_context* context, std::uint32_t id) {
+  if (!context || !id) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh loan");
+  const auto found = context->mesh_loans.find(id);
+  if (found == context->mesh_loans.end())
+    return fail(context, TERRA_STATUS_INVALID_STATE, "mesh loan is not owned");
+  if (--found->second.second == 0U) context->mesh_loans.erase(found);
+  return succeed(context);
 }
 
 const float* terra_get_mesh_position_view(const terra_context* context,

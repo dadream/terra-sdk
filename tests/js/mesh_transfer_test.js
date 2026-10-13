@@ -4,7 +4,7 @@ const {MessageChannel} = require('worker_threads')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+const {holdMeshes, ownMesh} = require('../../sdk/js/resources/mesh_ownership')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 const {install} = require('../../adapters/wasm/terra_worker_host')
 const {WORKER_PROTOCOL} = require('../../adapters/wasm/worker_protocol')
@@ -17,19 +17,34 @@ async function main() {
   let productions = 0
   let boundaries = 0, boundaryRuns = 0
   let copies = 0, sequence = 0, ids = [1], failCopy = 0, failTransfer = false
+  const native = new Map()
   const abi = {
     incrementalLayout: true, setViewport() {}, setCamera() {}, setGlobeTarget() {},
     ...nativeFixture,
     prepareMeshFrame(threshold, budget) {
       const frame = this.updateStep(threshold, budget)
       return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
-        nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
+        nativePlan: {id: 1, residentBytes: native.size*60,
+          additionalBytes: ids.filter(id => !native.has(id)).length*60,
+          reclaimableBytes: 0, maximumBytes: 67108864}}
     },
     materializeMeshFrame(packet) {
       if (frames.reserveOutputs) assert(gpu.reservedBytes > 0, 'Native production lost its GPU destinations')
       ++productions; packet.nativePlan = null
+      ids.forEach(id => { if (!native.has(id)) native.set(id, {holds:0}) })
+      ++this.nativeRevision
     },
-    discardMeshPlan() {},
+    discardMeshPlan() { for (const [id,r] of native) if (!r.holds) native.delete(id); ++this.nativeRevision },
+    meshPayloadBytes() { return native.size*60 },
+    borrowMeshResource(draw) {
+      const value = native.get(draw.resourceId)
+      if (!value.resource) value.resource = this.copyMeshResource(draw)
+      ++value.holds
+      return ownMesh(Object.assign({}, value.resource), {bytes:60, mark() {}, release:() => {
+        if (!--value.holds) native.delete(draw.resourceId)
+        ++this.nativeRevision
+      }})
+    },
     replacementWorkBytes() { ++boundaries; return 4 },
     createReplacementTask() { ++boundaryRuns; return {async run() { return {groups: []} }, cancel() {}} },
     updateStep: () => ({sequence: ++sequence, projectionView: new Float64Array(16), cameraPosition: [0,0,2]}),
@@ -69,8 +84,9 @@ async function main() {
     await client.send({type: 'initialize', protocol: WORKER_PROTOCOL})
     await read(); await present()
     assert.strictEqual(copies, 1)
-    assert.strictEqual(ledger.bytes, 120, 'Worker and host copies must both be charged')
-    assert.strictEqual(ledger.stats().owners['mesh-worker'].resident, 60)
+    assert.strictEqual(ledger.bytes, 120, 'Native payload and host copy must both be charged')
+    assert.strictEqual(ledger.stats().owners['mesh-native'].resident, 60)
+    assert(!ledger.stats().owners['mesh-worker'], 'Borrowing charged a duplicate Worker payload')
     assert.strictEqual(ledger.stats().owners['mesh-host'].resident, 60)
     const first = frames.presented
     await read(); await present()
@@ -105,8 +121,8 @@ async function main() {
     ids = [3]
     await read(); await present()
     assert.strictEqual(ledger.bytes, 180)
-    assert.strictEqual(ledger.stats().owners['mesh-worker'].retired, 60,
-      'An active partition lost its retired Worker input charge')
+    assert.strictEqual(ledger.stats().owners['mesh-native'].resident, 120,
+      'An active partition lost its retired native input loan')
     partition.cancel(); await partition.promise
     assert.strictEqual(ledger.bytes, 120)
     surfacePlan.createPartitionTask = makePartition
@@ -133,7 +149,7 @@ async function main() {
     assert.strictEqual(ledger.bytes, 60, 'Worker termination released a host display borrower')
     releaseLast()
     assert.strictEqual(ledger.bytes, 0)
-    assert.strictEqual(client.meshCredits.size, 0)
+    assert.strictEqual(client.nativeBudget.resident, null)
   } finally {
     surfacePlan.createPartitionTask = makePartition
     if (releaseOld) releaseOld()

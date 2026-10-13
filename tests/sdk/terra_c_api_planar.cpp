@@ -444,10 +444,43 @@ int main(int argc, char** argv) {
     const auto dropped = previous_meshes[1].resource_id;
     require(terra_retain_meshes(context.get(), &receipt, &dropped, 1U) == TERRA_STATUS_INVALID_STATE,
             "an idle cached resource was mistaken for a display-owned mesh");
+    require(terra_acquire_mesh_resource(nullptr, old_id) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_acquire_mesh_resource(context.get(), 0U) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_release_mesh_resource(nullptr, old_id) == TERRA_STATUS_INVALID_ARGUMENT &&
+            terra_acquire_mesh_resource(context.get(), UINT32_MAX) == TERRA_STATUS_INVALID_STATE,
+            "mesh loan accepted invalid arguments");
+    const auto* loan_position = terra_get_mesh_position_view(context.get(), old_id);
+    const auto* loan_texture = terra_get_mesh_texture_view(context.get(), old_id);
+    const std::vector<float> loan_content(loan_position,
+        loan_position + previous_meshes.front().position_float_count);
+    require_ok(terra_acquire_mesh_resource(context.get(), old_id), "borrow old mesh");
+    require_ok(terra_acquire_mesh_resource(context.get(), old_id), "second independent mesh borrower");
     require_ok(terra_retain_meshes(context.get(), &receipt, nullptr, 0U), "release mixed display");
     require(terra_retain_meshes(context.get(), &receipt, &old_id, 1U) != TERRA_STATUS_OK,
             "released display ownership was resurrected");
     require_ok(terra_present_frame(context.get(), &receipt), "complete successor frame receipt");
+    require_ok(terra_trim_mesh_cache(context.get(), 0U), "trim while old mesh is borrowed");
+    require(terra_get_mesh_position_view(context.get(), old_id) == loan_position &&
+            terra_get_mesh_texture_view(context.get(), old_id) == loan_texture &&
+            std::equal(loan_content.begin(), loan_content.end(), loan_position),
+            "trim or candidate replacement mutated a borrowed mesh");
+    const auto loan_bytes = (previous_meshes.front().position_float_count +
+        previous_meshes.front().texture_float_count) * sizeof(float);
+    require(terra_mesh_payload_bytes(context.get()) == loan_bytes,
+            "loan counted duplicate bytes or retained unrelated mesh payloads");
+    require(terra_load_terrain_manifest(context.get(), &manifest) == TERRA_STATUS_INVALID_STATE,
+            "manifest reset invalidated live mesh loans");
+    require_ok(terra_release_mesh_resource(context.get(), old_id), "release first mesh borrower");
+    require_ok(terra_trim_mesh_cache(context.get(), 0U), "trim with final borrower");
+    require(terra_mesh_payload_bytes(context.get()) == loan_bytes, "first release freed another borrower's mesh");
+    require_ok(terra_release_mesh_resource(context.get(), old_id), "release final mesh borrower");
+    require_ok(terra_trim_mesh_cache(context.get(), 0U), "trim after final release");
+    require(terra_mesh_payload_bytes(context.get()) == 0U &&
+            terra_get_mesh_position_view(context.get(), old_id) == nullptr,
+            "released mesh loan leaked payload");
+    require(terra_release_mesh_resource(context.get(), old_id) == TERRA_STATUS_INVALID_STATE,
+            "unbalanced mesh release succeeded");
+    require_ok(terra_load_terrain_manifest(context.get(), &manifest), "reset after loan release");
 
     std::cout << "schema=terra.c_api.planar.v1\n";
     std::cout << "draw_count=" << draws.size() << '\n';

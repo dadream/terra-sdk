@@ -11,6 +11,7 @@ const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const {packMeasurements} = require('./measurement_transport')
+const {bindMeshModel} = require('./borrowed_mesh')
 const { WorkerTurn } = require('./worker_turn')
 const { refineMeasurements } = require('./measurement_refinement')
 const { parentTextureTile, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
@@ -51,7 +52,6 @@ class TerrainWorkerHost {
     this.options = options || {}
     this.abi = null
     this.frames = new MeshFrames(undefined, 'mesh-worker')
-    this.meshLease = (id, bytes) => this.frames.reserve(bytes)
     this.terrainEpoch = new TerrainEpoch()
     this.destroyed = false
     this.imageryLevels = new Set()
@@ -70,8 +70,7 @@ class TerrainWorkerHost {
       frame: {coverageComplete: result.frame.coverageComplete, omittedDrawCount: result.frame.omittedDrawCount},
       nativePlan: result.nativePlan,
       boundaryBytes: result.boundaryBytes, replacementPlan: result.replacementPlan,
-      draws: result.draws, requests: this.abi.getRequests(),
-      missing: this.frames.missing(result.draws).map(draw => draw.resourceId)}
+      draws: result.draws, requests: this.abi.getRequests()}
   }
 
   async handle(message) {
@@ -183,15 +182,9 @@ class TerrainWorkerHost {
       common.invariant(Number.isSafeInteger(message.maximumNativeBytes) &&
         message.maximumNativeBytes >= pending.result.nativePlan.additionalBytes &&
         message.maximumNativeBytes <= 0xffffffff, 'Native mesh production is not credited')
-      const missing = this.frames.missing(pending.result.draws)
-      const credits = new Map(message.credits)
-      common.invariant(credits.size === missing.length && missing.every(draw =>
-        Number.isSafeInteger(credits.get(draw.resourceId)) && credits.get(draw.resourceId) > 0),
-        'Mesh transfer credit is incomplete')
-      const leases = new Map(missing.map(draw => [draw.resourceId,
-        this.meshLease(credits.get(draw.resourceId), draw.vertexCount * 20)]))
       try {
-        const result = this.frames.copy(this.abi, pending.result, leases, message.maximumNativeBytes)
+        const result = this.frames.copy(this.abi, pending.result,
+          draw => this.abi.borrowMeshResource(draw), message.maximumNativeBytes)
         this.pendingMesh = null
         message = pending.message
         const resident = new Set(message.residentIds)
@@ -204,10 +197,10 @@ class TerrainWorkerHost {
           if (prepared.has(draw.resourceId)) continue
           prepared.add(draw.resourceId)
           const resource = result.resources.get(draw.resourceId)
-          if (!resource.model) resource.model = surfacePlan.prepareSurface(resource.positions,
-            resource.textureUv, result.indices, draw.firstIndex, draw.indexCount)
-          // One transfer per new content ID. The host retains its CPU resource for
-          // background measurement and partitioning; the receiver owns the copy.
+          if (!resource.model) resource.model = bindMeshModel(resource, surfacePlan.prepareSurface(resource.positions,
+            resource.textureUv, result.indices, draw.firstIndex, draw.indexCount))
+          // Worker jobs borrow the native payload; only the main-thread receiver
+          // owns a copied upload/recovery resource. Never detach native memory.
           if (!resident.has(draw.resourceId)) additions.push({ resourceId: draw.resourceId,
             positions: resource.positions.slice(), textureUv: resource.textureUv.slice(),
             model: { blocks: resource.model.blocks, bounds: resource.model.bounds, hull: resource.model.hull } })
@@ -229,7 +222,7 @@ class TerrainWorkerHost {
       } catch (error) {
         this.discardFailedStep()
         throw error
-      } finally { leases.forEach(lease => lease.release()) }
+      }
     }
     if (message.type === 'imagery') {
       const result = this.frames.candidate || this.frames.presented
@@ -720,24 +713,6 @@ function transferList(value) {
 function install(scope, options) {
   const host = new TerrainWorkerHost(options), controls = [], work = []
   const turn = new WorkerTurn(scope)
-  const ownership = new Map()
-  let ownershipPending = false
-  const notifyOwnership = (id, phase) => {
-    ownership.set(id, phase)
-    if (ownershipPending) return
-    ownershipPending = true
-    Promise.resolve().then(() => {
-      ownershipPending = false
-      const changes = Array.from(ownership)
-      ownership.clear()
-      scope.postMessage({type: 'mesh-ownership', changes})
-    })
-  }
-  host.meshLease = (id, bytes) => {
-    let released = false
-    return {bytes, mark: phase => { if (!released) notifyOwnership(id, phase) },
-      release() { if (!released) { released = true; notifyOwnership(id, null) } }}
-  }
   let running = false, draining = false
   const nativeBytes = () => host.abi && !host.destroyed ? host.abi.meshPayloadBytes() : 0
   const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
@@ -745,7 +720,11 @@ function install(scope, options) {
   const respond = async message => {
     const previousCandidate = host.frames.candidate
     try {
-      if (message.type === 'cancel-imagery') { host.clearPlanning(); return }
+      if (message.type === 'cancel-imagery') {
+        host.clearPlanning()
+        scope.postMessage({type: 'native-ownership', nativeBytes: nativeBytes(), nativeRevision: nativeRevision()})
+        return
+      }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
         partitions.forEach(job => { job.cancelled = true })
       }

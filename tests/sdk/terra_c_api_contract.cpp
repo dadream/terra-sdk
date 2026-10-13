@@ -611,6 +611,8 @@ int main(int argc, char** argv) {
       require(!terra_get_mesh_position_view(coverage_context, item.resource_id) &&
                   !terra_get_mesh_texture_view(coverage_context, item.resource_id),
               "prepared resource exposed an uncredited array");
+      require_status(terra_acquire_mesh_resource(coverage_context, item.resource_id),
+                     TERRA_STATUS_INVALID_STATE, "cannot borrow unmaterialized payload");
     }
     float sentinel[2] = {-999.0F, -999.0F};
     require_status(terra_get_prepared_mesh_uv(coverage_context, cancelled_plan, planned.front().resource_id,

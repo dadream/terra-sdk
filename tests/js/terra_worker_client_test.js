@@ -4,6 +4,16 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
 
 async function main() {
+  const ledger = new (require('../../sdk/js/resources/resource_ledger').ResourceLedger)(100)
+  const observer = new TerrainWorkerClient({postMessage() {}, terminate() {}})
+  observer.nativeBytes = 100
+  observer.setResourceLedger(ledger)
+  observer.receive({type: 'native-ownership', nativeRevision: 1, nativeBytes: 80})
+  assert.strictEqual(ledger.bytes, 80, 'Idle cancellation failed to return Native credit')
+  observer.receive({id: 999, nativeRevision: 2, nativeBytes: 60, value: {superseded: true}})
+  assert.strictEqual(ledger.bytes, 60, 'A completed cancelled RPC lost its ownership report')
+  observer.destroy()
+  assert.strictEqual(ledger.bytes, 0)
   const views = []
   const atomic = new TerrainWorkerClient({postMessage: value => views.push(value), terminate() {}})
   atomic.setGlobeTarget(0, 0)

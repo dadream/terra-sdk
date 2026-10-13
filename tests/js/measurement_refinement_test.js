@@ -3,15 +3,22 @@ const surface = require('../../sdk/js/terrain/terra_surface_plan')
 const {invertMatrix4} = require('../../sdk/js/math/matrix')
 const {refineMeasurements} = require('../../adapters/wasm/measurement_refinement')
 
-function drain(work) {
+function drain(work, afterStep) {
   let result
-  do { result = work.next() } while (!result.done)
+  do { result = work.next(); if (!result.done && afterStep) afterStep() } while (!result.done)
   return result.value
 }
 
 module.exports = function verifyMeasurementReuse(refine = refineMeasurements) {
   const f = require('./reference/measurement_fixture')()
   const model = surface.prepareSurface(f.positions, f.uv, f.indices, 0, f.indices.length)
+  const memory = new WebAssembly.Memory({initial: Math.ceil((f.positions.byteLength + f.uv.byteLength) / 65536)})
+  new Float32Array(memory.buffer, 0, f.positions.length).set(f.positions)
+  new Float32Array(memory.buffer, f.positions.byteLength, f.uv.length).set(f.uv)
+  Object.defineProperties(model, {
+    positions: {get: () => new Float32Array(memory.buffer, 0, f.positions.length)},
+    uv: {get: () => new Float32Array(memory.buffer, f.positions.byteLength, f.uv.length)}
+  })
   const original = surface.surfaceMeasurements
   for (const slope of [0, 0.6, 0.8, 1, 1.7]) {
     const matrix = [1,0,0,0,0,1,0,0,0,0,1,0,slope,0,0,1]
@@ -25,7 +32,7 @@ module.exports = function verifyMeasurementReuse(refine = refineMeasurements) {
       return yield* original(input, ...args)
     }
     let refined
-    try { refined = drain(refine(model, [0,0,0], context, previous)) }
+    try { refined = drain(refine(model, [0,0,0], context, previous), () => memory.grow(1)) }
     finally { surface.surfaceMeasurements = original }
     assert.deepStrictEqual(refined.regions, complete.regions, 'Refinement changed an SSE region')
     assert.strictEqual(refined.visible, complete.visible)

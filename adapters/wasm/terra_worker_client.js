@@ -20,8 +20,6 @@ class TerrainWorkerClient {
     this.viewRevision = 0
     this.nativeRevision = 0
     this.generation = nextGeneration++
-    this.meshCredits = new Map()
-    this.nextMeshCredit = 1
     worker.onmessage = event => this.receive(event.data)
     worker.onerror = event => {
       this.crash(new Error(event.message || 'Terrain Worker failed'))
@@ -69,21 +67,8 @@ class TerrainWorkerClient {
 
   receive(message) {
     if (this.destroyed) return
-    if (message.type === 'mesh-ownership') {
-      for (const [id, phase] of message.changes) {
-        const lease = this.meshCredits.get(id)
-        if (!lease) continue
-        if (phase === null) { lease.release(); this.meshCredits.delete(id) }
-        else lease.mark(phase)
-      }
-      return
-    }
-    const pending = this.pending.get(message.id)
-    if (!pending) return
-    if (message.value && message.value.measurements) {
-      try { message.value.measurements = unpackMeasurements(message.value.measurements) }
-      catch (error) { this.crash(error); return }
-    }
+    // Ownership reports remain authoritative after RPC cancellation. Idle
+    // cancellation can also end the last native loan without another request.
     if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision) {
       this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
     }
@@ -93,6 +78,12 @@ class TerrainWorkerClient {
       catch (error) { this.crash(error); return }
     }
     if (message.nativeBytes !== undefined) this.nativeBytes = message.nativeBytes
+    const pending = this.pending.get(message.id)
+    if (!pending) return
+    if (message.value && message.value.measurements) {
+      try { message.value.measurements = unpackMeasurements(message.value.measurements) }
+      catch (error) { this.crash(error); return }
+    }
     if (pending.type === 'imagery' && message.value && message.value.measurementHistory) {
       this.measurementHistory = message.value.measurementHistory
     }
@@ -124,7 +115,7 @@ class TerrainWorkerClient {
     this.destroyed = true
     this.fail(error)
     this.worker.terminate()
-    this.clearMeshCredits()
+    this.closeNativeBudget()
     if (this.options.onFatal) this.options.onFatal(error)
   }
 
@@ -240,10 +231,9 @@ class TerrainWorkerClient {
     try {
       const admitted = await frames.admitProduction(selected, value => {
         value.draws.forEach(draw => { draw.workerGeneration = this.generation })
-        const missing = new Set(value.missing)
         return Array.from(new Map(value.draws.map(draw => [draw.resourceId, draw])).values())
           .reduce((n, draw) => n + draw.vertexCount * 20 *
-            (Number(missing.has(draw.resourceId)) + Number(!frames.resources.has(draw.resourceId))), 0)
+            Number(!frames.resources.has(draw.resourceId)), 0)
       }, (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
       index => this.send({type: 'select-groups', planId: native.id, groups: [index]}), refine)
       selected = admitted.packet; reservation = admitted.credit; outputs = admitted.outputs; native = selected.nativePlan
@@ -254,7 +244,7 @@ class TerrainWorkerClient {
         error.capacityRevision = frames.ledger.availabilityRevision }
       throw error
     }
-    const workerIds = new Set(selected.missing), credits = [], host = new Map(), owned = []
+    const host = new Map(), owned = []
     const unique = Array.from(new Map(selected.draws.map(draw => [draw.resourceId, draw])).values())
     let result
     let failure
@@ -263,16 +253,11 @@ class TerrainWorkerClient {
       this.nativeBudget.begin(reservation.split(native.additionalBytes, 'reserved', 'mesh-native'))
       unique.forEach(draw => {
         const size = draw.vertexCount * 20
-        if (workerIds.has(draw.resourceId)) {
-          const id = this.nextMeshCredit++
-          this.meshCredits.set(id, reservation.split(size, 'reserved', 'mesh-worker'))
-          credits.push([draw.resourceId, id])
-        }
         if (!frames.resources.has(draw.resourceId)) host.set(draw.resourceId,
           reservation.split(size, 'reserved', 'mesh-host'))
       })
       result = await this.send({type: 'materialize', sequence: selected.sequence, planId: native.id,
-        maximumNativeBytes: native.additionalBytes, credits})
+        maximumNativeBytes: native.additionalBytes})
       const indices = result.indices || frames.indices
       result.additions.forEach(resource => {
         const lease = host.get(resource.resourceId)
@@ -297,10 +282,6 @@ class TerrainWorkerClient {
         await this.send({type: 'discard-plan', planId: native.id})
         await this.discardFrame(selected.sequence)
       }
-      credits.forEach(([, id]) => {
-        const lease = this.meshCredits.get(id)
-        if (lease && lease.phase === 'reserved') { lease.release(); this.meshCredits.delete(id) }
-      })
       throw error
     } finally {
       this.nativeBudget.finish()
@@ -313,7 +294,7 @@ class TerrainWorkerClient {
 
   setResourceLedger(ledger) {
     if (this.nativeBudget && this.nativeBudget.ledger !== ledger) {
-      common.invariant(!this.nativeBudget.actual && !this.nativeBudget.credit && !this.meshCredits.size,
+      common.invariant(!this.nativeBudget.actual && !this.nativeBudget.credit,
         'Native mesh ledger cannot change while occupied')
       this.nativeBudget.close(); this.nativeBudget = null
     }
@@ -331,9 +312,7 @@ class TerrainWorkerClient {
     return lease
   }
 
-  clearMeshCredits() {
-    this.meshCredits.forEach(lease => lease.release())
-    this.meshCredits.clear()
+  closeNativeBudget() {
     if (this.nativeBudget) this.nativeBudget.close()
   }
 
@@ -349,7 +328,7 @@ class TerrainWorkerClient {
     this.destroyed = true
     this.fail(new Error('Terrain Worker is destroyed'))
     this.worker.terminate()
-    this.clearMeshCredits()
+    this.closeNativeBudget()
   }
 }
 

@@ -215,7 +215,9 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       assert.strictEqual(frames.candidate,null)
       budget.maximumMeshBytes=shared || gpuOutputs ? 0 : size*5
       if (gpuOutputs) gpu.maximumBytes=shared ? 0 : size*5
-      if (shared) frames.ledger.setLimit(size*(gpuOutputs ? 5*(worker ? 4 : 3)+1 : 4*(worker ? 3 : 2)+4)-1)
+      // Native + host (+ GPU) are physical payloads in both paths. Worker
+      // loans retain Native ownership without another array reservation.
+      if (shared) frames.ledger.setLimit(size*(gpuOutputs ? 5*3+1 : 4*2+4)-1)
       if(!flat) {
         await assert.rejects(read,e=>e.status===9,'An indivisible mountainous boundary was partially produced')
         assert.strictEqual(frames.copiedBytes,copied)

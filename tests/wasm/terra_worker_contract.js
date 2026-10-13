@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v20', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v21', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./prepared_uv_contract').bootstrapWorker(client, manifest, fs.readFileSync(path.join(__dirname,
       '../../testdata/miniprogram/golden/globe_root_0_record.bin')), frames.ledger)
@@ -76,8 +76,8 @@ async function main() {
     const budget = { maximumChangeCount: 1, maximumPriorityUpdateCount: 2, maximumElapsedMs: 0 }
     const imagery = { descriptor: manifest.texture, targetPixelError: 1.25,
       maximumTextures: 64, maximumDraws: 256, devicePixelRatio: 1 }
-    // Worker-owned immutable copies outlive Native mesh registry entries.
-    // The optional Native resource reference must not invalidate that snapshot.
+    // Immutable projection measurements can outlive their source geometry.
+    // Detached planning consumes those measurements without dereferencing it.
     const detachedDraw = {resourceId: 0xfffffffe, textureNode: {level: 0, root: 0, row: 0, column: 0}, texture: {level: 0, matrix: 0, row: 0, column: 0}}
     const detachedMeasure = () => ({visible: true, pixelsPerUv: 100,
       bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1},

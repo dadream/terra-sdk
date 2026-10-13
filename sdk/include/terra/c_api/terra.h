@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 20U
+#define TERRA_C_API_VERSION 21U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 20. */
+/* Incremental update record layout; independently versioned within ABI 21. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -489,6 +489,12 @@ const float* terra_get_mesh_position_view(const terra_context* context,
                                          uint32_t resource_id);
 const float* terra_get_mesh_texture_view(const terra_context* context,
                                         uint32_t resource_id);
+/* Read-only native payload loans, independent of presentation ownership. Each
+ * acquire must be released once. A loan prevents cache reclamation and manifest
+ * reset; destroy ends all loans. Payload pointers remain stable while borrowed.
+ * Wasm consumers must rebind typed views after linear-memory growth. */
+terra_status terra_acquire_mesh_resource(terra_context* context, uint32_t resource_id);
+terra_status terra_release_mesh_resource(terra_context* context, uint32_t resource_id);
 terra_status terra_present_frame(terra_context* context,
                                  const terra_frame_receipt_v2* receipt);
 /* Replace display ownership with exactly these submitted mesh IDs, drawn from

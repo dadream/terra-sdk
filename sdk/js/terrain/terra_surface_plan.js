@@ -330,7 +330,7 @@ function* compactRegions(input) {
 
 function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=false) {
   const m=context.matrix,rx=Array.from(m.slice(0,3)),ry=Array.from(m.slice(4,7)),rw=Array.from(m.slice(12,15))
-  const positionValues=surface.positions,textureValues=surface.uv,faces=surface.faces
+  const faces=surface.faces
   if(surface.faces.length && !surface.blocks.length) {
     return {pixelsPerUv:Infinity,visible:true,centerDistance:0}
   }
@@ -355,6 +355,9 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
     if (!boundsOnly && block.faces && (!shallow || tight)) {
       let index=0,blockError=0
       for (const f of shallow ? block.faces : visibleFaces(surface,block,origin,context)) {
+        // A Worker may borrow native memory. Reacquire views after any yield;
+        // a terrain/control turn may have grown and detached the old buffer.
+        const positionValues=surface.positions,textureValues=surface.uv
         // Read immutable input directly: typed-array slice/Array.from would
         // allocate seven copied buffers for every measured triangle.
         const ids=[faces[f],faces[f+1],faces[f+2]]
@@ -585,7 +588,7 @@ function partitionEntry(surface, cell) {
     cache = templates.find(c => equal(c.template.uv, surface.uv) && equal(c.template.faces, surface.faces))
     if (!cache) {
       cache = new Map(); cache.active = true
-      cache.template = { cache, key, uv: surface.uv, faces: surface.faces,
+      cache.template = { cache, key, uv: surface.uv.slice(), faces: surface.faces,
         bytes: 128 + key.length * 2 + surface.uv.byteLength + (surface.faces.byteLength || surface.faces.length * 8) }
       templates.push(cache); partitionCacheBytes += cache.template.bytes
     }
@@ -619,12 +622,13 @@ function trimPartitions() {
 // keep original vertices, including boundary contact and interpolation roundoff.
 // Low-precision fragment platforms still receive geometrically clipped pieces.
 function* partitionPieces(surface, cell) {
-  const uv = surface.uv, faces = surface.faces, b = cell.bounds
+  const faces = surface.faces, b = cell.bounds
   const margin = cell.sourceUv ? 2 ** -20 : 0
   const bounds = {minimumU:b.minimumU-margin, maximumU:b.maximumU+margin,
     minimumV:b.minimumV-margin, maximumV:b.maximumV+margin}
   let processed = 0
   for (const f of partitionFaces(surface, bounds)) {
+    const uv = surface.uv
     const ids = [faces[f], faces[f+1], faces[f+2]]
     let minU=Infinity,minV=Infinity,maxU=-Infinity,maxV=-Infinity
     for (const id of ids) {

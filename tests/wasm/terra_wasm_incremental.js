@@ -90,6 +90,7 @@ async function main() {
     })
     assert.strictEqual(copied.size, 16, 'Root coverage and visible draws must share content IDs')
     require('./terrain_winding_contract')(abi, true)
+    require('./mesh_borrow_contract')(abi)
     assert(abi.getUpdateState().meshBytes <= abi.getUpdateState().maximumMeshBytes)
     const revision = abi.getUpdateState().modelRevision
     abi.presentFrame(frame.sequence)

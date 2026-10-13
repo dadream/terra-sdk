@@ -248,7 +248,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 20,
+    check('wasm_abi', module.exports.terra_abi_version() === 21,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -1015,7 +1015,7 @@
       (resources.transition.displayTarget ? resources.transition.displayTarget.bytes : 0)
     // Boundary planning is a separately admitted native scratch transaction;
     // capture can overlap it even after the current display submission finishes.
-    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-worker', 'mesh-transfer', 'terrain-boundary-work'].reduce((n, owner) => {
+    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-transfer', 'terrain-boundary-work'].reduce((n, owner) => {
       const value = memory.owners[owner]
       return n + (value ? value.reserved + value.resident + value.retired : 0)
     }, 0)

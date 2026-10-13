@@ -27,6 +27,44 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Native mesh loans in Worker v21 (2026-10-13)
+
+C ABI21 adds balanced immutable mesh loans. The Worker borrows Native position/UV
+payload instead of retaining a duplicate, while host upload/recovery data and GPU
+buffers remain independently owned. Live loans survive display replacement and
+prevent cache eviction or manifest reset. Wasm growth rebinds getters; cooperative
+measurement/partition loops and local refinement preserve them. The independent
+topology cache owns its UV template. Idle cancellation and late cancelled replies
+still report actual Native bytes. No runtime pool or quality target is enlarged.
+
+Desktop/service/native/Wasm and source/distributed contracts pass without compiler
+warnings. Tests cover multiple borrowers, replacement/trim/reset, final release,
+real Wasm growth, resumed measurement/partition equality, failed transfer and idle
+accounting. Shared-budget fixtures now price three physical payloads; their partial
+group and old-coverage assertions remain. Core is 551,019 bytes (advisory), Wasm
+191,102 bytes, SHA-256 `6b74aaeed6084aa27b3d4329574d9bb9f3c17bdbef04c490c95204826c4271f2`.
+
+Full Web remains **218/220**, failing oblique settlement. Flight settles in 2.950s
+at 0.9351px, roaming in 2.696s at 1.1471px with terrain limitation. Oblique
+preparation takes 17.810s at 1.2166px; settlement times out at 30.001s with actual
+and planned error 1.2583px, above the unchanged 1.25px target. Its 137 targets are
+ready with zero geometry coverage fallback or missing images and no outstanding
+work. Terrain and texture budgets still limit quality. Each path has 18 motion
+samples with no blank/missing imagery; all 416 terrain keys are captured, including
+32 absence responses. All 24 memory samples complete; measured laps both peak at
+27,656,192 bytes. Different intermediate cuts prevent causal timing comparisons.
+
+The endpoint shared ledger is 83,755,404/92,274,688 bytes: images 49,981,932,
+Native meshes 13,084,500, host/GPU meshes 8,322,600 each, retired host payload
+1,673,100, UV output 2,317,944 and display commands 52,728. Worker payload is absent;
+borrowed Native data remains counted. Native heights/decoded records are separate.
+Whole-scene planning must still reconcile target imagery, partition output and
+replacement peaks; free shared capacity does not imply space in the local image
+pool. Software-GL motion has 240ms p95 submission intervals and 116.1ms p95 camera
+latency, not industrial hardware acceptance. Package/site and local deployment
+checks are independent of this failed release gate. Evidence:
+`viewer_verify_output/mesh_feasibility_20261013/`.
+
 ## Minimum global imagery coverage (2026-10-13)
 
 Only the physical level-zero source matrix is mandatory global fallback. The
