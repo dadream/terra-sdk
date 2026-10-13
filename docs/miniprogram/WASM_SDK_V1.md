@@ -12,6 +12,19 @@ retries, cancellation, cache, credentials, and imagery. It maps validated
 numeric manifest fields into the C ABI. Wasm validates those values again,
 selects patches, decodes terrain records, and emits deterministic frame data.
 
+## Independent height queries
+
+`viewer.queryTerrain([longitude, latitude], {sampleSpacingMeters: 30})` loads
+CBDAM height dependencies independently of the visible cut. The returned status is
+`ready`, `limited` or `unavailable`; `dataLevel` and `sampleSpacingMeters` describe
+source sampling, while `level` describes reconstruction topology. Confirmed absent
+details continue with zero residual and inherited source precision. Vertical
+accuracy is unknown (`verticalAccuracyMeters: null`). `sampleTerrain` remains a
+resident-only read. The query supports AbortSignal, source/level and payload
+limits, and a timeout that starts cancellation. Its promise settles after owned
+network/Worker producers exit. Rendering and queries share terrain GET concurrency
+and cache; cancelling one query does not cancel another owner's shared download.
+
 ## Build And Verify
 
 Run from the repository root on the current Linux workstation:
@@ -21,7 +34,7 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v24, paired with C ABI22. Projection measurements cross the Worker
+The current Worker protocol is v25, paired with C ABI23. Projection measurements cross the Worker
 boundary as transferable Float64 region buffers and small per-mesh metadata.
 The host reconstructs the same exact projection inputs; source meshes and cached
 Worker measurements retain ownership. Partial and completed snapshots use the

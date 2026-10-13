@@ -1,0 +1,227 @@
+const {finiteNumber, invariant, patchKeyString, joinServiceUrl, replaceTemplate,
+  validateRecordPayload} = require('../core/terra_globe_common')
+
+const error = (code, message) => Object.assign(new Error(message), {code})
+const reasonNames = [[1, 'no-data'], [2, 'request-failed'], [4, 'source-level'],
+  [8, 'resource-budget'], [16, 'invalid-data']]
+
+function queryOptions(u, v, options = {}) {
+  const value = {u: finiteNumber(u, 'Query U'), v: finiteNumber(v, 'Query V'),
+    sampleSpacingMeters: finiteNumber(options.sampleSpacingMeters === undefined ? 30 : options.sampleSpacingMeters,
+      'Query sample spacing'),
+    maximumLevel: options.maximumLevel === undefined ? 39 : options.maximumLevel,
+    maximumBytes: options.maximumBytes === undefined ? 2 * 1024 * 1024 : options.maximumBytes,
+    timeoutMs: options.timeoutMs === undefined ? 30000 : options.timeoutMs}
+  invariant(value.sampleSpacingMeters > 0 && Number.isInteger(value.maximumLevel) &&
+    value.maximumLevel >= 0 && value.maximumLevel < 40 && Number.isSafeInteger(value.maximumBytes) &&
+    value.maximumBytes > 0 && value.maximumBytes <= 32 * 1024 * 1024 &&
+    Number.isFinite(value.timeoutMs) && value.timeoutMs > 0 && value.timeoutMs <= 120000,
+  'Invalid terrain query options')
+  if (options.signal) invariant(typeof options.signal.addEventListener === 'function' &&
+    typeof options.signal.removeEventListener === 'function', 'Invalid terrain query abort signal')
+  return value
+}
+
+// One owned native reconstruction, with a bounded caller queue and two input
+// slots. All continuation work uses the runtime's existing background clock.
+class HeightQueries {
+  constructor(runtime) {
+    this.runtime = runtime; this.queue = []; this.active = null; this.next = 0
+    this.absences = new Set()
+  }
+
+  query(u, v, options = {}) {
+    const value = queryOptions(u, v, options), runtime = this.runtime
+    invariant(!runtime.destroyed && !runtime.paused && runtime.abi && !runtime.abi.destroyed,
+      'Terrain query runtime is unavailable')
+    invariant(this.queue.length < 16, 'Terrain query queue capacity exceeded')
+    if (this.manifest !== runtime.manifest) { this.manifest = runtime.manifest; this.absences.clear() }
+    if (options.maximumBytes === undefined)
+      value.maximumBytes = Math.max(value.maximumBytes, runtime.manifest.patchDimension ** 2 * 128)
+    value.maximumLevel = Math.min(value.maximumLevel,
+      runtime.manifest.maximumDataLevel === undefined ? 39 : runtime.manifest.maximumDataLevel)
+    const job = {options: value, key: 'height-query-' + ++this.next, inputs: new Map(),
+      tasks: new Set(), producers: new Set(), waits: new Set(), signal: options.signal}
+    const promise = new Promise((resolve, reject) => Object.assign(job, {resolve, reject}))
+    job.abort = () => this.cancel(job, error('terrain_query_cancelled', 'Terrain query cancelled'))
+    job.timer = setTimeout(() => this.cancel(job, error('terrain_query_timeout', 'Terrain query timed out')), value.timeoutMs)
+    if (job.signal) job.signal.addEventListener('abort', job.abort, {once: true})
+    this.queue.push(job)
+    if (job.signal && job.signal.aborted) job.abort()
+    this.pump()
+    return promise
+  }
+
+  releaseListeners(job) {
+    clearTimeout(job.timer)
+    if (job.signal) job.signal.removeEventListener('abort', job.abort)
+  }
+
+  cancel(job, cause) {
+    if (job.finished || job.cancelled) return
+    job.cancelled = cause
+    job.tasks.forEach(task => task.abort())
+    job.waits.forEach(wake => wake())
+    const index = this.queue.indexOf(job)
+    if (index >= 0) {
+      this.queue.splice(index, 1); job.finished = true
+      this.releaseListeners(job); job.reject(cause)
+    }
+  }
+
+  cancelAll(code = 'terrain_query_cancelled') {
+    const cause = error(code, 'Terrain query runtime was paused, replaced or destroyed')
+    if (this.active) this.cancel(this.active, cause)
+    for (const job of this.queue.slice()) this.cancel(job, cause)
+  }
+
+  check(job) {
+    if (job.cancelled) throw job.cancelled
+    if (job.closing) throw error('terrain_query_cancelled', 'Terrain query is closing')
+    if (this.runtime.destroyed || this.runtime.paused || this.runtime.abi !== job.abi || job.abi.destroyed)
+      throw error('terrain_query_cancelled', 'Terrain query runtime was replaced')
+  }
+
+  yield(job, delay = 0) {
+    this.check(job)
+    return new Promise(resolve => {
+      const key = job.key + '-work-' + (job.nextWait = (job.nextWait || 0) + 1)
+      const wake = () => {
+        this.runtime.frameClock.cancelWork(key)
+        job.waits.delete(wake); resolve()
+      }
+      job.waits.add(wake)
+      this.runtime.frameClock.enqueueWork(key, wake, delay)
+    })
+  }
+
+  pump() {
+    if (this.active || !this.queue.length) return
+    const job = this.active = this.queue.shift()
+    job.abi = this.runtime.abi
+    this.run(job).then(result => job.cancelled ? job.reject(job.cancelled) : job.resolve(result), job.reject).finally(() => {
+      job.finished = true; this.releaseListeners(job)
+      this.active = null; this.pump()
+    })
+  }
+
+  async run(job) {
+    const runtime = this.runtime, abi = job.abi
+    const n = runtime.manifest.patchDimension + 1
+    job.ingressBytes = n * n * 16 + 4096
+    // Two host responses + Worker clones + Native encoded buffers. A response
+    // shared with rendering is conservatively funded again for the query loan.
+    const totalBytes = job.options.maximumBytes + 512 * 1024 + 6 * job.ingressBytes
+    let credit, id
+    try {
+      this.check(job)
+      credit = runtime.resourceLedger.reserve('height-query', totalBytes)
+      if (!credit) { await runtime.resourceLedger.reclamation.pending; this.check(job)
+        credit = runtime.resourceLedger.reserve('height-query', totalBytes) }
+      if (!credit) throw error('terrain_query_capacity', 'Terrain query resources are occupied')
+      this.check(job)
+      const initial = await abi.beginHeightQuery(job.options)
+      id = job.id = initial.id
+      this.check(job)
+      for (;;) {
+        const state = await abi.stepHeightQuery(id, 32)
+        this.check(job)
+        if (state.state >= 4) {
+          if (state.state === 7) throw error(state.reasons & 8 ? 'terrain_query_capacity' : 'terrain_query_failed',
+            'Terrain query reconstruction failed: ' + state.reasons)
+          return Object.assign({}, state.sample, {
+            status: state.state === 4 ? 'ready' : state.state === 5 ? 'limited' : 'unavailable',
+            source: 'cbdam-query', requestedSampleSpacingMeters: job.options.sampleSpacingMeters,
+            verticalAccuracyMeters: null, reasons: reasonNames.filter(([flag]) => state.reasons & flag).map(([, name]) => name),
+            peakBytes: state.peakBytes})
+        }
+        for (const request of state.requests) {
+          if (job.inputs.size >= 2) break
+          const key = patchKeyString(request.kind, request.key)
+          if (job.inputs.has(key)) continue
+          const task = this.load(job, request).catch(cause => { if (!job.closing) this.cancel(job, cause) })
+            .finally(() => job.inputs.delete(key))
+          job.inputs.set(key, task)
+        }
+        if (state.state === 3) {
+          invariant(job.inputs.size, 'Height query waits without a record producer')
+          await Promise.race(job.inputs.values())
+        } else await this.yield(job)
+        this.check(job)
+      }
+    } finally {
+      job.closing = true
+      job.tasks.forEach(task => task.abort())
+      job.waits.forEach(wake => wake())
+      if (credit) credit.mark('retired')
+      await Promise.allSettled(Array.from(job.inputs.values()))
+      await Promise.allSettled(Array.from(job.producers))
+      try { if (id && !abi.destroyed) await abi.endHeightQuery(id) }
+      finally { if (credit) credit.release() }
+    }
+  }
+
+  async load(job, request) {
+    const runtime = this.runtime, key = patchKeyString(request.kind, request.key)
+    const submit = async bytes => {
+      this.check(job)
+      invariant(bytes.byteLength <= job.ingressBytes, 'Height record exceeds ingress credit')
+      await job.abi.submitHeightQueryRecord(job.id, request.kind, request.key, bytes)
+    }
+    const cached = runtime.recordCache.get(key)
+    if (cached) { await submit(cached); return }
+    const endpoint = request.kind === 1 ? runtime.manifest.rootEndpoint : runtime.manifest.detailEndpoint
+    const url = joinServiceUrl(runtime.serviceOrigin, replaceTemplate(endpoint, request.key))
+    if (this.absences.has(url)) {
+      this.check(job)
+      await job.abi.heightQueryUnavailable(job.id, request.kind, request.key, false)
+      return
+    }
+    for (let attempt = 0; ; ++attempt) {
+      this.check(job)
+      const task = runtime.terrainTransport.request({url, method: 'GET', responseType: 'arraybuffer', timeout: 15000},
+        request.kind === 1 ? 0x7fffffff : 0x50000000)
+      job.tasks.add(task); job.producers.add(task.done)
+      task.done.then(() => job.producers.delete(task.done))
+      try {
+        const response = await task.promise
+        this.check(job)
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          let noData = false
+          if (response.statusCode === 404) {
+            try {
+              const data = response.data
+              const body = typeof data === 'string' ? JSON.parse(data) : data instanceof ArrayBuffer
+                ? JSON.parse(String.fromCharCode(...new Uint8Array(data).subarray(0, 4096))) : data
+              noData = body && body.error && body.error.code === 'patch_not_found'
+            } catch (_) { /* A generic 404 is a service failure, not an empty dataset. */ }
+          }
+          if (noData) {
+            this.absences.add(url)
+            if (this.absences.size > 1024) this.absences.delete(this.absences.values().next().value)
+            await job.abi.heightQueryUnavailable(job.id, request.kind, request.key, false); return
+          }
+          throw Object.assign(new Error('Terrain query HTTP ' + response.statusCode), {statusCode: response.statusCode})
+        }
+        const bytes = validateRecordPayload(response.data, response.header)
+        await submit(bytes)
+        const reservation = runtime.recordCache.reserve(key, bytes.byteLength)
+        if (reservation) { try { reservation.commit(bytes.slice()) } finally { reservation.cancel() } }
+        return
+      } catch (cause) {
+        this.check(job)
+        if (cause.status === 5) throw error('terrain_query_capacity', cause.message)
+        if (cause.status === 4) throw cause
+        if (attempt >= runtime.maximumTerrainRetries || cause.statusCode === 404 || cause.statusCode === 410) {
+          await job.abi.heightQueryUnavailable(job.id, request.kind, request.key, true); return
+        }
+        await this.yield(job, (attempt + 1) * runtime.terrainRetryDelayMs)
+      } finally { job.tasks.delete(task) }
+    }
+  }
+
+  stats() { return {active: this.active ? 1 : 0, queued: this.queue.length,
+    requests: this.active ? this.active.inputs.size : 0} }
+}
+
+module.exports = {HeightQueries, queryOptions}

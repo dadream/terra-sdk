@@ -9,6 +9,7 @@
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
 #include <terra/frame/height_demand.hpp>
+#include <terra/frame/height_session.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -77,10 +78,16 @@ int main() {
   while (demand.state() == terra::frame::height_demand_state::working) demand.step(32U);
   const bool demand_matches = demand.state() == terra::frame::height_demand_state::ready &&
       demand.plan().spacing_reached && !demand.plan().nodes.empty();
+  terra::frame::height_session session;
+  session.begin(query, metadata.height_scale_factor, 2U * 1024U * 1024U);
+  while (session.state() == terra::frame::height_session_state::planning ||
+         session.state() == terra::frame::height_session_state::working) session.step(32U);
+  const bool session_matches = session.state() == terra::frame::height_session_state::waiting &&
+      !session.requests().empty() && session.payload_bytes() == 0U;
   return transform_matches && topology_matches && metadata_matches &&
                  texture_selection_matches && camera_matches && codec_matches &&
                  lod_matches && packet_matches && mesh_matches &&
-                 c_api_matches && demand_matches
+                 c_api_matches && demand_matches && session_matches
              ? 0
              : 1;
 }

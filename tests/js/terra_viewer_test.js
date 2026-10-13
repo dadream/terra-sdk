@@ -386,6 +386,16 @@ async function testResidentQueries() {
   runtime.submitSurface(null)
   assert.deepStrictEqual(await viewer.sampleTerrain([25, 30]), expected,
     'Resident data query must not depend on the display mesh')
+  const queryResult = {status: 'limited', source: 'cbdam-query', reasons: ['no-data'],
+    heightMeters: 81.25, verticalAccuracyMeters: null}
+  const options = {sampleSpacingMeters: 10}
+  runtime.queryTerrain = async (u, v, value) => {
+    assert.deepStrictEqual([u, v], [25, 30]); assert.strictEqual(value, options)
+    return queryResult
+  }
+  assert.deepStrictEqual(await viewer.queryTerrain([25, 30], options), queryResult)
+  runtime.queryTerrain = async () => { throw Object.assign(new Error('cancelled'), {code: 'terrain_query_cancelled'}) }
+  await assert.rejects(viewer.queryTerrain([25, 30]), cause => cause.code === 'terrain_query_cancelled')
   viewer.mode = 'globe'
   runtime.manifest.radius = 10
   runtime.submitSurface(new FakePlanarRuntime().renderedSurface)

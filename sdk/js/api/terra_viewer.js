@@ -544,6 +544,14 @@ class TerraViewer {
     this.updateRendererOverlays()
   }
 
+  async queryTerrain(value, options) {
+    const input = viewerCall('invalid_coordinate', () => coordinate(value, 'Terrain coordinate'))
+    try {
+      invariant(!this.destroyed, 'Viewer is destroyed')
+      return await this.runtime.queryTerrain(input[0], input[1], options)
+    } catch (error) { throw viewerError(error.code || 'terrain_query_failed', error) }
+  }
+
   async sampleTerrain(value) {
     const input = viewerCall('invalid_coordinate', () => coordinate(value, 'Terrain coordinate'))
     try {

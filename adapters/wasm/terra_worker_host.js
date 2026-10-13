@@ -399,7 +399,8 @@ class TerrainWorkerHost {
     }
     if (message.type === 'call') {
       const allowed = ['loadManifest', 'setPlanarLevel', 'submitRecord', 'failRecord',
-        'noDataRecord', 'retryRecord', 'computeAtmosphere', 'sampleTerrain']
+        'noDataRecord', 'retryRecord', 'computeAtmosphere', 'sampleTerrain',
+        'beginHeightQuery', 'stepHeightQuery', 'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery']
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
         this.clearPartitions()
@@ -852,7 +853,8 @@ function install(scope, options) {
       return
     }
     const control = ['retain', 'present', 'discard', 'discard-plan'].includes(message.type) ||
-      message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere'].includes(message.method)
+      message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere',
+        'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery'].includes(message.method)
     ;(control ? controls : work).push(message)
     pump()
   }

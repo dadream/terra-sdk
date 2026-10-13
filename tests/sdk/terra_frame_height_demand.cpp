@@ -1,6 +1,7 @@
 #include <terra/codec/cbdam_hierarchy.hpp>
 #include <terra/frame/height_demand.hpp>
 #include <terra/frame/height_query.hpp>
+#include <terra/frame/height_session.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -40,12 +41,14 @@ codec::height_patch record(const key& id, std::uint32_t dimension, bool root) {
 struct reference_height {
   core::grid_diamond diamond;
   codec::height_diamond height;
+  std::uint8_t procedural_mask = 0U;
 };
 using reference_map = std::map<key, reference_height>;
 
 // Independent oracle: expand the entire CBDAM level, without point lookup,
 // demand closure, target selection or the planner's parent indices.
-reference_map full_hierarchy(bool globe, std::uint32_t dimension, std::uint32_t depth) {
+reference_map full_hierarchy(bool globe, std::uint32_t dimension, std::uint32_t depth,
+                             const std::set<key>& absent = {}) {
   reference_map current;
   std::vector<core::grid_diamond> roots{core::planar_root()};
   if (globe) {
@@ -61,8 +64,11 @@ reference_map full_hierarchy(bool globe, std::uint32_t dimension, std::uint32_t 
     reference_map next;
     for (const auto& value : current) {
       codec::height_refinement refined;
-      expect(codec::refine_cbdam_height(value.second.height,
-          record(value.first, dimension, false), refined) == codec::hierarchy_status::ok,
+      const bool procedural = absent.count(value.first) || (level > 0U &&
+          value.second.procedural_mask == value.second.height.fragment_mask);
+      auto detail = record(value.first, dimension, false);
+      if (procedural) std::fill(detail.values.begin(), detail.values.end(), 0);
+      expect(codec::refine_cbdam_height(value.second.height, detail, refined) == codec::hierarchy_status::ok,
           "reference refinement failed");
       for (std::size_t f = 0U; f < 2U; ++f) for (std::size_t c = 0U; c < 2U; ++c) {
         if (!refined.has_child(f, c)) continue;
@@ -71,6 +77,7 @@ reference_map full_hierarchy(bool globe, std::uint32_t dimension, std::uint32_t 
         const auto inherited = d.parent_id(0U) == value.first.second ? 0U : 1U;
         output.height.dimension = dimension;
         output.height.fragment_mask |= std::uint8_t(1U << inherited);
+        if (procedural) output.procedural_mask |= std::uint8_t(1U << inherited);
         output.height.fragments[inherited] = std::move(refined.children[2U * f + c]);
       }
     }
@@ -241,10 +248,100 @@ void verify_controls() {
     }
   std::cout << "height_demand depth=39 max_nodes=" << max_nodes << '\n';
 }
+
+void verify_session() {
+  frame::height_demand_request request;
+  request.patch_dimension = 8U; request.maximum_level = 5U;
+  request.u = 116.5623; request.v = 40.74863; request.sample_spacing_metres = 1e-4;
+  const auto plan = finish(request, 3U);
+  const auto reference = full_hierarchy(true, 8U, 5U);
+  frame::height_session session;
+  std::set<key> absent_records, downloaded;
+  const auto run = [&](bool absent, bool failure) {
+    downloaded.clear();
+    expect(session.begin(request, 0.015625, 2U * 1024U * 1024U) == frame::height_session_state::planning,
+        "independent session did not start");
+    for (std::size_t turn = 0; turn < 10000U; ++turn) {
+      session.step(3U);
+      expect(session.payload_bytes() <= session.maximum_bytes() && session.peak_bytes() <= session.maximum_bytes(),
+          "query exceeded admitted payload/workspace");
+      if (session.state() >= frame::height_session_state::ready) return;
+      if (session.state() != frame::height_session_state::waiting) continue;
+      const auto before = session.payload_bytes();
+      expect(session.step(1000U) == frame::height_session_state::waiting && session.payload_bytes() == before,
+          "query polled work while waiting for records");
+      auto pending = session.requests();
+      expect(!pending.empty() && pending.size() <= frame::height_session::maximum_requests, "unbounded query frontier");
+      std::reverse(pending.begin(), pending.end());
+      for (const auto& r : pending) {
+        if (!r.root && ((absent && r.level >= 2U) || absent_records.count({r.level, r.id})))
+          expect(session.unavailable(r, failure), "absence was not accepted");
+        else {
+          expect(session.can_decode(r), "valid record could not be admitted");
+          auto data = record({r.level, r.id}, request.patch_dimension, r.root);
+          if (!r.root) downloaded.insert({r.level, r.id});
+          expect(session.submit(r, std::move(data)), "query rejected requested record");
+          expect(!session.can_decode(r), "duplicate submission remained requested");
+        }
+      }
+    }
+    throw std::runtime_error("query did not finish");
+  };
+  run(false, false);
+  expect(session.state() == frame::height_session_state::limited && session.sample().reasons == frame::height_level_limit,
+      "topology limit was not explicit");
+  const auto& target = plan.nodes[plan.target];
+  double expected = 0;
+  expect(frame::sample_height_fragment(target.diamond, plan.fragment,
+      reference.at({target.level, target.diamond.id()}).height.fragments[plan.fragment],
+      frame::height_query_grid(request.u, request.v, true, request.bounds), expected), "oracle sample missing");
+  expect(session.sample().available && session.sample().level == 5U &&
+      session.sample().height_metres == expected * 0.015625 && session.payload_bytes() == 0U,
+      "queried height differs from complete hierarchy or retains payload");
+  run(true, false);
+  expect(session.sample().available && session.sample().level == 5U && session.sample().data_level <= 2U &&
+      (session.sample().reasons & frame::height_no_data) && !(session.sample().reasons & frame::height_request_failed),
+      "missing detail improved precision or became a network failure");
+  std::set<key> all_missing;
+  for (const auto& node : plan.nodes) if (node.level >= 2U)
+    all_missing.insert({node.level, node.diamond.id()});
+  const auto sparse = full_hierarchy(true, 8U, 5U, all_missing);
+  frame::sample_height_fragment(target.diamond, plan.fragment,
+      sparse.at({target.level, target.diamond.id()}).height.fragments[plan.fragment],
+      frame::height_query_grid(request.u, request.v, true, request.bounds), expected);
+  expect(session.sample().height_metres == expected * 0.015625,
+      "absent residual query differs from complete zero-residual reconstruction");
+  // Missing one dependency cannot suppress real records in mixed descendants.
+  absent_records.insert(*all_missing.begin());
+  run(false, false);
+  const auto mixed = full_hierarchy(true, 8U, 5U, absent_records);
+  frame::sample_height_fragment(target.diamond, plan.fragment,
+      mixed.at({target.level, target.diamond.id()}).height.fragments[plan.fragment],
+      frame::height_query_grid(request.u, request.v, true, request.bounds), expected);
+  expect(session.sample().level == 5U && session.sample().height_metres == expected * 0.015625 &&
+      std::any_of(downloaded.begin(), downloaded.end(), [](const key& k) { return k.first > 2U; }),
+      "missing dependency suppressed a real mixed descendant");
+  absent_records.clear();
+  run(true, true);
+  expect(session.sample().available && (session.sample().reasons & frame::height_request_failed),
+      "request failure lost its reason");
+  session.begin(request, 1.0, 16U);
+  while (session.state() < frame::height_session_state::ready) session.step(8U);
+  expect(session.requests().empty() && session.state() == frame::height_session_state::failed &&
+      session.sample().reasons == frame::height_capacity, "impossible query requested I/O before capacity rejection");
+  session.clear();
+  expect(session.payload_bytes() == 0U && session.requests().empty() && session.state() == frame::height_session_state::idle,
+      "query cancellation retained work");
+  request.sample_spacing_metres = 1e8;
+  run(false, false);
+  expect(session.state() == frame::height_session_state::ready && session.sample().level == 0U &&
+      !session.sample().reasons, "coarse ready query fetched detail");
+}
 }  // namespace
 
 int main() {
   verify_oracle(false);
   verify_oracle(true);
   verify_controls();
+  verify_session();
 }

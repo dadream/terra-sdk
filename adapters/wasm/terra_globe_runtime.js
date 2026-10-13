@@ -31,6 +31,8 @@ const ground = require('../../sdk/js/terrain/terra_ground')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const {TerrainTransport} = require('../../sdk/js/terrain/terrain_transport')
+const {HeightQueries} = require('../../sdk/js/terrain/height_queries')
 
 const STATUS_OK = 0
 const STATUS_BUFFER_TOO_SMALL = 6
@@ -327,6 +329,8 @@ class TerraGlobeRuntime {
       maximumBytes: this.options.recordCacheBytes || 8 * 1024 * 1024
     })
     this.scheduler = new RequestScheduler(this.maximumTerrainRequests)
+    this.terrainTransport = new TerrainTransport(this.request, this.maximumTerrainRequests)
+    this.heightQueries = new HeightQueries(this)
     this.diagnosticTimes = new Map()
     this.diagnostics = []
     this.refreshPending = false
@@ -562,6 +566,7 @@ class TerraGlobeRuntime {
     if (Date.now() - (this.workerRecoveryAt || 0) > 30000) this.workerRecoveryCount = 0
     const old = this.abi
     this.workerRecovering = true
+    this.heightQueries.cancelAll('terrain_query_cancelled')
     this.scheduler.pause()
     this.scheduler.clear()
     this.desiredRequests.clear()
@@ -751,6 +756,7 @@ class TerraGlobeRuntime {
     const maximumTerrainRequests = Math.max(1, Math.min(
       this.maximumTerrainRequests, this.budget.maximumConcurrentRequests))
     this.scheduler.maximumConcurrent = maximumTerrainRequests
+    this.terrainTransport.scheduler.maximumConcurrent = maximumTerrainRequests
     if (this.renderer && typeof this.renderer.setBudget === 'function') {
       this.renderer.setBudget({
         geometryCacheBytes: this.budget.geometryCacheBytes,
@@ -775,6 +781,8 @@ class TerraGlobeRuntime {
       maximum: this.manifest.radius * 19
     }
   }
+
+  queryTerrain(u, v, options) { return this.heightQueries.query(u, v, options) }
 
   async sampleTerrain(u, v) {
     invariant(!this.destroyed && this.abi && !this.abi.destroyed,
@@ -2002,12 +2010,12 @@ class TerraGlobeRuntime {
       replaceTemplate(endpoint, request.key))
     let task
     try {
-      task = this.request({
+      task = this.terrainTransport.request({
         url,
         method: 'GET',
         responseType: 'arraybuffer',
         timeout: 15000
-      })
+      }, terrainRequestPriority(request))
       invariant(task && task.promise,
         'Terrain request must return a cancellable promise')
     } catch (error) {
@@ -2182,6 +2190,7 @@ class TerraGlobeRuntime {
       terrain: Object.assign(this.recordCache.stats(), this.scheduler.stats(), {
         failedRequestCount: this.failedRequests.size
       }),
+      terrainQueries: this.heightQueries.stats(),
       atmosphere: this.getAtmosphere(),
       performance: this.performanceSnapshot(),
       renderer,
@@ -2224,6 +2233,7 @@ class TerraGlobeRuntime {
       return
     }
     this.paused = true
+    this.heightQueries.cancelAll()
     this.frameClock.setPaused(true)
     if (this.abi && this.abi.cancelImagery) this.abi.cancelImagery()
     this.refreshPending = true
@@ -2265,6 +2275,8 @@ class TerraGlobeRuntime {
     this.cancelInteractionRefresh()
     this.cancelTerrainRefresh()
     this.destroyed = true
+    this.heightQueries.cancelAll()
+    this.terrainTransport.destroy()
     this.releaseMeshListener()
     this.frameClock.destroy()
     this.scheduler.clear()

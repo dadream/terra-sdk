@@ -63,6 +63,37 @@ export interface TerrainSample {
   revision: number
 }
 
+export interface TerrainQueryOptions {
+  /** Conservative horizontal spacing requested in metres; defaults to 30. */
+  sampleSpacingMeters?: number
+  /** CBDAM level ceiling, 0..39; defaults to 39. */
+  maximumLevel?: number
+  /** Decoded records/heights and refinement workspace; defaults to at least
+   * 2 MiB, scaled up for larger CBDAM patches. */
+  maximumBytes?: number
+  /** Cancellation deadline including queue time; defaults to 30 seconds,
+   * maximum 120 seconds. Settlement waits for owned producers to exit. */
+  timeoutMs?: number
+  signal?: { readonly aborted: boolean
+    addEventListener(type: 'abort', listener: () => void, options?: {once?: boolean}): void
+    removeEventListener(type: 'abort', listener: () => void): void }
+}
+export interface TerrainQueryResult {
+  status: 'ready' | 'limited' | 'unavailable'
+  source: 'cbdam-query'
+  available: boolean
+  heightMeters: number | null
+  sampleSpacingMeters: number | null
+  requestedSampleSpacingMeters: number
+  /** Source vertical accuracy is unknown; never inferred from screen error. */
+  verticalAccuracyMeters: null
+  level: number | null
+  dataLevel: number | null
+  revision: number
+  reasons: Array<'no-data' | 'request-failed' | 'source-level' | 'resource-budget' | 'invalid-data'>
+  peakBytes: number
+}
+
 export interface SurfaceSample {
   status: SurfaceStatus
   heightMeters: number | null
@@ -272,6 +303,10 @@ export class TerraViewer {
   /** Read resident CBDAM heights; no fetch or display-cut dependency. */
   sampleTerrain(coordinate: [number, number] |
     [number, number, number]): Promise<TerrainSample>
+  /** Fetch independent CBDAM height data, including outside the view. Pause,
+   * destroy, Worker replacement and AbortSignal cancel the query. */
+  queryTerrain(coordinate: [number, number] | [number, number, number],
+    options?: TerrainQueryOptions): Promise<TerrainQueryResult>
   /** Exact rendered-triangle intersection; terrain precision remains approximate. */
   sampleRenderedSurface(coordinate: [number, number] |
     [number, number, number]): SurfaceSample

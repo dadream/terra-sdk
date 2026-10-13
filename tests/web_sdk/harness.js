@@ -248,7 +248,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 22,
+    check('wasm_abi', module.exports.terra_abi_version() === 23,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -1276,6 +1276,15 @@
       terrainSample.source === 'cbdam-cache' && Number.isFinite(terrainSample.heightMeters) &&
       terrainSample.sampleSpacingMeters > 0 && terrainSample.dataLevel <= terrainSample.level,
       JSON.stringify(terrainSample))
+    const heightView = JSON.stringify(viewer.camera.getView())
+    const independentHeight = await viewer.queryTerrain([-122.42, 37.77], {
+      sampleSpacingMeters: 1e8, timeoutMs: 15000})
+    check('independent_height_query', independentHeight.status === 'ready' &&
+      independentHeight.source === 'cbdam-query' && independentHeight.level === 0 &&
+      independentHeight.verticalAccuracyMeters === null && Number.isFinite(independentHeight.heightMeters) &&
+      JSON.stringify(viewer.camera.getView()) === heightView &&
+      !Array.from(runtime.resourceLedger.leases).some(value => value.owner === 'height-query'),
+      JSON.stringify(independentHeight))
     simulatedRetryScheduled = runtime.state().diagnostics.some((entry) =>
       entry.kind === 'terrain_retry')
     check('terrain_retry_scheduled', simulatedRetryScheduled,

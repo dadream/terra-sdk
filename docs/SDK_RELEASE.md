@@ -27,6 +27,44 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Independent point height queries (2026-10-13)
+
+C ABI23 / Worker v25 adds the owned `height_session` API and public
+`viewer.queryTerrain([u, v], {sampleSpacingMeters, maximumLevel, maximumBytes,
+timeoutMs, signal})`. It requests complete CBDAM dependencies outside the visible
+cut, sharing terrain transport/cache and resource admission. The native package
+installs `<terra/frame/height_session.hpp>`. Old ABI/Worker pairs are rejected.
+
+Confirmed absent details use zero residual with inherited data precision, matching
+the existing renderer; mixed descendants can still load real records. Results
+separate geometric level from source data level and return actual horizontal
+spacing, explicit limitations and unknown vertical accuracy. Cancelling waits for
+owned producers and Native release, and cannot cancel a shared display download.
+`sampleTerrain` still reads only resident heights. Walking/navigation acceptance
+and the remaining P0–P4 industrial gates are not completed by this increment.
+
+Validation passed: baseline 16 tests, SDK 29 tests, installed Native consumer,
+ASan/UBSan/LSan, source/exact compressed contracts, Wasm/real Worker parity, Web
+226/226 and planar Web 26/26. Compiler warnings are zero. Wasm is 207,462 bytes,
+SHA-256 `e65a226bf423944e9a6deb177853d6e40bf684e91cdeb00f4a4b93f7dce18662`;
+core size is 591,406 bytes, an advisory above the 512 KiB reference.
+
+The bounded real-service probe queried Beijing 116.5623/40.74863 without any
+camera or viewport: 1.263s/134 GETs, height 508.4858m, geometric level 23/source
+level 21, spacing 152.8708m. A 100m requirement correctly remains limited by
+absent detail. The repeat is 259ms with zero GETs and identical height/precision.
+San Francisco is likewise explicitly limited. These are decoded source results,
+not surveyed elevation validation. All query credits and producers return to zero.
+The earlier coarse-stop experiment and revised evidence are both retained.
+
+Existing flight/oblique/roam captures have 18 samples each with no blank/missing
+images. Rapid zoom settles in 937ms, displayed level 8 to 2, error 0.75206px;
+context restoration preserves pixels. Oblique preparation still needs 14.677s,
+settlement 12.431s, with terrain budget limitations. These runs are regression
+evidence, not a controlled performance improvement or industrial frame-rate proof.
+The 24 heap samples have equal lap peaks of 28,770,304 bytes. Evidence is under
+`viewer_verify_output/height_session_20261013/`; deployment remains local 18766.
+
 ## Native independent height dependency planning (2026-10-13)
 
 The Native package adds `<terra/frame/height_demand.hpp>` in `Terra::frame`.

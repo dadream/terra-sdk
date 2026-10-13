@@ -9,6 +9,7 @@
 #include <terra/frame/camera.hpp>
 #include <terra/frame/frame_packet.hpp>
 #include <terra/frame/height_query.hpp>
+#include <terra/frame/height_session.hpp>
 #include <terra/frame/imagery.hpp>
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
@@ -194,6 +195,8 @@ struct terra_context {
   std::map<terra_patch_key_v1, std::uint64_t, patch_key_less> height_last_used;
   std::size_t height_cache_bytes = 0U;
   std::uint32_t height_build_count = 0U;
+  std::unique_ptr<terra::frame::height_session> height_query;
+  std::uint32_t height_query_id = 0U, next_height_query_id = 1U;
   std::vector<std::uint16_t> index_buffer;
   std::map<terra_surface_key, terra_cached_surface,
            terra_surface_key_less> surface_cache;
@@ -1380,6 +1383,8 @@ void reset_runtime_state(terra_context& context) {
   context.height_last_used.clear();
   context.height_cache_bytes = 0U;
   context.height_build_count = 0U;
+  context.height_query.reset();
+  context.height_query_id = 0U;
   ++context.record_revision;
   context.frame = terra_frame_v1{};
   context.frame.struct_size = sizeof(terra_frame_v1);
@@ -1402,6 +1407,30 @@ terra_status map_decode_status(terra::codec::decode_status status) {
       return TERRA_STATUS_DECODE_ERROR;
   }
   return TERRA_STATUS_INTERNAL_ERROR;
+}
+
+bool valid_height_query(const terra_context* context, std::uint32_t id) {
+  return context && context->height_query && id != 0U && id == context->height_query_id;
+}
+
+void describe_height_query(const terra_context& context, terra_height_query_state_v1& output) {
+  output = terra_height_query_state_v1{};
+  output.struct_size = sizeof(output); output.api_version = TERRA_C_API_VERSION;
+  output.query_id = context.height_query_id;
+  const auto& query = *context.height_query;
+  output.state = static_cast<std::uint32_t>(query.state());
+  output.reasons = query.sample().reasons;
+  output.payload_bytes = query.payload_bytes(); output.peak_bytes = query.peak_bytes();
+  output.maximum_bytes = query.maximum_bytes();
+  auto& sample = output.sample;
+  sample.struct_size = sizeof(sample); sample.api_version = TERRA_C_API_VERSION;
+  sample.available = query.sample().available ? 1U : 0U;
+  sample.fragment = query.sample().fragment; sample.data_level = query.sample().data_level;
+  const auto& id = query.sample().id;
+  sample.key = {query.sample().level, id[0], id[1], id[2]};
+  sample.height_metres = query.sample().height_metres;
+  sample.sample_spacing_metres = query.sample().sample_spacing_metres;
+  sample.height_revision = context.height_query_id;
 }
 
 template <typename value_t>
@@ -2864,6 +2893,126 @@ terra_status terra_sample_terrain(const terra_context* context, double u, double
     }
   }
   *sample = result;
+  return succeed(context);
+}
+
+std::uint32_t terra_sizeof_height_query_state_v1(void) {
+  return static_cast<std::uint32_t>(sizeof(terra_height_query_state_v1));
+}
+
+terra_status terra_begin_height_query(terra_context* context, double u, double v,
+    double spacing, std::uint32_t maximum_level, std::uint32_t maximum_bytes,
+    terra_height_query_state_v1* state) {
+  if (!context || !valid_input(state))
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid height query");
+  if (!context->manifest_loaded || context->height_query)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "height query needs a manifest and a free query slot");
+  if (context->next_height_query_id == UINT32_MAX)
+    return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "height query IDs exhausted");
+  TERRA_C_API_TRY {
+    const auto& m = context->manifest;
+    terra::frame::height_demand_request request;
+    request.cylindrical = m.transform == TERRA_TRANSFORM_CYLINDRICAL;
+    request.bounds = terra::core::bounds2d({{m.minimum_u, m.minimum_v}}, {{m.maximum_u, m.maximum_v}});
+    request.radius = m.radius; request.patch_dimension = m.patch_dimension;
+    request.u = u; request.v = v; request.sample_spacing_metres = spacing;
+    request.maximum_level = maximum_level;
+    std::unique_ptr<terra::frame::height_session> query(new terra::frame::height_session());
+    if (query->begin(request, m.height_scale_factor, maximum_bytes) == terra::frame::height_session_state::failed)
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid height query options");
+    context->height_query = std::move(query);
+    context->height_query_id = context->next_height_query_id++;
+    describe_height_query(*context, *state);
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "height query allocation failed")
+}
+
+terra_status terra_step_height_query(terra_context* context, std::uint32_t id,
+    std::uint32_t maximum_work, terra_height_query_state_v1* state) {
+  if (!valid_height_query(context, id) || !valid_input(state) || maximum_work > 1024U)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "stale or invalid height query step");
+  TERRA_C_API_TRY {
+    auto& query = *context->height_query;
+    for (std::uint32_t i = 0U; i < maximum_work; ++i) {
+      if (query.state() != terra::frame::height_session_state::waiting) query.step(1U);
+      else {
+        bool reused = false;
+        // Read existing decoded records without pinning or mutating the display
+        // cache. The query owns its admitted copy through reconstruction.
+        const auto requests = query.requests();
+        for (const auto& request : requests) {
+          const terra_patch_key_v1 key{request.level, request.id[0], request.id[1], request.id[2]};
+          const auto kind = request.root ? TERRA_REQUEST_ROOT : TERRA_REQUEST_DETAIL;
+          const auto record = find_record(*context, kind, key);
+          if (record && query.can_decode(request)) {
+            auto copy = record->values;
+            reused = query.submit(request, std::move(copy)); break;
+          }
+          if (!request.root && context->confirmed_no_data.count(key)) {
+            reused = query.unavailable(request, false); break;
+          }
+        }
+        if (!reused) break;
+      }
+      if (query.state() >= terra::frame::height_session_state::ready) break;
+    }
+    describe_height_query(*context, *state);
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "height query work failed")
+}
+
+terra_status terra_get_height_query_requests(const terra_context* context, std::uint32_t id,
+    terra_request_v1* output, std::size_t capacity, std::size_t* count) {
+  if (!valid_height_query(context, id) || !count)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "stale height query requests");
+  *count = context->height_query->requests().size();
+  if (capacity < *count || (*count && !output))
+    return fail(context, TERRA_STATUS_BUFFER_TOO_SMALL, "height query request buffer is too small");
+  for (std::size_t i = 0U; i < *count; ++i) {
+    const auto& r = context->height_query->requests()[i];
+    output[i] = terra_request_v1{}; output[i].struct_size = sizeof(terra_request_v1);
+    output[i].kind = r.root ? TERRA_REQUEST_ROOT : TERRA_REQUEST_DETAIL;
+    output[i].key = {r.level, r.id[0], r.id[1], r.id[2]};
+  }
+  return succeed(context);
+}
+
+terra_status terra_submit_height_query_record(terra_context* context, std::uint32_t id,
+    std::uint32_t kind, const terra_patch_key_v1* key, const std::uint8_t* data, std::size_t size) {
+  if (!valid_height_query(context, id) || !key || !valid_key(*key) ||
+      !valid_record_kind(kind) || !data || !size)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "stale or invalid height query record");
+  const terra::frame::height_session_request request{key->level, {{key->i, key->j, key->k}}, kind == TERRA_REQUEST_ROOT};
+  if (!context->height_query->can_decode(request))
+    return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "height query record is not requested or exceeds its credit");
+  const auto dimension = context->manifest.patch_dimension + (request.root ? 1U : 0U);
+  if (size > std::size_t(dimension) * dimension * 16U + 4096U)
+    return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "height query encoded record exceeds ingress credit");
+  TERRA_C_API_TRY {
+    terra::codec::height_patch decoded;
+    const auto decoded_status = terra::codec::decode_cbdam_height_record_patch(data, size, dimension, decoded);
+    if (decoded_status != terra::codec::decode_status::ok)
+      return fail(context, map_decode_status(decoded_status), "height query decode/shape failed");
+    if (!context->height_query->submit(request, std::move(decoded)))
+      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "height query decoded record exceeds credit");
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "height query record allocation failed")
+}
+
+terra_status terra_height_query_unavailable(terra_context* context, std::uint32_t id,
+    std::uint32_t kind, const terra_patch_key_v1* key, std::uint32_t failed) {
+  if (!valid_height_query(context, id) || !key || !valid_key(*key) || !valid_record_kind(kind) || failed > 1U)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "stale height query failure");
+  const terra::frame::height_session_request request{key->level, {{key->i, key->j, key->k}}, kind == TERRA_REQUEST_ROOT};
+  if (!context->height_query->unavailable(request, failed != 0U))
+    return fail(context, TERRA_STATUS_NOT_FOUND, "height query failure is not requested");
+  return succeed(context);
+}
+
+terra_status terra_end_height_query(terra_context* context, std::uint32_t id) {
+  if (!valid_height_query(context, id))
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "stale height query release");
+  context->height_query.reset(); context->height_query_id = 0U;
   return succeed(context);
 }
 

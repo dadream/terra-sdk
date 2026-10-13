@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 22U
+#define TERRA_C_API_VERSION 23U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -97,6 +97,22 @@ typedef struct terra_terrain_sample_v1 {
   uint64_t height_revision;
 } terra_terrain_sample_v1;
 
+enum {
+  TERRA_HEIGHT_PLANNING = 1, TERRA_HEIGHT_WORKING = 2, TERRA_HEIGHT_WAITING = 3,
+  TERRA_HEIGHT_READY = 4, TERRA_HEIGHT_LIMITED = 5, TERRA_HEIGHT_UNAVAILABLE = 6,
+  TERRA_HEIGHT_FAILED = 7
+};
+enum {
+  TERRA_HEIGHT_NO_DATA = 1, TERRA_HEIGHT_REQUEST_FAILED = 2,
+  TERRA_HEIGHT_LEVEL_LIMIT = 4, TERRA_HEIGHT_CAPACITY = 8, TERRA_HEIGHT_INVALID = 16
+};
+typedef struct terra_height_query_state_v1 {
+  uint32_t struct_size, api_version, query_id, state;
+  uint32_t reasons, reserved;
+  terra_terrain_sample_v1 sample;
+  uint64_t payload_bytes, peak_bytes, maximum_bytes;
+} terra_height_query_state_v1;
+
 typedef struct terra_texture_node_v3 {
   uint32_t level;
   int32_t root; /* internal root index; rows/columns are flattened, north first */
@@ -171,7 +187,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 22. */
+/* Incremental update record layout; independently versioned within ABI 23. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -477,6 +493,25 @@ uint32_t terra_sizeof_terrain_sample_v1(void);
  * Available samples are interpolations, not guaranteed full dataset precision. */
 terra_status terra_sample_terrain(const terra_context* context, double u, double v,
                                   terra_terrain_sample_v1* sample);
+uint32_t terra_sizeof_height_query_state_v1(void);
+/* One independent query per context, identified across all async submissions.
+ * No viewport, camera, mesh frame or visible-height mutation is required.
+ * maximum_bytes caps query decoded payload and refinement scratch (<=32 MiB).
+ * Caller also admits 512 KiB metadata and bounded encoded ingress. */
+terra_status terra_begin_height_query(terra_context* context, double u, double v,
+    double sample_spacing_metres, uint32_t maximum_level, uint32_t maximum_bytes,
+    terra_height_query_state_v1* state);
+terra_status terra_step_height_query(terra_context* context, uint32_t query_id,
+    uint32_t maximum_work, terra_height_query_state_v1* state);
+terra_status terra_get_height_query_requests(const terra_context* context,
+    uint32_t query_id, terra_request_v1* requests, size_t capacity, size_t* count);
+terra_status terra_submit_height_query_record(terra_context* context, uint32_t query_id,
+    uint32_t kind, const terra_patch_key_v1* key, const uint8_t* data, size_t size);
+/* Confirmed absent detail uses zero residual with inherited source precision;
+ * absent roots remain unavailable. failed=1 never authorizes synthesis. */
+terra_status terra_height_query_unavailable(terra_context* context, uint32_t query_id,
+    uint32_t kind, const terra_patch_key_v1* key, uint32_t failed);
+terra_status terra_end_height_query(terra_context* context, uint32_t query_id);
 uint32_t terra_get_no_data_count(const terra_context* context);
 terra_status terra_get_update_state(const terra_context* context,
                                     terra_update_state_v2* state);

@@ -21,6 +21,7 @@ const ABI_LAYOUT = {
   camera: 40,
   cameraSnapshot: 160,
   terrainSample: 64,
+  heightQuery: 112,
   key: 16,
   texture: 16,
   request: 24,
@@ -107,6 +108,7 @@ class TerraAbi {
       camera: 'terra_sizeof_camera_v2',
       cameraSnapshot: 'terra_sizeof_camera_snapshot_v1',
       terrainSample: 'terra_sizeof_terrain_sample_v1',
+      heightQuery: 'terra_sizeof_height_query_state_v1',
       key: 'terra_sizeof_patch_key_v1',
       texture: 'terra_sizeof_texture_node_v3',
       request: 'terra_sizeof_request_v1',
@@ -891,6 +893,67 @@ class TerraAbi {
       coverageDrawCount: view.getUint32(pointer + 216, true),
       coverageComplete: view.getUint32(pointer + 220, true) !== 0
     }
+  }
+
+  heightQueryCall(method, args) {
+    const pointer = this.alloc(this.layout.heightQuery)
+    try {
+      this.module.refreshMemory().dataView.setUint32(pointer, this.layout.heightQuery, true)
+      requireStatus(this.module.call(method, this.context, ...args, pointer), method)
+      const view = this.module.refreshMemory().dataView, sample = pointer + 24
+      const available = view.getUint32(sample + 8, true) !== 0
+      return {id: view.getUint32(pointer + 8, true), state: view.getUint32(pointer + 12, true),
+        reasons: view.getUint32(pointer + 16, true),
+        payloadBytes: readU64(view, pointer + 88), peakBytes: readU64(view, pointer + 96),
+        maximumBytes: readU64(view, pointer + 104),
+        sample: {available, heightMeters: available ? view.getFloat64(sample + 40, true) : null,
+          sampleSpacingMeters: available ? view.getFloat64(sample + 48, true) : null,
+          level: available ? view.getUint32(sample + 16, true) : null,
+          dataLevel: available ? view.getUint32(sample + 32, true) : null,
+          revision: readU64(view, sample + 56)}}
+    } finally { this.free(pointer) }
+  }
+
+  beginHeightQuery(options) {
+    return this.heightQueryCall('terra_begin_height_query', [options.u, options.v,
+      options.sampleSpacingMeters, options.maximumLevel, options.maximumBytes])
+  }
+  stepHeightQuery(id, maximumWork = 32) {
+    const result = this.heightQueryCall('terra_step_height_query', [id, maximumWork])
+    const pointer = this.alloc(8 * this.layout.request + 4)
+    try {
+      const count = pointer + 8 * this.layout.request
+      requireStatus(this.module.call('terra_get_height_query_requests', this.context, id, pointer, 8, count),
+        'terra_get_height_query_requests')
+      const view = this.module.refreshMemory().dataView
+      result.requests = []
+      for (let i = 0; i < view.getUint32(count, true); ++i) {
+        const offset = pointer + i * this.layout.request
+        result.requests.push({kind: view.getUint32(offset + 4, true), key: readKey(view, offset + 8)})
+      }
+      return result
+    } finally { this.free(pointer) }
+  }
+  submitHeightQueryRecord(id, kind, key, bytes) {
+    const pointer = this.alloc(this.layout.key + bytes.byteLength)
+    try {
+      const memory = this.module.refreshMemory()
+      writeKey(memory.dataView, pointer, key)
+      memory.bytes.set(bytes, pointer + this.layout.key)
+      requireStatus(this.module.call('terra_submit_height_query_record', this.context, id, kind, pointer,
+        pointer + this.layout.key, bytes.byteLength), 'terra_submit_height_query_record')
+    } finally { this.free(pointer) }
+  }
+  heightQueryUnavailable(id, kind, key, failed) {
+    const pointer = this.alloc(this.layout.key)
+    try {
+      writeKey(this.module.refreshMemory().dataView, pointer, key)
+      requireStatus(this.module.call('terra_height_query_unavailable', this.context, id, kind, pointer,
+        failed ? 1 : 0), 'terra_height_query_unavailable')
+    } finally { this.free(pointer) }
+  }
+  endHeightQuery(id) {
+    requireStatus(this.module.call('terra_end_height_query', this.context, id), 'terra_end_height_query')
   }
 
   sampleTerrain(u, v) {

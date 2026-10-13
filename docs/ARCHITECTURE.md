@@ -1,5 +1,49 @@
 # Terra SDK Architecture
 
+## Independent CBDAM height reconstruction (2026-10-13)
+
+`height_session` in `Terra::frame` executes the complete point dependency graph
+without a camera, viewport or rendered mesh. A session parks on an at-most-eight
+record frontier, resumes with exact record arrivals, and frees consumed parent
+heights after distributing their required children. It admits decoded records,
+retained heights and refinement scratch before allocation. The caller separately
+reserves graph metadata and encoded inputs. Impossible atomic workspace budgets
+fail before I/O; a completed session retains only its scalar result.
+
+Confirmed detail absence follows the existing CBDAM renderer contract: zero
+residual reconstruction inherits the parent's data level and horizontal spacing.
+Only children whose valid parents are all procedural inherit absence; a mixed
+child may still have a real detail record. Root absence cannot synthesize a root,
+and transport failure cannot authorize zero residual. Results distinguish
+geometric level, source data level, actual spacing, absence, failure and level
+limitation. Horizontal spacing is never a claim of vertical accuracy.
+
+C ABI23 owns one query per context with non-reused IDs. Cancellation, dataset
+reload and late replies cannot revive an old query. Existing decoded display
+records can supply admitted copies, but the query never changes display topology,
+height caches or mesh ownership. The strict single-record decoder validates its
+expected dimensions before allocating decoded samples. Worker v25 exposes the
+same lifecycle; cancellation and arrival commands retain control priority.
+
+`HeightQueries` owns one active query, up to sixteen queued callers, and two
+input/submission slots. It uses the existing background clock and global ledger.
+Query and rendering share `TerrainTransport` GET deduplication and actual network
+concurrency. Cancellation releases one consumer, leaving other owners intact.
+Query credit stays retired until all producers and Native destruction acknowledge
+completion. A bounded source-lifetime absence cache avoids repeating confirmed
+404s; ordinary failures remain retryable. Cache entries have separate ownership.
+The budget covers accounted payloads/copies, not browser networking buffers or
+whole-process RSS; the metadata reserve is conservative, not exact heap metering.
+
+The facade adds `queryTerrain(coordinate, options)` for independent fetching;
+`sampleTerrain` remains a resident read. The result is ready, limited or unavailable
+and reports `verticalAccuracyMeters: null`. Timeout starts cancellation, including
+queue time; settlement waits for owned producers to exit. Pause, Worker replacement
+and destroy cancel work. Source manifest `levels.maximum`, when supplied, caps
+queries. Independent requests do not imply completed walking navigation: eye/front
+prefetch, clearance, continuous trajectories, device timing and full P0–P4 gates
+remain outstanding. Native work is cooperatively sliced, not a hard wall-clock bound.
+
 ## Independent height demand planning (2026-10-13)
 
 `Terra::frame` now provides `height_demand_planner`, a camera-independent CBDAM

@@ -14,6 +14,7 @@ async function main() {
   await require('./terrain_capacity_recovery_contract')(module)
   await require('./prepared_snapshot_contract')(module)
   const abi = new TerraAbi(module)
+  await require('./height_query_contract')(abi)
   const root = fs.readFileSync(path.join(__dirname,
     '../../testdata/miniprogram/golden/globe_root_0_record.bin'))
   try {

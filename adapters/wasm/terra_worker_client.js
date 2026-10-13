@@ -164,6 +164,11 @@ class TerrainWorkerClient {
   retryRecord(kind, key) { this.command('retryRecord', kind, key) }
   computeAtmosphere(options) { return this.call('computeAtmosphere', options) }
   sampleTerrain(u, v) { return this.call('sampleTerrain', u, v) }
+  beginHeightQuery(options) { return this.call('beginHeightQuery', options) }
+  stepHeightQuery(id, maximumWork) { return this.call('stepHeightQuery', id, maximumWork) }
+  submitHeightQueryRecord(id, kind, key, bytes) { return this.call('submitHeightQueryRecord', id, kind, key, bytes) }
+  heightQueryUnavailable(id, kind, key, failed) { return this.call('heightQueryUnavailable', id, kind, key, failed) }
+  endHeightQuery(id) { return this.call('endHeightQuery', id) }
   getCameraSnapshot() {
     return cameraSnapshot(this.manifest, Object.assign({}, this.camera, this.target), this.viewport)
   }

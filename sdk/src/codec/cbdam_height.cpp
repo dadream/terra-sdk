@@ -439,6 +439,20 @@ decode_status decode_cbdam_height_record(const std::uint8_t* data,
   return decode_status::ok;
 }
 
+decode_status decode_cbdam_height_record_patch(const std::uint8_t* data,
+                                               std::size_t size,
+                                               std::uint32_t dimension,
+                                               height_patch& output) {
+  output = height_patch();
+  if (!data || !dimension) return decode_status::invalid_argument;
+  if (size < 4U || read_le32(data) != size - 4U) return decode_status::invalid_record;
+  patch_header header;
+  const auto status = read_header(data + 4U, size - 4U, header);
+  if (status != decode_status::ok) return status;
+  if (header.rows != dimension || header.columns != dimension) return decode_status::unsupported_shape;
+  return decode_cbdam_height_patch(data + 4U, size - 4U, output);
+}
+
 const char* decode_status_message(decode_status status) {
   switch (status) {
     case decode_status::ok:

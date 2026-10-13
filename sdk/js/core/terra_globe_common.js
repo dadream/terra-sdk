@@ -244,11 +244,15 @@ function validateManifestBase(manifest) {
   invariant(manifest.endpoints && typeof manifest.endpoints.root === 'string' &&
     typeof manifest.endpoints.detail === 'string',
   'Manifest terrain endpoints are missing')
+  const maximumDataLevel = manifest.levels ? manifest.levels.maximum : 39
+  invariant(Number.isInteger(maximumDataLevel) && maximumDataLevel >= 0 && maximumDataLevel < 40,
+    'Manifest maximum terrain data level is invalid')
   return {
     datasetId: manifest.dataset_id,
     formatVersion: manifest.format_version,
     patchDimension: manifest.patch_dim,
     heightScale: manifest.height_scale,
+    maximumDataLevel,
     minimumU: minimum[0],
     minimumV: minimum[1],
     maximumU: maximum[0],
