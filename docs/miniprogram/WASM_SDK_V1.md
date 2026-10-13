@@ -56,6 +56,12 @@ Pausing explicitly cancels preparation. Callback errors also wait for producer
 acknowledgement; outstanding work cannot be refunded early. Worker v23 is rejected,
 and the replaced single-mesh preparation RPC is removed. Imagery-only partition
 operations and the Native per-mesh sampling primitive remain separate.
+Partition output production and GPU submission also have separate bounded lanes.
+While one upload awaits its receipt, CPU work may prepare one further window using
+the existing upload byte/object limits and admitted workspace. Independent ready
+mesh jobs share one submission fence. Inputs remain charged through completion or
+cancellation; only complete world/mesh footprints can publish. No extra memory
+pool or GPU queue is introduced, and C ABI22/Worker v24 remain unchanged.
 Repeated region vectors use a resource ID and transmitted revision. Metadata and
 complete snapshot membership are still sent; only changed numeric payloads need
 transfer and reconstruction. Cache membership is pruned to the producer's frame

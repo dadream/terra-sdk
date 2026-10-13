@@ -1,5 +1,30 @@
 # Terra SDK Architecture
 
+## Bounded partition preparation and upload pipeline (2026-10-13)
+
+Partition CPU preparation can continue while ready output or an earlier GPU
+submission is waiting. `partition_staging.js` derives the next preparation window
+from the existing upload byte/object limits. Known cell costs and a conservative
+object bound limit the next producer; shared group workspace and exact CPU/GPU
+output credit remain mandatory. A single oversized cell may progress alone.
+Queued work holds descriptors; only one CPU producer runs at a time. Submitted
+input keeps its ownership until its GPU receipt, independently of the next window.
+
+One upload pass stages multiple independent ready mesh jobs behind the same fence,
+subject to the common upload budget, stage fairness and deadline. The number of
+attempts cannot exceed the initial ready queue length, so synchronous retry cannot
+spin. Success,
+failure, partial upload, cancellation and source reset preserve each job's separate
+credit and input lifetime. Publication still requires the complete world/mesh
+footprint; CPU lookahead does not expose partial texture groups or surrender the
+old surface. This removes a one-mesh-per-receipt bottleneck without increasing
+memory pools or the number of submitted GPU batches. C ABI22/Worker v24 are unchanged.
+
+This does not yet share immutable GPU UV/index resources across meshes as the
+desktop representation does, nor jointly redistribute the scene's resource pools.
+Those are separate resource-identity and admission contracts, not consequences of
+batching upload commands.
+
 ## Bounded terrain UV preparation batches (2026-10-13)
 
 Worker v24 sends one ordered set of remaining mesh/cell costs for an immutable

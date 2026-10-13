@@ -7,6 +7,7 @@ const {imageryDraws} = require('./imagery_draws')
 const {PartitionGroups} = require('./partition_groups')
 const {MeshOutputPlan} = require('./mesh_output_plan')
 const {PartitionPublication} = require('./partition_publication')
+const {partitionStagingBudget} = require('./partition_staging')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
 const { bindReplacementPlan } = require('../../sdk/js/terrain/surface_replacement')
 const {drawSurface} = require('./surface_draw')
@@ -501,7 +502,7 @@ class TerraWebGlRenderer {
   }
 
   pumpPartitionRequests() {
-    if (this.partitionActive || this.partitionUploads.length || !this.partitionQueue.length || this.contextLost || this.paused) return
+    if (this.partitionActive || !this.partitionQueue.length || this.contextLost || this.paused) return
     // Elevate only the demanded cells. A handoff must not drag an unrelated
     // fine batch to the front merely because it shares the same terrain mesh.
     const prepared = (job, cell) => this.partitionGroups.rank(job.geometry.key, cell.key)
@@ -515,7 +516,8 @@ class TerraWebGlRenderer {
       return
     }
     const count = this.partitionGroups.count(job.geometry.key, job.cells, Math.min(8,
-      job.cells.filter(cell => cell.priority === job.cells[0].priority && prepared(job,cell) === prepared(job,job.cells[0])).length))
+      job.cells.filter(cell => cell.priority === job.cells[0].priority && prepared(job,cell) === prepared(job,job.cells[0])).length),
+    partitionStagingBudget(this.partitionUploads, this.options))
     if (!count) { this.partitionQueue.unshift(job); return }
     if (job.cells.length > count) {
       this.partitionQueue.push(Object.assign({}, job, { cells: job.cells.slice(count) }))
@@ -670,7 +672,12 @@ class TerraWebGlRenderer {
   }
 
   processPartitionUploads(deadline) {
-    while (this.partitionUploads.length && monotonicNow() < deadline) {
+    // Each ready job already owns its CPU/GPU credit. Stage independent jobs
+    // behind one fence, bounded by the shared upload budget and deadline. Limit
+    // attempts to the initial queue length so synchronous refusal cannot spin.
+    let stagedJobs = 0, stagedBytes = 0
+    for (let remaining = this.partitionUploads.length; remaining > 0 && this.partitionUploads.length &&
+        monotonicNow() < deadline; --remaining) {
       const job = this.partitionUploads.shift()
       if (job.generation !== this.partitionGeneration ||
           !this.geometry.values().includes(job.geometry)) { this.releasePartitionInput(job); continue }
@@ -700,7 +707,7 @@ class TerraWebGlRenderer {
         if (retry) job.output.returnOutput(allocation)
         else { this.partitionReservedBytes -= bytes; allocation.release() }
       }
-      this.stageResources('partition', {bytes, objects}, resources => {
+      const staged = this.stageResources('partition', {bytes, objects}, resources => {
         const uploaded = []
         for (const part of parts) {
           const byteSize = partitionByteSize(part)
@@ -758,9 +765,11 @@ class TerraWebGlRenderer {
         if (valid()) { release(true); this.partitionUploads.unshift(job) }
         else { release(); clear(); this.releasePartitionInput(job) }
       }, false)
-      // Keep one partition job admitted at a time until its byte charge commits.
-      break
+      if (!staged) break
+      ++stagedJobs; stagedBytes += bytes
     }
+    this.partitionUploadHighWaterJobs = Math.max(this.partitionUploadHighWaterJobs || 0, stagedJobs)
+    this.partitionUploadHighWaterBytes = Math.max(this.partitionUploadHighWaterBytes || 0, stagedBytes)
     this.partitionBudgetLimited = this.geometry.values().some(geometry =>
       this.geometryPinnedKeys.has(geometry.key) && geometry.partitionBlocked && geometry.partitionBlocked.size > 0)
     this.pumpPartitionRequests()

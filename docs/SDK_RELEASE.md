@@ -27,6 +27,43 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Partition production and upload pipeline (2026-10-13)
+
+CPU partition work can prepare the next bounded upload window while earlier
+ready output or a GPU receipt waits. Existing upload byte/object limits, group
+workspace and exact CPU/GPU reservations constrain this lookahead. Independent
+ready mesh jobs share an upload submission, subject to the shared deadline and
+stage fairness. Inputs remain owned until their own completion; failed uploads
+retain retry credit. Complete world/mesh footprints still gate publication.
+No memory pool or submitted GPU queue is enlarged. C ABI22/Worker v24 are unchanged.
+
+Contracts exercise independent byte/object limits, delayed receipts, separate
+jobs sharing a submission, unfunded-work rejection, retry and teardown. Restoring
+either old serial barrier fails its isolated counterexample. Desktop, service,
+Native/Wasm, source/distributed contracts and planar Web (26/26) pass, with zero
+compiler warnings. Core size is 561,014 bytes (advisory); Wasm is still 192,735
+bytes with SHA-256 `7e3e12935a989a5cbd3e0f1b4cf18a26cd3c32b392ecfa251134d7aa38ed4775`.
+
+Full Web still fails 218/220 at oblique imagery-target settlement. Flight settles
+in 3.166s at 1.19425px; roam in 3.614s at 1.14708px. Oblique prepares in 16.161s
+at 1.21660px, then times out at 30.011s with planned/displayed error 1.26249px.
+All 137 target images are ready and work is idle; terrain/texture limits remain.
+Each scenario has 18 movement samples without blank/missing imagery. Flight has
+4 publications/3 mesh changes, roam 2/1, oblique 0/0. Different intermediate cuts
+prevent causal timing comparisons and do not prove industrial continuity.
+
+The observed upload high-water is six jobs per pass and 102,864 bytes. At oblique
+movement 1.808s, an admitted 195-mesh candidate still waits for 155 queued cells
+(oldest 1.080s) and three ready jobs. Prepared view 125 trails desired 198;
+presented view remains 92. Whole-candidate atomic handoff and joint allocation
+still need work; memory feasibility alone cannot guarantee publication latency.
+Endpoint shared ownership is 83,508,974/92,274,688 bytes, with Native height
+26,306,280 bytes accounted separately. All 393 unique terrain requests have
+captures, including 32 absence responses. The 24 fixed heap samples complete;
+each lap peaks at 27,983,872 bytes. Evidence:
+`viewer_verify_output/partition_pipeline_20261013/`. Local 18766 is the sole
+deployment target. Overall release and P0–P4 remain incomplete.
+
 ## Bounded terrain UV batches, Worker v24 (2026-10-13)
 
 Terrain cost preparation sends one ordered batch of missing mesh/cell prices.

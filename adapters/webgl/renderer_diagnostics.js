@@ -153,6 +153,8 @@ function rendererStats(renderer, exactTimings) {
           Math.max(age, monotonicNow() - cell.queuedAt), n), 0),
         activeMs: renderer.partitionActive ? monotonicNow() - renderer.partitionActive.startedAt : 0,
         uploading: renderer.partitionUploads.length,
+        uploadHighWaterJobs: renderer.partitionUploadHighWaterJobs || 0,
+        uploadHighWaterBytes: renderer.partitionUploadHighWaterBytes || 0,
         group: renderer.partitionGroups.current ? {
           planning: !!renderer.partitionGroups.current.task,
           imageryPreparation: !!renderer.partitionGroups.current.future,

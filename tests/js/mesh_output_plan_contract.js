@@ -71,7 +71,11 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     r.requestPartitionSet(geometry, cells)
     const reserve = ledger.reserve
     ledger.reserve = () => assert.fail('UV production attempted a second admission')
-    try { r.pumpPartitionRequests(); await settle() } finally { ledger.reserve = reserve }
+    try {
+      for (let i = 0; i < 10 && geometry.partitions.size < 4; ++i) {
+        r.pumpPartitionRequests(); await settle(); r.processPartitionUploads(Infinity)
+      }
+    } finally { ledger.reserve = reserve }
     assert.strictEqual(prices.length, 1)
     r.processPartitionUploads(Infinity)
     assert.strictEqual(geometry.partitions.size, 4)

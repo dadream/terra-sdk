@@ -1963,7 +1963,7 @@ async function testPartitionPreparationDuringGpuWait() {
     assert(submission && submission.drawn)
     const uploads = () => gl.calls.filter(call => call.name === 'bufferData').length
     const before = uploads(), geometry = renderer.geometry.values()[0]
-    const cells = Array.from({length: 9}, (_,i) => ({key: 'prepared-' + i, bounds: {
+    const cells = Array.from({length: 9}, (_,i) => ({key: 'prepared-' + i, sourceUv: true, bounds: {
       minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}))
     renderer.requestPartitionSet(geometry, cells)
     for (let i = 0; i < 4; ++i) { renderer.render(false); await tick() }
@@ -2426,6 +2426,7 @@ async function testDependentMeshReclamation() {
 async function main() {
   require('./partition_publication_contract')()
   await require('./partition_demand_contract')({Renderer, FakeGl, FakeCanvas, stagePartitionJob, settle})
+  await require('./partition_pipeline_contract')({Renderer, FakeGl, FakeCanvas})
   await require('./surface_publication_contract')({Renderer, AsyncGl, FakeCanvas, frame, draw, publishFrame})
   require('./surface_commands_contract')()
   await require('./terrain_publication_cadence_contract')({Renderer:RawRenderer,AsyncGl,FakeCanvas,frame,settle})

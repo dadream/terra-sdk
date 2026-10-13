@@ -32,8 +32,11 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
     clock += 40; gl.complete(); renderer.render(false)
     await new Promise(resolve => setTimeout(resolve, 0))
   }
-  const until = async (predicate, message) => {
-    for (let i = 0; i < 80 && !predicate(); ++i) await tick()
+  const until = async (predicate, message, finish = () => false) => {
+    for (let i = 0; i < 80 && !predicate(); ++i) {
+      jobs.filter(finish).forEach(job => job.finish())
+      await tick()
+    }
     assert(predicate(), message)
   }
   let displays = 0
@@ -92,24 +95,22 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
     await until(() => !renderer.pendingSubmission && !renderer.renderRequested, 'Compatible plan refresh did not present')
     const start = displays
     assert.strictEqual(jobs[0].id, 101)
-    jobs[0].finish()
-    await until(() => jobs.length === 2 && !renderer.pendingSubmission, 'First mesh UV output did not complete')
+    await until(() => renderer.geometry.get('mesh:101').partitions.size > 0 && !renderer.pendingSubmission,
+      'First mesh UV output did not complete', job => job.id === 101)
     assert.strictEqual(displays, start, 'One mesh of an incomplete world group redrew unchanged terrain')
-    assert.strictEqual(jobs[1].id, 103)
-    jobs[1].finish()
-    await until(() => jobs.length === 3 && !renderer.pendingSubmission, 'Shared group did not complete')
+    await until(() => jobs.some(job => job.id === 102) && !renderer.pendingSubmission &&
+      !renderer.partitionUploads.length && !renderer.renderRequested,
+    'Shared group did not complete', job => job.id === 101 || job.id === 103)
     assert.strictEqual(displays, start + 1, 'A complete world group waited for an unrelated producer')
     assert(Array.from(renderer.presentation.cells.values()).some(s => s.cell.column < 2 && s.b.level === 1))
     assert(Array.from(renderer.presentation.cells.values()).filter(s => s.cell.column >= 2).every(s => s.b.level === 0),
       'An unfinished independent group started before its footprint was ready')
-    assert.strictEqual(jobs[2].id, 102)
     renderer.setCameraFrame(Object.assign(frame(), {cameraPosition: [11,20,30]}))
     await until(() => !renderer.pendingSubmission && !renderer.renderRequested,
       'An unfinished UV producer delayed camera presentation')
     assert.strictEqual(displays, start + 2, 'Camera input did not draw the intact old group immediately')
-    jobs[2].finish()
     await until(() => !renderer.partitionActive && !renderer.partitionUploads.length &&
-      !renderer.pendingSubmission && !renderer.renderRequested, 'Final world group did not publish')
+      !renderer.pendingSubmission && !renderer.renderRequested, 'Final world group did not publish', () => true)
     assert.strictEqual(displays, start + 3, 'The completed independent group did not cause exactly one display update')
     assert(Array.from(renderer.presentation.cells.values()).every(s => s.b.level === 1))
     assert.strictEqual(renderer.sourceUvPartitions, sourceUv)

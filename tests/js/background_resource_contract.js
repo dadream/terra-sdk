@@ -53,7 +53,7 @@ module.exports = async ({Renderer, AsyncGl, FakeCanvas, publishFrame, frame, dra
     assert(submitted && submitted.drawn && before > 0)
     assert.deepStrictEqual(receipts, [1])
     const geometry = renderer.geometry.values()[0], uploadsBefore = gl.calls.filter(c => c.name === 'bufferData').length
-    const cells = Array.from({length: 8}, (_, i) => ({key: 'clock-' + i,
+    const cells = Array.from({length: 8}, (_, i) => ({key: 'clock-' + i, sourceUv: true,
       bounds: {minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}))
     renderer.requestPartitionSet(geometry, cells)
     for (let i = 0; i < 4; ++i) await work()

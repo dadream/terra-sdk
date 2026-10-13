@@ -198,11 +198,18 @@ class PartitionGroups {
     return {plan, bytes, output}
   }
 
-  count(id, cells, maximum) {
-    if (this.rank(id, cells[0].key) === 2) return maximum
-    const group = this.current
-    let bytes = 0, count = 0
-    while (count < maximum && (bytes += group.pending.get(id + ':' + cells[count].key)) <= group.workspace.availableBytes) ++count
+  count(id, cells, maximum, staging) {
+    const mesh = this.rank(id, cells[0].key) === 2 && this.renderer.meshOutputPlan
+    const group = mesh || this.current
+    let bytes = 0, objects = 0, count = 0
+    while (count < maximum) {
+      const cell = cells[count], size = group.pending.get(id + ':' + cell.key)
+      bytes += size
+      objects += size ? cell.sourceUv ? 1 : 3 : 0
+      if (!mesh && bytes > group.workspace.availableBytes ||
+          staging && !staging.fits(bytes, objects, count === 0)) break
+      ++count
+    }
     return count
   }
 
