@@ -10,6 +10,7 @@ async function main() {
   const wasmPath = process.argv[2]
   assert(wasmPath, 'A Wasm build path is required')
   const module = await loader.instantiateTerraWasmBytes(fs.readFileSync(wasmPath))
+  await require('./terrain_wait_contract')(fs.readFileSync(wasmPath))
   await require('./terrain_capacity_recovery_contract')(module)
   const abi = new TerraAbi(module)
   const root = fs.readFileSync(path.join(__dirname,

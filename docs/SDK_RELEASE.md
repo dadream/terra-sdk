@@ -27,6 +27,35 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Terrain I/O parking across preparation (2026-10-13)
+
+Terrain continuations now describe interrupted runnable work, not elapsed time
+alone. A completed I/O-wait decision survives preparing the same model with
+zero topology credit. Its missing demand and non-converged precision remain
+visible, and camera, record or admission changes wake the model. A cut with new
+topology still receives its final convergence pass before reuse.
+
+The first timing-only repair still failed full Web at 121/122. A bounded offline
+diagnostic then captured alternating 32-change advancement (no changes, no
+continuation) and zero-change preparation (no changes, continuation). A reduced
+55-key fixture reproduces this without a clock limit using existing record
+bytes. Actual Wasm checks cover preparation, retained missing demand, data
+wakeup, clock interruption, coarsening recovery and cached-view convergence;
+the previous package fails the new frozen-frontier check. No diagnostic probe
+is part of the distributed modules. C ABI20 and Worker v19 are unchanged.
+
+Final desktop/native/Wasm and source/distributed checks pass without compiler
+warnings. The core is 548,512 bytes (advisory); Wasm is 189,988 bytes. Full Web
+reaches 211/212, completing all 24 fixed warmup/replay samples with matching
+mesh worksets and equal measured-lap heap peaks of 27,394,048 bytes. This is
+evidence for that workload, not all-device or long-duration acceptance.
+Offline flight prepares in 3.217s and settles imagery at 1.2250px in 11.113s,
+with 18 motion samples and no sampled blank/missing imagery; terrain remains
+budget-limited. Oblique preparation fails at 30.109s before motion, displaying
+22.4082px against a 13.9831px plan, with terrain/texture/source limitations.
+Subsequent roaming does not run. Overall release remains failed. Final records:
+`viewer_verify_output/terrain_wait_20261013/web_final`.
+
 ## Bounded Visibility Dependency Proofs (2026-10-13)
 
 The browser observer can supplement its fast block test with a portable,

@@ -201,6 +201,8 @@ typedef struct terra_update_state_v2 {
   uint64_t maximum_mesh_bytes; /* limit used to prepare this candidate/model */
   uint32_t priority_update_count;
   uint32_t pending_priority_update_count;
+  /* Interrupted runnable work needs another slice. Waiting for terrain I/O
+   * alone is not budget exhaustion, even if producing the cut was slow. */
   uint32_t budget_exhausted;
   /* Actual splits/coarsenings in this step, including dependency work whose
    * priority scan has not yet produced a new visible cut. */

@@ -47,6 +47,8 @@ struct lod_cut {
   std::size_t change_count = 0U;
   std::size_t priority_update_count = 0U;
   std::size_t pending_priority_update_count = 0U;
+  // Another bounded slice can resume interrupted work; waiting for records
+  // alone does not exhaust a work budget, even if cut construction was slow.
   bool budget_exhausted = false;
   bool limited_by_capacity = false;
   float requested_threshold = 0.0F;

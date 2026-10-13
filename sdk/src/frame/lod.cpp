@@ -1470,11 +1470,14 @@ struct cylindrical_lod_controller::implementation {
       cut.node_count = node_count;
       return cut;
     };
-    if (!resources_changed && !capacity_changed && published_cut.converged &&
+    if (!resources_changed && !capacity_changed && published_cut.change_count == 0U &&
+        !published_cut.budget_exhausted &&
         !scanning_priorities && dirty_nodes.empty()) {
-      // A capacity-limited cut is stable until camera, data or admission changes.
-      // Preserve its limitation and pending demand instead of retrying every
-      // blocked refinement on each unchanged turn.
+      // A settled or I/O-blocked cut is stable until camera, data or admission
+      // changes. Preparing it with zero topology credit must not turn waiting
+      // dependency candidates back into runnable work. Keep unmet demand and
+      // its non-converged state without reclassifying it as budget exhaustion.
+      // A cut that just changed topology still needs its final convergence pass.
       auto cached = published_cut;
       cached.change_count = 0U;
       cached.priority_update_count = priority_updates;
@@ -1516,6 +1519,7 @@ struct cylindrical_lod_controller::implementation {
     }
     std::vector<candidate> blocked;
     bool reclaimed_for_refinement = false;
+    bool refinement_interrupted = false;
     while (!coarsening_only && !ready_refinements.empty() &&
            changes < budget.maximum_change_count && !clock.expired()) {
       const candidate next = *ready_refinements.begin();
@@ -1525,6 +1529,9 @@ struct cylindrical_lod_controller::implementation {
                   budget.maximum_change_count, clock, {next.level, next.id},
                   path, reclaimed_for_refinement)) {
         blocked.push_back(next);
+        // A recursive dependency can yield after removing its requesting
+        // candidate. Preserve that continuation separately from data waits.
+        refinement_interrupted = changes >= budget.maximum_change_count || clock.expired();
       }
       if (!flush_priorities(view, budget, clock, priority_updates)) {
         // Readiness entries remain reusable while the last complete cut is
@@ -1536,6 +1543,18 @@ struct cylindrical_lod_controller::implementation {
       }
       if (reclaimed_for_refinement) break;
     }
+    // Only unfinished runnable work requests another slice. In particular,
+    // generating the complete cut below can itself overrun the clock while
+    // every refinement is waiting for records. Retrying that identical cut
+    // cannot make progress; record arrival will dirty its priorities instead.
+    // Inspect the queues before restoring attempted, blocked refinements.
+    const bool topology_pending = !ready_coarsenings.empty() ||
+        (!coarsening_only && !ready_refinements.empty()) ||
+        (!reclaimable_coarsenings.empty() &&
+         (node_count > admission_node_count ||
+          (visible_fragment_capacity && admitted_visible_fragments > visible_fragment_capacity) ||
+          (split_capacity && admitted_splits > split_capacity)));
+    const bool work_interrupted = topology_pending || refinement_interrupted || reclaimed_for_refinement;
     for (const candidate& waiting : blocked) {
       const resource_key key(waiting.level, waiting.id);
       const auto state = levels[waiting.level].find(waiting.id);
@@ -1554,11 +1573,8 @@ struct cylindrical_lod_controller::implementation {
     published_cut.feasible_threshold = threshold;
     published_cut.limited_by_capacity = admission_limited;
     published_cut.node_count = node_count;
-    if (admission_limited && changes == 0U && !clock.expired()) published_cut.converged = true;
-    published_cut.budget_exhausted = clock.expired() || reclaimed_for_refinement ||
-        ((!ready_coarsenings.empty() || (!coarsening_only && !ready_refinements.empty()) ||
-          (visible_fragment_capacity && admitted_visible_fragments > visible_fragment_capacity)) &&
-         changes >= budget.maximum_change_count);
+    if (admission_limited && changes == 0U && !work_interrupted) published_cut.converged = true;
+    published_cut.budget_exhausted = work_interrupted;
     if (published_cut.budget_exhausted) {
       published_cut.converged = false;
     }

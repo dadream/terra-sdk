@@ -6753,3 +6753,32 @@ footprint. Final offline Web also exposes a terrain continuation loop during
 available-workset warmup (frozen input, exhausted budget, no pending priority or
 mesh groups). These remaining dependencies and the full validation results are
 recorded in the current productization and release guides.
+
+## Terrain continuation follows runnable work (2026-10-13)
+
+`lod_cut::budget_exhausted` requests another bounded work slice; it is not a
+report that the last call took longer than its time allowance. The controller
+records unfinished coarsening/refinement and interrupted recursive dependencies
+before restoring attempted, blocked candidates and building the complete cut.
+Cut construction alone cannot create a continuation. Pending priority/height
+work retains its existing continuation, and record arrival still invalidates
+the affected priorities. This preserves the runtime's event-driven I/O wait
+without changing the C ABI layout, update allowances or requested precision.
+
+The confirmed idle cut is retained even when its precision is not converged
+because data is missing. Otherwise a zero-topology-credit preparation after a
+completed background step reclassifies waiting neighbour dependencies as
+budget exhaustion. Reuse requires unchanged camera, resource and admission
+revisions, no pending priorities, and a preceding step without topology changes;
+a newly changed cut still receives its final convergence pass. A 55-record-key
+fixture reduced from the failing frozen Web view exercises the alternating
+advance/prepare path without a clock limit and checks wakeup on record arrival.
+
+The old unconditional final clock check could continuously regenerate the same
+cut while waiting for records. A controlled clock import reproduces that failure
+in the actual Wasm engine, verifies parking with missing root and detail records,
+and checks both a genuinely interrupted scan and refinement after data arrival.
+Desktop `terrain_model_thread::run()` also distinguishes available fetcher data
+when yielding, but remains a background loop; the SDK uses host event wakeups.
+This fix does not bound the cost of cut construction itself or close the separate
+imagery visibility/publication and whole-scene budget dependencies.
