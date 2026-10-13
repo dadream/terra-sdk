@@ -1947,7 +1947,8 @@ class TerraGlobeRuntime {
             const data = response.data
             const body = typeof data === 'string' ? data : (data instanceof ArrayBuffer
               ? String.fromCharCode(...new Uint8Array(data).subarray(0, 4096)) : data)
-            error.noData = (typeof body === 'string' ? JSON.parse(body) : body).code === 'patch_not_found'
+            const problem = typeof body === 'string' ? JSON.parse(body) : body
+            error.noData = problem && problem.error && problem.error.code === 'patch_not_found'
           } catch (_) { /* Unrecognized responses remain failures. */ }
         }
         throw error

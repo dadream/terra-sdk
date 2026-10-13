@@ -1436,19 +1436,36 @@ function testPanProjectionAndClearance() {
 }
 
 async function testConfirmedNoData() {
-  const abi = new FakeAbi(), absent = []
-  const detail = { kind: runtimeModule.REQUEST_DETAIL, key: recordRequest.key }
-  abi.getRequests = () => absent.length ? [] : [detail]
-  abi.noDataRecord = key => { absent.push(key) }
-  const result = await createRuntime({abi, request() {
-    const json = Buffer.from(JSON.stringify({code: 'patch_not_found'}))
-    return {promise: Promise.resolve({statusCode: 404, data: json.buffer.slice(json.byteOffset, json.byteOffset + json.byteLength), header: {}}), abort() {}}
-  }})
-  await settle(6)
-  assert.strictEqual(absent.length, 1)
-  assert.strictEqual(abi.failures.length, 0)
-  assert.strictEqual(result.runtime.state().terrain.failedRequestCount, 0)
-  result.runtime.destroy()
+  // The terrain service problem() response nests its code under error. Keep
+  // the wire envelope here: a flattened mock hid a real integration failure.
+  const problem = '{"error":{"code":"patch_not_found","message":"detail patch was not found"}}\n'
+  const bytes = Buffer.from(problem)
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  const detail = runtimeModule.REQUEST_DETAIL
+  for (const [kind, statusCode, data, confirmed] of [
+    [detail, 404, buffer, true], [detail, 404, problem, true],
+    [detail, 404, JSON.parse(problem), true],
+    [detail, 404, '{"code":"patch_not_found"}', false],
+    [detail, 404, '{"error":{"code":"dataset_not_found"}}', false],
+    [detail, 404, '<html>Not found</html>', false],
+    [detail, 500, problem, false], [runtimeModule.REQUEST_ROOT, 404, problem, false]
+  ]) {
+    const abi = new FakeAbi(), absent = []
+    abi.getRequests = () => absent.length || abi.failures.length ? [] : [{kind, key: recordRequest.key}]
+    abi.noDataRecord = key => { absent.push(key) }
+    let requests = 0
+    const result = await createRuntime({abi, maximumTerrainRetries: 0, request() {
+      ++requests
+      return {promise: Promise.resolve({statusCode, data, header: {}}), abort() {}}
+    }})
+    try {
+      await settle(6)
+      assert.strictEqual(absent.length, confirmed ? 1 : 0, `Unexpected no-data classification for ${kind}/${statusCode}`)
+      assert.strictEqual(abi.failures.length, confirmed ? 0 : 1)
+      assert.strictEqual(result.runtime.state().terrain.failedRequestCount, confirmed ? 0 : 1)
+      assert.strictEqual(requests, 1, 'An authoritative absent detail was requested again')
+    } finally { result.runtime.destroy() }
+  }
 }
 
 async function testImageryContinuationSurvivesAdmissionChanges() {

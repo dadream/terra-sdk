@@ -52,6 +52,21 @@ Patch coordinates are strict decimal integers inside the CBDAM grid range
 malformed paths or keys return `400`; unsupported methods return `405`.
 Errors use `application/problem+json` and never expose repository paths.
 
+The problem envelope nests the machine-readable code under `error`:
+
+```json
+{"error":{"code":"patch_not_found","message":"detail patch was not found"}}
+```
+
+For a detail request, HTTP 404 with `error.code === "patch_not_found"` confirms
+that the repository has no residual for that key. The SDK passes this fact to
+`terra_no_data_record`; CBDAM can refine the retained parent using zero residual
+while keeping the parent's data level and sample spacing. This does not set
+terrain height to zero or invent a finer elevation measurement. Root requests,
+other problem codes, malformed bodies and other HTTP statuses remain failures.
+The transport may deliver the body as an ArrayBuffer, JSON text or parsed object;
+clients must preserve this envelope when adapting the service.
+
 The manifest contains:
 
 - schema and repository format version;

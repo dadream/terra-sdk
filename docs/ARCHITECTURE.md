@@ -6815,3 +6815,21 @@ Three isolated bypass mutations fail. Full Web reaches an idle but still limited
 16.5127px oblique cut; live Tianditu still times out with changing terrain and no
 completed proof. These remain failed application checks, recorded in the release
 and productization guides; no quality or deadline threshold was relaxed.
+
+## Absent detail is a service fact (2026-10-13)
+
+The terrain service serializes problems as `{"error":{"code":...,"message":...}}`.
+The SDK had checked a top-level `code` when handling detail HTTP 404, and its
+mock used the same incorrect shape. Consequently real `patch_not_found` replies
+entered failure suppression instead of the existing confirmed-absence path.
+A bounded capture contains 57 such replies; their envelope matches the current
+C++ service. The client now reads `error.code` for ArrayBuffer, text and object
+responses. Root failures, unknown/malformed problems and other statuses cannot
+authorize absent-detail refinement.
+
+`terra_no_data_record` records authoritative absence separately from a transport
+failure. CBDAM uses zero residual with inherited height data and preserves the
+parent's data level and spacing. Existing sparse-terrain contracts exercise that
+native behavior; the new service and client checks close the wire-format gap.
+The former client fails the actual-envelope regression. This correction does
+not imply that every oblique view fits its resource or source precision limits.

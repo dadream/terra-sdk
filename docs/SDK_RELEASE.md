@@ -27,6 +27,45 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Terrain problem envelope and feasibility diagnosis (2026-10-13)
+
+Detail HTTP 404 now reads the service's `error.code`, rather than a flattened
+mock-only `code`. Only `patch_not_found` authorizes `terra_no_data_record`;
+ArrayBuffer, text and object transports share that contract. Other statuses,
+root requests, unrelated problems and malformed bodies remain failures. The
+service contract freezes the emitted envelope; the former SDK fails the new
+client test. Confirmed absence uses inherited CBDAM height data with zero
+residual and retains the actual data level/spacing, not zero terrain height.
+
+The bounded service capture contains 531 records/responses (901,143 bytes),
+including 57 nested `patch_not_found` replies. Local deployed Tianditu now records
+21 confirmed absent details and zero failed requests. Oblique preparation still
+times out at 30.016s with terrain, UV and GPU work pending, 204 missing targets,
+300 fallback draws and no missing imagery. Actual display error is not available.
+This verifies classification, not overall convergence or a causal speedup.
+
+Desktop/service/native/Wasm and source/distributed contracts pass without
+compiler warnings. Core size is 548,598 bytes, advisory; Wasm remains 189,988
+bytes, C ABI20 and Worker v19 unchanged. Full Web remains 211/212, with all 24
+fixed replay samples, matching measured worksets and equal 27,656,192-byte heap
+peaks. Offline flight prepares in 3.243s and settles imagery at 1.2436px in 9.716s;
+17 motion samples have no blank/missing imagery, with terrain still limited.
+Oblique preparation fails at 30.010s with idle work but a 16.5127px cut; later
+roaming does not run. The overall release gate remains failed.
+
+Fixed-input planning isolates additional limits: the real captured view needs
+392 target images to reach 1.2485px under the current conservative measurements,
+already 137,013,408 resident bytes before support/workspace. That is a planner
+cost, not a lower bound on an optimal visible working set. A separate offline
+snapshot remains at 8.9667px with a level-17 source even after its texture-count
+limit stops binding. The Web fixture repeats a specific key's residual at
+unrelated fine levels, creating steep demand. The replay relaxes draw count and
+does not perform UV/GPU admission. A real-record exploration had 11 snapshot
+misses and is not accepted navigation evidence. Preserve the current failed
+gate while closing a coherent hierarchy/trajectory fixture and whole-scene
+feasibility; do not merely raise capacity or weaken the target/deadline.
+Evidence is under `viewer_verify_output/scene_feasibility_20261013/`.
+
 ## Coverage proof before partition publication (2026-10-13)
 
 For an unchanged view and immutable terrain, UV adoption now waits for bounded

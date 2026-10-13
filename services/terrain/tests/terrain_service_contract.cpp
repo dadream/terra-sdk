@@ -254,10 +254,12 @@ int main(int argc, char** argv) {
                     "/terra/v1/datasets/ps-1k/roots/-268435456/0/268435456")
                 .status == 404,
             "detail record leaked through the root endpoint");
-    require(request(service, "GET",
-                    "/terra/v1/datasets/ps-1k/patches/123/456/789")
-                .status == 404,
-            "missing patch did not return 404");
+    const auto missing_patch = request(service, "GET",
+        "/terra/v1/datasets/ps-1k/patches/123/456/789");
+    require(missing_patch.status == 404 && text(missing_patch) ==
+                "{\"error\":{\"code\":\"patch_not_found\","
+                "\"message\":\"detail patch was not found\"}}\n",
+            "missing patch problem envelope changed");
     require(request(service, "GET",
                     "/terra/v1/datasets/unknown/manifest")
                 .status == 404,
