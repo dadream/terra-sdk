@@ -27,6 +27,55 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Height-query receipt race and network replay (2026-10-14)
+
+Rendering can populate a requested CBDAM record while independent height I/O is
+still pending. Native cache reuse previously made the late response look like
+RESOURCE_LIMIT, repeatedly restarting camera ground queries. Exact consumed
+kind/level/key receipts now succeed without decoding or changing precision;
+unknown inputs return NOT_FOUND and released IDs remain invalid. The bounded
+receipt ledger stays in the existing query metadata reserve until release.
+C ABI25/Worker v28 layouts, terrain/imagery models and resource budgets remain.
+
+The new keyed offline network replay covers 40–250ms latency, transient 503s,
+out-of-order delivery, 4096-byte PNG chunks, actual stream/decode/upload and
+teardown cancellation. It uses the verified CBDAM catalogue and three existing
+3-second trajectories. It proves SDK request lifecycle behavior, not Internet
+bandwidth, provider imagery continuity, long-duration stability or device FPS.
+
+Preserved failures in `viewer_verify_output/network_navigation_20261014/`:
+`focused_ready/` reproduces the ground-demand restart; `race-before.log` proves
+the direct receipt race. Offline reconstruction at the affected coordinate
+peaks at 385,876 bytes under the unchanged 2MiB query limit. `race_fixed/` finishes
+ground work but records an oblique imagery target timeout: 139 planned textures
+fit the default budget at 1.35639px, above the requested 1.25px. Network lifecycle
+acceptance distinguishes this stable capacity limitation from target precision;
+the original strict failure remains attached, and the prior strict Web checks
+are unchanged. No timeout, SSE or resource limit was increased.
+
+Baseline, 29 SDK tests, installed consumers, Wasm/Worker, source/exact-package
+contracts, full release packaging, Web 250/250 and planar Web 26/26 passed with
+zero compiler warnings. Core size is 620,899 bytes (advisory); Wasm is 209,225
+bytes, with reproducible SHA256
+`788669876181152ad9ca47ae0cb53307f4d8e0cced6aaf557d380d47bc0298d6`.
+
+The harness duration now includes the added network stage. A follow-up Web run
+stopped on the runner's 20-second Runtime.evaluate timeout without a terminal
+DOM (`web_final_clock/`); no SDK cause could be established. One bounded
+phase/heap diagnostic with unchanged command/scenario deadlines completed all
+250 checks in 176.329 seconds (`clock_diagnostic/`). This does not explain away
+the earlier interruption. Its ordinary oblique preparation/settlement took
+11.410/6.402s with 1.24132px error. Network flight/oblique/roam had 29/28/29
+samples, zero blank/missing samples and 5/5/21 mesh changes. The oblique endpoint
+remained capacity-limited at 1.35326px; its strict 30s failure stays in the report.
+All 8 terrain and 31 imagery 503 faults recovered, 421 responses were reordered,
+and teardown left zero jobs/timers before helper cleanup. No fixture keys were
+missing. Rapid zoom recovered in 341ms (8→2, 0.75206px); all three heap-lap peaks
+were 28,573,696 bytes. These are software-GL observations, not latency guarantees.
+Deploy only to local port18766. Full P0–P4, live-provider continuity, weak-network
+long runs, default-budget oblique precision and physical-device acceptance remain
+open; the isolated browser-control interruption also remains unexplained.
+
 ## Demand-driven measurement domains (2026-10-13)
 
 Persistent 4×4 mesh summaries and initial coverage remain unchanged. Projection

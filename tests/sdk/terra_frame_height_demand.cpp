@@ -256,16 +256,24 @@ void verify_session() {
   const auto plan = finish(request, 3U);
   const auto reference = full_hierarchy(true, 8U, 5U);
   frame::height_session session;
+  std::vector<frame::height_session_request> receipts;
   std::set<key> absent_records, downloaded;
   const auto run = [&](bool absent, bool failure) {
     downloaded.clear();
     expect(session.begin(request, 0.015625, 2U * 1024U * 1024U) == frame::height_session_state::planning,
         "independent session did not start");
+    for (const auto& r : receipts)
+      expect(session.input_state(r) == frame::height_input_state::unknown, "new query retained old receipts");
+    receipts.clear();
     for (std::size_t turn = 0; turn < 10000U; ++turn) {
       session.step(3U);
       expect(session.payload_bytes() <= session.maximum_bytes() && session.peak_bytes() <= session.maximum_bytes(),
           "query exceeded admitted payload/workspace");
-      if (session.state() >= frame::height_session_state::ready) return;
+      if (session.state() >= frame::height_session_state::ready) {
+        for (const auto& r : receipts)
+          expect(session.input_state(r) == frame::height_input_state::consumed, "completion lost receipt identity");
+        return;
+      }
       if (session.state() != frame::height_session_state::waiting) continue;
       const auto before = session.payload_bytes();
       expect(session.step(1000U) == frame::height_session_state::waiting && session.payload_bytes() == before,
@@ -274,6 +282,7 @@ void verify_session() {
       expect(!pending.empty() && pending.size() <= frame::height_session::maximum_requests, "unbounded query frontier");
       std::reverse(pending.begin(), pending.end());
       for (const auto& r : pending) {
+        expect(session.input_state(r) == frame::height_input_state::pending, "missing pending input identity");
         if (!r.root && ((absent && r.level >= 2U) || absent_records.count({r.level, r.id})))
           expect(session.unavailable(r, failure), "absence was not accepted");
         else {
@@ -283,6 +292,8 @@ void verify_session() {
           expect(session.submit(r, std::move(data)), "query rejected requested record");
           expect(!session.can_decode(r), "duplicate submission remained requested");
         }
+        expect(session.input_state(r) == frame::height_input_state::consumed, "consumed input remained unknown");
+        receipts.push_back(r);
       }
     }
     throw std::runtime_error("query did not finish");

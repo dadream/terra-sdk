@@ -32,7 +32,7 @@ struct height_session::implementation {
   height_session_sample result;
   height_session_region region;
   std::vector<node_state> nodes;
-  std::vector<height_session_request> pending;
+  std::vector<height_session_request> pending, consumed;
   core::vector3d point{{0, 0, 0}};
   double scale = 1.0;
   std::size_t maximum = 0U, peak = 0U, cursor = 0U;
@@ -70,6 +70,7 @@ struct height_session::implementation {
     return nodes.size();
   }
   void remove(const height_session_request& value) {
+    consumed.push_back(value);
     pending.erase(std::remove_if(pending.begin(), pending.end(),
         [&](const height_session_request& p) { return same(p, value); }), pending.end());
     status = height_session_state::working; cursor = 0U;
@@ -223,6 +224,10 @@ height_session_state height_session::step(std::size_t maximum_work) {
           s.result.reasons = height_capacity; s.status = height_session_state::failed; continue;
         }
         s.nodes.resize(plan.nodes.size());
+        // Each planned node consumes at most one root and one detail input.
+        // This bounded identity ledger belongs to the metadata reservation and
+        // remains alive after payload reconstruction completes.
+        s.consumed.reserve(2U * plan.nodes.size());
         for (std::size_t i = 0U; i < plan.nodes.size(); ++i) for (std::size_t f = 0U; f < 2U; ++f) {
           const auto& parent = plan.nodes[i].parents[f];
           if (parent.index != no_height_parent)
@@ -236,6 +241,13 @@ height_session_state height_session::step(std::size_t maximum_work) {
     } else s.process();
   }
   return s.status;
+}
+height_input_state height_session::input_state(const height_session_request& request) const {
+  const auto& s = *implementation_;
+  if (std::any_of(s.consumed.begin(), s.consumed.end(), [&](const height_session_request& r) {
+    return same(r, request);
+  })) return height_input_state::consumed;
+  return s.find(request) != s.nodes.size() ? height_input_state::pending : height_input_state::unknown;
 }
 bool height_session::can_decode(const height_session_request& request) const {
   const auto& s = *implementation_;

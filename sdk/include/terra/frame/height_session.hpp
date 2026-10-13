@@ -11,6 +11,7 @@ namespace frame {
 enum class height_session_state : std::uint32_t {
   idle, planning, working, waiting, ready, limited, unavailable, failed
 };
+enum class height_input_state { unknown, pending, consumed };
 enum height_session_reason : std::uint32_t {
   height_no_data = 1U, height_request_failed = 2U,
   height_level_limit = 4U, height_capacity = 8U, height_invalid = 16U
@@ -49,6 +50,9 @@ class height_session {
   height_session_state begin(const height_demand_request& request,
                              double height_scale, std::size_t maximum_bytes);
   height_session_state step(std::size_t maximum_work);
+  // Exact receipt identity survives completion until clear/end. A caller can
+  // acknowledge consumed inputs without decoding or changing the first result.
+  height_input_state input_state(const height_session_request& request) const;
   // Submission is accepted only for an outstanding exact request. The caller
   // must use can_decode before allocating a decoded record.
   bool can_decode(const height_session_request& request) const;

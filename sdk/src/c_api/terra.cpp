@@ -3015,8 +3015,12 @@ terra_status terra_submit_height_query_record(terra_context* context, std::uint3
       !valid_record_kind(kind) || !data || !size)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "stale or invalid height query record");
   const terra::frame::height_session_request request{key->level, {{key->i, key->j, key->k}}, kind == TERRA_REQUEST_ROOT};
+  const auto input = context->height_query->input_state(request);
+  if (input == terra::frame::height_input_state::consumed) return succeed(context);
+  if (input != terra::frame::height_input_state::pending)
+    return fail(context, TERRA_STATUS_NOT_FOUND, "height query record is not requested");
   if (!context->height_query->can_decode(request))
-    return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "height query record is not requested or exceeds its credit");
+    return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "height query record exceeds its credit");
   const auto dimension = context->manifest.patch_dimension + (request.root ? 1U : 0U);
   if (size > std::size_t(dimension) * dimension * 16U + 4096U)
     return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "height query encoded record exceeds ingress credit");
@@ -3036,6 +3040,8 @@ terra_status terra_height_query_unavailable(terra_context* context, std::uint32_
   if (!valid_height_query(context, id) || !key || !valid_key(*key) || !valid_record_kind(kind) || failed > 1U)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "stale height query failure");
   const terra::frame::height_session_request request{key->level, {{key->i, key->j, key->k}}, kind == TERRA_REQUEST_ROOT};
+  if (context->height_query->input_state(request) == terra::frame::height_input_state::consumed)
+    return succeed(context);
   if (!context->height_query->unavailable(request, failed != 0U))
     return fail(context, TERRA_STATUS_NOT_FOUND, "height query failure is not requested");
   return succeed(context);

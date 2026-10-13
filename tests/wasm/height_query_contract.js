@@ -115,6 +115,66 @@ module.exports = async function verify(abi, worker = false) {
   first = await abi.beginHeightQuery(options)
   await abi.loadManifest(manifest)
   await assert.rejects(async () => abi.stepHeightQuery(first.id, 1), cause => cause.status === 1)
-  console.log((worker ? 'Worker' : 'Wasm') + ' independent CBDAM height query, absence, shape and stale-ID isolation passed')
+
+  // Rendering can satisfy a query from its cache while the query's own I/O is
+  // still in flight. A late response must acknowledge that exact input without
+  // restarting the query, allocating another record, or replacing its result.
+  first = await abi.beginHeightQuery(options)
+  await abi.setViewport(640, 360, Math.PI / 4)
+  await abi.setGlobeTarget(options.u, options.v)
+  await abi.setCamera({distance: 510240, tiltRadians: 0, yawRadians: 0})
+  let lastReceipt, raceResult, kinds = new Set(), cacheKinds = new Set()
+  const equalRequest = (a, b) => a.kind === b.kind && JSON.stringify(a.key) === JSON.stringify(b.key)
+  const duplicate = async request => {
+    const before = await abi.stepHeightQuery(first.id, 0)
+    await abi.submitHeightQueryRecord(first.id, request.kind, request.key, new Uint8Array([255]))
+    await abi.heightQueryUnavailable(first.id, request.kind, request.key, true)
+    await abi.heightQueryUnavailable(first.id, request.kind, request.key, false)
+    assert.deepStrictEqual(await abi.stepHeightQuery(first.id, 0), before,
+      'Late receipt decoded data, changed precision, or mutated the query')
+  }
+  try {
+    for (let i = 0; i < 10000; ++i) {
+      raceResult = await abi.stepHeightQuery(first.id, 32)
+      if (raceResult.state >= 4) break
+      if (raceResult.state !== 3) continue
+      const held = raceResult.requests
+      const advancement = await abi.advanceTerrain(0.001,
+        {maximumChangeCount: 4, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0})
+      const renderRequests = worker ? advancement.requests : abi.getRequests()
+      for (const request of held) {
+        const bytes = request.kind === 1 ? root : detail
+        if (renderRequests.some(r => equalRequest(r, request))) {
+          await abi.submitRecord(request.kind, request.key, bytes)
+          cacheKinds.add(request.kind)
+        } else await abi.submitHeightQueryRecord(first.id, request.kind, request.key, bytes)
+        kinds.add(request.kind)
+      }
+      let consumed = false
+      for (let j = 0; j < 10000; ++j) {
+        const state = await abi.stepHeightQuery(first.id, 32)
+        if (!held.some(r => state.requests.some(p => equalRequest(r, p)))) { consumed = true; break }
+      }
+      assert(consumed, 'Rendering cache did not satisfy outstanding height inputs')
+      for (const request of held) await duplicate(request)
+      lastReceipt = held[held.length - 1]
+    }
+    assert.deepStrictEqual(Object.assign({}, raceResult.sample, {revision: 0}),
+      Object.assign({}, fine.result.sample, {revision: 0}))
+    assert.strictEqual(raceResult.reasons, fine.result.reasons)
+    assert(raceResult.peakBytes <= raceResult.maximumBytes)
+    assert(kinds.has(1) && kinds.has(2), 'Race regression must exercise root and detail inputs')
+    assert(cacheKinds.has(1) && cacheKinds.has(2), 'Race regression must reuse rendering root and detail records')
+    await duplicate(lastReceipt) // Completed query, before its release receipt.
+    const unknown = Object.assign({}, lastReceipt.key, {level: 39})
+    await assert.rejects(async () => abi.submitHeightQueryRecord(first.id, 2, unknown, detail),
+      cause => cause.status === 7, 'Never-requested input was accepted or misreported as capacity')
+    await assert.rejects(async () => abi.heightQueryUnavailable(first.id, 2, unknown, true),
+      cause => cause.status === 7)
+  } finally { await abi.endHeightQuery(first.id) }
+  await assert.rejects(async () => abi.submitHeightQueryRecord(first.id, lastReceipt.kind, lastReceipt.key, root),
+    cause => cause.status === 1, 'Released query accepted an old receipt')
+  await abi.loadManifest(manifest)
+  console.log((worker ? 'Worker' : 'Wasm') + ' independent CBDAM height query, cache/I/O race and stale-ID isolation passed')
   return fine.result.sample
 }

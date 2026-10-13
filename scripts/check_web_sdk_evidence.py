@@ -128,6 +128,44 @@ def main():
     ):
         raise SystemExit("Web SDK report contains a failed or empty check set")
 
+    network = report.get("networkNavigation", {})
+    if network.get("schema") != "terra.network-navigation.v1" or not network.get("passed"):
+        raise SystemExit("Network navigation evidence is missing or failed")
+    scenarios = network.get("scenarios", [])
+    if [item.get("scenario") for item in scenarios] != ["flight", "oblique", "roam"]:
+        raise SystemExit("Network navigation scenario set is incomplete")
+    for item in scenarios:
+        settlement = item.get("settlement", {})
+        quality = settlement.get("final", {}).get("quality", {})
+        outcome = item.get("networkOutcome")
+        target = (outcome == "target-met" and settlement.get("status") == "stable"
+                  and quality.get("targetMet"))
+        limited = (outcome == "capacity-limited" and item.get("status") == "failed"
+                   and item.get("failedPhase") == "settlement" and settlement.get("status") == "timeout"
+                   and settlement.get("pendingReasons") == ["imagery-target"]
+                   and quality.get("state") == "limited" and quality.get("quiescent")
+                   and quality.get("limitedByTextureBudget") and not quality.get("targetMet")
+                   and isinstance(quality.get("resolvedMaxPixelError"), (int, float))
+                   and quality["resolvedMaxPixelError"] <= quality.get("feasiblePixelError", 0) * (1 + 1e-9))
+        if (not item.get("samples") or item.get("blankSamples") != 0
+                or item.get("missingSamples") != 0 or item.get("terrainMeshChangeCount", 0) <= 0
+                or not (target or limited)):
+            raise SystemExit("Network navigation did not preserve coverage, progress and convergence")
+    traffic = network.get("traffic", {})
+    if (traffic.get("terrain503", 0) < 8 or traffic.get("terrainRetrySuccess", 0) < 8
+            or any(traffic.get(key, 0) <= 0 for key in
+                   ("imagery503", "imageryRetrySuccess", "reordered", "bodyChunks", "bodyBytes"))
+            or network.get("imageBytes", 0) <= 4096):
+        raise SystemExit("Network replay did not exercise retries, disorder and streamed decoding")
+    if network.get("terrain", {}).get("missingKeys") != []:
+        raise SystemExit("Network replay requested uncaptured terrain")
+    for receipt in ("afterDestroy", "finalTraffic"):
+        state = network.get(receipt, {})
+        if any(state.get(key) != 0 for key in ("active", "timers", "activeTerrain", "activeImagery")):
+            raise SystemExit("Network replay retained jobs at " + receipt)
+    if network["afterDestroy"].get("cancelled", 0) <= traffic.get("cancelled", 0):
+        raise SystemExit("SDK destruction did not cancel the live source-change probe")
+
     capture_items = report.get("captures", [])
     capture_names = [item.get("name") for item in capture_items]
     if capture_names != EXPECTED_CAPTURES:

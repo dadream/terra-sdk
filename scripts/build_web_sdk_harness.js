@@ -58,6 +58,8 @@ const copies = [
   ['tests/web_sdk/index.html', 'index.html'],
   ['tests/web_sdk/harness.js', 'harness.js'],
   ['tests/web_sdk/navigation_terrain.js', 'navigation_terrain.js'],
+  ['tests/web_sdk/network_replay.js', 'network_replay.js'],
+  ['tests/web_sdk/network_navigation.js', 'network_navigation.js'],
   ['testdata/miniprogram/navigation_terrain/terrain-records.json',
     'fixtures/navigation-terrain.json'],
   ['testdata/miniprogram/navigation_terrain/terrain-records.bin',

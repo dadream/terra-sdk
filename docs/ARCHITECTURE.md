@@ -1,5 +1,30 @@
 # Terra SDK Architecture
 
+## Independent height-query receipt ownership (2026-10-14)
+
+A height query may have its own network input in flight when rendering loads
+the same CBDAM record. Its next native step can consume the render-cache copy.
+The eventual network receipt belongs to that query, but is no longer pending;
+this is not a capacity failure. `height_session` now distinguishes unknown,
+pending and consumed exact kind/level/diamond identities. Consumed identities
+survive reconstruction completion until query release, under the existing
+metadata reservation (at most two inputs per bounded planned node).
+
+The C API acknowledges consumed success/absence/failure receipts without decoding
+or altering the first result. Unknown inputs return NOT_FOUND; released query
+IDs remain invalid, and genuine payload/ingress limits remain RESOURCE_LIMIT.
+This prevents false capacity cancellation and repeated ground-demand restarts
+under asynchronous shared loading. It does not change terrain reconstruction,
+query precision, resource budgets, wire layouts, C ABI25 or Worker v28.
+
+The Web gate also uses keyed latency/503/out-of-order injection and actual PNG
+stream/decode/upload for flight, oblique and roam. It records requested precision
+separately from an idle capacity-limited endpoint. A strict 30-second imagery
+target failure remains in the report; only a stable, fully loaded, budget-limited
+feasible result can complete the separate network-lifecycle check. Pending work,
+coverage loss and unexplained coarse results remain failures. The fixture is
+offline and synthetic, not shared-link bandwidth, live imagery or device evidence.
+
 ## Demand-driven measurement domains (2026-10-13)
 
 The persistent mesh retains its original 4×4 UV block summaries. Initial coverage

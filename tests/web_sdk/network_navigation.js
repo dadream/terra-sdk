@@ -1,0 +1,121 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory()
+  else root.TerraNetworkNavigation = factory()
+})(typeof self === 'undefined' ? this : self, function () {
+'use strict'
+
+// Keep the strict trajectory result intact. A network lifecycle check can also
+// finish at an explicitly capacity-limited endpoint, but cannot call it target
+// precision or forgive outstanding work. The original 30s failure is retained.
+function outcome(report) {
+  const end = report.settlement
+  if (report.status === 'complete' && end && end.status === 'stable' && end.final.quality.targetMet)
+    return 'target-met'
+  if (report.status !== 'failed' || report.failedPhase !== 'settlement' || !end || end.status !== 'timeout') return null
+  const limited = s => {
+    const q=s.quality||{}, t=s.textures||{}
+    return q.covered && q.quiescent && q.cameraCurrent && q.planningComplete && q.terrainSelectionCurrent &&
+      q.state==='limited' && q.limitedByTextureBudget && (q.limitationReasons||[]).includes('texture-budget') &&
+      !q.targetMet && Number.isFinite(q.feasiblePixelError) && Number.isFinite(q.resolvedMaxPixelError) &&
+      q.feasiblePixelError>q.targetPixelError && q.resolvedMaxPixelError<=q.feasiblePixelError*(1+1e-9) &&
+      q.missingCount===0 && t.targetMissing===0 && t.active===0 && t.queued===0 &&
+      s.memory && s.memory.overBudgetBytes===0
+  }
+  const reason = reasons => reasons && reasons.length===1 && reasons[0]==='imagery-target'
+  const identity = s => JSON.stringify([s.view,s.selection,s.quality.feasiblePixelError])
+  if (!reason(end.pendingReasons) || !limited(end.final)) return null
+  const samples=(end.samples||[]).filter(s=>s.timeMs>=end.durationMs-1000)
+  if (!samples.length || end.durationMs-samples[0].timeMs<250 || !samples.every(s=>
+    reason(s.pendingReasons)&&limited(s.state)&&identity(s.state)===identity(end.final))) return null
+  return 'capacity-limited'
+}
+
+async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
+  const network = new window.TerraNetworkReplay.NetworkReplay()
+  const terrain = window.TerraNavigationTerrain.create(catalogue, payload, sdk.common.fnv1a64)
+  const report = {schema: 'terra.network-navigation.v1',
+    scope: 'keyed terrain; synthetic PNG through fetch/stream/decode/upload; software GL',
+    profile: {latencyMs: [40,250], chunkBytes: 4096, chunkDelayMs: 20,
+      failures: 'first root attempt; first imagery attempt when key hash modulo 13 is zero',
+      timing: 'faults keyed by path and attempt; motion workload remains display-clock dependent'}, scenarios: []}
+  const canvas = document.createElement('canvas'); canvas.width=640;canvas.height=360
+  canvas.requestAnimationFrame = callback => requestAnimationFrame(callback)
+  // Generate once, before the measured trajectory. Actual PNG bytes then pass
+  // through Response.body and createImageBitmap; no Image.src replacement.
+  const tile = document.createElement('canvas');tile.width=256;tile.height=256
+  const context=tile.getContext('2d'),pixels=context.createImageData(256,256)
+  for(let y=0;y<256;++y)for(let x=0;x<256;++x) {
+    const p=(y*256+x)*4,n=(Math.imul(x>>2,97)^Math.imul(y>>2,163))&15
+    pixels.data[p]=40+n*9;pixels.data[p+1]=80+n*7;pixels.data[p+2]=160-n*5;pixels.data[p+3]=255
+  }
+  context.putImageData(pixels,0,0)
+  const blob=await new Promise(resolve=>tile.toBlob(resolve,'image/png'))
+  if(!blob) throw new Error('PNG fixture encoding failed')
+  const bytes=new Uint8Array(await blob.arrayBuffer());report.imageBytes=bytes.length
+  let viewer
+  const waitFor=async(predicate,label)=>{
+    const deadline=performance.now()+5000
+    while(performance.now()<deadline){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,20))}
+    throw new Error(label)
+  }
+  try {
+    viewer=await sdk.viewer.TerraViewer.create({mode:'globe',canvas,
+      dataset:Object.assign({},manifest,{dataset_id:'globe-network-snapshot'}),
+      serviceOrigin:'https://terrain.example',terraModule:wasm.module,
+      wasmUrl:'generated/terra_sdk.wasm',workerUrl:'generated/terra_worker.js',
+      request: options=>network.terrain(terrain.request,options),
+      fetchTextures:(url,options)=>network.imagery(url,options,bytes),
+      maximumTerrainRequests:4,maximumTerrainRetries:2,terrainRetryDelayMs:100,
+      maximumTextureRetries:2,textureRetryDelayMs:100,
+      viewport:{width:640,height:360,devicePixelRatio:1},
+      initialTarget:{longitudeDegrees:116.4074,latitudeDegrees:39.9042}})
+    const source=id=>sdk.viewer.createTmsImagerySource({id,
+      url:'https://network-fixture.invalid/'+id+'/{z}/{x}/{y}.png',texture:{maximum_level:17}})
+    viewer.imagery.setSource(source('network-a'))
+    for(const name of window.TerraNavigationScenarios.names) {
+      let result
+      try { result=await window.TerraNavigationScenarios.run(viewer,name,{durationMs:3000}) }
+      catch(error) {
+        if (!error.report || outcome(error.report)!=='capacity-limited') throw error
+        result=error.report
+      }
+      result.networkOutcome=outcome(result)
+      result.comparison.environment='offline keyed faults; streamed synthetic PNG'
+      report.scenarios.push(result)
+      check('network_'+name+'_coverage',!result.blankSamples&&!result.missingSamples,
+        JSON.stringify({blank:result.blankSamples,missing:result.missingSamples,samples:result.samples.length}))
+      check('network_'+name+'_progress',result.terrainMeshChangeCount>0,
+        JSON.stringify({submissions:result.terrainPublicationCount,meshes:result.terrainMeshChangeCount}))
+      check('network_'+name+'_settled',!!result.networkOutcome,
+        JSON.stringify({outcome:result.networkOutcome,durationMs:result.settlement.durationMs,
+          error:result.settlement.final.quality.resolvedMaxPixelError}))
+    }
+    report.beforeDestroy=viewer.getState()
+    report.traffic=network.snapshot()
+    check('network_faults_exercised',report.traffic.terrain503>=8&&report.traffic.terrainRetrySuccess>=8&&
+      report.traffic.imagery503>0&&report.traffic.imageryRetrySuccess>0&&
+      report.traffic.reordered>0&&report.traffic.bodyChunks>0&&report.traffic.bodyBytes>0,JSON.stringify(report.traffic))
+    terrain.assertComplete()
+    check('network_snapshot_complete',true,JSON.stringify(terrain.stats()))
+    viewer.imagery.setSource(source('network-teardown'))
+    await waitFor(()=>network.snapshot().activeImagery>0,'SDK did not start teardown probe')
+    const before=network.snapshot().cancelled
+    viewer.destroy();viewer=null
+    await waitFor(()=>network.snapshot().active===0,'SDK teardown left network requests alive')
+    check('network_destroy_cancels',network.snapshot().cancelled>before,JSON.stringify(network.snapshot()))
+    report.afterDestroy=network.snapshot()
+    report.passed=true
+    return report
+  } catch(error) {
+    report.passed=false;report.error=error.message;report.failedScenario=error.report||null
+    report.state=viewer&&viewer.getState();error.networkReport=report
+    throw error
+  } finally {
+    if(viewer)viewer.destroy()
+    network.close()
+    report.finalTraffic=network.snapshot();report.terrain=terrain.stats()
+    canvas.remove();tile.remove()
+  }
+}
+return {verify,outcome}
+})

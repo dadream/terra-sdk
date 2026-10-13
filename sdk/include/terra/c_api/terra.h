@@ -516,10 +516,14 @@ terra_status terra_step_height_query(terra_context* context, uint32_t query_id,
     uint32_t maximum_work, terra_height_query_state_v1* state);
 terra_status terra_get_height_query_requests(const terra_context* context,
     uint32_t query_id, terra_request_v1* requests, size_t capacity, size_t* count);
+/* For a live query, an exact previously consumed kind/key is an idempotent
+ * receipt (including after completion): no decode or precision mutation.
+ * Never-requested inputs return NOT_FOUND; ended query IDs remain invalid. */
 terra_status terra_submit_height_query_record(terra_context* context, uint32_t query_id,
     uint32_t kind, const terra_patch_key_v1* key, const uint8_t* data, size_t size);
 /* Confirmed absent detail uses zero residual with inherited source precision;
- * absent roots remain unavailable. failed=1 never authorizes synthesis. */
+ * absent roots remain unavailable. failed=1 never authorizes synthesis.
+ * Late failures for consumed inputs acknowledge the original result. */
 terra_status terra_height_query_unavailable(terra_context* context, uint32_t query_id,
     uint32_t kind, const terra_patch_key_v1* key, uint32_t failed);
 terra_status terra_end_height_query(terra_context* context, uint32_t query_id);

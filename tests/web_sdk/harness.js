@@ -24,6 +24,7 @@
   const navigationScenarios = []
   const navigationFailures = []
   let navigationTerrain = null
+  let networkNavigation = null
   const captures = []
   const imageryTrace = []
   const memoryReplay = {warmupLaps: 1, viewsPerLap: 8, samples: []}
@@ -1162,9 +1163,11 @@
   }
 
   function finish(report) {
+    report.durationMs = Math.round(performance.now() - startedAt)
     report.memoryReplay = memoryReplay
     report.navigationTerrain = navigationTerrain && navigationTerrain.stats()
     report.navigationFailures = navigationFailures
+    report.networkNavigation = networkNavigation
     if (!report.passed && runtime && runtime.renderer) {
       const r = runtime.renderer
       report.pendingWork = { refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
@@ -1204,6 +1207,13 @@
       'WebAssembly global is available')
     installBrowserCanvasAdapter()
     const wasm = await instantiateWasm()
+    if(location.hash==='#network') {
+      const [index,data]=await Promise.all([fetch('fixtures/navigation-terrain.json'),fetch('fixtures/navigation-terrain.bin')])
+      try { networkNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,
+        catalogue:await index.json(),payload:await data.arrayBuffer(),check}) }
+      catch(error) {networkNavigation=error.networkReport;throw error}
+      finish({schema:'terra.web-sdk.evidence.v1',passed:true,checks,captures:[]});return
+    }
     const sourceUv = await window.verifySourceUvPartitions(sdk)
     check('source_uv_partitions', true, JSON.stringify(sourceUv))
     const gpuProgress = await window.verifyGpuProgress(sdk)
@@ -1677,8 +1687,8 @@
       fetch('fixtures/navigation-terrain.json'), fetch('fixtures/navigation-terrain.bin')])
     check('navigation_snapshot_fetch', indexResponse.ok && payloadResponse.ok,
       `${indexResponse.status}/${payloadResponse.status}`)
-    navigationTerrain = window.TerraNavigationTerrain.create(await indexResponse.json(),
-      await payloadResponse.arrayBuffer(), sdk.common.fnv1a64)
+    const catalogue=await indexResponse.json(),navigationPayload=await payloadResponse.arrayBuffer()
+    navigationTerrain = window.TerraNavigationTerrain.create(catalogue,navigationPayload,sdk.common.fnv1a64)
     viewer.destroy()
     viewer = null
     runtime = null
@@ -1801,8 +1811,12 @@
     report.walking = {samples: walkSamples, result: walkDone, framebuffer: walkingImage,
       image: walkingDataUrl,
       scope: '6m sampled CBDAM ground following; not swept collision or device FPS acceptance'}
-    finish(report)
     viewer.destroy()
+    viewer=null;runtime=null
+    try { networkNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,
+      payload:navigationPayload,check}) }
+    catch(error) {networkNavigation=error.networkReport;throw error}
+    finish(report)
   }
 
   run().catch((error) => {

@@ -14,6 +14,7 @@ BROWSER_PROFILE=
 
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/readback_test.js"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/navigation_terrain_test.js"
+"${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/network_replay_test.js"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/js/visible_uv_replay_test.js"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/js/visibility_cells_test.js"
 
