@@ -27,6 +27,45 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Projection input preparation and region compaction (2026-10-13)
+
+Visibility-tree construction acquires borrowed position/index views once per
+synchronous block, instead of refreshing the native loan at every coordinate.
+Trees retain bounds/face IDs only; measurement still reacquires views after
+cooperative yields. `terrain/surface_regions` now owns UV hulls and projective
+region compaction, deduplicating shared coordinates before candidate hull sorts.
+Density bounds, duplicate-region elimination and the covered-area proof remain;
+temporary sets introduce no persistent cache or extra model owner. ABI25/Worker
+v28, Wasm, quality targets, resource budgets and scheduling remain unchanged.
+
+Six high-cost actual-input measurements match the prior complete results exactly.
+Alternating replay medians improve by about 5–15%; cold position-view reads fall
+from 90,704–137,391 to 2,584–4,104. This is local CPU evidence, not an application
+or device guarantee. Tests cover holes, duplicate coordinates, different local
+densities and Wasm growth during measurement. Reinstating recursive view reads
+fails the regression. Profiling found only about 122ms of cross-model repeated
+work versus 1.76/1.94s projection CPU in the two final epochs, so this change does
+not alter camera/model supersession based on an unsupported reuse hypothesis.
+
+Evidence: `viewer_verify_output/projection_workset_20261013/`.
+
+Baseline, 29 SDK tests, installed consumers, Wasm/Worker, source/exact-packaged
+contracts, Web 238/238 and planar Web 26/26 passed with zero compiler warnings.
+Core size is 618,609 bytes (advisory); Wasm remains 208,833 bytes. Flight/oblique/
+roam retained coverage in 17/17/18 samples with 3/1/10 mesh changes. Rapid zoom
+settled in 583ms, level8 to level2 at 0.75206px. All three memory replay lap peaks
+were 28,639,232 bytes over 24 samples; final managed payload remained within the
+92,274,688-byte budget.
+
+Oblique preparation/settlement took 16.093/7.336s versus 13.727/8.695s previously.
+Final error was 1.24352px with terrain-budget limitation. The endpoint improves,
+but preparation is slower; this is not a general latency improvement. Final
+planning completes around 5.6s, followed by imagery/display handoff. Different
+intermediate worksets and software-GL timing remain material limitations. Next
+work should evaluate conservative hierarchical error bounds and demand-driven
+measurement while preserving ownership, cooperative work and accuracy. Full
+P0–P4 and device acceptance remain open. Deploy locally on port18766 only.
+
 ## Triangle projection kernel (2026-10-13)
 
 The numerical triangle projection/clipping path now lives in

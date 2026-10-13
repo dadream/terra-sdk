@@ -1,6 +1,7 @@
-const {PLANES, dot, spectral, spectral2, transform} = require('../math/projection')
+const {PLANES, dot, spectral, transform} = require('../math/projection')
 const {outsideFrustumBox} = require('./frustum_bounds')
 const {projectTriangle, clipTriangle} = require('./triangle_projection')
+const {uvHull, compactRegions} = require('./surface_regions')
 const {facingContext, blockFacing, backFacing} = require('./surface_facing')
 // Camera-independent surface derivatives and UV partitions.
 const { textureCellTransform, parentTextureTile } = require('../imagery/terra_texture_tiles')
@@ -116,27 +117,6 @@ function triangles(indices, first, count, vertexCount) {
 }
 
 
-function uvHull(uv, boundary) {
-  return pointHull(Array.from(boundary, i => [uv[i * 2], uv[i * 2 + 1]]))
-}
-
-function pointHull(points) {
-  points.sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) -
-    (b[1] - a[1]) * (c[0] - a[0])
-  const half = values => {
-    const result = []
-    values.forEach(point => {
-      while (result.length > 1 &&
-        cross(result[result.length - 2], result[result.length - 1], point) <= 0) result.pop()
-      result.push(point)
-    })
-    result.pop()
-    return result
-  }
-  return half(points).concat(half(points.slice().reverse()))
-}
-
 function intersectsCell(hull, minimumU, minimumV, maximumU, maximumV) {
   if (!hull || hull.length < 3) return true
   for (let i = 0; i < hull.length; ++i) {
@@ -216,21 +196,23 @@ function prepareSurface(positions, uv, indices, firstIndex, indexCount) {
     hull: uvHull(uv, faces.boundary) }
 }
 const measurementTrees=new WeakMap()
-function faceTree(surface,faces) {
+function faceTree(positions,indices,faces) {
   const node={minimum:[Infinity,Infinity,Infinity],maximum:[-Infinity,-Infinity,-Infinity]}
   faces.forEach(f=>{
     for(let j=0;j<3;++j) for(let axis=0;axis<3;++axis) {
-      const value=surface.positions[surface.faces[f+j]*3+axis]
+      const value=positions[indices[f+j]*3+axis]
       node.minimum[axis]=Math.min(node.minimum[axis],value)
       node.maximum[axis]=Math.max(node.maximum[axis],value)
     }
   })
   if(faces.length<=64) node.faces=faces
-  else { const middle=Math.floor(faces.length/2);node.children=[faceTree(surface,faces.slice(0,middle)),faceTree(surface,faces.slice(middle))] }
+  else { const middle=Math.floor(faces.length/2);node.children=[faceTree(positions,indices,faces.slice(0,middle)),faceTree(positions,indices,faces.slice(middle))] }
   return node
 }
 function* visibleFaces(surface,block,origin,context) {
-  if(!measurementTrees.has(block)) measurementTrees.set(block,faceTree(surface,block.faces))
+  // Construction is synchronous. Acquire borrowed views once before recursion;
+  // the tree retains bounds/face IDs only, so no Wasm view crosses a yield.
+  if(!measurementTrees.has(block)) measurementTrees.set(block,faceTree(surface.positions,surface.faces,block.faces))
   const pending=[measurementTrees.get(block)]
   while(pending.length) {
     const node=pending.pop()
@@ -238,89 +220,6 @@ function* visibleFaces(surface,block,origin,context) {
     if(node.children) pending.push(...node.children)
     else yield* node.faces
   }
-}
-
-// Only merge a region when a lower bound on every contributing triangle's
-// texel density proves the merged upper bound is tight. In particular, never
-// combine the nearest depth of one triangle with another triangle's slope.
-// Unmergeable regions retain their projective triangle for node-local clipping.
-function* compactRegions(input) {
-  const result = [], unique = new Map()
-  let processed = 0
-  for (const region of input) {
-    if (!region.projection) result.push(region)
-    else {
-      const key = region.triangle.map(p => p.join(',')).sort().join(';') + ':' + region.projection.join(',')
-      if (!unique.has(key)) unique.set(key, region)
-    }
-    if (++processed%64===0) yield
-  }
-  const items = []
-  processed = 0
-  for (const region of unique.values()) {
-    const c = region.projection
-    let minW = Infinity, maxW = 0, maxN = 0, deviation = 0, reference
-    for (const [u,v] of region.triangle) {
-      const x=c[0]+c[1]*u+c[2]*v, y=c[3]+c[4]*u+c[5]*v, w=c[6]+c[7]*u+c[8]*v
-      const a=c[1]*w-x*c[7],b=c[2]*w-x*c[8],d=c[4]*w-y*c[7],e=c[5]*w-y*c[8]
-      if (!reference) reference=[a,b,d,e]
-      maxN=Math.max(maxN,spectral2(a,b,d,e))
-      deviation=Math.max(deviation,spectral2(a-reference[0],b-reference[1],d-reference[2],e-reference[3]))
-      minW=Math.min(minW,w);maxW=Math.max(maxW,w)
-    }
-    const lowerN=Math.max(0,spectral2(reference[0],reference[1],reference[2],reference[3])-deviation)
-    const upper=Math.min(region.pixelsPerUv,minW>0?maxN/(minW*minW):Infinity)
-    const p=region.triangle
-    const area=Math.abs((p[1][0]-p[0][0])*(p[2][1]-p[0][1])-(p[1][1]-p[0][1])*(p[2][0]-p[0][0]))/2
-    items.push({region,upper,lower:maxW>0?lowerN/(maxW*maxW):0,area})
-    if (++processed%64===0) yield
-  }
-  const pending = [items]
-  while (pending.length) {
-    const group = pending.pop()
-    if (!group.length) continue
-    const upper=group.reduce((v,item)=>Math.max(v,item.upper),0)
-    const lower=group.reduce((v,item)=>Math.min(v,item.lower),Infinity)
-    let merged=false
-    if (group.length>2 && upper<=lower*1.25) {
-      const points=group.flatMap(item=>item.region.triangle)
-      const hull=pointHull(points)
-      let area=0
-      for(let i=0;i<hull.length;i++) {
-        const a=hull[i],b=hull[(i+1)%hull.length]
-        area+=a[0]*b[1]-a[1]*b[0]
-      }
-      const covered=group.reduce((v,item)=>v+item.area,0)
-      // A convex envelope is admissible only when it adds no empty UV space.
-      // Terrain UV triangles do not overlap; clipped triangles preserve this.
-      if(hull.length>=3 && Math.abs(Math.abs(area)/2-covered)<=Math.max(1e-14,covered*1e-8)) {
-        for(let i=1;i+1<hull.length;i++) {
-          const triangle=[hull[0],hull[i],hull[i+1]]
-          result.push({triangle,pixelsPerUv:upper,
-            projection:[0,upper,0,0,0,upper,1,0,0],
-            uv:{minimumU:Math.min(...triangle.map(p=>p[0])),maximumU:Math.max(...triangle.map(p=>p[0])),
-              minimumV:Math.min(...triangle.map(p=>p[1])),maximumV:Math.max(...triangle.map(p=>p[1]))}})
-        }
-        merged=true
-      }
-    }
-    if(!merged) {
-      if(group.length<=4) result.push(...group.map(item=>item.region))
-      else {
-        const extent=axis=>{
-          const lo=axis?'minimumV':'minimumU',hi=axis?'maximumV':'maximumU'
-          return group.reduce((v,item)=>Math.max(v,item.region.uv[hi]),-Infinity)-
-            group.reduce((v,item)=>Math.min(v,item.region.uv[lo]),Infinity)
-        }
-        const axis=extent(1)>extent(0),lo=axis?'minimumV':'minimumU',hi=axis?'maximumV':'maximumU'
-        group.sort((a,b)=>(a.region.uv[lo]+a.region.uv[hi])-(b.region.uv[lo]+b.region.uv[hi]))
-        const middle=Math.floor(group.length/2)
-        pending.push(group.slice(0,middle),group.slice(middle))
-      }
-    }
-    yield
-  }
-  return result
 }
 
 function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=false) {

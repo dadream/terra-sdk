@@ -1,5 +1,19 @@
 # Terra SDK Architecture
 
+## Bounded projection input preparation (2026-10-13)
+
+The visibility hierarchy acquires position/index views once per synchronous
+block construction. Recursive nodes retain only bounds and face IDs; no borrowed
+Wasm array enters the persistent tree. Surface measurement continues to acquire
+fresh views after every cooperative yield, so native memory growth is safe.
+
+`sdk/js/terrain/surface_regions` owns UV hull construction and projective-region
+compaction. Shared UV coordinates are deduplicated before a merge candidate's
+convex-hull sort. Exact duplicate-region elimination, density upper/lower bounds
+and the covered-area proof still determine whether merging is allowed. Coordinate
+sets are local scratch, not another cache, model owner or view history. The main
+surface planner retains visibility, measurement and partition responsibilities.
+
 ## Triangle projection kernel (2026-10-13)
 
 `sdk/js/terrain/triangle_projection` owns homogeneous triangle projection and
