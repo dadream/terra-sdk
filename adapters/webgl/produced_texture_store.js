@@ -66,17 +66,23 @@ class ProducedTextureStore extends TextureStore {
       this.workspaces.add(this.workspace)
     }
     const growth = Math.max(0, workspaceBytes - this.workspace.bytes)
+    // A completed download can still need a bitmap before its upload receipt.
+    // Keep that decoder lane as well as the requested serial input envelope;
+    // only genuinely idle credit may fund the next group's GPU/UV outputs.
+    const retained = Math.max(workspaceBytes, this.workspace.bytes - this.workspace.availableBytes +
+      (this.inputJobs ? this.decodeOverlapBytes : 0))
+    const surplus = this.workspace.surplus(retained)
     const peakBytes = this.requestedMaximumBytes + this.replacementHeadroomBytes()
     if (growth && this.pipelineBytes() + growth >= peakBytes) return false
     // All groups share one peak ceiling, not another allowance per group.
     // reserveBatch funds destinations, input workspace and prepared UV outputs
     // atomically. Until the display receipt, old images remain protected/owned.
     this.cache.maximumBytes = Math.max(1,
-      peakBytes - this.pipelineBytes() - growth)
+      peakBytes - this.pipelineBytes() - growth + surplus)
     this.admitting = true
     try {
       return this.groupAdmission.admit(children, this.requestBytes(), this.failed,
-        this.workspace, workspaceBytes, outputs)
+        this.workspace, workspaceBytes, outputs, retained)
     } finally {
       this.admitting = false
       this.updatePipelineLimit()

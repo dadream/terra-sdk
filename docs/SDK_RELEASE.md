@@ -27,6 +27,46 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Transfer owned production credit into complete groups (2026-10-14)
+
+An imagery workspace may retain an idle parallel-input envelope while pending
+GPU destinations still exist. Previously the next image/UV group could only
+request fresh ledger space, even when that owned surplus could fund the group.
+Admission now accepts a reserved credit offer from the same ledger, funds only
+the remaining shortfall, and transfers the offer after the entire victim plan
+succeeds. Rejected groups neither consume the offer nor partially evict peers.
+
+The cache batch and produced-image adapters use this protocol. Local peak
+accounting permits the matching workspace-to-destination transfer, while keeping
+the serial input envelope and the active inputs' next decoder lane. Source
+retirement still waits for actual input/bitmap/output receipts. Destroying an
+empty ledger lease no longer advertises a byte-capacity refund. Reentrant input
+refunds during cache eviction are accounted separately from the consumed offer.
+
+Deterministic tests cover a previously refused group at the same 100-byte total,
+a one-byte deficit, partial offers, foreign/resident/released credit, concurrent
+refunds, real browser-adapter peak accounting, decoder progress and late source
+retirement. The first complete-group counterexample fails before the fix.
+Defaults, imagery SSE and C ABI25/Worker v28 remain unchanged. This supplies a
+funded transfer primitive and its production consumer; it does not yet allocate
+larger steady imagery shares or resolve the 139-target oblique limitation.
+Evidence is under `viewer_verify_output/funded_transfer_20261014/`.
+
+Engineering validation passed the full baseline, 29 SDK tests, installed
+consumers, Wasm/Worker, source and compressed-package contracts, complete release
+gates, Web250/250 and planar26/26, with zero compiler warnings. Ordinary motion
+had 18/17/18 samples, 5/2/13 mesh changes, and no sampled blank/missing coverage.
+Imagery endpoints reached 0.93515/1.24188/1.14708px; oblique and roam still reported
+terrain-budget limitations. Oblique preparation/stabilization took 11.911/6.588s.
+The weak-network oblique endpoint remained at 1.35229px with 139 targets, retaining
+its strict 30s precision timeout and capacity-limited classification. This is not
+industrial quality/latency acceptance. Network teardown left no jobs or timers
+(39 transient 503s, 35 successful retries, 438 reordered responses). Rapid zoom
+recovered in 316ms, level8→2; 24 heap samples had three equal 28,573,696-byte lap
+peaks. The core is 621,941 bytes (advisory); Wasm remains 209,225 bytes. Deployment
+is local18766 only. Cross-module steady shares, query/terrain progress guarantees
+and the remaining productization work are still open.
+
 ## Independent managed resource envelope (2026-10-14)
 
 The renderer previously rewrote its caller's ledger limit as the sum of local

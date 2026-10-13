@@ -13,6 +13,27 @@ class ResourceWorkspace {
 
   get availableBytes() { return this.credit ? this.credit.bytes : 0 }
 
+  surplus(requiredBytes) {
+    if (!Number.isSafeInteger(requiredBytes) || requiredBytes < 0) throw new Error('Invalid workspace requirement')
+    return this.retired ? 0 : Math.min(this.availableBytes, Math.max(0, this.bytes - requiredBytes))
+  }
+
+  // Synchronous complete-group admission may transfer free credit beyond its
+  // required continuation envelope. The ledger commits or rejects the entire
+  // exchange; active producers and rejected offers keep their original owner.
+  fund(requiredBytes, reserve) {
+    const bytes = this.surplus(requiredBytes), credit = this.credit
+    if (!bytes) return reserve(null)
+    const funding = {lease: credit, bytes}
+    try { return reserve(funding) }
+    finally {
+      // Eviction may refund a child's input to this same credit. The consumed
+      // offer, rather than its net balance change, is the transfer receipt.
+      const transferred = bytes - funding.bytes
+      if (transferred) { this.bytes -= transferred; this.changed() }
+    }
+  }
+
   accept(credit) {
     if (this.retired) throw new Error('Cannot fund a retired workspace')
     const bytes = credit.bytes

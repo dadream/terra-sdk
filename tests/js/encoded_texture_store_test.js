@@ -73,6 +73,42 @@ async function main() {
     ownedInput.cancel(); extending.destroy()
     assert.strictEqual(extending.renderer.resourceLedger.bytes, 0)
 
+    // Reuse a previous parallel envelope for a complete successor group. The
+    // active input still needs its bitmap, so its decoder lane is not surplus.
+    const transferSerial = 2 * 65536, transferDecode = 16 * 16 * 4
+    const transferLimit = gpu + 2 * transferSerial + transferDecode
+    const transferring = makeStore({maximumBytes: transferLimit})
+    const transferLedger = transferring.renderer.resourceLedger
+    assert(transferring.admitGroup(new Map([[key, tile]]), 2 * transferSerial + transferDecode))
+    const transferInput = transferring.reserveRequest(key)
+    assert(transferInput)
+    const transferChildren = new Map(Array.from({length: 4}, (_, i) => ['next-' + i, sibling]))
+    let transferOutput
+    const transferOutputs = {bytes: transferSerial - 4 * gpu + 1, keep: [],
+      accept: credit => { transferOutput = credit }}
+    assert.strictEqual(transferring.admitGroup(transferChildren, transferSerial, transferOutputs), false,
+      'A transfer funded new detail by stealing the active decoder lane')
+    assert.strictEqual(transferring.workspace.bytes, 2 * transferSerial + transferDecode)
+    assert.strictEqual(transferring.cache.reservations.size, 1)
+    assert.strictEqual(transferOutput, undefined)
+    --transferOutputs.bytes
+    const transferRevision = transferLedger.availabilityRevision
+    assert(transferring.admitGroup(transferChildren, transferSerial, transferOutputs),
+      'Idle pipeline credit was unavailable to the complete GPU/UV group')
+    assert.strictEqual(transferLedger.bytes, transferLimit)
+    assert.strictEqual(transferLedger.maximumBytes, transferLimit)
+    assert.strictEqual(transferLedger.availabilityRevision, transferRevision)
+    assert.strictEqual(transferring.workspace.bytes, transferSerial + transferDecode)
+    assert.strictEqual(transferring.workspace.availableBytes, transferDecode)
+    const transferBitmap = transferring.workspace.take(transferDecode)
+    assert(transferBitmap, 'The already admitted input could not decode after transfer')
+    transferring.setSource(() => 'https://replacement.invalid', [])
+    assert.strictEqual(transferLedger.bytes, gpu + transferSerial + transferDecode + transferOutputs.bytes,
+      'Source replacement refunded active input, decoder or accepted output ownership')
+    transferInput.cancel(); transferBitmap.release(); transferOutput.release(); transferring.destroy()
+    assert.strictEqual(transferLedger.bytes, 0)
+    assert.strictEqual(transferLedger.leases.size, 0)
+
     const coverage = globalCoverageTextureTiles({kind:'global-geodetic', maximum_level:17,
       matrix_level_offset:0, level_zero_columns:2, level_zero_rows:1})
     const keyOf = tile => `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`

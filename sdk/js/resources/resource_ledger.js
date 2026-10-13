@@ -139,10 +139,25 @@ class ResourceLedger {
     return true
   }
 
-  reserve(owner, bytes, victims, keep) {
+  reserve(owner, bytes, victims = [], keep = [], funding = null) {
     bytes = this.size(bytes)
-    if (!this.makeRoom(bytes, victims, keep)) return null
-    return this.create(owner, bytes, 'reserved')
+    let supplied = 0
+    if (funding) {
+      this.size(funding.bytes)
+      if (!this.leases.has(funding.lease) || funding.lease.phase !== 'reserved' ||
+          funding.bytes > funding.lease.bytes) throw new Error('Invalid resource funding')
+      supplied = Math.min(bytes, funding.bytes)
+    }
+    // Already owned credit is transferred only after the complete victim plan
+    // succeeds. Protect its source, including indirect reclamation edges; a
+    // refused group neither refunds the offer nor partially evicts its peers.
+    if (!this.makeRoom(bytes - supplied, victims, funding ? keep.concat(funding.lease) : keep)) return null
+    const credit = this.create(owner, bytes - supplied, 'reserved')
+    if (supplied) {
+      credit.merge(funding.lease.split(supplied, 'reserved', owner))
+      funding.bytes -= supplied
+    }
+    return credit
   }
 
   create(owner, bytes, phase) {
@@ -184,8 +199,10 @@ class ResourceLedger {
       },
       release() {
         if (!ledger.leases.delete(lease)) return false
-        ledger.bytes -= lease.bytes; lease.bytes = 0
-        ledger.available()
+        const bytes = lease.bytes
+        ledger.bytes -= bytes; lease.bytes = 0
+        if (bytes) ledger.available()
+        else ++ledger.revision
         return true
       }
     }

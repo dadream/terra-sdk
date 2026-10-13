@@ -6,7 +6,7 @@ class ImageryGroupAdmission {
     this.pending = new Map()
   }
 
-  admit(children, bytes, failed, workspace, workspaceBytes = 0, outputs = null) {
+  admit(children, bytes, failed, workspace, workspaceBytes = 0, outputs = null, retainedWorkspaceBytes = workspaceBytes) {
     const requests = []
     let missing = false
     for (const [key] of children) {
@@ -20,8 +20,9 @@ class ImageryGroupAdmission {
     if (!missing && !producerBytes && !outputs) return true
     const outputBytes = outputs ? outputs.bytes : 0
     this.cache.ledger.size(outputBytes)
-    const batch = this.cache.reserveBatch(requests, producerBytes + outputBytes,
-      workspace ? workspace.owner : this.cache.owner, outputs ? outputs.keep : [])
+    const reserve = funding => this.cache.reserveBatch(requests, producerBytes + outputBytes,
+      workspace ? workspace.owner : this.cache.owner, outputs ? outputs.keep : [], funding)
+    const batch = workspace ? workspace.fund(Math.max(workspaceBytes, retainedWorkspaceBytes), reserve) : reserve(null)
     if (!batch) return false
     for (const [key] of requests) {
       const reservation = batch.take(key)

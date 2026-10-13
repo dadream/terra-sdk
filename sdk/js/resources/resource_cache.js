@@ -120,11 +120,11 @@ class ResourceCache {
   // group. Immutable cached or already-producing destinations are borrowed
   // until the receiver pins them. Borrowing neither starts a second producer
   // nor cancels the original producer when this group is abandoned.
-  reserveBatch(requests, producerBytes, producerOwner, keep = []) {
+  reserveBatch(requests, producerBytes, producerOwner, keep = [], funding = null) {
     const plan = this.planBatch(requests, producerBytes, keep)
     if (!plan) return null
     const {wanted, existing, producing} = plan
-    const credit = this.ledger.reserve(producerOwner, plan.bytes, plan.victims, plan.keep)
+    const credit = this.ledger.reserve(producerOwner, plan.bytes, plan.victims, plan.keep, funding)
     if (!credit) return null
     const held = Array.from(existing.keys(), key => this.retain(key)), pending = new Map()
     const borrowed = Array.from(producing, ([key, reservation]) => this.borrowReservation(key, reservation))

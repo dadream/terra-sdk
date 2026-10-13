@@ -98,3 +98,110 @@ for (const size of [16, 256, 512, 1024]) {
     formerGroupAdmissionBytes: 4 * (gpu + serial)}))
 }
 console.log('Joint destination/workspace admission, stage reuse and late retirement passed')
+
+// A previous parallel group leaves an idle production envelope. A complete
+// successor may transfer its surplus, without refunding it to competitors or
+// charging it again, while preserving the serial path and active producers.
+{
+  const memory = new ResourceLedger(100)
+  const images = new ResourceCache({ledger: memory, maximumBytes: 80, canEvict: () => false})
+  const production = new ResourceWorkspace('imagery-production')
+  const admission = new ImageryGroupAdmission(images)
+  images.set('display', {}, 20)
+  production.accept(memory.reserve('imagery-production', 60))
+  const input = production.take(15)
+  const other = memory.reserve('terrain', 20)
+  const targets = new Map([['next-a', {}], ['next-b', {}]])
+  let output
+  const outputs = {bytes: 10, keep: [], accept: credit => { output = credit }}
+  const before = memory.availabilityRevision
+  assert(admission.admit(targets, 10, new Set(), production, 30, outputs),
+    'An owned idle envelope could not fund the complete GPU/UV group')
+  assert.strictEqual(memory.maximumBytes, 100)
+  assert.strictEqual(memory.bytes, 100)
+  assert.strictEqual(memory.availabilityRevision, before, 'Credit transfer advertised a false refund')
+  assert.strictEqual(production.bytes, 30)
+  assert.strictEqual(production.availableBytes, 15)
+  assert.strictEqual(images.reservedBytes, 20)
+  assert.strictEqual(output.bytes, 10)
+  assert.strictEqual(memory.stats().owners['imagery-production'].reserved, 40)
+  assert(input.resize(30), 'Transfer stole the retained serial workspace')
+  production.retire()
+  admission.retain(new Set(), new Map())
+  assert.strictEqual(memory.bytes, 80, 'Cancelled unstarted destinations refunded an active input')
+  input.release(); output.release(); other.release(); images.clear()
+  assert.strictEqual(memory.bytes, 0)
+  assert.strictEqual(memory.leases.size, 0)
+}
+
+// One byte short must leave both the offered credit and eligible victims
+// unchanged. On success only the unfunded remainder needs fresh admission.
+{
+  const memory = new ResourceLedger(99), disposed = []
+  const images = new ResourceCache({ledger: memory, maximumBytes: 60, dispose: value => disposed.push(value)})
+  images.set('idle', 'idle', 10)
+  const production = new ResourceWorkspace('imagery-production')
+  production.accept(memory.reserve('imagery-production', 50))
+  const active = production.take(20), other = memory.reserve('terrain', 39)
+  const admission = new ImageryGroupAdmission(images)
+  const targets = new Map([['next', {}]])
+  const before = memory.availabilityRevision
+  assert.strictEqual(admission.admit(targets, 41, new Set(), production, 20), false)
+  assert.deepStrictEqual(disposed, [])
+  assert.strictEqual(production.bytes, 50)
+  assert.strictEqual(production.availableBytes, 30)
+  assert.strictEqual(memory.availabilityRevision, before)
+  assert(other.resize(38))
+  assert(admission.admit(targets, 41, new Set(), production, 20))
+  assert.deepStrictEqual(disposed, ['idle'])
+  assert.strictEqual(memory.bytes, 99)
+  assert.strictEqual(production.bytes, 20)
+  assert.strictEqual(production.availableBytes, 0)
+  assert(admission.take('next').commit({}))
+  production.retire(); active.release(); images.clear(); other.release()
+  assert.strictEqual(memory.bytes, 0)
+  assert.strictEqual(memory.leases.size, 0)
+}
+console.log('Owned credit transfer, atomic shortage refusal and receipt-owned retirement passed')
+
+// Evicting an idle asset can return its input to the same workspace during
+// admission. This internal refund does not reduce the amount transferred out.
+{
+  const memory = new ResourceLedger(100), production = new ResourceWorkspace('imagery-production')
+  production.accept(memory.reserve('imagery-production', 60))
+  const idleInput = production.take(20)
+  const images = new ResourceCache({ledger: memory, maximumBytes: 60, dispose: () => idleInput.release()})
+  images.set('idle', {}, 10)
+  const other = memory.reserve('terrain', 30), admission = new ImageryGroupAdmission(images)
+  assert(admission.admit(new Map([['next', {}]]), 50, new Set(), production, 20))
+  assert.strictEqual(production.children.size, 0)
+  assert.strictEqual(production.availableBytes, 20)
+  assert.strictEqual(production.bytes, 20, 'Reclamation refunds hid part of the committed transfer')
+  assert.strictEqual(memory.bytes, 100)
+  admission.retain(new Set(), new Map()); production.retire(); images.clear(); other.release()
+  assert.strictEqual(memory.bytes, 0)
+}
+
+// Offers must be real reserved ownership in this ledger. A caller cannot use
+// another viewer's credit or spend the same released source a second time.
+{
+  const memory = new ResourceLedger(20), foreign = new ResourceLedger(20)
+  const source = foreign.reserve('source', 20)
+  assert.throws(() => memory.reserve('next', 10, [], [], {lease: source, bytes: 10}), /Invalid resource funding/)
+  assert.strictEqual(memory.bytes, 0)
+  assert.strictEqual(foreign.bytes, 20)
+  const credit = memory.reserve('source', 20)
+  credit.mark('resident')
+  assert.throws(() => memory.reserve('next', 10, [], [], {lease: credit, bytes: 10}), /Invalid resource funding/)
+  credit.mark('reserved')
+  assert.throws(() => memory.reserve('next', 10, [], [], {lease: credit, bytes: 21}), /Invalid resource funding/)
+  const used = memory.reserve('next', 10, [], [], {lease: credit, bytes: 20})
+  assert(used)
+  assert.strictEqual(credit.bytes, 10, 'Admission transferred more credit than its actual group cost')
+  assert.strictEqual(memory.bytes, 20)
+  credit.release()
+  assert.throws(() => memory.reserve('next', 10, [], [], {lease: credit, bytes: 10}), /Invalid resource funding/)
+  used.release(); source.release()
+  assert.strictEqual(memory.bytes, 0)
+  assert.strictEqual(foreign.bytes, 0)
+}
