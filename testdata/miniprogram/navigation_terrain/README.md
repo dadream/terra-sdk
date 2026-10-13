@@ -1,0 +1,42 @@
+# Keyed navigation terrain fixture
+
+This is a bounded, offline capture of the existing `globe` terrain service,
+used by the Web SDK's Beijing/Paris flight, Beijing oblique orbit and local
+roaming scenarios. It is test input, not SDK package content or a deployment
+payload. The concrete need for this larger fixture is a coherent CBDAM height
+hierarchy: reusing one nonzero residual at unrelated deep keys creates steep
+terrain that does not represent the service.
+
+`terrain-records.bin` concatenates unchanged HTTP response bodies.
+`terrain-records.json` maps `(kind, i, j, k)` to status, offset, length and
+SHA-256. Kind 1 is a root and kind 2 a detail. The dataset uses patch dimension
+64, cylindrical bounds `[-180,-90]..[180,90]`, radius 6,378,000 metres and height
+scale 1/64 metre. Do not reinterpret residuals as absolute elevations.
+
+The capture has 1,819 entries: eight roots, 1,523 successful details and 288
+detail 404 bodies with the actual `error.code=patch_not_found` envelope.
+Payload size is 2,369,768 bytes; SHA-256 is
+`0c4e73cf023109e5ebdeb47dd0e8cc8b9e2fd7af9b8739eec6242373d9f4e482`.
+Confirmed absence follows the SDK's inherited-height/zero-residual contract.
+An uncaptured key is **not** confirmed absence and must fail the test.
+
+`capture.json` records source routes, date, prefetch views and collection bounds.
+The collection reused 531 records from the earlier service diagnosis, fetched
+1,287 additional keys by advancing the current CBDAM/Wasm across 43 views, and
+then fetched one key exposed by a real browser orbit. Prefetch traversal is not
+rendering or convergence evidence. The live service does not publish a snapshot
+revision; committed response hashes identify this fixed test input.
+
+The harness loads the complete local payload before navigation, validates exact
+key lookup and preserves status/body. Unknown requests are reported even when
+the SDK could display a coarse ancestor. There is no network fallback or generic
+detail record. `node tests/web_sdk/navigation_terrain_test.js` checks all record
+hashes, root diversity, response identity, cancellation, absence and missing-key
+rejection. The full gate reports used keys/misses; a new trajectory may require
+explicitly capturing additional real records and updating these hashes.
+
+Existing synthetic coverage, GPU capacity, repeated zoom and fixed memory replay
+remain in `tests/web_sdk/harness.js`. Navigation starts a fresh viewer using this
+fixture, the same 640x360 viewport/resource policy, level-17 synthetic geographic
+imagery, 1.25px target and 30-second endpoint deadlines. These offline scenarios
+do not establish real Tianditu download performance or mobile hardware acceptance.

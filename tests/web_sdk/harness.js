@@ -22,6 +22,8 @@
   ]
   const checks = []
   const navigationScenarios = []
+  const navigationFailures = []
+  let navigationTerrain = null
   const captures = []
   const imageryTrace = []
   const memoryReplay = {warmupLaps: 1, viewsPerLap: 8, samples: []}
@@ -1103,6 +1105,8 @@
 
   function finish(report) {
     report.memoryReplay = memoryReplay
+    report.navigationTerrain = navigationTerrain && navigationTerrain.stats()
+    report.navigationFailures = navigationFailures
     if (!report.passed && runtime && runtime.renderer) {
       const r = runtime.renderer
       report.pendingWork = { refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
@@ -1592,9 +1596,30 @@
     check('capture_set', captures.length === expectedCaptures.length &&
       expectedCaptures.every((name, index) => captures[index].name === name),
     captures.map((item) => item.name).join(','))
-    // The geographic SVG fixture above can render every requested depth. The
-    // legacy level-8 descriptor suffices for the world captures, but cannot
-    // satisfy the near-ground trajectories' unchanged screen-error target.
+    // Keep the repeated-residual stress, coverage and capacity checks above.
+    // Application navigation needs coherent heights at their actual CBDAM keys;
+    // repeating one nonzero detail at every depth invents steep terrain.
+    const [indexResponse, payloadResponse] = await Promise.all([
+      fetch('fixtures/navigation-terrain.json'), fetch('fixtures/navigation-terrain.bin')])
+    check('navigation_snapshot_fetch', indexResponse.ok && payloadResponse.ok,
+      `${indexResponse.status}/${payloadResponse.status}`)
+    navigationTerrain = window.TerraNavigationTerrain.create(await indexResponse.json(),
+      await payloadResponse.arrayBuffer(), sdk.common.fnv1a64)
+    viewer.destroy()
+    viewer = null
+    runtime = null
+    viewer = await sdk.viewer.TerraViewer.create({
+      mode: 'globe', canvas,
+      dataset: Object.assign({}, manifest, {dataset_id: 'globe-navigation-snapshot-20261013'}),
+      serviceOrigin: 'https://terrain.example',
+      terraModule: wasm.module, wasmUrl: 'generated/terra_sdk.wasm', workerUrl: 'generated/terra_worker.js',
+      request: navigationTerrain.request,
+      viewport: {width: 640, height: 360, devicePixelRatio: 1},
+      maximumTerrainRequests: 4, maximumTerrainRetries: 0,
+      maximumTextureRetries: 0, fetchTextures: false,
+      initialTarget: {longitudeDegrees: 116.4074, latitudeDegrees: 39.9042}
+    })
+    runtime = viewer.runtime
     viewer.imagery.setSource(sdk.viewer.createTmsImagerySource({
       id: 'navigation-geographic-fixture',
       url: 'https://tiles.example/{z}/{x}/{y}.png',
@@ -1602,18 +1627,37 @@
     }))
     // Public application trajectories run on actual display callbacks. Never
     // invoke renderer.render() or rewrite internal planner state in these cases.
+    let navigationError = null
     for (const name of window.TerraNavigationScenarios.names) {
-      const evidence = await window.TerraNavigationScenarios.run(viewer, name, { durationMs: 1800 })
-      navigationScenarios.push(evidence)
-      check(`navigation_${name}_frames`, evidence.performance.runtime.frameCoordinator.submit.count >= 4,
-        JSON.stringify(evidence.performance.runtime.frameCoordinator.frame))
-      check(`navigation_${name}_coverage`, evidence.blankSamples === 0 && evidence.missingSamples === 0,
-        JSON.stringify({ blank: evidence.blankSamples, missing: evidence.missingSamples, samples: evidence.samples.length }))
-      check(`navigation_${name}_terrain_progress`, evidence.performance.runtime.fullUpdate.count > 0 &&
-        evidence.terrainPublicationCount > 0 && evidence.terrainMeshChangeCount > 0,
-        JSON.stringify({ updates: evidence.performance.runtime.fullUpdate.count,
-          publications: evidence.terrainPublicationCount, meshChanges: evidence.terrainMeshChangeCount }))
+      try {
+        let evidence
+        try {
+          evidence = await window.TerraNavigationScenarios.run(viewer, name, { durationMs: 1800 })
+        } finally {
+          // Even a seemingly successful coarse fallback cannot validate a
+          // trajectory if an ancestor or detail was absent from this snapshot.
+          const stats = navigationTerrain.stats()
+          check(`navigation_${name}_snapshot_complete`, stats.missingKeys.length === 0,
+            JSON.stringify(stats))
+        }
+        navigationScenarios.push(evidence)
+        evidence.comparison.environment = 'offline-keyed-terrain; synthetic-geographic-imagery'
+        check(`navigation_${name}_frames`, evidence.performance.runtime.frameCoordinator.submit.count >= 4,
+          JSON.stringify(evidence.performance.runtime.frameCoordinator.frame))
+        check(`navigation_${name}_coverage`, evidence.blankSamples === 0 && evidence.missingSamples === 0,
+          JSON.stringify({ blank: evidence.blankSamples, missing: evidence.missingSamples, samples: evidence.samples.length }))
+        check(`navigation_${name}_terrain_progress`, evidence.performance.runtime.fullUpdate.count > 0 &&
+          evidence.terrainPublicationCount > 0 && evidence.terrainMeshChangeCount > 0,
+          JSON.stringify({ updates: evidence.performance.runtime.fullUpdate.count,
+            publications: evidence.terrainPublicationCount, meshChanges: evidence.terrainMeshChangeCount }))
+      } catch (error) {
+        if (!navigationError) navigationError = error
+        if (error.report) error.report.comparison.environment = 'offline-keyed-terrain; synthetic-geographic-imagery'
+        navigationFailures.push({scenario: name, message: error.message, report: error.report || null})
+        checks.push({name: `navigation_${name}_complete`, passed: false, detail: error.message})
+      }
     }
+    if (navigationError) throw navigationError
     const report = publicReport(wasm, true)
     finish(report)
     viewer.destroy()

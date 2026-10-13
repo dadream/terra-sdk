@@ -27,6 +27,40 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Keyed terrain navigation evidence (2026-10-13)
+
+Web navigation now replays a fixed 1,819-record terrain snapshot by actual CBDAM
+key, preserving successful bytes and the service's nested absence responses.
+Every record has a hash. An uncaptured key fails validation, even if a coarse
+ancestor can render. The 2,369,768-byte payload is test-only and is not packaged
+in the SDK. Existing synthetic coverage/capacity/zoom/memory checks remain;
+navigation starts a fresh Viewer and retains the same viewport, resource policy,
+level-17 imagery, 1.25px target and 30-second endpoint deadlines. Each scenario
+records its failure without preventing the remaining scenarios from running.
+Any failure still fails the complete gate. Runtime code is unchanged.
+
+Desktop/service/native/Wasm and distributed contracts pass without compiler
+warnings. Core size remains 548,598 bytes (advisory); Wasm is 189,988 bytes.
+Full Web is 218/220. All 401 requested keys are captured, 32 confirmed-absence
+responses are replayed, and failed requests are zero. The 24 synthetic memory
+samples pass with equal 27,590,656-byte measured-lap peaks. Flight prepares in
+3.303s and settles at 0.9351px in 3.248s; roaming prepares in 3.349s and settles
+at 1.1471px in 2.763s, with a terrain-capacity limitation. Their 18/16 motion
+samples contain no blank or missing imagery. These are new input baselines,
+not evidence of a runtime performance change.
+
+Oblique preparation after flight still fails at 30.091s, before motion. Accounted
+scene use is 91,919,750/92,274,688 bytes, with no outstanding terrain requests or
+failures, but 57 target images missing and imagery/GPU work pending. Actual
+error is unavailable. The overall release gate remains failed; packaging stages
+after Web are not reached. Complete-scene feasibility, oblique convergence and
+real-device acceptance remain open. Test/documentation changes need no application
+deployment; the manual local18766 service remains running and49 is unchanged.
+Evidence: `viewer_verify_output/navigation_fixture_20261013/`.
+Only `web_final` is current-version acceptance evidence. The two exploratory
+standalone probes reused an older browser bundle; `rejected-probes.json` excludes
+them from quality/timing and cache-history comparisons.
+
 ## Terrain problem envelope and feasibility diagnosis (2026-10-13)
 
 Detail HTTP 404 now reads the service's `error.code`, rather than a flattened

@@ -55,6 +55,11 @@ fs.copyFileSync(path.join(root, 'workspace_old/package/miniprogram/terra_worker.
 const copies = [
   ['tests/web_sdk/index.html', 'index.html'],
   ['tests/web_sdk/harness.js', 'harness.js'],
+  ['tests/web_sdk/navigation_terrain.js', 'navigation_terrain.js'],
+  ['testdata/miniprogram/navigation_terrain/terrain-records.json',
+    'fixtures/navigation-terrain.json'],
+  ['testdata/miniprogram/navigation_terrain/terrain-records.bin',
+    'fixtures/navigation-terrain.bin'],
   ['tests/web_sdk/surface_facing.js', 'surface_facing.js'],
   ['tests/web_sdk/terrain_visibility.js', 'terrain_visibility.js'],
   ['tests/web_sdk/visibility_footprint.js', 'visibility_footprint.js'],
