@@ -1,5 +1,31 @@
 # Terra SDK Architecture
 
+## Independent height demand planning (2026-10-13)
+
+`Terra::frame` now provides `height_demand_planner`, a camera-independent CBDAM
+dependency planner. It selects a triangle from a coordinate and a conservative
+horizontal sample-spacing requirement, then resolves the parent dependency graph.
+Both valid halves of each reconstruction parent are included: missing-half
+mirroring in the lifting decoder is a boundary fallback, not an equivalent
+substitute for available neighbouring input. The final target needs only its
+queried fragment and does not request its own unnecessary residual.
+
+The planner emits unique nodes in parent-before-child order, with explicit
+parent/fragment/child links. Work persists across bounded `step()` calls; lookup
+walks only triangles containing the parent's grid position, never an entire
+level. Requests have a node ceiling and a maximum CBDAM level. Cancellation or a
+new request discards old work, and no partial plan is exposed. The declared
+spacing is geometric reachability, not evidence of source availability or
+vertical accuracy. This metadata ceiling is separate from package size and from
+future decoded-data admission.
+
+This increment is a Native C++ planning primitive. It does not fetch data, pin
+height caches, change visible LOD, or add a Worker/C ABI/facade method. The public
+`sampleTerrain` still reads only resident data. Next, its dependency graph must
+enter shared record scheduling and owned, budgeted reconstruction, with explicit
+absence/failure/precision states and cancellation receipts. Eye/front demand,
+walking clearance and real walking trajectories remain incomplete.
+
 ## Resident UV index supersets during terrain handoff (2026-10-13)
 
 An unchanged mesh no longer needs new UV arrays merely to draw the frozen world

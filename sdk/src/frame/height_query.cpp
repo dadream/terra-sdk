@@ -30,13 +30,11 @@ core::vector3d height_query_grid(double u, double v, bool cylindrical,
   return {{-h, latitude, -h + (u - 90.0) * g / 90.0}};
 }
 
-bool sample_height_fragment(const core::grid_diamond& diamond,
-                            std::size_t fragment,
-                            const codec::height_fragment& heights,
-                            const core::vector3d& point, double& height) {
-  const auto n = heights.dimension;
-  if (fragment > 1U || n == 0U || n > codec::maximum_cbdam_patch_dimension ||
-      heights.values.size() != (n + 1U) * (n + 2U) / 2U) return false;
+bool height_fragment_coordinates(const core::grid_diamond& diamond,
+                                 std::size_t fragment,
+                                 const core::vector3d& point,
+                                 core::vector2d& uv) {
+  if (fragment > 1U) return false;
   const auto& a = diamond.corner((1U + 2U * fragment) % 4U);
   const auto& b = diamond.corner((2U + 2U * fragment) % 4U);
   const auto& c = diamond.corner((2U * fragment) % 4U);
@@ -59,6 +57,20 @@ bool sample_height_fragment(const core::grid_diamond& diamond,
   }
   u = std::max(0.0, std::min(1.0, u));
   v = std::max(0.0, std::min(1.0 - u, v));
+  uv = {{u, v}};
+  return true;
+}
+
+bool sample_height_fragment(const core::grid_diamond& diamond,
+                            std::size_t fragment,
+                            const codec::height_fragment& heights,
+                            const core::vector3d& point, double& height) {
+  const auto n = heights.dimension;
+  if (n == 0U || n > codec::maximum_cbdam_patch_dimension ||
+      heights.values.size() != (n + 1U) * (n + 2U) / 2U) return false;
+  core::vector2d uv;
+  if (!height_fragment_coordinates(diamond, fragment, point, uv)) return false;
+  const double u = uv[0], v = uv[1];
   const double px = u * n, py = v * n;
   auto x = static_cast<std::uint32_t>(std::floor(px));
   auto y = static_cast<std::uint32_t>(std::floor(py));

@@ -12,6 +12,12 @@ namespace frame {
 // This operates on reconstructed CBDAM heights, never a render mesh or GPU cut.
 core::vector3d height_query_grid(double u, double v, bool cylindrical,
                                const core::bounds2d& bounds);
+// Exact grid-triangle membership, including the cylinder face plane. On success
+// uv holds the clamped barycentrics used by both demand selection and sampling.
+bool height_fragment_coordinates(const core::grid_diamond& diamond,
+                                 std::size_t fragment,
+                                 const core::vector3d& point,
+                                 core::vector2d& uv);
 bool sample_height_fragment(const core::grid_diamond& diamond,
                             std::size_t fragment,
                             const codec::height_fragment& heights,

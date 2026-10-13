@@ -8,6 +8,7 @@
 #include <terra/frame/frame_packet.hpp>
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
+#include <terra/frame/height_demand.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -69,10 +70,17 @@ int main() {
   const bool c_api_matches =
       terra_abi_version() == TERRA_C_API_VERSION &&
       terra_sizeof_terrain_manifest_v3() == sizeof(terra_terrain_manifest_v3);
+  terra::frame::height_demand_planner demand;
+  terra::frame::height_demand_request query;
+  query.u = 116.5623; query.v = 40.74863;
+  demand.begin(query);
+  while (demand.state() == terra::frame::height_demand_state::working) demand.step(32U);
+  const bool demand_matches = demand.state() == terra::frame::height_demand_state::ready &&
+      demand.plan().spacing_reached && !demand.plan().nodes.empty();
   return transform_matches && topology_matches && metadata_matches &&
                  texture_selection_matches && camera_matches && codec_matches &&
                  lod_matches && packet_matches && mesh_matches &&
-                 c_api_matches
+                 c_api_matches && demand_matches
              ? 0
              : 1;
 }

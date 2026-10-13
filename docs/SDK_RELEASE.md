@@ -27,6 +27,23 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Native independent height dependency planning (2026-10-13)
+
+The Native package adds `<terra/frame/height_demand.hpp>` in `Terra::frame`.
+Its resumable planner takes a location and horizontal sample spacing, and emits
+the complete CBDAM parent graph without camera, render, network or height-cache
+mutation. Source availability and vertical accuracy are not established by a
+ready plan. The installed-consumer gate calls this API; full-hierarchy parity
+tests cover planar/globe boundaries, interrupted work and capacity rejection.
+Worker v24/C ABI22 and facade methods are unchanged: `sampleTerrain` still reads
+resident data. Independent fetching and walking navigation are future work.
+
+Baseline, 29 SDK tests, installed consumption, ASan/UBSan/LSan and the complete
+release gate pass. Web is 225/225 and planar Web 26/26; compiler warnings are zero.
+Wasm is 192,794 bytes and the core package 564,999 bytes (size advisory only).
+Oblique preparation still takes 16.477s with terrain capacity limitations; this
+planning primitive does not establish industrial timing or walking acceptance.
+
 ## Resident UV index reuse in terrain handoffs (2026-10-13)
 
 Unchanged displayed meshes retain the same frozen imagery cut while borrowing

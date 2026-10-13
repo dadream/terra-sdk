@@ -28,6 +28,7 @@ add_executable(terra_sdk_wasm
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/surface_replacement.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/surface_mesh.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_query.cpp"
+    "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_demand.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/c_api/terra.cpp")
 
 target_compile_features(terra_sdk_wasm PRIVATE cxx_std_14)
@@ -42,7 +43,7 @@ target_compile_options(terra_sdk_wasm PRIVATE
     -flto
     -fno-exceptions)
 
-# Optimize the portable Wasm distribution for the fixed package size budget.
+# Optimize the portable Wasm distribution; package size is an advisory metric.
 # Behavioral, native parity and navigation gates run the distributed binary.
 target_link_options(terra_sdk_wasm PRIVATE
     -Oz
