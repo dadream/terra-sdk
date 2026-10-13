@@ -34,6 +34,11 @@ class ProducedTextureStore extends TextureStore {
 
   minimumWorkspaceBytes() { return this.inputEnvelopeBytes }
 
+  // Steady targets retain a serial workspace inside their local budget. Only
+  // complete production groups may borrow this bounded replacement peak from
+  // the existing shared envelope; it is not added to the ledger's limit.
+  replacementHeadroomBytes() { return this.replacementEntries() * this.estimatedTileBytes }
+
   // Production shares a workspace, so the old per-tile staging fraction is
   // not its capacity. Physical destinations and bytes still require admission.
   transitionCapacity() { return this.cacheCapacity() }
@@ -61,11 +66,13 @@ class ProducedTextureStore extends TextureStore {
       this.workspaces.add(this.workspace)
     }
     const growth = Math.max(0, workspaceBytes - this.workspace.bytes)
-    if (growth && this.pipelineBytes() + growth >= this.requestedMaximumBytes) return false
-    // The local imagery limit includes both the GPU destinations and workspace.
-    // reserveBatch checks their combined shared-ledger cost atomically.
+    const peakBytes = this.requestedMaximumBytes + this.replacementHeadroomBytes()
+    if (growth && this.pipelineBytes() + growth >= peakBytes) return false
+    // All groups share one peak ceiling, not another allowance per group.
+    // reserveBatch funds destinations, input workspace and prepared UV outputs
+    // atomically. Until the display receipt, old images remain protected/owned.
     this.cache.maximumBytes = Math.max(1,
-      this.requestedMaximumBytes - this.pipelineBytes() - growth)
+      peakBytes - this.pipelineBytes() - growth)
     this.admitting = true
     try {
       return this.groupAdmission.admit(children, this.requestBytes(), this.failed,
@@ -385,6 +392,8 @@ class ProducedTextureStore extends TextureStore {
     }
     result.encodedBytes = encodedBytes
     result.pipelineBytes = this.pipelineBytes()
+    result.replacementBorrowedBytes = Math.max(0,
+      this.cache.bytes + this.cache.reservedBytes + result.pipelineBytes - this.requestedMaximumBytes)
     result.maximumPipelineBytes = this.maximumPipelineBytes
     result.minimumPipelineBytes = this.minimumWorkspaceBytes()
     result.inputBytes = this.inputBytes

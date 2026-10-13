@@ -37,7 +37,7 @@ async function main() {
   const makeStore = (options = {}) => {
     let busy = false
     const renderer = {canvas: {ownerDocument: {}}, gl: {deleteTexture() {}}, presentedTextures: new Map(),
-      resourceLedger: new ResourceLedger(options.maximumBytes || 400000),
+      resourceLedger: new ResourceLedger(options.sharedMaximumBytes || options.maximumBytes || 400000),
       options: {managedResources: true, textureDescriptor: {tile_size: options.tileSize || 16},
         fetchTextures: async () => {
           assert(store.cache.reservedBytes >= store.requestBytes(), 'I/O began without encoded/GPU staging credit')
@@ -111,13 +111,17 @@ async function main() {
     credit.release(); history.destroy()
     assert.strictEqual(history.renderer.resourceLedger.bytes,0)
 
-    const capacityStore = makeStore({maximumEntries:0, maximumBytes:96*1024*1024,
-      tileSize:256, prefetchAncestors:true, coverageTiles:coverage})
-    const imageBytes = textureByteSize(256,256)
-    assert.strictEqual(capacityStore.targetCapacity(), 279, 'A count/fraction cap discarded byte-admissible physical images')
+    const imageBytes = textureByteSize(256,256), uvBytes = 65536
+    const steadyBytes = 96*1024*1024, sharedBytes = steadyBytes + 4*imageBytes + uvBytes
+    const capacityStore = makeStore({maximumEntries:0, maximumBytes:steadyBytes,
+      sharedMaximumBytes:sharedBytes, tileSize:256, prefetchAncestors:true, coverageTiles:coverage})
+    assert.strictEqual(capacityStore.targetCapacity(), 283, 'A count/fraction cap discarded byte-admissible physical images')
     const plan = capacityStore.capacityPlan()
     assert.strictEqual(plan.replacement, 4)
     assert(plan.completeGroupFits)
+    assert.strictEqual(plan.replacementHeadroomBytes, 4*imageBytes)
+    assert((plan.targets+coverage.length)*imageBytes+plan.workspaceBytes <= steadyBytes,
+      'Steady targets consumed replacement credit or lost their serial workspace')
     const resident = coverage.concat(Array.from({length:plan.targets}, (_,column) =>
       ({level:8,matrix:8,row:0,column})))
     resident.forEach(tile => {
@@ -129,19 +133,31 @@ async function main() {
       const tile = {level:9,matrix:9,row:i>>1,column:i%2}
       return [keyOf(tile),tile]
     }))
+    let uvCredit = null
+    const outputs = {bytes:uvBytes, keep:[], accept(credit) { assert(!uvCredit); uvCredit=credit }}
     const extra = capacityStore.renderer.resourceLedger.reserve('competing-owner',
-      96*1024*1024 - (resident.length+4)*imageBytes - plan.workspaceBytes + 1)
+      sharedBytes - (resident.length+4)*imageBytes - plan.workspaceBytes - uvBytes + 1)
     assert(extra)
-    assert.strictEqual(capacityStore.admitGroup(group), false,
+    assert.strictEqual(capacityStore.admitGroup(group, plan.workspaceBytes, outputs), false,
       'A competing owner was ignored when admitting the complete replacement')
     assert.strictEqual(capacityStore.cache.reservations.size,0)
     assert.strictEqual(capacityStore.pipelineBytes(),0)
+    assert.strictEqual(uvCredit, null, 'Rejected group funded a partial UV output')
     extra.release()
-    assert(capacityStore.admitGroup(group), 'Advertised headroom could not prepare a full sibling group')
+    assert(capacityStore.admitGroup(group, plan.workspaceBytes, outputs), 'Advertised headroom could not prepare a full sibling group')
     assert.strictEqual(capacityStore.cache.reservations.size,4)
     assert.strictEqual(capacityStore.pipelineBytes(),plan.workspaceBytes)
     assert.strictEqual(capacityStore.cache.entries.size,resident.length, 'Admission evicted displayed images')
-    assert(capacityStore.renderer.resourceLedger.bytes <= 96*1024*1024)
+    assert(capacityStore.renderer.resourceLedger.bytes <= sharedBytes)
+    assert.strictEqual(capacityStore.renderer.resourceLedger.maximumBytes, sharedBytes,
+      'Imagery borrowing enlarged the shared envelope')
+    assert.strictEqual(uvCredit.bytes, uvBytes)
+    assert(capacityStore.stats().replacementBorrowedBytes > 0)
+    // Extra groups cannot multiply the local peak even if the ledger has room.
+    capacityStore.renderer.resourceLedger.setLimit(sharedBytes + 8*imageBytes)
+    assert.strictEqual(capacityStore.admitGroup(new Map([['extra',tile]])), false)
+    assert.strictEqual(capacityStore.cache.reservations.size, 4)
+    capacityStore.renderer.resourceLedger.setLimit(sharedBytes)
     assert.strictEqual(requests,0, 'Capacity planning started network production')
     resident.forEach(tile => capacityStore.renderer.presentedTextures.set(keyOf(tile),tile))
     bodyBytes = capacityStore.encodedLimit
@@ -153,7 +169,7 @@ async function main() {
       capacityStore.processUploads(Infinity)
       while (uploads.length) uploads.shift().commit({id:'admitted-sibling'})
       await tick()
-      assert(capacityStore.renderer.resourceLedger.bytes <= 96*1024*1024)
+      assert(capacityStore.renderer.resourceLedger.bytes <= sharedBytes)
     }
     assert(Array.from(group.keys()).every(key => capacityStore.gpuReady(key)),
       'The admitted serial path stalled behind its own destination/workspace holds')
@@ -161,10 +177,20 @@ async function main() {
       'Production discarded old display before a replacement receipt')
     assert.strictEqual(capacityStore.inputBytes,0)
     assert.strictEqual(capacityStore.cache.reservations.size,0)
+    assert.strictEqual(uvCredit.bytes, uvBytes, 'Image completion refunded consumer-owned UV credit')
+    uvCredit.release()
+    // A replacement receipt releases the old display. Idle peak residency
+    // yields back to the steady limit rather than permanently growing cache.
+    capacityStore.renderer.presentedTextures.clear()
+    group.forEach((tile,key)=>capacityStore.renderer.presentedTextures.set(key,tile))
+    capacityStore.refreshProtection()
+    assert.strictEqual(capacityStore.stats().replacementBorrowedBytes, 0)
+    assert(capacityStore.cache.bytes <= steadyBytes)
+    assert(Array.from(group.keys()).every(key=>capacityStore.gpuReady(key)))
     bodyBytes = 100
     capacityStore.renderer.options.textureDescriptor.tile_size = 512
     capacityStore.setSource(() => 'https://replacement.invalid',coverage)
-    assert.strictEqual(capacityStore.targetCapacity(),63,
+    assert.strictEqual(capacityStore.targetCapacity(),67,
       'Source replacement retained the previous image/workspace byte cost')
     capacityStore.requestedMaximumEntries = 20
     assert.strictEqual(capacityStore.targetCapacity(),14, 'An explicit resource count limit was ignored')
@@ -375,12 +401,12 @@ async function main() {
     assert.strictEqual(grouped.renderer.resourceLedger.highWaterBytes, completeBytes)
     grouped.destroy()
 
-    // The local image budget also includes production, even if the shared
-    // ledger has ample space. Refusal cannot partially reserve GPU images.
+    // Even with borrowed replacement headroom, the peak includes production.
+    // Shared spare capacity cannot enlarge that local ceiling.
     const localLimit = makeStore()
     localLimit.prefetchAncestors = true
     localLimit.cache.maximumEntries = localLimit.requestedMaximumEntries = 32
-    localLimit.requestedMaximumBytes = completeBytes - 1
+    localLimit.requestedMaximumBytes = completeBytes - 4*gpu - 1
     localLimit.renderer.resourceLedger.setLimit(4 * 1024 * 1024)
     localLimit.cache.set(key, {texture: {}, image: null, width: 16, height: 16}, gpu)
     localLimit.renderer.presentedTextures.set(key, tile)

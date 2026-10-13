@@ -1,5 +1,31 @@
 # Terra SDK Architecture
 
+## Steady imagery residency and replacement peaks (2026-10-13)
+
+Managed image producers plan final targets against the configured imagery bytes,
+including global fallback and one serial production workspace. A physical sibling
+replacement no longer permanently removes four images from that steady target.
+Its peak may borrow the configured replacement headroom (four images by default)
+from the existing shared ledger. This allowance is one local ceiling shared by
+all groups, never added to the aggregate resource limit. Explicit entry limits
+still apply to the peak and may constrain the steady target.
+
+Before any new detail request, complete-group admission funds image destinations,
+input workspace and the prepared UV CPU/GPU output together. A local or shared
+refusal starts no I/O, reserves no partial output and preserves the old display.
+Existing reservations are reused; source cancellation and submitted input retain
+their original ownership until completion. Normal cache trimming returns idle
+peak residency to the steady limit after the display receipt releases old holds.
+`capacityPlan` reports steady and peak counts plus replacement headroom;
+`replacementBorrowedBytes` reports actual imagery/input bytes over the steady
+allowance. Neither diagnostic is a promise of shared-ledger feasibility.
+
+This moves conservative local replacement headroom to a funded shared peak
+without loosening actual production admission or enlarging the shared envelope. It is not an allocator for arbitrary
+whole-scene working sets: terrain, UV or shared pressure can still reject a group,
+and low-capacity targets must retain the existing coverage/recovery behavior.
+C ABI22/Worker v24 and the 1.25px quality target are unchanged.
+
 ## Bounded partition preparation and upload pipeline (2026-10-13)
 
 Partition CPU preparation can continue while ready output or an earlier GPU

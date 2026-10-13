@@ -62,6 +62,14 @@ the existing upload byte/object limits and admitted workspace. Independent ready
 mesh jobs share one submission fence. Inputs remain charged through completion or
 cancellation; only complete world/mesh footprints can publish. No extra memory
 pool or GPU queue is introduced, and C ABI22/Worker v24 remain unchanged.
+Managed imagery separates steady residency from a bounded replacement peak.
+Final target planning retains root fallback and one serial workspace within the
+configured image budget. Complete sibling groups may temporarily borrow the
+replacement allowance from the existing shared ledger; the total limit stays
+unchanged. Every destination, input and prepared UV output is still admitted
+before I/O, and old display ownership lasts through its receipt. Explicit entry
+limits constrain the peak; idle excess yields after handoff. Capacity diagnostics
+report this ceiling separately from actual borrowed bytes and actual refusal.
 Repeated region vectors use a resource ID and transmitted revision. Metadata and
 complete snapshot membership are still sent; only changed numeric payloads need
 transfer and reconstruction. Cache membership is pruned to the producer's frame

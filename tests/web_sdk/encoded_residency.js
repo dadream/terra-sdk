@@ -103,9 +103,9 @@ window.verifyEncodedResidency = async function (sdk) {
       'Recovery did not re-enter source scheduling or retained CPU inputs')
     require(gl.getError() === gl.NO_ERROR, 'Encoded recovery produced a GL error')
     require(maximumDecodedBytes <= 524288, 'Decode/upload overlap exceeded two bitmaps')
-    const serialGroup = await verifySerialImageryGroup(sdk, blob)
+    const replacementGroup = await verifyReplacementImageryGroup(sdk, blob)
     const imageResidency = await verifyImageResidency(sdk, blob)
-    return {recovered: true, preparedDuringDraw: true, serialGroup, imageResidency, requests, imageCount: 2, maximumDecodedBytes,
+    return {recovered: true, preparedDuringDraw: true, replacementGroup, imageResidency, requests, imageCount: 2, maximumDecodedBytes,
       inputHighWaterBytes: store.inputHighWaterBytes, maximumInputBytes: store.maximumInputBytes,
       encodedBytes: store.stats().encodedBytes, residentBytes: bytes, pixels}
   } finally {
@@ -120,13 +120,13 @@ window.verifyEncodedResidency = async function (sdk) {
   }
 }
 
-// Four real images and their root fit with only one reusable production lane.
-// A roomy shared ledger must not permit crossing the smaller imagery budget.
-async function verifySerialImageryGroup(sdk, blob) {
+// Four real images and their root fit the steady budget plus a serial workspace.
+// Shared spare bytes may fund overlap, within one bounded replacement ceiling.
+async function verifyReplacementImageryGroup(sdk, blob) {
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 32
   const gl = canvas.getContext('webgl2', {antialias: false})
   const lose = gl.getExtension('WEBGL_lose_context')
-  const gpu = 349524, pipeline = 1048576, budget = 5 * gpu + pipeline
+  const gpu = 349524, pipeline = 1048576, budget = 5 * gpu + pipeline, peakBudget = budget + 4*gpu
   let renderer, requests = 0, peak = 0
   const require = (value, message) => { if (!value) throw Error(message) }
   const until = async (predicate, message) => {
@@ -153,10 +153,13 @@ async function verifySerialImageryGroup(sdk, blob) {
         const owner = owners[key]; return n + (owner ? owner.reserved + owner.resident + owner.retired : 0)
       }, 0)
       peak = Math.max(peak, bytes)
-      require(bytes <= budget, 'Shared production crossed the local imagery envelope')
+      // Observe only: throwing after reserve succeeds would orphan the returned
+      // lease before its caller receives ownership and mask a test assertion.
       return result
     }
     store.setSource(() => 'https://fixture.invalid/serial.png', [])
+    require(store.targetCapacity() === 4, 'Replacement reserve still reduces feasible steady detail')
+    const sharedLimit = ledger.maximumBytes
     renderer.setMeshFrame({sequence: 1, coverageComplete: true,
       projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), cameraPosition: [0,0,2]},
     tiles.map((texture,i) => ({resourceId: i+1, flags: 0, key: {level: 1, i: i & 1, j: i >> 1, k: 0}, fragment: 0,
@@ -168,19 +171,24 @@ async function verifySerialImageryGroup(sdk, blob) {
     store.sync(tiles.map(texture => ({texture})), [])
     await until(() => {
       renderer.render(false)
+      require(peak <= peakBudget, 'Shared production crossed the bounded replacement peak')
+      require(ledger.maximumBytes === sharedLimit, 'Replacement raised the shared resource limit')
       return tiles.every(tile => store.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/')))
-    }, 'Serial production group did not finish within its exact byte budget')
+    }, 'Replacement group did not finish within its funded peak')
     require(requests === 5, 'Group redownloaded a root or sibling')
     require(store.pipelineBytes() === 0 && store.inputBytes === 0 && !store.cache.reservedBytes,
       'Completed group retained its shared workspace')
-    require(store.cache.bytes === 5 * gpu && peak === budget, 'Group cost differs from its admitted destinations')
-    require(gl.getError() === gl.NO_ERROR, 'Serial group produced a GL error')
-    return {requests, peakBytes: peak, gpuBytes: store.cache.bytes, serialWorkspaceBytes: pipeline}
+    require(store.cache.bytes === 5 * gpu && peak >= budget && peak <= peakBudget,
+      'Group cost differs from its admitted destinations/peak')
+    require(store.stats().replacementBorrowedBytes === 0, 'Completed group retained borrowed peak bytes')
+    require(gl.getError() === gl.NO_ERROR, 'Replacement group produced a GL error')
+    return {requests, peakBytes: peak, peakBudget, steadyBudget: budget, sharedLimit,
+      gpuBytes: store.cache.bytes, serialWorkspaceBytes: pipeline}
   } finally {
     if (renderer) renderer.destroy()
     if (lose && !gl.isContextLost()) lose.loseContext()
     canvas.remove()
-    if (renderer) await until(() => renderer.resourceLedger.bytes === 0, 'Serial group retained ownership after teardown')
+    if (renderer) await until(() => renderer.resourceLedger.bytes === 0, 'Replacement group retained ownership after teardown')
   }
 }
 

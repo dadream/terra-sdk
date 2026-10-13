@@ -27,6 +27,48 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Steady imagery capacity and funded replacement peaks (2026-10-13)
+
+Final image targets now fit the original steady byte budget, including fallback
+and one serial workspace. Complete replacement groups may borrow a bounded peak
+(default four source images) from the existing shared ledger. All groups share
+that one ceiling; the aggregate limit stays unchanged. Destination images, input
+workspace and prepared UV outputs still require joint admission before I/O. Old
+display holds survive through their receipt; idle excess returns to the steady
+budget. Explicit entry limits apply to the peak. This changes conservative pool
+allocation, not double charging, and does not prove arbitrary scene feasibility.
+
+Contracts cover atomic one-byte-short refusal, UV credit, worst-case serial
+inputs, non-additive group borrowing and post-receipt trimming. Both old-planning
+and old-admission counterexamples fail. The initial browser fixture still asserted
+the old local hard limit and threw inside successful reserve, orphaning the test's
+returned handle. That failure is retained under `web_initial`; the corrected
+observer checks steady/peak/shared limits outside allocation and still requires
+zero ownership after destruction. Real PNG production peaks at 3,322,197 bytes
+against a 4,194,292-byte ceiling and returns to 1,747,620 GPU bytes with no debt.
+
+Desktop/services/Native/Wasm, source/distributed contracts and planar Web 26/26
+pass, with zero compiler warnings. Core size is 561,329 bytes (advisory); Wasm
+remains 192,735 bytes, SHA-256
+`7e3e12935a989a5cbd3e0f1b4cf18a26cd3c32b392ecfa251134d7aa38ed4775`.
+C ABI22/Worker v24 are unchanged. Full Web remains failed at 220/223: oblique
+motion has two full updates, one publication and zero mesh changes. Its endpoint
+now settles in 11.246s at 1.24182px, with 140 selected images and capacity 141
+(previously 137); texture limitation clears, terrain limitation remains. Flight
+settles in 2.716s at 1.19425px and roam in 2.095s at 1.14708px. Each scenario has
+18 motion samples without blank/missing images; flight/roam each publish four
+times with three mesh changes. Different intermediate working sets prevent
+single-variable timing comparisons or an industrial continuity claim.
+
+Oblique endpoint shared ownership is 90,918,414/92,274,688 bytes, peak 92,274,310;
+Native height 26,392,080 bytes is separate. Borrowed image peak is zero at rest.
+At 1.807s of movement, a 197-mesh candidate still prices UV and 207 cells remain
+queued (oldest 0.916s). Boundary-proven local publication remains necessary.
+All 405 unique terrain keys have captures; 407 requests include 34 absence
+responses. Both measured heap laps peak at 27,328,512 bytes over 24 samples.
+Evidence: `viewer_verify_output/imagery_peak_20261013/`. Deployment remains local
+18766 only. Overall release and P0–P4 are not complete.
+
 ## Partition production and upload pipeline (2026-10-13)
 
 CPU partition work can prepare the next bounded upload window while earlier

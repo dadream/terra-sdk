@@ -186,15 +186,19 @@ class TextureStore {
 
   minimumWorkspaceBytes() { return 0 }
 
+  replacementEntries() { return Math.max(this.transitionReserveEntries, this.prefetchAncestors ? 4 : 0) }
+
+  replacementHeadroomBytes() { return 0 }
+
   capacityPlan() {
     return imageryCapacity({maximumBytes: this.requestedMaximumBytes,
       maximumEntries: this.requestedMaximumEntries,
       imageBytes: this.estimatedTileBytes, workspaceBytes: this.minimumWorkspaceBytes(),
       coverageEntries: Math.max(this.coverageKeys.size, this.prefetchAncestors ? 1 : 0),
       // A source quadtree sibling group contains at most four physical images.
-      // This is serial replacement headroom, not a fraction of the cache and
-      // not permission to discard old display or bypass byte admission.
-      replacementEntries: Math.max(this.transitionReserveEntries, this.prefetchAncestors ? 4 : 0)})
+      // Headroom is a ceiling, never permission to bypass actual admission.
+      replacementEntries: this.replacementEntries(),
+      replacementHeadroomBytes: this.replacementHeadroomBytes()})
   }
 
   cacheCapacity() { return this.capacityPlan().capacity }
