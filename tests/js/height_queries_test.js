@@ -24,6 +24,17 @@ const response = () => {
   return {statusCode: 200, data: bytes.buffer, header: {'content-length': '4',
     'x-terra-checksum': 'fnv1a64:' + fnv1a64(bytes)}}
 }
+const region = () => ({dimension: 64, geometrySpacingMeters: 25, heightScale: 1,
+  corners: [-134217728, 0, -134217728, -134217728, 268435456, -134217728, -134217728, 0, 134217728],
+  heights: new Int32Array(2145).fill(123)})
+async function completeInputs(f) {
+  for (let i = 0; i < 3; ++i) {
+    for (let spin = 0; spin < 50 && f.started.length <= i; ++spin) await tick()
+    f.started[i].resolve(response())
+    for (let spin = 0; spin < 50 && f.submits.length <= i; ++spin) await tick()
+    f.submits[i].resolve()
+  }
+}
 
 async function sharedTransport() {
   const started = []
@@ -56,7 +67,7 @@ async function sharedTransport() {
 
 function fixture() {
   const ledger = new ResourceLedger(), started = [], submits = [], releases = []
-  const runtime = {resourceLedger: ledger, manifest: {patchDimension: 64,
+  const runtime = {resourceLedger: ledger, manifest: {patchDimension: 64, transform: 'cylindrical',
     rootEndpoint: '/root/{i}/{j}/{k}', detailEndpoint: '/detail/{i}/{j}/{k}'},
     serviceOrigin: 'http://localhost', maximumTerrainRetries: 1, terrainRetryDelayMs: 1,
     recordCache: new ResourceCache({ledger, owner: 'records', maximumBytes: 1024, maximumEntries: 16}),
@@ -89,6 +100,7 @@ function fixture() {
     heightQueryUnavailable: async (id, kind, key) => {
       current.pending = current.pending.filter(r => r.key.i !== key.i)
     },
+    getHeightQueryRegion: async () => null,
     endHeightQuery: async id => {
       assert(ledger.bytes > 0, 'query credit released before native destruction receipt')
       releases.push(id); current = null
@@ -96,7 +108,7 @@ function fixture() {
   }
   const queries = new HeightQueries(runtime)
   const close = async () => {
-    queries.cancelAll(); runtime.terrainTransport.destroy()
+    queries.destroy(); runtime.terrainTransport.destroy()
     submits.forEach(value => value.resolve())
     while (queries.active) await tick()
     runtime.frameClock.destroy(); runtime.recordCache.clear()
@@ -170,6 +182,56 @@ async function main() {
     await next
     assert.strictEqual(absent.started.length, 6)
   } finally { await absent.close() }
+
+  const reused = fixture()
+  try {
+    reused.runtime.abi.getHeightQueryRegion = async () => region()
+    const first = reused.queries.query(116, 40)
+    await completeInputs(reused)
+    assert.strictEqual((await first).cacheHit, false)
+    const original = await reused.queries.query(116.001, 40.001)
+    assert(original.cacheHit && original.heightMeters === 123)
+    assert.strictEqual(reused.started.length, 3)
+    assert.deepStrictEqual(reused.releases, [1], 'Nearby sampling reconstructed another native query')
+    assert.strictEqual(reused.queries.stats().regions.entries, 1)
+    const controller = new TestAbortController(); controller.abort()
+    await assert.rejects(reused.queries.query(116, 40, {signal: controller.signal}),
+      cause => cause.code === 'terrain_query_cancelled')
+    assert.throws(() => reused.queries.query(181, 40), /outside dataset/)
+    // Global pressure may reclaim the unpinned cache, without a hidden owner.
+    const bytes = reused.runtime.resourceLedger.bytes
+    reused.runtime.resourceLedger.setLimit(bytes)
+    const lease = reused.runtime.resourceLedger.reserve('pressure', bytes)
+    assert(lease)
+    assert.strictEqual(reused.queries.stats().regions.entries, 0, 'Global pressure cannot reclaim height regions')
+    lease.release()
+    assert.strictEqual(reused.queries.stats().regions.bytes, 0)
+  } finally { await reused.close() }
+
+  for (const cancellation of ['abort', 'destroy']) {
+    const exported = fixture()
+    try {
+      const transfer = deferred(), controller = new TestAbortController()
+      let copying = false
+      exported.runtime.abi.getHeightQueryRegion = async () => { copying = true; return transfer.promise }
+      const pending = exported.queries.query(116, 40, {signal: controller.signal})
+      const rejected = assert.rejects(pending, cause => cause.code === 'terrain_query_cancelled')
+      await completeInputs(exported)
+      for (let spin = 0; spin < 50 && !copying; ++spin) await tick()
+      assert(copying)
+      if (cancellation === 'abort') controller.abort()
+      else exported.queries.destroy()
+      await tick()
+      assert.strictEqual(exported.releases.length, 0, 'Export credit refunded before transfer receipt')
+      assert(exported.queries.stats().ownedBytes > 0, 'Pending query ownership disappeared from diagnostics')
+      assert.strictEqual(exported.queries.stats().regions.reservedEntries, 1)
+      transfer.resolve(region()); await rejected
+      assert.strictEqual(exported.queries.stats().regions.entries, 0, 'Cancelled result entered cache')
+      assert.strictEqual(exported.queries.stats().regions.reservedBytes, 0)
+      assert.strictEqual(exported.queries.stats().ownedBytes, 0)
+      assert.deepStrictEqual(exported.releases, [1])
+    } finally { await exported.close() }
+  }
   console.log('Independent height admission, shared GET ownership, input slots and cancellation receipts passed')
 }
 main().catch(cause => { console.error(cause.stack); process.exitCode = 1 })

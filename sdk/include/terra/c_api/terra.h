@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 23U
+#define TERRA_C_API_VERSION 24U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -112,6 +112,11 @@ typedef struct terra_height_query_state_v1 {
   terra_terrain_sample_v1 sample;
   uint64_t payload_bytes, peak_bytes, maximum_bytes;
 } terra_height_query_state_v1;
+typedef struct terra_height_region_v1 {
+  uint32_t struct_size, api_version, dimension, value_count;
+  double grid_corners[9]; /* A, B, C: same barycentric triangle as height sampling */
+  double geometry_spacing_metres, height_scale;
+} terra_height_region_v1;
 
 typedef struct terra_texture_node_v3 {
   uint32_t level;
@@ -187,7 +192,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 23. */
+/* Incremental update record layout; independently versioned within ABI 24. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -494,6 +499,7 @@ uint32_t terra_sizeof_terrain_sample_v1(void);
 terra_status terra_sample_terrain(const terra_context* context, double u, double v,
                                   terra_terrain_sample_v1* sample);
 uint32_t terra_sizeof_height_query_state_v1(void);
+uint32_t terra_sizeof_height_region_v1(void);
 /* One independent query per context, identified across all async submissions.
  * No viewport, camera, mesh frame or visible-height mutation is required.
  * maximum_bytes caps query decoded payload and refinement scratch (<=32 MiB).
@@ -512,6 +518,10 @@ terra_status terra_submit_height_query_record(terra_context* context, uint32_t q
 terra_status terra_height_query_unavailable(terra_context* context, uint32_t query_id,
     uint32_t kind, const terra_patch_key_v1* key, uint32_t failed);
 terra_status terra_end_height_query(terra_context* context, uint32_t query_id);
+/* Copies a completed target under caller-owned credit. BUFFER_TOO_SMALL still
+ * describes the exact required count; unavailable targets return count zero. */
+terra_status terra_get_height_query_region(const terra_context* context, uint32_t query_id,
+    terra_height_region_v1* region, int32_t* values, size_t capacity, size_t* count);
 uint32_t terra_get_no_data_count(const terra_context* context);
 terra_status terra_get_update_state(const terra_context* context,
                                     terra_update_state_v2* state);

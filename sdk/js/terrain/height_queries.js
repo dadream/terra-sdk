@@ -1,5 +1,6 @@
 const {finiteNumber, invariant, patchKeyString, joinServiceUrl, replaceTemplate,
   validateRecordPayload} = require('../core/terra_globe_common')
+const {HeightRegions} = require('./height_regions')
 
 const error = (code, message) => Object.assign(new Error(message), {code})
 const reasonNames = [[1, 'no-data'], [2, 'request-failed'], [4, 'source-level'],
@@ -28,19 +29,32 @@ class HeightQueries {
   constructor(runtime) {
     this.runtime = runtime; this.queue = []; this.active = null; this.next = 0
     this.absences = new Set()
+    this.regions = new HeightRegions(runtime.resourceLedger)
   }
 
   query(u, v, options = {}) {
     const value = queryOptions(u, v, options), runtime = this.runtime
     invariant(!runtime.destroyed && !runtime.paused && runtime.abi && !runtime.abi.destroyed,
       'Terrain query runtime is unavailable')
-    invariant(this.queue.length < 16, 'Terrain query queue capacity exceeded')
-    if (this.manifest !== runtime.manifest) { this.manifest = runtime.manifest; this.absences.clear() }
+    if (this.manifest !== runtime.manifest || this.origin !== runtime.serviceOrigin) {
+      this.manifest = runtime.manifest; this.origin = runtime.serviceOrigin
+      this.absences.clear(); this.regions.clear()
+    }
+    const globe = runtime.manifest.transform === 'cylindrical'
+    invariant(u >= (globe ? -180 : runtime.manifest.minimumU) && u <= (globe ? 180 : runtime.manifest.maximumU) &&
+      v >= (globe ? -90 : runtime.manifest.minimumV) && v <= (globe ? 90 : runtime.manifest.maximumV),
+    'Terrain query outside dataset coordinates')
     if (options.maximumBytes === undefined)
       value.maximumBytes = Math.max(value.maximumBytes, runtime.manifest.patchDimension ** 2 * 128)
     value.maximumLevel = Math.min(value.maximumLevel,
       runtime.manifest.maximumDataLevel === undefined ? 39 : runtime.manifest.maximumDataLevel)
-    const job = {options: value, key: 'height-query-' + ++this.next, inputs: new Map(),
+    if (options.signal && options.signal.aborted)
+      return Promise.reject(error('terrain_query_cancelled', 'Terrain query cancelled'))
+    const cached = this.regions.sample(value, runtime.manifest)
+    if (cached) return Promise.resolve(cached)
+    invariant(this.queue.length < 16, 'Terrain query queue capacity exceeded')
+    const job = {options: value, manifest: runtime.manifest, origin: runtime.serviceOrigin,
+      key: 'height-query-' + ++this.next, inputs: new Map(),
       tasks: new Set(), producers: new Set(), waits: new Set(), signal: options.signal}
     const promise = new Promise((resolve, reject) => Object.assign(job, {resolve, reject}))
     job.abort = () => this.cancel(job, error('terrain_query_cancelled', 'Terrain query cancelled'))
@@ -74,11 +88,13 @@ class HeightQueries {
     if (this.active) this.cancel(this.active, cause)
     for (const job of this.queue.slice()) this.cancel(job, cause)
   }
+  destroy() { this.cancelAll(); this.regions.clear(); this.absences.clear() }
 
   check(job) {
     if (job.cancelled) throw job.cancelled
     if (job.closing) throw error('terrain_query_cancelled', 'Terrain query is closing')
-    if (this.runtime.destroyed || this.runtime.paused || this.runtime.abi !== job.abi || job.abi.destroyed)
+    if (this.runtime.destroyed || this.runtime.paused || this.runtime.abi !== job.abi || job.abi.destroyed ||
+      this.runtime.manifest !== job.manifest || this.runtime.serviceOrigin !== job.origin)
       throw error('terrain_query_cancelled', 'Terrain query runtime was replaced')
   }
 
@@ -111,14 +127,18 @@ class HeightQueries {
     job.ingressBytes = n * n * 16 + 4096
     // Two host responses + Worker clones + Native encoded buffers. A response
     // shared with rendering is conservatively funded again for the query loan.
-    const totalBytes = job.options.maximumBytes + 512 * 1024 + 6 * job.ingressBytes
+    const regionBytes = n * (n + 1) / 2 * 4 + 104
+    const totalBytes = job.options.maximumBytes + 512 * 1024 + 6 * job.ingressBytes + 2 * regionBytes
     let credit, id
     try {
       this.check(job)
+      const cached = this.regions.sample(job.options, job.manifest)
+      if (cached) return cached
       credit = runtime.resourceLedger.reserve('height-query', totalBytes)
       if (!credit) { await runtime.resourceLedger.reclamation.pending; this.check(job)
         credit = runtime.resourceLedger.reserve('height-query', totalBytes) }
       if (!credit) throw error('terrain_query_capacity', 'Terrain query resources are occupied')
+      job.credit = credit
       this.check(job)
       const initial = await abi.beginHeightQuery(job.options)
       id = job.id = initial.id
@@ -129,11 +149,22 @@ class HeightQueries {
         if (state.state >= 4) {
           if (state.state === 7) throw error(state.reasons & 8 ? 'terrain_query_capacity' : 'terrain_query_failed',
             'Terrain query reconstruction failed: ' + state.reasons)
-          return Object.assign({}, state.sample, {
+          const result = Object.assign({}, state.sample, {
             status: state.state === 4 ? 'ready' : state.state === 5 ? 'limited' : 'unavailable',
             source: 'cbdam-query', requestedSampleSpacingMeters: job.options.sampleSpacingMeters,
             verticalAccuracyMeters: null, reasons: reasonNames.filter(([flag]) => state.reasons & flag).map(([, name]) => name),
-            peakBytes: state.peakBytes})
+            peakBytes: state.peakBytes, cacheHit: false})
+          if (result.available && !(state.reasons & (2 | 8 | 16))) {
+            const reservation = this.regions.reserve(runtime.manifest.patchDimension)
+            if (reservation) {
+              try {
+                const region = await abi.getHeightQueryRegion(id, n * (n + 1) / 2)
+                this.check(job)
+                this.regions.publish(reservation, region, result)
+              } finally { reservation.cancel() }
+            }
+          }
+          return result
         }
         for (const request of state.requests) {
           if (job.inputs.size >= 2) break
@@ -221,7 +252,8 @@ class HeightQueries {
   }
 
   stats() { return {active: this.active ? 1 : 0, queued: this.queue.length,
-    requests: this.active ? this.active.inputs.size : 0} }
+    ownedBytes: this.active && this.active.credit ? this.active.credit.bytes : 0,
+    requests: this.active ? this.active.inputs.size : 0, regions: this.regions.stats()} }
 }
 
 module.exports = {HeightQueries, queryOptions}

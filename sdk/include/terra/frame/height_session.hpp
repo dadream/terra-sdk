@@ -2,6 +2,7 @@
 #define TERRA_FRAME_HEIGHT_SESSION_HPP
 
 #include <terra/codec/cbdam_height.hpp>
+#include <terra/codec/cbdam_hierarchy.hpp>
 #include <terra/frame/height_demand.hpp>
 
 namespace terra {
@@ -24,6 +25,11 @@ struct height_session_sample {
   std::uint32_t level = 0U, data_level = 0U, fragment = 0U, reasons = 0U;
   core::grid_point id{{0, 0, 0}};
   double height_metres = 0.0, sample_spacing_metres = 0.0;
+};
+struct height_session_region {
+  codec::height_fragment heights;
+  std::array<core::vector3d, 3U> corners{{}};
+  double geometry_spacing_metres = 0.0, height_scale = 1.0;
 };
 
 // Owns query reconstruction, independently of visible terrain or cache cuts.
@@ -51,6 +57,9 @@ class height_session {
   void clear();
   height_session_state state() const;
   const height_session_sample& sample() const;
+  // The completed target fragment remains owned until clear/destruction. It
+  // can be copied under separate receiver credit for nearby point sampling.
+  const height_session_region& region() const;
   const std::vector<height_session_request>& requests() const;
   std::size_t payload_bytes() const;
   std::size_t peak_bytes() const;

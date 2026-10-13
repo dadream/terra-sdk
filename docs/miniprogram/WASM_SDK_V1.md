@@ -25,6 +25,15 @@ limits, and a timeout that starts cancellation. Its promise settles after owned
 network/Worker producers exit. Rendering and queries share terrain GET concurrency
 and cache; cancelling one query does not cancel another owner's shared download.
 
+Completed target regions are cached under independent shared-ledger ownership.
+Nearby calls can return `cacheHit: true` with zero reconstruction and network work.
+A region is used only within its exact CBDAM triangle and cylinder face, and only
+when it satisfies the requested geometric spacing or level ceiling. Source data
+spacing still determines ready/limited; finer demands rebuild as necessary.
+Regions are reclaimable (maximum 32 / 2 MiB) and are cleared on dataset/service
+origin replacement and destroy. They are not rendered meshes or a guarantee of
+walking clearance. `terrainQueries.regions` reports bytes, entries and cache hits.
+
 ## Build And Verify
 
 Run from the repository root on the current Linux workstation:
@@ -34,7 +43,7 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v25, paired with C ABI23. Projection measurements cross the Worker
+The current Worker protocol is v26, paired with C ABI24. Projection measurements cross the Worker
 boundary as transferable Float64 region buffers and small per-mesh metadata.
 The host reconstructs the same exact projection inputs; source meshes and cached
 Worker measurements retain ownership. Partial and completed snapshots use the

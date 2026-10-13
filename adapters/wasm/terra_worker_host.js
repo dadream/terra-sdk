@@ -400,7 +400,7 @@ class TerrainWorkerHost {
     if (message.type === 'call') {
       const allowed = ['loadManifest', 'setPlanarLevel', 'submitRecord', 'failRecord',
         'noDataRecord', 'retryRecord', 'computeAtmosphere', 'sampleTerrain',
-        'beginHeightQuery', 'stepHeightQuery', 'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery']
+        'getHeightQueryRegion', 'beginHeightQuery', 'stepHeightQuery', 'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery']
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
         this.clearPartitions()

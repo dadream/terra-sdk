@@ -2899,6 +2899,27 @@ terra_status terra_sample_terrain(const terra_context* context, double u, double
 std::uint32_t terra_sizeof_height_query_state_v1(void) {
   return static_cast<std::uint32_t>(sizeof(terra_height_query_state_v1));
 }
+std::uint32_t terra_sizeof_height_region_v1(void) { return sizeof(terra_height_region_v1); }
+
+terra_status terra_get_height_query_region(const terra_context* context, std::uint32_t id,
+    terra_height_region_v1* output, std::int32_t* values, std::size_t capacity, std::size_t* count) {
+  if (!valid_height_query(context, id) || !valid_input(output) || !count)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "stale or invalid height region");
+  const auto& query = *context->height_query;
+  if (query.state() != terra::frame::height_session_state::ready &&
+      query.state() != terra::frame::height_session_state::limited)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "height region requires a completed query");
+  const auto& region = query.region();
+  *output = terra_height_region_v1{};
+  output->struct_size = sizeof(*output); output->api_version = TERRA_C_API_VERSION;
+  output->dimension = region.heights.dimension;
+  output->value_count = static_cast<std::uint32_t>(region.heights.values.size());
+  for (std::size_t c = 0U; c < 3U; ++c) for (std::size_t axis = 0U; axis < 3U; ++axis)
+    output->grid_corners[3U * c + axis] = region.corners[c][axis];
+  output->geometry_spacing_metres = region.geometry_spacing_metres;
+  output->height_scale = region.height_scale;
+  return copy_vector(context, &region.heights.values, values, capacity, count);
+}
 
 terra_status terra_begin_height_query(terra_context* context, double u, double v,
     double spacing, std::uint32_t maximum_level, std::uint32_t maximum_bytes,

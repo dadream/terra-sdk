@@ -1,5 +1,46 @@
 # Terra SDK Architecture
 
+## Reusable independent height regions (2026-10-13)
+
+Continuous eye/front demands must not repeat complete CBDAM reconstruction for
+every nearby point. `height_session` now moves the completed target fragment into
+an owned result region, with exact grid triangle corners, sample dimension,
+height scale and geometric spacing. Consumed dependency payloads still disappear;
+the target stays charged until query end. A failed dependency may return a scalar
+fallback, but cannot publish a reusable complete region.
+
+C ABI24 exposes a bounded copy of that region. The Native input, ABI output and
+receiver remain admitted during transfer; cancellation waits for the actual
+response before releasing reservations. Worker v26 transfers the typed height
+buffer. `HeightRegions` in `sdk/js/terrain` stores at most 32 regions / 2 MiB under
+the global ledger, with separate cache leases and conservative per-entry metadata.
+The cache is reclaimable by other SDK work, and dataset/origin replacement or
+destroy clears it. It retains no Worker, mesh or GPU owner.
+
+Nearby `queryTerrain` calls use the same triangular interpolation and cylinder
+face membership as Native. Region selection respects the caller's level ceiling
+and geometric sampling demand. A finer request or a point outside the triangle
+re-enters reconstruction; no spatial extrapolation is allowed. Source data spacing
+and procedural inheritance remain unchanged, and each caller's ready/limited and
+source-level decision is recomputed. Failed requests are not cached as exhausted
+source precision. `cacheHit` and region ownership/hit statistics disclose reuse.
+Queued misses check again before allocating a Native session; already cached
+points need not wait behind a network query. Abort is checked even on a cache hit.
+
+The real-service path probe samples 101 points over approximately 50m in one
+region, with no new reconstruction or GET. Five independent Native reconstructions
+match the interpolated heights and source precision. This checks reusable terrain
+data, not camera motion, collision or surveyed elevation. The initial Web run
+caught an ownership-observer omission: its legacy component sum excluded the new
+9,604-byte region. Query producer bytes and region cache stats now participate in
+the independent sum; the total-ledger equality and budget limits are unchanged.
+
+This is the reusable data foundation for eye/front navigation. It does not yet
+replace rendered-surface clearance, add a first-person controller, or establish
+walking collision/vertical precision. Desktop `terrain_model` samples a locked
+current representation; the SDK separates query regions from the display cut so
+future navigation does not depend on which geometry has reached the screen.
+
 ## Independent CBDAM height reconstruction (2026-10-13)
 
 `height_session` in `Terra::frame` executes the complete point dependency graph

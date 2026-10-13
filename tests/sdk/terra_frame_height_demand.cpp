@@ -296,8 +296,10 @@ void verify_session() {
       reference.at({target.level, target.diamond.id()}).height.fragments[plan.fragment],
       frame::height_query_grid(request.u, request.v, true, request.bounds), expected), "oracle sample missing");
   expect(session.sample().available && session.sample().level == 5U &&
-      session.sample().height_metres == expected * 0.015625 && session.payload_bytes() == 0U,
-      "queried height differs from complete hierarchy or retains payload");
+      session.sample().height_metres == expected * 0.015625 &&
+      session.region().heights.values == reference.at({target.level, target.diamond.id()}).height.fragments[plan.fragment].values &&
+      session.payload_bytes() == session.region().heights.values.capacity() * sizeof(std::int32_t),
+      "queried region differs from complete hierarchy or retains dependency payload");
   run(true, false);
   expect(session.sample().available && session.sample().level == 5U && session.sample().data_level <= 2U &&
       (session.sample().reasons & frame::height_no_data) && !(session.sample().reasons & frame::height_request_failed),

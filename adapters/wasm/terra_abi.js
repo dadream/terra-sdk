@@ -22,6 +22,7 @@ const ABI_LAYOUT = {
   cameraSnapshot: 160,
   terrainSample: 64,
   heightQuery: 112,
+  heightRegion: 104,
   key: 16,
   texture: 16,
   request: 24,
@@ -109,6 +110,7 @@ class TerraAbi {
       cameraSnapshot: 'terra_sizeof_camera_snapshot_v1',
       terrainSample: 'terra_sizeof_terrain_sample_v1',
       heightQuery: 'terra_sizeof_height_query_state_v1',
+      heightRegion: 'terra_sizeof_height_region_v1',
       key: 'terra_sizeof_patch_key_v1',
       texture: 'terra_sizeof_texture_node_v3',
       request: 'terra_sizeof_request_v1',
@@ -954,6 +956,26 @@ class TerraAbi {
   }
   endHeightQuery(id) {
     requireStatus(this.module.call('terra_end_height_query', this.context, id), 'terra_end_height_query')
+  }
+  getHeightQueryRegion(id, maximumValues) {
+    invariant(Number.isSafeInteger(maximumValues) && maximumValues > 0 && maximumValues <= 33153,
+      'Invalid height region receiver credit')
+    const pointer = this.alloc(this.layout.heightRegion + 4 + maximumValues * 4)
+    try {
+      let view = this.module.refreshMemory().dataView
+      view.setUint32(pointer, this.layout.heightRegion, true)
+      const count = pointer + this.layout.heightRegion, values = count + 4
+      requireStatus(this.module.call('terra_get_height_query_region', this.context, id,
+        pointer, values, maximumValues, count), 'terra_get_height_query_region')
+      view = this.module.refreshMemory().dataView
+      const length = view.getUint32(count, true)
+      if (!length) return null
+      return {dimension: view.getUint32(pointer + 8, true),
+        corners: Array.from({length: 9}, (_, i) => view.getFloat64(pointer + 16 + i * 8, true)),
+        geometrySpacingMeters: view.getFloat64(pointer + 88, true),
+        heightScale: view.getFloat64(pointer + 96, true),
+        heights: new Int32Array(this.module.refreshMemory().bytes.buffer, values, length).slice()}
+    } finally { this.free(pointer) }
   }
 
   sampleTerrain(u, v) {

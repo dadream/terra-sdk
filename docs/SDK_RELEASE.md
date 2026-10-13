@@ -27,6 +27,47 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Reusable point-query regions (2026-10-13)
+
+C ABI24 / Worker v26 retains the completed CBDAM target fragment and transfers it
+under receiver admission into a reclaimable height-region cache (32 regions /
+2 MiB, also charged to the shared resource ledger). Nearby `queryTerrain` calls
+return `cacheHit: true` without Native reconstruction or GETs. The exact triangle,
+cylinder face, geometric precision and caller level ceiling govern reuse; source
+precision remains separate and limitations are recomputed for each request.
+
+Cancellation during transfer holds credit through its receipt. Dataset/origin
+replacement and destroy clear regions; global pressure can evict them. A failed
+query cannot cache a source-precision limitation. `sampleTerrain` remains the
+resident Native API. This increment prepares continuous eye/front demands; actual
+walking, clearance replacement and the full P0–P4 gates remain incomplete.
+
+A bounded real-data probe sampled 101 points over approximately 50m entirely
+from one reconstructed region (zero new Native queries / GETs). P95 sampling was
+0.01963ms; five independent reconstructions agreed within 1e-8m and had identical
+source precision. Beijing still reports level23/dataLevel21 and 152.8708m spacing,
+so a 100m requirement remains limited. These measurements are not walking-camera
+or vertical-accuracy acceptance. Earlier Web evidence caught the new cache missing
+from its legacy component sum (9,604 bytes); independent producer/cache diagnostics
+were added without changing total-ownership or budget assertions. Failed evidence
+is retained under `web_accounting_missing_capture`.
+
+Final validation passes baseline, 29 SDK tests, installed consumers,
+ASan/UBSan/LSan, source/exact distributed contracts, Web 227/227 and planar Web
+26/26, with no compiler warnings. Wasm is 208,310 bytes, SHA-256
+`f04c9d721df8ad4f5dc993ef42a1af86d6da0ffe387298c3d8199d90e24b813a`;
+core is 596,895 bytes (512 KiB remains advisory).
+
+Flight/oblique/roam each have 18 motion samples without blank/missing imagery.
+Rapid zoom settles in 495ms, displayed level 6 to 2, error 1.15528px; context
+restoration keeps the same framebuffer hash. Oblique preparation/settlement still
+take 12.261s/11.953s and report terrain-budget limitation. Heap lap peaks are
+28,573,696 bytes across 24 samples. These are unchanged acceptance thresholds,
+not a controlled rendering speed comparison. The later destroy-path audit keeps
+in-flight region reservations until their actual receipt; both Abort and destroy
+reject late publication. Final distributed contracts and full Web include this
+change. Evidence: `viewer_verify_output/height_regions_20261013/`.
+
 ## Independent point height queries (2026-10-13)
 
 C ABI23 / Worker v25 adds the owned `height_session` API and public

@@ -248,7 +248,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 23,
+    check('wasm_abi', module.exports.terra_abi_version() === 24,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -1063,6 +1063,7 @@
     const {state, framebuffer} = snapshot
     const memory = state.resourceMemory, resources = state.renderer
     const accounted = state.terrain.bytes + state.terrain.reservedBytes +
+      state.terrainQueries.ownedBytes + state.terrainQueries.regions.bytes + state.terrainQueries.regions.reservedBytes +
       resources.geometry.bytes + resources.geometry.reservedBytes +
       resources.textures.bytes + resources.textures.reservedBytes +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
@@ -1285,6 +1286,11 @@
       JSON.stringify(viewer.camera.getView()) === heightView &&
       !Array.from(runtime.resourceLedger.leases).some(value => value.owner === 'height-query'),
       JSON.stringify(independentHeight))
+    const nearbyHeight = await viewer.queryTerrain([-122.421, 37.771], {
+      sampleSpacingMeters: 1e8, timeoutMs: 15000})
+    check('independent_height_region_reuse', nearbyHeight.cacheHit && nearbyHeight.status === 'ready' &&
+      Number.isFinite(nearbyHeight.heightMeters) && JSON.stringify(viewer.camera.getView()) === heightView &&
+      runtime.state().terrainQueries.regions.hits > 0, JSON.stringify(nearbyHeight))
     simulatedRetryScheduled = runtime.state().diagnostics.some((entry) =>
       entry.kind === 'terrain_retry')
     check('terrain_retry_scheduled', simulatedRetryScheduled,

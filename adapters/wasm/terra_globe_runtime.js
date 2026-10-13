@@ -2275,7 +2275,7 @@ class TerraGlobeRuntime {
     this.cancelInteractionRefresh()
     this.cancelTerrainRefresh()
     this.destroyed = true
-    this.heightQueries.cancelAll()
+    this.heightQueries.destroy()
     this.terrainTransport.destroy()
     this.releaseMeshListener()
     this.frameClock.destroy()

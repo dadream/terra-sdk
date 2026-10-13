@@ -92,6 +92,8 @@ export interface TerrainQueryResult {
   revision: number
   reasons: Array<'no-data' | 'request-failed' | 'source-level' | 'resource-budget' | 'invalid-data'>
   peakBytes: number
+  /** Reused an admitted reconstructed region; no query reconstruction or GET. */
+  cacheHit: boolean
 }
 
 export interface SurfaceSample {

@@ -30,6 +30,7 @@ struct height_session::implementation {
   height_demand_request request;
   height_session_state status = height_session_state::idle;
   height_session_sample result;
+  height_session_region region;
   std::vector<node_state> nodes;
   std::vector<height_session_request> pending;
   core::vector3d point{{0, 0, 0}};
@@ -38,7 +39,7 @@ struct height_session::implementation {
   bool changed = false;
 
   std::size_t bytes() const {
-    std::size_t result = 0U;
+    std::size_t result = region.heights.values.capacity() * sizeof(std::int32_t);
     for (const auto& node : nodes) {
       result += node.record.values.capacity() * sizeof(std::int32_t);
       for (const auto& h : node.height.fragments) result += h.values.capacity() * sizeof(std::int32_t);
@@ -93,7 +94,8 @@ struct height_session::implementation {
       status = height_session_state::limited;
     } else status = height_session_state::unavailable;
     pending.clear();
-    // The scalar result survives; a completed query retains no height payload.
+    // Keep only the completed target fragment, never the dependency graph's
+    // other heights. Its bytes remain charged until the receiver/end receipt.
     nodes.clear();
   }
   void process() {
@@ -141,6 +143,17 @@ struct height_session::implementation {
         return;
       }
     } else if (!description.needs_detail) {
+      if (index == plan.target && result.available && result.level == description.level &&
+          result.id == description.diamond.id()) {
+        region.heights = std::move(node.height.fragments[result.fragment]);
+        const std::size_t corners[] = {(1U + 2U * result.fragment) % 4U,
+            (2U + 2U * result.fragment) % 4U, (2U * result.fragment) % 4U};
+        for (std::size_t c = 0U; c < 3U; ++c) for (std::size_t axis = 0U; axis < 3U; ++axis)
+          region.corners[c][axis] = description.diamond.corner(corners[c])[axis];
+        region.geometry_spacing_metres = height_sample_spacing(description.diamond, result.fragment,
+            request.patch_dimension, request.cylindrical, request.bounds, request.radius);
+        region.height_scale = scale;
+      }
       node.done = true; node.height = codec::height_diamond(); changed = true; return;
     } else if (!node.record.empty() || node.procedural) {
       const std::size_t n = request.patch_dimension;
@@ -251,6 +264,7 @@ bool height_session::unavailable(const height_session_request& request, bool fai
 }
 height_session_state height_session::state() const { return implementation_->status; }
 const height_session_sample& height_session::sample() const { return implementation_->result; }
+const height_session_region& height_session::region() const { return implementation_->region; }
 const std::vector<height_session_request>& height_session::requests() const { return implementation_->pending; }
 std::size_t height_session::payload_bytes() const { return implementation_->bytes(); }
 std::size_t height_session::peak_bytes() const { return implementation_->peak; }

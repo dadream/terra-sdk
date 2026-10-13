@@ -169,6 +169,7 @@ class TerrainWorkerClient {
   submitHeightQueryRecord(id, kind, key, bytes) { return this.call('submitHeightQueryRecord', id, kind, key, bytes) }
   heightQueryUnavailable(id, kind, key, failed) { return this.call('heightQueryUnavailable', id, kind, key, failed) }
   endHeightQuery(id) { return this.call('endHeightQuery', id) }
+  getHeightQueryRegion(id, maximumValues) { return this.call('getHeightQueryRegion', id, maximumValues) }
   getCameraSnapshot() {
     return cameraSnapshot(this.manifest, Object.assign({}, this.camera, this.target), this.viewport)
   }
