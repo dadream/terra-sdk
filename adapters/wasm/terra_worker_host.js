@@ -65,6 +65,13 @@ class TerrainWorkerHost {
     this.partitionJobs = new Map()
   }
 
+  observeView(message) {
+    if (message.revision < this.latestViewRevision) return
+    if (message.revision > this.latestViewRevision) this.latestViewAt = Date.now()
+    this.latestViewRevision = message.revision
+    this.latestView = message
+  }
+
   describePendingMesh() {
     const result = this.pendingMesh.result
     return {sequence: result.frame.sequence,
@@ -263,12 +270,24 @@ class TerrainWorkerHost {
         angle((before.longitudeDegrees||0)*radians,(message.camera.longitudeDegrees||0)*radians) * Math.cos(latitude),
         ((before.latitudeDegrees||0)-(message.camera.latitudeDegrees||0))*radians) * (this.manifest.radius || 0) : 0
       const footprintChanged = displacement > Math.max(1, range * Math.tan(message.viewport.fovRadians / 2))
+      // Small continuous moves keep the immutable snapshot progressing. Once
+      // input is quiet, spending seconds finishing an older camera prevents
+      // both current-view precision and reuse across later terrain publications.
+      // Rebase once to that settled revision, never on same-view topology work.
+      const settledView = previous && !previous.settlementRebased && this.latestView && this.latestView.snapshot &&
+        this.latestView.revision === message.viewRevision && this.latestViewAt !== undefined &&
+        Date.now() - this.latestViewAt >= 160
+      let settlementRebased = false
       // Keep useful work through small movements, but do not finish a near-ground
       // snapshot after a scale jump. CPU models, partitions and native history
       // remain reusable; only the obsolete camera-dependent work is retired.
       if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
           previous.viewRevision !== message.viewRevision &&
-          (projectedChange ? projectedChange.rebase : scaleChanged || orientationChanged || footprintChanged))) {
+          (settledView || (projectedChange ? projectedChange.rebase : scaleChanged || orientationChanged || footprintChanged)))) {
+        if (settledView && previous.viewRevision !== message.viewRevision) {
+          settlementRebased = true
+          this.imagerySettledRebases = (this.imagerySettledRebases || 0) + 1
+        }
         this.clearPlanning()
       }
       if (this.imageryJob) {
@@ -288,6 +307,9 @@ class TerrainWorkerHost {
           releaseMeshes: holdMeshes(result.resources.values()),
           message: Object.assign({}, message, {viewRevision: undefined}),
           viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(), precise: new Map(),
+          // Finish this replacement through intermittent small input as well.
+          // Major projected changes still supersede an obsolete footprint.
+          settlementRebased,
           coarsening: (projectedChange && projectedChange.coarsening !== null
             ? projectedChange.coarsening : scale > (this.imageryScale || scale) * 1.1) ||
             this.coarseningRevision != null && this.coarseningRevision === message.viewRevision
@@ -321,6 +343,7 @@ class TerrainWorkerHost {
         return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
           measurementHistory: this.measurementHistory.stats(),
           cameraPlanAgeMs: Date.now() - job.started,
+          settledRebases: this.imagerySettledRebases || 0,
           modelRevision: job.result.updateState.modelRevision, meshIdentity: job.result.meshIdentity}, plan, plan.pending ? {
           progress: m ? {stage: bounds ? 'coverage' : 'measurement',
             index: bounds ? m.boundsIndex : m.index, measured: m.measured.size} : {stage: 'partition-budget'}
@@ -852,8 +875,7 @@ function install(scope, options) {
     if (partitionWork(message.type)) partitions.set(message.id, message)
     if (message.stream) streams.set(message.id, message)
     if (message.type === 'view') {
-      host.latestViewRevision = Math.max(host.latestViewRevision, message.revision)
-      if (message.revision === host.latestViewRevision) host.latestView = message
+      host.observeView(message)
       return
     }
     const control = ['retain', 'present', 'discard', 'discard-plan'].includes(message.type) ||

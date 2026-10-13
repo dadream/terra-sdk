@@ -14,6 +14,7 @@
       ground: state.cameraGround && state.cameraGround.demand,
       groundConstraintRevision: state.cameraGround && state.cameraGround.appliedDemandRevision,
       measurementTransport: state.performance && state.performance.workerMeasurementTransport,
+      imageryPlanning: state.performance && state.performance.workerImageryPlanning,
       textures: renderer.textures, handoff: transition.handoff,
       meshPreparation: transition.meshPreparation,
       gpu: transition.gpuSubmission, partitions: transition.partitions,

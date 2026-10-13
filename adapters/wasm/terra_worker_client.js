@@ -90,6 +90,12 @@ class TerrainWorkerClient {
     if (!pending) return
     if (pending.type === 'imagery' && message.value && message.value.measurementHistory) {
       this.measurementHistory = message.value.measurementHistory
+      this.imageryPlanning = {
+        viewRevision: message.value.viewRevision, modelRevision: message.value.modelRevision,
+        ageMs: message.value.cameraPlanAgeMs, settledRebases: message.value.settledRebases,
+        stage: message.value.progress ? message.value.progress.stage :
+          message.value.imageryPlan && message.value.imageryPlan.quality.planningComplete ? 'complete' : 'planning'
+      }
     }
     clearTimeout(pending.timer)
     if (message.progress) {

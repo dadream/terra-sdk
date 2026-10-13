@@ -27,6 +27,39 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Settled-camera projection progress (2026-10-13)
+
+After 160ms without a newer view, an unfinished old-camera projection may yield
+to the latest view once. Continuous small input retains useful work; intermittent
+input cannot repeatedly cancel the replacement. Major camera changes still
+supersede obsolete footprints, and same-view terrain publication does not restart
+projection. Diagnostics expose view/model revision, stage, quiet-rebase count and
+age including cooperative waits. C ABI25 and Worker v28 remain unchanged.
+
+Conservative frustum interval tests replace eight-corner transforms in hierarchy
+traversal. Scalar spectral norms and direct convex-hull inputs reduce allocations
+without changing clipping, density/area proofs, yield boundaries or budgets. Six
+actual-input measurements match the old results exactly; 15 alternating replays
+show 12–17% lower median CPU cost for those inputs only. Deterministic scheduling
+checks cover continuous/intermittent input, same-view terrain updates and scale
+jumps; disabling quiet adoption fails its counterfactual regression.
+
+Baseline, 29 SDK tests, installed consumers, Wasm/Worker and source/exact-packaged
+contracts passed; Web passed 238/238 and planar Web 26/26, with zero compiler
+warnings. Core size is 617,752 bytes (advisory); Wasm remains 208,833 bytes.
+Flight/oblique/roam retained coverage in 18/17/18 samples with 3/1/9 mesh changes.
+Rapid zoom settled in 285ms, level7 to level2 at 0.80678px. All three memory replay
+lap peaks were 28,704,768 bytes over 24 samples.
+
+Oblique preparation took 14.994s and endpoint settlement 9.319s at 1.24188px,
+still terrain-budget limited, versus the preceding 11.755s settlement. Different
+intermediate working sets and software-GL scheduling prevent treating the whole
+difference as an isolated speedup or physical-device evidence. Nine seconds is
+not industrial responsiveness. Repeated precise measurement and demand planning,
+real imagery, weak networks, long trajectories and full P0–P4 acceptance remain
+open. Evidence: `viewer_verify_output/imagery_projection_20261013/`; deploy locally
+on port18766 only.
+
 ## Resident image-group pricing (2026-10-13)
 
 One image replacement group now uses one Worker RPC for all resident mesh costs,

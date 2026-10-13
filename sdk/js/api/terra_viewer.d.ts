@@ -317,6 +317,14 @@ export interface PerformanceSnapshot {
   runtime: {
     frameCoordinator: FrameStatistics
     wasmMemoryBytes: number
+    /** Worker planning observation; age includes cooperative scheduling waits. */
+    workerImageryPlanning: null | {
+      viewRevision: number
+      modelRevision: number
+      ageMs: number
+      settledRebases: number
+      stage: 'coverage' | 'measurement' | 'partition-budget' | 'planning' | 'complete'
+    }
     fullUpdate: TimingStatistics
     modelAdvance: TimingStatistics
     lodUpdate: TimingStatistics

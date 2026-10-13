@@ -61,6 +61,7 @@ async function main() {
   require('./measurement_refinement_test')()
   await require('./worker_turn_test')()
   await require('./partition_plan_batch_contract')()
+  await require('./imagery_settlement_test')()
   await require('./imagery_measurement_demand_test')()
   await require('./imagery_rebuild_demand_test')()
   await require('./imagery_priced_demand_test')()

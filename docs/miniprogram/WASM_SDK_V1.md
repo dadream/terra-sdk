@@ -126,6 +126,11 @@ The current Worker protocol is v28, paired with C ABI25. Imagery admission price
 each complete resident mesh group in one bounded Worker batch. Missing retired
 models use retained host geometry; cancellation awaits the final producer receipt.
 Neither path produces UV arrays before complete-group resource admission.
+An unfinished older-camera projection can adopt a quiet latest revision after
+160ms. This happens once per unfinished chain; intermittent small input and
+same-view terrain publication cannot repeatedly restart its replacement. Major
+view changes retain immediate supersession. `workerImageryPlanning` exposes the
+observed revision, age, stage and quiet-rebase count for profiling.
 `terra_camera_v3` keeps
 the 40-byte layout and replaces the reserved word with an explicit orbit/eye
 model; eye distance is zero and the globe target/height is the eye position.

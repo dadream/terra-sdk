@@ -2273,6 +2273,7 @@ class TerraGlobeRuntime {
   performanceSnapshot(exact = false) {
     const result = { frameCoordinator: this.frameClock.snapshot(exact),
       workerMeasurementHistory: this.abi && this.abi.measurementHistory || null,
+      workerImageryPlanning: this.abi && this.abi.imageryPlanning || null,
       workerMeasurementTransport: this.abi && this.abi.measurementReceiver ? this.abi.measurementReceiver.stats() : null,
       wasmMemoryBytes: this.abi && typeof this.abi.memoryBytes === 'function' ? this.abi.memoryBytes() : 0 }
     const now = monotonicNow()

@@ -1,4 +1,5 @@
-const {PLANES, dot, spectral, transform} = require('../math/projection')
+const {PLANES, dot, spectral, spectral2, transform} = require('../math/projection')
+const {outsideFrustumBox} = require('./frustum_bounds')
 const {facingContext, blockFacing, backFacing} = require('./surface_facing')
 // Camera-independent surface derivatives and UV partitions.
 const { textureCellTransform, parentTextureTile } = require('../imagery/terra_texture_tiles')
@@ -45,14 +46,7 @@ function previewSurface(surface,origin,context) {
   const regions=[]
   for(const block of surface.blocks) {
     if(blockFacing(block,origin,context)>0) continue
-    const outside=context.planes.some(plane=>{
-      let maximum=plane[3],magnitude=Math.abs(maximum)+1
-      for(let i=0;i<3;++i) {
-        const value=plane[i]*((plane[i]>=0?block.maximum[i]:block.minimum[i])+origin[i])
-        maximum+=value; magnitude+=Math.abs(value)
-      }
-      return Number.isFinite(maximum) && maximum < -magnitude*1e-12
-    })
+    const outside=outsideFrustumBox(block.minimum,block.maximum,origin,context.planes)
     if(!outside) regions.push({uv:block.uv,pixelsPerUv:Infinity})
   }
   return {pixelsPerUv:regions.length?Infinity:0,visible:regions.length>0,centerDistance:0,regions}
@@ -122,8 +116,11 @@ function triangles(indices, first, count, vertexCount) {
 
 
 function uvHull(uv, boundary) {
-  const points = Array.from(boundary, i => [uv[i * 2], uv[i * 2 + 1]])
-    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  return pointHull(Array.from(boundary, i => [uv[i * 2], uv[i * 2 + 1]]))
+}
+
+function pointHull(points) {
+  points.sort((a, b) => a[0] - b[0] || a[1] - b[1])
   const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) -
     (b[1] - a[1]) * (c[0] - a[0])
   const half = values => {
@@ -235,9 +232,8 @@ function* visibleFaces(surface,block,origin,context) {
   if(!measurementTrees.has(block)) measurementTrees.set(block,faceTree(surface,block.faces))
   const pending=[measurementTrees.get(block)]
   while(pending.length) {
-    const node=pending.pop(),points=corners(node.minimum,node.maximum)
-      .map(p=>transform(context.matrix,p.map((v,i)=>v+origin[i])))
-    if(PLANES.some(plane=>points.every(p=>plane(p)<0))) continue
+    const node=pending.pop()
+    if(outsideFrustumBox(node.minimum,node.maximum,origin,context.planes)) continue
     if(node.children) pending.push(...node.children)
     else yield* node.faces
   }
@@ -265,14 +261,13 @@ function* compactRegions(input) {
     let minW = Infinity, maxW = 0, maxN = 0, deviation = 0, reference
     for (const [u,v] of region.triangle) {
       const x=c[0]+c[1]*u+c[2]*v, y=c[3]+c[4]*u+c[5]*v, w=c[6]+c[7]*u+c[8]*v
-      const n=[c[1]*w-x*c[7],c[2]*w-x*c[8],c[4]*w-y*c[7],c[5]*w-y*c[8]]
-      const norm=a=>spectral([a[0],a[1],0],[a[2],a[3],0])
-      if (!reference) reference=n
-      maxN=Math.max(maxN,norm(n))
-      deviation=Math.max(deviation,norm(n.map((v,i)=>v-reference[i])))
+      const a=c[1]*w-x*c[7],b=c[2]*w-x*c[8],d=c[4]*w-y*c[7],e=c[5]*w-y*c[8]
+      if (!reference) reference=[a,b,d,e]
+      maxN=Math.max(maxN,spectral2(a,b,d,e))
+      deviation=Math.max(deviation,spectral2(a-reference[0],b-reference[1],d-reference[2],e-reference[3]))
       minW=Math.min(minW,w);maxW=Math.max(maxW,w)
     }
-    const lowerN=Math.max(0,spectral([reference[0],reference[1],0],[reference[2],reference[3],0])-deviation)
+    const lowerN=Math.max(0,spectral2(reference[0],reference[1],reference[2],reference[3])-deviation)
     const upper=Math.min(region.pixelsPerUv,minW>0?maxN/(minW*minW):Infinity)
     const p=region.triangle
     const area=Math.abs((p[1][0]-p[0][0])*(p[2][1]-p[0][1])-(p[1][1]-p[0][1])*(p[2][0]-p[0][0]))/2
@@ -288,8 +283,7 @@ function* compactRegions(input) {
     let merged=false
     if (group.length>2 && upper<=lower*1.25) {
       const points=group.flatMap(item=>item.region.triangle)
-      const flat=new Float64Array(points.flat())
-      const hull=uvHull(flat,points.map((p,i)=>i))
+      const hull=pointHull(points)
       let area=0
       for(let i=0;i<hull.length;i++) {
         const a=hull[i],b=hull[(i+1)%hull.length]

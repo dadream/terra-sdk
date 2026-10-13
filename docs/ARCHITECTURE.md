@@ -1,5 +1,27 @@
 # Terra SDK Architecture
 
+## Settled-camera projection progress (2026-10-13)
+
+Worker view observation records when a newer revision arrives. Small continuous
+input retains the immutable projection job; after 160ms without newer input, an
+older job can yield to the latest view. One quiet rebase is allowed per unfinished
+chain, so intermittent small movements cannot repeatedly cancel its replacement.
+Major projected/scale changes retain their existing supersession path. Duplicate
+notifications do not postpone settlement; same-view terrain publication never
+restarts the active projection. Existing generators and mesh loans close before
+the new job starts. This changes no imagery SSE target or memory/work budget.
+
+`workerImageryPlanning` reports the observed view/model revision, age, stage and
+quiet-rebase count through the typed diagnostic snapshot and navigation evidence.
+Age includes scheduling waits, not just CPU execution. C ABI25/Worker v28 remain.
+
+Projection traversal shares `terrain/frustum_bounds`: a conservative plane/box
+support test avoids projecting eight corners per hierarchy node, retaining the
+globe-coordinate rounding margin. Two-dimensional spectral norms avoid scratch
+vectors; projective region hulls sort point references without flattening and
+re-copying them. Visibility clipping, region density/area proofs, exact SSE and
+cooperative yield boundaries remain in place. No per-view triangle cache is added.
+
 ## Resident imagery group pricing (2026-10-13)
 
 Image admission prices the complete canonical mesh footprint in one Worker RPC.
