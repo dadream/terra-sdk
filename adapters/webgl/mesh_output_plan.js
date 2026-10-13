@@ -1,6 +1,7 @@
 const {textureKeyString: key, invariant} = require('../../sdk/js/core/terra_globe_common')
 const {parentTextureTile, descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
+const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
 const {UploadBudget} = require('./gl_allocation')
 const {meshPartitionSource} = require('./mesh_partition_source')
 const {intersectsCell} = require('../../sdk/js/terrain/terra_surface_plan')
@@ -158,29 +159,15 @@ class MeshOutputPlan {
     }
     this.required = rows
     const requests = new Map(packet.draws.map(draw => [this.geometryKey(draw), draw.vertexCount * 20]))
-    const check = () => {
-      if (!this.valid()) return false
-      const {bytes, reused} = this.requirements(true)
-      current.knownPartitionBytes = bytes
-      // Unpriced cells contribute zero: this is only a rejection lower bound.
-      // Keep old display ownership, borrowed destinations and pending work in
-      // the estimate. Actual output credit is still acquired after all costs.
-      return r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes <= r.partitionCapacityBytes &&
-        r.geometry.canReserveBatch(requests, producerBytes + 2 * bytes,
-          Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
+    const workspace = this.preparationWorkspace = new ResourceWorkspace('mesh-preparation')
+    this.preparationHolds = []
+    for (const id of requests.keys()) {
+      const hold = r.geometry.retain(id)
+      if (hold) this.preparationHolds.push(hold)
     }
-    const refuse = () => {
-      if (this.valid()) {
-        ++stats[current.pricedMeshes ? 'refusedAfterPricing' : 'refusedBeforePricing']
-        current.state = 'refused'
-      } else current.state = 'cancelled'
-      return null
-    }
-    if (!check()) {
-      const pending = r.resourceLedger.reclamation.pending
-      if (pending) await pending
-      if (!check()) return refuse()
-    }
+    let scratchBytes = 0
+    const unpriced = () => Array.from(rows, ([id, row]) => ({geometryKey: id, draw: row.draw,
+      cells: row.cells.filter(cell => !this.rows.get(id).prices.has(cell.key))})).filter(row => row.cells.length)
     for (const [id, row] of rows) {
       if (!this.rows.has(id)) this.rows.set(id, {prices: new Map()})
       const geometry = r.geometry.get(id), prices = this.rows.get(id).prices
@@ -189,57 +176,110 @@ class MeshOutputPlan {
         if (part) prices.set(cell.key, part.byteSize || 0)
       }
     }
-    for (;;) {
-      const batch = Array.from(rows, ([id, row]) => ({geometryKey: id, draw: row.draw,
-        cells: row.cells.filter(cell => !this.rows.get(id).prices.has(cell.key))})).filter(row => row.cells.length)
-      if (!batch.length) break
-      if (!this.valid()) return null
-      let cursor = 0, stopped = false, task, value
-      current.state = 'pricing'; ++current.batches; ++stats.batches
-      try {
-        task = this.task = r.options.createMeshPartitionPlanTask(this.planId, batch, completed => {
-          if (!this.valid()) return false
-          ++current.progressSlices; ++stats.progressSlices
-          if (!completed.length) return true
-          for (const result of completed) {
-            const row = batch[cursor++]
-            invariant(row && result.resourceId === row.draw.resourceId &&
-              ['resident', 'sampled'].includes(result.source) && Array.isArray(result.prices) &&
-              result.prices.length === row.cells.length && result.prices.every((item, i) =>
-                item.key === row.cells[i].key && Number.isSafeInteger(item.bytes) && item.bytes >= 0),
-            'Invalid prepared UV costs')
-            const prices = this.rows.get(row.geometryKey).prices
-            result.prices.forEach(item => prices.set(item.key, item.bytes))
-            ++stats.pricedMeshes; stats.pricedCells += row.cells.length; ++current.pricedMeshes
-            const source = result.source + 'Meshes'
-            ++stats[source]; ++current[source]
-          }
-          // Stop at a bounded producer slice, then await cancellation before
-          // considering its refunded scratch. Known costs survive local-group
-          // selection; they never substitute for actual output reservations.
-          stopped = !check()
-          return !stopped
-        })
-        value = await task.promise
-      } finally { if (this.task === task) this.task = null }
-      if (!this.valid() || !value && !stopped) return null
-      if (!check()) {
+    const fundKnown = () => {
+      if (!this.valid()) return false
+      const {bytes, reused} = this.requirements(true)
+      current.knownPartitionBytes = bytes
+      this.reused = reused
+      if (r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes > r.partitionCapacityBytes) return false
+      const plan = r.geometry.planBatch(requests, producerBytes + 2 * bytes,
+        Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
+      if (!plan) return false
+      // Pricing and materialization are sequential stages of the same work.
+      // Fund their maximum, not their sum. Unknown UV costs are a lower bound;
+      // completed prices grow the owned envelope before more pricing proceeds.
+      const needed = Math.max(plan.bytes, scratchBytes)
+      const growth = Math.max(0, needed - workspace.bytes)
+      if (growth) {
+        const credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep)
+        if (!credit) return false
+        workspace.accept(credit)
+      }
+      current.fundedBytes = workspace.bytes
+      current.scratchBytes = scratchBytes
+      return true
+    }
+    const refuse = () => {
+      if (this.valid()) {
+        ++stats[current.pricedMeshes ? 'refusedAfterPricing' : 'refusedBeforePricing']
+        current.state = 'refused'
+      } else current.state = 'cancelled'
+      return null
+    }
+    try {
+      const initial = unpriced()
+      if (initial.length) {
+        invariant(typeof r.options.meshPartitionWorkspaceBytes === 'function', 'Prepared UV workspace quote is required')
+        scratchBytes = r.options.meshPartitionWorkspaceBytes(initial)
+      }
+      r.resourceLedger.size(scratchBytes)
+      if (!fundKnown()) {
         const pending = r.resourceLedger.reclamation.pending
         if (pending) await pending
-        if (!check()) return refuse()
+        if (!fundKnown()) return refuse()
       }
-      invariant(stopped || cursor === batch.length, 'Incomplete prepared UV batch')
-    }
-    current.state = 'priced'
-    // A successful quote must leave this continuation with all destinations
-    // funded. Yielding a boolean here lets another producer spend the same
-    // capacity before MeshFrames can acquire the complete replacement group.
-    const outputs = this.fund(packet, producerBytes)
-    if (outputs) return outputs
-    const pending = r.resourceLedger.reclamation.pending
-    if (!pending) return null
-    await pending
-    return this.fund(packet, producerBytes)
+      for (;;) {
+        const batch = unpriced()
+        if (!batch.length) break
+        if (!this.valid()) return null
+        let cursor = 0, stopped = false, task, value
+        const scratch = scratchBytes ? workspace.take(scratchBytes) : null
+        invariant(!scratchBytes || scratch, 'Prepared UV workspace was not funded')
+        current.state = 'pricing'; ++current.batches; ++stats.batches
+        try {
+          if (scratch) scratch.mark('resident')
+          task = this.task = r.options.createMeshPartitionPlanTask(this.planId, batch, completed => {
+            if (!this.valid()) return false
+            ++current.progressSlices; ++stats.progressSlices
+            if (!completed.length) return true
+            for (const result of completed) {
+              const row = batch[cursor++]
+              invariant(row && result.resourceId === row.draw.resourceId &&
+                ['resident', 'sampled'].includes(result.source) && Array.isArray(result.prices) &&
+                result.prices.length === row.cells.length && result.prices.every((item, i) =>
+                  item.key === row.cells[i].key && Number.isSafeInteger(item.bytes) && item.bytes >= 0),
+              'Invalid prepared UV costs')
+              const prices = this.rows.get(row.geometryKey).prices
+              result.prices.forEach(item => prices.set(item.key, item.bytes))
+              ++stats.pricedMeshes; stats.pricedCells += row.cells.length; ++current.pricedMeshes
+              const source = result.source + 'Meshes'
+              ++stats[source]; ++current[source]
+            }
+            // Stop at a bounded producer slice if the complete known output no
+            // longer fits. The running scratch keeps its loan until its receipt.
+            stopped = !fundKnown()
+            return !stopped
+          }, scratch)
+          value = await task.promise
+        } finally {
+          if (this.task === task) this.task = null
+          if (scratch) scratch.release()
+        }
+        if (!this.valid() || !value && !stopped) return null
+        if (!fundKnown()) {
+          const pending = r.resourceLedger.reclamation.pending
+          if (pending) await pending
+          if (!fundKnown()) return refuse()
+        }
+        invariant(stopped || cursor === batch.length, 'Incomplete prepared UV batch')
+      }
+      current.state = 'priced'
+      // A successful quote must leave this continuation with all destinations
+      // funded. Yielding a boolean here lets another producer spend the same
+      // capacity before MeshFrames can acquire the complete replacement group.
+      const outputs = this.fund(packet, producerBytes)
+      if (outputs) return outputs
+      const pending = r.resourceLedger.reclamation.pending
+      if (!pending) return null
+      await pending
+      return this.fund(packet, producerBytes)
+    } finally { this.releasePreparation() }
+  }
+
+  releasePreparation() {
+    if (this.preparationWorkspace) this.preparationWorkspace.retire()
+    this.preparationWorkspace = null
+    if (this.preparationHolds) this.preparationHolds.splice(0).forEach(release => release())
   }
 
   requirements(partial = false) {
@@ -266,9 +306,9 @@ class MeshOutputPlan {
     if (2 * bytes > r.partitionCapacityBytes) return null
     r.prunePartitions(2 * bytes, r.partitionCapacityBytes)
     if (r.partitionBytes + r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes > r.partitionCapacityBytes) return null
-    const outputs = r.geometry.reserveBatch(new Map(packet.draws.map(draw =>
+    const outputs = this.preparationWorkspace.fund(0, funding => r.geometry.reserveBatch(new Map(packet.draws.map(draw =>
       [this.geometryKey(draw), draw.vertexCount * 20])), producerBytes + 2 * bytes, 'mesh-transfer',
-      Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
+      Array.from(reused.values(), item => item.part.allocation).filter(Boolean), funding))
     if (!outputs) return null
     this.attempt.state = 'admitted'
     this.pool = new OutputTransaction(outputs.credit.split(bytes, 'reserved', 'partition-output'),
@@ -300,6 +340,7 @@ class MeshOutputPlan {
     this.closed = true
     if (this.attempt && ['checking', 'pricing'].includes(this.attempt.state)) this.attempt.state = 'cancelled'
     if (this.task) this.task.cancel()
+    this.releasePreparation()
     const r = this.renderer
     if (this.pool) {
       r.partitionCpuBytes -= this.pool.input.bytes; r.partitionReservedBytes -= this.pool.output.bytes

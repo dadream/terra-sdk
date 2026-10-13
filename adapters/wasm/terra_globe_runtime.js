@@ -471,26 +471,23 @@ class TerraGlobeRuntime {
           this.meshFrames.resources.has(geometry.resourceId)),
       createPartitionTask: this.workerEnabled
         ? (id, cells, geometry, maximumBytes) => partitionTask(false, id, cells, geometry, maximumBytes) : null,
-      createMeshPartitionPlanTask: (planId, rows, onRows) => {
+      meshPartitionWorkspaceBytes: rows => rows.reduce((maximum, row) => Math.max(maximum,
+        preparedPartitionBytes(row.draw, !this.meshFrames.indices)), 0),
+      createMeshPartitionPlanTask: (planId, rows, onRows, credit) => {
         let task, cancelled = false
         const promise = (async () => {
-          const bytes = rows.reduce((maximum, row) => Math.max(maximum,
-            preparedPartitionBytes(row.draw, !this.meshFrames.indices)), 0), owner = 'prepared-partition-work'
-          const lease = this.abi.isWorker ? await this.abi.reserveNativeWork(owner, bytes) :
-            await this.meshFrames.reserveNativeWork(owner, bytes)
-          if (!lease) return null
-          try {
-            if (cancelled) return null
-            task = this.abi.isWorker ? this.abi.createMeshPartitionPlanTask(planId, rows, bytes, onRows) :
-              createPreparedPartitionBatch(this.abi, planId, rows, this.meshFrames.indices, bytes, row => {
-                const entry = this.renderer.geometry.entries.get(row.geometryKey), geometry = entry && entry.value
-                if (!geometry || !geometry.model) return null
-                const release = this.renderer.geometry.retain(row.geometryKey)
-                return release ? {model: geometry.model, release} : null
-              })
-            const result = await (task.promise || task.run(onRows))
-            return cancelled ? null : result
-          } finally { lease.release() }
+          const bytes = rendererOptions.meshPartitionWorkspaceBytes(rows)
+          invariant(credit && credit.bytes >= bytes, 'Prepared UV workspace is not credited')
+          if (cancelled) return null
+          task = this.abi.isWorker ? this.abi.createMeshPartitionPlanTask(planId, rows, bytes, onRows) :
+            createPreparedPartitionBatch(this.abi, planId, rows, this.meshFrames.indices, bytes, row => {
+              const entry = this.renderer.geometry.entries.get(row.geometryKey), geometry = entry && entry.value
+              if (!geometry || !geometry.model) return null
+              const release = this.renderer.geometry.retain(row.geometryKey)
+              return release ? {model: geometry.model, release} : null
+            })
+          const result = await (task.promise || task.run(onRows))
+          return cancelled ? null : result
         })()
         return {promise, cancel: () => { cancelled = true; if (task) task.cancel() }}
       },

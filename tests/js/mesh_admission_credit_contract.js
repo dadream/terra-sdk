@@ -12,6 +12,7 @@ module.exports = async function verifyAdmissionCredit(Renderer, canvas) {
   let competitor, competed = false, admitted
   const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
     geometryCacheBytes: 10000, partitionCacheBytes: 10000,
+    meshPartitionWorkspaceBytes: () => 0,
     createMeshPartitionPlanTask(id, rows, onRows) {
       const task = costBatch(rows, onRows, row => row.cells.map(cell => ({key: cell.key, bytes: 66})))
       return {cancel: () => task.cancel(), promise: task.promise.then(value => {

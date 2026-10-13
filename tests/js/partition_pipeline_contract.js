@@ -12,6 +12,7 @@ async function verifyWindow(Renderer, FakeGl, FakeCanvas, limit) {
   const windowJobs = limit / 24, windowCells = limit / 6
   const gl = new FakeGl(), produced = [], tick = () => new Promise(resolve => setTimeout(resolve, 0))
   const r = new Renderer(new FakeCanvas(gl), {urlForTile: () => '', uploadBudgetObjects: 8, uploadBudgetBytes: limit,
+    meshPartitionWorkspaceBytes: () => 0,
     createMeshPartitionPlanTask(id, rows, onRows) {
       return costBatch(rows, onRows, row => row.cells.map(cell => ({key: cell.key, bytes: 6})))
     },

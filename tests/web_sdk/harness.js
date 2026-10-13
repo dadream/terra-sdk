@@ -1079,7 +1079,7 @@
       (resources.transition.displayTarget ? resources.transition.displayTarget.bytes : 0)
     // Boundary planning is a separately admitted native scratch transaction;
     // capture can overlap it even after the current display submission finishes.
-    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-transfer', 'terrain-boundary-work'].reduce((n, owner) => {
+    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-transfer', 'mesh-preparation', 'terrain-boundary-work'].reduce((n, owner) => {
       const value = memory.owners[owner]
       return n + (value ? value.reserved + value.resident + value.retired : 0)
     }, 0)

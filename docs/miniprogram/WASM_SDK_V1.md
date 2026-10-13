@@ -852,6 +852,19 @@ Pending native refunds require their actual acknowledgement before rechecking.
 Reused parts stay borrowed through the terrain receipt. Claimed work keeps its
 credit until its own completion, even after the enclosing plan is cancelled.
 
+Before asynchronous pricing, the plan funds the maximum of its known complete
+successor cost and the adapter's `meshPartitionWorkspaceBytes(rows)` quote.
+These are sequential uses of the same allocation, not simultaneous charges.
+`createMeshPartitionPlanTask(planId, rows, onRows, credit)` borrows that funded
+scratch; it must finish or acknowledge cancellation before the plan returns
+the loan. Completed UV prices grow the owned envelope before pricing continues.
+Unknown UV costs remain a lower bound and may still cause capacity refusal.
+The final geometry/UV admission transfers the same credit through the ledger.
+The plan retains reusable geometry during pricing; cancellation retires free
+credit immediately while running scratch remains charged until its receipt.
+Custom pricing adapters must provide a workspace quote; no uncredited fallback
+is supplied. This changes the renderer contract, not the Native/Worker ABI.
+
 Production WebGL does not include an independent JavaScript imagery selector.
 Textured standalone renderers must receive a prepared imagery plan, a synchronous
 `planImagery` provider, or explicit Worker-planning previews. Non-textured geometry

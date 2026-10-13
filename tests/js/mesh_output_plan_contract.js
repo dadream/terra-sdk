@@ -5,10 +5,12 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
+  await require('./mesh_preparation_credit_contract')(Renderer, canvas)
   await require('./mesh_admission_credit_contract')(Renderer, canvas)
   const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), prices = []
   const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
     geometryCacheBytes: 10000, partitionCacheBytes: 10000,
+    meshPartitionWorkspaceBytes: () => 0,
     createMeshPartitionPlanTask(id, rows, onRows) {
       return costBatch(rows, onRows, ({draw, cells}) => {
         prices.push({id, draw, cells})
@@ -158,6 +160,7 @@ async function verifyEarlyRefusal(Renderer, canvas) {
     const ledger = new ResourceLedger(limit), priced = []
     const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
       geometryCacheBytes: 10000, partitionCacheBytes: 10000,
+      meshPartitionWorkspaceBytes: () => 0,
       createMeshPartitionPlanTask(id, rows, onRows) {
         return costBatch(rows, onRows, ({draw, cells}) => {
           priced.push(draw.resourceId)

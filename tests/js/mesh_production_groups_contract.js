@@ -14,6 +14,7 @@ module.exports = async function verifyProductionGroups(Renderer, canvas) {
     const r = new Renderer(canvas, {resourceLedger:ledger, urlForTile:()=>'',
       geometryCacheBytes:10000, partitionCacheBytes:10000,
       uploadBudgetBytes:bytes, uploadBudgetObjects:objects,
+      meshPartitionWorkspaceBytes: () => 0,
       createMeshPartitionPlanTask(id, rows, onRows) {
         return costBatch(rows,onRows,({draw,cells})=>{
           priced.push(draw.resourceId); return cells.map(c=>({key:c.key,bytes:6}))

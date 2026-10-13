@@ -27,6 +27,51 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Own terrain continuation credit through pricing (2026-10-14)
+
+Terrain preparation reserves the maximum of its known successor footprint and
+the pricing adapter's scratch quote before starting asynchronous work. Completed
+UV prices grow this same owned envelope. Pricing borrows its workspace from it;
+after the actual completion receipt, final Native/host/GPU/UV admission transfers
+the owned credit without releasing it to unrelated producers first. The two
+sequential stages are not charged as simultaneous allocations. Resident geometry
+is borrowed during pricing. Cancellation refunds unused credit, while active
+scratch remains retired and charged until its acknowledgement.
+
+Custom renderer pricing adapters now provide `meshPartitionWorkspaceBytes(rows)`
+and consume the loan passed to `createMeshPartitionPlanTask`. The runtime no
+longer independently reserves that scratch. Native/Worker ABI, total resource
+limit, topology/seam proof and precision thresholds remain unchanged. Diagnostics
+record `fundedBytes` and `scratchBytes` for each attempt; `mesh-preparation` joins
+the memory reconciliation. A fixed 708-byte test covers 60 bytes of old display
+plus a reusable 648-byte pricing/successor envelope, with no double charge.
+The 707-byte case starts no producer. Refusal, failure, pause and delayed receipts
+retain ownership correctly. The original unfunded-start failure is preserved in
+`viewer_verify_output/terrain_preparation_20261014/before.log`.
+
+Unpriced UV remains a lower bound; a larger final group may still be refused.
+This protects terrain's already-granted progress during preparation. It does not
+establish feasibility for every connected boundary group, adaptive imagery shares
+or complete industrial P0–P4 acceptance.
+
+Validation passed baseline, 29 SDK tests, installed consumers, Wasm/Worker,
+source/compressed contracts, full release gates, Web250/250 and planar26/26,
+with zero compiler warnings. Ordinary flight/oblique/roam had 18 samples each,
+6/3/8 mesh changes and no sampled blank/missing coverage. Imagery errors were
+1.19425/1.24193/1.14708px; oblique/roam terrain remains budget-limited. Oblique
+preparation/settlement was 11.445/6.319s. Weak-network oblique retained its strict
+30s timeout and capacity-limited outcome at 1.35223px. Rapid zoom recovered in
+884ms, level8 to level2. Variable motion workloads produced mixed timing/quality
+changes, not evidence of an overall performance improvement.
+
+The network replay recorded 40 transient503s, 38 successful retries and 390
+out-of-order deliveries; remaining failed requests were cancelled. Teardown
+left no active requests/timers. The 24 heap samples had equal lap peaks of
+28,442,624 bytes; the idle query reserve returned all 3,068,984 bytes. Core size
+is 624,680 bytes (advisory), Wasm209,225 bytes, ABI25/Worker v28 unchanged.
+Only the local18766 service is updated; full P0–P4 remains incomplete. Evidence:
+`viewer_verify_output/terrain_preparation_20261014/`.
+
 ## Fund terrain outputs before returning admission (2026-10-14)
 
 Prepared terrain admission now returns one funded transaction instead of a

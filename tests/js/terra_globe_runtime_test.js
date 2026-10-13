@@ -941,6 +941,7 @@ async function testHandoffPlanLifetime() {
     rendererFactory(node, options) {
       renderer = new FakeRenderer(options)
       renderer.requestRender = () => { ++presentationWakes; options.requestRender() }
+      renderer.resourceLedger = options.resourceLedger
       renderer.geometry = new ResourceCache({ledger: options.resourceLedger, owner: 'geometry'})
       renderer.displaySurface = {current: {draws: []}} // This lifetime fixture borrows no displayed geometry.
       const images = new ResourceCache({ledger: options.resourceLedger, owner: 'images'})
@@ -952,6 +953,7 @@ async function testHandoffPlanLifetime() {
       renderer.partitionBytes = renderer.partitionReservedBytes = renderer.partitionCpuBytes = 0
       renderer.prunePartitions = () => {}
       renderer.partitionCell = draw => ({key: key(draw.texture)})
+      options.meshPartitionWorkspaceBytes = () => 0 // This fixture uses no native scratch.
       options.createMeshPartitionPlanTask = (id, rows, onRows) =>
         require('./reference/mesh_cost_batch')(rows, onRows,
           row => row.cells.map(cell => ({key: cell.key, bytes: 66})))

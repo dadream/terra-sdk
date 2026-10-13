@@ -7,7 +7,8 @@ const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_textu
 
 function fixture(Renderer, canvas, options) {
   const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), r = new Renderer(canvas, Object.assign({
-    resourceLedger: ledger, urlForTile: () => '', geometryCacheBytes: 10000, partitionCacheBytes: 10000
+    resourceLedger: ledger, urlForTile: () => '', geometryCacheBytes: 10000, partitionCacheBytes: 10000,
+    meshPartitionWorkspaceBytes: () => 0
   }, options))
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
   const draw = resourceId => ({resourceId, texture: tile, vertexCount: 3, firstIndex: 0, indexCount: 3})
@@ -95,7 +96,7 @@ module.exports = async function verifyResidentPreparation(Renderer, canvas) {
     await started
     r.geometry.delete('mesh:1')
     assert.strictEqual(r.geometry.stats().retainedEntries, 1)
-    assert.strictEqual(ledger.bytes, 60)
+    assert.strictEqual(ledger.bytes, 240, 'Known successor costs were not protected while pricing')
     r.setPaused(true)
     assert(cancelled)
     assert.strictEqual(ledger.bytes, 60, 'Pause refunded an input before its cancellation receipt')
