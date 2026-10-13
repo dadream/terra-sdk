@@ -194,6 +194,7 @@ class TerraWebGlRenderer {
     return {
       maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE),
       maxVertexAttribs: gl.getParameter(gl.MAX_VERTEX_ATTRIBS),
+      logarithmicDepth: this.depthSupported,
       version: gl.getParameter(gl.VERSION)
     }
   }
@@ -2042,11 +2043,9 @@ class TerraWebGlRenderer {
       if (this.fallbackTexture) {
         this.gl.deleteTexture(this.fallbackTexture)
       }
-      if (this.program) {
-        this.gl.deleteProgram(this.program)
-      }
-      if (this.overlayProgram) {
-        this.gl.deleteProgram(this.overlayProgram)
+      for (const programs of this.surfacePrograms || []) {
+        this.gl.deleteProgram(programs.program)
+        if (programs.overlayProgram) this.gl.deleteProgram(programs.overlayProgram)
       }
     }
     this.gl = null

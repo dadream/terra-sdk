@@ -27,6 +27,42 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Wide-range depth encoding (2026-10-13)
+
+Far/near ratios above 32768 use logarithmic fragment depth on WebGL2 and on WebGL1
+with `EXT_frag_depth` and highp support. Ordinary views retain the original shader
+path. Terrain, overlays and conservative visibility queries share one encoding;
+homogeneous clipping, projection and LOD measurement stay unchanged. Diagnostics
+report the selected mode, recovered near/far and missing capability explicitly.
+Program handles are bounded and rebuilt on context recovery. ABI25/Worker v27
+and Wasm inputs remain unchanged.
+
+Real WebGL1/2 fixtures distinguish surfaces separated by 0.01/0.1/1m at distances
+of 1/10/100km; ordinary depth fails all three cases, while logarithmic depth
+preserves ordering in both draw orders. Large triangles, near clipping, overlays
+and WebGL2 visibility queries are checked too. This is a depth-buffer test, not
+terrain-data accuracy, surveyed height or physical-device performance acceptance.
+Writing fragment depth may disable early rejection; the full P0–P4 gates remain.
+Evidence: `viewer_verify_output/depth_encoding_20261013/`.
+
+Final baseline, 29 SDK tests, installed consumers, Wasm/Worker, source/exact
+packaged contracts, Web 238/238 and planar Web 26/26 passed without compiler
+warnings. The 6m walk produced 98 display submissions and 75 state samples,
+with logarithmic depth active at near 0.1m/far 984,919.47m and clearance maintained.
+The synthetic walking image is basic drawing evidence, not real imagery acceptance.
+
+Flight/oblique/roam each retained coverage in 18 samples (3/2/6 mesh changes).
+Rapid zoom settled in 582ms, level8 to level2, 0.75206px. Oblique preparation still
+took 14.494s and endpoint settlement 11.840s with terrain-budget limitation. Render
+CPU P95 was 10.6/23.2/7.1ms in software GL; this neither isolates logarithmic GPU
+cost nor certifies device 30FPS. Memory replay peaks were 28,442,624 bytes per lap.
+Core size is 614,975 bytes (advisory), with unchanged 208,833-byte Wasm. Remaining
+P0–P4 requirements, real imagery walking and device performance stay open.
+
+References: [Khronos EXT_frag_depth](https://registry.khronos.org/webgl/extensions/EXT_frag_depth/),
+[GLSL ES1 precision](https://registry.khronos.org/OpenGL/specs/es/2.0/GLSL_ES_Specification_1.00.pdf),
+[Cesium's depth-buffer tradeoffs](https://cesium.com/blog/2018/05/24/logarithmic-depth/).
+
 ## Fixed eye and sampled walking (2026-10-13)
 
 C ABI25 / Worker v27 adds explicit eye poses alongside orbit cameras, replacing

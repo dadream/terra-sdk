@@ -96,6 +96,23 @@ near-depth artifacts and physical-device walking performance remain separate
 acceptance requirements. The demo's debug controls enter ground view at its
 current target, walk 5m, stop, and restore the preceding orbit view.
 
+## Near-ground depth precision
+
+The WebGL adapter selects logarithmic fragment depth when the perspective
+far/near ratio exceeds 32768, keeping the same camera, clipping planes and LOD
+measurement. Terrain and route/point overlays share the encoding. Conservative
+visibility queries convert their depth bounds too. Ordinary views use a separate
+shader without fragment-depth writes; no extra terrain pass is introduced.
+
+WebGL2 or WebGL1 `EXT_frag_depth` plus highp fragment support is required. The
+explicit highp eye-depth varying avoids WebGL1's mediump built-in fragment W.
+`getState().renderer.depth` reports `mode`, `supported`, `nearMeters`, `farMeters`
+and `limitedReason` (`fragment-depth-unavailable` when ordinary depth must be
+used for a wide view). This is separate from imagery screen-error readiness.
+Logarithmic encoding improves depth ordering but does not improve the source
+terrain's elevation accuracy or replace collision checks. GPU cost and real
+walking image quality still require device-level validation.
+
 ## Build And Verify
 
 Run from the repository root on the current Linux workstation:

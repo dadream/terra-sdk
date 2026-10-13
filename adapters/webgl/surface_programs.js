@@ -1,4 +1,22 @@
 const {invariant} = require('../../sdk/js/core/terra_globe_common')
+const {depthEncoding} = require('../../sdk/js/camera/depth_encoding')
+
+// Perspective interpolation of clip W recovers fragment eye distance. Use an
+// explicit highp varying: GLSL ES1 gl_FragCoord is only mediump by contract.
+// Never interpolate logs or change homogeneous clipping coordinates.
+const DEPTH_VARYING = `#ifdef LOG_DEPTH
+varying highp float v_eye_depth;
+#endif`
+const DEPTH_VERTEX = `#ifdef LOG_DEPTH
+v_eye_depth=gl_Position.w;
+#endif`
+const DEPTH_DECLARATION = `#ifdef LOG_DEPTH
+uniform highp float u_log_depth;
+#endif
+${DEPTH_VARYING}`
+const DEPTH_WRITE = `#ifdef LOG_DEPTH
+gl_FragDepthEXT=clamp(log2(1.0+v_eye_depth)*u_log_depth,0.0,1.0);
+#endif`
 
 const UV_UNIFORMS = 'uniform vec2 u_cell_uv_scale,u_cell_uv_offset,u_uv_scale,u_uv_offset,u_old_uv_scale,u_old_uv_offset;'
 // Centroid keeps MSAA interpolation inside the original primitive. WebGL1
@@ -19,9 +37,11 @@ uniform vec3 u_origin;
 uniform float u_height_origin,u_fog_density;
 ${UV_UNIFORMS}
 ${UV_VARYINGS}
+${DEPTH_VARYING}
 void main() {
 vec3 relative=a_position+u_origin;
 gl_Position=u_projection_view*vec4(relative,1.0);
+${DEPTH_VERTEX}
 v_cell=a_uv*u_cell_uv_scale+u_cell_uv_offset;
 #ifdef SOURCE_UV
 v_source=a_uv;
@@ -33,13 +53,16 @@ v_height=a_position.z+u_height_origin;
 v_fog=exp(-u_fog_density*length(relative));
 }`
 
-const FRAGMENT_SHADER = `#ifdef SOURCE_UV
+const FRAGMENT_SHADER = `#if defined(SOURCE_UV) || defined(LOG_DEPTH)
 precision highp float;
-${UV_UNIFORMS}
-uniform bool u_clip_cell;
 #else
 precision mediump float;
 #endif
+#ifdef SOURCE_UV
+${UV_UNIFORMS}
+uniform bool u_clip_cell;
+#endif
+${DEPTH_DECLARATION}
 uniform sampler2D u_texture;
 uniform sampler2D u_old_texture;
 uniform float u_texture_mix,u_render_mode,u_debug_mode,u_texture_state;
@@ -85,6 +108,7 @@ gl_FragColor=color;
 }
 gl_FragColor.rgb=mix(u_fog_color,gl_FragColor.rgb,
 clamp(v_fog,0.0,1.0));
+${DEPTH_WRITE}
 }`
 
 const ATMOSPHERE_VERTEX_SHADER = `attribute vec2 a_clip_position;
@@ -142,14 +166,23 @@ const OVERLAY_VERTEX_SHADER = `attribute vec3 a_position;
 uniform vec3 u_origin;
 uniform mat4 u_projection_view;
 uniform float u_point_size;
+${DEPTH_VARYING}
 void main() {
 gl_Position=u_projection_view*vec4(a_position+u_origin,1.0);
+${DEPTH_VERTEX}
 gl_PointSize=u_point_size;
 }`
 
-const OVERLAY_FRAGMENT_SHADER = `precision mediump float;
+const OVERLAY_FRAGMENT_SHADER = `#ifdef LOG_DEPTH
+precision highp float;
+#else
+precision mediump float;
+#endif
 uniform vec4 u_color;
-void main() { gl_FragColor=u_color; }`
+${DEPTH_DECLARATION}
+void main() { gl_FragColor=u_color;
+${DEPTH_WRITE}
+}`
 
 function createShader(gl, type, source) {
   const shader = gl.createShader(type)
@@ -215,26 +248,43 @@ function initializePrograms(renderer, providedGl) {
   renderer.asyncGpu = ['fenceSync', 'clientWaitSync', 'deleteSync', 'flush'].every(name => typeof gl[name] === 'function')
   const precision = gl.getShaderPrecisionFormat && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)
   renderer.sourceUvPartitions = !!gl.texStorage2D && !!precision && precision.precision >= 23
-  const prefix = '#version 300 es\n#define SOURCE_UV\n'
-  renderer.program = renderer.sourceUvPartitions ? createProgram(gl,
-    prefix + VERTEX_SHADER.replace(/attribute/g, 'in').replace(/varying/g, 'out'),
-    prefix + 'out highp vec4 pixel;\n' + FRAGMENT_SHADER.replace(/varying/g, 'in')
-      .replace(/texture2D/g, 'texture').replace(/gl_FragColor/g, 'pixel')) : createProgram(gl)
+  renderer.depthSupported = Boolean(precision && precision.precision >= 23 &&
+    (gl.texStorage2D || gl.getExtension && gl.getExtension('EXT_frag_depth')))
+  renderer.surfacePrograms = []
+  for (const logarithmic of renderer.depthSupported ? [false, true] : [false]) {
+    const modern = Boolean(gl.texStorage2D), define = logarithmic ? '#define LOG_DEPTH\n' : ''
+    const program = (vertex, fragment, uv) => {
+      const defines = define + (uv && renderer.sourceUvPartitions ? '#define SOURCE_UV\n' : '')
+      if (modern) return createProgram(gl,
+        '#version 300 es\n' + defines + vertex.replace(/attribute/g, 'in').replace(/varying/g, 'out'),
+        '#version 300 es\n' + defines + 'out highp vec4 pixel;\n' + fragment.replace(/varying/g, 'in')
+          .replace(/texture2D/g, 'texture').replace(/gl_FragColor/g, 'pixel').replace(/gl_FragDepthEXT/g, 'gl_FragDepth'))
+      return createProgram(gl, defines + vertex,
+        (logarithmic ? '#extension GL_EXT_frag_depth : require\n' : '') + defines + fragment)
+    }
+    const terrainProgram = program(VERTEX_SHADER, FRAGMENT_SHADER, true)
+    // Register handles immediately so initialization failure can retire them.
+    const value = {program: terrainProgram}
+    renderer.surfacePrograms.push(value)
+    value.overlayProgram = program(OVERLAY_VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER, false)
+    const terrain = locations(gl, terrainProgram, 'position uv',
+      'projection_view origin height_origin cell_uv_scale cell_uv_offset uv_scale uv_offset texture old_texture old_uv_scale old_uv_offset texture_mix render_mode height_range debug_mode texture_state fog_density fog_color' +
+      (renderer.sourceUvPartitions ? ' clip_cell' : '') + (logarithmic ? ' log_depth' : ''), 'terrain')
+    value.attributes = terrain.attributes; value.uniforms = terrain.uniforms
+    const overlay = locations(gl, value.overlayProgram, 'position',
+      'origin projection_view point_size color' + (logarithmic ? ' log_depth' : ''), 'overlay')
+    value.overlayAttributes = overlay.attributes; value.overlayUniforms = overlay.uniforms
+  }
+  Object.assign(renderer, renderer.surfacePrograms[0])
   renderer.visibility = renderer.options.createTerrainVisibility && renderer.options.createTerrainVisibility(renderer)
   if (renderer.atmosphereCapable) {
     renderer.atmosphereProgram = createProgram(gl, ATMOSPHERE_VERTEX_SHADER, ATMOSPHERE_FRAGMENT_SHADER)
   }
-  renderer.overlayProgram = createProgram(gl, OVERLAY_VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER)
-  const terrain = locations(gl, renderer.program, 'position uv',
-    'projection_view origin height_origin cell_uv_scale cell_uv_offset uv_scale uv_offset texture old_texture old_uv_scale old_uv_offset texture_mix render_mode height_range debug_mode texture_state fog_density fog_color' + (renderer.sourceUvPartitions ? ' clip_cell' : ''), 'terrain')
-  renderer.attributes = terrain.attributes; renderer.uniforms = terrain.uniforms
   if (renderer.atmosphereProgram) {
     const sky = locations(gl, renderer.atmosphereProgram, 'clip_position',
       'inverse_projection_view camera_scaled east north up sun_direction sun_visible sky_texture', 'atmosphere')
     renderer.atmosphereAttributes = sky.attributes; renderer.atmosphereUniforms = sky.uniforms
   }
-  const overlay = locations(gl, renderer.overlayProgram, 'position', 'origin projection_view point_size color', 'overlay')
-  renderer.overlayAttributes = overlay.attributes; renderer.overlayUniforms = overlay.uniforms
   renderer.indexBuffer = null
   renderer.uploadedIndices = null
   renderer.overlayBuffer = null
@@ -255,4 +305,9 @@ function initializePrograms(renderer, providedGl) {
   gl.clearColor(0.025, 0.045, 0.07, 1.0)
 }
 
-module.exports = {initializePrograms}
+function selectDepthPrograms(renderer, frame) {
+  renderer.depthState = depthEncoding(frame, renderer.depthSupported)
+  Object.assign(renderer, renderer.surfacePrograms[renderer.depthState.factor ? 1 : 0])
+}
+
+module.exports = {initializePrograms, selectDepthPrograms}

@@ -107,6 +107,7 @@ function rendererStats(renderer, exactTimings) {
     if (value instanceof TimingSeries) performance[name] = value.snapshot(undefined, exactTimings)
   }
   return {
+    depth: renderer.depthState ? Object.assign({}, renderer.depthState) : null,
     geometry: renderer.geometry.stats(),
     textures: textureStats,
     quality,

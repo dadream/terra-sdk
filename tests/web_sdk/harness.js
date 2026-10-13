@@ -1299,6 +1299,8 @@
       'Transient root record failure recovered')
     await verifyNearCameraPixels(wasm.module)
     await verifyNearCameraPixels(wasm.module, 'webgl')
+    const depthPixels = await window.verifyDepthEncoding(sdk)
+    check('near_ground_depth_encoding', depthPixels.length === 2, JSON.stringify(depthPixels))
     await verifyGpuFrameAdmission()
     await verifyLocalPreparation()
     await verifyIndependentImageryRoots('webgl2')
@@ -1791,6 +1793,8 @@
     })
     check('eye_walk_image', walkingImage.nonBackgroundPixels > 10000 && walkingImage.sampledColorCount >= 3,
       JSON.stringify(walkingImage))
+    check('eye_walk_depth', runtime.renderer.stats().depth.mode === 'logarithmic' &&
+      runtime.renderer.stats().depth.limitedReason === null, JSON.stringify(runtime.renderer.stats().depth))
     check('eye_walk_snapshot_complete', navigationTerrain.stats().missingKeys.length === 0,
       JSON.stringify(navigationTerrain.stats()))
     const report = publicReport(wasm, true)

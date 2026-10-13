@@ -1,5 +1,27 @@
 # Terra SDK Architecture
 
+## Wide-range display depth (2026-10-13)
+
+Projection, CBDAM selection and screen-error measurement keep the existing rigid
+perspective camera. `sdk/js/camera/depth_encoding` recovers its clipping interval
+from the double snapshot. At far/near >32768, capable WebGL adapters select a
+separate logarithmic fragment-depth program; ordinary views retain shaders which
+do not write depth. The policy never enlarges the near plane or moves vertices.
+
+Terrain and overlays encode `log2(1 + eyeDepth) / log2(1 + far)` from a highp
+perspective-interpolated clip W (GLSL ES1's built-in fragment W is only mediump).
+Perspective interpolation and near clipping therefore stay correct
+for large triangles; interpolating vertex logs would not. Visibility rectangles
+use the same monotone mapping of their conservative minimum W, with a rounding
+bias toward the eye. Color/depth/stencil retention, GPU receipts and ownership are
+unchanged. Program variants have fixed ownership and are rebuilt on context restore.
+
+WebGL2 or WebGL1 `EXT_frag_depth` plus fragment highp is required. Other devices
+retain ordinary depth and report `fragment-depth-unavailable`; this does not
+certify their near-ground precision. Writing fragment depth can disable early
+depth rejection. GPU/device cost, far-scale precision limits and full walking
+visual acceptance remain separate from the engineering depth-ordering tests.
+
 ## Fixed eye camera and sampled terrain walking (2026-10-13)
 
 `sdk/frame/globe_camera::set_eye` fixes the eye at geographic position/height;

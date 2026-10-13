@@ -3,10 +3,12 @@ const {monotonicNow} = require('../../sdk/js/diagnostics/timing')
 const {rowMajorToWebGlMatrix, relativeProjectionView, textureKeyString: tileKey} = require('../../sdk/js/core/terra_globe_common')
 const {textureTileContains} = require('../../sdk/js/imagery/terra_texture_tiles')
 const DRAW_FLAG_COVERAGE = 1
+const {selectDepthPrograms} = require('./surface_programs')
 
 function drawSurface(renderer, force = true) {
   renderer.surfaceDrawn = false
   if (renderer.checkContextLoss()) return renderer.drawStats
+  selectDepthPrograms(renderer, renderer.current.frame)
   const {gl, uniforms, attributes, textures, presentation} = renderer
   const current = renderer.current
   renderer.promoteCurrentSurfaceIfReady()
@@ -125,6 +127,7 @@ function drawSurface(renderer, force = true) {
     gl.cullFace(gl.BACK)
     gl.frontFace(gl.CW)
     gl.useProgram(renderer.program)
+    if (renderer.depthState.factor) gl.uniform1f(uniforms.logDepth, renderer.depthState.factor)
     gl.uniformMatrix4fv(uniforms.projectionView, false, relative)
     gl.uniform1i(uniforms.texture, 0)
     gl.uniform1i(uniforms.oldTexture, 1)

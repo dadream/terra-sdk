@@ -203,7 +203,7 @@ class TerrainVisibility {
       for (; this.index < end; ++this.index) {
         const draw = this.draws[this.index], geometry = r.geometry.get(draw.geometryKey)
         const rectangles = geometry && visibilityBounds(geometry.model, draw, r.current.frame,
-          {width: this.width, height: this.height})
+          {width: this.width, height: this.height}, r.depthState)
         if (!rectangles) continue
         if (!rectangles.length) {
           this.hiddenIds.add(draw.resourceId); this.hiddenKeys.add(draw.geometryKey); continue

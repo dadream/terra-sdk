@@ -93,6 +93,8 @@ function renderOverlays(renderer, projectionView, cameraPosition) {
   const gl = renderer.gl, route = renderer.overlays.route
   const routeCount = route && route.worlds.length >= 2 ? route.worlds.length : 0
   gl.useProgram(renderer.overlayProgram)
+  if (renderer.depthState && renderer.depthState.factor)
+    gl.uniform1f(renderer.overlayUniforms.logDepth, renderer.depthState.factor)
   gl.enable(gl.BLEND)
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
   gl.uniformMatrix4fv(renderer.overlayUniforms.projectionView, false,
