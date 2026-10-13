@@ -343,6 +343,7 @@ class TerraGlobeRuntime {
     this.lastFrame = null
     this.lastSurface = null
     this.meshFrames = new MeshFrames(this.resourceLedger)
+    this.meshFrames.onPreparation = packet => this.beginTerrainPreparation(packet)
     this.meshReceipts = new MeshReceipts(this.meshFrames, () => this.abi,
       error => this.diagnostic('mesh_retention_failed', {message: error.message}))
     this.terrainEpoch = new TerrainEpoch()
@@ -1502,6 +1503,7 @@ class TerraGlobeRuntime {
     }
     if (this.refreshing) {
       this.refreshPending = true
+      this.schedulePreparationAdvance()
       return
     }
     if (this.meshRecovery) { this.refreshPending = false; await this.advanceTerrain(true); return }
@@ -1549,36 +1551,37 @@ class TerraGlobeRuntime {
       this.applyNativeCamera()
       let phaseStartedAt = monotonicNow()
       const revision = this.cameraRevision
-      let meshFrame
+      let meshFrame, background
       const updateBudget = terrainResourceBudget(this.manifest.patchDimension,
         this.budget, this.options.terrainUpdateBudget)
       // Publish the bounded lookahead before advancing another topology batch.
       // A failed admission retains this window, so retry cannot enlarge it.
       if (this.terrainChanges !== undefined) updateBudget.maximumChangeCount = 0
-      if (this.abi.isWorker) {
-        const packet = await this.abi.step(this.budget.lodThreshold,
-          updateBudget, this.meshFrames,
-          this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
-        if (packet.superseded) { this.refreshPending = true; return }
-        meshFrame = packet
-        // Selection and presentation have separate cameras. A late immutable
-        // model still advances terrain and I/O; it never moves the live camera.
-        if (packet.selectionViewRevision !== this.abi.viewRevision) this.refreshPending = true
-      } else {
-        const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
-          fovRadians: this.fovRadians}
-        const selection = this.terrainEpoch.begin({camera: this.camera, viewport,
-          viewRevision: revision, threshold: this.budget.lodThreshold})
-        try {
-          this.applyAbiCamera(selection.camera, selection.viewport)
-          meshFrame = await this.meshFrames.read(this.abi, selection.threshold, updateBudget)
-          meshFrame.selectionViewRevision = selection.viewRevision
-          this.terrainEpoch.finish(meshFrame.updateState)
-        } finally {
-          if (!this.destroyed) this.applyAbiCamera(this.camera, viewport)
+      try {
+        if (this.abi.isWorker) {
+          const packet = await this.abi.step(this.budget.lodThreshold,
+            updateBudget, this.meshFrames,
+            this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
+          if (packet.superseded) { this.refreshPending = true; return }
+          meshFrame = packet
+          // Selection and presentation have separate cameras. A late immutable
+          // model still advances terrain and I/O; it never moves the live camera.
+          if (packet.selectionViewRevision !== this.abi.viewRevision) this.refreshPending = true
+        } else {
+          const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
+            fovRadians: this.fovRadians}
+          const selection = this.terrainEpoch.begin({camera: this.camera, viewport,
+            viewRevision: revision, threshold: this.budget.lodThreshold})
+          try {
+            this.applyAbiCamera(selection.camera, selection.viewport)
+            meshFrame = await this.meshFrames.read(this.abi, selection.threshold, updateBudget)
+            meshFrame.selectionViewRevision = selection.viewRevision
+          } finally {
+            if (!this.destroyed) this.applyAbiCamera(this.camera, viewport)
+          }
+          if (meshFrame.selectionViewRevision !== revision) this.refreshPending = true
         }
-        if (meshFrame.selectionViewRevision !== revision) this.refreshPending = true
-      }
+      } finally { background = await this.finishTerrainPreparation() }
       if (this.destroyed) return
       if (this.paused) {
         if (this.abi.isWorker) await this.abi.discardFrame(meshFrame.frame.sequence)
@@ -1590,7 +1593,7 @@ class TerraGlobeRuntime {
       recordTiming(this.performanceStats.lodUpdate,
         monotonicNow() - phaseStartedAt)
       phaseStartedAt = monotonicNow()
-      const requests = meshFrame.requests || this.abi.getRequests()
+      const requests = background && background.requests || meshFrame.requests || this.abi.getRequests()
       const { draws, indices } = meshFrame
       recordTiming(this.performanceStats.frameRead,
         monotonicNow() - phaseStartedAt)
@@ -1620,7 +1623,7 @@ class TerraGlobeRuntime {
       this.cameraPreviewDirty = meshFrame.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : revision)
       this.syncTerrainRequests(requests)
       this.meshCapacityBlocked = false
-      this.terrainChanges = undefined
+      this.terrainChanges = background && background.changes
       this.lastError = ''
       this.consecutiveRefreshFailures = 0
       recordTiming(this.performanceStats.fullUpdate,
@@ -1679,13 +1682,95 @@ class TerraGlobeRuntime {
     this.scheduleRefresh()
   }
 
+  beginTerrainPreparation(packet) {
+    invariant(!this.terrainPreparation, 'A terrain preparation is already active')
+    const epoch = this.terrainEpoch.active
+    const viewRevision = packet.selectionViewRevision === undefined
+      ? epoch ? epoch.viewRevision : this.cameraRevision : packet.selectionViewRevision
+    if (!this.abi.isWorker) this.terrainEpoch.finish(packet.updateState)
+    this.terrainPreparation = {active: true, changes: 0, ran: false, pending: null, blocked: false,
+      modelRevision: packet.updateState.modelRevision, viewRevision}
+    // The selected immutable input has its own ownership. The model can use
+    // one bounded lookahead window while UV pricing/admission finishes.
+    this.schedulePreparationAdvance()
+  }
+
+  schedulePreparationAdvance() {
+    const work = this.terrainPreparation
+    if (!work || !work.active || work.pending || work.blocked || this.destroyed || this.paused) return
+    this.frameClock.enqueueWork('terrain-model', () => {
+      if (!work.active || work.pending || work.blocked || this.destroyed || this.paused) return
+      work.pending = this.advancePreparedTerrain(work)
+    })
+  }
+
+  async advanceModel(budget) {
+    this.applyNativeCamera()
+    if (this.abi.isWorker) return this.abi.advanceTerrain(this.budget.lodThreshold, budget)
+    const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
+      fovRadians: this.fovRadians}
+    const selection = this.terrainEpoch.begin({camera: this.camera, viewport,
+      viewRevision: this.cameraRevision, threshold: this.budget.lodThreshold})
+    try {
+      this.applyAbiCamera(selection.camera, selection.viewport)
+      const progress = this.abi.advanceTerrain(selection.threshold, budget)
+      this.terrainEpoch.finish(progress)
+      return {progress, selectionViewRevision: selection.viewRevision, requests: this.abi.getRequests()}
+    } finally { if (!this.destroyed) this.applyAbiCamera(this.camera, viewport) }
+  }
+
+  async advancePreparedTerrain(work) {
+    const started = monotonicNow(), revision = this.terrainWorkRevision
+    let continuation = false
+    try {
+      const budget = terrainResourceBudget(this.manifest.patchDimension, this.budget, this.options.terrainUpdateBudget)
+      const maximum = budget.maximumChangeCount === undefined ? 32 : budget.maximumChangeCount
+      budget.maximumChangeCount = Math.max(0, maximum - work.changes)
+      const result = await this.advanceModel(budget)
+      const changes = result.progress.topologyChangeCount
+      invariant(Number.isInteger(changes) && changes >= 0 && changes <= budget.maximumChangeCount,
+        'Invalid terrain topology change count')
+      work.ran = true; work.changes += changes; work.requests = result.requests
+      if (this.destroyed || this.paused) return
+      this.terrainProgress = {workerGeneration: this.abi.generation || 0,
+        viewRevision: result.selectionViewRevision, progress: result.progress}
+      this.syncTerrainRequests(result.requests)
+      continuation = result.progress.pendingPriorityUpdateCount > 0 ||
+        result.progress.budgetExhausted && !result.progress.limitedByCapacity && work.changes < maximum ||
+        result.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)
+      if (continuation || result.progress.modelRevision !== work.modelRevision ||
+          result.selectionViewRevision !== work.viewRevision) this.refreshPending = true
+      this.publishState()
+    } catch (error) {
+      this.terrainEpoch.clear()
+      // A failed call may already have changed topology. Preserve the admitted
+      // publication, stop this lookahead and reopen credit only after handoff.
+      work.ran = true; work.changes = Infinity; work.blocked = true
+      if (!this.destroyed && !this.paused) this.diagnostic('terrain_preparation_advance_failed',
+        {message: redactSensitiveText(error.message || String(error)), status: error.status})
+    } finally {
+      work.pending = null
+      recordTiming(this.performanceStats.modelAdvance, monotonicNow() - started)
+      if (continuation || revision !== this.terrainWorkRevision) this.schedulePreparationAdvance()
+    }
+  }
+
+  async finishTerrainPreparation() {
+    const work = this.terrainPreparation
+    if (!work) return undefined
+    work.active = false
+    this.frameClock.cancelWork('terrain-model')
+    if (work.pending) await work.pending
+    this.terrainPreparation = null
+    return work.ran ? {changes: work.changes, requests: work.requests} : undefined
+  }
+
   async advanceTerrain(recover = false) {
     const started = monotonicNow(), workRevision = this.terrainWorkRevision
     this.refreshing = true
     let continueModel = false
     const viewRevision = this.cameraRevision
     try {
-      this.applyNativeCamera()
       const budget = terrainResourceBudget(this.manifest.patchDimension,
         this.budget, this.options.terrainUpdateBudget)
       // Charge actual native mutations across continuations. Priority-only and
@@ -1695,21 +1780,7 @@ class TerraGlobeRuntime {
       budget.maximumChangeCount = recover ? maximum : Math.max(0, maximum - used)
       budget.coarseningOnly = recover
       this.terrainChanges = Infinity // A failed call may have mutated native state.
-      let result
-      if (this.abi.isWorker) {
-        result = await this.abi.advanceTerrain(this.budget.lodThreshold, budget)
-      } else {
-        const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
-          fovRadians: this.fovRadians}
-        const selection = this.terrainEpoch.begin({camera: this.camera, viewport,
-          viewRevision: this.cameraRevision, threshold: this.budget.lodThreshold})
-        try {
-          this.applyAbiCamera(selection.camera, selection.viewport)
-          const progress = this.abi.advanceTerrain(selection.threshold, budget)
-          this.terrainEpoch.finish(progress)
-          result = {progress, selectionViewRevision: selection.viewRevision, requests: this.abi.getRequests()}
-        } finally { this.applyAbiCamera(this.camera, viewport) }
-      }
+      const result = await this.advanceModel(budget)
       const changes = result.progress.topologyChangeCount
       invariant(Number.isInteger(changes) && changes >= 0 && changes <= budget.maximumChangeCount,
         'Invalid terrain topology change count')
@@ -1780,6 +1851,7 @@ class TerraGlobeRuntime {
 
   scheduleRefresh() {
     ++this.terrainWorkRevision
+    this.schedulePreparationAdvance()
     if (this.destroyed) {
       return
     }

@@ -6,7 +6,7 @@ const loader = require('../../adapters/wasm/terra_wasm')
 const STATUS_OK = 0
 const STATUS_INVALID_ARGUMENT = 1
 const STATUS_BUFFER_TOO_SMALL = 6
-const API_VERSION = 21
+const API_VERSION = 22
 const INITIAL_MEMORY_BYTES = 16 * 1024 * 1024
 const MAXIMUM_MEMORY_BYTES = 256 * 1024 * 1024
 

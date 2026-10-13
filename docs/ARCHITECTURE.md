@@ -1,5 +1,37 @@
 # Terra SDK Architecture
 
+## Immutable terrain preparation and model lookahead (2026-10-13)
+
+C ABI22 prepares a render snapshot with shared immutable height inputs. The model
+may advance independently while boundary proof and UV pricing use that snapshot.
+Unchanged height diamonds share their storage; a shared diamond is copied before
+one of its fragments changes.
+The existing height allowance counts current and snapshot-only samples once by
+allocation identity. Cache pruning cannot refund a sample still owned by preparation.
+Preparation, cancellation, consumption and reset release the corresponding holds.
+Mesh arrays still require explicit production credit.
+
+Prepared-plan validity follows plan identity, not the latest model/height revision.
+Boundary sampling and materialization read the captured height inputs. Publishing
+an older snapshot updates only the published frame/state, preserving model progress;
+it cannot put obsolete height geometry back under the live model's cache key.
+Replacement-history reuse still requires an unchanged target model and heights.
+
+Worker v23 reports the prepared selection separately from materialization. Both
+Worker and direct-Wasm paths notify the runtime when inputs are frozen. One
+coalesced background lane advances priorities, requests and heights during UV
+preparation/admission. Its cumulative topology changes consume one existing update
+window, carried into subsequent candidate work; a new camera does not reset credit.
+A settled or capacity-blocked lane parks until new work or handoff. Finishing the
+preparation closes its lane and drains the active advance before adopting a frame.
+Pause/destroy prevent further work, while the previous display remains owned.
+
+This follows the desktop separation of model refinement from representation
+exchange, adapted to single-owner Wasm and explicit cross-thread publication.
+It does not imply bounded first-view decoding, whole-scene feasibility or a
+guaranteed presentation interval: UV preparation and GPU handoff retain their own
+costs and admission requirements.
+
 ## Versioned projection-region transport (2026-10-13)
 
 Worker v22 keeps complete measurement snapshots at the consumer boundary while

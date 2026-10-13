@@ -27,6 +27,47 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Immutable terrain preparation in C ABI22 / Worker v23 (2026-10-13)
+
+Prepared terrain shares immutable height samples with the model. Boundary proof
+and materialization consume those frozen inputs while model updates continue.
+Modified shared samples copy on write; current and snapshot-only samples count
+once against the unchanged 32MiB height allowance. Late publication cannot restore
+obsolete geometry into a newer model cache. Worker and direct-Wasm preparation
+allow one cumulative topology lookahead, drain in-flight advances on completion,
+and retain display ownership through normal receipts. Unchanged background work
+does not request another publication. No precision, runtime reserve or deadline
+has been relaxed.
+
+Desktop/service/native/Wasm, source/distributed contracts and planar Web (26/26)
+pass without compiler warnings. A refined real-Wasm fixture compares 36 delayed draw descriptors and
+their full meshes with immediate production while cameras, records and heights
+advance; consumption releases 34,320 snapshot-only height bytes. Runtime contracts
+cover delayed UV admission, cumulative credit, pause and no-op parking; restoring
+unconditional publication fails the parking contract. Core is 555,383 bytes
+(advisory), Wasm 192,735 bytes, SHA-256
+`7e3e12935a989a5cbd3e0f1b4cf18a26cd3c32b392ecfa251134d7aa38ed4775`.
+
+Full Web remains **218/220**, failing oblique settlement. Flight settles in 2.650s
+at 1.1942px and roaming in 2.279s at 1.1471px. Oblique prepares in 21.294s at
+1.2166px, then times out after 30.015s at actual/planned 1.2853px. All 137 targets
+are ready and background work is idle; terrain and texture budgets still limit
+quality. The three paths each have 18 motion samples with no blank/missing imagery.
+All 456 unique terrain keys from 457 requests are captured, with 34 absence replies.
+All 24 memory samples complete; measured laps both peak at 27,983,872 bytes.
+Different intermediate cuts prevent causal timing or quality comparisons.
+
+At the end of oblique motion the desired view is 199 and Native selection reaches
+197 while prepared/displayed terrain remains at 99. The Native model progresses
+from 233 to 252; display still has one publication and no changed mesh, with 170
+UV cells queued and oldest age 1.509s. Independent model progress is established,
+but display preparation/publication remains unresolved. At settlement the shared
+ledger holds 83,739,846/92,274,688 bytes, including 49,981,932 image bytes; Native
+height storage is separately 26,580,840 bytes. Whole-scene admission and bounded
+local preparation remain required. Package/site/local deployment checks do not
+override this failed release gate. Evidence:
+`viewer_verify_output/prepared_snapshot_20261013/`.
+
 ## Versioned measurement reuse in Worker v22 (2026-10-13)
 
 Unchanged immutable projection regions now cross the Worker boundary as resource

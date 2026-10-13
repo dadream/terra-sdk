@@ -551,13 +551,11 @@ int main(int argc, char** argv) {
         changed_model.struct_size = sizeof(changed_model);
         require_status(terra_advance_terrain(coverage_context, 0.005F, &plan_budget, &changed_model),
                        TERRA_STATUS_OK, "prepare newly arrived root heights");
-        require(changed_model.height_build_count > 0U, "stale-plan fixture did not change height inputs");
+        require(changed_model.height_build_count > 0U, "snapshot fixture did not advance height inputs");
         require_status(terra_get_prepared_mesh_uv(coverage_context, stale_plan.plan_id, 0U, 0U, 0U, nullptr),
-                       TERRA_STATUS_INVALID_STATE, "reject UV read after height inputs changed");
-        require_status(terra_materialize_mesh_frame(coverage_context, stale_plan.plan_id, UINT32_MAX),
-                       TERRA_STATUS_INVALID_STATE, "reject production after height inputs changed");
+                       TERRA_STATUS_INVALID_ARGUMENT, "snapshot remains valid but resource zero is invalid");
         require_status(terra_discard_mesh_plan(coverage_context, stale_plan.plan_id), TERRA_STATUS_OK,
-                       "release invalidated plan");
+                       "release prepared snapshot");
       }
     }
     require(submitted_roots == 8U, "coverage root count changed");

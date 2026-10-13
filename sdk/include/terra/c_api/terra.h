@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 21U
+#define TERRA_C_API_VERSION 22U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -171,7 +171,7 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 21. */
+/* Incremental update record layout; independently versioned within ABI 22. */
 #define TERRA_UPDATE_API_VERSION 2U
 
 typedef struct terra_update_budget_v2 {
@@ -219,8 +219,11 @@ typedef struct terra_update_state_v2 {
   uint32_t pending_mesh_group_count;
 } terra_update_state_v2;
 
-/* One metadata-only prepared candidate. Nested frame/state describe this plan,
- * not the published candidate. Byte counts exclude metadata and height inputs. */
+/* One metadata-only prepared candidate with immutable height inputs. Background
+ * advancement cannot invalidate it; discard, replacement, consumption and reset
+ * do. Nested frame/state describe this plan, not the published candidate. Mesh
+ * byte counts exclude metadata and height inputs. Shared/retired height samples
+ * are counted once in update_state.height_bytes and the existing height budget. */
 typedef struct terra_mesh_plan_v1 {
   uint32_t struct_size;
   uint32_t api_version;

@@ -17,6 +17,7 @@ class MeshFrames {
     this.retiredCount = 0
     this.retiredBytes = 0
     this.reserveOutputs = null // A headless owner has no renderer destination.
+    this.onPreparation = null
     this.prepareOutputs = null
   }
 
@@ -26,6 +27,7 @@ class MeshFrames {
     try {
       native = abi.setResourceLedger(this.ledger)
       packet = this.describe(abi, threshold, budget)
+      if (this.onPreparation) this.onPreparation(packet)
       const plan = packet.nativePlan
       const beforeIds = this.presented ? surfaceIds(this.presented.draws) : []
       const refine = async () => {

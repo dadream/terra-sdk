@@ -219,6 +219,7 @@ class TerrainWorkerClient {
       generation: this.generation,
       residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
     if (selected.superseded) return selected
+    if (frames.onPreparation) frames.onPreparation(selected)
     let native = selected.nativePlan
     const refine = async () => {
       let scratch

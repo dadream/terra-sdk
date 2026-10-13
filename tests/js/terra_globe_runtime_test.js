@@ -779,6 +779,77 @@ async function testSameViewCandidateProgress() {
   assert(outputs.every(output => output.released), 'Destroy retained handoff destinations')
 }
 
+async function testPreparationModelProgress() {
+  const abi = new FakeAbi(), budgets = []
+  let model = 1, selection = 1, release
+  abi.getRequests = () => []
+  const update = abi.updateStep.bind(abi)
+  abi.updateStep = () => { selection = model; return Object.assign(update(), {drawCount: 1, coverageComplete: true}) }
+  abi.getUpdateState = () => ({modelRevision: selection, topologyChangeCount: 0, pendingPriorityUpdateCount: 0})
+  abi.getMeshResources = () => [{resourceId: selection, vertexCount: 3}]
+  abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
+    positions: new Float32Array(9), textureUv: new Float32Array(6)})
+  abi.advanceTerrain = (threshold, budget) => {
+    budgets.push(budget.maximumChangeCount)
+    const changes = Math.min(8, budget.maximumChangeCount)
+    model += changes
+    return {modelRevision: model, topologyChangeCount: changes, pendingPriorityUpdateCount: 0,
+      budgetExhausted: true, limitedByCapacity: false}
+  }
+  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  try {
+    for (let i = 0; i < 20 && !runtime.meshFrames.candidate; ++i) await settle()
+    await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
+    runtime.frameClock.work.clear()
+    const previous = runtime.meshFrames.presented, publications = abi.updateCount
+    renderer.prepareMeshOutputs = () => ({
+      prepare: () => new Promise(resolve => { release = () => resolve(true) }),
+      reserve: (packet, bytes) => renderer.reserveMeshOutputs(packet, bytes), release() {}
+    })
+    const pending = runtime.refresh()
+    for (let i = 0; i < 30 && budgets.length < 4; ++i) await settle()
+    assert.deepStrictEqual(budgets, [32, 24, 16, 8], 'UV preparation blocked or overspent model lookahead')
+    assert(runtime.refreshing && runtime.terrainPreparation && release)
+    assert.strictEqual(runtime.meshFrames.presented, previous, 'Model advance changed display ownership')
+    assert.strictEqual(abi.updateCount, publications + 1, 'Background work generated intermediate publications')
+    const preparedModel = selection
+    runtime.camera.longitudeDegrees += 1
+    await runtime.refresh()
+    for (let i = 0; i < 20 && budgets.length === 4; ++i) await settle()
+    assert.strictEqual(budgets[4], 0, 'A new camera reopened topology credit before admission')
+    assert(!runtime.frameClock.work.has('terrain-model'), 'A spent lookahead window kept polling')
+    release(); await pending
+    assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, preparedModel)
+    assert.strictEqual(runtime.terrainChanges, 32, 'Preparation discarded mutations from the lookahead')
+    assert.strictEqual(runtime.terrainPreparation, null)
+    assert(!runtime.frameClock.work.has('terrain-model'))
+
+    await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
+    runtime.frameClock.work.clear()
+    abi.advanceTerrain = () => ({modelRevision: model, topologyChangeCount: 0,
+      pendingPriorityUpdateCount: 0, budgetExhausted: false})
+    const idle = runtime.refresh()
+    for (let i = 0; i < 20 && !(runtime.terrainPreparation && runtime.terrainPreparation.ran); ++i) await settle()
+    assert(runtime.terrainPreparation && runtime.terrainPreparation.ran)
+    assert.strictEqual(runtime.refreshPending, false, 'Unchanged background work requested another identical publication')
+    release(); await idle
+    await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
+    const completed = abi.updateCount
+    await settle(5)
+    assert.strictEqual(abi.updateCount, completed, 'An idle model created a preparation/publication loop')
+
+    const paused = runtime.refresh()
+    for (let i = 0; i < 20 && !runtime.terrainPreparation; ++i) await settle()
+    runtime.pause()
+    const count = budgets.length
+    await settle(5)
+    assert.strictEqual(budgets.length, count, 'Paused preparation kept advancing')
+    release(); await paused
+    assert.strictEqual(runtime.terrainPreparation, null)
+    assert.strictEqual(runtime.meshFrames.candidate, null, 'Paused preparation adopted a late candidate')
+  } finally { runtime.destroy() }
+}
+
 async function testHandoffPlanLifetime() {
   const {MeshOutputPlan} = require('../../adapters/webgl/mesh_output_plan')
   const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
@@ -1137,6 +1208,8 @@ async function testRefreshFailureKeepsCommittedFrame() {
       throw new Error('unexpected terrain request')
     }
   })
+  for (let i = 0; i < 20 && !result.runtime.lastFrame; ++i) await settle()
+  assert(result.runtime.lastFrame, 'Initial publication did not complete')
   const committedSequence = result.runtime.lastFrame.sequence
   const committedFrames = result.renderer.frames.length
   result.runtime.refresh()
@@ -1626,6 +1699,7 @@ async function main() {
   await testCapacityReleasedDuringRecovery()
   await testCandidateReplacement()
   await testSameViewCandidateProgress()
+  await testPreparationModelProgress()
   await testHandoffPlanLifetime()
   await testIncrementalConvergence()
   await testNetworkWaitDoesNotSpin()

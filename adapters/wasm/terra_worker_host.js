@@ -66,7 +66,8 @@ class TerrainWorkerHost {
   describePendingMesh() {
     const result = this.pendingMesh.result
     return {sequence: result.frame.sequence,
-      modelRevision: result.updateState.modelRevision,
+      modelRevision: result.updateState.modelRevision, updateState: result.updateState,
+      selectionViewRevision: this.pendingMesh.message.viewRevision,
       frame: {coverageComplete: result.frame.coverageComplete, omittedDrawCount: result.frame.omittedDrawCount},
       nativePlan: result.nativePlan,
       boundaryBytes: result.boundaryBytes, replacementPlan: result.replacementPlan,

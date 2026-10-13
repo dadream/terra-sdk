@@ -21,13 +21,19 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v22, paired with C ABI21. Projection measurements cross the Worker
+The current Worker protocol is v23, paired with C ABI22. Projection measurements cross the Worker
 boundary as transferable Float64 region buffers and small per-mesh metadata.
 The host reconstructs the same exact projection inputs; source meshes and cached
 Worker measurements retain ownership. Partial and completed snapshots use the
 same layout, and older Worker/host pairs are rejected. Worker geometry now borrows
 immutable Native payloads through balanced acquire/release calls instead of
 retaining duplicate arrays. Host upload/recovery copies remain independent.
+Prepared terrain holds immutable height sample references. Native advancement may
+continue during UV pricing and resource admission without invalidating the plan;
+changed samples copy only when shared, and retired sample bytes remain in the
+existing height budget. Late publication cannot replace a newer model's cache
+entry. The runtime allows one bounded topology lookahead during preparation,
+coalesces cameras, and waits for the active advance on completion or cancellation.
 Repeated region vectors use a resource ID and transmitted revision. Metadata and
 complete snapshot membership are still sent; only changed numeric payloads need
 transfer and reconstruction. Cache membership is pruned to the producer's frame
@@ -67,7 +73,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 21 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 22 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -109,7 +115,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 21; older binaries are rejected.
+This development release requires ABI 22; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -204,7 +210,7 @@ changes call `terra_reset_imagery` and invalidate pending jobs.
 
 Web applications supply `wasmUrl` and `workerUrl`. The Worker owns Wasm, terrain
 updates, surface measurement, imagery selection, and partition preparation.
-Worker protocol v22 returns descriptors before producing mesh payload. The host
+Worker protocol v23 returns descriptors before producing mesh payload. The host
 reserves Native production, its own upload/recovery copy and renderer destinations
 before authorizing materialization; `step` returns an adopted `MeshFrames` candidate.
 Worker loans add no payload charge. Background jobs hold those loans after frame
