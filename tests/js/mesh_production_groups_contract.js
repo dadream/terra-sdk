@@ -9,7 +9,8 @@ module.exports = async function verifyProductionGroups(Renderer, canvas) {
   // Every complete target fits memory. Byte and object windows independently
   // select two safe groups before pricing the unrelated third successor.
   for (const [bytes, objects] of [[180,100], [10000,6]]) {
-    const ledger = new ResourceLedger(), priced = [], selected = []
+    // Keep the former fixture total explicit; the renderer no longer owns it.
+    const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), priced = [], selected = []
     const r = new Renderer(canvas, {resourceLedger:ledger, urlForTile:()=>'',
       geometryCacheBytes:10000, partitionCacheBytes:10000,
       uploadBudgetBytes:bytes, uploadBudgetObjects:objects,

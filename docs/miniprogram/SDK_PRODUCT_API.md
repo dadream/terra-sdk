@@ -267,11 +267,33 @@ and per-owner phase amounts in `owners`. The renderer exposes the same ledger at
 means owned payload, not measured GPU residency. Pending partition CPU output is
 also visible as `renderer.performance.partitionCpuBytes`.
 
+Set `maximumResourceBytes` in the viewer creation options to choose that shared
+managed-payload limit. It must be a positive safe integer; zero does not disable
+admission. The default is 88 MiB, or 168 MiB when the initial CSS viewport area
+exceeds 700,000 pixels. The limit is fixed at creation. Resizing, changing a cache
+share or increasing the record cache does not increase the total. Local cache
+limits remain separate; unused global capacity does not yet automatically enlarge
+the imagery planning pool. A larger viewport under the same total can therefore
+report limited quality. Applications needing a different envelope must select it
+when creating the viewer.
+
+The low-level WebGL adapter consumes a caller-owned `resourceLedger` without
+changing its limit. Configure that ledger at its owner; supplying both it and
+`maximumResourceBytes` is rejected. Without an injected ledger the adapter owns a
+64 MiB envelope, overridable by `maximumResourceBytes` at construction. Its
+`setBudget()` changes local shares only. Pending work and retained display leases
+remain charged even when the owner reduces the ledger limit; only completion or
+safe retirement releases their ownership. The low-level ledger's explicit zero
+(unlimited host/test policy) is not accepted by the public viewer option.
+
 Partition producers receive a finite credit before allocating output. Cancelling
 a job retains its charge until it settles. Retired cache entries held by uploads
-remain charged after removal from lookup. Native/Worker/host meshes, derived
-caches, scratch, network/submission copies, auxiliary GL objects and platform
-overhead are outside this ledger; its total is not a whole-SDK memory ceiling.
+remain charged after removal from lookup. Explicit native/Worker/host mesh payloads
+and admitted production workspaces also share this ledger. Wasm heap capacity,
+unmanaged metadata/scratch, browser networking, driver-internal copies, auxiliary
+GL objects and platform overhead are outside it; this is not a whole-SDK memory
+ceiling. Refer to `owners` for allocations actually included, rather than adding
+process memory and managed payload totals together.
 
 `viewer.getState().performance.workerMeasurementHistory` reports the latest
 Worker projection-history snapshot, or `null` when unavailable. It contains

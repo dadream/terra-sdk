@@ -35,7 +35,13 @@ const {planImageryFrontier} = require('./reference/imagery_frontier')
 const RawRenderer = rendererModule.TerraWebGlRenderer
 class Renderer extends RawRenderer {
   constructor(canvas, options) {
-    super(canvas, options)
+    // Existing fixtures keep their previous initial total explicitly. Changing
+    // a local test pool must not accidentally weaken its shared admission gate.
+    const value = options || {}
+    super(canvas, value.resourceLedger || value.maximumResourceBytes !== undefined ? value :
+      Object.assign({maximumResourceBytes: (value.geometryCacheBytes || 16 * 1024 * 1024) +
+        (value.partitionCacheBytes || value.geometryCacheBytes || 16 * 1024 * 1024) +
+        (value.textureCacheBytes || 32 * 1024 * 1024)}, value))
     if (!this.options.planImagery) this.options.planImagery = (draws, measureDraw, settings) =>
       (this.terrainBoundImagery ? imageryReference.refineImageryDraws : planImageryFrontier)(
         this.current.frame, draws, null, null, {width: canvas.width, height: canvas.height},
@@ -1261,6 +1267,52 @@ async function testPartitionPriorityAndCancellation() {
   assert.strictEqual(renderer.resourceLedger.bytes, 0, 'Destroyed renderer retained shared allocations')
 }
 
+function testResourceLimitOwnership() {
+  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const ledger = new ResourceLedger(128)
+  const displayed = ledger.reserve('external-display', 92), input = ledger.reserve('external-input', 32)
+  let renderer
+  try {
+    renderer = new RawRenderer(new FakeCanvas(new FakeGl()), {resourceLedger: ledger,
+      mode: 'height', geometryCacheBytes: 256, partitionCacheBytes: 256, textureCacheBytes: 256,
+      urlForTile: () => ''})
+    assert.strictEqual(ledger.maximumBytes, 128, 'Renderer construction overwrote its owner\'s total limit')
+    renderer.setBudget({geometryCacheBytes: 1024, partitionCacheBytes: 1024, textureCacheBytes: 1024})
+    assert.strictEqual(ledger.maximumBytes, 128, 'Local cache growth enlarged the shared envelope')
+    assert.strictEqual(ledger.reserve('competitor', 5), null)
+    renderer.setMeshFrame(frame(), [], new Map(), new Uint16Array(), {}, null, null,
+      {selectionCurrent: true})
+    renderer.updateGeometryPins()
+    assert.strictEqual(ledger.maximumBytes, 128, 'Display adoption silently changed the resource limit')
+    input.mark('retired')
+    ledger.setLimit(96)
+    renderer.setBudget({textureCacheBytes: 2048})
+    assert.strictEqual(ledger.maximumBytes, 96)
+    assert.strictEqual(ledger.stats().retiredBytes, 32, 'Reallocation refunded an in-flight external owner')
+    assert.strictEqual(ledger.reserve('competitor', 1), null)
+    input.release()
+    const admitted = ledger.reserve('competitor', 4)
+    assert(admitted, 'A real completion did not return the retired allocation')
+    admitted.release()
+    renderer.destroy(); renderer = null
+    assert.strictEqual(ledger.bytes, 92, 'Renderer destruction released another owner\'s display')
+  } finally { if (renderer) renderer.destroy(); input.release(); displayed.release() }
+  assert.strictEqual(ledger.bytes, 0)
+
+  const owned = new RawRenderer(new FakeCanvas(new FakeGl()), {maximumResourceBytes: 128,
+    mode: 'height', urlForTile: () => ''})
+  try {
+    owned.setBudget({textureCacheBytes: 4096})
+    assert.strictEqual(owned.resourceLedger.maximumBytes, 128)
+  } finally { owned.destroy() }
+  for (const value of [0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '128']) {
+    assert.throws(() => new RawRenderer(new FakeCanvas(new FakeGl()), {
+      maximumResourceBytes: value, mode: 'height', urlForTile: () => ''}), /positive safe integer/)
+  }
+  assert.throws(() => new RawRenderer(new FakeCanvas(new FakeGl()), {
+    resourceLedger: ledger, maximumResourceBytes: 256, mode: 'height', urlForTile: () => ''}), /owned.*ledger/)
+}
+
 async function testPartitionOutputAdmission() {
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
   const ledger = new ResourceLedger(132), plans = [], outputs = [], diagnostics = []
@@ -1283,7 +1335,7 @@ async function testPartitionOutputAdmission() {
   const cell = {key: 'region', bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}}
   let occupied
   try {
-    ledger.setLimit(132) // Constructor derives its normal aggregate capacity first.
+    assert.strictEqual(ledger.maximumBytes, 132)
     renderer.geometry.set(geometry.key, geometry, 0)
     renderer.geometryPinnedKeys.add(geometry.key)
     const request = async () => {
@@ -1331,7 +1383,7 @@ async function testPartitionOutputAdmission() {
 function testGeometryOutputAdmission() {
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
   const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
-  const ledger = new ResourceLedger(), renderer = new RawRenderer(new FakeCanvas(new FakeGl()), {
+  const ledger = new ResourceLedger(180), renderer = new RawRenderer(new FakeCanvas(new FakeGl()), {
     resourceLedger: ledger, geometryCacheBytes: 120, mode: 'height', urlForTile: () => ''})
   let output, resource
   try {
@@ -2007,6 +2059,50 @@ async function testPartitionPreparationDuringGpuWait() {
   assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
 }
 
+async function testUnchangedCandidateYield() {
+  const {patch, surface} = require('./terrain_surface_fixture')
+  const {SubmittedTerrain} = require('../../sdk/js/terrain/submitted_terrain')
+  const old = surface([patch(51, [[0,0], [1,0], [0,1]], undefined, 4),
+    patch(52, [[1,1], [0,1], [1,0]], undefined, 4)])
+  for (const generation of [1, 2]) {
+    const gl = new AsyncGl(), receipts = [], progress = new SubmittedTerrain()
+    const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
+      mode: 'height', managedResources: true, geometryCacheBytes: 900,
+      urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence),
+      onSurfaceSubmitted: (value, partial) => progress.submit(value, partial)})
+    const publish = (sequence, workerGeneration) => renderer.setMeshFrame(
+      Object.assign(frame(), {sequence, coverageComplete: true}), old.draws, old.meshResources, old.indices,
+      {modelRevision: sequence, workerGeneration}, null, [], replacementPresentation(renderer, old))
+    try {
+      publish(1, 1)
+      await waitUntil('Initial unchanged-candidate display did not submit', () => {
+        gl.complete(); renderer.render(false); return receipts.includes(1)
+      })
+      const displayed = renderer.displaySurface, before = progress.snapshot()
+      publish(2, generation)
+      renderer.localReplacementSurface()
+      assert.strictEqual(renderer.candidateCanYield(2), generation === 1,
+        'An identical immutable cut blocked a newer model, or IDs from another generation were aliased')
+      assert.deepStrictEqual(progress.snapshot(), before, 'Yield eligibility fabricated mesh progress')
+      assert.strictEqual(renderer.candidateCanYield(99), false)
+      if (generation === 1) {
+        renderer.lastSubmittedSurface = null
+        assert.strictEqual(renderer.candidateCanYield(2), false, 'Unacknowledged coverage allowed retirement')
+        renderer.lastSubmittedSurface = displayed.current
+        const held = renderer.holdCandidate(2)
+        assert(held)
+        renderer.discardCandidate(held); renderer.releaseCandidate(held)
+        assert.deepStrictEqual(receipts, [1], 'Discard acknowledged an obsolete candidate')
+        assert.strictEqual(renderer.displaySurface, displayed)
+        assert(displayed.current.draws.every(draw => renderer.geometryPinnedKeys.has(draw.geometryKey)))
+      }
+    } finally { renderer.destroy() }
+    await settle()
+    assert.strictEqual(renderer.resourceLedger.bytes, 0)
+    assert.strictEqual(gl.syncs.size, 0)
+  }
+}
+
 async function testReplacementPreparation() {
   const {patch, surface} = require('./terrain_surface_fixture')
   const {SubmittedTerrain} = require('../../sdk/js/terrain/submitted_terrain')
@@ -2036,7 +2132,7 @@ async function testReplacementPreparation() {
       const initialProgress = progress.snapshot()
       assert.strictEqual(initialProgress.meshRevision, 1)
       publish(2, next)
-      assert.strictEqual(renderer.candidateMadeProgress(2), false,
+      assert.strictEqual(renderer.candidateCanYield(2), false,
         'An admitted candidate was replaceable before its first display change')
       // Explicitly prepare the proof whose cancellation this fixture checks;
       // same-camera upload progress need not first redraw the old surface.
@@ -2044,7 +2140,7 @@ async function testReplacementPreparation() {
       gl.complete(); renderer.render(false)
       const plan = renderer.replacement, commands = gl.calls.length
       assert(plan && plan.groups && renderer.pendingSubmission)
-      assert.strictEqual(renderer.candidateMadeProgress(2), false,
+      assert.strictEqual(renderer.candidateCanYield(2), false,
         'Queued GPU work was mistaken for a changed display')
       assert.deepStrictEqual(progress.snapshot(), initialProgress,
         'Queued uploads fabricated a display-cut receipt')
@@ -2071,7 +2167,7 @@ async function testReplacementPreparation() {
         assert.strictEqual(progress.snapshot().meshRevision, initialProgress.meshRevision + 1,
           'A submitted mixed cut was omitted from terrain progress')
         assert.strictEqual(progress.snapshot().partialSubmissions, initialProgress.partialSubmissions + 1)
-        assert.strictEqual(renderer.candidateMadeProgress(2), true,
+        assert.strictEqual(renderer.candidateCanYield(2), true,
           'A submitted independent group did not permit latest-model replacement')
         if (replace) {
           const held = renderer.holdCandidate(2), submitted = renderer.displaySurface
@@ -2342,7 +2438,7 @@ function testAsynchronousUploads() {
 async function testMeshOwnership() {
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
   const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-  const ledger = new ResourceLedger(), frames = new MeshFrames(ledger), gl = new FakeGl()
+  const ledger = new ResourceLedger(64 * 1024 * 1024), frames = new MeshFrames(ledger), gl = new FakeGl()
   const retained = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
     mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
   try {
@@ -2370,7 +2466,7 @@ async function testQueuedMeshOwnership() {
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
   const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
   for (const upload of [true, false]) {
-    const ledger = new ResourceLedger(), frames = new MeshFrames(ledger)
+    const ledger = new ResourceLedger(64 * 1024 * 1024), frames = new MeshFrames(ledger)
     const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(new FakeGl()), {
       mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
     try {
@@ -2403,7 +2499,7 @@ async function testDependentMeshReclamation() {
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
   const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
   const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
-  const ledger = new ResourceLedger(), frames = new MeshFrames(ledger)
+  const ledger = new ResourceLedger(64 * 1024 * 1024), frames = new MeshFrames(ledger)
   const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(new FakeGl()), {
     mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
   let query, incoming
@@ -2452,6 +2548,8 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  testResourceLimitOwnership()
+  await testUnchangedCandidateYield()
   require('./submitted_terrain_test').testSubmittedTerrain()
   require('./partition_publication_contract')()
   await require('./partition_demand_contract')({Renderer, FakeGl, FakeCanvas, stagePartitionJob, settle})

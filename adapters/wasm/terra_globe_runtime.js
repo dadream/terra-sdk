@@ -1,5 +1,5 @@
 const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
-const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/resource_ledger')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
@@ -326,7 +326,10 @@ class TerraGlobeRuntime {
     this.terrainRetryTimers = new Map()
     this.failedRequests = new Map()
     this.failureExpiry = new Map()
-    this.resourceLedger = new ResourceLedger()
+    const resourceLimit = this.options.maximumResourceBytes === undefined
+      ? deriveFrameBudget(this.options.viewport || {width: 1, height: 1}, {}, this.frameQuality).maximumResourceBytes
+      : finiteResourceLimit(this.options.maximumResourceBytes)
+    this.resourceLedger = new ResourceLedger(resourceLimit)
     this.releaseMeshListener = this.resourceLedger.subscribe(() => this.retryMeshCapacity())
     this.recordCache = new ResourceCache({
       ledger: this.resourceLedger, owner: 'record-cache',
@@ -422,6 +425,7 @@ class TerraGlobeRuntime {
     this.manifest = this.validateRuntimeManifest(rawManifest)
     const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
     this.budget = deriveFrameBudget(viewport, {}, this.frameQuality)
+    this.budget.maximumResourceBytes = this.resourceLedger.maximumBytes
     this.canvas.width = this.budget.physicalWidth
     this.canvas.height = this.budget.physicalHeight
     const partitionTask = (planning, resourceId, cells, geometry, maximumBytes) => {
@@ -442,7 +446,6 @@ class TerraGlobeRuntime {
     }
     const rendererOptions = {
       resourceLedger: this.resourceLedger,
-      additionalResourceBytes: this.recordCache.maximumBytes,
       urlForTile: (tile) => this.textureUrl(tile),
       onDiagnostic: (kind, detail) => this.diagnostic(kind, detail),
       onContextChange: (event) => this.contextChanged(event),
@@ -774,6 +777,8 @@ class TerraGlobeRuntime {
   }
 
   applyBudget() {
+    // Cache shares and viewport changes cannot rewrite the owner's total.
+    this.budget.maximumResourceBytes = this.resourceLedger.maximumBytes
     const maximumTerrainRequests = Math.max(1, Math.min(
       this.maximumTerrainRequests, this.budget.maximumConcurrentRequests))
     this.scheduler.maximumConcurrent = maximumTerrainRequests
@@ -1606,7 +1611,7 @@ class TerraGlobeRuntime {
           candidate.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision) ||
           this.presentingSequence || !model || model.pendingPriorityUpdateCount > 0 ||
           !(model.modelRevision > candidate.updateState.modelRevision) ||
-          !this.renderer.candidateMadeProgress(candidate.frame.sequence)) return
+          !this.renderer.candidateCanYield(candidate.frame.sequence)) return
       held = this.renderer.holdCandidate(candidate.frame.sequence)
       if (!held) return
     }

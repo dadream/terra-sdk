@@ -6,7 +6,7 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 
 function fixture(Renderer, canvas, options) {
-  const ledger = new ResourceLedger(), r = new Renderer(canvas, Object.assign({
+  const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), r = new Renderer(canvas, Object.assign({
     resourceLedger: ledger, urlForTile: () => '', geometryCacheBytes: 10000, partitionCacheBytes: 10000
   }, options))
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)

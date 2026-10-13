@@ -29,6 +29,7 @@ window.verifyGpuProgress = async function (sdk) {
         tile_size: 256, level_zero_columns: 2, level_zero_rows: 1, bounds: [[-180,-90],[180,90]]},
       textureTransitionMs: 200, textureClock: () => clock, directTextureTargets: true,
       maximumTextureEntries: 32, textureCacheBytes: 32 * 611668, uploadBudgetBytes: 350000,
+      maximumResourceBytes: 32*1024*1024 + 32*611668,
       urlForTile: () => {throw Error('GPU progress fixture must not fetch images')}})
     renderer.textures.scheduler.pause()
     const image = color => {

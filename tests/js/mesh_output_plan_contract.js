@@ -5,7 +5,7 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
-  const ledger = new ResourceLedger(), prices = []
+  const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), prices = []
   const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
     geometryCacheBytes: 10000, partitionCacheBytes: 10000,
     createMeshPartitionPlanTask(id, rows, onRows) {

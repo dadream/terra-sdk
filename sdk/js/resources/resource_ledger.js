@@ -1,5 +1,13 @@
 const {ResourceReclamation} = require('./resource_reclamation')
 
+// Public runtime/standalone-renderer configuration is always bounded. The
+// low-level ledger retains zero as an explicit unlimited test/host policy.
+function finiteResourceLimit(bytes) {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0)
+    throw new Error('Managed resource limit must be a positive safe integer')
+  return bytes
+}
+
 // Shared admission for explicitly owned allocations. This measures SDK payload
 // ownership, not browser/process memory or GPU driver residency. Wasm heap and
 // borrowed JS views must not be added here as if they were new allocations.
@@ -201,4 +209,4 @@ class ResourceLedger {
   }
 }
 
-module.exports = { ResourceLedger }
+module.exports = { ResourceLedger, finiteResourceLimit }

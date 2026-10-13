@@ -257,6 +257,7 @@ async function main() {
   assert(!Object.prototype.hasOwnProperty.call(budget, 'maximumTextureEntries'),
     'Viewport imposed a source-independent image count')
   assert.strictEqual(budget.textureCacheBytes, 96 * 1024 * 1024)
+  assert.strictEqual(budget.maximumResourceBytes, 168 * 1024 * 1024)
   assert.strictEqual(budget.terrainPixelError, 1.25)
   assert(budget.lodThreshold > 0.001 && budget.lodThreshold < 0.0011)
   const coarseBudget = common.deriveFrameBudget({
@@ -272,6 +273,7 @@ async function main() {
   assert(!Object.prototype.hasOwnProperty.call(coarseBudget, 'maximumTextureEntries'),
     'Viewport imposed a source-independent image count')
   assert.strictEqual(coarseBudget.textureCacheBytes, 48 * 1024 * 1024)
+  assert.strictEqual(coarseBudget.maximumResourceBytes, 88 * 1024 * 1024)
 
   const relative = common.relativeProjectionView(new Float64Array([
     1, 0, 0, 0,

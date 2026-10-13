@@ -2,7 +2,7 @@ const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store
 const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const {SubmissionQueue} = require('./submission_queue')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
-const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/resource_ledger')
 const {imageryDraws} = require('./imagery_draws')
 const {PartitionGroups} = require('./partition_groups')
 const {MeshOutputPlan} = require('./mesh_output_plan')
@@ -134,7 +134,10 @@ class TerraWebGlRenderer {
       lastFrameAt: 0
     }
     this.drawStats = { submitted: 0, queued: 0 }
-    this.resourceLedger = this.options.resourceLedger || new ResourceLedger()
+    invariant(!this.options.resourceLedger || this.options.maximumResourceBytes === undefined,
+      'Configure the total limit on the externally owned resource ledger')
+    this.resourceLedger = this.options.resourceLedger || new ResourceLedger(finiteResourceLimit(
+      this.options.maximumResourceBytes === undefined ? 64 * 1024 * 1024 : this.options.maximumResourceBytes))
     this.surfaceCommands = new SurfaceCommands(this.resourceLedger)
     this.partitionCpuBytes = 0
     this.geometry = new ResourceCache({
@@ -170,7 +173,6 @@ class TerraWebGlRenderer {
       coverageTiles: globalCoverageTextureTiles(
         this.options.textureDescriptor)
     })
-    this.updateResourceLimit()
     this.releaseMemoryListener = this.resourceLedger.subscribe(() => {
       this.resourceAdmissionDirty = true
       if (!this.destroyed && !this.paused) this.requestResources()
@@ -271,21 +273,9 @@ class TerraWebGlRenderer {
       this.textures.scheduler.maximumConcurrent = Math.max(1,
         Math.floor(value.maximumTextureRequests))
     }
-    this.updateResourceLimit()
     if (this.current) {
       this.rebuildImageryDraws()
       this.requestRender()
-    }
-  }
-
-  updateResourceLimit() {
-    this.requestedResourceBytes = this.geometry.maximumBytes + this.partitionCapacityBytes +
-      this.textures.requestedMaximumBytes + (this.options.additionalResourceBytes || 0)
-    // A resize cannot revoke ownership of an old displayed cut. Finish its
-    // handoff before reducing the aggregate envelope, just like local caches.
-    if (!this.current || this.displaySurface && this.displaySurface.current === this.current ||
-        this.requestedResourceBytes > this.resourceLedger.maximumBytes) {
-      this.resourceLedger.setLimit(this.requestedResourceBytes)
     }
   }
 
@@ -1036,7 +1026,6 @@ class TerraWebGlRenderer {
       const capacity = this.options.partitionCacheBytes || this.options.geometryCacheBytes || 16 * 1024 * 1024
       this.prunePartitions(0, capacity)
       if (this.partitionBytes + this.partitionReservedBytes <= capacity) this.partitionCapacityBytes = capacity
-      this.updateResourceLimit()
     }
     this.geometry.evict()
     if (this.uploadQueue.length && (previousPins.size !== pinned.size ||
@@ -1334,20 +1323,22 @@ class TerraWebGlRenderer {
     this.updateGeometryPins()
   }
 
-  candidateMadeProgress(sequence) {
+  candidateCanYield(sequence) {
     const current = this.current, display = this.displaySurface, plan = this.replacement
     if (!current || current.frame.sequence !== sequence || !display ||
         this.lastSubmittedSurface !== display.current) return false
     if (display.current === current && !display.useGeometryCoverage) return true
-    // Upload/admission and unchanged groups are not display progress. Keep a
-    // moving view from cancelling every candidate before any changed region
-    // reaches the display. Once one complete group submits, newer work can
-    // replace the remainder while retaining that exact mixed cut.
-    return Boolean(plan && plan.current === current && Array.from(plan.committed).some(index => {
-      const group = plan.groups[index]
-      return group.before.length !== group.after.length || group.after.some(draw =>
-        !group.before.some(old => old.resourceId === draw.resourceId))
-    }))
+    if (!plan || plan.current !== current || !plan.groups.length) return false
+    const changed = group => group.before.length !== group.after.length || group.after.some(draw =>
+      !group.before.some(old => old.resourceId === draw.resourceId &&
+        old.geometryKey && old.geometryKey === draw.geometryKey))
+    // A complete identity proof has no new geometry to present. Camera-local
+    // UV preparation for that old cut must not block a newer terrain model.
+    // The existing submitted surface still owns every display dependency.
+    if (!plan.groups.some(changed)) return true
+    // Changed cuts first publish one complete changed group, preventing input
+    // churn from cancelling every candidate before it reaches the display.
+    return Array.from(plan.committed).some(index => changed(plan.groups[index]))
   }
 
   holdCandidate(sequence) {

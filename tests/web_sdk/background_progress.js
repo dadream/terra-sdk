@@ -45,6 +45,7 @@ window.verifyBackgroundProgress = async function (sdk) {
     renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', workerPlanning: true,
       terrainBoundImagery: false, textureTransitionMs: 0, maximumTextureEntries: 16,
       textureCacheBytes: 16 * 611668, uploadBudgetBytes: 350000,
+      maximumResourceBytes: 32*1024*1024 + 16*611668,
       textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1, minimum_level: 0, maximum_level: 8,
         tile_size: 256, level_zero_columns: 2, level_zero_rows: 1, bounds: [[-180,-90],[180,90]]},
       urlForTile: tile => 'fixture:' + key(tile),

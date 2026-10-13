@@ -163,7 +163,7 @@ class FakeAbi {
 }
 
 class FakeRenderer {
-  candidateMadeProgress() { return true }
+  candidateCanYield() { return true }
   prepareMeshOutputs() { return null }
   reserveMeshOutputs(packet, bytes) {
     const credit = this.options.resourceLedger.reserve('mesh-transfer', bytes)
@@ -313,6 +313,38 @@ function testGeographicCamera() {
   })
   assert.strictEqual(fog.fogEnabled, true)
   assert.strictEqual(fog.fogDensityMultiplier, 2.5)
+}
+
+async function testResourceBudgetOwnership() {
+  for (const maximumResourceBytes of [undefined, 96 * 1024 * 1024]) {
+    const abi = new FakeAbi()
+    abi.getRequests = () => []
+    const {runtime, renderer} = await createRuntime({abi, maximumResourceBytes,
+      recordCacheBytes: 24 * 1024 * 1024,
+      viewport: {width: 640, height: 360, devicePixelRatio: 1}})
+    try {
+      const limit = maximumResourceBytes === undefined ? 88 * 1024 * 1024 : maximumResourceBytes
+      assert.strictEqual(runtime.resourceLedger.maximumBytes, limit)
+      assert.strictEqual(renderer.options.resourceLedger, runtime.resourceLedger)
+      assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
+      assert.strictEqual(renderer.options.additionalResourceBytes, undefined,
+        'Renderer still owns the total via a record-cache allowance')
+      runtime.resize({width: 1600, height: 900, devicePixelRatio: 2})
+      assert.strictEqual(runtime.resourceLedger.maximumBytes, limit, 'Resize silently raised the total limit')
+      assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
+      runtime.budget.textureCacheBytes *= 2
+      runtime.applyBudget()
+      assert.strictEqual(runtime.resourceLedger.maximumBytes, limit, 'Cache redistribution changed the total')
+      runtime.resize({width: 320, height: 180, devicePixelRatio: 1})
+      assert.strictEqual(runtime.resourceLedger.maximumBytes, limit)
+      assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
+    } finally { runtime.destroy() }
+    assert.strictEqual(runtime.resourceLedger.bytes, 0)
+  }
+  for (const value of [0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '128']) {
+    assert.throws(() => new runtimeModule.TerraGlobeRuntime({canvas: canvas(), maximumResourceBytes: value}),
+      /positive safe integer/)
+  }
 }
 
 async function testSuccessfulLoadAndControls() {
@@ -782,7 +814,7 @@ async function testSameViewCandidateProgress() {
     assert(runtime.refreshPending)
     // Camera input may wake priority work but cannot repeatedly retire output
     // which has yet to submit any changed group. The same credit still applies.
-    runtime.renderer.candidateMadeProgress = () => false
+    runtime.renderer.candidateCanYield = () => false
     for (let move = 0; move < 12; ++move) {
       runtime.camera.longitudeDegrees += 0.01
       runtime.frameClock.work.clear()
@@ -1710,6 +1742,7 @@ async function testPartialMeshReceiptContinues() {
 }
 
 async function main() {
+  await testResourceBudgetOwnership()
   await testTransportAbortIsNotCancellation()
   await testPartialMeshReceiptContinues()
   await testSubmittedClearanceScheduling()

@@ -45,6 +45,7 @@ window.verifyEncodedResidency = async function (sdk) {
       createTextureStore: sdk.testTextures.createTextureStore,
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true, prefetchTextureAncestors: false,
       textureCacheBytes: 4*1024*1024, maximumTextureEntries: 16,
+      maximumResourceBytes: 36*1024*1024,
       urlForTile: () => 'https://fixture.invalid/imagery.png',
       fetchTextures: async () => {
         ++requests; await downloadsReady
@@ -143,6 +144,7 @@ async function verifyReplacementImageryGroup(sdk, blob) {
       createTextureStore: sdk.testTextures.createTextureStore,
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true,
       textureCacheBytes: budget, maximumTextureEntries: 32, maximumTextureRequests: 4,
+      maximumResourceBytes: 32*1024*1024 + budget,
       urlForTile: () => 'https://fixture.invalid/serial.png',
       fetchTextures: async () => { ++requests; return new Response(blob, {headers: {'content-type': 'image/png'}}) }})
     const store = renderer.textures, ledger = renderer.resourceLedger, reserve = ledger.reserve
@@ -223,7 +225,7 @@ async function verifyImageResidency(sdk, blob) {
     renderer=new sdk.webgl.TerraWebGlRenderer(canvas,{gl,mode:'height',managedResources:true,workerPlanning:true,
       createTextureStore:sdk.testTextures.createTextureStore,fetchTextures:false,
       textureDescriptor:{kind:'global-geodetic',tile_size:256},prefetchTextureAncestors:false,
-      textureCacheBytes:budget,urlForTile:()=>url})
+      textureCacheBytes:budget,maximumResourceBytes:32*1024*1024+budget,urlForTile:()=>url})
     const store=renderer.textures
     store.setSource(()=>url,[])
     renderer.setMeshFrame({sequence:1,coverageComplete:true,

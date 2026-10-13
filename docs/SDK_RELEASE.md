@@ -27,6 +27,55 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Independent managed resource envelope (2026-10-14)
+
+The renderer previously rewrote its caller's ledger limit as the sum of local
+caches, during construction, cache changes and display adoption. A regression
+with a 128-byte caller limit observed it becoming 768 bytes. The runtime now
+owns the total, and the renderer consumes the ledger without changing its limit.
+Cache redistribution cannot silently enlarge the shared envelope.
+
+`ViewerCreateOptions.maximumResourceBytes` is a positive safe integer. If omitted,
+the initial CSS viewport selects 88 MiB, or 168 MiB above 700,000 pixels. The total
+is fixed at viewer creation, including across resizes and record-cache changes.
+Insufficient capacity remains visible as limited quality. The standalone WebGL
+adapter uses a separate 64 MiB default, or its explicit constructor limit; an
+injected ledger and a separate constructor limit are mutually exclusive.
+
+Tests cover caller ownership, local pool growth, display adoption, resize,
+retired input receipts, external display survival and invalid limits. Existing
+resource-pressure fixtures declare their former initial totals explicitly.
+Native/Wasm ABI25, Worker v28, CBDAM, imagery measurement and per-image/UV
+admission remain unchanged. This establishes total-budget ownership; adaptive
+shares, funded cross-pool grants and default-budget oblique target precision
+remain unfinished. Do not treat this increment as the full allocation protocol.
+
+The first full Web run failed its existing oblique motion-progress requirement:
+six submissions but zero mesh changes. The background model advanced 223→225,
+while an identical 178-mesh candidate spent about 1.5s in display preparation.
+The previous replacement guard required a changed group to reach the display
+before allowing a newer model to replace this candidate; an identity cut had
+no such group. `candidateCanYield` now accepts a complete immutable identity
+proof while retaining the acknowledged display. Changed cuts still require one
+committed changed group. Generation boundaries, absent display receipts and
+stale sequences reject yielding, and eligibility never increments mesh progress.
+The deterministic renderer regression fails before this fix. Failure evidence is
+retained under `viewer_verify_output/resource_envelope_20261014/web_before_identity_fix/`.
+
+Validation passed baseline, 29 native SDK tests, install consumers, Wasm/Worker,
+source and compressed contracts, the complete release gate, Web250/250 and
+planar26/26, with zero compiler warnings. The preserved first Web run was
+227/230. Final ordinary flight/oblique/roam had 18/17/17 samples, no sampled
+blank/missing coverage, and 6/2/12 mesh changes. Oblique preparation/settlement
+took 11.010/6.755s, reaching 1.24188px. The weak-network oblique endpoint still
+missed 1.25px at 1.39730px and retains its strict timeout plus capacity-limited
+classification. Rapid zoom recovered in 551ms (7→2, 0.75206px); 24 heap samples
+had three equal lap peaks of 28,770,304 bytes. These observations are not device
+FPS or long-run guarantees. Core size is 621,259 bytes (advisory); Wasm remains
+209,225 bytes with the previous hash. Test-owned processes and service traffic
+have ended; deployment targets local port18766 only. Dynamic resource shares and
+the other productization requirements remain open.
+
 ## Height-query receipt race and network replay (2026-10-14)
 
 Rendering can populate a requested CBDAM record while independent height I/O is

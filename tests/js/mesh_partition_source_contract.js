@@ -9,7 +9,7 @@ const costBatch = require('./reference/mesh_cost_batch')
 
 module.exports = async function verifyPartitionSources(Renderer, canvas) {
   for (const direct of [true, false]) {
-    const ledger = new ResourceLedger(), priced = []
+    const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), priced = []
     const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
       geometryCacheBytes: 10000, partitionCacheBytes: 10000,
       createMeshPartitionPlanTask(id, rows, onRows) {

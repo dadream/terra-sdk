@@ -453,6 +453,9 @@ function deriveFrameBudget(viewport, capabilities, quality) {
       2 * Math.tan(verticalFovRadians / 2), 0.00001, 0.05),
     maximumConcurrentRequests: area > 700000 ? 3 : 5,
     uploadBudgetMs: area > 700000 ? 4 : 7,
+    // Initial total policy, independent of the local cache shares below.
+    // The runtime fixes this envelope at creation, including across resize.
+    maximumResourceBytes: (area > 700000 ? 168 : 88) * 1024 * 1024,
     // Includes the displayed cut and one candidate. Each cut is admitted
     // against half this capacity by terrainResourceBudget.
     geometryCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,

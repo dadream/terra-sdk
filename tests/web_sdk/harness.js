@@ -498,7 +498,7 @@
       gl: surface.getContext(contextType, {alpha: false, depth: true, stencil: true}),
       urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}.png`,
       textureDescriptor:descriptor, terrainBoundImagery:false, maximumTextureEntries:16,
-      textureCacheBytes:16*349524, maximumTextureRetries:0
+      textureCacheBytes:16*349524, maximumResourceBytes:32*1024*1024+16*349524, maximumTextureRetries:0
     })
     try {
       abi.loadManifest(runtime.manifest)
@@ -692,6 +692,7 @@
     const receipts = [], local = []
     const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {gl, mode: 'height',
       heightRange: [0, 0.5], managedResources: true, geometryCacheBytes: 240,
+      maximumResourceBytes: 480 + 32*1024*1024,
       urlForTile: () => 'unused', onPresented: sequence => receipts.push(sequence),
       onSurfaceSubmitted: (value, partial) => { if (partial) local.push(value) }})
     renderer.textures.scheduler.pause()
@@ -850,6 +851,7 @@
         maximum_level: 1, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
       terrainBoundImagery: true, maximumTextureRequests: 4,
       maximumTextureEntries: 32, textureCacheBytes: 32 * 349524, maximumTextureRetries: 0,
+      maximumResourceBytes: 32*1024*1024 + 32*349524,
       textureTransitionMs: 0
     })
     try {
@@ -906,6 +908,7 @@
         maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
       terrainBoundImagery: false, maximumTextureEntries: 64,
       textureCacheBytes: 64 * 349524, maximumTextureRequests: 16,
+      maximumResourceBytes: 32*1024*1024 + 64*349524,
       maximumTextureRetries: 0, prefetchTextureAncestors: false
     })
     try {

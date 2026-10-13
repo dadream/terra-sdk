@@ -235,6 +235,11 @@ export interface ViewerCreateOptions {
   atmosphere?: AtmosphereOptions
   terrainNavigation?: TerrainNavigationOptions
   minimumTerrainClearanceMeters?: number
+  /** Shared managed-payload limit in bytes; a positive safe integer. Defaults
+   * to 88 MiB, or 168 MiB above 700,000 initial CSS pixels. Fixed at creation;
+   * resizing and cache share changes do not enlarge it. Not a process/GPU-driver
+   * memory ceiling. Insufficient capacity is reported as limited quality. */
+  maximumResourceBytes?: number
   serviceOrigin?: string
   manifestPath?: string
   textureId?: string
