@@ -75,14 +75,49 @@ async function main() {
 
     const coverage = globalCoverageTextureTiles({kind:'global-geodetic', maximum_level:17,
       matrix_level_offset:0, level_zero_columns:2, level_zero_rows:1})
+    const keyOf = tile => `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
+    // Optional coarse history may yield under pressure, but actual display
+    // references survive until the replacement submission is acknowledged.
+    const history = makeStore({tileSize:256, prefetchAncestors:true, coverageTiles:coverage,
+      maximumBytes:8*textureByteSize(256,256)})
+    const displayed = {level:1,matrix:1,row:0,column:0}
+    const unused = {level:1,matrix:1,row:1,column:3}
+    const next = {level:2,matrix:2,row:0,column:4}
+    for (const tile of coverage.concat(unused, displayed, next)) {
+      assert(history.cache.set(keyOf(tile), {texture:{},width:256,height:256}, history.requestBytes()))
+      history.availableKeys.add(keyOf(tile))
+    }
+    history.renderer.presentedTextures.set(keyOf(displayed), displayed)
+    history.buildRequirementTree([{texture:next}], [])
+    history.recomputeAvailability(); history.refreshProtection()
+    assert(history.coarseCoverageReady())
+    assert(!history.desired.has(keyOf(unused)), 'Idle level-one prefetch became mandatory demand')
+    assert(history.protectedKeys.has(keyOf(displayed)))
+    const pressure = () => history.renderer.resourceLedger.reserve('competing-owner',
+      history.renderer.resourceLedger.maximumBytes - history.renderer.resourceLedger.bytes + history.requestBytes())
+    let credit = pressure()
+    assert(credit)
+    assert(!history.cache.has(keyOf(unused)), 'Unused coarse history could not yield its bytes')
+    assert(history.cache.has(keyOf(displayed)), 'Pressure discarded the unacknowledged old display')
+    assert(coverage.every(tile => history.gpuReady(keyOf(tile))), 'Pressure discarded global root fallback')
+    credit.release()
+    history.renderer.presentedTextures.clear()
+    history.renderer.presentedTextures.set(keyOf(next), next)
+    history.refreshProtection()
+    credit = pressure()
+    assert(credit)
+    assert(!history.cache.has(keyOf(displayed)), 'Acknowledged coarse history remained permanently pinned')
+    assert(history.gpuReady(keyOf(next)) && history.coarseCoverageReady())
+    credit.release(); history.destroy()
+    assert.strictEqual(history.renderer.resourceLedger.bytes,0)
+
     const capacityStore = makeStore({maximumEntries:0, maximumBytes:96*1024*1024,
       tileSize:256, prefetchAncestors:true, coverageTiles:coverage})
     const imageBytes = textureByteSize(256,256)
-    assert.strictEqual(capacityStore.targetCapacity(), 271, 'A count/fraction cap discarded byte-admissible physical images')
+    assert.strictEqual(capacityStore.targetCapacity(), 279, 'A count/fraction cap discarded byte-admissible physical images')
     const plan = capacityStore.capacityPlan()
     assert.strictEqual(plan.replacement, 4)
     assert(plan.completeGroupFits)
-    const keyOf = tile => `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
     const resident = coverage.concat(Array.from({length:plan.targets}, (_,column) =>
       ({level:8,matrix:8,row:0,column})))
     resident.forEach(tile => {
@@ -129,10 +164,10 @@ async function main() {
     bodyBytes = 100
     capacityStore.renderer.options.textureDescriptor.tile_size = 512
     capacityStore.setSource(() => 'https://replacement.invalid',coverage)
-    assert.strictEqual(capacityStore.targetCapacity(),55,
+    assert.strictEqual(capacityStore.targetCapacity(),63,
       'Source replacement retained the previous image/workspace byte cost')
     capacityStore.requestedMaximumEntries = 20
-    assert.strictEqual(capacityStore.targetCapacity(),6, 'An explicit resource count limit was ignored')
+    assert.strictEqual(capacityStore.targetCapacity(),14, 'An explicit resource count limit was ignored')
     capacityStore.destroy()
     assert.strictEqual(capacityStore.renderer.resourceLedger.bytes,0)
 

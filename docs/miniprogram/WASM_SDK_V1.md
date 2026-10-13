@@ -317,6 +317,13 @@ resource IDs. Continuations transfer changes to measurements and the renderer
 merges them only in the same view. Historical splits only break error-priority
 ties; newly urgent regions can obtain capacity from lower-error regions.
 
+Global fallback keeps only the source level-zero matrix resident (two images
+for the 2-by-1 geodetic source, shared by the eight internal roots). Higher levels
+follow visible demand, without permanently pinning a whole extra global level.
+Current display and transition references still hold their images until the
+replacement receipt; unused cached history can yield under memory pressure.
+Image/UV production still requires joint byte admission before I/O.
+
 Direct target requests are the default. Only missing targets and useful coverage
 are downloaded, not every ancestor. At most four visible siblings sharing an
 immediate source parent form a publication group, independent of skipped levels.

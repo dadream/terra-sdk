@@ -27,6 +27,44 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Minimum global imagery coverage (2026-10-13)
+
+Only the physical level-zero source matrix is mandatory global fallback. The
+2-by-1 adapter keeps two images shared by the eight internal texture roots;
+CBDAM anchoring is unchanged. Level one follows visible demand instead of being
+unconditional global prefetch. Display, preparation and fade references still
+hold their images until replacement receipts; unused history may be reclaimed.
+
+The unchanged 48MiB image allowance now admits up to 137 targets after root,
+four-image replacement and workspace reserves (previously 129). The fixed earlier
+201-mesh snapshot needs 132 images for 1.2430px; its image-only cost including these
+reserves is 48,496,456 bytes. This does not establish whole-scene feasibility.
+Pressure contracts retain old display/root coverage and retire unused history.
+The GPU fade fixture explicitly seeds its fine endpoint; pixel assertions stay
+unchanged and no longer depend on global level-one prefetch.
+
+Desktop/service/native/Wasm, source/distributed contracts and planar Web pass
+without compiler warnings. Core is 548,388 bytes (advisory); Wasm stays 189,988.
+Full Web remains 218/220. Flight settles in 2.805s at 0.9351px; roaming in 2.475s at
+1.1471px with terrain limitation. Oblique preparation takes 21.494s at 1.2227px;
+settlement times out at 30.009s with terrain-memory work pending. Its 135-target
+plan reaches 1.2433px and all target images are ready, but two geometry coverage
+draws remain and actual display precision is unknown. All three motion paths
+have 18 samples with no blank/missing imagery. The keyed terrain fixture serves
+422 keys with no omissions and 32 confirmed absence replies. All 24 fixed memory
+samples pass; both measured laps peak at 28,180,480 bytes. Intermediate cuts vary
+between runs; these timings do not establish a causal speedup.
+
+At the blocked endpoint the shared ledger holds 91,406,166 of 92,274,688 bytes:
+49,981,932 image bytes, four distinct 9,266,400-byte mesh payloads (native, Worker,
+host and GPU), UV output and retired host data. Sixty asynchronous reclamation
+attempts returned 8,923,200 bytes. Whole-scene minimum replacement costs and mesh
+copy ownership still need resolution; native height/decoded record storage is
+separate from this ledger. Do not discard referenced data or infer a leak from
+this snapshot alone. The complete release remains failed; package/site validation
+and local deployment are independent steps, with no deployment to server49.
+Evidence: `viewer_verify_output/root_coverage_20261013/`.
+
 ## Transferable projection measurements (2026-10-13)
 
 Worker v20 transports projection regions in a Float64 buffer plus small per-mesh

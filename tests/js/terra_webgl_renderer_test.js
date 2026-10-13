@@ -2508,11 +2508,19 @@ async function main() {
     level_zero_columns: 2,
     level_zero_rows: 1
   })
-  assert.strictEqual(coverage.length, 10)
+  assert.strictEqual(coverage.length, 2)
   assert.deepStrictEqual(coverage[0],
     { level: 0, matrix: 1, row: 0, column: 0 })
   assert.deepStrictEqual(coverage[coverage.length - 1],
-    { level: 1, matrix: 2, row: 1, column: 3 })
+    { level: 0, matrix: 1, row: 0, column: 1 })
+  for (let row = 0; row < 8; ++row) {
+    for (let column = 0; column < 16; ++column) {
+      const descendant = {level: 3, matrix: 4, row, column}
+      assert.strictEqual(coverage.filter(root =>
+        textureTiles.textureTileContains(root, descendant)).length, 1,
+      'Minimum source coverage lost or duplicated a descendant region')
+    }
+  }
   assert.deepStrictEqual(textureTiles.globalCoverageTextureTiles({
     kind: 'planar-tms'
   }), [])
@@ -2832,7 +2840,7 @@ async function main() {
     indices)
   assert.strictEqual(coverageCanvas.images[0].src,
     'https://tiles.example/1/0/0.jpg')
-  assert.strictEqual(coverageRenderer.stats().textures.coverageDesired, 10)
+  assert.strictEqual(coverageRenderer.stats().textures.coverageDesired, 2)
   assert.strictEqual(coverageRenderer.stats().textures.rootDesired, 2)
   assert.strictEqual(coverageRenderer.stats().textures.cachedCoverage, 0)
   assert.strictEqual(coverageRenderer.stats().textures.coverageReady, false)
@@ -2847,8 +2855,12 @@ async function main() {
   await settle()
   assert.strictEqual(coverageRenderer.stats().textures.coverageReady, true)
   assert.strictEqual(coverageRenderer.stats().textures.cachedRoots, 2)
+  assert.strictEqual(coverageRenderer.stats().textures.coarseCoverageReady, true)
+  assert.strictEqual(coverageCanvas.images.length, 2,
+    'Global fallback eagerly downloaded an unneeded refinement level')
+  coverageRenderer.textures.sync([{texture: coverageDraw.texture}])
   assert.strictEqual(coverageCanvas.images[2].src,
-    'https://tiles.example/2/0/0.jpg')
+    'https://tiles.example/2/3/1.jpg')
   coverageRenderer.destroy()
 
   const capacityGl = new FakeGl()
@@ -2878,7 +2890,7 @@ async function main() {
   capacityRenderer.render()
   const capacityStats = capacityRenderer.stats()
   assert.strictEqual(capacityStats.textures.capacity, 16)
-  assert.strictEqual(capacityStats.textures.targetCapacity, 2)
+  assert.strictEqual(capacityStats.textures.targetCapacity, 10)
   assert(capacityStats.textures.targetDesired <=
     capacityStats.textures.targetCapacity)
   assert.strictEqual(capacityStats.textures.limitedByCapacity, false)

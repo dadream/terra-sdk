@@ -177,8 +177,6 @@ class TextureStore {
       ? coverageTiles.slice() : []
     this.coverageKeys = new Set(this.coverageTiles.map((tile) =>
       textureKeyString(tile)))
-    this.coverageLevel = this.coverageTiles.reduce((result, tile) =>
-      Math.min(result, tile.level), Number.POSITIVE_INFINITY)
   }
 
   setSource(urlForTile, coverageTiles) {
@@ -216,7 +214,7 @@ class TextureStore {
     this.retainedTargets.clear()
 
     this.coverageTiles.forEach((tile) =>
-      this.addRequiredPath(tile, tile.level === this.coverageLevel ? 200000 : 100000 - tile.level * 1000))
+      this.addRequiredPath(tile, 200000))
     draws.forEach((draw) => {
       const tile = draw.texture
       const key = textureKeyString(tile)

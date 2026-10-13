@@ -41,7 +41,10 @@ window.verifyGpuProgress = async function (sdk) {
       renderer.uploadTexture(source,256,256,texture => renderer.textures.cache.set(key(tile),
         {image: source, texture, width: 256, height: 256},611668), () => {})
     }
-    for (const tile of renderer.textures.coverageTiles) seed(tile, key(tile) === key(fine) ? red : blue)
+    for (const tile of renderer.textures.coverageTiles) seed(tile, blue)
+    // The fade's fine endpoint is explicit fixture input, independent of the
+    // runtime's minimum global coverage policy.
+    seed(fine, red)
     renderer.textures.scheduler.resume()
     const geometry = {resourceId: 1, flags: 0, key: {level: 0, i: 0, j: 0, k: 0}, fragment: 0,
       texture: fine, origin: [0,0,0], firstIndex: 0, indexCount: 4, vertexCount: 4}

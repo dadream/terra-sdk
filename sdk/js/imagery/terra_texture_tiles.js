@@ -20,7 +20,7 @@ function ancestorTextureTiles(tile) {
   return result
 }
 
-function globalCoverageTextureTiles(texture, maximumCoverageLevel) {
+function globalCoverageTextureTiles(texture) {
   if (!texture || texture.kind !== 'global-geodetic') {
     return []
   }
@@ -28,21 +28,20 @@ function globalCoverageTextureTiles(texture, maximumCoverageLevel) {
   const matrixOffset = texture.matrix_level_offset
   const levelZeroColumns = texture.level_zero_columns
   const levelZeroRows = texture.level_zero_rows
-  const maximumLevel = Math.min(texture.maximum_level,
-    maximumCoverageLevel === undefined ? 1 : maximumCoverageLevel)
   if (!Number.isInteger(matrixOffset) || matrixOffset < 0 ||
     !Number.isInteger(levelZeroColumns) || levelZeroColumns <= 0 ||
     !Number.isInteger(levelZeroRows) || levelZeroRows <= 0 ||
-    !Number.isInteger(maximumLevel) || maximumLevel < 0) {
+    !Number.isInteger(texture.maximum_level) || texture.maximum_level < 0) {
     return []
   }
   const result = []
-  for (let level = 0; level <= maximumLevel; ++level) {
-    const scale = Math.pow(2, level)
-    for (let row = 0; row < levelZeroRows * scale; ++row) {
-      for (let column = 0; column < levelZeroColumns * scale; ++column) {
-        result.push({ level, matrix: level + matrixOffset, row, column })
-      }
+  // Reserve only the physical source roots needed for complete global fallback.
+  // Finer levels follow visible demand and may remain cached when unreferenced;
+  // making a whole extra level mandatory competes with the target cut forever.
+  // Source matrix dimensions do not change the eight internal texture roots.
+  for (let row = 0; row < levelZeroRows; ++row) {
+    for (let column = 0; column < levelZeroColumns; ++column) {
+      result.push({ level: 0, matrix: matrixOffset, row, column })
     }
   }
   return result

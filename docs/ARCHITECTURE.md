@@ -1383,6 +1383,23 @@ deployment was performed, and the full P0–P4 upgrade is still in progress.
 
 ## Independent imagery root progress
 
+Global fallback reserves only the physical source level-zero matrix. For the
+2-by-1 geodetic adapter this means two images, each shared by four internal
+texture roots; the eight-root CBDAM anchoring does not change. Previously the
+whole first refinement level was also permanent mandatory demand. That consumed
+eight more resident slots even when the visible cut needed entirely different
+detail. Level one now follows ordinary visible demand; cached history can yield
+under pressure unless an actual submitted display, transition or preparation
+still references it. Roots retain first request priority and global fallback.
+There is no unconditional global refinement prefetch.
+
+This is a correction to coverage ownership, not permission to allocate more
+memory. With 256-pixel GPU images, 48 MiB of local imagery space and a 256 KiB
+production workspace, the conservative target allowance changes from 129 to 137
+after two source roots and four replacement images are reserved. Every image/UV
+group still needs actual shared-ledger admission, including old display holds.
+An image-count allowance alone does not establish whole-scene feasibility.
+
 The cache previously made **all** required roots a prerequisite for availability
 and refinement. One delayed or failed source root therefore withdrew even
 GPU-ready images in an independent region and stopped its child requests. This
