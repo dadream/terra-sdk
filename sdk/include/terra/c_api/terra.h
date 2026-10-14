@@ -248,7 +248,9 @@ typedef struct terra_update_state_v2 {
 /* One metadata-only prepared candidate with immutable height inputs. Background
  * advancement cannot invalidate it; discard, replacement, consumption and reset
  * do. Nested frame/state describe this plan, not the published candidate. Mesh
- * byte counts exclude metadata and height inputs. Shared/retired height samples
+ * byte counts charge shared native UV storage once; per-mesh descriptors still
+ * expose complete read-only views. They exclude metadata and height inputs.
+ * Shared/retired height samples
  * are counted once in update_state.height_bytes and the existing height budget. */
 typedef struct terra_mesh_plan_v1 {
   uint32_t struct_size;

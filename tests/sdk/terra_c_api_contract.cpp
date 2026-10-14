@@ -623,8 +623,12 @@ int main(int argc, char** argv) {
         0U, TERRA_MESH_UV_SAMPLE_LIMIT + 1U, sentinel), TERRA_STATUS_INVALID_ARGUMENT, "reject excessive UV slice");
     require(sentinel[0] == -999.0F && sentinel[1] == -999.0F, "rejected prepared UV read wrote output");
     require(terra_mesh_payload_bytes(coverage_context) == 0U, "UV sampling allocated native mesh payload");
-    require(plan.additional_mesh_bytes == unique_planned.size() * planned.front().draw.vertex_count * 20U,
-            "plan cost double-counted aliased draws");
+    const std::set<std::vector<float>> unique_uv(planned_uv.begin(), planned_uv.end());
+    const auto vertex_count = planned.front().draw.vertex_count;
+    const auto expected_native_bytes = (unique_planned.size() * 12U + unique_uv.size() * 8U) * vertex_count;
+    require(unique_uv.size() < unique_planned.size(), "UV sharing fixture has no identical layouts");
+    require(plan.additional_mesh_bytes == expected_native_bytes,
+            "plan cost must count exact native UV layouts once");
     require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id,
                        static_cast<std::uint32_t>(plan.additional_mesh_bytes - 1U)),
                    TERRA_STATUS_CAPACITY_PENDING, "refuse insufficient native production credit");
@@ -637,11 +641,15 @@ int main(int argc, char** argv) {
     require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id,
                        static_cast<std::uint32_t>(plan.additional_mesh_bytes)),
                    TERRA_STATUS_OK, "materialize admitted coverage");
+    std::set<const float*> native_uv;
     for (std::size_t i = 0U; i < planned.size(); ++i) {
       const auto* materialized = terra_get_mesh_texture_view(coverage_context, planned[i].resource_id);
-      require(materialized && std::equal(planned_uv[i].begin(), planned_uv[i].end(), materialized),
+      require(materialized && std::memcmp(planned_uv[i].data(), materialized, planned_uv[i].size() * sizeof(float)) == 0,
           "prepared UV differs from materialized payload");
+      native_uv.insert(materialized);
     }
+    require(native_uv.size() == unique_uv.size() && terra_mesh_payload_bytes(coverage_context) == expected_native_bytes,
+            "materialization did not share and charge each native UV allocation exactly once");
     require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, planned.front().resource_id,
         0U, 1U, sentinel), TERRA_STATUS_INVALID_STATE, "reject consumed UV plan");
     require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id, UINT32_MAX),

@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -17,6 +19,8 @@ namespace {
 
 constexpr double radius = 6378000.0;
 constexpr std::uint32_t patch_dimension = 64U;
+std::set<std::uint32_t> texture_patterns_seen;
+std::size_t irregular_texture_grids = 0U;
 
 void expect(bool condition, const char* message) {
   if (!condition) {
@@ -156,6 +160,15 @@ void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
       throw std::runtime_error("boundary layout generation failed: global=" + std::to_string(global) +
           " level=" + std::to_string(patch.level) + " fragment=" + std::to_string(fragment) +
           " dimension=" + std::to_string(dimension) + " status=" + frame::surface_mesh_status_message(a));
+    frame::patch_surface_mesh positions;
+    const auto position_status = global
+        ? frame::make_cylindrical_patch_positions(patch,fragment,heights,0.25,radius,positions)
+        : frame::make_planar_patch_positions(patch,fragment,heights,0.25,bounds,positions);
+    expect(position_status == a && positions.origin == full.origin &&
+        positions.texture_uv.capacity() == 0U && positions.positions_xyz.size() == full.positions_xyz.size() &&
+        std::memcmp(positions.positions_xyz.data(), full.positions_xyz.data(),
+            full.positions_xyz.size() * sizeof(float)) == 0,
+        "position-only production changed vertices or allocated a UV payload");
     expect(full.origin == edge.origin && edge.positions_xyz.size() == 9U*dimension &&
         edge.texture_uv.size() == 6U*dimension, "boundary layout size/origin mismatch");
     std::size_t vertex = 0U, boundary = 0U;
@@ -181,6 +194,22 @@ void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
           frame::surface_mesh_status::ok, "chunked UV sampling failed");
     }
     expect(sampled == full.texture_uv, "metadata UV differs from materialized height mesh");
+    if (global) {
+      frame::texture_grid_pattern pattern;
+      if (frame::describe_cylindrical_texture_pattern(patch, fragment, dimension, pattern)) {
+        texture_patterns_seen.insert(pattern.orientation);
+        std::fill(sampled.begin(), sampled.end(), -999.0F);
+        for (std::uint32_t first = 0U; first < total; first += 127U)
+          expect(pattern.sample(first, std::min(127U, total - first), sampled.data() + 2U * first),
+              "shared texture pattern sampling failed");
+        expect(std::memcmp(sampled.data(), full.texture_uv.data(), sampled.size() * sizeof(float)) == 0,
+            "shared texture identity changed Float32 coordinates");
+        float unchanged[2] = {-999.0F,-999.0F};
+        expect(!pattern.sample(total, 1U, unchanged) && unchanged[0] == -999.0F && unchanged[1] == -999.0F,
+            "invalid pattern range changed output");
+        expect(pattern.sample(total, 0U, nullptr), "empty pattern range rejected");
+      } else ++irregular_texture_grids;
+    }
     expect(frame::sample_patch_texture_coordinates(patch, fragment, dimension,
         global, bounds, total, 0U, nullptr) == frame::surface_mesh_status::ok,
         "empty UV range rejected");
@@ -376,5 +405,10 @@ int main() {
              root_cut.patches.front(), 0U, 257U, radius,
              rejected) == terra::frame::surface_mesh_status::invalid_argument,
          "surface allocation limit changed");
+  expect(texture_patterns_seen.size() == 8U && irregular_texture_grids > 0U,
+      "texture pattern coverage omitted orientations or truncated grids");
+  float untouched[2] = {-999.0F,-999.0F};
+  expect(!terra::frame::texture_grid_pattern{64U,8U}.sample(0U,1U,untouched) &&
+      untouched[0] == -999.0F && untouched[1] == -999.0F, "invalid texture pattern accepted");
   return 0;
 }

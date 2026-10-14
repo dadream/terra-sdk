@@ -64,12 +64,14 @@ struct terra_surface_key_less {
 struct terra_mesh_resource {
   std::uint32_t id = 0U;
   terra::frame::patch_surface_mesh mesh;
+  // Shared by exact layout identity, immutable once populated. Planning owns
+  // only the empty resource; payload production still requires native credit.
+  std::shared_ptr<std::vector<float>> texture_uv;
 };
 
 struct terra_cached_surface {
   std::shared_ptr<terra_mesh_resource> resource;
   std::uint64_t last_used_sequence = 0U;
-  std::size_t byte_size = 0U;
 };
 
 struct patch_key_less {
@@ -177,6 +179,7 @@ struct terra_context {
   std::uint32_t next_mesh_plan_id = 1U;
   std::vector<std::shared_ptr<terra_mesh_resource>> presented_surfaces;
   std::map<std::uint32_t, std::weak_ptr<terra_mesh_resource>> mesh_registry;
+  std::map<std::uint64_t, std::weak_ptr<std::vector<float>>> texture_registry;
   std::map<std::uint32_t, std::pair<std::shared_ptr<terra_mesh_resource>, std::uint32_t>> mesh_loans;
   std::map<terra_surface_key, std::weak_ptr<terra_mesh_resource>,
            terra_surface_key_less> live_surfaces;
@@ -203,6 +206,7 @@ struct terra_context {
   terra_frame_v1 frame{};
   std::vector<std::int64_t> model_signature;
   std::size_t surface_cache_bytes = 0U;
+  std::map<const std::vector<float>*, std::size_t> cached_texture_references;
   terra_stats_v1 stats{};
   terra::frame::cylindrical_lod_controller globe_lod;
   terra::frame::imagery_controller imagery;
@@ -564,30 +568,76 @@ bool admit_decoded_record(terra_context& context, std::size_t incoming) {
   return true;
 }
 
-std::size_t surface_mesh_bytes(
-    const terra::frame::patch_surface_mesh& mesh) {
-  return (mesh.positions_xyz.capacity() + mesh.texture_uv.capacity()) *
-         sizeof(float);
+void attach_mesh_texture(terra_context& context, terra_mesh_resource& resource) {
+  if (resource.texture_uv) return;
+  terra::frame::texture_grid_pattern pattern;
+  const auto& m = context.manifest;
+  const bool regular = m.transform == TERRA_TRANSFORM_CYLINDRICAL &&
+      terra::frame::describe_cylindrical_texture_pattern(
+          resource.mesh.patch, resource.mesh.fragment, m.patch_dimension, pattern);
+  // Nonregular and planar layouts retain independent identities under the same
+  // ownership contract. They must never alias based solely on triangle corners.
+  const std::uint64_t key = regular ? pattern.dimension * 8U + pattern.orientation
+      : (UINT64_C(1) << 32U) + resource.id;
+  auto& weak = context.texture_registry[key];
+  resource.texture_uv = weak.lock();
+  if (!resource.texture_uv) weak = resource.texture_uv = std::make_shared<std::vector<float>>();
+}
+
+void prune_texture_registry(terra_context& context) {
+  for (auto it = context.texture_registry.begin(); it != context.texture_registry.end();)
+    if (it->second.expired()) it = context.texture_registry.erase(it); else ++it;
 }
 
 std::size_t mesh_payload_bytes(const terra_context& context) {
   std::size_t bytes = 0U;
   for (const auto& entry : context.mesh_registry) {
     const auto resource = entry.second.lock();
-    if (resource) bytes += surface_mesh_bytes(resource->mesh);
+    if (resource) bytes += resource->mesh.positions_xyz.capacity() * sizeof(float);
+  }
+  // A prepared mesh can keep UV alive after the last materialized mesh retires.
+  // The weak registry neither prolongs that lifetime nor drops its accounting.
+  for (const auto& entry : context.texture_registry) {
+    const auto texture = entry.second.lock();
+    if (texture) bytes += texture->capacity() * sizeof(float);
   }
   return bytes;
 }
 
+using surface_cache_iterator = decltype(terra_context::surface_cache)::iterator;
+
+surface_cache_iterator erase_cached_surface(terra_context& context, surface_cache_iterator it) {
+  const auto& resource = *it->second.resource;
+  context.surface_cache_bytes -= resource.mesh.positions_xyz.capacity() * sizeof(float);
+  const auto count = context.cached_texture_references.find(resource.texture_uv.get());
+  if (--count->second == 0U) {
+    context.surface_cache_bytes -= resource.texture_uv->capacity() * sizeof(float);
+    context.cached_texture_references.erase(count);
+  }
+  return context.surface_cache.erase(it);
+}
+
+// Only used when the cache is this mesh's final owner. UV can outlive it through
+// any other mesh, including an unmaterialized candidate or a native loan.
+std::size_t reclaimable_surface_bytes(const terra_mesh_resource& resource) {
+  return (resource.mesh.positions_xyz.capacity() +
+      (resource.texture_uv.unique() ? resource.texture_uv->capacity() : 0U)) * sizeof(float);
+}
+
 bool prune_surface_cache(terra_context& context,
-                         std::size_t incoming_bytes) {
-  if (incoming_bytes > maximum_cached_surface_bytes) {
+                         const terra_mesh_resource& incoming) {
+  const auto incoming_bytes = [&]() {
+    return (incoming.mesh.positions_xyz.capacity() +
+        (context.cached_texture_references.count(incoming.texture_uv.get()) ? 0U
+          : incoming.texture_uv->capacity())) * sizeof(float);
+  };
+  if (incoming_bytes() > maximum_cached_surface_bytes) {
     return false;
   }
   while (!context.surface_cache.empty() &&
          (context.surface_cache.size() >= maximum_cached_surface_count ||
           context.surface_cache_bytes >
-              maximum_cached_surface_bytes - incoming_bytes)) {
+              maximum_cached_surface_bytes - incoming_bytes())) {
     auto least_recent = context.surface_cache.end();
     for (auto iterator = context.surface_cache.begin();
          iterator != context.surface_cache.end(); ++iterator) {
@@ -601,12 +651,7 @@ bool prune_surface_cache(terra_context& context,
     // Never evict a surface needed later in this same frame. A working set
     // larger than the cache otherwise rebuilds every mesh on every update.
     if (least_recent == context.surface_cache.end()) return false;
-    const std::size_t removed_bytes = least_recent->second.byte_size;
-    context.surface_cache.erase(least_recent);
-    context.surface_cache_bytes =
-        removed_bytes <= context.surface_cache_bytes
-            ? context.surface_cache_bytes - removed_bytes
-            : 0U;
+    erase_cached_surface(context, least_recent);
   }
   return true;
 }
@@ -821,8 +866,7 @@ terra_status prepare_terrain_heights(
           surface_key.fragment = static_cast<std::uint8_t>(child_fragment);
           const auto cached = context.surface_cache.find(surface_key);
           if (cached != context.surface_cache.end()) {
-            context.surface_cache_bytes -= cached->second.byte_size;
-            context.surface_cache.erase(cached);
+            erase_cached_surface(context, cached);
           }
           context.live_surfaces.erase(surface_key);
           child_height.content_revision[child_fragment] = context.height_revision + 1U;
@@ -910,14 +954,27 @@ void describe_mesh_costs(const terra_context& context, terra_prepared_mesh_frame
   description.reclaimable_mesh_bytes = 0U;
   std::set<std::uint32_t> counted;
   const auto dimension = context.manifest.patch_dimension;
-  const std::size_t bytes = (dimension + 1U) * (dimension + 2U) / 2U * 5U * sizeof(float);
-  for (const auto& resource : plan.output.frame_surfaces)
+  const std::size_t vertices = (dimension + 1U) * (dimension + 2U) / 2U;
+  std::set<const std::vector<float>*> textures;
+  for (const auto& resource : plan.output.frame_surfaces) {
     if (counted.insert(resource->id).second && resource->mesh.positions_xyz.empty())
-      description.additional_mesh_bytes += bytes;
+      description.additional_mesh_bytes += vertices * 3U * sizeof(float);
+    if (textures.insert(resource->texture_uv.get()).second && resource->texture_uv->empty())
+      description.additional_mesh_bytes += vertices * 2U * sizeof(float);
+  }
   // Required resources are borrowed by the plan and therefore cannot be victims.
+  std::map<const std::vector<float>*, std::size_t> texture_victims;
   for (const auto& entry : context.surface_cache)
-    if (entry.second.resource.use_count() == 1)
-      description.reclaimable_mesh_bytes += entry.second.byte_size;
+    if (entry.second.resource.use_count() == 1) {
+      description.reclaimable_mesh_bytes += entry.second.resource->mesh.positions_xyz.capacity() * sizeof(float);
+      ++texture_victims[entry.second.resource->texture_uv.get()];
+    }
+  textures.clear();
+  for (const auto& entry : context.surface_cache) {
+    const auto& uv = entry.second.resource->texture_uv;
+    if (textures.insert(uv.get()).second && texture_victims[uv.get()] == static_cast<std::size_t>(uv.use_count()))
+      description.reclaimable_mesh_bytes += uv->capacity() * sizeof(float);
+  }
 }
 
 terra_status admit_mesh_publication(terra_context& context, terra_prepared_mesh_frame& plan,
@@ -930,9 +987,8 @@ terra_status admit_mesh_publication(terra_context& context, terra_prepared_mesh_
   std::uint64_t bytes = d.resident_mesh_bytes + d.additional_mesh_bytes;
   for (auto it = context.surface_cache.begin(); it != context.surface_cache.end() && bytes > d.state.maximum_mesh_bytes;) {
     if (it->second.resource.use_count() != 1) { ++it; continue; }
-    bytes -= it->second.byte_size;
-    context.surface_cache_bytes -= it->second.byte_size;
-    it = context.surface_cache.erase(it);
+    bytes -= reclaimable_surface_bytes(*it->second.resource);
+    it = erase_cached_surface(context, it);
   }
   return TERRA_STATUS_OK;
 }
@@ -984,6 +1040,7 @@ void append_mesh_target(terra_context& context, terra_mesh_output& output, terra
   // Coverage and normal draws can share one ID; restoring expired weak targets
   // must recreate exactly one allocation for that immutable resource.
   target.resource = resource;
+  attach_mesh_texture(context, *resource);
   append_mesh_resource(output, resource, value);
 }
 
@@ -993,6 +1050,7 @@ terra_status build_mesh_plan(
     std::uint32_t& omitted_draw_count,
     std::uint32_t& coverage_draw_count,
     std::uint32_t& coverage_complete) {
+  prune_texture_registry(context);
   height_map& heights = context.heights;
   if (!replacement_history_current(context)) context.replacement_history.reset();
   if (context.model_revision == context.update_state.model_revision && !context.update_state.pending_mesh_group_count) {
@@ -1098,6 +1156,7 @@ terra_status build_mesh_plan(
         return fail(&context, TERRA_STATUS_INTERNAL_ERROR, terra::frame::surface_mesh_status_message(status));
       planned.emplace(surface_key, resource);
     }
+    attach_mesh_texture(context, *resource);
     const terra::frame::patch_surface_mesh& mesh = resource->mesh;
 
     const std::size_t first_vertex = output.position_float_count / 3U;
@@ -1228,29 +1287,46 @@ terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit)
     terra::frame::patch_surface_mesh generated;
     const auto& manifest = context.manifest;
     const auto status = manifest.transform == TERRA_TRANSFORM_PLANAR
-        ? terra::frame::make_planar_patch_surface(patch, fragment, height->second->fragments[fragment],
+        ? terra::frame::make_planar_patch_positions(patch, fragment, height->second->fragments[fragment],
             manifest.height_scale_factor, terra::core::bounds2d({{manifest.minimum_u, manifest.minimum_v}},
             {{manifest.maximum_u, manifest.maximum_v}}), generated)
-        : terra::frame::make_cylindrical_patch_surface(patch, fragment, height->second->fragments[fragment],
+        : terra::frame::make_cylindrical_patch_positions(patch, fragment, height->second->fragments[fragment],
             manifest.height_scale_factor, manifest.radius, generated);
     if (status != terra::frame::surface_mesh_status::ok)
       return fail(&context, status == terra::frame::surface_mesh_status::resource_limit
           ? TERRA_STATUS_RESOURCE_LIMIT : TERRA_STATUS_INTERNAL_ERROR,
           terra::frame::surface_mesh_status_message(status));
+    auto& uv = *resource->texture_uv;
+    if (uv.empty()) {
+      const auto vertices = static_cast<std::uint32_t>(generated.positions_xyz.size() / 3U);
+      std::vector<float> generated_uv(vertices * 2U);
+      for (std::uint32_t first = 0U; first < vertices;) {
+        const auto count = std::min(terra::frame::maximum_texture_sample_vertices, vertices - first);
+        const auto sampled = terra::frame::sample_patch_texture_coordinates(patch, fragment,
+            manifest.patch_dimension, manifest.transform == TERRA_TRANSFORM_CYLINDRICAL,
+            terra::core::bounds2d({{manifest.minimum_u, manifest.minimum_v}},
+                                {{manifest.maximum_u, manifest.maximum_v}}), first, count, generated_uv.data() + 2U * first);
+        if (sampled != terra::frame::surface_mesh_status::ok)
+          return fail(&context, TERRA_STATUS_INTERNAL_ERROR, "mesh texture production failed");
+        first += count;
+      }
+      uv.swap(generated_uv);
+    }
     context.mesh_registry[resource->id] = resource;
     resource->mesh = std::move(generated);
     // A late snapshot must not restore an old height under the live model key.
     const auto current = context.heights.find(key.patch);
     const bool current_height = current != context.heights.end() && current->second.samples == height->second;
     if (current_height) context.live_surfaces[key] = resource;
-    const auto bytes = surface_mesh_bytes(resource->mesh);
-    if (current_height && prune_surface_cache(context, bytes)) {
+    if (current_height && prune_surface_cache(context, *resource)) {
       terra_cached_surface value;
       value.resource = resource;
       value.last_used_sequence = plan.description.frame.sequence;
-      value.byte_size = bytes;
-      if (context.surface_cache.emplace(key, std::move(value)).second)
-        context.surface_cache_bytes += bytes;
+      if (context.surface_cache.emplace(key, std::move(value)).second) {
+        context.surface_cache_bytes += resource->mesh.positions_xyz.capacity() * sizeof(float);
+        if (context.cached_texture_references[resource->texture_uv.get()]++ == 0U)
+          context.surface_cache_bytes += resource->texture_uv->capacity() * sizeof(float);
+      }
     }
   }
   context.output = std::move(plan.output);
@@ -1265,6 +1341,7 @@ terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit)
   context.stats.last_sequence = context.sequence;
   for (auto it = context.mesh_registry.begin(); it != context.mesh_registry.end();)
     if (it->second.expired()) it = context.mesh_registry.erase(it); else ++it;
+  prune_texture_registry(context);
   for (auto it = context.live_surfaces.begin(); it != context.live_surfaces.end();)
     if (it->second.expired()) it = context.live_surfaces.erase(it); else ++it;
   return TERRA_STATUS_OK;
@@ -1372,11 +1449,13 @@ void reset_runtime_state(terra_context& context) {
   context.replacement_history.reset();
   context.surface_cache.clear();
   context.surface_cache_bytes = 0U;
+  context.cached_texture_references.clear();
   context.output.position_float_count = 0U;
   context.output.texture_float_count = 0U;
   context.output.frame_surfaces.clear();
   context.presented_surfaces.clear();
   context.mesh_registry.clear();
+  context.texture_registry.clear();
   context.live_surfaces.clear();
   context.output.mesh_resources.clear();
   context.model_revision = 0U;
@@ -2534,9 +2613,8 @@ terra_status terra_trim_mesh_cache(terra_context* context, std::uint32_t maximum
   auto bytes = mesh_payload_bytes(*context);
   for (auto it = context->surface_cache.begin(); it != context->surface_cache.end() && bytes > maximum_bytes;) {
     if (it->second.resource.use_count() != 1) { ++it; continue; }
-    bytes -= it->second.byte_size;
-    context->surface_cache_bytes -= it->second.byte_size;
-    it = context->surface_cache.erase(it);
+    bytes -= reclaimable_surface_bytes(*it->second.resource);
+    it = erase_cached_surface(*context, it);
   }
   return succeed(context);
 }
@@ -2643,6 +2721,7 @@ static terra_status mesh_boundary(terra_context& context, const terra_mesh_resou
     mesh = &generated;
   }
   points.resize(m.patch_dimension * 3U);
+  const auto& texture_uv = full ? *resource.texture_uv : generated.texture_uv;
   const auto scale = std::ldexp(1.0, 28 - static_cast<int>(source.texture_node.level));
   std::size_t row_begin = 0U, boundary = 0U;
   for (std::uint32_t y = 0U; y <= m.patch_dimension; ++y) {
@@ -2651,8 +2730,8 @@ static terra_status mesh_boundary(terra_context& context, const terra_mesh_resou
     for (std::uint32_t x = 0U; x <= last; x += stride) {
       const auto index = full ? row_begin + x : boundary;
       ++boundary;
-      const double u = (source.texture_node.column + static_cast<double>(mesh->texture_uv[index * 2U])) * scale;
-      const double v = (source.texture_node.row + static_cast<double>(mesh->texture_uv[index * 2U + 1U])) * scale;
+      const double u = (source.texture_node.column + static_cast<double>(texture_uv[index * 2U])) * scale;
+      const double v = (source.texture_node.row + static_cast<double>(texture_uv[index * 2U + 1U])) * scale;
       if (!std::isfinite(u) || !std::isfinite(v) || u < 0.0 || v < 0.0 || u > 1073741824.0 ||
           v > 1073741824.0 || std::floor(u) != u || std::floor(v) != v)
         return fail(&context, TERRA_STATUS_UNSUPPORTED, "inexact boundary coordinates");
@@ -2821,7 +2900,7 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
       terra_mesh_resource_v2 value{};
       value.struct_size = sizeof(value); value.resource_id = resource_id;
       value.position_float_count = static_cast<std::uint32_t>(mesh.positions_xyz.size());
-      value.texture_float_count = static_cast<std::uint32_t>(mesh.texture_uv.size());
+      value.texture_float_count = static_cast<std::uint32_t>(resource->texture_uv->size());
       auto& draw = value.draw;
       draw.struct_size = sizeof(draw); draw.fragment = mesh.fragment; draw.key = to_key(mesh.patch);
       draw.texture = {static_cast<std::uint32_t>(mesh.texture_node.level),
@@ -3125,8 +3204,8 @@ const float* terra_get_mesh_texture_view(const terra_context* context,
   const auto found = context->mesh_registry.find(resource_id);
   if (found == context->mesh_registry.end()) return nullptr;
   const auto resource = found->second.lock();
-  return resource && !resource->mesh.texture_uv.empty()
-      ? resource->mesh.texture_uv.data() : nullptr;
+  return resource && resource->texture_uv && !resource->texture_uv->empty() && !resource->mesh.positions_xyz.empty()
+      ? resource->texture_uv->data() : nullptr;
 }
 
 terra_status terra_present_frame(terra_context* context,

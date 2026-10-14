@@ -88,6 +88,39 @@ void texture_coordinates(const core::vector3d& uvh,
       (extent.maximum[1] - extent.minimum[1]));
 }
 
+constexpr float texture_patterns[8][6] = {
+    {0,0,1,0,0,1}, {1,1,0,1,1,0}, {0,1,0,0,1,1}, {1,0,1,1,0,0},
+    {0.5F,0.5F,0,0,1,0}, {0.5F,0.5F,1,0,1,1},
+    {0.5F,0.5F,1,1,0,1}, {0.5F,0.5F,0,1,0,0}};
+
+bool cylindrical_texture_pattern(const lod_patch& patch, std::uint8_t fragment,
+    std::uint32_t dimension, const core::bounds2d& extent, texture_grid_pattern& pattern) {
+  const core::grid_point points[] = {patch.corners[(1U + 2U * fragment) % 4U],
+      patch.corners[(2U + 2U * fragment) % 4U], patch.corners[(2U * fragment) % 4U]};
+  // Exact affine coordinates require an integer lattice throughout this
+  // triangle. Odd dimensions and the deepest grids may truncate individual
+  // samples; matching only their three corners would be a false identity.
+  for (std::size_t point = 1U; point < 3U; ++point)
+    for (std::size_t axis = 0U; axis < 3U; ++axis)
+      if ((static_cast<std::int64_t>(points[point][axis]) - points[0][axis]) % dimension)
+        return false;
+  const auto half = core::grid_coordinate_max / 2;
+  bool face = false;
+  for (const auto axis : {0U, 2U})
+    if ((points[0][axis] == half || points[0][axis] == -half) &&
+        points[1][axis] == points[0][axis] && points[2][axis] == points[0][axis]) face = true;
+  if (!face) return false;
+  float corners[6];
+  for (std::size_t point = 0U; point < 3U; ++point)
+    texture_coordinates(uvh_from_grid(points[point]), extent, true, corners + point * 2U);
+  for (std::uint32_t orientation = 0U; orientation < 8U; ++orientation)
+    if (std::equal(corners, corners + 6U, texture_patterns[orientation])) {
+      pattern = {dimension, orientation};
+      return true;
+    }
+  return false;
+}
+
 }  // namespace
 
 namespace {
@@ -97,7 +130,7 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
     std::uint32_t patch_dimension,
     const codec::height_fragment* heights, double height_scale,
     double radius,
-    patch_surface_mesh& output, bool boundary_only = false) {
+    patch_surface_mesh& output, bool boundary_only = false, bool with_texture = true) {
   output = patch_surface_mesh();
   if (patch_dimension == 0U || patch_dimension > maximum_patch_dimension ||
       !std::isfinite(radius) || radius <= 0.0) {
@@ -134,7 +167,7 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
     if (described != surface_mesh_status::ok) return described;
     const auto output_vertices = boundary_only ? patch_dimension * 3U : vertex_count;
     output.positions_xyz.reserve(output_vertices * 3U);
-    output.texture_uv.reserve(output_vertices * 2U);
+    if (with_texture) output.texture_uv.reserve(output_vertices * 2U);
     const core::coordinate_transform transform = core::coordinate_transform::cylindrical(radius);
 
     const std::size_t first = (1U + 2U * fragment) % 4U;
@@ -168,9 +201,11 @@ surface_mesh_status make_cylindrical_patch_surface_impl(
             static_cast<float>(xyz[1] - output.origin[1]));
         output.positions_xyz.push_back(
             static_cast<float>(xyz[2] - output.origin[2]));
-        float uv[2];
-        texture_coordinates(uvh, tile_extent, true, uv);
-        output.texture_uv.insert(output.texture_uv.end(), uv, uv + 2U);
+        if (with_texture) {
+          float uv[2];
+          texture_coordinates(uvh, tile_extent, true, uv);
+          output.texture_uv.insert(output.texture_uv.end(), uv, uv + 2U);
+        }
       }
       row_begin += last + 1U;
     }
@@ -188,7 +223,7 @@ surface_mesh_status make_planar_patch_surface_impl(
     std::uint32_t patch_dimension,
     const codec::height_fragment* heights, double height_scale,
     const core::bounds2d& bounds,
-    patch_surface_mesh& output, bool boundary_only = false) {
+    patch_surface_mesh& output, bool boundary_only = false, bool with_texture = true) {
   output = patch_surface_mesh();
   const double width = bounds.maximum[0] - bounds.minimum[0];
   const double height = bounds.maximum[1] - bounds.minimum[1];
@@ -232,7 +267,7 @@ surface_mesh_status make_planar_patch_surface_impl(
     if (described != surface_mesh_status::ok) return described;
     const auto output_vertices = boundary_only ? patch_dimension * 3U : vertex_count;
     output.positions_xyz.reserve(output_vertices * 3U);
-    output.texture_uv.reserve(output_vertices * 2U);
+    if (with_texture) output.texture_uv.reserve(output_vertices * 2U);
 
     const std::size_t first = (1U + 2U * fragment) % 4U;
     const std::size_t second = (2U + 2U * fragment) % 4U;
@@ -263,9 +298,11 @@ surface_mesh_status make_planar_patch_surface_impl(
         output.positions_xyz.push_back(
             static_cast<float>(uvh[1] - output.origin[1]));
         output.positions_xyz.push_back(static_cast<float>(uvh[2]));
-        float uv[2];
-        texture_coordinates(uvh, tile_extent, false, uv);
-        output.texture_uv.insert(output.texture_uv.end(), uv, uv + 2U);
+        if (with_texture) {
+          float uv[2];
+          texture_coordinates(uvh, tile_extent, false, uv);
+          output.texture_uv.insert(output.texture_uv.end(), uv, uv + 2U);
+        }
       }
       row_begin += last + 1U;
     }
@@ -279,6 +316,37 @@ surface_mesh_status make_planar_patch_surface_impl(
 }
 
 }  // namespace
+
+bool texture_grid_pattern::sample(std::uint32_t first_vertex,
+    std::uint32_t vertex_count, float* output) const {
+  if (!dimension || dimension > maximum_patch_dimension || orientation >= 8U ||
+      vertex_count > maximum_texture_sample_vertices || (vertex_count && !output)) return false;
+  const auto total = (dimension + 1U) * (dimension + 2U) / 2U;
+  if (first_vertex > total || vertex_count > total - first_vertex) return false;
+  const auto& corners = texture_patterns[orientation];
+  std::uint32_t y = 0U, x = first_vertex;
+  if (!vertex_count) return true;
+  while (x > dimension - y) { x -= dimension - y + 1U; ++y; }
+  for (std::uint32_t i = 0U; i < vertex_count; ++i) {
+    for (std::size_t axis = 0U; axis < 2U; ++axis)
+      output[2U * i + axis] = static_cast<float>(corners[axis] +
+          (static_cast<double>(corners[2U + axis]) - corners[axis]) * x / dimension +
+          (static_cast<double>(corners[4U + axis]) - corners[axis]) * y / dimension);
+    if (++x > dimension - y) { x = 0U; ++y; }
+  }
+  return true;
+}
+
+bool describe_cylindrical_texture_pattern(const lod_patch& patch,
+    std::uint8_t fragment, std::uint32_t dimension, texture_grid_pattern& pattern) {
+  if (!dimension || dimension > maximum_patch_dimension || fragment > 1U || !patch.has_fragment(fragment))
+    return false;
+  const core::grid_diamond diamond(patch.corners[0], patch.corners[1], patch.corners[2], patch.corners[3]);
+  const auto tile = imagery::terrain_anchor(diamond, patch.level, fragment, true);
+  if (!tile.is_valid()) return false;
+  return cylindrical_texture_pattern(patch, fragment, dimension,
+      imagery::texture_model().bounds(tile), pattern);
+}
 
 surface_mesh_status describe_patch_surface(
     const lod_patch& patch, std::uint8_t fragment, std::uint32_t dimension,
@@ -330,6 +398,10 @@ surface_mesh_status sample_patch_texture_coordinates(
       extent.maximum[0] <= extent.minimum[0] || extent.maximum[1] <= extent.minimum[1])
     return surface_mesh_status::invalid_texture;
   if (!vertex_count) return surface_mesh_status::ok;
+  texture_grid_pattern pattern;
+  if (cylindrical && cylindrical_texture_pattern(patch, fragment, dimension, extent, pattern))
+    return pattern.sample(first_vertex, vertex_count, output)
+        ? surface_mesh_status::ok : surface_mesh_status::invalid_argument;
   const auto& gp0 = patch.corners[(1U + 2U * fragment) % 4U];
   const auto& gp1 = patch.corners[(2U + 2U * fragment) % 4U];
   const auto& gp2 = patch.corners[(2U * fragment) % 4U];
@@ -373,6 +445,21 @@ surface_mesh_status make_cylindrical_patch_boundary(
     double radius, patch_surface_mesh& output) {
   return make_cylindrical_patch_surface_impl(patch, fragment, heights.dimension, &heights,
       height_scale, radius, output, true);
+}
+
+surface_mesh_status make_cylindrical_patch_positions(
+    const lod_patch& patch, std::uint8_t fragment,
+    const codec::height_fragment& heights, double height_scale,
+    double radius, patch_surface_mesh& output) {
+  return make_cylindrical_patch_surface_impl(patch, fragment, heights.dimension, &heights,
+      height_scale, radius, output, false, false);
+}
+surface_mesh_status make_planar_patch_positions(
+    const lod_patch& patch, std::uint8_t fragment,
+    const codec::height_fragment& heights, double height_scale,
+    const core::bounds2d& bounds, patch_surface_mesh& output) {
+  return make_planar_patch_surface_impl(patch, fragment, heights.dimension, &heights,
+      height_scale, bounds, output, false, false);
 }
 surface_mesh_status make_planar_patch_boundary(
     const lod_patch& patch, std::uint8_t fragment,

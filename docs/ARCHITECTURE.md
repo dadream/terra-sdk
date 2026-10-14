@@ -7390,6 +7390,35 @@ Three isolated bypass mutations fail. Full Web reaches an idle but still limited
 completed proof. These remain failed application checks, recorded in the release
 and productization guides; no quality or deadline threshold was relaxed.
 
+## Native immutable UV ownership (2026-10-14)
+
+Regular cylindrical CBDAM fragments have eight exact UV layouts for each patch
+dimension. Certification requires an integer lattice on one cylindrical face
+and an exact corner-layout match. Matching only corners is insufficient: odd
+dimensions and deep grids can truncate interior samples. Uncertified and planar
+fragments have independent UV resources under the same ownership contract.
+
+Preparation attaches an empty UV identity without allocating its payload. The
+native production quote counts each missing position array and each missing UV
+array once. Position-only production uses the original height/vertex arithmetic;
+UV production fills a separate array only after funding and publishes it only
+when every sample succeeds. Full-surface/boundary producers remain independent
+references for bitwise coordinate verification.
+
+Mesh owners, including candidates, displayed cuts and native loans, share the
+immutable array. The registry is weak; it neither extends lifetime nor refunds
+data held by an unmaterialized successor. Cache bytes count each UV once. A
+reclamation quote can include UV only when every mesh owning it is a victim;
+eviction refunds positions first and UV only on its actual last release.
+
+This is the native stage of end-to-end sharing. ABI 25 and Worker protocol 28
+still provide a complete UV view per mesh. Worker/host copies and GPU buffers
+remain physically separate and must retain their full charges. Their publication
+contract must gain independent UV identities, destination credit and lifetime
+receipts before sharing those resources or reducing the visible-fragment budget
+from its current 20 bytes per vertex. Native savings alone do not justify a
+higher terrain cut, different seam proofs or a claim of industrial latency.
+
 ## Absent detail is a service fact (2026-10-13)
 
 The terrain service serializes problems as `{"error":{"code":...,"message":...}}`.
