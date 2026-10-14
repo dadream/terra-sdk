@@ -1,5 +1,55 @@
 # Terra SDK Release Guide
 
+## Resumable native height production (2026-10-15)
+
+ABI30 adds per-call height credit and build windows, a next-operation quote,
+actual ownership readback and explicit terrain-work discard. A pending update
+retains its selected camera, cut and dependency cursor. Immutable decoded input
+handles survive concurrent record-cache growth; new records enter the next epoch.
+Root and refinement output, codec scratch and shared-input copies are admitted
+before production. Finite windows scan at most64 dependencies per continuation;
+completed heights remain cached. Frame/progress outputs are untouched on pause,
+and the original topology changes are reported once on completion. Changing the
+operation or LOD budget requires explicit discard. Native capacity refusal drops the
+work cursor so coarsening can select a different cut; cached payload stays owned.
+It remains distinct from an ordinary work continuation. The 32MiB native pool is unchanged.
+
+Native and actual-Wasm contracts check exact/one-byte-short grants, frozen camera,
+array/topology parity against batch production, concurrent record arrival, discard
+and manifest reset. Initial test fixture errors are retained: the first attempted
+to read a frame after model-only advancement; the arrival case expected details
+before root heights existed. The corrected fixtures publish the initial empty
+frame and grow the cache with outstanding roots. No image/coverage assertion or
+runtime limit was relaxed. The first full release also caught a remaining ABI29
+assertion in the raw-Wasm parity fixture; it now checks ABI30. Evidence:
+`viewer_verify_output/height_work_20261015/`.
+The next release run was deliberately interrupted, with cleanup verified, after
+review found that retaining a capacity-refused cursor could block coarsening.
+Only ordinary WORK_PENDING now retains the epoch; the final run covers this change.
+
+Quotes use the existing four-child production bound; a partial parent can use a
+tighter output bound when shared admission is integrated.
+
+This establishes the native boundary needed by the shared budget. JS and Worker
+still use the native batch policy; their height grants, release receipts and
+capacity/coarsening scheduling remain the next integration step. Worker wire v32
+is unchanged, but old C ABIs are rejected. Indices/metadata, low-budget complete
+groups and industrial device/provider acceptance remain open. Package512KiB is
+advisory; deployment stays local18766.
+
+Final validation passes CMake16/16, nativeSDK31/31, desktop baseline, real-Wasm/
+Worker, source/compressed contracts, full release, Web278/278 and planar26/26,
+with zero compiler warnings. The Web replay takes148.871s; normal flight/oblique/
+roam image settlement is2.416/8.339/2.329s; fault-network settlement is2.897/17.239/
+2.010s. All six image endpoints meet1.25px, with zero sampled blank/missing regions.
+Oblique terrain remains budget-limited. Rapid zoom gets current imagery in1110ms,
+coarsening from level8 to2. All24 fixed heap samples are22,937,600B. These regressions
+exercise the current batch Web path, not the future shared height-budget bridge.
+Core758,448B remains advisory; Wasm318,666B has SHA-256
+65f516b83c78ad26032b277b57abd5fb3c6af43ddb6f266fdbca38496b8de724.
+Test-owned browsers, profiles, containers and services are closed; manual18766
+remains running. Physical-device latency and complete P0–P4 acceptance remain open.
+
 ## Reuse settled record credit during manifest reset (2026-10-15)
 
 Manifest reload now transfers settled decoded-record ownership into its production

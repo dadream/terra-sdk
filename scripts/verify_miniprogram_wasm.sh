@@ -382,7 +382,7 @@ cat > "${PACKAGE_DIR}/release_manifest.json" <<JSON
 {
   "schema": "terra.sdk-package.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 29,
+  "c_abi_version": 30,
   "wasm_size": ${wasm_size},
   "core_size": ${core_size},
   "worker_size": $(stat -c %s "${PACKAGE_DIR}/terra_worker.js"),

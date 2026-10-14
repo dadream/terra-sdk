@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 29U
+#define TERRA_C_API_VERSION 30U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -24,7 +24,9 @@ enum {
   TERRA_STATUS_NOT_FOUND = 7,
   TERRA_STATUS_INTERNAL_ERROR = 8,
   /* Publication retained: retry only after demand, ownership or capacity changes. */
-  TERRA_STATUS_CAPACITY_PENDING = 9
+  TERRA_STATUS_CAPACITY_PENDING = 9,
+  /* The selected epoch is retained; resume with credit or yield between slices. */
+  TERRA_STATUS_WORK_PENDING = 10
 };
 
 enum {
@@ -507,6 +509,24 @@ terra_status terra_reuse_mesh_replacement(terra_context* context, uint32_t plan_
 terra_status terra_select_mesh_groups(terra_context* context, uint32_t plan_id,
     const uint32_t* groups, size_t count, terra_mesh_plan_v1* plan);
 size_t terra_sizeof_replacement_member_v1(void);
+/* Per-call height production window. Numeric payload remains charged separately
+ * through its final reader. A zero byte grant permits discovery only. A finite
+ * build limit also bounds scanning to 64 dependency records per continuation.
+ * Native hosts default to a batch window (32 MiB, UINT32_MAX builds).
+ * WORK_PENDING leaves output/frame untouched and retains the selection camera,
+ * topology and dependency cursor. Repeat the same update operation after
+ * granting terra_height_work_bytes(), or discard to select a different epoch.
+ * A zero quote can mean metadata scanning still needs another bounded slice.
+ * The quote includes output, codec scratch and necessary shared-input copies;
+ * no height allocation takes place before the grant covers the whole operation.
+ * CAPACITY_PENDING means native retained ownership prevents production; it drops
+ * the work cursor (not cached payload), permitting a new/coarsening selection
+ * after demand or ownership changes instead of repeatedly resuming a stuck cut. */
+terra_status terra_set_height_work_limit(terra_context* context, uint32_t bytes,
+    uint32_t maximum_builds);
+uint32_t terra_height_work_bytes(const terra_context* context);
+uint32_t terra_height_payload_bytes(const terra_context* context);
+terra_status terra_discard_terrain_work(terra_context* context);
 /* Advance CBDAM selection, height preparation and the request frontier without
  * publishing a mesh frame. The current candidate's arrays, sequence and receipt
  * remain valid. progress reports model work; its memory counters are not filled.

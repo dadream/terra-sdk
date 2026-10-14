@@ -167,7 +167,25 @@ floating-point semantics without SIMD or threading requirements. Core package
 size is measured against an advisory 512 KiB reference; runtime resource budgets
 and numerical/navigation verification remain independent requirements.
 
-The current Worker protocol is v32, paired with C ABI29. Decoded record production
+C ABI30 adds a resumable native height-production boundary. Native callers set
+`terra_set_height_work_limit(bytes, maximum_builds)` before an update operation.
+`WORK_PENDING` retains its selected camera, topology, immutable record inputs and
+dependency cursor; output remains untouched. `terra_height_work_bytes` prices the
+next root/refinement including codec scratch and shared-input copies. A zero quote
+can require another bounded metadata slice. Retry the same operation after funding,
+or explicitly call `terra_discard_terrain_work` before replacing the selection.
+Discard retains already cached payload; `terra_height_payload_bytes` reports its
+actual ownership. Native `CAPACITY_PENDING` drops the work cursor, allowing a
+new/coarsening selection after demand or ownership changes; cached payload stays
+charged. It is not an ordinary continuation or a reason for a busy retry. A finite build limit caps each dependency scan at64
+entries. A single codec operation and final metadata work have no wall-time bound.
+
+The JS runtime still uses the native batch policy; the new height boundary is not
+yet connected to shared-ledger admission or Worker grant/receipt messages. Do not
+count this native step as completion of global height accounting. The existing
+Worker wire format stays v32; only ABI30 binaries are accepted.
+
+The current Worker protocol is v32, paired with C ABI30. Decoded record production
 requires pre-funded output credit and reports actual residency in every Worker
 reply. Await `loadManifest` and `submitRecord`: resource pressure can defer them.
 Queued submissions can be cancelled before posting; issued output remains funded
@@ -319,7 +337,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 29 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 30 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -361,7 +379,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 29; older binaries are rejected.
+This development release requires ABI 30; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the

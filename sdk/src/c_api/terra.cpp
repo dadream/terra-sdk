@@ -153,6 +153,18 @@ struct terra_prepared_mesh_frame {
   std::uint32_t production_credit = 0U;
 };
 
+// Selection is immutable while height production yields for time or credit.
+// Payload belongs to height_storage; this work owns only its dependency cursor.
+struct terra_terrain_work {
+  terra::frame::camera_snapshot snapshot;
+  terra::frame::lod_cut cut;
+  std::vector<terra::frame::record_storage::handle> inputs;
+  terra::frame::lod_update_budget budget;
+  float threshold = 0.0F;
+  std::size_t maximum_mesh_bytes = 0U, cursor = 0U, next_bytes = 0U;
+  bool incremental = false, progress = false, prepared = false;
+};
+
 struct terra_context {
   terra_terrain_manifest_v3 manifest{};
   terra_viewport_v1 viewport{};
@@ -193,6 +205,9 @@ struct terra_context {
   std::uint64_t record_revision = 1U;
   terra::frame::height_storage height_storage{32U * 1024U * 1024U};
   height_map heights;
+  std::unique_ptr<terra_terrain_work> terrain_work;
+  std::uint32_t height_work_limit = 32U * 1024U * 1024U;
+  std::uint32_t height_work_builds = UINT32_MAX;
   std::set<terra_patch_key_v1, patch_key_less> procedural_details;
   std::set<terra_patch_key_v1, patch_key_less> confirmed_no_data;
   terra::frame::record_storage::handle zero_detail;
@@ -737,21 +752,31 @@ double query_spacing(const terra_context& context,
 }
 
 terra_status prepare_terrain_heights(
-    terra_context& context, const terra::frame::lod_cut& cut) {
-  context.height_build_count = 0U;
-  const loaded_record_index loaded_records = index_loaded_records(context);
+    terra_context& context, terra_terrain_work& work) {
+  const auto& cut = work.cut;
+  const auto initial_bytes = height_payload_bytes(context);
+  std::uint32_t builds = 0U, scanned = 0U;
+  const auto admit = [&](std::size_t bytes) {
+    work.next_bytes = bytes;
+    const auto current = height_payload_bytes(context);
+    const auto growth = current > initial_bytes ? current - initial_bytes : 0U;
+    if (builds >= context.height_work_builds || growth > context.height_work_limit ||
+        bytes > context.height_work_limit - growth) return false;
+    ++builds;
+    return true;
+  };
   height_map& heights = context.heights;
-  for (const terra::frame::lod_record_request& request :
-       cut.record_requests) {
+  for (; work.cursor < cut.record_requests.size(); ++work.cursor) {
+    work.next_bytes = 0U;
+    if (context.height_work_builds != UINT32_MAX && scanned++ == 64U)
+      return TERRA_STATUS_WORK_PENDING;
+    const auto& request = cut.record_requests[work.cursor];
     const terra_patch_key_v1 key = to_key(request.patch);
     const std::uint32_t kind =
         request.kind == terra::frame::lod_record_kind::root
             ? TERRA_REQUEST_ROOT
             : TERRA_REQUEST_DETAIL;
-    const loaded_record_index::const_iterator loaded =
-        loaded_records.find(make_active_record_key(kind, key));
-    const terra_loaded_record* record =
-        loaded == loaded_records.end() ? nullptr : loaded->second;
+    const auto& record = work.inputs[work.cursor];
     const bool procedural = kind == TERRA_REQUEST_DETAIL && context.procedural_details.count(key) != 0U;
     if (record == nullptr && !procedural) {
       continue;
@@ -762,10 +787,11 @@ terra_status prepare_terrain_heights(
       if (heights.count(key) != 0U) continue;
       terra::frame::height_storage::handle root;
       const auto required = 2U * terra::frame::height_storage::fragment_bytes(context.manifest.patch_dimension);
+      if (!admit(required)) return TERRA_STATUS_WORK_PENDING;
       if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
         prune_height_cache(context, cut, required);
       const terra::codec::hierarchy_status status =
-          context.height_storage.root(record->values(), root);
+          context.height_storage.root(record->value(), root);
       if (status != terra::codec::hierarchy_status::ok) {
         return fail(&context, status == terra::codec::hierarchy_status::resource_limit
                         ? TERRA_STATUS_CAPACITY_PENDING : map_hierarchy_status(status),
@@ -823,12 +849,13 @@ terra_status prepare_terrain_heights(
     const auto dimension = context.manifest.patch_dimension;
     const auto required = 4U * terra::frame::height_storage::fragment_bytes(dimension) +
         std::max(terra::frame::height_storage::workspace_bytes(dimension), copied_bytes);
+    if (!admit(required)) return TERRA_STATUS_WORK_PENDING;
     if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
       prune_height_cache(context, cut, required);
     terra::frame::height_storage::refinement production;
     const terra::codec::hierarchy_status status =
         context.height_storage.refine(parent->second.samples->value(),
-            procedural ? context.zero_detail->value() : record->values(), copied_bytes, production);
+            procedural ? context.zero_detail->value() : record->value(), copied_bytes, production);
     if (status != terra::codec::hierarchy_status::ok) {
       return fail(&context, status == terra::codec::hierarchy_status::resource_limit
                       ? TERRA_STATUS_CAPACITY_PENDING : map_hierarchy_status(status),
@@ -909,7 +936,7 @@ terra_status prepare_terrain_heights(
     }
     context.height_refinements[key] = parent_mask;
   }
-
+  work.next_bytes = 0U;
   return TERRA_STATUS_OK;
 }
 
@@ -1487,6 +1514,7 @@ void reset_runtime_state(terra_context& context) {
   context.procedural_details.clear();
   context.confirmed_no_data.clear();
   ++context.height_revision;
+  context.terrain_work.reset();
   context.height_refinements.clear();
   context.height_last_used.clear();
   context.height_cache_bytes = 0U;
@@ -2048,170 +2076,214 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
                 "manifest and viewport are required before update");
   }
   TERRA_C_API_TRY {
-    terra::frame::camera_snapshot snapshot;
-    if (context->incremental_updates != (budget != nullptr)) ++context->record_revision;
-    context->incremental_updates = budget != nullptr;
-    const terra_status camera_status =
-        make_camera_snapshot(context, snapshot);
-    if (camera_status != TERRA_STATUS_OK) {
-      return camera_status;
+    if (context->terrain_work) {
+      const auto& work = *context->terrain_work;
+      const auto same_budget = [&]() {
+        if (!budget) return !work.incremental;
+        const auto& old = work.budget;
+        return work.incremental && old.maximum_change_count == budget->maximum_change_count &&
+            old.maximum_priority_update_count == budget->maximum_priority_update_count &&
+            old.maximum_elapsed_milliseconds == budget->maximum_elapsed_milliseconds &&
+            old.maximum_node_count == budget->maximum_node_count &&
+            old.maximum_visible_mesh_bytes == budget->maximum_visible_mesh_bytes &&
+            old.maximum_split_count == budget->maximum_split_count && old.coarsening_only == budget->coarsening_only;
+      };
+      if (work.threshold != lod_threshold || work.progress != bool(progress) ||
+          work.prepared != bool(prepared) || work.maximum_mesh_bytes != maximum_mesh_bytes || !same_budget())
+        return fail(context, TERRA_STATUS_INVALID_STATE, "discard pending terrain work before changing operation");
     }
-    terra::frame::lod_cut cut;
-    if (context->manifest.transform == TERRA_TRANSFORM_PLANAR) {
-      cut = terra::frame::select_fixed_planar_lod(
-          context->manifest.patch_dimension, context->planar_level);
-    } else {
-      terra::frame::lod_resource_state& resources = context->terrain_resources;
-      if (resources.revision != context->record_revision || resources.height_revision != context->height_revision) {
-        resources.available_roots.clear();
-        resources.available_details.clear();
-        resources.unavailable_details.clear();
-        resources.available_roots.reserve(context->loaded_records.size());
-        resources.available_details.reserve(context->loaded_records.size() + context->procedural_details.size());
-        resources.unavailable_details.reserve(context->failed_records.size());
-        for (const terra_loaded_record& record : context->loaded_records) {
-          terra::frame::lod_detail_key available;
-          available.level = record.key.level;
-          available.id = {{record.key.i, record.key.j, record.key.k}};
-          if (record.kind == TERRA_REQUEST_ROOT) {
-            resources.available_roots.push_back(available);
-          } else if (record.kind == TERRA_REQUEST_DETAIL &&
-                     (!context->incremental_updates || detail_height_ready(*context, record.key))) {
-            resources.available_details.push_back(available);
-          }
-        }
-        for (const auto& key : context->procedural_details) {
-          if (context->incremental_updates && !detail_height_ready(*context, key)) continue;
-          resources.available_details.push_back({key.level, {{key.i, key.j, key.k}}});
-        }
-        for (const terra_request_v1& failed : context->failed_records) {
-          if (failed.kind != TERRA_REQUEST_DETAIL) continue;
-          terra::frame::lod_detail_key unavailable;
-          unavailable.level = failed.key.level;
-          unavailable.id = {{failed.key.i, failed.key.j, failed.key.k}};
-          resources.unavailable_details.push_back(unavailable);
-        }
-        resources.revision = context->record_revision;
+    const bool continuing = bool(context->terrain_work);
+    auto work = std::move(context->terrain_work);
+    if (!work) work.reset(new terra_terrain_work());
+    auto& snapshot = work->snapshot;
+    auto& cut = work->cut;
+    if (!continuing) {
+      work->threshold = lod_threshold; work->incremental = budget != nullptr;
+      work->progress = progress != nullptr; work->prepared = prepared != nullptr;
+      work->maximum_mesh_bytes = maximum_mesh_bytes;
+      if (budget) work->budget = *budget;
+      context->height_build_count = 0U;
+      if (context->incremental_updates != (budget != nullptr)) ++context->record_revision;
+      context->incremental_updates = budget != nullptr;
+      const terra_status camera_status =
+          make_camera_snapshot(context, snapshot);
+      if (camera_status != TERRA_STATUS_OK) {
+        return camera_status;
       }
-      if (resources.height_revision != context->height_revision) {
-        resources.height_ranges.clear();
-        for (const auto& entry : context->heights) {
-          if (!entry.second.range_valid) continue;
-          terra::frame::lod_height_range range;
-          range.key.level = entry.first.level;
-          range.key.id = {{entry.first.i, entry.first.j, entry.first.k}};
-          range.minimum = entry.second.minimum_height;
-          range.maximum = entry.second.maximum_height;
-          resources.height_ranges.push_back(range);
+      if (context->manifest.transform == TERRA_TRANSFORM_PLANAR) {
+        cut = terra::frame::select_fixed_planar_lod(
+            context->manifest.patch_dimension, context->planar_level);
+      } else {
+        terra::frame::lod_resource_state& resources = context->terrain_resources;
+        if (resources.revision != context->record_revision || resources.height_revision != context->height_revision) {
+          resources.available_roots.clear();
+          resources.available_details.clear();
+          resources.unavailable_details.clear();
+          resources.available_roots.reserve(context->loaded_records.size());
+          resources.available_details.reserve(context->loaded_records.size() + context->procedural_details.size());
+          resources.unavailable_details.reserve(context->failed_records.size());
+          for (const terra_loaded_record& record : context->loaded_records) {
+            terra::frame::lod_detail_key available;
+            available.level = record.key.level;
+            available.id = {{record.key.i, record.key.j, record.key.k}};
+            if (record.kind == TERRA_REQUEST_ROOT) {
+              resources.available_roots.push_back(available);
+            } else if (record.kind == TERRA_REQUEST_DETAIL &&
+                       (!context->incremental_updates || detail_height_ready(*context, record.key))) {
+              resources.available_details.push_back(available);
+            }
+          }
+          for (const auto& key : context->procedural_details) {
+            if (context->incremental_updates && !detail_height_ready(*context, key)) continue;
+            resources.available_details.push_back({key.level, {{key.i, key.j, key.k}}});
+          }
+          for (const terra_request_v1& failed : context->failed_records) {
+            if (failed.kind != TERRA_REQUEST_DETAIL) continue;
+            terra::frame::lod_detail_key unavailable;
+            unavailable.level = failed.key.level;
+            unavailable.id = {{failed.key.i, failed.key.j, failed.key.k}};
+            resources.unavailable_details.push_back(unavailable);
+          }
+          resources.revision = context->record_revision;
         }
-        resources.height_revision = context->height_revision;
+        if (resources.height_revision != context->height_revision) {
+          resources.height_ranges.clear();
+          for (const auto& entry : context->heights) {
+            if (!entry.second.range_valid) continue;
+            terra::frame::lod_height_range range;
+            range.key.level = entry.first.level;
+            range.key.id = {{entry.first.i, entry.first.j, entry.first.k}};
+            range.minimum = entry.second.minimum_height;
+            range.maximum = entry.second.maximum_height;
+            resources.height_ranges.push_back(range);
+          }
+          resources.height_revision = context->height_revision;
+        }
+        cut = budget == nullptr
+            ? context->globe_lod.update(lod_threshold, snapshot, resources)
+            : context->globe_lod.update_step(lod_threshold, snapshot, resources,
+                                            *budget);
       }
-      cut = budget == nullptr
-          ? context->globe_lod.update(lod_threshold, snapshot, resources)
-          : context->globe_lod.update_step(lod_threshold, snapshot, resources,
-                                          *budget);
-    }
-    if (!cut.complete) {
-      return fail(context, TERRA_STATUS_RESOURCE_LIMIT,
-                  "LOD selection exhausted its safety budget");
-    }
-    context->requests.clear();
-    context->record_references.clear();
-    context->requests.reserve(cut.record_requests.size());
-    struct scheduled_record {
-      const terra::frame::lod_record_request* record = nullptr;
-      std::size_t order = 0U;
-    };
-    const loaded_record_index loaded_records =
-        index_loaded_records(*context);
-    active_record_set failed_records;
-    for (const terra_request_v1& failed : context->failed_records) {
-      failed_records.insert(
-          make_active_record_key(failed.kind, failed.key));
-    }
-    std::vector<scheduled_record> schedule;
-    schedule.reserve(cut.record_requests.size());
-    for (std::size_t index = 0U; index < cut.record_requests.size();
-         ++index) {
-      scheduled_record entry;
-      entry.record = &cut.record_requests[index];
-      entry.order = index;
-      schedule.push_back(entry);
-    }
-    std::stable_sort(
-        schedule.begin(), schedule.end(),
-        [](const scheduled_record& left, const scheduled_record& right) {
-          const bool left_root =
-              left.record->kind == terra::frame::lod_record_kind::root;
-          const bool right_root =
-              right.record->kind == terra::frame::lod_record_kind::root;
-          if (left_root != right_root) {
-            return left_root;
+      if (!cut.complete) {
+        return fail(context, TERRA_STATUS_RESOURCE_LIMIT,
+                    "LOD selection exhausted its safety budget");
+      }
+      context->requests.clear();
+      context->record_references.clear();
+      context->requests.reserve(cut.record_requests.size());
+      struct scheduled_record {
+        const terra::frame::lod_record_request* record = nullptr;
+        std::size_t order = 0U;
+      };
+      const loaded_record_index loaded_records =
+          index_loaded_records(*context);
+      active_record_set failed_records;
+      for (const terra_request_v1& failed : context->failed_records) {
+        failed_records.insert(
+            make_active_record_key(failed.kind, failed.key));
+      }
+      std::vector<scheduled_record> schedule;
+      schedule.reserve(cut.record_requests.size());
+      for (std::size_t index = 0U; index < cut.record_requests.size();
+           ++index) {
+        scheduled_record entry;
+        entry.record = &cut.record_requests[index];
+        entry.order = index;
+        schedule.push_back(entry);
+      }
+      std::stable_sort(
+          schedule.begin(), schedule.end(),
+          [](const scheduled_record& left, const scheduled_record& right) {
+            const bool left_root =
+                left.record->kind == terra::frame::lod_record_kind::root;
+            const bool right_root =
+                right.record->kind == terra::frame::lod_record_kind::root;
+            if (left_root != right_root) {
+              return left_root;
+            }
+            if (left.record->patch.priority !=
+                right.record->patch.priority) {
+              return left.record->patch.priority >
+                     right.record->patch.priority;
+            }
+            return left.order < right.order;
+          });
+      for (const scheduled_record& scheduled : schedule) {
+        const terra::frame::lod_record_request& record = *scheduled.record;
+        terra_request_v1 request{};
+        request.struct_size = sizeof(terra_request_v1);
+        request.kind =
+            record.kind == terra::frame::lod_record_kind::root
+                ? TERRA_REQUEST_ROOT
+                : TERRA_REQUEST_DETAIL;
+        request.key = to_key(record.patch);
+        context->record_references.push_back(request);
+        const active_record_key active =
+            make_active_record_key(request.kind, request.key);
+        if (loaded_records.count(active) == 0U &&
+            failed_records.count(active) == 0U &&
+            !(request.kind == TERRA_REQUEST_DETAIL && context->procedural_details.count(request.key))) {
+          context->requests.push_back(request);
+          remember_request(*context, request);
+        }
+      }
+      // Keep immutable inputs across yields. Record arrival may reallocate the
+      // cache's vector; no continuation retains raw pointers into that vector.
+      // A later epoch consumes new records. Procedural inheritance still flows
+      // from an earlier parent to a later request in this same fixed cut.
+      work->inputs.reserve(cut.record_requests.size());
+      for (const auto& request : cut.record_requests) {
+        const auto kind = request.kind == terra::frame::lod_record_kind::root
+            ? TERRA_REQUEST_ROOT : TERRA_REQUEST_DETAIL;
+        const auto found = loaded_records.find(make_active_record_key(kind, to_key(request.patch)));
+        work->inputs.push_back(found == loaded_records.end() ? nullptr : found->second->samples);
+      }
+      if (context->incremental_updates) {
+        std::set<terra_patch_key_v1, patch_key_less> keys;
+        for (const auto& request : cut.record_requests) {
+          const auto key = to_key(request.patch);
+          keys.insert(key);
+          if (request.kind != terra::frame::lod_record_kind::detail ||
+              (!find_record(*context, TERRA_REQUEST_DETAIL, key) && !context->procedural_details.count(key))) continue;
+          const auto diamond = to_diamond(request.patch);
+          for (std::size_t f = 0U; f < 2U; ++f) {
+            if (!request.patch.has_fragment(f)) continue;
+            for (std::size_t c = 0U; c < 2U; ++c) {
+              const auto child = context->manifest.transform == TERRA_TRANSFORM_PLANAR
+                  ? diamond.planar_child_diamond(f, c) : diamond.cylindrical_child_diamond(f, c);
+              const auto id = child.id();
+              keys.insert({static_cast<std::uint32_t>(key.level + 1U), id[0], id[1], id[2]});
+            }
           }
-          if (left.record->patch.priority !=
-              right.record->patch.priority) {
-            return left.record->patch.priority >
-                   right.record->patch.priority;
-          }
-          return left.order < right.order;
-        });
-    for (const scheduled_record& scheduled : schedule) {
-      const terra::frame::lod_record_request& record = *scheduled.record;
-      terra_request_v1 request{};
-      request.struct_size = sizeof(terra_request_v1);
-      request.kind =
-          record.kind == terra::frame::lod_record_kind::root
-              ? TERRA_REQUEST_ROOT
-              : TERRA_REQUEST_DETAIL;
-      request.key = to_key(record.patch);
-      context->record_references.push_back(request);
-      const active_record_key active =
-          make_active_record_key(request.kind, request.key);
-      if (loaded_records.count(active) == 0U &&
-          failed_records.count(active) == 0U &&
-          !(request.kind == TERRA_REQUEST_DETAIL && context->procedural_details.count(request.key))) {
-        context->requests.push_back(request);
-        remember_request(*context, request);
+        }
+        for (const auto& patch : cut.patches) keys.insert(to_key(patch));
+        const std::size_t dimension = context->manifest.patch_dimension;
+        const std::size_t fragment_bytes = (dimension + 1U) * (dimension + 2U) / 2U * sizeof(std::int32_t);
+        std::size_t incoming = 0U;
+        for (const auto& key : keys) {
+          const auto found = context->heights.find(key);
+          incoming += fragment_bytes * (found == context->heights.end() ? 2U
+              : (found->second.has_fragment(0U) ? 0U : 1U) + (found->second.has_fragment(1U) ? 0U : 1U));
+        }
+        prune_height_cache(*context, cut, incoming);
+        if (context->height_cache_bytes + incoming > 32U * 1024U * 1024U) {
+          return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "terrain height capacity exceeded");
+        }
       }
     }
     std::uint32_t expected_draw_count = 0U;
     std::uint32_t omitted_draw_count = 0U;
     std::uint32_t coverage_draw_count = 0U;
     std::uint32_t coverage_complete = 0U;
-    if (context->incremental_updates) {
-      std::set<terra_patch_key_v1, patch_key_less> keys;
-      for (const auto& request : cut.record_requests) {
-        const auto key = to_key(request.patch);
-        keys.insert(key);
-        if (request.kind != terra::frame::lod_record_kind::detail ||
-            (!find_record(*context, TERRA_REQUEST_DETAIL, key) && !context->procedural_details.count(key))) continue;
-        const auto diamond = to_diamond(request.patch);
-        for (std::size_t f = 0U; f < 2U; ++f) {
-          if (!request.patch.has_fragment(f)) continue;
-          for (std::size_t c = 0U; c < 2U; ++c) {
-            const auto child = context->manifest.transform == TERRA_TRANSFORM_PLANAR
-                ? diamond.planar_child_diamond(f, c) : diamond.cylindrical_child_diamond(f, c);
-            const auto id = child.id();
-            keys.insert({static_cast<std::uint32_t>(key.level + 1U), id[0], id[1], id[2]});
-          }
-        }
-      }
-      for (const auto& patch : cut.patches) keys.insert(to_key(patch));
-      const std::size_t dimension = context->manifest.patch_dimension;
-      const std::size_t fragment_bytes = (dimension + 1U) * (dimension + 2U) / 2U * sizeof(std::int32_t);
-      std::size_t incoming = 0U;
-      for (const auto& key : keys) {
-        const auto found = context->heights.find(key);
-        incoming += fragment_bytes * (found == context->heights.end() ? 2U
-            : (found->second.has_fragment(0U) ? 0U : 1U) + (found->second.has_fragment(1U) ? 0U : 1U));
-      }
-      prune_height_cache(*context, cut, incoming);
-      if (context->height_cache_bytes + incoming > 32U * 1024U * 1024U) {
-        return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "terrain height capacity exceeded");
-      }
+    const terra_status height_status = prepare_terrain_heights(*context, *work);
+    if (height_status != TERRA_STATUS_OK) {
+      // Only an ordinary continuation owns this epoch. Capacity refusal must
+      // permit a fresh/coarsening selection; cached payload remains accounted.
+      if (height_status == TERRA_STATUS_WORK_PENDING)
+        context->terrain_work = std::move(work);
+      return height_status;
     }
-    const terra_status height_status = prepare_terrain_heights(*context, cut);
-    if (height_status != TERRA_STATUS_OK) return height_status;
+    const loaded_record_index loaded_records = index_loaded_records(*context);
     const bool height_pending = context->incremental_updates &&
         context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL &&
         context->terrain_resources.height_revision != context->height_revision;
@@ -2991,6 +3063,29 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
     *description = plan.description;
     return succeed(context);
   } TERRA_C_API_CATCH(context, "mesh group selection failed")
+}
+
+terra_status terra_set_height_work_limit(terra_context* context, std::uint32_t bytes,
+                                        std::uint32_t maximum_builds) {
+  if (!context || bytes > 32U * 1024U * 1024U || !maximum_builds)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid height production window");
+  context->height_work_limit = bytes;
+  context->height_work_builds = maximum_builds;
+  return succeed(context);
+}
+
+std::uint32_t terra_height_work_bytes(const terra_context* context) {
+  return context && context->terrain_work ? static_cast<std::uint32_t>(context->terrain_work->next_bytes) : 0U;
+}
+
+std::uint32_t terra_height_payload_bytes(const terra_context* context) {
+  return context ? static_cast<std::uint32_t>(height_payload_bytes(*context)) : 0U;
+}
+
+terra_status terra_discard_terrain_work(terra_context* context) {
+  if (!context) return TERRA_STATUS_INVALID_ARGUMENT;
+  context->terrain_work.reset();
+  return succeed(context);
 }
 
 terra_status terra_advance_terrain(terra_context* context, float lod_threshold,

@@ -674,8 +674,40 @@ int main(int argc, char** argv) {
     terra_mesh_plan_v1 plan{};
     plan.struct_size = sizeof(plan);
     require(terra_sizeof_mesh_plan_v1() == sizeof(plan), "native plan layout differs");
+    require_status(terra_set_height_work_limit(coverage_context, 0U, 1U), TERRA_STATUS_OK,
+                   "close height production");
+    const auto before_heights = terra_height_payload_bytes(coverage_context);
+    const auto before_plan = plan;
     require_status(terra_prepare_mesh_frame(coverage_context, 0.005F, &plan_budget, &plan),
-                   TERRA_STATUS_OK, "prepare coverage without arrays");
+                   TERRA_STATUS_WORK_PENDING, "quote remaining root height work");
+    const auto root_height_bytes = 65U * 66U * 4U;
+    require(terra_height_work_bytes(coverage_context) == root_height_bytes &&
+            terra_height_payload_bytes(coverage_context) == before_heights &&
+            std::memcmp(&plan, &before_plan, sizeof(plan)) == 0,
+            "height quote allocated payload or changed output");
+    require_status(terra_set_height_work_limit(coverage_context, root_height_bytes - 1U, 1U),
+                   TERRA_STATUS_OK, "short height credit");
+    require_status(terra_prepare_mesh_frame(coverage_context, 0.005F, &plan_budget, &plan),
+                   TERRA_STATUS_WORK_PENDING, "refuse short height credit");
+    require(terra_height_payload_bytes(coverage_context) == before_heights, "short credit allocated heights");
+    terra_update_state_v2 wrong_operation{};
+    wrong_operation.struct_size = sizeof(wrong_operation);
+    require_status(terra_advance_terrain(coverage_context, 0.005F, &plan_budget, &wrong_operation),
+                   TERRA_STATUS_INVALID_STATE, "reject a different pending operation");
+    std::size_t height_slices = 0U;
+    for (;;) {
+      const auto quote = terra_height_work_bytes(coverage_context);
+      require_status(terra_set_height_work_limit(coverage_context, quote, 1U), TERRA_STATUS_OK, "grant next height work");
+      const auto occupied = terra_height_payload_bytes(coverage_context);
+      const auto result = terra_prepare_mesh_frame(coverage_context, 0.005F, &plan_budget, &plan);
+      require(terra_height_payload_bytes(coverage_context) <= occupied + quote, "height slice exceeded credit");
+      require(++height_slices <= 32U, "height continuations did not finish");
+      if (result == TERRA_STATUS_OK) break;
+      require_status(result, TERRA_STATUS_WORK_PENDING, "resume height preparation");
+    }
+    require(height_slices > 1U, "height fixture did not yield between roots");
+    require_status(terra_set_height_work_limit(coverage_context, 32U * 1024U * 1024U, UINT32_MAX),
+                   TERRA_STATUS_OK, "restore native batch policy");
     require(plan.api_version == TERRA_C_API_VERSION && plan.plan_id > 0U &&
                 plan.resident_mesh_bytes == 0U && plan.additional_mesh_bytes > 0U,
             "metadata preparation allocated native arrays");

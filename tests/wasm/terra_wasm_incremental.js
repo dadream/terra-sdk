@@ -10,6 +10,7 @@ async function main() {
   const wasmPath = process.argv[2]
   assert(wasmPath, 'A Wasm build path is required')
   const module = await loader.instantiateTerraWasmBytes(fs.readFileSync(wasmPath))
+  require('./height_work_contract')(module)
   await require('./mesh_production_contract')(module)
   require('./shared_uv_contract')(module)
   await require('./terrain_wait_contract')(fs.readFileSync(wasmPath))
