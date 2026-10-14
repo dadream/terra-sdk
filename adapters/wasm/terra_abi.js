@@ -346,7 +346,7 @@ class TerraAbi {
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
     const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv',
-      'terra_materialize_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
+      'terra_step_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_acquire_mesh_resource', 'terra_release_mesh_resource',
@@ -680,7 +680,18 @@ class TerraAbi {
     }
   }
 
+  // Explicit synchronous callers drain the same production iterator. Runtime
+  // owners keep its cooperative task so credit and cancellation span yields.
   materializeMeshFrame(packet, maximumBytes) {
+    const work = this.meshProductionSteps(packet, maximumBytes)
+    try { while (!work.next().done) {} } finally { work.return() }
+  }
+
+  createMeshTask(packet, maximumBytes) {
+    return new CooperativeTask(this.meshProductionSteps(packet, maximumBytes), 64)
+  }
+
+  *meshProductionSteps(packet, maximumBytes) {
     const plan = packet.nativePlan
     invariant(plan && Number.isInteger(plan.additionalBytes) && plan.additionalBytes <= 0xffffffff,
       'Native mesh production credit is invalid')
@@ -688,14 +699,32 @@ class TerraAbi {
     if (this.nativeBudget) invariant(credit && credit.bytes >= plan.additionalBytes,
       'Native mesh production is not credited')
     const bytes = maximumBytes === undefined ? plan.additionalBytes : maximumBytes
-    const status = this.nativeCall('terra_materialize_mesh_frame', this.context, plan.id, bytes)
-    if (status !== STATUS_OK) {
-      const error = statusError('terra_materialize_mesh_frame', status, this.lastError())
-      if (status === 9) error.requests = this.getRequests()
-      throw error
+    const pointer = this.alloc(4)
+    let complete = false
+    try {
+      for (;;) {
+        invariant(this.context && packet.nativePlan === plan, 'Mesh production was cancelled')
+        const status = this.nativeCall('terra_step_mesh_frame', this.context, plan.id, bytes, pointer)
+        if (status !== STATUS_OK) {
+          const error = statusError('terra_step_mesh_frame', status, this.lastError())
+          if (status === 9) error.requests = this.getRequests()
+          throw error
+        }
+        complete = Boolean(this.module.refreshMemory().dataView.getUint32(pointer, true))
+        if (complete) {
+          packet.nativePlan = null
+          packet.updateState = this.getUpdateState()
+          return packet
+        }
+        yield
+      }
+    } finally {
+      this.free(pointer)
+      if (!complete) {
+        this.discardMeshPlan(plan)
+        if (packet.nativePlan === plan) packet.nativePlan = null
+      }
     }
-    packet.nativePlan = null
-    packet.updateState = this.getUpdateState()
   }
 
   discardMeshPlan(plan) {

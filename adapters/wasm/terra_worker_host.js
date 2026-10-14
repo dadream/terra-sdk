@@ -196,8 +196,13 @@ class TerrainWorkerHost {
         message.maximumNativeBytes >= pending.result.nativePlan.additionalBytes &&
         message.maximumNativeBytes <= 0xffffffff, 'Native mesh production is not credited')
       try {
+        if (!pending.productionTask) pending.productionTask = this.abi.createMeshTask(pending.result, message.maximumNativeBytes)
+        const produced = pending.productionTask.step()
+        if (!produced.done) return {pending: true}
+        common.invariant(produced.value && this.pendingMesh === pending, 'Mesh production was cancelled')
+        pending.productionTask = null
         const result = this.frames.copy(this.abi, pending.result,
-          draw => this.abi.borrowMeshResource(draw), message.maximumNativeBytes)
+          draw => this.abi.borrowMeshResource(draw))
         this.pendingMesh = null
         message = pending.message
         const resident = new Set(message.residentIds)
@@ -422,8 +427,7 @@ class TerrainWorkerHost {
     }
     if (message.type === 'discard-plan') {
       if (!this.pendingMesh || this.pendingMesh.result.nativePlan.id !== message.planId) return false
-      this.abi.discardMeshPlan(this.pendingMesh.result.nativePlan)
-      this.pendingMesh = null
+      this.discardPendingMesh()
       return true
     }
     if (message.type === 'trim-native') {
@@ -442,7 +446,7 @@ class TerrainWorkerHost {
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       if (message.method === 'loadManifest') {
         this.clearPartitions()
-        this.pendingMesh = null
+        this.discardPendingMesh()
         this.terrainEpoch.clear()
         this.manifest = message.args[0]
         this.imageryScale = null
@@ -454,7 +458,7 @@ class TerrainWorkerHost {
       return this.abi[message.method](...message.args)
     }
     if (message.type === 'destroy') {
-      this.pendingMesh = null
+      this.discardPendingMesh()
       this.clearPartitions()
       this.terrainEpoch.clear()
       this.frames.clear()
@@ -729,9 +733,15 @@ class TerrainWorkerHost {
     this.measurementHistory.remember(signature, measured, resources)
   }
 
-  discardFailedStep() {
-    if (this.pendingMesh) this.abi.discardMeshPlan(this.pendingMesh.result.nativePlan)
+  discardPendingMesh() {
+    const pending = this.pendingMesh
     this.pendingMesh = null
+    if (pending && pending.productionTask) pending.productionTask.cancel()
+    if (pending) this.abi.discardMeshPlan(pending.result.nativePlan)
+  }
+
+  discardFailedStep() {
+    this.discardPendingMesh()
     if (this.frames.candidate) this.frames.discard(this.frames.candidate.frame.sequence)
     // A cancelled terrain publication does not invalidate immutable resources
     // already owned by the independent imagery snapshot.
@@ -810,7 +820,8 @@ function install(scope, options) {
         value = {superseded: true}
       }
       const progress = Boolean(!message.cancelled && value &&
-        (partitionWork(message.type) ? value.pending : message.stream && (value.pending || value.continuation)))
+        (partitionWork(message.type) || message.type === 'materialize' ? value.pending
+          : message.stream && (value.pending || value.continuation)))
       // The consumer still receives the complete supporting snapshot. Unchanged
       // immutable regions use references to successfully transmitted versions.
       const transmission = value && value.measurements

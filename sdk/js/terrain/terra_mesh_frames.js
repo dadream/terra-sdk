@@ -55,7 +55,11 @@ class MeshFrames {
       if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
       native.begin(credit.split(packet.nativePlan.additionalBytes, 'reserved', 'mesh-native'))
       copies.allocate(credit)
-      abi.materializeMeshFrame(packet)
+      const task = this.productionTask = abi.createMeshTask(packet)
+      try {
+        const produced = await task.run()
+        invariant(this.productionTask === task && produced, 'Mesh production was cancelled')
+      } finally { if (this.productionTask === task) this.productionTask = null; task.cancel() }
       const result = copies.read(abi, Object.assign({}, packet, {outputs}))
       outputs = null // The candidate now owns every unclaimed destination.
       return result
@@ -184,11 +188,11 @@ class MeshFrames {
     return packet
   }
 
-  copy(abi, packet, acquire, maximumNativeBytes) {
+  copy(abi, packet, acquire) {
+    invariant(!packet.nativePlan, 'Mesh production must finish before borrowing')
     const draws = packet.draws
     const additions = new Map()
     try {
-      abi.materializeMeshFrame(packet, maximumNativeBytes)
       for (const draw of draws) {
         if (this.resources.has(draw.resourceId) || additions.has(draw.resourceId)) continue
         additions.set(draw.resourceId, acquire(draw))
@@ -310,6 +314,8 @@ class MeshFrames {
   }
 
   clear() {
+    if (this.productionTask) this.productionTask.cancel()
+    this.productionTask = null
     if (this.replacementTask) this.replacementTask.cancel()
     this.replacementTask = null
     for (const frame of [this.candidate, this.presented]) if (frame && frame.outputs) frame.outputs.release()

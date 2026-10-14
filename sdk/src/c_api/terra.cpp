@@ -151,6 +151,9 @@ struct terra_prepared_mesh_frame {
   std::vector<terra::frame::replacement_member> replacement_members;
   std::vector<terra_mesh_target> target;
   terra_frame_v1 target_frame{};
+  bool production_started = false;
+  std::size_t production_cursor = 0U;
+  std::uint32_t production_credit = 0U;
 };
 
 struct terra_context {
@@ -1271,19 +1274,29 @@ terra_status build_mesh_plan(
   return TERRA_STATUS_OK;
 }
 
-terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit) {
+terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit, bool& complete) {
+  complete = false;
   auto& plan = *context.prepared_mesh;
   if (plan.replacement) return fail(&context, TERRA_STATUS_INVALID_STATE, "boundary work is active");
-  const auto admission = admit_mesh_publication(context, plan, credit);
-  if (admission != TERRA_STATUS_OK) return admission;
-  for (const auto& resource : plan.output.frame_surfaces) {
+  if (!plan.production_started) {
+    const auto admission = admit_mesh_publication(context, plan, credit);
+    if (admission != TERRA_STATUS_OK) return admission;
+    plan.production_started = true;
+    plan.production_credit = credit;
+  } else if (credit != plan.production_credit) {
+    return fail(&context, TERRA_STATUS_INVALID_ARGUMENT, "mesh production credit changed");
+  }
+  // Preserve the selected snapshot and full credit across scheduler turns.
+  // A call scans at most 64 descriptors and produces at most one full fragment.
+  for (std::size_t scanned = 0U; plan.production_cursor < plan.output.frame_surfaces.size() && scanned < 64U; ++scanned) {
+    const auto& resource = plan.output.frame_surfaces[plan.production_cursor];
     const auto& patch = resource->mesh.patch;
     const auto fragment = resource->mesh.fragment;
     const terra_surface_key key{to_key(patch), fragment};
     const auto cached = context.surface_cache.find(key);
     if (cached != context.surface_cache.end())
       cached->second.last_used_sequence = plan.description.frame.sequence;
-    if (!resource->mesh.positions_xyz.empty()) continue;
+    if (!resource->mesh.positions_xyz.empty()) { ++plan.production_cursor; continue; }
     const auto height = plan.height_inputs.find(key.patch);
     if (height == plan.height_inputs.end() || !height->second->has_fragment(fragment))
       return fail(&context, TERRA_STATUS_INVALID_STATE, "mesh plan height is unavailable");
@@ -1331,7 +1344,10 @@ terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit)
           context.surface_cache_bytes += resource->texture_uv->capacity() * sizeof(float);
       }
     }
+    ++plan.production_cursor;
+    break;
   }
+  if (plan.production_cursor < plan.output.frame_surfaces.size()) return TERRA_STATUS_OK;
   context.output = std::move(plan.output);
   context.patches = std::move(plan.patches);
   context.frame = plan.description.frame;
@@ -1347,6 +1363,7 @@ terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit)
   prune_texture_registry(context);
   for (auto it = context.live_surfaces.begin(); it != context.live_surfaces.end();)
     if (it->second.expired()) it = context.live_surfaces.erase(it); else ++it;
+  complete = true;
   return TERRA_STATUS_OK;
 }
 
@@ -2260,8 +2277,11 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     context->prepared_mesh = std::move(plan);
     if (prepared) *prepared = context->prepared_mesh->description;
     else {
-      const auto status = materialize_mesh_plan(*context, UINT32_MAX);
-      if (status != TERRA_STATUS_OK) { context->prepared_mesh.reset(); return status; }
+      bool complete = false;
+      while (!complete) {
+        const auto status = materialize_mesh_plan(*context, UINT32_MAX, complete);
+        if (status != TERRA_STATUS_OK) { context->prepared_mesh.reset(); return status; }
+      }
     }
     return succeed(context);
   }
@@ -2588,12 +2608,15 @@ terra_status terra_get_prepared_mesh_resources(const terra_context* context,
   return copy_vector(context, &context->prepared_mesh->output.mesh_resources, resources, capacity, count);
 }
 
-terra_status terra_materialize_mesh_frame(terra_context* context, std::uint32_t plan_id,
-    std::uint32_t maximum_new_bytes) {
+terra_status terra_step_mesh_frame(terra_context* context, std::uint32_t plan_id,
+    std::uint32_t maximum_new_bytes, std::uint32_t* complete) {
   if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id)
     return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh plan");
+  if (!complete) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "missing production progress output");
   TERRA_C_API_TRY {
-    const auto status = materialize_mesh_plan(*context, maximum_new_bytes);
+    bool finished = false;
+    const auto status = materialize_mesh_plan(*context, maximum_new_bytes, finished);
+    if (status == TERRA_STATUS_OK) *complete = finished ? 1U : 0U;
     return status == TERRA_STATUS_OK ? succeed(context) : status;
   } TERRA_C_API_CATCH(context, "mesh plan materialization failed")
 }
@@ -2660,7 +2683,7 @@ terra_status terra_begin_mesh_replacement(terra_context* context, std::uint32_t 
     const std::uint32_t* before, std::size_t count, std::uint32_t credit) {
   if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary plan");
   auto& plan = *context->prepared_mesh;
-  if (plan.replacement || !plan.target.empty() || (count && !before) || count > context->presented_surfaces.size())
+  if (plan.production_started || plan.replacement || !plan.target.empty() || (count && !before) || count > context->presented_surfaces.size())
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary owners");
   const auto bytes = terra_mesh_replacement_work_bytes(context, id, static_cast<std::uint32_t>(count));
   if (!bytes || credit < bytes) return fail(context, TERRA_STATUS_CAPACITY_PENDING, "insufficient boundary credit");
@@ -2823,7 +2846,7 @@ terra_status terra_reuse_mesh_replacement(terra_context* context, std::uint32_t 
     const std::uint32_t* before_ids, std::size_t count, std::uint32_t* reused) {
   if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary reuse");
   auto& plan = *context->prepared_mesh;
-  if (!reused || (count && !before_ids) || plan.replacement || !plan.target.empty() ||
+  if (!reused || (count && !before_ids) || plan.production_started || plan.replacement || !plan.target.empty() ||
       count > context->presented_surfaces.size())
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary reuse input");
   *reused = 0U;
@@ -2859,7 +2882,7 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
     const std::uint32_t* groups, std::size_t count, terra_mesh_plan_v1* description) {
   if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh group plan");
   auto& plan = *context->prepared_mesh;
-  if (!valid_input(description) || !count || !groups || plan.replacement || plan.replacement_members.empty() ||
+  if (!valid_input(description) || !count || !groups || plan.production_started || plan.replacement || plan.replacement_members.empty() ||
       !plan.description.frame.coverage_complete || plan.description.frame.omitted_draw_count)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh group selection");
   const auto& members = plan.replacement_members;

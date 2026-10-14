@@ -10,6 +10,7 @@ async function main() {
   const wasmPath = process.argv[2]
   assert(wasmPath, 'A Wasm build path is required')
   const module = await loader.instantiateTerraWasmBytes(fs.readFileSync(wasmPath))
+  await require('./mesh_production_contract')(module)
   require('./shared_uv_contract')(module)
   await require('./terrain_wait_contract')(fs.readFileSync(wasmPath))
   await require('./terrain_capacity_recovery_contract')(module)
@@ -57,8 +58,10 @@ async function main() {
         assert.deepStrictEqual(abi.getFrame(), frame, 'Preparing metadata published a frame')
         plan.draws.forEach(draw => assert.strictEqual(module.call('terra_get_mesh_position_view',
           abi.context, draw.resourceId), 0, 'Preparation generated uncredited native payload'))
-        const denied = module.call('terra_materialize_mesh_frame', abi.context, plan.nativePlan.id,
-          plan.nativePlan.additionalBytes - 1)
+        const complete = abi.alloc(4)
+        let denied
+        try { denied = module.call('terra_step_mesh_frame', abi.context, plan.nativePlan.id,
+          plan.nativePlan.additionalBytes - 1, complete) } finally { abi.free(complete) }
         assert.strictEqual(denied, 9)
         assert.strictEqual(abi.getUpdateState().meshBytes, beforeMeshBytes)
         const cancelled = plan.nativePlan
@@ -67,7 +70,7 @@ async function main() {
         assert.notStrictEqual(replacement.nativePlan.id, cancelled.id)
         assert.strictEqual(replacement.frame.sequence, plan.frame.sequence)
         abi.discardMeshPlan(cancelled)
-        assert.strictEqual(module.call('terra_materialize_mesh_frame', abi.context, cancelled.id, 0), 2)
+        assert.strictEqual(module.call('terra_step_mesh_frame', abi.context, cancelled.id, 0, 0), 2)
         const sampled = preparedUv.read(abi, replacement)
         assert.strictEqual(module.call('terra_get_prepared_mesh_uv', abi.context, cancelled.id,
           replacement.draws[0].resourceId, 0, 0, 0), 2)

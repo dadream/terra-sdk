@@ -601,7 +601,8 @@ int main(int argc, char** argv) {
             "plan identity must be independent of publication sequence");
     require_status(terra_discard_mesh_plan(coverage_context, cancelled_plan), TERRA_STATUS_INVALID_STATE,
                    "late cancellation cannot discard successor");
-    require_status(terra_materialize_mesh_frame(coverage_context, cancelled_plan, UINT32_MAX),
+    std::uint32_t production_complete = 99U;
+    require_status(terra_step_mesh_frame(coverage_context, cancelled_plan, UINT32_MAX, &production_complete),
                    TERRA_STATUS_INVALID_STATE, "reject stale production credit");
     std::size_t planned_count = 0U;
     require_status(terra_get_prepared_mesh_resources(coverage_context, plan.plan_id, nullptr, 0U, &planned_count),
@@ -653,8 +654,8 @@ int main(int argc, char** argv) {
     require(unique_uv.size() < unique_planned.size(), "UV sharing fixture has no identical layouts");
     require(plan.additional_mesh_bytes == expected_native_bytes,
             "plan cost must count exact native UV layouts once");
-    require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id,
-                       static_cast<std::uint32_t>(plan.additional_mesh_bytes - 1U)),
+    require_status(terra_step_mesh_frame(coverage_context, plan.plan_id,
+                       static_cast<std::uint32_t>(plan.additional_mesh_bytes - 1U), &production_complete),
                    TERRA_STATUS_CAPACITY_PENDING, "refuse insufficient native production credit");
     terra_update_state_v2 refused{};
     refused.struct_size = sizeof(refused);
@@ -662,9 +663,31 @@ int main(int argc, char** argv) {
                    "inspect refused production");
     require(refused.mesh_bytes == 0U && refused.sequence + 1U == prepared_sequence,
             "refused production allocated or published a mesh");
-    require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id,
-                       static_cast<std::uint32_t>(plan.additional_mesh_bytes)),
-                   TERRA_STATUS_OK, "materialize admitted coverage");
+    require(production_complete == 99U, "failed production changed the completion output");
+    std::size_t ready = 0U, turns = 0U;
+    do {
+      require_status(terra_step_mesh_frame(coverage_context, plan.plan_id,
+          static_cast<std::uint32_t>(plan.additional_mesh_bytes), &production_complete),
+          TERRA_STATUS_OK, "continue admitted coverage");
+      std::size_t next_ready = 0U;
+      for (const auto id : unique_planned) next_ready += terra_get_mesh_position_view(coverage_context, id) ? 1U : 0U;
+      require(next_ready >= ready && next_ready <= ready + 1U,
+              "one production step generated more than one fragment");
+      ready = next_ready;
+      require(++turns <= planned.size() && terra_mesh_payload_bytes(coverage_context) <= expected_native_bytes,
+              "bounded mesh generation failed to advance or exceeded its credit");
+      if (!production_complete) {
+        terra_frame_v1 held{}; held.struct_size = sizeof(held);
+        require_status(terra_get_frame(coverage_context, &held), TERRA_STATUS_OK, "read held candidate");
+        require(held.sequence + 1U == prepared_sequence, "partial generation published the new candidate");
+        std::uint32_t sentinel_complete = 99U;
+        require_status(terra_step_mesh_frame(coverage_context, plan.plan_id, UINT32_MAX, &sentinel_complete),
+            TERRA_STATUS_INVALID_ARGUMENT, "production credit cannot change between steps");
+        require(sentinel_complete == 99U, "changed-credit rejection wrote completion");
+      }
+    } while (!production_complete);
+    require(turns >= unique_planned.size() && ready == unique_planned.size(),
+            "coverage generation skipped incomplete resources");
     std::set<const float*> native_uv;
     for (std::size_t i = 0U; i < planned.size(); ++i) {
       const auto* materialized = terra_get_mesh_texture_view(coverage_context, planned[i].resource_id);
@@ -676,7 +699,7 @@ int main(int argc, char** argv) {
             "materialization did not share and charge each native UV allocation exactly once");
     require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, planned.front().resource_id,
         0U, 1U, sentinel), TERRA_STATUS_INVALID_STATE, "reject consumed UV plan");
-    require_status(terra_materialize_mesh_frame(coverage_context, plan.plan_id, UINT32_MAX),
+    require_status(terra_step_mesh_frame(coverage_context, plan.plan_id, UINT32_MAX, &production_complete),
                    TERRA_STATUS_INVALID_STATE, "consumed credit cannot be replayed");
     terra_frame_v1 coverage_frame{};
     coverage_frame.struct_size = sizeof(coverage_frame);

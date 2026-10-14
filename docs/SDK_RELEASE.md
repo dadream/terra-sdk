@@ -27,6 +27,53 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Cooperative mesh production: ABI28 / Worker31 (2026-10-14)
+
+`terra_step_mesh_frame(context, plan_id, maximum_new_bytes, complete)` replaces
+the monolithic materialization export. First admission reserves the selected
+candidate's entire native output; repeat that credit until completion or discard.
+A call scans up to 64 descriptors and generates at most one CBDAM fragment. The
+candidate's immutable height snapshot survives model/camera work between calls.
+Group/proof changes are rejected after production starts. Only `complete=1`
+publishes the new frame and sequence; incomplete work retains old coverage.
+
+Worker production is a persistent task, bounded by 64 steps/4ms per turn. Progress
+replies retain reservations and report actual native ownership; the RPC requeues
+so other background jobs and receipts can proceed. Direct Wasm shares the task
+and cancels it with its frame owner. Synchronous callers drain the same state
+machine. Cancellation can leave reusable completed cache arrays; refund only
+after observing the native owner. Old ABI/protocol pairs are rejected.
+
+Contracts cover atomic publication, one-fragment progress, frozen credit and
+group/proof, memory growth, interleaved model work, cancelled-cache reuse,
+background fairness and receipt-owned refunds. A single fragment, admission,
+allocation, cache maintenance and final metadata are still synchronous. This
+is not a hard 4ms or end-to-end latency guarantee. Evidence:
+`viewer_verify_output/mesh_production_20261014/`.
+
+The same fixed offline workload as the prior O3 comparison has identical output
+digests after one warmup and three measured runs. Its 90 whole-candidate calls
+become 1,919 native steps; measured per-run maxima are 0.197/0.222/0.462ms versus
+approximately 15.2ms previously. Median total generation time is 161→162ms:
+the benefit is shorter uninterrupted occupancy, not less total computation.
+These native-call times exclude Worker queuing, JS borrowing/copying and GPU
+uploads; they do not bound maximum-dimension fragments or device performance.
+
+CMake, desktop baseline, the complete SDK release gate and planar verification
+pass: 254 Web checks, 26 planar checks and zero compiler warnings. An earlier
+focused Wasm run failed because the new fixture omitted its texture declaration;
+that setup was corrected and its failed log retained. Ordinary flight/oblique/
+roam settlement is 2.309/9.047/2.405s; fault-network settlement is
+3.464/16.593/2.179s. All six satisfy imagery 1.25px with zero sampled blanks or
+missing images. Oblique terrain remains capacity-limited. Rapid zoom reaches
+current-view imagery in 411ms versus the previous 1,507ms, with levels 8→2;
+ordinary/fault oblique are slower than the previous 8.582/16.096s, so this does
+not establish an application-wide speedup. All 24 heap samples are 22,478,848B.
+Fault replay records 48 transient 503s, 46 successful retries and 579 reordered
+deliveries; final active requests/timers are zero. Test browsers, temporary
+servers, containers and profiles are stopped. Wasm is 311,654B; core is 740,210B
+(722.9KiB, advisory). Device/real-provider acceptance remains open.
+
 ## Runtime-optimized Wasm distribution (2026-10-14)
 
 The release target compiles and links with `-O3` and the existing LTO. It retains

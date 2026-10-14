@@ -84,6 +84,27 @@ async function testAdmission() {
   cancelledFrames.clear()
   await rejected
   assert.strictEqual(cancelledFrames.ledger.bytes, 0, 'Clear leaked suspended native scratch')
+  const productionFrames = new MeshFrames(), productionWait = deferred(), productionEntered = deferred()
+  let productionCancelled = false
+  const productionAbi = Object.assign({}, abi, {nativeBudget: null,
+    prepareMeshFrame(...args) {const packet = abi.prepareMeshFrame(...args);packet.nativePlan.additionalBytes = 60;return packet},
+    createMeshTask() {return {
+      run() {productionAbi.nativeBudget.observe(12);productionEntered.resolve();return productionWait.promise},
+      cancel() {productionCancelled = true}
+    }}
+  })
+  const producing = productionFrames.read(productionAbi, 1, {})
+  const productionRejected = assert.rejects(producing, /production was cancelled/)
+  await productionEntered.promise
+  productionFrames.clear()
+  assert(productionCancelled && productionAbi.nativeBudget.credit.bytes === 60,
+    'Clear refunded the producer before its cancellation receipt')
+  productionWait.resolve(null)
+  await productionRejected
+  assert.strictEqual(productionFrames.ledger.bytes, 12,
+    'Cancellation forgot retained native cache or leaked output reservations')
+  productionAbi.nativeBudget.close()
+  assert.strictEqual(productionFrames.ledger.bytes, 0)
   let copies = 0
   abi.copyMeshResource = draw => { ++copies; return Object.assign({}, next.additions.find(value => value.resourceId === draw.resourceId)) }
   next.draws.push({resourceId: 2, vertexCount: 3})

@@ -5,6 +5,13 @@ const {ownMesh} = require('../../../sdk/js/resources/mesh_ownership')
 // production-credit tests exercise nonzero native residency and failures.
 module.exports = {
   ...require('./imagery_task_fixture'),
+  createMeshTask(packet, bytes) {
+    const abi = this
+    return new (require('../../../sdk/js/runtime/cooperative_task').CooperativeTask)((function* () {
+      abi.materializeMeshFrame(packet, bytes)
+      return packet
+    })())
+  },
   nativeRevision: 0,
   meshDraw(draw) { return Object.assign({textureResourceId: 4294967296 + draw.resourceId}, draw) },
   copyMeshPositions(draw) { return this.copyMeshResource(draw).positions },

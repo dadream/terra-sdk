@@ -35,7 +35,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
     preparedOutput = gpu.reserveBatch(new Map(packet.draws.map(d => [d.resourceId, d.vertexCount*20])), bytes, 'mesh-transfer')
     return preparedOutput
   }
-  const productionMethod = worker ? 'send' : 'materializeMeshFrame', produce = abi[productionMethod]
+  const productionMethod = worker ? 'send' : 'createMeshTask', produce = abi[productionMethod]
   abi[productionMethod] = function(...args) {
     if (gpuOutputs && (!worker || args[0].type === 'materialize'))
       assert(preparedOutput && preparedOutput.valid(), 'Native materialization preceded its GPU destinations')

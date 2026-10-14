@@ -145,7 +145,17 @@ floating-point semantics without SIMD or threading requirements. Core package
 size is measured against an advisory 512 KiB reference; runtime resource budgets
 and numerical/navigation verification remain independent requirements.
 
-The current Worker protocol is v30, paired with C ABI27. Imagery input packing
+The current Worker protocol is v31, paired with C ABI28. Mesh production uses
+`terra_step_mesh_frame` instead of the old monolithic export. Keep the same
+whole-candidate byte credit across steps until completion/discard; a call scans
+at most64 descriptors and produces at most one fragment. The current frame is
+unchanged until completion. Worker progress replies requeue production and retain
+credit, allowing other work between turns. Direct Wasm uses the same cancellable
+task. Completed cache allocations remain charged after cancellation until freed.
+Group/proof changes are rejected after production begins. Individual fragment
+generation, admission and final metadata are not wall-clock deadlines.
+
+Imagery input packing
 is a persistent task with refreshed memory views after yields and explicit
 scratch release on cancellation. Native projection normalization consumes bounded
 priority work. During initialization the rebuilding flag may accompany an empty
@@ -277,7 +287,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 27 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 28 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -319,7 +329,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 27; older binaries are rejected.
+This development release requires ABI 28; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the

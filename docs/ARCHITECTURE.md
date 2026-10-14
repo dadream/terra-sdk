@@ -1,5 +1,36 @@
 # Terra SDK Architecture
 
+## Persistent mesh production and atomic publication (2026-10-14)
+
+C ABI28 replaces `terra_materialize_mesh_frame` with `terra_step_mesh_frame`.
+The prepared candidate owns a production cursor and immutable height inputs.
+The first step admits the entire selected output against native capacity and
+the caller's reserved bytes; later steps require the same credit. A call scans
+at most 64 descriptors and generates at most one CBDAM fragment. Cached arrays
+and shared UVs remain reusable. Group selection and boundary proof changes are
+rejected after production begins. The published frame, sequence and receipt
+change together only when every selected resource is ready.
+
+Worker31 retains a cooperative production task on the pending candidate. It
+advances at most 64 iterator steps under a 4ms cooperative budget, reports native
+ownership on intermediate replies and requeues the same RPC. Other background
+work, latest-view notifications and receipts can run between production turns.
+An intermediate reply carries no candidate arrays and does not refund credit.
+Direct Wasm uses the same task and cancels it when its frame owner clears.
+Explicit synchronous callers drain the same native state machine.
+
+Cancellation releases pending inputs but may retain completed cache allocations;
+refunds follow actual native ownership, not the cancellation request. A successor
+can reuse these outputs. The old ABI/protocol is rejected instead of keeping a
+monolithic compatibility path. Tests cover one-fragment advancement, immutable
+frame publication, changing credit rejection, frozen group/proof, memory growth,
+interleaved model work, cancellation receipts and subsequent cache reclamation.
+
+This bounds production work by fragment count, not elapsed time. A fragment can
+contain up to 33,153 vertices at dimension256. Admission, allocation, cache
+maintenance, final metadata publication, height preparation and array borrowing
+still contain synchronous work; the industrial latency goal remains open.
+
 ## Runtime performance is the Wasm release priority (2026-10-14)
 
 The portable Wasm target now compiles and links with `-O3` and the existing LTO.
