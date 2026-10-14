@@ -2595,5 +2595,20 @@
       "payloadBytes": 8388608,
       "concurrency": 2
     }
+  },
+  "workingSetPriceSupplement": {
+    "capturedOn": "2026-10-15",
+    "reason": "Exact imagery pricing permits a different terrain refinement trajectory during the existing oblique orbit.",
+    "keys": [
+      "2/-134217728/121454592/-55132160"
+    ],
+    "newResponses": 1,
+    "confirmedAbsent": 1,
+    "captureLimits": {
+      "newRequests": 1,
+      "timeoutSeconds": 10,
+      "payloadBytes": 1048576
+    },
+    "responseSha256": "cad5899a7a044a39e5cf7db9086534531626f0135026bf520d281c8792a2d27b"
   }
 }

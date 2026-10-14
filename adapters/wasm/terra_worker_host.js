@@ -306,7 +306,7 @@ class TerrainWorkerHost {
         // exact refinements and suspended measurement iterators. Evidence for
         // another mesh/view remains unknown until a matching epoch consumes it.
         this.imageryJob.message.imagery = Object.assign({}, this.imageryJob.message.imagery,
-          {visibility: message.imagery.visibility})
+          {visibility: message.imagery.visibility, refineBounds: message.imagery.refineBounds})
       }
       if (!this.imageryJob) {
         this.checkView(message)
@@ -515,7 +515,8 @@ class TerrainWorkerHost {
     const epoch = this.imageryJob, coarse = epoch.coarsening, abi = this.abi
     const signature = JSON.stringify([modelRevision, meshIdentity, camera, viewport,
       imagery && [imagery.descriptor, imagery.devicePixelRatio, imagery.maximumTextures,
-        imagery.maximumDraws, imagery.targetPixelError, imagery.resetHistory, imagery.terrainBound, imagery.visibility]])
+        imagery.maximumDraws, imagery.targetPixelError, imagery.resetHistory, imagery.terrainBound,
+        imagery.visibility, imagery.refineBounds]])
     if (imagery && !imagery.terrainBound) {
       const same = signature === this.planningSignature
       const admission = JSON.stringify([signature, imagery])
@@ -690,7 +691,7 @@ class TerrainWorkerHost {
       // Tighten blocking regions first, in every navigation mode. If they still
       // fail, measurementRefinements also checks passing bounds: their excess
       // demand can occupy shared quota. A safe cut needs no whole-view scan.
-      const refinements=surfacePlan.measurementRefinements(plan,measure)
+      const refinements=surfacePlan.measurementRefinements(plan,measure,imagery.refineBounds)
       if(refinements.length) {
         for(const draw of refinements) {
           if (!measured.has(draw.resourceId)) continue
@@ -706,6 +707,8 @@ class TerrainWorkerHost {
       }
       plan.quality.occludedMeshCount = hidden.size
       plan.quality.visibilityRevision = hidden.size ? imagery.visibility.revision : 0
+      plan.quality.refinableMeasurementCount = new Set(plan.draws
+        .filter(draw => (measure(draw) || {}).refinable).map(draw => draw.resourceId)).size
       this.imageryLevels = plan.levels
       measurements = this.exportMeasurements(measured)
       plan.quality.measurementRegionCount = Array.from(measured.values()).reduce((n,m)=>n+(m.regions || []).length,0)

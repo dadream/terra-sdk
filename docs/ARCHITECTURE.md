@@ -1,5 +1,31 @@
 # Terra SDK Architecture
 
+## Tighten uncertain imagery cost before terrain recovery (2026-10-15)
+
+The shared working-set check now distinguishes an unaffordable conservative
+imagery estimate from an unaffordable verified estimate. A complete image plan
+reports the number of meshes whose whole-block derivative bounds remain
+refinable. If that demand cannot fit the ledger, `terrain/terrain_demand` reports
+`measurement`, pauses speculative topology and asks the imagery planner to
+tighten those bounds. Image-group pressure follows the same route before
+reducing terrain capacity. Already admitted display ownership remains intact.
+
+`refineBounds` is scoped to the renderer's camera generation and reset on source
+or Worker replacement. Repeated pressure in one view does not restart the job.
+Worker planning retains its cooperative measurement/refinement path, immutable
+mesh ownership and exact-region reuse; direct rendering uses the same refinement
+selection rule. Passing SSE alone no longer prevents refinement of a bound that
+crowds other producers out of the shared working set. Exact estimates that still
+cannot fit retain the existing capacity-recovery behavior.
+Starting measurement does not consume the image producer's refusal. That owner
+retains it until actual recovery so an unchanged verified footprint can still
+request coarsening. Expanded imagery allowance is not retracted while its cost
+verification is pending; completion restores the normal pressure path.
+
+This does not lower SSE, enlarge resource budgets, or reserve all future terrain
+and UV allocations. It removes an avoidable source of pessimistic pricing from
+the existing admission policy; complete joint working-set planning remains open.
+
 ## Price the selected terrain window before further growth (2026-10-15)
 
 `terrain/terrain_demand` now binds refinement eligibility to the immutable frame

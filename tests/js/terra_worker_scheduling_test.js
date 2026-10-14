@@ -602,6 +602,17 @@ async function main() {
     assert(safe.imageryPlan.quality.planningComplete && safe.imageryPlan.quality.meetsTarget)
     assert.strictEqual(exactVisits,0,'SSE-safe upper bounds rescanned oversampled triangles')
     assert.strictEqual(preciseVisits,1,'An infinite near-plane bound skipped exact clipping')
+    assert.strictEqual(safe.imageryPlan.quality.refinableMeasurementCount,3)
+    const economicalSafe=await finish({...coarseRequest(1),imagery:{...imagery,refineBounds:true}})
+    assert(economicalSafe.imageryPlan.quality.meetsTarget && exactVisits>0,
+      'Shared pressure did not tighten an already passing imagery plan')
+    assert.strictEqual(economicalSafe.imageryPlan.quality.refinableMeasurementCount,0)
+    assert.strictEqual(preciseVisits,2,'Shared pressure did not tighten the remaining shallow bound exactly once')
+    const tightenedVisits=exactVisits
+    await finish({...coarseRequest(1),imagery:{...imagery,refineBounds:true}})
+    assert.strictEqual(exactVisits,tightenedVisits,'Repeated pressure rescanned tightened measurements')
+    assert.strictEqual(preciseVisits,2)
+    exactVisits=0
     budgetLimit=true
     const fitted=await finish(coarseRequest(2))
     assert(exactVisits>0,'Conservative capacity limits did not trigger exact measurement')

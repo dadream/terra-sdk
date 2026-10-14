@@ -37,6 +37,12 @@ const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
   assert.deepStrictEqual(plan.measurementRefinements(p,d=>d.resourceId===1?tight:fast),[draws[1]],
     'A passing upper bound may still consume the limited shared budget')
   assert.deepStrictEqual(plan.measurementRefinements(p,()=>tight),[])
+  const safe = {...p, quality: {...p.quality, meetsTarget: true}}
+  assert.deepStrictEqual(plan.measurementRefinements(safe,()=>fast),[])
+  assert.deepStrictEqual(plan.measurementRefinements(safe,()=>fast,true),draws,
+    'Shared working-set pressure accepted an unnecessarily expensive passing bound')
+  assert.deepStrictEqual(plan.measurementRefinements(safe,()=>tight,true),[],
+    'Shared pressure repeatedly tightened an already exact measurement')
 }
 function measure(model, matrix) {
   const frame = { projectionView: new Float64Array(matrix) }

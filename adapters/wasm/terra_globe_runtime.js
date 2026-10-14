@@ -1713,7 +1713,8 @@ class TerraGlobeRuntime {
       this.scheduleRender()
       if (frame.decisionsComplete === false && (!this.terrainDemand.blocked && requests.length === 0 ||
         (meshFrame.updateState.pendingPriorityUpdateCount > 0 || meshFrame.updateState.pendingMeshGroups > 0 ||
-          meshFrame.updateState.budgetExhausted && this.terrainDemand.reason !== 'planning'))) {
+          meshFrame.updateState.budgetExhausted &&
+            (!this.terrainDemand.blocked || this.terrainDemand.reason === 'capacity')))) {
         this.scheduleRefresh()
       }
       this.publishState()
@@ -1784,8 +1785,10 @@ class TerraGlobeRuntime {
   }
 
   updateTerrainDemand() {
-    return this.terrainDemand.update(this.terrainDemandView(),
+    const blocked = this.terrainDemand.update(this.terrainDemandView(),
       this.renderer ? this.renderer.terrainRefinementDemand() : null)
+    if (this.terrainDemand.reason === 'measurement') this.renderer.refineImageryDemand()
+    return blocked
   }
 
   retryTerrainDemand() {
@@ -1865,6 +1868,13 @@ class TerraGlobeRuntime {
 
   recoverSharedCapacity(pressure) {
     if (this.destroyed || this.paused || this.meshRecovery || !this.terrainCapacity) return false
+    const demand = this.renderer.terrainRefinementDemand()
+    if (demand && demand.refinable) {
+      this.renderer.refineImageryDemand()
+      // The producer still owns this refusal. If measurement keeps the same
+      // footprint, its completion must be able to request actual recovery.
+      return false
+    }
     const signature = [this.abi.generation || 0, this.cameraRevision, pressure.sequence, pressure.keys.join(',')].join(':')
     if (signature === this.lastResourcePressure || !this.reduceTerrainCapacity(pressure.shortfallBytes)) return false
     this.lastResourcePressure = signature
@@ -1888,7 +1898,7 @@ class TerraGlobeRuntime {
     // Recovery invalidates native dependency protection and skips speculative
     // height production. Unknown pricing is not memory pressure: retain that
     // work and pause topology until priced, without toggling recovery mode.
-    if (!recover && blocked && this.terrainDemand.reason === 'planning') budget.maximumChangeCount = 0
+    if (!recover && blocked && this.terrainDemand.reason !== 'capacity') budget.maximumChangeCount = 0
     return budget
   }
 

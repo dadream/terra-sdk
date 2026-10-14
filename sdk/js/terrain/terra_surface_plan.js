@@ -294,9 +294,12 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
   return {pixelsPerUv,visible,uv,centerDistance,regions,refinable}
 }
 
-function measurementRefinements(plan,measure) {
-  if(plan.quality.planningComplete===false || plan.quality.meetsTarget!==false) return []
+function measurementRefinements(plan,measure,pressure=false) {
+  if(plan.quality.planningComplete===false || !pressure && plan.quality.meetsTarget!==false) return []
   const possible=plan.draws.filter(draw=>(measure(draw)||{}).refinable)
+  // A passing conservative cut can still crowd terrain out of the shared
+  // working set. Verify its cost before reducing either quality target.
+  if(pressure) return possible
   const urgent=possible.filter(draw=>draw.imageryPixelError>plan.quality.targetPixelError)
   // A bound that already passes can still occupy another region's quota.
   return urgent.length?urgent:possible

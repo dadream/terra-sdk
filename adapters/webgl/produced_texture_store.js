@@ -144,6 +144,7 @@ class ProducedTextureStore extends TextureStore {
     // A pending producer/receipt has a funded continuation; waiting for it is
     // backpressure. Only an idle, still-current refusal can reduce planning.
     if (!pressure || !share || !share.extraBytes || !quality || !quality.planningComplete ||
+        quality.refinableMeasurementCount > 0 && r.refineImageryCamera === r.cameraVersion ||
         quality.cameraCurrent === false || quality.maximumTextureCount !== this.targetCapacity() ||
         pressure.maximumBytes !== this.requestedMaximumBytes || pressure.generation !== this.generation ||
         pressure.camera !== r.cameraVersion || r.plannedCameraVersion !== r.cameraVersion ||

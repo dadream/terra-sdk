@@ -1,5 +1,56 @@
 # Terra SDK Release Guide
 
+## Verify conservative imagery cost under shared pressure (2026-10-15)
+
+An imagery cut can meet its own SSE target and still overprice the shared working
+set through loose derivative bounds. Complete plans now report refinable mesh
+measurements. Unfunded refinable demand triggers tighter measurement before
+terrain coarsening; actual image-group refusals use the same ordering. The
+runtime reports `measurement` and preserves native dependency protection while
+waiting. Verified demand that still cannot fit retains capacity recovery.
+
+Pressure requests are idempotent per camera and reset with source/Worker changes.
+The Worker retains cooperative slices, exact-region reuse and immutable resource
+ownership; direct rendering uses the same refinement selector. Deterministic
+contracts cover passing-but-expensive estimates, unchanged-view reuse, genuine
+capacity limits and runtime wakeup. Offline fixed-view/model comparison reduces
+image demand255→123 and270→129 at the same1.25px target. Its512-image analysis
+ceiling isolates selection and is not a production-budget change.
+The image producer retains its refusal while measurement runs. Verification of
+an unchanged footprint can therefore still trigger actual recovery; expanded
+imagery share is not retracted while that verification is pending. Contracts
+cover refusal ownership and normal retraction after measurement completes.
+
+Evidence: `viewer_verify_output/working_set_price_20261015/`. This is a working-set
+pricing correction, not complete future height/UV reservation or industrial
+acceptance. Resource limits, target precision, deadlines, ABI31 and Worker33 are
+unchanged; the512KiB package reference remains advisory. Deployment is local18766.
+
+Final CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/minified contracts, complete release, Web282/282 and planar26/26 pass
+with zero compiler warnings. Web replay takes165.092s. All six normal/fault
+navigation endpoints meet1.25px with zero sampled blanks or missing tiles;
+both roam endpoints restore8MiB and target terrain precision. Normal/fault
+oblique runs enter measurement waits2/1 times and finish unblocked.
+
+Compared with the preceding deployment, normal/fault oblique preparation falls
+from22.659/21.724s to18.493/19.543s. Fault oblique settlement falls from14.735s
+to9.276s, but normal settlement rises from4.538s to5.752s and rapid-zoom usable
+imagery latency rises from479ms to1,326ms. Final terrain errors0.006635/0.006268
+remain above the0.001860 target, with4/2 capacity reductions and140/150 images.
+The fixed-model image-count reduction is not an end-to-end image-count claim;
+the browser follows a different terrain trajectory. These individual offline,
+software-GL runs do not establish a general speedup or industrial acceptance.
+Full future working-set planning and latency remain open. Core774,543B is
+advisory; Wasm319,731B and its hash are unchanged.
+
+The first browser run failed the strict snapshot-completeness check on one
+previously uncaptured detail. A bounded single request captured its real404
+`patch_not_found` body (76B), preserving every existing fixture byte and the
+unknown-key failure rule. Provenance and hashes are in the fixture's
+`capture.json`; failed evidence remains in`web_missing_record/` and
+`release-missing-record.log`. No production data, budget or deadline changed.
+
 ## Imagery pricing bounds terrain lookahead (2026-10-15)
 
 Terrain preparation now records the selected frame whose image demand must be

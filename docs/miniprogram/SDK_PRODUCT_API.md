@@ -242,9 +242,13 @@ case `renderer.quality.terrainSelectionCurrent` is false; geometry coverage can
 still be complete. The renderer never rewinds the live camera to a model's old
 selection camera. `presentedSequence` advances only after a GPU submission receipt.
 `terrainSelection.demand.reason` is `planning` while a selected terrain frame
-awaits its matching imagery price, `capacity` when known demand cannot fit, or
+awaits its matching imagery price, `measurement` while unaffordable conservative
+imagery bounds are being tightened, `capacity` when known demand cannot fit, or
 `null` when refinement is eligible. `planningWaits` counts entries into planning
-waits; `pauses`/`resumptions` count overall refinement backpressure transitions.
+waits; `measurementWaits` counts entries into measurement waits, and
+`pauses`/`resumptions` count overall refinement backpressure transitions.
+`renderer.quality.refinableMeasurementCount` counts mesh measurements that can
+still tighten whole-block bounds; it is not a missing-image count.
 Eligibility is not download completion or a guarantee of final target precision.
 `renderer.transition.localReplacement` separately reports dependency-group preparation,
 group count and locally submitted groups while that complete-frame receipt is pending.

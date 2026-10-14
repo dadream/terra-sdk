@@ -50,6 +50,12 @@ module.exports = function verifySharePressure(makeStore) {
     r.cameraVersion = 2
     assert.strictEqual(store.resolveCapacityPressure(), false, 'An obsolete view constrained current planning')
     r.cameraVersion = 1
+    r.refineImageryCamera = 1
+    r.current.imageryPlan.quality.refinableMeasurementCount = 2
+    assert.strictEqual(store.resolveCapacityPressure(), false,
+      'A pending cost verification retracted imagery precision before its measurement completed')
+    assert.strictEqual(share.bytes, maximum)
+    r.current.imageryPlan.quality.refinableMeasurementCount = 0
     assert(store.resolveCapacityPressure(), 'Idle shared-capacity refusal left the expanded plan permanently stranded')
     assert.strictEqual(store.targetCapacity(), capacity - 1, 'A one-byte shortage revoked all growth')
     assert.strictEqual(replans, 1)

@@ -40,6 +40,14 @@ async function verifyImageryPressureFeedback() {
   store.capacityPressure = pressure(); held.resize(90)
   store.scheduleTerrainPressure(); await tick()
   assert.deepStrictEqual(notified, [25, 10], 'A partial cache receipt lost the remaining shared deficit')
+  const pending = store.capacityPressure = pressure()
+  store.renderer.options.onResourcePressure = () => false
+  store.scheduleTerrainPressure(); await tick()
+  assert.strictEqual(store.capacityPressure, pending,
+    'Deferred measurement discarded the only owner of an unchanged group refusal')
+  store.renderer.options.onResourcePressure = () => true
+  store.scheduleTerrainPressure(); await tick()
+  assert.strictEqual(store.capacityPressure, null, 'Completed recovery did not consume its refusal')
   held.release()
 }
 
@@ -68,6 +76,19 @@ async function main() {
       assert(!ledger.canReserve(1800, [], quote.keep), 'A staged target self-funded competing terrain')
       const demand = () => TerraWebGlRenderer.prototype.terrainRefinementDemand.call(renderer)
       assert.strictEqual(demand().bytes, 110)
+      renderer.current.imageryPlan.quality.refinableMeasurementCount = 2
+      assert.strictEqual(demand().refinable, true)
+      let remeasure = 0
+      renderer.requestRender = () => {}
+      renderer.options.onImageryPlanningChange = () => {++remeasure}
+      const tighten = () => TerraWebGlRenderer.prototype.refineImageryDemand.call(renderer)
+      assert(tighten()); assert(!tighten())
+      assert.strictEqual(remeasure, 1, 'Unchanged pressure restarted its measurement job')
+      renderer.cameraVersion = 3
+      assert(tighten()); assert.strictEqual(remeasure, 2)
+      renderer.cameraVersion = 2
+      renderer.current.imageryPlan.quality.refinableMeasurementCount = 0
+      assert.strictEqual(demand().refinable, false)
       renderer.plannedCameraVersion = 1
       assert.strictEqual(demand(), null, 'Old-view targets authorized terrain refinement')
       renderer.plannedCameraVersion = 2; renderer.current.imageryPlan.quality.planningComplete = false

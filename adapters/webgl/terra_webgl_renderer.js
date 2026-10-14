@@ -343,6 +343,7 @@ class TerraWebGlRenderer {
       typeof urlForTile === 'function',
       'Imagery texture descriptor and URL resolver are required')
     const adapter = new ImageryAdapter(textureDescriptor)
+    this.refineImageryCamera = null
     this.options.textureDescriptor = textureDescriptor
     if (this.current) this.current.draws = this.current.draws.map(draw => adapter.prepareDraw(draw))
     this.options.urlForTile = urlForTile
@@ -905,7 +906,8 @@ class TerraWebGlRenderer {
     let corePlan = this.mode === 'texture' && !this.current.imageryPlan && this.options.planImagery &&
       this.options.planImagery(targetDraws, draw => this.measureDraw(draw), this.imageryPlanningOptions())
     while(corePlan) {
-      const refine=surfacePlan.measurementRefinements(corePlan,draw=>this.measureDraw(draw))
+      const refine=surfacePlan.measurementRefinements(corePlan,draw=>this.measureDraw(draw),
+        this.refineImageryCamera === this.cameraVersion)
       if(!refine.length) break
       refine.forEach(draw=>this.measureDraw(draw,true))
       corePlan=this.options.planImagery(targetDraws,draw=>this.measureDraw(draw),this.imageryPlanningOptions())
@@ -919,6 +921,8 @@ class TerraWebGlRenderer {
     let result = this.current.imageryPlan || (this.mode === 'texture' ? provisional || corePlan :
       {draws: targetDraws, levels: new Map(), quality: {}})
     invariant(result && result.quality && Array.isArray(result.draws), 'Imagery planner is required')
+    if (corePlan) result.quality.refinableMeasurementCount = new Set(result.draws
+      .filter(draw => this.measureDraw(draw).refinable).map(draw => draw.resourceId)).size
     if (!this.current.imageryPlan && !provisional && !this.terrainBoundImagery && this.options.managedResources) {
       result = surfacePlan.fitImageryPartitionBudget(result, this.imageryPlanningOptions(),
         draw => (this.geometryForDraw(draw) || {}).model)
@@ -1297,6 +1301,7 @@ class TerraWebGlRenderer {
       maximumPartitionBytes: Math.floor((this.options.partitionCacheBytes ||
         this.options.geometryCacheBytes || 16 * 1024 * 1024) / 3),
       admissionRevision: this.partitionAdmissionRevision || 0,
+      refineBounds: this.refineImageryCamera === this.cameraVersion,
       terrainBound: this.terrainBoundImagery,
       devicePixelRatio: this.options.devicePixelRatio || 1 }
   }
@@ -1307,7 +1312,16 @@ class TerraWebGlRenderer {
     // A provisional or old-view cut cannot price the new view's demand.
     if (!quality || !quality.planningComplete || quality.cameraCurrent === false ||
         this.plannedCameraVersion !== this.cameraVersion) return null
-    return Object.assign({sequence: this.current.frame.sequence}, this.textures.resourceDemand())
+    return Object.assign({sequence: this.current.frame.sequence,
+      refinable: quality.refinableMeasurementCount > 0}, this.textures.resourceDemand())
+  }
+
+  refineImageryDemand() {
+    if (!this.current || this.mode !== 'texture' || this.refineImageryCamera === this.cameraVersion) return false
+    this.refineImageryCamera = this.cameraVersion
+    if (this.options.onImageryPlanningChange) this.options.onImageryPlanningChange()
+    this.requestRender()
+    return true
   }
 
   setImageryPlan(sequence, plan, measurements) {
@@ -1334,6 +1348,7 @@ class TerraWebGlRenderer {
   }
 
   resetWorker() {
+    this.refineImageryCamera = null
     this.heldCandidate = null
     this.clearReplacement()
     this.handoff.clear()

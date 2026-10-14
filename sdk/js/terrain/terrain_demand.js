@@ -8,6 +8,7 @@ class TerrainDemand {
     this.reason = null
     this.pauses = this.resumptions = 0
     this.planningWaits = 0
+    this.measurementWaits = 0
   }
 
   expect(view, sequence) { this.expected = {view, sequence} }
@@ -33,16 +34,19 @@ class TerrainDemand {
     if (expected && (!demand || !(demand.sequence >= expected.sequence))) {
       if (this.reason !== 'capacity') this.reason = 'planning'
     }
-    else if (demand) this.reason = this.ledger.canReserve(demand.bytes, [], demand.keep) ? null : 'capacity'
+    else if (demand) this.reason = this.ledger.canReserve(demand.bytes, [], demand.keep)
+      ? null : demand.refinable ? 'measurement' : 'capacity'
     else if (!expected && this.reason === 'planning') this.reason = null
     this.blocked = this.reason !== null
     if (this.reason === 'planning' && reason !== 'planning') ++this.planningWaits
+    if (this.reason === 'measurement' && reason !== 'measurement') ++this.measurementWaits
     if (!before && this.blocked) ++this.pauses
     if (before && !this.blocked) ++this.resumptions
     return this.blocked
   }
 
   stats() {return {blocked: this.blocked, reason: this.reason, planningWaits: this.planningWaits,
+    measurementWaits: this.measurementWaits,
     pauses: this.pauses, resumptions: this.resumptions}}
 }
 

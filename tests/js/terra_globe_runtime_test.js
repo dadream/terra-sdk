@@ -1477,6 +1477,37 @@ async function testUnpricedTerrainWindow() {
   } finally {await runtime.finishTerrainPreparation(); runtime.destroy()}
 }
 
+async function testUnfundedConservativeDemand() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  try {
+    let requests = 0
+    renderer.refineImageryDemand = () => {++requests; return true}
+    const demand = {sequence: runtime.lastFrame.sequence, bytes: runtime.resourceLedger.maximumBytes,
+      keep: [], refinable: true}
+    renderer.terrainRefinementDemand = () => demand
+    const preferred = runtime.terrainCapacity.bytes, budget = runtime.terrainUpdateBudget()
+    assert.strictEqual(runtime.terrainDemand.reason, 'measurement')
+    assert.strictEqual(budget.maximumChangeCount, 0)
+    assert.strictEqual(budget.coarseningOnly, false,
+      'An unverified imagery overestimate discarded terrain refinement dependencies')
+    assert(requests > 0, 'Unfunded conservative demand never requested tighter measurement')
+    assert.strictEqual(runtime.recoverSharedCapacity({sequence: demand.sequence, keys: ['tile'], shortfallBytes: 3000}), false,
+      'Starting measurement consumed the producer refusal before actual recovery')
+    assert.strictEqual(runtime.terrainCapacity.bytes, preferred,
+      'Imagery pressure reduced terrain precision before checking a refinable bound')
+    assert(!runtime.meshRecovery)
+    demand.refinable = false
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true,
+      'Genuine capacity pressure was hidden after exact measurement')
+    assert.strictEqual(runtime.terrainDemand.reason, 'capacity')
+    demand.bytes = 0
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false)
+    assert.strictEqual(runtime.terrainDemand.reason, null)
+  } finally {runtime.destroy()}
+}
+
 async function testHeightCapacityParking() {
   const abi = new FakeAbi(); abi.getRequests = () => []
   const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
@@ -2213,6 +2244,7 @@ async function main() {
   await testTerrainPrecisionWakeup()
   await testTerrainDemandBackpressure()
   await testUnpricedTerrainWindow()
+  await testUnfundedConservativeDemand()
   await testCandidateReplacement()
   await testSameViewCandidateProgress()
   await testPreparationModelProgress()
