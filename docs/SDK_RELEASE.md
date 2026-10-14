@@ -1,5 +1,55 @@
 # Terra SDK Release Guide
 
+## Reserve the current imagery continuation (2026-10-15)
+
+Terrain refinement previously relied on a feasibility quote which did not own
+the space it promised to images. Complete current-camera image demand now obtains
+credit before topology resumes. Existing share credit transfers into the demand
+owner; actual complete groups transfer it into image/UV destinations and their
+serial production workspace. Coarse coverage may use that same lane before final
+leaves, and an unchanged plan cannot reserve its outputs twice.
+Admitted cached/newly completed targets remain protected until demand changes;
+quote validation includes both camera and source generation.
+
+The renderer adapter contract adds `reserveImageryDemand`. Stale/incomplete
+plans cannot fund topology. Camera/source/Worker changes, pause, mode changes and
+context loss release only unspent forecast credit; active producers retain their
+own cancellation/upload receipts. `textures.demandReservation` exposes bytes,
+grants and high-water bytes. Browser ownership checks include those bytes.
+
+Deterministic tests cover one-byte-short atomic refusal, no duplicate share
+charge, competing-terrain refusal, complete-group credit transfer, source-change
+receipts, failed targets, pause and root-to-four-leaf coverage progress at exact
+capacity. Evidence: `viewer_verify_output/demand_reservation_20261015/`.
+This is current-cut continuation admission, not a full unseen-surface/height/UV
+working-set planner or industrial acceptance. Resource budgets, precision,
+deadlines and ABI31/Worker33 remain unchanged; package size remains advisory.
+
+Final CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/minified contracts, release packaging, Web282/282 and planar26/26 pass
+with zero compiler warnings. All six navigation endpoints meet1.25px, sampled
+blank/missing counts are zero, and both roam endpoints restore8MiB and target
+terrain precision. Every endpoint has zero unused demand bytes; cumulative
+grants confirm the reservation path runs, with peaks40,107,880B normal and
+44,739,072B under faults. Independent payload accounting stays below92,274,688B;
+the fixed replay's Wasm heap stays at23,068,672B after warmup.
+
+Against the preceding deployment, normal/fault oblique preparation decreases
+from18.493/19.543s to13.625/15.001s; settlement decreases from5.752/9.276s to
+5.155/8.205s. Rapid zoom reaches usable imagery in1,040ms versus1,326ms.
+These individual offline runs are not a universal performance improvement:
+normal roam settlement rises from1.428s to2.927s; fault oblique terrain error
+worsens from0.006268 to0.009323 and capacity reductions rise from2 to7. Normal
+oblique error is0.006616 with one reduction. Both remain above0.001860.
+Owning an image cut prevents credit stealing but does not choose a jointly
+affordable successor terrain/image cut; that remains the next architectural
+requirement, rather than relaxing budgets or claiming industrial sign-off.
+Web replay is153.172s; core776,663B is advisory, Wasm319,731B/hash unchanged.
+
+The earlier browser package was interrupted after final quote-generation checks
+changed its source. Its evidence is retained in`web_interrupted_quote_version/`;
+only the final package/source identity proof and completed run count as acceptance.
+
 ## Verify conservative imagery cost under shared pressure (2026-10-15)
 
 An imagery cut can meet its own SSE target and still overprice the shared working

@@ -1081,6 +1081,7 @@
       runtime.renderer.indices.bytes +
       resources.textures.bytes + resources.textures.reservedBytes +
       (resources.textures.resourceShare ? resources.textures.resourceShare.unusedBytes : 0) +
+      resources.textures.demandReservation.bytes +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
       resources.performance.partitionCpuBytes +
       // Independently reconcile the optional command payload with its lease.

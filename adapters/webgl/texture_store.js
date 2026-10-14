@@ -8,6 +8,7 @@ const {
 } = require('../../sdk/js/core/terra_globe_common')
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const {ResourceShare} = require('../../sdk/js/resources/resource_share')
+const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
 const { availableImageryCut } = require('../../sdk/js/imagery/imagery_availability')
 const { ImageryPyramid } = require('../../sdk/js/imagery/terra_imagery_pyramid')
 const {imageryCapacity, MAXIMUM_IMAGERY_RESOURCES} = require('../../sdk/js/imagery/imagery_capacity')
@@ -114,18 +115,22 @@ class TextureStore {
     this.onDiagnostic = options.onDiagnostic || (() => {})
     this.scheduler = new RequestScheduler(options.maximumConcurrent || 3)
     this.protectedKeys = new Set()
+    this.demandKeys = new Set()
     this.cache = new ResourceCache({
       ledger: renderer.resourceLedger, owner: 'imagery-decoded-and-gpu',
       maximumEntries: options.maximumEntries || MAXIMUM_IMAGERY_RESOURCES,
       maximumBytes: options.maximumBytes || 32 * 1024 * 1024,
       dispose: (asset) => this.disposeAsset(asset),
-      canEvict: (key) => !this.protectedKeys.has(key)
+      canEvict: (key) => !this.protectedKeys.has(key) && !this.demandKeys.has(key)
     })
     this.requestedMaximumBytes = this.cache.maximumBytes
     this.resourceShare = options.maximumShareBytes === undefined ? null : new ResourceShare(
       renderer.resourceLedger, 'imagery-share', this.requestedMaximumBytes, options.maximumShareBytes)
     if (this.resourceShare) this.cache.maximumBytes = this.requestedMaximumBytes = this.resourceShare.bytes
     this.grantsBeforeImagesReady = 0
+    this.demandCredit = new ResourceWorkspace('imagery-demand')
+    this.demandGrants = 0
+    this.demandHighWaterBytes = 0
     this.requestedMaximumEntries = this.cache.maximumEntries
     this.maximumRetries = Number.isInteger(options.maximumRetries)
       ? clamp(options.maximumRetries, 0, 3)
@@ -210,8 +215,36 @@ class TextureStore {
     const workspace = missing ? Math.max(0, this.minimumWorkspaceBytes() -
       (this.workspace ? this.workspace.bytes : 0)) : 0
     const granted = this.resourceShare ? this.resourceShare.workspace.availableBytes : 0
-    return {bytes: Math.max(0, missing * Math.ceil(this.estimatedTileBytes) + workspace - granted), keep}
+    const requiredBytes = missing * Math.ceil(this.estimatedTileBytes) + workspace
+    return {bytes: Math.max(0, requiredBytes - granted - this.demandCredit.availableBytes), requiredBytes, keep, targets}
   }
+
+  reserveDemand(demand) {
+    // Convert a feasible complete plan into owned continuation credit before
+    // unrelated terrain producers can consume it. Existing share grants move,
+    // rather than count twice; actual groups consume this credit atomically.
+    this.demandCredit.trim(demand.requiredBytes)
+    const growth = Math.max(0, demand.requiredBytes - this.demandCredit.availableBytes)
+    if (growth) {
+      const reserve = funding => this.cache.ledger.reserve('imagery-demand', growth, [], demand.keep, funding)
+      const credit = this.resourceShare ? this.resourceShare.fund(reserve) : reserve([])
+      if (!credit) return false
+      this.demandCredit.accept(credit)
+      ++this.demandGrants
+      this.demandHighWaterBytes = Math.max(this.demandHighWaterBytes, this.demandCredit.bytes)
+    }
+    this.protectDemand(demand.targets)
+    return true
+  }
+
+  protectDemand(keys) {
+    if (keys.size === this.demandKeys.size && Array.from(keys).every(key => this.demandKeys.has(key))) return
+    this.demandKeys = new Set(keys)
+    this.protectionRevision = (this.protectionRevision || 0) + 1
+    this.cache.ledger.available()
+  }
+
+  releaseDemand() { this.demandCredit.trim(); this.protectDemand(new Set()) }
 
   setPreferredBytes(bytes) {
     if (this.resourceShare) {
@@ -228,7 +261,10 @@ class TextureStore {
     this.cache.evict()
   }
 
-  fundShare(reserve) { return this.resourceShare ? this.resourceShare.fund(reserve) : reserve([]) }
+  fundShare(reserve) {
+    return this.demandCredit.fund(0, demand => this.resourceShare
+      ? this.resourceShare.fund(share => reserve(demand.concat(share))) : reserve(demand))
+  }
 
   withdrawShare(pressure = false) {
     if (!this.resourceShare) return false
@@ -533,6 +569,9 @@ class TextureStore {
 
   advance() {
     if (this.disposed || this.scheduler.paused) return
+    const demand = this.resourceDemand()
+    this.demandCredit.trim(demand.requiredBytes)
+    this.protectDemand(new Set(Array.from(this.demandKeys).filter(key => demand.targets.has(key))))
     const previous = this.availableKeys
     this.recomputeAvailability()
     this.refreshProtection()
@@ -884,6 +923,7 @@ class TextureStore {
 
   setPaused(paused) {
     if (paused) {
+      this.releaseDemand()
       this.withdrawShare()
       this.scheduler.pause()
       if (this.advanceTimer) clearTimeout(this.advanceTimer)
@@ -906,6 +946,7 @@ class TextureStore {
   }
 
   clear() {
+    this.releaseDemand()
     this.withdrawShare()
     const maximumConcurrent = this.scheduler.maximumConcurrent
     const previousScheduler = this.scheduler
@@ -1017,6 +1058,8 @@ class TextureStore {
       capacityPlan: this.capacityPlan(),
       resourceShare: this.resourceShare ? Object.assign(this.resourceShare.stats(),
         {grantsBeforeImagesReady: this.grantsBeforeImagesReady}) : null,
+      demandReservation: {bytes: this.demandCredit.bytes, grants: this.demandGrants,
+        highWaterBytes: this.demandHighWaterBytes, targets: this.demandKeys.size},
       targetCapacity: this.targetCapacity(),
       transitionCapacity: this.transitionCapacity(),
       transitionGroups: this.transitionGroupParents.size,

@@ -271,6 +271,7 @@ async function main() {
             return credit && {credit, valid: () => true, release() {}}
           },
           terrainRefinementDemand() { return {sequence: this.current ? this.current.sequence : 0, bytes: 0, keep: []} },
+          reserveImageryDemand() { return true },
           setMeshFrame(frame, draws, resources, indices, updateState, imageryPlan, measurements, presentation) {
             this.current = Object.assign({}, frame, presentation && presentation.camera)
             this.frames.push({ frame: this.current, selectionFrame: frame, draws, resources, presentation, updateState })

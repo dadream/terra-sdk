@@ -89,7 +89,20 @@ async function main() {
       renderer.cameraVersion = 2
       renderer.current.imageryPlan.quality.refinableMeasurementCount = 0
       assert.strictEqual(demand().refinable, false)
+      const reserve = quote => TerraWebGlRenderer.prototype.reserveImageryDemand.call(renderer, quote)
+      assert.strictEqual(reserve({...demand(), sequence: 0}), false, 'Old terrain acquired current-view credit')
+      assert.strictEqual(reserve({...demand(), cameraVersion: 1}), false, 'Old camera quote acquired new-view credit')
+      assert.strictEqual(reserve({...demand(), sourceGeneration: -1}), false, 'Old source quote acquired new-source credit')
+      assert(reserve(demand()))
+      assert.strictEqual(store.demandCredit.bytes, 140)
+      assert.strictEqual(store.resourceShare.workspace.availableBytes, 0)
+      assert.strictEqual(demand().bytes, 0)
       renderer.plannedCameraVersion = 1
+      assert.strictEqual(reserve({...quote, sequence: 1}), false, 'Old camera acquired demand credit')
+      store.releaseDemand()
+      // The old share's credit was transferred and then retired, not restored
+      // as another grant when the camera stopped needing it.
+      assert(store.resourceShare.grow(30))
       assert.strictEqual(demand(), null, 'Old-view targets authorized terrain refinement')
       renderer.plannedCameraVersion = 2; renderer.current.imageryPlan.quality.planningComplete = false
       assert.strictEqual(demand(), null, 'Incomplete target planning authorized terrain refinement')

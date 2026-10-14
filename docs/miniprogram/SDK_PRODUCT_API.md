@@ -250,6 +250,12 @@ waits; `measurementWaits` counts entries into measurement waits, and
 `renderer.quality.refinableMeasurementCount` counts mesh measurements that can
 still tighten whole-block bounds; it is not a missing-image count.
 Eligibility is not download completion or a guarantee of final target precision.
+For a complete current plan, eligibility also requires an owned imagery
+continuation reservation. `renderer.textures.demandReservation` reports unspent
+`bytes`, cumulative `grants`, `highWaterBytes` and protected `targets`. These are forecast credits,
+separate from decoded/GPU residency; actual groups transfer them into their
+production owners. Changing the view or pausing releases unused credit, while
+active producers keep their own receipt lifetimes.
 `renderer.transition.localReplacement` separately reports dependency-group preparation,
 group count and locally submitted groups while that complete-frame receipt is pending.
 Shared boundary changes commit together; independent ready regions can advance and

@@ -164,6 +164,7 @@ class FakeAbi {
 }
 
 class FakeRenderer {
+  reserveImageryDemand() { return true }
   terrainRefinementDemand() { return {sequence: this.frames.length ? this.frames[this.frames.length - 1].frame.sequence : 0,
     bytes: 0, keep: []} }
   candidateCanYield() { return true }
@@ -1129,7 +1130,7 @@ async function testResourceContract() {
     assert(abi.destroyed && renderer.destroyed, 'Rejected resource adapter leaked runtime owners')
     assert.strictEqual(abi.loadedManifest, null, 'Incomplete adapter was started')
   }
-  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs', 'terrainRefinementDemand']) {
+  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs', 'terrainRefinementDemand', 'reserveImageryDemand']) {
     let renderer
     await assert.rejects(createRuntime({abi: new FakeAbi(), rendererFactory(node, options) {
       renderer = new FakeRenderer(options); renderer[name] = undefined; return renderer
@@ -1505,6 +1506,11 @@ async function testUnfundedConservativeDemand() {
     demand.bytes = 0
     assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false)
     assert.strictEqual(runtime.terrainDemand.reason, null)
+    renderer.reserveImageryDemand = () => false
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true,
+      'A feasibility check resumed terrain without a committed imagery reservation')
+    renderer.reserveImageryDemand = () => true
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false)
   } finally {runtime.destroy()}
 }
 

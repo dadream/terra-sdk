@@ -67,6 +67,7 @@ async function main() {
     await require('./encoded_input_stages_test')()
     await require('./imagery_share_progress_contract')(makeStore, tile, gpu, tick)
     require('./imagery_share_pressure_contract')(makeStore)
+    require('./imagery_demand_reservation_contract')(makeStore)
     // Growth is a funded response to a complete, capacity-limited plan. It
     // must not repeatedly grow from a stale plan or while a terrain group owns
     // preparation, and a smaller application ceiling still wins.

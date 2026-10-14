@@ -508,7 +508,7 @@ class TerraGlobeRuntime {
     this.renderer = rendererFactory(this.canvas, rendererOptions)
     const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render', 'advanceResources',
       'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs',
-      'terrainRefinementDemand', 'stats', 'destroy']
+      'terrainRefinementDemand', 'reserveImageryDemand', 'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
       `Terra renderer is missing ${name}`))
@@ -1786,7 +1786,8 @@ class TerraGlobeRuntime {
 
   updateTerrainDemand() {
     const blocked = this.terrainDemand.update(this.terrainDemandView(),
-      this.renderer ? this.renderer.terrainRefinementDemand() : null)
+      this.renderer ? this.renderer.terrainRefinementDemand() : null,
+      demand => this.renderer.reserveImageryDemand(demand))
     if (this.terrainDemand.reason === 'measurement') this.renderer.refineImageryDemand()
     return blocked
   }

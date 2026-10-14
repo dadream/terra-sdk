@@ -1,5 +1,35 @@
 # Terra SDK Architecture
 
+## Own the imagery continuation before terrain grows (2026-10-15)
+
+The current-camera terrain gate now requires both feasibility and committed
+imagery credit. Previously its read-only quote could pass and then lose the
+same space to another terrain producer before the image group started. The
+renderer adapter supplies `reserveImageryDemand`; only a complete plan matching
+the selected sequence/current camera can acquire the reservation.
+
+`TextureStore` uses the existing `ResourceWorkspace` as `imagery-demand`, pricing
+missing root/target destinations and one serial input lane. Existing unused
+imagery-share grants transfer into this owner, rather than being counted twice
+or revoked by a later mesh-preparation attempt. Actual image/UV group admission
+transfers the reservation atomically into its real destinations and workspace.
+Rejected groups keep the offer. Root/intermediate coverage can use the same
+credit; it is not fenced off exclusively for final leaf downloads.
+Cached and subsequently completed targets stay protected by the admitted demand;
+otherwise another producer could still reclaim the residency used in its quote.
+Camera/source generations accompany the quote as well as the terrain sequence.
+
+New cameras, source/Worker replacement, mode changes, pause and context loss
+return unused credit. In-flight inputs, uploads and displayed assets retain their
+own receipt lifetimes. Target completion/failure trims only the obsolete unspent
+forecast. Diagnostics expose current bytes, grant count and peak reserved bytes;
+browser accounting reconciles that owner separately from production residency.
+
+This closes the check-to-production gap for an already priced image cut. It does
+not price an unseen successor surface or reserve all future height/UV metadata;
+those remain part of full working-set planning. No resource limit, precision,
+deadline, native ABI or Worker protocol changes.
+
 ## Tighten uncertain imagery cost before terrain recovery (2026-10-15)
 
 The shared working-set check now distinguishes an unaffordable conservative

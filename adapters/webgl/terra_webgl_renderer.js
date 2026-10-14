@@ -292,6 +292,7 @@ class TerraWebGlRenderer {
     invariant(mode === 'texture' || mode === 'height',
       'Renderer mode is unsupported')
     this.mode = mode
+    this.textures.releaseDemand()
     this.partitionPublication.clear()
     this.requestRender()
   }
@@ -1312,7 +1313,8 @@ class TerraWebGlRenderer {
     // A provisional or old-view cut cannot price the new view's demand.
     if (!quality || !quality.planningComplete || quality.cameraCurrent === false ||
         this.plannedCameraVersion !== this.cameraVersion) return null
-    return Object.assign({sequence: this.current.frame.sequence,
+    return Object.assign({sequence: this.current.frame.sequence, cameraVersion: this.cameraVersion,
+      sourceGeneration: this.textures.generation,
       refinable: quality.refinableMeasurementCount > 0}, this.textures.resourceDemand())
   }
 
@@ -1322,6 +1324,15 @@ class TerraWebGlRenderer {
     if (this.options.onImageryPlanningChange) this.options.onImageryPlanningChange()
     this.requestRender()
     return true
+  }
+
+  reserveImageryDemand(demand) {
+    if (this.mode !== 'texture') { this.textures.releaseDemand(); return true }
+    const quality = this.current && this.current.imageryPlan && this.current.imageryPlan.quality
+    if (!quality || !quality.planningComplete || quality.cameraCurrent === false ||
+        this.plannedCameraVersion !== this.cameraVersion || this.current.frame.sequence !== demand.sequence ||
+        demand.cameraVersion !== this.cameraVersion || demand.sourceGeneration !== this.textures.generation) return false
+    return this.textures.reserveDemand(demand)
   }
 
   setImageryPlan(sequence, plan, measurements) {
@@ -1348,6 +1359,7 @@ class TerraWebGlRenderer {
   }
 
   resetWorker() {
+    this.textures.releaseDemand()
     this.refineImageryCamera = null
     this.heldCandidate = null
     this.clearReplacement()
@@ -1473,7 +1485,7 @@ class TerraWebGlRenderer {
     for(const id of knownMeasurements.keys()) if(!currentIds.has(id)) knownMeasurements.delete(id)
     // Model identity owns geometry/visibility invalidation. Only a changed
     // projection or eye position invalidates the displayed camera epoch.
-    if (!sameCamera) this.cameraVersion += 1
+    if (!sameCamera) { this.textures.releaseDemand(); this.cameraVersion += 1 }
     this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState,
       imageryPlan: retainPlan ? previous.imageryPlan : undefined, planningSignature,
       replacementPlan, workerMeasurements: knownMeasurements,
@@ -1501,6 +1513,7 @@ class TerraWebGlRenderer {
   setCameraFrame(snapshot) {
     invariant(this.current && snapshot && snapshot.cameraPosition &&
       snapshot.projectionView, 'Renderer camera snapshot is incomplete')
+    this.textures.releaseDemand()
     this.cameraVersion += 1
     this.partitionPublication.clear()
     this.current.selectionCurrent = false
@@ -1998,6 +2011,7 @@ class TerraWebGlRenderer {
     }
     if (this.contextLost) return
     this.contextLost = true
+    this.textures.releaseDemand()
     this.cancelResourcesCallback()
     this.surfaceCommands.clear()
     if (this.visibility) this.visibility.destroy(true)

@@ -1,6 +1,6 @@
 // Future imagery destinations constrain speculative terrain growth, not the
-// quality target or an admitted publication. Feasibility spends no credit;
-// every real producer still obtains its own grant.
+// quality target or an admitted publication. A complete affordable quote is
+// admitted before reopening topology; image producers consume its owned credit.
 class TerrainDemand {
   constructor(ledger) {
     this.ledger = ledger
@@ -18,7 +18,7 @@ class TerrainDemand {
     return () => {if (this.pending === pending) this.pending = null}
   }
 
-  update(view, demand) {
+  update(view, demand, admit) {
     const before = this.blocked
     const reason = this.reason
     // A new camera/source must be able to select its first surface. Within the
@@ -34,7 +34,7 @@ class TerrainDemand {
     if (expected && (!demand || !(demand.sequence >= expected.sequence))) {
       if (this.reason !== 'capacity') this.reason = 'planning'
     }
-    else if (demand) this.reason = this.ledger.canReserve(demand.bytes, [], demand.keep)
+    else if (demand) this.reason = this.ledger.canReserve(demand.bytes, [], demand.keep) && (!admit || admit(demand))
       ? null : demand.refinable ? 'measurement' : 'capacity'
     else if (!expected && this.reason === 'planning') this.reason = null
     this.blocked = this.reason !== null
