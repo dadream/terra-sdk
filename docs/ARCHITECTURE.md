@@ -4761,6 +4761,29 @@ resources are closed, the manual service stays running, and server 49 is unchang
 Image/GPU residency, retirement ownership, quality allocation and full P0–P4
 acceptance remain open.
 
+### Fetch header and body stage ownership (2026-10-14)
+
+The current `EncodedTextureStore` starts Fetch only after its existing request
+slot, GPU/UV destinations and shared serial continuation workspace are funded.
+Waiting for headers borrows zero payload bytes. A response then joins the
+portable `ResourceWaitQueue` and must acquire the full bounded input/assembly
+loan before the first stream read. Workspace/global capacity changes wake the
+FIFO; a refusal neither polls nor bypasses its head. Other image adapters retain
+eager input ownership because their opaque image loader combines I/O and decode.
+
+The body queue adds no network slots or payload allowance. Running reads,
+decoded images and GPU uploads keep their existing ownership through actual
+receipts. Cancellation removes queued bodies and cancels the unread Response;
+retirement releases only unused workspace. The 15s network budget counts headers
+and body I/O together, excluding local resource waiting. `waitingBodies` reports
+local backpressure. Browser transport buffers and GPU driver memory are outside
+the explicit SDK payload ledger; bounded requests are not a process-memory cap.
+
+This supersedes historical entries below that reserve an input envelope before
+waiting for Fetch headers. The global and per-stage limits, full-group admission,
+image precision and ABI contracts remain unchanged. See `SDK_RELEASE.md` for
+current validation and `SDK_PRODUCTIZATION_PLAN.md` for remaining scenario work.
+
 ### Browser encoded imagery residency (ABI 20 unchanged)
 
 For fixed-size globe tiles, the browser facade injects

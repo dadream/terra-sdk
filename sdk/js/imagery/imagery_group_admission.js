@@ -15,7 +15,7 @@ class ImageryGroupAdmission {
       missing = missing || !entry
       requests.push([key, entry ? entry.byteSize : bytes])
     }
-    if (!requests.length && !outputs) return true
+    if (!requests.length && !outputs && !workspace) return true
     const producerBytes = workspace ? Math.max(0, workspaceBytes - workspace.bytes) : 0
     if (!missing && !producerBytes && !outputs) return true
     const outputBytes = outputs ? outputs.bytes : 0

@@ -1,7 +1,20 @@
 const { ProducedTextureStore } = require('../webgl/produced_texture_store')
+const { ResourceWaitQueue } = require('../../sdk/js/resources/resource_wait_queue')
+const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 
 // Fetch keeps bounded encoded inputs; one decoder feeds the shared uploader.
 class EncodedTextureStore extends ProducedTextureStore {
+  constructor(renderer, options) {
+    super(renderer, options)
+    this.inputQueue = new ResourceWaitQueue()
+    this.releaseInputListener = renderer.resourceLedger.subscribe(() => this.inputQueue.wake())
+  }
+
+  // Fetch headers occupy a bounded scheduler slot and a funded destination,
+  // while bodies borrow the shared serial continuation only before reading.
+  initialInputBytes() { return 0 }
+  inputCapacityChanged() { if (this.inputQueue) this.inputQueue.wake() }
+
   configureDimensions() {
     const descriptor = this.renderer.options.textureDescriptor
     this.tileSize = Number(descriptor && descriptor.tile_size) || 256
@@ -25,15 +38,41 @@ class EncodedTextureStore extends ProducedTextureStore {
   requestAsset(url, reservation) {
     const {tileSize, encodedLimit} = this
     const controller = new AbortController()
-    let timedOut = false
-    const timer = setTimeout(() => { timedOut = true; controller.abort() }, 15000)
+    let timedOut = false, waiting = null, timer = null, remainingMs = 15000, startedAt = 0
+    const stopTimer = () => {
+      if (timer !== null) {
+        remainingMs = Math.max(0, remainingMs - (monotonicNow() - startedAt))
+        clearTimeout(timer); timer = null
+      }
+    }
+    const abort = () => { stopTimer(); controller.abort(); if (waiting) waiting.cancel() }
+    const startTimer = () => {
+      startedAt = monotonicNow()
+      timer = setTimeout(() => { timedOut = true; abort() }, remainingMs)
+    }
+    startTimer()
     const request = typeof this.renderer.options.fetchTextures === 'function' ? this.renderer.options.fetchTextures : fetch
     const promise = Promise.resolve().then(() => request(url, {signal: controller.signal})).then(async response => {
+      stopTimer()
       if (!response.ok) {
         if (response.body) await response.body.cancel().catch(() => {})
         throw Object.assign(new Error(`Texture returned HTTP ${response.status}`), {status: response.status})
       }
       if (!response.body || typeof response.body.getReader !== 'function') throw new Error('Texture response requires a readable body')
+      // A response has not become SDK-owned image bytes yet. Do not pull the
+      // stream until the complete bounded body/assembly envelope is acquired.
+      try {
+        if (controller.signal.aborted) throw new Error('Texture request cancelled')
+        waiting = this.inputQueue.wait(() => this.startInput(reservation.input))
+        await waiting.promise
+        waiting = null
+        if (controller.signal.aborted) throw new Error('Texture request cancelled')
+        // Waiting for SDK credit is local backpressure, not a network timeout.
+        startTimer()
+      } catch (error) {
+        await response.body.cancel().catch(() => {})
+        throw error
+      }
       const reader = response.body.getReader(), chunks = []
       let size = 0, complete = false
       try {
@@ -58,8 +97,8 @@ class EncodedTextureStore extends ProducedTextureStore {
     }).catch(error => {
       if (timedOut) throw new Error('Texture image request timed out')
       throw error
-    }).finally(() => clearTimeout(timer))
-    return {promise, abort: () => controller.abort()}
+    }).finally(stopTimer)
+    return {promise, abort}
   }
 
   prepareAsset(key, entry) {
@@ -91,6 +130,15 @@ class EncodedTextureStore extends ProducedTextureStore {
       }
     })
     return false
+  }
+
+  destroy() {
+    super.destroy()
+    this.releaseInputListener()
+  }
+
+  stats() {
+    return Object.assign(super.stats(), {waitingBodies: this.inputQueue.pending.length})
   }
 }
 

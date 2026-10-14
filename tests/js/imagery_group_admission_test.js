@@ -2,6 +2,7 @@ const assert = require('assert')
 const { ImageryGroupAdmission } = require('../../sdk/js/imagery/imagery_group_admission')
 const { ResourceCache } = require('../../sdk/js/resources/resource_cache')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const { ResourceWorkspace } = require('../../sdk/js/resources/resource_workspace')
 
 const ledger = new ResourceLedger(100), disposed = []
 const cache = new ResourceCache({ledger, maximumBytes: 80, maximumEntries: 8,
@@ -43,5 +44,19 @@ assert.strictEqual(groups.pending.size, 0)
 assert(groups.admit(new Map([['terminal', {}]]), 80, new Set(['terminal'])))
 assert.strictEqual(cache.reservedBytes, 0)
 cache.clear()
+assert.strictEqual(ledger.bytes, 0)
+// A header already owns its destination. Its body stage can need additional
+// producer workspace even though it requests no new GPU images or UV outputs.
+const workspace = new ResourceWorkspace('imagery-production')
+assert.strictEqual(groups.admit(new Map(), 20, new Set(), workspace, 101), false,
+  'An empty destination group bypassed the shared workspace limit')
+assert.strictEqual(ledger.bytes, 0)
+assert(groups.admit(new Map(), 20, new Set(), workspace, 100))
+assert.strictEqual(workspace.availableBytes, 100)
+assert.strictEqual(ledger.bytes, 100)
+const body = workspace.take(40)
+workspace.retire()
+assert.strictEqual(ledger.bytes, 40, 'Retirement refunded an active body loan')
+body.release()
 assert.strictEqual(ledger.bytes, 0)
 console.log('Atomic imagery destination groups, resident reuse and producer-owned cancellation passed')

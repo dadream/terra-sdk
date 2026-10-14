@@ -27,6 +27,65 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Separate Fetch header latency from funded body production (2026-10-14)
+
+The bounded diagnostic replay of `66eacd1` measured about 189 ms from request to
+complete body, 4 ms decoding, 9 ms from decode to upload and 31 ms for the GPU
+receipt. Requests previously held their full input envelope while waiting for
+headers, restricting network overlap to about two body reservations. The replay
+images contain 4,216 bytes; that fixture size cannot replace the unknown provider's
+worst-case body and assembly allowance.
+
+Fetch now uses the existing bounded scheduler slots with funded GPU/UV destinations
+and one paid serial continuation workspace. After headers arrive, a cancellable
+FIFO acquires the full body/assembly envelope before any stream read. Only actual
+capacity changes wake a refused acquisition. The 256px input 2 MiB, pipeline 2.5 MiB
+and decoded-overlap 512 KiB limits, network slot count and global ledger stay
+unchanged. Content-Length is not trusted as final cost. Local credit waiting
+pauses the network timer; headers and body I/O share the original 15s total budget.
+
+Source changes, pause and destruction cancel unread responses. Running readers,
+decoders and GPU producers retain their allocations until their actual receipts.
+The opaque Image adapter still obtains its input envelope before starting.
+`textures.waitingBodies` reports responses awaiting payload credit. The ledger
+measures explicit SDK payload ownership, not browser network buffers or driver
+residency; those buffers must not be described as covered by the same byte limit.
+The existing scheduler bound and cancellation limit pending responses.
+
+A deterministic delayed-header case fails on the previous compressed package:
+only two of three network slots start. The new implementation starts all three,
+but only two bodies can read after headers arrive; the remaining response waits
+and cancels on source replacement. Tests also cover late reader receipts, timer
+cleanup, bounded backlog during GPU stalls and non-polling FIFO progress. An
+empty-destination admission must still pay for requested workspace growth; its
+previous early success path could falsely report funded production.
+
+Evidence is under `viewer_verify_output/imagery_pipeline_20261014/`. This change
+removes the inappropriate dependency between header latency and payload credit.
+It does not establish industrial latency, live-provider continuity or complete
+P0–P4 acceptance.
+
+Final baseline, 29 native SDK checks, install consumers, Wasm/Worker, source and
+compressed contracts and the complete release gate passed without compiler
+warnings; Web 254/254 and planar 26/26. Ordinary and network flight/oblique/roam had no sampled
+blank or missing coverage and met the original 1.25px imagery target. Oblique and
+roam terrain remain budget-limited. Weak-network oblique prepared in 17.577s and
+settled in 13.491s at 1.247623px. All four grants preceded image readiness; final
+ownership was 87,271,380 of 92,274,688 bytes.
+
+The separate diagnostic before/after replays settled in 18.848/13.224s. Both had
+2 MiB input and 2.25 MiB pipeline peaks, but different moving terrain worksets. These
+aggregate times do not isolate a causal performance gain. The deterministic
+contract proves that header latency no longer monopolizes body credit.
+
+Rapid zoom recovered in 546ms, level8→2. All three lap peaks across 24 heap samples
+were 27,918,336 bytes. Network replay recorded 45 transient 503s, 41 successful retries
+and 550 reordered deliveries; teardown left zero active requests/timers. Query
+continuation returned all 3,068,984 bytes. Core 628,589 bytes is advisory; Wasm 209,225,
+ABI 25 and Worker v28 are unchanged. Deployment is local 18766 only. Large terrain
+groups, industrial latency, live-provider long trajectories, walking and final
+platform acceptance remain open.
+
 ## Plan funded image targets independently of completed images (2026-10-14)
 
 In the `5dc17ae` weak-network oblique replay, current-view planning completed at

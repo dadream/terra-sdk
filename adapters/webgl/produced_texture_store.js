@@ -33,6 +33,8 @@ class ProducedTextureStore extends TextureStore {
   }
 
   minimumWorkspaceBytes() { return this.inputEnvelopeBytes }
+  initialInputBytes() { return this.inputEnvelopeBytes }
+  inputCapacityChanged() {}
 
   // Steady targets retain a serial workspace inside their local budget. Only
   // complete production groups may borrow this bounded replacement peak from
@@ -68,7 +70,10 @@ class ProducedTextureStore extends TextureStore {
 
   admitGroup(children, workspaceBytes = this.minimumWorkspaceBytes(), outputs = null) {
     if (!this.workspace) {
-      this.workspace = new ResourceWorkspace('imagery-production', () => this.updatePipelineLimit())
+      this.workspace = new ResourceWorkspace('imagery-production', () => {
+        this.updatePipelineLimit()
+        this.inputCapacityChanged()
+      })
       this.workspaces.add(this.workspace)
     }
     const growth = Math.max(0, workspaceBytes - this.workspace.bytes)
@@ -104,7 +109,7 @@ class ProducedTextureStore extends TextureStore {
   }
 
   reserveRequest(key) {
-    const size = this.inputEnvelopeBytes
+    const size = this.initialInputBytes()
     if (this.inputBytes + size > this.maximumInputBytes) {
       this.inputBlocked.add(key)
       return null
@@ -114,16 +119,17 @@ class ProducedTextureStore extends TextureStore {
       return null
     }
     if (this.cache.has(key) || this.failed.has(key)) return null
-    // A new request may overlap existing inputs only if one decoder can still
-    // progress. Failure to grow leaves the admitted serial path available.
-    const needed = (this.workspace ? this.workspace.bytes - this.workspace.availableBytes : 0) + size +
-      (this.inputJobs ? this.decodeOverlapBytes : 0)
+    // Payload-producing requests need room for decoder progress. Header-only
+    // requests retain one shared serial continuation before their body stage.
+    const needed = size ? Math.max(this.minimumWorkspaceBytes(),
+      (this.workspace ? this.workspace.bytes - this.workspace.availableBytes : 0) + size +
+      (this.inputJobs ? this.decodeOverlapBytes : 0)) : this.minimumWorkspaceBytes()
     if (needed > this.maximumPipelineBytes) {
       this.inputBlocked.add(key)
       return null
     }
-    // Queueing demand owns no destinations. Once an input can start, reserve
-    // its complete sibling group and that input's workspace in one transaction.
+    // Queueing demand owns no destinations. Before starting the network job,
+    // reserve its complete sibling group and shared workspace together.
     const group = this.requestGroups.get(key) || new Map([[key, null]])
     // Roots and recovery restore an existing coverage contract. New detail
     // must fund its complete display footprint before the first network byte.
@@ -157,7 +163,14 @@ class ProducedTextureStore extends TextureStore {
     if (!this.admissionBlocked.size) this.blockedByCapacity = false
     this.inputBytes += size
     this.inputHighWaterBytes = Math.max(this.inputHighWaterBytes, this.inputBytes)
-    const input = {bytes: size, workspace, transferred: false, released: false, resize: bytes => {
+    const input = {bytes: size, workspace, started: size > 0, transferred: false, released: false,
+      begin: bytes => {
+        if (input.released || !credit.resize(bytes)) return false
+        this.inputBytes += bytes - input.bytes
+        input.bytes = bytes; input.started = true
+        this.inputHighWaterBytes = Math.max(this.inputHighWaterBytes, this.inputBytes)
+        return true
+      }, resize: bytes => {
       if (bytes === input.bytes) { credit.mark('resident'); return }
       if (!credit.resize(bytes)) throw new Error('Imagery input exceeded its production credit')
       credit.mark('resident')
@@ -185,6 +198,19 @@ class ProducedTextureStore extends TextureStore {
       return released
     }
     return reservation
+  }
+
+  startInput(input) {
+    if (input.released || input.workspace.retired || input.workspace !== this.workspace)
+      throw Object.assign(new Error('Imagery input retired'), {name: 'AbortError'})
+    if (input.started) return true
+    const size = this.inputEnvelopeBytes
+    if (this.inputBytes + size > this.maximumInputBytes) return false
+    const needed = this.workspace.bytes - this.workspace.availableBytes + size +
+      (this.inputBytes ? this.decodeOverlapBytes : 0)
+    if (needed > this.maximumPipelineBytes || !this.admitGroup(new Map(), needed)) return false
+    if (!input.begin(size)) throw new Error('Funded imagery input could not acquire its workspace')
+    return true
   }
 
   requestBlocked(key) {

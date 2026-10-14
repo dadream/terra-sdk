@@ -29,7 +29,7 @@ async function main() {
   }
   const response = () => {
     let read = false
-    return {ok: true, headers: {get: () => 'image/png'}, body: {getReader: () => ({
+    return {ok: true, headers: {get: () => 'image/png'}, body: {cancel: async () => { ++cancelledBodies }, getReader: () => ({
       read: async () => read ? {done: true} : (read = true, {done: false, value: new Uint8Array(oversized ? 65537 : bodyBytes)}),
       cancel: async () => { ++cancelledBodies }, releaseLock() {}
     })}}
@@ -63,6 +63,8 @@ async function main() {
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, key = '0/0/0/0'
   const gpu = textureByteSize(16,16)
   try {
+    await require('./resource_wait_queue_test')()
+    await require('./encoded_input_stages_test')()
     await require('./imagery_share_progress_contract')(makeStore, tile, gpu, tick)
     // Growth is a funded response to a complete, capacity-limited plan. It
     // must not repeatedly grow from a stale plan or while a terrain group owns
@@ -112,6 +114,7 @@ async function main() {
     assert.strictEqual(shared.resourceShare.stats().unusedBytes, 0)
     const sharedInput = shared.reserveRequest(key)
     assert(sharedInput)
+    assert(shared.startInput(sharedInput.input))
     shared.setSource(() => 'https://replacement.invalid', [])
     assert.strictEqual(shared.resourceShare.bytes, preferred)
     assert.strictEqual(shared.renderer.resourceLedger.bytes, 2 * gpu + shared.inputEnvelopeBytes)
@@ -137,6 +140,7 @@ async function main() {
     assert(transferring.admitGroup(new Map([[key, tile]]), 2 * transferSerial + transferDecode))
     const transferInput = transferring.reserveRequest(key)
     assert(transferInput)
+    assert(transferring.startInput(transferInput.input))
     const transferChildren = new Map(Array.from({length: 4}, (_, i) => ['next-' + i, sibling]))
     let transferOutput
     const transferOutputs = {bytes: transferSerial - 4 * gpu + 1, keep: [],
@@ -573,7 +577,8 @@ async function main() {
     assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, gpu + queuedGroup.requestBytes() + queuedGroup.encodedLimit * 2,
       'Pause failed to distinguish queued and actually running group production')
     queuedGroup.setSource(() => 'https://replacement.invalid', [])
-    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, queuedGroup.requestBytes() + queuedGroup.encodedLimit * 2)
+    assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, queuedGroup.requestBytes(),
+      'Source retirement retained unused body credit behind a header-only request')
     finishGroupFetch(); await tick(); await tick()
     assert.strictEqual(queuedGroup.renderer.resourceLedger.bytes, 0)
     queuedGroup.destroy()
@@ -608,9 +613,11 @@ async function main() {
     const started = requests
     saturated.sync(many.map(texture => ({texture})), [])
     for (let i = 0; i < 30; ++i) await tick()
-    assert.strictEqual(requests - started, 3, 'Downloads bypassed the shared body/assembly window')
-    assert.strictEqual(saturated.cache.reservations.size, 0,
-      'Backpressured input reserved destinations for wholly unstarted groups')
+    assert.strictEqual(requests - started, 11, 'Header requests did not use their bounded independent scheduler slots')
+    assert.strictEqual(saturated.cache.entries.size, 3, 'Body reads bypassed the shared input window')
+    assert.strictEqual(saturated.inputQueue.pending.length, 8)
+    assert.strictEqual(saturated.cache.reservations.size, 8,
+      'Header requests did not retain their funded destinations')
     assert.strictEqual(saturated.groupAdmission.pending.size, 0,
       'Independent queued roots consumed production credit')
     assert(saturated.inputBytes <= saturated.maximumInputBytes)
@@ -624,7 +631,7 @@ async function main() {
     await tick(); await completeDecode()
     for (let i = 0; i < 8; ++i) { saturated.processUploads(Infinity); await tick() }
     assert.strictEqual(saturated.stats().decodedBytes, 2048)
-    assert.strictEqual(requests - started, 3, 'GPU stall admitted an unbounded input backlog')
+    assert.strictEqual(requests - started, 11, 'GPU stall admitted an unbounded header backlog')
     for (let i = 0; i < 150 && many.some(tile => !saturated.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))); ++i) {
       if (uploads.length) uploads.shift().commit({id: 100+i})
       saturated.processUploads(Infinity); await tick()
@@ -636,17 +643,21 @@ async function main() {
     assert.strictEqual(saturated.cache.bytes, 16 * gpu)
     saturated.destroy(); bodyBytes = 100
 
-    // Cancellation cannot return credits until the actual fetch has ended.
+    // Cancellation cannot return a body reader's credit before its receipt.
     const late = makeStore()
-    let finishFetch
-    late.renderer.options.fetchTextures = () => new Promise(resolve => { finishFetch = () => resolve(response()) })
+    let finishRead
+    late.renderer.options.fetchTextures = async () => ({ok: true, headers: {get: () => 'image/png'},
+      body: {cancel: async () => {}, getReader: () => ({
+        read: () => new Promise(resolve => { finishRead = () => resolve({done: true}) }),
+        cancel: async () => {}, releaseLock() {}
+      })}})
     late.sync([{texture: tile}], []); await tick()
     const lateBytes = late.inputBytes, lateLedger = late.renderer.resourceLedger.bytes
     assert(lateBytes > 0)
     late.setSource(() => 'https://replacement.invalid', [])
     assert.strictEqual(late.inputBytes, lateBytes)
     assert.strictEqual(late.renderer.resourceLedger.bytes, lateLedger)
-    finishFetch(); await tick(); await tick()
+    finishRead(); await tick(); await tick()
     assert.strictEqual(late.inputBytes, 0)
     assert.strictEqual(late.renderer.resourceLedger.bytes, 0)
     late.destroy()
