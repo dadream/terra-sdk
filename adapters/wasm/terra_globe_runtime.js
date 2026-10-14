@@ -298,7 +298,10 @@ class TerraGlobeRuntime {
       deriveFrameBudget(this.options.viewport || {width: 1, height: 1}, {}, this.frameQuality))
     this.resourceLedger = new ResourceLedger(this.resourcePolicy.maximumResourceBytes)
     this.maximumImageryBytes = this.resourcePolicy.maximumImageryBytes
-    this.releaseMeshListener = this.resourceLedger.subscribe(() => this.retryMeshCapacity())
+    this.releaseMeshListener = this.resourceLedger.subscribe(() => {
+      this.retryMeshCapacity()
+      this.retryTerrainPrecision()
+    })
     this.recordCache = new ResourceCache({
       ledger: this.resourceLedger, owner: 'record-cache',
       maximumEntries: this.options.maximumRecordEntries || 256,
@@ -1738,6 +1741,7 @@ class TerraGlobeRuntime {
       if (held) this.renderer.releaseCandidate(held)
       this.refreshing = false
       this.retryMeshCapacity()
+      this.retryTerrainPrecision()
       if (this.imageryRefreshPending) this.refreshImagery()
       if (this.refreshPending) {
         this.refreshPending = false
@@ -1751,6 +1755,18 @@ class TerraGlobeRuntime {
         this.meshCapacityRevision === this.resourceLedger.availabilityRevision) return
     this.meshCapacityRevision = this.resourceLedger.availabilityRevision
     this.scheduleRefresh()
+  }
+
+  retryTerrainPrecision() {
+    if (!this.terrainCapacity || !this.canRestoreTerrainPrecision()) return
+    const before = this.terrainCapacity.bytes
+    if (this.terrainCapacity.select(this.cameraRevision) > before) this.scheduleRefresh()
+  }
+
+  canRestoreTerrainPrecision() {
+    return !this.destroyed && !this.paused && !this.workerRecovering && !this.refreshing &&
+      !this.meshCapacityBlocked && !this.meshRecovery && !this.terrainPreparation &&
+      !this.meshFrames.candidate && !this.presentingSequence && !this.pendingTerrainTarget()
   }
 
   beginTerrainPreparation(packet) {
@@ -1812,7 +1828,7 @@ class TerraGlobeRuntime {
     if (!this.terrainCapacity || this.terrainCapacity.preferred !== budget.meshBudgetBytes)
       this.terrainCapacity = new TerrainCapacity(budget.meshBudgetBytes,
         32 * (dimension + 1) * (dimension + 2) / 2 * 20, this.resourceLedger)
-    budget.meshBudgetBytes = this.terrainCapacity.select(this.cameraRevision)
+    budget.meshBudgetBytes = this.terrainCapacity.select(this.cameraRevision, this.canRestoreTerrainPrecision())
     return budget
   }
 
@@ -1981,6 +1997,7 @@ class TerraGlobeRuntime {
       if (!this.destroyed) this.diagnostic('frame_receipt_failed', { message: error.message })
     } finally {
       this.presentingSequence = null
+      this.retryTerrainPrecision()
       if (this.imageryRefreshPending) this.refreshImagery()
     }
   }

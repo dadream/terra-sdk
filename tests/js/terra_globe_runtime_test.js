@@ -1246,7 +1246,7 @@ async function testMeshCapacityCoarsening() {
   } finally {runtime.destroy()}
 }
 
-function testTerrainCapacityFeedback() {
+async function testTerrainCapacityFeedback() {
   const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
   const ledger = new ResourceLedger(1000), occupied = ledger.reserve('other-owners', 900)
@@ -1261,6 +1261,63 @@ function testTerrainCapacityFeedback() {
   assert(capacity.refuse(1000, 2))
   assert.strictEqual(capacity.bytes, 40, 'Capacity feedback lost mandatory root coverage')
   assert(!capacity.refuse(1000, 2), 'Minimum capacity advertised another productive reduction')
+
+  const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
+  const cachedLedger = new ResourceLedger(1000), display = cachedLedger.reserve('display', 300)
+  const cache = new ResourceCache({ledger: cachedLedger})
+  cache.set('old-view', {}, 600)
+  const protectedImage = cache.retain('old-view')
+  const cachedCapacity = new TerrainCapacity(200, 40, cachedLedger)
+  cachedCapacity.refuse(90, 1, 190)
+  assert.strictEqual(cachedCapacity.select(2), 160, 'Restoration spent a displayed image')
+  protectedImage()
+  assert.strictEqual(cachedCapacity.select(1), 160, 'Own refunds reopened the refused view')
+  assert.strictEqual(cachedCapacity.select(2), 200, 'Idle cache permanently prevented terrain precision recovery')
+  assert.strictEqual(cachedLedger.bytes, 900, 'Selection feasibility prematurely evicted a cache owner')
+  assert(cache.has('old-view'))
+  cache.clear(); display.release()
+
+  const remoteLedger = new ResourceLedger(1000), remote = remoteLedger.reserve('native', 900)
+  const remoteCapacity = new TerrainCapacity(200, 40, remoteLedger)
+  let refund
+  const unregister = remoteLedger.reclamation.register({revision: () => 1,
+    reclaim: needed => new Promise(resolve => {refund = () => {
+      remote.resize(remote.bytes - needed); resolve(needed)
+    }})})
+  remoteCapacity.refuse(90, 1, 190)
+  assert.strictEqual(remoteCapacity.select(2), 160, 'Unacknowledged native trim funded precision')
+  const receipt = remoteLedger.reclamation.pending
+  await Promise.resolve()
+  assert(refund && receipt)
+  assert.strictEqual(remoteLedger.bytes, 900)
+  refund(); await receipt
+  assert.strictEqual(remoteCapacity.select(2), 200, 'Actual native trim never restored precision')
+  unregister(); remote.release()
+}
+
+async function testTerrainPrecisionWakeup() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  const capacity = runtime.terrainCapacity, preferred = capacity.bytes
+  const occupied = runtime.resourceLedger.reserve('pressure', runtime.resourceLedger.maximumBytes - runtime.resourceLedger.bytes)
+  try {
+    capacity.refuse(90000, runtime.cameraRevision)
+    ++runtime.cameraRevision
+    runtime.frameClock.work.clear(); runtime.refreshPending = false
+    runtime.meshCapacityBlocked = true
+    occupied.resize(occupied.bytes - 3 * preferred); await Promise.resolve()
+    assert.strictEqual(runtime.terrainUpdateBudget().meshBudgetBytes, preferred - 30000,
+      'A capacity receipt reopened refinement before recovery publication')
+    runtime.meshCapacityBlocked = false
+    runtime.frameClock.work.clear(); runtime.refreshPending = false
+    occupied.release(); await Promise.resolve()
+    assert.strictEqual(capacity.bytes, preferred, 'A real refund did not reopen an affordable new view')
+    assert(runtime.frameClock.work.has('terrain'), 'Precision recovery changed policy without waking terrain')
+    runtime.frameClock.work.clear(); runtime.refreshPending = false
+    runtime.resourceLedger.available(); await Promise.resolve()
+    assert(!runtime.frameClock.work.has('terrain'), 'Settled preferred capacity polled terrain')
+  } finally {occupied.release(); runtime.destroy()}
 }
 
 async function testHeightCapacityParking() {
@@ -1994,7 +2051,8 @@ async function main() {
   await testMeshCapacityCoarsening()
   await testCapacityReleasedDuringRecovery()
   await testHeightCapacityParking()
-  testTerrainCapacityFeedback()
+  await testTerrainCapacityFeedback()
+  await testTerrainPrecisionWakeup()
   await testCandidateReplacement()
   await testSameViewCandidateProgress()
   await testPreparationModelProgress()

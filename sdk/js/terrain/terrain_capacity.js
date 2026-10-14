@@ -17,13 +17,15 @@ class TerrainCapacity {
     return true
   }
 
-  select(view) {
+  select(view, allowRestore = true) {
     // Do not oscillate as our own coarsening returns its bytes. Reopen the
     // preferred cut only for a new view with room for a full three-owner mesh
-    // generation. Actual heights and every production group still need grants.
-    const available = this.ledger.maximumBytes - this.ledger.bytes
-    if (this.bytes < this.preferred && view !== this.refusedView &&
-        (!this.ledger.maximumBytes || available >= 3 * this.preferred)) {
+    // generation, including safely reclaimable cache. A full idle cache is not
+    // a permanent precision limit. This check spends no credit and evicts no
+    // synchronous owner; asynchronous reclamation wakes the runtime by receipt.
+    // Actual heights and every production group still need their own grants.
+    if (allowRestore && this.bytes < this.preferred && view !== this.refusedView &&
+        this.ledger.canReserve(3 * this.preferred)) {
       this.bytes = this.preferred; ++this.restorations
     }
     return this.bytes

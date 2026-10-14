@@ -1,5 +1,28 @@
 # Terra SDK Architecture
 
+## Terrain precision recovery after shared pressure (2026-10-15)
+
+`terrain_capacity` now asks the shared ledger whether a complete preferred mesh
+generation fits, including safely reclaimable cache and dependent ownership.
+Free bytes alone are not a valid feasibility test: an idle cache deliberately
+retains useful data until another producer needs that space. Selection does not
+evict synchronous owners or spend their credit; native reclamation must return
+its actual receipt before it can improve feasibility. Every producer still
+acquires its own allocation grant.
+
+Restoration is attempted at resource/mesh receipts, with another check when
+preparation finishes. It schedules terrain only when the allowance increases.
+Recovery, prepared candidates, partial targets and in-flight presentation cannot
+be reopened by this feedback. The same refused view remains reduced, preventing
+its own coarsening refunds from immediately undoing recovery. A new view may
+regain the preferred allowance if the complete three-owner mesh envelope fits.
+
+The desktop texture cache also distinguishes recently used textures from idle
+entries (`texture_manager::cleanup`). The SDK retains explicit shared ownership
+and asynchronous receipts instead of copying desktop frame-age thresholds.
+The focused regression fails on the old free-byte-only policy; browser regression
+also requires terrain precision to recover in roam following oblique pressure.
+
 ## Shared height production and reclamation (2026-10-15)
 
 ABI31 / Worker v33 connect the native resumable height producer to the same

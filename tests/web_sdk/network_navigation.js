@@ -94,6 +94,13 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
       check('network_'+name+'_imagery_target',result.networkOutcome==='target-met',
         JSON.stringify({error:result.settlement.final.quality.resolvedMaxPixelError,
           share:result.settlement.final.textures.resourceShare}))
+      if (name === 'roam') {
+        const final=result.settlement.final,capacity=final.selection.capacity
+        check('network_roam_terrain_precision_recovered',final.quality.geometryTargetComplete &&
+          !final.resources.limitedByCapacity && capacity.workingMeshBytes===capacity.preferredMeshBytes &&
+          (!capacity.reductions||capacity.restorations>0),JSON.stringify({capacity,
+            terrainTarget:final.quality.geometryTargetComplete,limited:final.resources.limitedByCapacity}))
+      }
       if (name === 'oblique') {
         const share = result.settlement.final.textures.resourceShare
         check('network_oblique_plans_before_images',share && share.grantsBeforeImagesReady > 0,

@@ -1,5 +1,36 @@
 # Terra SDK Release Guide
 
+## Restore terrain precision from reclaimable capacity (2026-10-15)
+
+After oblique pressure, the previous policy kept the reduced terrain allowance
+even in a new affordable view because idle cache was counted as unavailable.
+Restoration now uses shared admission feasibility, including safe cache victims
+and dependent ownership. Actual native trim receipts and completed mesh handoffs
+wake this check. Recovery, immutable candidates, partial targets and pending
+presentation retain their policy until completion; own refunds do not reopen the
+same refused view. Normal production still requires explicit grants.
+
+Focused evidence covers pinned cache, no premature eviction, delayed native
+receipts, restoration wakeup and no settled polling. The old implementation fails
+the idle-cache regression. Normal and fault-network Web replay additionally
+require roam to recover terrain precision after oblique pressure. Default memory,
+imagery error and scene deadlines are unchanged; ABI31 / Worker v33 are unchanged.
+Evidence: `viewer_verify_output/precision_restore_20261015/`.
+
+Final gates passed: CMake 16/16, native SDK 31/31, desktop baseline, real
+Wasm/Worker, source/compressed contracts, complete release, Web 280/280 and
+planar 26/26; zero compiler warnings. Both normal and fault-network roam restored
+the preferred 8 MiB terrain allowance and met terrain precision after oblique
+pressure. All six imagery endpoints met 1.25px; sampled blanks/missing images
+were zero. Normal flight/oblique/roam imagery settled in 2.883/5.577/2.323s;
+fault-network results were 4.232/17.034/2.206s.
+
+Oblique initial preparation still took 20.093s (fault 25.209s) and terrain remained
+budget-limited there. This closes the demonstrated roam restoration defect, not
+industrial oblique latency or P0–P4 acceptance. Core size 766,497 bytes is advisory;
+Wasm remains 319,731 bytes with the previous SHA-256. Deployment remains local
+on port 18766; test-owned browsers, clients and temporary services were stopped.
+
 ## Shared height grants and idle reclamation (2026-10-15)
 
 ABI31 / Worker v33 replace the previous native-only boundary with direct/Worker

@@ -1758,6 +1758,13 @@
           evidence.terrainPublicationCount > 0 && evidence.terrainMeshChangeCount > 0,
           JSON.stringify({ updates: evidence.performance.runtime.fullUpdate.count,
             publications: evidence.terrainPublicationCount, meshChanges: evidence.terrainMeshChangeCount }))
+        if (name === 'roam') {
+          const final = evidence.settlement.final, capacity = final.selection.capacity
+          check('navigation_roam_terrain_precision_recovered', final.quality.geometryTargetComplete &&
+            !final.resources.limitedByCapacity && capacity.workingMeshBytes === capacity.preferredMeshBytes &&
+            (!capacity.reductions || capacity.restorations > 0), JSON.stringify({capacity,
+              terrainTarget: final.quality.geometryTargetComplete, limited: final.resources.limitedByCapacity}))
+        }
         if (name === 'oblique') {
           const demand = evidence.settlement.final.ground
           check('navigation_oblique_independent_ground', demand && demand.active && !demand.pending &&
