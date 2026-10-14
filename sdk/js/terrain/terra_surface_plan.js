@@ -1,6 +1,7 @@
 const {PLANES, dot, spectral, transform} = require('../math/projection')
 const {outsideFrustumBox} = require('./frustum_bounds')
 const {projectTriangle, clipTriangle} = require('./triangle_projection')
+const {triangleDensity} = require('./triangle_density')
 const {uvHull, compactRegions} = require('./surface_regions')
 const {surfaceBlocks, splitSurfaceBlock} = require('./surface_blocks')
 const {rememberDomain} = require('./measurement_domains')
@@ -179,6 +180,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
   }
   let pixelsPerUv=0,visible=false,centerDistance=Infinity,refinable=false
   const inputRegions=[]
+  const density={uv:{},pixelsPerUv:0,centerDistance:Infinity}
   const addRegion=region=>inputRegions.push(region)
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
   const pending = surface.blocks.map(block => ({block, rootUv:block.uv, path:[]})).reverse()
@@ -222,31 +224,16 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
         let polygon=facing===0 && backFacing(clip) ? [] : clip
         if(!shallow && polygon.length) polygon=clipTriangle(polygon)
         if(polygon.length>=3) {
-          const ids=[faces[f],faces[f+1],faces[f+2]]
-          const positions=ids.map(i=>{const j=i*3;return [positionValues[j],positionValues[j+1],positionValues[j+2]]})
-          const tex=clip.map(p=>[p[4],p[5]])
-          const u1=tex[1][0]-tex[0][0],v1=tex[1][1]-tex[0][1]
-          const u2=tex[2][0]-tex[0][0],v2=tex[2][1]-tex[0][1],det=u1*v2-u2*v1
-          if(Math.abs(det)>=1e-16) {
-            // Derivatives are cheap scratch. Keeping two arrays per triangle
-            // across views made precise measurement retain unbounded JS data.
-            const a=positions[1].map((v,i)=>v-positions[0][i]),b=positions[2].map((v,i)=>v-positions[0][i])
-            const du=a.map((v,i)=>(v*v2-b[i]*v1)/det),dv=a.map((v,i)=>(b[i]*u1-v*u2)/det)
-            const depth=Math.min(...polygon.map(p=>p[3]))
-            const region={uv:{minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity},pixelsPerUv:0}
-            polygon.forEach(p=>{
-              region.uv.minimumU=Math.min(region.uv.minimumU,p[4]);region.uv.maximumU=Math.max(region.uv.maximumU,p[4])
-              region.uv.minimumV=Math.min(region.uv.minimumV,p[5]);region.uv.maximumV=Math.max(region.uv.maximumV,p[5])
-              const nx=p[0]/p[3],ny=p[1]/p[3]
-              centerDistance=Math.min(centerDistance,Math.hypot(nx,ny))
-              const x=rx.map((v,i)=>context.sx*(v-nx*rw[i])),y=ry.map((v,i)=>context.sy*(v-ny*rw[i]))
-              region.pixelsPerUv=Math.max(region.pixelsPerUv,depth>1e-9
-                ? spectral([dot(x,du),dot(x,dv),0],[dot(y,du),dot(y,dv),0])/depth : Infinity)
-            })
+          if(triangleDensity(positionValues,faces,f,clip,polygon,context,density)) {
+            const region=density
+            centerDistance=Math.min(centerDistance,density.centerDistance)
             if(region.uv.maximumU>region.uv.minimumU && region.uv.maximumV>region.uv.minimumV) {
               visible=true
               if(shallow) blockError=Math.max(blockError,region.pixelsPerUv)
               else {
+                const tex=clip.map(p=>[p[4],p[5]])
+                const u1=tex[1][0]-tex[0][0],v1=tex[1][1]-tex[0][1]
+                const u2=tex[2][0]-tex[0][0],v2=tex[2][1]-tex[0][1],det=u1*v2-u2*v1
                 const projection=[]
                 ;[[0,context.sx],[1,context.sy],[3,1]].forEach(([axis,scale])=>{
                   const a=clip[0][axis]*scale,b=clip[1][axis]*scale,c=clip[2][axis]*scale

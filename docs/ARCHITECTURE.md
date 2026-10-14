@@ -1,5 +1,24 @@
 # Terra SDK Architecture
 
+## Triangle density computation in the portable SDK (2026-10-14)
+
+The bounded surface measurement iterator delegates exact per-triangle density
+to `sdk/js/terrain/triangle_density.js`. The kernel reads borrowed positions only
+during its synchronous call and writes into one iterator-owned scratch result.
+Scalar derivative and projected Jacobian terms replace temporary position,
+derivative and row arrays. Clipping, minimum visible depth, spectral error,
+facing, region domains and the 64-face yield boundary keep their existing rules.
+Published regions never retain the scratch object. Native/Worker ABI is unchanged.
+
+An offline oblique profile measured about 8.9s in exact/tight triangle work;
+repeated same-mesh/view exact starts were below 2%. This supports reducing the
+cost of necessary measurement rather than increasing a camera-dependent cache.
+A fixed relief workload produces identical region/error digests and yield counts
+before/after; five alternating measured pairs after three warmup pairs reduce
+median time from 322ms to 239ms. This measures 24 local projection tasks, not
+network latency or complete navigation acceptance. Evidence:
+`viewer_verify_output/worker_settlement_20261014/`.
+
 ## Persistent mesh production and atomic publication (2026-10-14)
 
 C ABI28 replaces `terra_materialize_mesh_frame` with `terra_step_mesh_frame`.

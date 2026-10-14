@@ -27,6 +27,43 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Scalar triangle-density computation (2026-10-14)
+
+The portable SDK now owns a dedicated triangle-density kernel with scalar
+derivative/Jacobian math and iterator-owned scratch. It removes per-face temporary
+vector allocations without changing clipping, conservative error, region output
+or 64-face cooperative yields. ABI28/Worker31 and the Wasm binary remain unchanged.
+
+The preceding offline oblique profile spent about 8.9s in exact/tight measurement,
+with under 2% repeated exact starts for an unchanged mesh/view. A fixed workload
+of 24 relief measurements has identical output digests, 23,448 steps and 25,060
+regions before/after. Five alternating measured pairs after three warmup pairs
+reduce median CPU time from 322ms to 239ms (26%). The vector oracle, random clip
+domains, analytic rotated affine case and existing Wasm-growth/surface contracts
+pass. This is fixed computational cost evidence, not a complete application
+latency guarantee. Evidence: `viewer_verify_output/worker_settlement_20261014/`.
+
+Before/after offline fault-network oblique diagnostics pass with zero sampled
+blanks/missing images, 1.2499/1.2478px final imagery error and a terrain-capacity
+limitation. Exact/tight measurement CPU is 3.52/5.40s before and 3.29/1.99s after;
+preparation is 23.476→22.063s and settlement 15.226→14.520s. Motion and bounded
+continuation depend on display timing, so the workloads differ and these are
+observations rather than a guaranteed application speedup. Both diagnostic
+browsers/processes are closed; the manual background service is retained.
+
+The first complete CMake/baseline/release run passes, including 254 Web checks,
+26 planar checks, source/compressed contracts and zero compiler warnings.
+Ordinary flight/oblique/roam settlement is 2.759/8.963/2.829s; fault-network
+settlement is 3.065/16.571/2.745s. All six meet imagery 1.25px with zero sampled
+blanks/missing images; oblique terrain remains capacity-limited. Rapid zoom
+coarsens level 8→2 but current-view imagery takes 1,333ms versus the prior 411ms.
+This does not support a universal interaction speedup; scheduling, capacity and
+actual submission latency remain open. All 24 heap samples are 22,609,920B.
+Fault replay records 47 transient 503s, 42 successful retries and 546 reordered
+deliveries, ending with no active requests/timers. All test resources are closed.
+Core is 740,713B (723.4KiB, advisory); Wasm is 311,654B with unchanged digest.
+The complete industrial P0–P4 goal remains unfinished.
+
 ## Cooperative mesh production: ABI28 / Worker31 (2026-10-14)
 
 `terra_step_mesh_frame(context, plan_id, maximum_new_bytes, complete)` replaces
