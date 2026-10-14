@@ -1213,10 +1213,12 @@ async function testMeshCapacityCoarsening() {
   const update = abi.updateStep.bind(abi), displayed = runtime.meshFrames.presented
   let model = 1, advances = 0, attempts = 0
   const preferred = runtime.terrainUpdateBudget().meshBudgetBytes
+  const failedTarget = preferred - 200000
   abi.updateStep = (threshold, budget) => {
     ++attempts
     if (model < 3) throw Object.assign(new Error('candidate exceeds destination'),
-      {status: 9, requests: [], modelRevision: model, capacityShortfallBytes: 90000})
+      {status: 9, requests: [], modelRevision: model, capacityShortfallBytes: 90000,
+        capacitySelectedBytes: failedTarget})
     assert.strictEqual(budget.maximumChangeCount, 0, 'Recovered publication refined before admission')
     assert.strictEqual(budget.coarseningOnly, true, 'Recovered publication rebuilt speculative heights')
     return update()
@@ -1224,7 +1226,8 @@ async function testMeshCapacityCoarsening() {
   abi.advanceTerrain = (threshold, budget) => {
     assert.strictEqual(budget.coarseningOnly, true, 'Recovery can create new refinement dependencies')
     assert.strictEqual(budget.maximumChangeCount, 32)
-    assert.strictEqual(budget.meshBudgetBytes, preferred - 30000, 'Recovery ignored the shared byte deficit')
+    assert.strictEqual(budget.meshBudgetBytes, failedTarget - 30000,
+      'Recovery used the old display/configuration instead of the refused candidate')
     ++advances; ++model
     return {modelRevision: model, topologyChangeCount: advances === 1 ? 32 : 1,
       pendingPriorityUpdateCount: 0, budgetExhausted: advances === 1, limitedByCapacity: true}
@@ -1339,6 +1342,54 @@ async function testTerrainPrecisionWakeup() {
     runtime.resourceLedger.available(); await Promise.resolve()
     assert(!runtime.frameClock.work.has('terrain'), 'Settled preferred capacity polled terrain')
   } finally {occupied.release(); runtime.destroy()}
+}
+
+async function testTerrainDemandBackpressure() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  try {
+    const preferred = runtime.terrainUpdateBudget().meshBudgetBytes
+    renderer.terrainRefinementDemand = () => ({bytes: runtime.resourceLedger.maximumBytes, keep: []})
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true,
+      'Terrain continued speculative refinement through an unfunded current imagery cut')
+    assert.strictEqual(runtime.terrainCapacity.bytes, preferred, 'Demand backpressure reduced terrain precision')
+    runtime.frameClock.work.clear(); runtime.refreshPending = false
+    runtime.retryTerrainDemand()
+    assert(!runtime.frameClock.work.has('terrain'), 'Blocked demand polled unchanged terrain')
+    const update = abi.updateStep.bind(abi)
+    abi.updateStep = (...args) => Object.assign(update(...args), {decisionsComplete: false})
+    await runtime.refresh(); await settle(8)
+    assert(!runtime.frameClock.work.has('terrain') && !runtime.refreshPending,
+      'A demand-blocked, non-converged cut spun without runnable work')
+    abi.updateStep = update
+    const pendingTarget = runtime.pendingTerrainTarget
+    runtime.pendingTerrainTarget = () => true
+    const heldBudget = runtime.terrainUpdateBudget()
+    await runtime.advanceModel(heldBudget)
+    assert.strictEqual(heldBudget.maximumChangeCount, 0, 'Demand backpressure replaced an unfinished terrain target')
+    runtime.pendingTerrainTarget = pendingTarget
+    renderer.terrainRefinementDemand = () => null
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true,
+      'Partial same-camera planning lost the previous demand backpressure')
+    ++runtime.cameraRevision
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
+      'An old view prevented a new view from selecting its first surface')
+    renderer.terrainRefinementDemand = () => ({bytes: runtime.resourceLedger.maximumBytes, keep: []})
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true)
+    renderer.terrainRefinementDemand = () => ({bytes: 1, keep: []})
+    runtime.retryTerrainDemand()
+    assert(runtime.frameClock.work.has('terrain'), 'Affordable future demand never resumed terrain')
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
+      'Refinement waited for images instead of checking their future capacity')
+    runtime.frameClock.work.clear(); runtime.refreshPending = false
+    runtime.retryTerrainDemand()
+    assert(!runtime.frameClock.work.has('terrain'), 'Unchanged affordable demand kept waking terrain')
+    const selected = preferred / 2
+    assert(runtime.reduceTerrainCapacity(3, selected))
+    assert.strictEqual(runtime.terrainCapacity.bytes, selected - 1,
+      'A tiny refusal consumed unused allowance instead of forcing a smaller selected cut')
+  } finally {runtime.destroy()}
 }
 
 async function testHeightCapacityParking() {
@@ -1933,6 +1984,7 @@ async function testImageryContinuationSurvivesAdmissionChanges() {
       }
     }
     runtime.scheduleRender = () => {}
+    runtime.retryTerrainDemand = () => {}
     runtime.diagnostic = (_, error) => { throw new Error(error.message) }
     runtime.abi = { isWorker: true, cancelImagery() { cancelled++ }, async planImagery(sequence, options, onProgress) {
       calls++
@@ -2074,6 +2126,7 @@ async function main() {
   await testHeightCapacityParking()
   await testTerrainCapacityFeedback()
   await testTerrainPrecisionWakeup()
+  await testTerrainDemandBackpressure()
   await testCandidateReplacement()
   await testSameViewCandidateProgress()
   await testPreparationModelProgress()

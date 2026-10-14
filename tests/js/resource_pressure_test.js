@@ -76,6 +76,10 @@ async function main() {
       assert.deepStrictEqual(demand(), {bytes: 0, keep: []})
       running.cancel()
       assert.strictEqual(store.resourceDemand().bytes, 210, 'Cancellation forgot still-desired output')
+      store.failed.set('missing', {})
+      assert.strictEqual(store.resourceDemand().bytes, 110, 'A parked image failure blocked independent terrain')
+      store.failed.clear()
+      assert.strictEqual(store.resourceDemand().bytes, 210, 'Retry did not restore future image demand')
     } finally {running.cancel(); store.destroy()}
     assert.strictEqual(ledger.bytes, 0)
   }

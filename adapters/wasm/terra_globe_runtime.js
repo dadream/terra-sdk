@@ -2,6 +2,7 @@ const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const {createResourcePolicy} = require('../../sdk/js/resources/resource_policy')
 const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
+const {TerrainDemand} = require('../../sdk/js/terrain/terrain_demand')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
@@ -297,9 +298,11 @@ class TerraGlobeRuntime {
     this.resourcePolicy = createResourcePolicy(this.options,
       deriveFrameBudget(this.options.viewport || {width: 1, height: 1}, {}, this.frameQuality))
     this.resourceLedger = new ResourceLedger(this.resourcePolicy.maximumResourceBytes)
+    this.terrainDemand = new TerrainDemand(this.resourceLedger)
     this.maximumImageryBytes = this.resourcePolicy.maximumImageryBytes
     this.releaseMeshListener = this.resourceLedger.subscribe(() => {
       this.retryMeshCapacity()
+      this.retryTerrainDemand()
       this.retryTerrainPrecision()
     })
     this.recordCache = new ResourceCache({
@@ -1539,6 +1542,7 @@ class TerraGlobeRuntime {
         this.scheduleImageryContinuation()
         return
       }
+      this.retryTerrainDemand()
       this.retryTerrainPrecision()
       if (streaming) { this.scheduleRender(); return }
       if (result.continuation) this.scheduleImageryContinuation(4)
@@ -1627,7 +1631,7 @@ class TerraGlobeRuntime {
       const updateBudget = this.terrainUpdateBudget()
       // Recovery includes publication. Re-enabling refinement here rebuilds
       // speculative leaf heights before the smaller surface can return bytes.
-      updateBudget.coarseningOnly = this.meshCapacityBlocked
+      updateBudget.coarseningOnly = this.meshCapacityBlocked || updateBudget.coarseningOnly
       // Publish the bounded lookahead before advancing another topology batch.
       // A failed admission retains this window, so retry cannot enlarge it.
       if (this.terrainChanges !== undefined || this.pendingTerrainTarget()) updateBudget.maximumChangeCount = 0
@@ -1703,7 +1707,7 @@ class TerraGlobeRuntime {
       recordTiming(this.performanceStats.fullUpdate,
         monotonicNow() - startedAt)
       this.scheduleRender()
-      if (frame.decisionsComplete === false && (requests.length === 0 ||
+      if (frame.decisionsComplete === false && (!this.terrainDemand.blocked && requests.length === 0 ||
         (meshFrame.updateState.pendingPriorityUpdateCount > 0 || meshFrame.updateState.pendingMeshGroups > 0 ||
           meshFrame.updateState.budgetExhausted))) {
         this.scheduleRefresh()
@@ -1715,7 +1719,7 @@ class TerraGlobeRuntime {
         monotonicNow() - startedAt)
       this.terrainEpoch.clear()
       if (error.status === 9) {
-        this.reduceTerrainCapacity(error.capacityShortfallBytes)
+        this.reduceTerrainCapacity(error.capacityShortfallBytes, error.capacitySelectedBytes)
         this.terrainChanges = Infinity
         this.meshCapacityBlocked = true
         this.meshCapacityRevision = error.capacityRevision === undefined
@@ -1743,6 +1747,7 @@ class TerraGlobeRuntime {
       if (held) this.renderer.releaseCandidate(held)
       this.refreshing = false
       this.retryMeshCapacity()
+      this.retryTerrainDemand()
       this.retryTerrainPrecision()
       if (this.imageryRefreshPending) this.refreshImagery()
       if (this.refreshPending) {
@@ -1767,6 +1772,18 @@ class TerraGlobeRuntime {
     if (!demand) return
     const before = this.terrainCapacity.bytes
     if (this.terrainCapacity.select(this.cameraRevision, true, demand) > before) this.scheduleRefresh()
+  }
+
+  updateTerrainDemand() {
+    return this.terrainDemand.update([this.cameraRevision, this.imageryRevision || 0,
+      this.abi && this.abi.generation || 0].join(':'),
+      this.renderer ? this.renderer.terrainRefinementDemand() : null)
+  }
+
+  retryTerrainDemand() {
+    if (this.destroyed || this.paused || this.workerRecovering) return
+    const blocked = this.terrainDemand.blocked
+    if (!this.updateTerrainDemand() && blocked) this.scheduleRefresh()
   }
 
   canRestoreTerrainPrecision() {
@@ -1803,7 +1820,9 @@ class TerraGlobeRuntime {
       surface.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision))
   }
 
-  reduceTerrainCapacity(shortfall) {
+  reduceTerrainCapacity(shortfall, selectedBytes) {
+    if (Number.isSafeInteger(selectedBytes) && selectedBytes > 0)
+      return this.terrainCapacity.refuse(shortfall, this.cameraRevision, selectedBytes)
     const surface = this.meshFrames.presented
     const positions = new Map(), uv = new Map()
     if (surface) for (const draw of surface.draws) {
@@ -1835,16 +1854,17 @@ class TerraGlobeRuntime {
       this.terrainCapacity = new TerrainCapacity(budget.meshBudgetBytes,
         32 * (dimension + 1) * (dimension + 2) / 2 * 20, this.resourceLedger)
     budget.meshBudgetBytes = this.terrainCapacity.bytes
+    budget.coarseningOnly = this.updateTerrainDemand()
     return budget
   }
 
-  async advanceModel(budget) {
+  async advanceModel(budget, recover = false) {
     this.applyNativeCamera()
     // Finish a fixed view's selected cut before extending its topology again.
     // Otherwise each partial receipt restarts boundary planning for a new target
     // and can indefinitely postpone its larger groups. Priorities, heights and
     // I/O still advance; camera changes and capacity recovery can revise the cut.
-    if (!budget.coarseningOnly && this.pendingTerrainTarget()) budget.maximumChangeCount = 0
+    if (!recover && this.pendingTerrainTarget()) budget.maximumChangeCount = 0
     if (this.abi.isWorker) return this.abi.advanceTerrain(this.budget.lodThreshold, budget)
     const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
       fovRadians: this.fovRadians}
@@ -1917,9 +1937,9 @@ class TerraGlobeRuntime {
       const maximum = budget.maximumChangeCount === undefined ? 32 : budget.maximumChangeCount
       const used = this.terrainChanges || 0
       budget.maximumChangeCount = recover ? maximum : Math.max(0, maximum - used)
-      budget.coarseningOnly = recover
+      budget.coarseningOnly = recover || budget.coarseningOnly
       this.terrainChanges = Infinity // A failed call may have mutated native state.
-      const result = await this.advanceModel(budget)
+      const result = await this.advanceModel(budget, recover)
       const changes = result.progress.topologyChangeCount
       invariant(Number.isInteger(changes) && changes >= 0 && changes <= budget.maximumChangeCount,
         'Invalid terrain topology change count')
@@ -1947,7 +1967,7 @@ class TerraGlobeRuntime {
       this.terrainEpoch.clear()
       if (error.status === 9) {
         capacityFailure = true
-        const reduced = this.reduceTerrainCapacity(error.capacityShortfallBytes)
+        const reduced = this.reduceTerrainCapacity(error.capacityShortfallBytes, error.capacitySelectedBytes)
         this.meshCapacityBlocked = true
         this.meshCapacityRevision = error.capacityRevision === undefined
           ? this.resourceLedger.availabilityRevision : error.capacityRevision
@@ -2003,6 +2023,7 @@ class TerraGlobeRuntime {
       if (!this.destroyed) this.diagnostic('frame_receipt_failed', { message: error.message })
     } finally {
       this.presentingSequence = null
+      this.retryTerrainDemand()
       this.retryTerrainPrecision()
       if (this.imageryRefreshPending) this.refreshImagery()
     }
@@ -2304,6 +2325,7 @@ class TerraGlobeRuntime {
         this.abi && this.abi.nativeBudget ? {meshBytes: this.abi.nativeBudget.actual} : null) : null,
       resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
+        demand: this.terrainDemand.stats(),
         capacity: this.terrainCapacity && this.terrainCapacity.stats(),
         submitted: this.submittedTerrain.snapshot(),
         meshCapacityBlocked: this.meshCapacityBlocked,

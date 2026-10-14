@@ -1,7 +1,7 @@
 const { invariant } = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
 const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups} = require('./surface_replacement')
-const {MeshCopyPlan, textureResourceKey} = require('../resources/mesh_coordinates')
+const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../resources/mesh_coordinates')
 
 // Each immutable resource owns a CPU copy or a loan from the native producer.
 // Keep the displayed cut until its replacement has actually reached the GPU.
@@ -95,6 +95,7 @@ class MeshFrames {
 
   async admitProduction(packet, copyBytes, reserve, select, refine) {
     let outputs
+    const targetDraws = packet.draws
     const preparation = this.prepareOutputs && this.prepareOutputs(packet)
     let transferred = false, shortfall = Infinity
     try {
@@ -182,6 +183,9 @@ class MeshFrames {
       throw Object.assign(new Error('Mesh production capacity is occupied'),
         {status: 9, capacityRevision: this.ledger.availabilityRevision,
           capacityShortfallBytes: Number.isFinite(shortfall) ? shortfall : 0})
+    } catch (error) {
+      if (error.status === 9) error.capacitySelectedBytes = meshCutBytes(targetDraws)
+      throw error
     } finally { if (preparation && !transferred) preparation.release() }
   }
 

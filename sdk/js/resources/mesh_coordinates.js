@@ -7,6 +7,20 @@ function textureResourceKey(draw) {
   return `uv:${draw.workerGeneration || 0}:${draw.textureResourceId}`
 }
 
+// Physical selected-cut size, independent of what its previous display owns.
+// Repeated coverage draws and shared UV layouts count once, just as in CBDAM
+// mesh admission. A failed candidate must not report the old cut's footprint.
+function meshCutBytes(draws) {
+  const positions = new Map(), textures = new Map()
+  for (const draw of draws) {
+    invariant(Number.isSafeInteger(draw.vertexCount) && draw.vertexCount >= 0,
+      'Invalid mesh footprint vertex count')
+    positions.set(draw.resourceId, draw.vertexCount * 12)
+    textures.set(textureResourceKey(draw), draw.vertexCount * 8)
+  }
+  return [...positions.values(), ...textures.values()].reduce((sum, bytes) => sum + bytes, 0)
+}
+
 // One admitted copy/transfer transaction. Existing UV is borrowed before quoting
 // and stays owned through the asynchronous producer. Only missing allocations
 // consume credit; a late cancellation keeps its credit until the reply arrives.
@@ -110,4 +124,4 @@ class MeshCopyPlan {
   }
 }
 
-module.exports = {MeshCopyPlan, textureResourceKey}
+module.exports = {MeshCopyPlan, textureResourceKey, meshCutBytes}

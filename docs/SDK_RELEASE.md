@@ -1,5 +1,55 @@
 # Terra SDK Release Guide
 
+## Coordinate terrain growth with imagery demand (2026-10-15)
+
+`terrain/terrain_demand` pauses speculative terrain refinement when the complete
+current image cut cannot fit alongside protected ownership. It preserves the
+requested precision and working allowance, continues coarsening/current-surface
+publication, and resumes from actual receipts or a new affordable plan. It need
+not wait for all images to download. A new camera/source/Worker generation can
+establish its first surface; incomplete same-view plans retain known pressure.
+Parked source failures do not block independent terrain production. Diagnostics
+expose `terrainSelection.demand`; direct and Worker paths use the same policy.
+
+Publication refusal also carries the failed candidate's deduplicated position/UV
+footprint. Recovery now reduces from that candidate's actual size rather than
+the older display or configuration slack. The first replay exposed why this
+matters: a tiny deficit caused347 reductions without changing the published
+model for several seconds. That replay passed endpoint checks but was rejected
+for performance; it is retained under `web_demand_only/` in
+`viewer_verify_output/joint_demand_20261015/`.
+
+Focused regressions cover no idle polling, preservation of partial terrain
+targets, new-view escape, resumption before image completion, parked failures,
+shared UV accounting, and candidate footprints through direct/Worker refusal.
+The previous code fails the future-demand and footprint-feedback checks. All
+actual producers still need grants; this policy does not precisely predict every
+future height/UV allocation or prove industrial P0–P4 completion. Budgets,
+precision, deadlines and ABI31 / Worker v33 remain unchanged. Deployment remains
+local on18766;512KiB remains an advisory package-size reference.
+
+Final gates pass: CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/compressed contracts, complete release, Web282/282 and planar26/26;
+compiler warnings are zero. Web replay took161.007s. Normal flight/oblique/roam
+imagery settled in3.282/5.864/2.146s; fault-network results were4.049/11.288/2.196s.
+All six imagery endpoints met1.25px, with zero sampled blanks/missing images.
+Both roam views restored8MiB and target terrain precision after oblique pressure.
+
+Normal oblique preparation took19.810s, with11 capacity reductions rather than
+the rejected run's347. Compared with the preceding deployed revision, preparation
+node peaks fell from989/962 to803/804 for normal/fault replay. Final terrain errors
+fell from0.010047/0.010376 to0.007430/0.006511, but still exceeded the0.001860 target.
+Fault preparation took25.259s versus the preceding21.574s; this is not uniform
+latency improvement. Backpressure paused/resumed29/57 times, and native reclamation
+remains frequent. Joint working-set planning, industrial latency and real-provider/
+device acceptance remain open; individual software-GL runs are not a guarantee.
+
+Rapid zoom received current imagery after1235ms;24 Wasm heap samples remained
+23,265,280 bytes. Core769,193 bytes is advisory. Wasm319,731 bytes and SHA-256
+`aacff1a1f4d8bec2a471dac77584a68da04d9f80afe86150c575b2cd0c7f9404` are unchanged.
+All test-owned browsers, temporary services and containers have stopped; the
+user's local background service is retained.
+
 ## Include unfunded imagery in terrain restoration (2026-10-15)
 
 The renderer now quotes current roots and target leaves before restoring the

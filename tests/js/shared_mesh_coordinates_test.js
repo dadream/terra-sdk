@@ -1,7 +1,7 @@
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {MeshCopyPlan, textureResourceKey} = require('../../sdk/js/resources/mesh_coordinates')
+const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../../sdk/js/resources/mesh_coordinates')
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {GeometryCache, geometryRequests} = require('../../adapters/webgl/geometry_cache')
 
@@ -29,6 +29,8 @@ function copy(frames, draws, sequence = 1) {
   assert.strictEqual(initial.positions, 2)
   assert.strictEqual(initial.uv, 1)
   assert.strictEqual(ledger.bytes, 96)
+  assert.strictEqual(meshCutBytes([draw(1), draw(2), draw(1)]), ledger.bytes,
+    'Selected-cut quote disagrees with physical position/UV ownership')
   assert.strictEqual(frames.copiedBytes, 96)
   assert.strictEqual(frames.resources.get(1).textureUv, frames.resources.get(2).textureUv)
   assert.strictEqual(ledger.stats().owners['mesh-uv-host'].retired, 24)

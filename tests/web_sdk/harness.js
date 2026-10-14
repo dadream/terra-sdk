@@ -1766,6 +1766,10 @@
               terrainTarget: final.quality.geometryTargetComplete, limited: final.resources.limitedByCapacity}))
         }
         if (name === 'oblique') {
+          const gate = evidence.settlement.final.selection.demand
+          const before = evidence.preparation.samples[0].state.selection.demand
+          check('navigation_oblique_joint_demand', !gate.blocked && gate.pauses > before.pauses &&
+            gate.resumptions > before.resumptions, JSON.stringify({before, final: gate}))
           const demand = evidence.settlement.final.ground
           check('navigation_oblique_independent_ground', demand && demand.active && !demand.pending &&
             ['eye', 'front'].every(role => demand[role] && Number.isFinite(demand[role].heightMeters) &&

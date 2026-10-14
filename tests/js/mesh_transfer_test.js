@@ -96,7 +96,8 @@ async function main() {
     releaseOld = holdMeshes(first.resources.values())
     const beforeProduction = productions
     ids = [2]
-    await assert.rejects(read, error => error.status === 9 && error.requests.length === 1)
+    await assert.rejects(read, error => error.status === 9 && error.requests.length === 1 &&
+      error.capacitySelectedBytes === 60)
     assert.strictEqual(boundaries, 1, 'A changed cut bypassed native boundary proof')
     assert.strictEqual(copies, 1, 'Denied transfer allocated a Worker payload')
     assert.strictEqual(productions, beforeProduction, 'Denied transfer generated native arrays')
@@ -165,6 +166,7 @@ async function main() {
   let refused
   try { await direct.read(directAbi, 1, {}) } catch (error) { refused = error }
   assert(refused && refused.status === 9)
+  assert.strictEqual(refused.capacitySelectedBytes, 60, 'Refusal lost the failed target footprint')
   assert.strictEqual(refused.capacityRevision, directLedger.availabilityRevision,
     'Direct handoff cleanup woke its own unchanged-capacity refusal')
   assert.strictEqual(directLedger.bytes, 0)

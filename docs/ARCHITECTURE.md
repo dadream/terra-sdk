@@ -1,5 +1,45 @@
 # Terra SDK Architecture
 
+## Coordinate terrain growth with planned imagery demand (2026-10-15)
+
+`terrain/terrain_demand` applies backpressure before speculative topology growth.
+A complete current-camera image cut already describes its missing destinations;
+if those destinations cannot fit alongside current protected ownership, terrain
+runs the existing coarsening-only path. Current surface preparation, publication,
+priority updates, I/O and necessary coarsening continue. This check neither
+reduces the terrain quality allowance nor allocates speculative image outputs.
+Actual production and capacity recovery retain their existing grant contracts.
+
+The gate is scoped to camera, source and Worker generation. A new view can build
+its first surface; an incomplete replacement plan for the same view retains the
+last known backpressure until a complete plan can reprice it. An unfinished
+terrain target stays fixed even while growth is paused; only actual capacity
+recovery may revise that target. Parked source failures do not quote runnable
+destinations, and an explicit retry includes them again.
+
+Plans and actual resource/presentation receipts recheck feasibility. Transition
+from blocked to affordable wakes terrain even if some images are still missing;
+there is no download-completion barrier. A non-converged cut without runnable
+work parks instead of repeatedly publishing unchanged terrain. State exposes
+`terrainSelection.demand` for blocked/paused/resumed evidence.
+
+Desktop `terrain_model::update_refine` advances geometry and texture work in the
+same background cycle and yields between them. The SDK preserves that coordinated
+progress with explicit shared ownership and asynchronous receipts. It does not
+copy desktop frame-age cache rules or its 50ms texture slice into the Web thread.
+This forecast covers the current image cut, not every future height/UV allocation
+or a future refined surface's exact image demand; complete-group admission and
+later recovery remain necessary. Industrial latency and all P0–P4 gates are still
+separate requirements.
+
+Publication refusal now carries the failed target's deduplicated position/UV
+footprint from `MeshFrames.admitProduction` in both direct and Worker paths.
+Recovery applies the physical deficit to that footprint, not to the previous
+display or unused allowance. Even a tiny shortfall must move below the refused
+cut; repeatedly subtracting it from configuration slack can retry the same
+quantized CBDAM cut hundreds of times without changing topology. Height-stage
+refusals without a described candidate retain the existing fallback calculation.
+
 ## Terrain precision recovery after shared pressure (2026-10-15)
 
 `terrain_capacity` asks the shared ledger whether a complete preferred mesh

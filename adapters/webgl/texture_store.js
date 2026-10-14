@@ -200,7 +200,9 @@ class TextureStore {
       const entry = this.cache.entries.get(id), pending = this.cache.reservations.get(id)
       if (entry) keep.push(entry.lease)
       if (pending) keep.push(pending.lease)
-      if (!entry && !pending) ++missing
+      // Parked source failures have no runnable production demand. Retrying
+      // clears this state and quotes their destinations again.
+      if (!entry && !pending && !this.failed.has(id)) ++missing
     }
     // Funded images are already in the ledger, including uploads not yet
     // visible. Quote only missing destinations and their serial input lane;
