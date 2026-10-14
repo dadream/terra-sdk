@@ -58,6 +58,25 @@ void verify_rejected_record(terra_context* context, const terra_request_v1& requ
           "shape rejection changed decoded terrain ownership");
 }
 
+void verify_duplicate_record(terra_context* context, const terra_request_v1& request,
+                             const std::vector<std::uint8_t>& bytes) {
+  terra_stats_v1 before{}; before.struct_size = sizeof(before);
+  require_status(terra_get_stats(context, &before), TERRA_STATUS_OK, "duplicate baseline");
+  test_allocations::allocations = 0U;
+  test_allocations::measuring = true;
+  const auto status = terra_submit_record(context, request.kind, &request.key, bytes.data(), bytes.size());
+  test_allocations::measuring = false;
+  require_status(status, TERRA_STATUS_OK, "valid duplicate");
+  require(test_allocations::allocations == 0U, "duplicate terrain submission produced an unbudgeted decoded array");
+  terra_stats_v1 after{}; after.struct_size = sizeof(after);
+  require_status(terra_get_stats(context, &after), TERRA_STATUS_OK, "duplicate result");
+  require(after.loaded_patch_count == before.loaded_patch_count && after.decoded_value_count == before.decoded_value_count,
+          "duplicate submission changed retained record ownership");
+  // Valid 65x65 envelope, but a truncated arithmetic stream. A cache hit
+  // must still validate the body without allocating that advertised array.
+  verify_rejected_record(context, request, {5, 0, 0, 0, 0x80, 65, 0, 0, 0});
+}
+
 std::vector<std::uint8_t> read_binary(const char* path) {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
@@ -414,6 +433,7 @@ int main(int argc, char** argv) {
                        context, TERRA_REQUEST_ROOT, &root0->key,
                        root_record.data(), root_record.size()),
                    TERRA_STATUS_OK, "submit root with explicit record kind");
+    verify_duplicate_record(context, *root0, root_record);
 
     const std::vector<std::uint8_t> root3_record = read_binary(argv[3]);
     const std::vector<std::uint8_t> detail3_record = read_binary(argv[4]);

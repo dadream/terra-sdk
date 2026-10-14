@@ -2,6 +2,7 @@
 #define TERRA_FRAME_HEIGHT_STORAGE_HPP
 
 #include <terra/codec/cbdam_hierarchy.hpp>
+#include <terra/core/payload_budget.hpp>
 
 #include <cstddef>
 #include <memory>
@@ -13,23 +14,7 @@ namespace frame {
 // and render meshes have separate owners. A cache entry and an immutable
 // prepared frame share one allocation; removing either is not a refund.
 class height_storage {
-  struct state;
-  class credit {
-   public:
-    credit() = default;
-    credit(const credit&) = delete;
-    credit& operator=(const credit&) = delete;
-    credit(credit&& other) noexcept;
-    credit& operator=(credit&& other) noexcept;
-    ~credit();
-   private:
-    friend class height_storage;
-    std::shared_ptr<state> owner_;
-    std::size_t bytes_ = 0U;
-    bool resident_ = false;
-    void clear();
-    void shrink(std::size_t bytes);
-  };
+  using credit = core::payload_budget::credit;
  public:
   class block {
    public:
@@ -76,9 +61,7 @@ class height_storage {
   std::size_t peak_bytes() const;
   std::size_t maximum_bytes() const;
  private:
-  std::shared_ptr<state> state_;
-  bool reserve(std::size_t bytes, credit& output);
-  void adopt(credit& source, credit& destination, std::size_t bytes);
+  core::payload_budget budget_;
 };
 
 }  // namespace frame

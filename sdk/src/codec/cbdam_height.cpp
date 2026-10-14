@@ -285,7 +285,7 @@ decode_status read_header(const std::uint8_t* data, std::size_t size,
 
 // This is the decode-only subset of the legacy SL quantized-array quadtree.
 void decode_quadtree(integer_decoder& decoder,
-                     std::vector<std::int32_t>& values,
+                     std::int32_t* values,
                      std::uint32_t columns, std::uint32_t row,
                      std::uint32_t column, std::uint32_t row_count,
                      std::uint32_t column_count) {
@@ -302,8 +302,8 @@ void decode_quadtree(integer_decoder& decoder,
     if (lower_columns < 2U || upper_columns < 2U) {
       for (std::uint32_t i = row; i < row + row_count; ++i) {
         for (std::uint32_t j = column; j < column + column_count; ++j) {
-          values[static_cast<std::size_t>(i) * columns + j] =
-              decoder.decode_int();
+          const auto value = decoder.decode_int();
+          if (values) values[static_cast<std::size_t>(i) * columns + j] = value;
         }
       }
     } else {
@@ -376,7 +376,7 @@ decode_status decode_cbdam_height_patch(const std::uint8_t* data,
                              header.columns,
                          0);
     integer_decoder decoder(data + header.size, size - header.size);
-    decode_quadtree(decoder, output.values, output.columns, 0U, 0U,
+    decode_quadtree(decoder, output.values.data(), output.columns, 0U, 0U,
                     output.rows, output.columns);
     if (!decoder.valid()) {
       output = height_patch();
@@ -459,6 +459,18 @@ decode_status decode_cbdam_height_record_patch(const std::uint8_t* data,
   const auto status = validate_cbdam_height_record_patch(data, size, dimension);
   if (status != decode_status::ok) return status;
   return decode_cbdam_height_patch(data + 4U, size - 4U, output);
+}
+
+decode_status verify_cbdam_height_record_patch(const std::uint8_t* data,
+                                              std::size_t size,
+                                              std::uint32_t dimension) {
+  const auto status = validate_cbdam_height_record_patch(data, size, dimension);
+  if (status != decode_status::ok) return status;
+  patch_header header;
+  read_header(data + 4U, size - 4U, header);
+  integer_decoder decoder(data + 4U + header.size, size - 4U - header.size);
+  decode_quadtree(decoder, nullptr, dimension, 0U, 0U, dimension, dimension);
+  return decoder.valid() ? decode_status::ok : decode_status::invalid_record;
 }
 
 const char* decode_status_message(decode_status status) {

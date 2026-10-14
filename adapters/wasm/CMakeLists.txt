@@ -18,6 +18,7 @@ add_executable(terra_sdk_wasm
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/core/grid.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/core/metadata.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/core/wmts.cpp"
+    "${TERRA_SDK_SOURCE_ROOT}/sdk/src/core/payload_budget.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/codec/cbdam_height.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/codec/cbdam_hierarchy.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/camera.cpp"
@@ -31,6 +32,7 @@ add_executable(terra_sdk_wasm
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_demand.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_session.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_storage.cpp"
+    "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/record_storage.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/c_api/terra.cpp")
 
 target_compile_features(terra_sdk_wasm PRIVATE cxx_std_14)

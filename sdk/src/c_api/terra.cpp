@@ -11,6 +11,7 @@
 #include <terra/frame/height_query.hpp>
 #include <terra/frame/height_session.hpp>
 #include <terra/frame/height_storage.hpp>
+#include <terra/frame/record_storage.hpp>
 #include <terra/frame/imagery.hpp>
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
@@ -34,7 +35,8 @@
 struct terra_loaded_record {
   std::uint32_t kind = 0U;
   terra_patch_key_v1 key{};
-  terra::codec::height_patch values;
+  terra::frame::record_storage::handle samples;
+  const terra::codec::height_patch& values() const { return samples->value(); }
   std::uint64_t last_used_sequence = 0U;
 };
 
@@ -166,6 +168,7 @@ struct terra_context {
   std::uint32_t planar_level = 0U;
   std::uint64_t sequence = 0U;
   bool incremental_updates = false;
+  terra::frame::record_storage record_storage{16U * 1024U * 1024U};
   std::vector<terra_loaded_record> loaded_records;
   std::vector<terra_request_v1> failed_records;
   std::vector<terra_request_v1> requests;
@@ -191,7 +194,7 @@ struct terra_context {
   height_map heights;
   std::set<terra_patch_key_v1, patch_key_less> procedural_details;
   std::set<terra_patch_key_v1, patch_key_less> confirmed_no_data;
-  terra::codec::height_patch zero_detail;
+  terra::frame::record_storage::handle zero_detail;
   std::size_t terrain_mesh_budget = 16U * 1024U * 1024U;
   std::uint64_t height_revision = 1U;
   std::map<terra_patch_key_v1, std::uint8_t, patch_key_less> height_refinements;
@@ -409,25 +412,21 @@ void prune_inactive_records(terra_context& context,
     key.key = to_key(request.patch);
     active.insert(key);
   }
-  std::size_t bytes = 0U;
+  std::size_t bytes = context.record_storage.resident_bytes();
   for (auto& record : context.loaded_records) {
-    bytes += record.values.values.capacity() * sizeof(std::int32_t);
     if (active.count(make_active_record_key(record.kind, record.key)) != 0U) {
       record.last_used_sequence = context.sequence + 1U;
     }
   }
   // Decoded idle records are reusable across camera revisions. The active
   // dependency closure is protected; pressure is handled by the cut planner.
-  constexpr std::size_t cache_budget = 16U * 1024U * 1024U;
+  const auto cache_budget = context.record_storage.maximum_bytes();
   if (!context.incremental_updates) {
     context.loaded_records.erase(std::remove_if(context.loaded_records.begin(), context.loaded_records.end(),
         [&active](const terra_loaded_record& record) {
           return active.count(make_active_record_key(record.kind, record.key)) == 0U;
         }), context.loaded_records.end());
-    bytes = 0U;
-    for (const auto& record : context.loaded_records) {
-      bytes += record.values.values.capacity() * sizeof(std::int32_t);
-    }
+    bytes = context.record_storage.resident_bytes();
     context.failed_records.erase(std::remove_if(context.failed_records.begin(), context.failed_records.end(),
         [&active](const terra_request_v1& request) {
           return active.count(make_active_record_key(request.kind, request.key)) == 0U;
@@ -441,8 +440,8 @@ void prune_inactive_records(terra_context& context,
           it->last_used_sequence < oldest->last_used_sequence) oldest = it;
     }
     if (oldest == context.loaded_records.end()) break;
-    bytes -= oldest->values.values.capacity() * sizeof(std::int32_t);
     context.loaded_records.erase(oldest);
+    bytes = context.record_storage.resident_bytes();
   }
   // A terminal absence belongs to the dataset, rather than to one camera.
   while (context.failed_records.size() > 4096U) {
@@ -460,7 +459,7 @@ void prune_inactive_records(terra_context& context,
   }
   context.stats.decoded_value_count = 0U;
   for (const terra_loaded_record& record : context.loaded_records) {
-    context.stats.decoded_value_count += record.values.values.size();
+    context.stats.decoded_value_count += record.values().values.size();
   }
 }
 
@@ -542,10 +541,9 @@ void prune_height_cache(terra_context& context,
 }
 
 bool admit_decoded_record(terra_context& context, std::size_t incoming) {
-  constexpr std::size_t capacity = 16U * 1024U * 1024U;
+  const auto capacity = context.record_storage.maximum_bytes();
   if (incoming > capacity) return false;
-  std::size_t bytes = incoming;
-  for (const auto& record : context.loaded_records) bytes += record.values.values.capacity() * sizeof(std::int32_t);
+  std::size_t bytes = incoming + context.record_storage.resident_bytes();
   while (bytes > capacity) {
     auto oldest = context.loaded_records.end();
     for (auto it = context.loaded_records.begin(); it != context.loaded_records.end(); ++it) {
@@ -554,9 +552,10 @@ bool admit_decoded_record(terra_context& context, std::size_t incoming) {
       if (!active && (oldest == context.loaded_records.end() || it->last_used_sequence < oldest->last_used_sequence)) oldest = it;
     }
     if (oldest == context.loaded_records.end()) return false;
-    bytes -= oldest->values.values.capacity() * sizeof(std::int32_t);
-    context.stats.decoded_value_count -= oldest->values.values.size();
+    context.stats.decoded_value_count -= oldest->values().values.size();
     context.loaded_records.erase(oldest);
+    bytes = incoming + context.record_storage.resident_bytes();
+    context.stats.loaded_patch_count = context.loaded_records.size();
     ++context.record_revision;
   }
   return true;
@@ -765,7 +764,7 @@ terra_status prepare_terrain_heights(
       if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
         prune_height_cache(context, cut, required);
       const terra::codec::hierarchy_status status =
-          context.height_storage.root(record->values, root);
+          context.height_storage.root(record->values(), root);
       if (status != terra::codec::hierarchy_status::ok) {
         return fail(&context, status == terra::codec::hierarchy_status::resource_limit
                         ? TERRA_STATUS_CAPACITY_PENDING : map_hierarchy_status(status),
@@ -828,7 +827,7 @@ terra_status prepare_terrain_heights(
     terra::frame::height_storage::refinement production;
     const terra::codec::hierarchy_status status =
         context.height_storage.refine(parent->second.samples->value(),
-            procedural ? context.zero_detail : record->values, copied_bytes, production);
+            procedural ? context.zero_detail->value() : record->values(), copied_bytes, production);
     if (status != terra::codec::hierarchy_status::ok) {
       return fail(&context, status == terra::codec::hierarchy_status::resource_limit
                       ? TERRA_STATUS_CAPACITY_PENDING : map_hierarchy_status(status),
@@ -1460,6 +1459,7 @@ void reset_runtime_state(terra_context& context) {
   context.imagery_quality = terra_imagery_quality_v3{};
   context.model_signature.clear();
   context.loaded_records.clear();
+  context.zero_detail.reset();
   context.failed_records.clear();
   context.requests.clear();
   context.recent_requests.clear();
@@ -1747,9 +1747,9 @@ terra_status terra_load_terrain_manifest(terra_context* context,
                   terra::frame::mesh_index_status_message(index_status));
     }
     context->manifest = input;
-    context->zero_detail.rows = input.patch_dimension;
-    context->zero_detail.columns = input.patch_dimension;
-    context->zero_detail.values.assign(static_cast<std::size_t>(input.patch_dimension) * input.patch_dimension, 0);
+    const auto zero_status = context->record_storage.zero(input.patch_dimension, context->zero_detail);
+    if (zero_status != terra::codec::decode_status::ok)
+      return fail(context, map_decode_status(zero_status), "procedural terrain input capacity exceeded");
     if (input.transform == TERRA_TRANSFORM_CYLINDRICAL) {
       context->globe_lod.configure(input.radius, input.patch_dimension);
     }
@@ -1891,26 +1891,26 @@ terra_status terra_submit_record(terra_context* context,
     if (shape_status != terra::codec::decode_status::ok)
       return fail(context, map_decode_status(shape_status),
                   terra::codec::decode_status_message(shape_status));
-    const bool incoming = find_record(*context, kind, *key) == nullptr;
-    // Reserve decoded cache capacity before producing the expected array.
-    // Invalid envelopes/shapes cannot evict reusable cache entries either.
-    if (incoming && context->incremental_updates && !admit_decoded_record(*context,
-        std::size_t(expected_dimension) * expected_dimension * sizeof(std::int32_t))) {
-      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "decoded terrain capacity exceeded");
-    }
-    terra::codec::height_patch decoded;
-    const auto decode_status = terra::codec::decode_cbdam_height_record_patch(
-        data, data_size, expected_dimension, decoded);
-    if (decode_status != terra::codec::decode_status::ok)
-      return fail(context, map_decode_status(decode_status),
-                  terra::codec::decode_status_message(decode_status));
-    if (incoming) {
+    if (find_record(*context, kind, *key)) {
+      // Still reject corrupt duplicate bodies, but never create an unused
+      // second decoded array outside the production budget.
+      const auto status = terra::codec::verify_cbdam_height_record_patch(data, data_size, expected_dimension);
+      if (status != terra::codec::decode_status::ok)
+        return fail(context, map_decode_status(status), terra::codec::decode_status_message(status));
+    } else {
+      // Both incremental and full updates reserve before producing samples.
+      if (!admit_decoded_record(*context,
+          std::size_t(expected_dimension) * expected_dimension * sizeof(std::int32_t)))
+        return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "decoded terrain capacity exceeded");
       terra_loaded_record record;
+      const auto status = context->record_storage.decode(data, data_size, expected_dimension, record.samples);
+      if (status != terra::codec::decode_status::ok)
+        return fail(context, map_decode_status(status), terra::codec::decode_status_message(status));
       record.kind = kind;
       record.key = *key;
-      record.values = std::move(decoded);
-      context->stats.decoded_value_count += record.values.values.size();
+      const auto count = record.values().values.size();
       context->loaded_records.push_back(std::move(record));
+      context->stats.decoded_value_count += count;
       ++context->record_revision;
       context->stats.loaded_patch_count = context->loaded_records.size();
     }
@@ -3087,7 +3087,7 @@ terra_status terra_step_height_query(terra_context* context, std::uint32_t id,
           const auto kind = request.root ? TERRA_REQUEST_ROOT : TERRA_REQUEST_DETAIL;
           const auto record = find_record(*context, kind, key);
           if (record && query.can_decode(request)) {
-            auto copy = record->values;
+            auto copy = record->values();
             reused = query.submit(request, std::move(copy)); break;
           }
           if (!request.root && context->confirmed_no_data.count(key)) {
@@ -3178,10 +3178,7 @@ terra_status terra_get_update_state(const terra_context* context,
   }
   *state = context->update_state;
   state->mesh_bytes = mesh_payload_bytes(*context);
-  for (const auto& record : context->loaded_records) {
-    state->decoded_record_bytes += record.values.values.capacity() *
-        sizeof(record.values.values[0]);
-  }
+  state->decoded_record_bytes = context->record_storage.resident_bytes();
   state->height_bytes = height_payload_bytes(*context);
   return succeed(context);
 }

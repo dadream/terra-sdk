@@ -45,6 +45,12 @@ decode_status validate_cbdam_height_record_patch(const std::uint8_t* data,
                                                  std::size_t size,
                                                  std::uint32_t dimension);
 
+// Validate the entire compressed stream without producing a second array.
+// Used for duplicate submissions whose immutable record is already retained.
+decode_status verify_cbdam_height_record_patch(const std::uint8_t* data,
+                                              std::size_t size,
+                                              std::uint32_t dimension);
+
 decode_status decode_cbdam_height_record_patch(const std::uint8_t* data,
                                                std::size_t size,
                                                std::uint32_t dimension,

@@ -6,11 +6,13 @@ add_library(terra_core STATIC
     src/core/grid.cpp
     src/core/metadata.cpp
     src/core/wmts.cpp
+    src/core/payload_budget.cpp
     include/terra/core/coordinate_transform.hpp
     include/terra/core/atmosphere.hpp
     include/terra/core/grid.hpp
     include/terra/core/metadata.hpp
     include/terra/core/types.hpp
+    include/terra/core/payload_budget.hpp
     include/terra/core/wmts.hpp)
 add_library(Terra::core ALIAS terra_core)
 
@@ -63,6 +65,7 @@ add_library(terra_frame STATIC
     src/frame/height_demand.cpp
     src/frame/height_session.cpp
     src/frame/height_storage.cpp
+    src/frame/record_storage.cpp
     include/terra/frame/camera.hpp
     include/terra/frame/imagery.hpp
     include/terra/frame/frame_packet.hpp
@@ -73,7 +76,8 @@ add_library(terra_frame STATIC
     include/terra/frame/height_query.hpp
     include/terra/frame/height_demand.hpp
     include/terra/frame/height_session.hpp
-    include/terra/frame/height_storage.hpp)
+    include/terra/frame/height_storage.hpp
+    include/terra/frame/record_storage.hpp)
 add_library(Terra::frame ALIAS terra_frame)
 
 set_target_properties(terra_frame PROPERTIES

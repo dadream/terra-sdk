@@ -223,6 +223,7 @@ typedef struct terra_update_state_v2 {
    * published resources; compare immutable mesh IDs for render/imagery reuse. */
   uint64_t model_revision;
   uint64_t mesh_bytes;
+  /* Unique decoded payload, including the procedural zero-detail input. */
   uint64_t decoded_record_bytes;
   uint64_t maximum_mesh_bytes; /* limit used to prepare this candidate/model */
   uint32_t priority_update_count;

@@ -344,3 +344,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME terra_sdk_frame_height_storage COMMAND "$<TARGET_FILE:terra_sdk_frame_height_storage>")
 add_dependencies(terra_sdk_frame_tests terra_sdk_frame_height_storage)
+
+add_executable(terra_sdk_frame_record_storage terra_frame_record_storage.cpp observed_allocations.cpp)
+target_link_libraries(terra_sdk_frame_record_storage PRIVATE Terra::frame)
+target_compile_features(terra_sdk_frame_record_storage PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_frame_record_storage PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_frame_record_storage COMMAND "$<TARGET_FILE:terra_sdk_frame_record_storage>"
+    "${_terra_sdk_root0_record}" "${_terra_sdk_root0_detail_record}")
+add_dependencies(terra_sdk_frame_tests terra_sdk_frame_record_storage)

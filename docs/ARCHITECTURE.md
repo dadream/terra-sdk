@@ -1,5 +1,44 @@
 # Terra SDK Architecture
 
+## Native record ownership and common production credit (2026-10-14)
+
+`core/payload_budget` now supplies move-only production/resident credit to both
+`frame/record_storage` and `frame/height_storage`. Their payload owners destroy
+arrays before credit, and borrowed immutable blocks retain their charge even
+after their store is destroyed. These are still separate native 16/32 MiB pools,
+not an aggregate JS/Worker budget. The common primitive provides the lifecycle
+needed to connect that budget without duplicating accounting implementations.
+
+The C boundary no longer owns mutable decoded arrays. It checks record shape
+before cache eviction, admits the expected output, and transfers only a successful
+decode into the record cache. Both full and incremental updates use admission.
+Decoder failures release temporary payload and credit; vector insertion updates
+record counts only after it succeeds. The procedural zero-detail array also has a
+record owner and consumes the existing 16 MiB pool. `decoded_record_bytes` now
+includes that input and reads the ownership counter in constant time; downloaded
+record counts still exclude it. Reset destroys it before loading another dataset.
+
+Duplicate submissions previously decoded an uncredited second array and discarded
+it. They now run the same arithmetic/quadtree decoder with no output destination,
+validating the body as well as the envelope. Corrupt duplicates still fail; valid
+ones allocate no decoded payload and preserve the existing immutable record.
+The C-boundary regression fails against the previous library. Actual allocation
+tests cover insufficient capacity, failed production, retained readers, owner
+teardown and zero-detail inputs. Mutated fixture validity is compared against the
+normal decoder, and existing height peak/copy tests exercise the shared credit.
+
+Index arrays, metadata and the JS/Worker preproduction grant/receipt bridge still
+need integration. Independent height queries retain their separately admitted
+copy lifecycle. Low-budget complete-group progress and real-device acceptance
+remain required. Evidence: `viewer_verify_output/record_storage_20261014/`.
+
+Validation passes CMake 16/16, native SDK 31/31, desktop baseline, source/compressed
+contracts, full release, Web 278/278 and planar 26/26 with zero compiler warnings.
+All six imagery endpoints meet 1.25px with zero sampled blank/missing regions;
+fault-network oblique settlement remains 16.142s and terrain remains budget-limited.
+The offline software-GL replay establishes regression coverage, not completion of
+global resource accounting or industrial interaction latency.
+
 ## Native height payload ownership (2026-10-14)
 
 `frame/height_storage` owns reconstructed height arrays and their production

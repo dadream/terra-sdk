@@ -1,5 +1,45 @@
 # Terra SDK Release Guide
 
+## Native decoded record ownership (2026-10-14)
+
+Record and reconstructed-height storage now share `core/payload_budget` production
+credit. Immutable record owners reserve before decoding in both full/incremental
+updates and retain credit through their final reader. The procedural zero-detail
+array joins the existing 16 MiB pool; `decoded_record_bytes` includes it, while
+downloaded record counts do not. Readback is constant-time. No ABI/Worker layout or
+serialized terrain format changes. The height pool remains 32 MiB.
+
+Duplicate submissions fully validate the arithmetic stream without allocating
+another decoded array. Malformed bodies still fail. The new C-boundary regression
+fails against the previous library. Actual new/delete observations cover
+one-byte-short admission, immutable retention, production failure, store teardown,
+procedural input, credit moves and overflow rejection. Corrupted fixture validity
+is compared with the existing decoder. Existing height peak/COW tests cover the
+common credit implementation.
+
+This is not global-budget completion: native pools still need the JS/Worker
+preproduction grant and actual release-receipt bridge, plus index/metadata
+ownership. Independent query copies retain their own admitted lifecycle.
+Low-budget complete-group progress and real-provider/device acceptance remain
+open. Evidence: `viewer_verify_output/record_storage_20261014/`. Deployment is local
+to port 18766, and the 512 KiB package-size reference remains advisory.
+
+Final validation passes CMake 16/16, native SDK 31/31, desktop baseline, source and
+compressed contracts, release packaging, Web 278/278 and planar 26/26 with zero
+compiler warnings. The uninstrumented Web replay took 147.889s. Normal
+flight/oblique/roam image settlement was 2.247/9.525/2.357s; fault-network settlement
+was 2.965/16.142/2.275s. All six imagery endpoints meet 1.25px with no sampled
+blank/missing regions. Oblique terrain remains budget-limited. Rapid zoom obtained
+latest-view imagery after 1,375ms and coarsened from level 8 to 2. All 24 fixed
+Wasm heap samples were 23,134,208 bytes. These offline software-GL results do not
+establish industrial latency or real-device acceptance.
+
+Core package: 751,723 bytes (advisory); Wasm: 316,496 bytes, SHA-256
+`c250f27b6e69547441cbc13244d34fbeb9033ec4fb748d3dd14f60e735d64c20`.
+ABI28/Worker31 remain unchanged. Deployment verification compares served assets
+and the release manifest to the active worktree; cleanup checks retain only the
+user's local background service.
+
 ## Native height storage ownership (2026-10-14)
 
 Reconstructed CBDAM heights now use an explicit payload owner shared by caches
