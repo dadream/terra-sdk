@@ -1,5 +1,33 @@
 # Terra SDK Release Guide
 
+## Exact prepared terrain positions (2026-10-15)
+
+ABI32 adds `terra_get_prepared_mesh_positions` alongside the UV sampler, with a
+shared1024-vertex limit. It reads frozen height inputs or actual resident payloads
+without native mesh production, publication or imagery-controller mutation. The
+Wasm task credits native scratch and JS outputs, refreshes memory views per slice,
+and cancels stale work without returning partial data. Output credit remains the
+caller's responsibility. Worker protocol33 and all runtime budgets are unchanged.
+
+This is a prerequisite for successor-cut imagery pricing, not runtime joint
+selection or a latency fix. Candidate/display imagery jobs still need isolated
+planner ownership; future height/UV/index/measurement ownership and industrial
+acceptance remain open. Tests compare exact bytes, projected measurements and
+native texture selection against materialized meshes, including frozen heights,
+mixed candidates, cancellation and memory growth. Evidence is under
+`viewer_verify_output/prepared_surface_20261015/`. Package512KiB remains advisory;
+only the local18766 application is deployed.
+
+CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker, source/minified
+contracts, full release, Web282/282 and planar26/26 pass with zero compiler
+warnings. All six imagery endpoints meet1.25px with zero sampled blanks/missing
+tiles. Normal/fault oblique preparation is15.776/21.474s; settlement is5.087/8.035s,
+and terrain errors0.007410/0.010348 still exceed0.001860. This does not establish
+a performance improvement. Core780,243B is advisory; Wasm321,979B has SHA-256
+`84db1fbfd4e2174d3b1f9483553df36b0abd16e3f158e95976bc0106720987a0`.
+The initial stale-ABI test assertion failure is retained separately; only the
+final completed gate is acceptance evidence. P0–P4 remains incomplete.
+
 ## Reserve the current imagery continuation (2026-10-15)
 
 Terrain refinement previously relied on a feasibility quote which did not own

@@ -3,6 +3,7 @@ const fs = require('fs')
 const path = require('path')
 const {TerraAbi} = require('../../adapters/wasm/terra_abi')
 const preparedUv = require('./prepared_uv_contract')
+const preparedSurface = require('./prepared_surface_contract')
 
 // An immediate publisher is the oracle for the same snapshot held while the
 // other model processes new cameras, records and height refinements.
@@ -31,9 +32,24 @@ module.exports = async function verifyPreparedSnapshot(module) {
     assert(plans[0].nativePlan.additionalBytes > 0)
     const originalFrame = held.getFrame(), originalBytes = held.meshPayloadBytes()
     const sampled = preparedUv.read(held, plans[0])
+    await preparedSurface.taskContract(held, plans[0])
+    const sampledSurface = await preparedSurface.read(held, plans[0])
+    const priced = preparedSurface.measurements(held, plans[0], sampledSurface, true)
+    assert(priced.some(value => value.visible && value.pixelsPerUv > 0), 'Prepared forecast has no visible surface')
+    // This serial oracle owns the planner exclusively. Runtime integration
+    // must isolate candidate queries from the currently displayed imagery job.
+    const forecast = held.planImagery(plans[0].draws, draw => priced[plans[0].draws.indexOf(draw)],
+      {descriptor:manifest.texture, detached:true, resetHistory:true, targetPixelError:1.25})
+    assert.strictEqual(held.meshPayloadBytes(), originalBytes, 'Prepared pricing allocated native mesh payload')
     const before = held.getUpdateState().heightBytes
     immediate.materializeMeshFrame(plans[1])
     const expected = plans[1].draws.map(draw => immediate.copyMeshResource(draw))
+    preparedSurface.verify(immediate, plans[1], sampledSurface)
+    const measured = preparedSurface.measurements(immediate, plans[1], null, true)
+    assert.deepStrictEqual(priced, measured, 'Prepared surface changed projected imagery measurements')
+    const actualPlan = immediate.planImagery(plans[1].draws, draw => measured[plans[1].draws.indexOf(draw)],
+      {descriptor:manifest.texture, detached:true, resetHistory:true, targetPixelError:1.25})
+    assert.deepStrictEqual(forecast.draws, actualPlan.draws, 'Prepared forecast chose different imagery tiles')
     let progress, built = 0, peakHeights = before
     for (let i = 0; i < 12; ++i) {
       held.setGlobeTarget(i * 5, 20)
@@ -49,18 +65,23 @@ module.exports = async function verifyPreparedSnapshot(module) {
     assert(built > 0 && peakHeights > before, 'Fixture did not add height inputs')
     assert(progress.modelRevision > plans[0].updateState.modelRevision, 'Fixture did not advance the model')
     assert.deepStrictEqual(preparedUv.read(held, plans[0]), sampled)
+    const repeatedSurface = await preparedSurface.read(held, plans[0])
+    for (const [id, mesh] of repeatedSurface) preparedSurface.same(mesh.positions, sampledSurface.get(id).positions,
+      'Background height work changed prepared positions')
     const native = plans[0].nativePlan
     const cost = held.replacementWorkBytes(native, [])
     const proof = await held.createReplacementTask(native, [], cost).run()
     assert(proof.groups.length > 0, 'Snapshot boundary work lost its input')
     const heldHeightBytes = held.getUpdateState().heightBytes
     held.materializeMeshFrame(plans[0])
+    preparedSurface.verify(held, plans[0], sampledSurface)
     assert(held.getUpdateState().heightBytes < heldHeightBytes,
       'Fixture did not exercise/release snapshot-only copy-on-write height storage')
     plans[0].draws.forEach((draw, i) => assert.deepStrictEqual(held.copyMeshResource(draw), expected[i],
       'Delayed production used heights from a newer model'))
     assert.strictEqual(held.getUpdateState().modelRevision, plans[1].updateState.modelRevision)
     assert.strictEqual(held.module.call('terra_get_prepared_mesh_uv', held.context, native.id, 0, 0, 0, 0), 2)
+    assert.strictEqual(held.module.call('terra_get_prepared_mesh_positions', held.context, native.id, 0, 0, 0, 0), 2)
     const next = held.prepareMeshFrame(0.005, {...budget, maximumChangeCount: 0})
     assert(next.updateState.modelRevision > plans[0].updateState.modelRevision,
       'Publishing the old snapshot rolled back the background model')
@@ -68,5 +89,5 @@ module.exports = async function verifyPreparedSnapshot(module) {
     held.loadManifest(manifest)
     assert.strictEqual(held.meshPayloadBytes(), 0, 'Reset retained snapshot meshes')
   } finally { owners.forEach(abi => abi.destroy()) }
-  console.log('Prepared terrain survives background cameras/heights without changing its mesh or publication identity')
+  console.log('Prepared XYZ/UV and imagery forecast match production and survive background camera/height work')
 }

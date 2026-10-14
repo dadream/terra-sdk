@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 31U
+#define TERRA_C_API_VERSION 32U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -447,15 +447,24 @@ terra_status terra_prepare_mesh_frame(terra_context* context, float lod_threshol
     const terra_update_budget_v2* budget, terra_mesh_plan_v1* plan);
 terra_status terra_get_prepared_mesh_resources(const terra_context* context,
     uint32_t plan_id, terra_mesh_resource_v3* resources, size_t capacity, size_t* count);
-#define TERRA_MESH_UV_SAMPLE_LIMIT 1024U
+#define TERRA_MESH_SAMPLE_LIMIT 1024U
 /* Samples exact UVs of a resource in the current (possibly mixed) candidate,
  * before production. Caller owns/credits 2 * vertex_count floats; at most
- * TERRA_MESH_UV_SAMPLE_LIMIT vertices per call. No native payload allocation,
+ * TERRA_MESH_SAMPLE_LIMIT vertices per call. No native payload allocation,
  * height sampling or publication. Invalid input leaves output untouched.
  * Zero count accepts null output, including at the end of a valid resource.
  * Replacement, discard and completed materialization invalidate this read.
  * Resource lookup scans candidate descriptors; this is not a time deadline. */
 terra_status terra_get_prepared_mesh_uv(const terra_context* context,
+    uint32_t plan_id, uint32_t resource_id, uint32_t first_vertex,
+    uint32_t vertex_count, float* output);
+/* Same range/lifetime contract as the UV read, for 3 * vertex_count floats.
+ * Samples exact relative XYZ positions using the plan's frozen height input;
+ * resident members of a mixed/partially produced candidate use their actual
+ * payload. Background camera/model/height progress cannot change this result.
+ * No native mesh payload allocation, publication or imagery planner mutation.
+ * The caller must credit its scratch/output storage before reading. */
+terra_status terra_get_prepared_mesh_positions(const terra_context* context,
     uint32_t plan_id, uint32_t resource_id, uint32_t first_vertex,
     uint32_t vertex_count, float* output);
 /* Continue an admitted immutable candidate: at most 64 descriptors scanned and

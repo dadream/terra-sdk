@@ -3,7 +3,7 @@ const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
 const {createUvPartitionPlanTask, createPartitionPlanTask} = require('../../sdk/js/terrain/terra_surface_plan')
 const {PartitionPlanBatch} = require('../../sdk/js/terrain/partition_plan_batch')
 
-const SAMPLE_VERTICES = 1024
+const {SAMPLE_VERTICES} = require('./prepared_surface')
 
 function preparedPartitionBytes(draw, needsIndices = false) {
   invariant(draw && Number.isInteger(draw.vertexCount) && draw.vertexCount > 0 &&

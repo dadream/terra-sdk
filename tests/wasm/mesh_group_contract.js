@@ -8,6 +8,7 @@ const reference = require('../js/reference/surface_replacement')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const preparedUv = require('./prepared_uv_contract')
+const preparedSurface = require('./prepared_surface_contract')
 const {preparedPartitionBytes} = require('../../adapters/wasm/prepared_partitions')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 
@@ -170,6 +171,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         assert.throws(()=>abi.reuseReplacementPlan(packet.nativePlan,[before[0],before[0]]),e=>e.status===1)
         const payload=abi.meshPayloadBytes(), sequence=abi.getFrame().sequence
         const targetUv = preparedUv.read(abi, packet)
+        const targetSurface = await preparedSurface.read(abi, packet)
         for (const ids of [[],[proof.groups.length],[0,0]])
           assert.throws(()=>abi.selectMeshGroups(packet.nativePlan,ids),e=>e.status===1)
         for(let i=0;i<proof.groups.length;++i) {
@@ -179,10 +181,16 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
           const expected=new Set(proof.groups.flatMap((g,j)=>i===j?g.after:g.before))
           assert.deepStrictEqual(surfaceIds(mixed.draws),Array.from(expected).sort((a,b)=>a-b))
           const sampled = preparedUv.read(abi, mixed)
+          const sampledSurface = await preparedSurface.read(abi, mixed)
+          for (const [id, mesh] of sampledSurface) if (targetSurface.has(id))
+            preparedSurface.same(mesh.positions, targetSurface.get(id).positions, 'Group selection changed target positions')
           for (const [id, uv] of sampled) if (targetUv.has(id)) assert.deepStrictEqual(uv, targetUv.get(id))
-          for (const id of targetIds) if (!expected.has(id))
+          for (const id of targetIds) if (!expected.has(id)) {
             assert.strictEqual(abi.module.call('terra_get_prepared_mesh_uv', abi.context,
               mixed.nativePlan.id, id, 0, 0, 0), 1, 'UV read accepted an unselected target resource')
+            assert.strictEqual(abi.module.call('terra_get_prepared_mesh_positions', abi.context,
+              mixed.nativePlan.id, id, 0, 0, 0), 1, 'Position read accepted an unselected target resource')
+          }
         }
         abi.discardMeshPlan(packet.nativePlan)
         assert.throws(()=>abi.selectMeshGroups(packet.nativePlan,[0]),e=>e.status===2)

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -194,6 +195,16 @@ void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
           frame::surface_mesh_status::ok, "chunked UV sampling failed");
     }
     expect(sampled == full.texture_uv, "metadata UV differs from materialized height mesh");
+    std::vector<float> sampled_positions(full.positions_xyz.size(), -999.0F);
+    for (std::uint32_t first = 0U; first < total; first += 127U)
+      expect(frame::sample_patch_positions(patch, fragment, heights, 0.25,
+          global, radius, bounds, first, std::min(127U, total - first), sampled_positions.data() + 3U * first) ==
+          frame::surface_mesh_status::ok, "chunked position sampling failed");
+    expect(std::memcmp(sampled_positions.data(), full.positions_xyz.data(),
+        sampled_positions.size() * sizeof(float)) == 0, "sampled positions changed Float32 mesh arithmetic");
+    expect(frame::sample_patch_positions(patch, fragment, heights, 0.25,
+        global, radius, bounds, total, 0U, nullptr) == frame::surface_mesh_status::ok,
+        "empty position range rejected");
     if (global) {
       frame::texture_grid_pattern pattern;
       if (frame::describe_cylindrical_texture_pattern(patch, fragment, dimension, pattern)) {
@@ -215,7 +226,7 @@ void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
         "empty UV range rejected");
     float sentinel[2] = {-999.0F, -999.0F};
     for (const auto range : {std::array<std::uint32_t,2>{{total,1U}}, {{UINT32_MAX,2U}},
-                            {{0U,frame::maximum_texture_sample_vertices+1U}}}) {
+                            {{0U,frame::maximum_surface_sample_vertices+1U}}}) {
       expect(frame::sample_patch_texture_coordinates(patch, fragment, dimension,
           global, bounds, range[0], range[1], sentinel) == frame::surface_mesh_status::invalid_argument,
           "invalid UV range accepted");
@@ -224,6 +235,36 @@ void verify_boundary_layout(const terra::frame::lod_patch& patch, bool global) {
     expect(frame::sample_patch_texture_coordinates(patch, fragment, dimension,
         global, bounds, 0U, 1U, nullptr) == frame::surface_mesh_status::invalid_argument,
         "nonempty UV range accepted null output");
+    float untouched[9];
+    std::fill(untouched, untouched + 9U, -999.0F);
+    for (const auto range : {std::array<std::uint32_t,2>{{total,1U}}, {{UINT32_MAX,2U}},
+                            {{0U,frame::maximum_surface_sample_vertices+1U}}})
+      expect(frame::sample_patch_positions(patch, fragment, heights, 0.25,
+          global, radius, bounds, range[0], range[1], untouched) == frame::surface_mesh_status::invalid_argument,
+          "invalid position range accepted");
+    expect(frame::sample_patch_positions(patch, fragment, heights, 0.25,
+        global, radius, bounds, 0U, 1U, nullptr) == frame::surface_mesh_status::invalid_argument,
+        "nonempty position range accepted null output");
+    for (const auto scale : {0.0, -1.0, std::numeric_limits<double>::infinity()})
+      expect(frame::sample_patch_positions(patch, fragment, heights, scale,
+          global, radius, bounds, 0U, 3U, untouched) == frame::surface_mesh_status::invalid_height,
+          "invalid position scale accepted");
+    // A failure at the end of a slice must not expose a partial successful prefix.
+    heights.values[0] = 0; heights.values[1] = 0; heights.values[2] = -1;
+    if (global)
+      expect(frame::sample_patch_positions(patch, fragment, heights, radius,
+          true, radius, bounds, 0U, 3U, untouched) == frame::surface_mesh_status::invalid_height,
+          "inside-planet height accepted");
+    heights.values[2] = 2;
+    expect(frame::sample_patch_positions(patch, fragment, heights, std::numeric_limits<double>::max(),
+        global, radius, bounds, 0U, 3U, untouched) == frame::surface_mesh_status::invalid_height,
+        "overflowing height accepted");
+    heights.values.pop_back();
+    expect(frame::sample_patch_positions(patch, fragment, heights, 0.25,
+        global, radius, bounds, 0U, 3U, untouched) == frame::surface_mesh_status::invalid_height,
+        "malformed height input accepted");
+    expect(std::all_of(untouched, untouched + 9U, [](float value) { return value == -999.0F; }),
+        "rejected position read modified output");
   }
 }
 

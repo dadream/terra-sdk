@@ -1356,7 +1356,7 @@ terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit,
       const auto vertices = static_cast<std::uint32_t>(generated.positions_xyz.size() / 3U);
       std::vector<float> generated_uv(vertices * 2U);
       for (std::uint32_t first = 0U; first < vertices;) {
-        const auto count = std::min(terra::frame::maximum_texture_sample_vertices, vertices - first);
+        const auto count = std::min(terra::frame::maximum_surface_sample_vertices, vertices - first);
         const auto sampled = terra::frame::sample_patch_texture_coordinates(patch, fragment,
             manifest.patch_dimension, manifest.transform == TERRA_TRANSFORM_CYLINDRICAL,
             terra::core::bounds2d({{manifest.minimum_u, manifest.minimum_v}},
@@ -2780,7 +2780,7 @@ static bool current_mesh_plan(const terra_context* context, std::uint32_t id) {
 terra_status terra_get_prepared_mesh_uv(const terra_context* context,
     std::uint32_t plan_id, std::uint32_t resource_id, std::uint32_t first_vertex,
     std::uint32_t vertex_count, float* output) {
-  static_assert(TERRA_MESH_UV_SAMPLE_LIMIT == terra::frame::maximum_texture_sample_vertices,
+  static_assert(TERRA_MESH_SAMPLE_LIMIT == terra::frame::maximum_surface_sample_vertices,
                 "UV sampling limit differs between core and C ABI");
   if (!current_mesh_plan(context, plan_id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale UV plan");
   for (const auto& resource : context->prepared_mesh->output.frame_surfaces) {
@@ -2790,6 +2790,38 @@ terra_status terra_get_prepared_mesh_uv(const terra_context* context,
     const auto status = terra::frame::sample_patch_texture_coordinates(
         resource->mesh.patch, resource->mesh.fragment, m.patch_dimension,
         m.transform == TERRA_TRANSFORM_CYLINDRICAL, bounds, first_vertex, vertex_count, output);
+    return status == terra::frame::surface_mesh_status::ok ? succeed(context)
+        : fail(context, TERRA_STATUS_INVALID_ARGUMENT, terra::frame::surface_mesh_status_message(status));
+  }
+  return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "resource is not in the prepared candidate");
+}
+
+terra_status terra_get_prepared_mesh_positions(const terra_context* context,
+    std::uint32_t plan_id, std::uint32_t resource_id, std::uint32_t first_vertex,
+    std::uint32_t vertex_count, float* output) {
+  if (!current_mesh_plan(context, plan_id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale position plan");
+  const auto& plan = *context->prepared_mesh;
+  for (const auto& resource : plan.output.frame_surfaces) {
+    if (resource->id != resource_id) continue;
+    const auto& m = context->manifest;
+    const auto total = (m.patch_dimension + 1U) * (m.patch_dimension + 2U) / 2U;
+    if (vertex_count > TERRA_MESH_SAMPLE_LIMIT || (vertex_count && !output) ||
+        first_vertex > total || vertex_count > total - first_vertex)
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid position sample range");
+    const auto& mesh = resource->mesh;
+    if (!mesh.positions_xyz.empty()) {
+      // Mixed candidates and partially produced plans must read their actual
+      // immutable payload, not heights that may have since been refined.
+      if (vertex_count) std::copy_n(mesh.positions_xyz.data() + first_vertex * 3U, vertex_count * 3U, output);
+      return succeed(context);
+    }
+    const auto height = plan.height_inputs.find(to_key(mesh.patch));
+    if (height == plan.height_inputs.end() || !height->second->has_fragment(mesh.fragment))
+      return fail(context, TERRA_STATUS_INVALID_STATE, "missing prepared height");
+    const terra::core::bounds2d bounds({{m.minimum_u, m.minimum_v}}, {{m.maximum_u, m.maximum_v}});
+    const auto status = terra::frame::sample_patch_positions(mesh.patch, mesh.fragment,
+        height->second->value().fragments[mesh.fragment], m.height_scale_factor,
+        m.transform == TERRA_TRANSFORM_CYLINDRICAL, m.radius, bounds, first_vertex, vertex_count, output);
     return status == terra::frame::surface_mesh_status::ok ? succeed(context)
         : fail(context, TERRA_STATUS_INVALID_ARGUMENT, terra::frame::surface_mesh_status_message(status));
   }

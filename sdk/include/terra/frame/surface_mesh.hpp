@@ -50,7 +50,16 @@ surface_mesh_status describe_patch_surface(
     bool cylindrical, double radius, const core::bounds2d& bounds,
     patch_surface_mesh& output);
 
-constexpr std::uint32_t maximum_texture_sample_vertices = 1024U;
+constexpr std::uint32_t maximum_surface_sample_vertices = 1024U;
+// Exact full-mesh positions from an immutable height input, with no payload
+// allocation. Writes 3 * vertex_count floats relative to the described origin.
+// The requested height slice is validated before any output is written.
+surface_mesh_status sample_patch_positions(
+    const lod_patch& patch, std::uint8_t fragment,
+    const codec::height_fragment& heights, double height_scale,
+    bool cylindrical, double radius, const core::bounds2d& bounds,
+    std::uint32_t first_vertex, std::uint32_t vertex_count, float* output);
+
 // Exact full-mesh UV arithmetic, without heights or position/UV allocation.
 // Writes 2 * vertex_count floats in triangular row order; invalid input leaves
 // output untouched. Zero count accepts null output at any valid start position.

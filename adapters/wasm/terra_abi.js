@@ -7,6 +7,7 @@ const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
 const { NativeMeshBudget } = require('../../sdk/js/resources/native_mesh_budget')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {createPreparedPartitionTask} = require('./prepared_partitions')
+const {createPreparedSurfaceTask} = require('./prepared_surface')
 const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
 const BOUNDARY = {
@@ -348,7 +349,7 @@ class TerraAbi {
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
-    const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv',
+    const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
       'terra_step_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
@@ -700,6 +701,10 @@ class TerraAbi {
 
   createPreparedPartitionTask(planId, draw, cells, indices, maximumBytes) {
     return createPreparedPartitionTask(this, planId, draw, cells, indices, maximumBytes)
+  }
+
+  createPreparedSurfaceTask(planId, draw, maximumBytes) {
+    return createPreparedSurfaceTask(this, planId, draw, maximumBytes)
   }
 
   readMeshPlan(pointer) {

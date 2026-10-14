@@ -736,15 +736,19 @@ int main(int argc, char** argv) {
           return terra_get_prepared_mesh_resources(owner, plan.plan_id, output, capacity, count);
         }, TERRA_STATUS_INVALID_STATE);
     std::set<std::uint32_t> unique_planned;
-    std::vector<std::vector<float>> planned_uv;
+    std::vector<std::vector<float>> planned_uv, planned_positions;
     for (const auto& item : planned) {
       unique_planned.insert(item.resource_id);
       planned_uv.emplace_back(item.draw.vertex_count * 2U);
+      planned_positions.emplace_back(item.draw.vertex_count * 3U);
       auto& uv = planned_uv.back();
-      for (std::uint32_t first = 0U; first < item.draw.vertex_count; first += TERRA_MESH_UV_SAMPLE_LIMIT) {
+      for (std::uint32_t first = 0U; first < item.draw.vertex_count; first += TERRA_MESH_SAMPLE_LIMIT) {
         require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, item.resource_id,
-            first, std::min(TERRA_MESH_UV_SAMPLE_LIMIT, item.draw.vertex_count - first), uv.data() + first * 2U),
+            first, std::min(TERRA_MESH_SAMPLE_LIMIT, item.draw.vertex_count - first), uv.data() + first * 2U),
             TERRA_STATUS_OK, "read bounded prepared UV");
+        require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, item.resource_id,
+            first, std::min(TERRA_MESH_SAMPLE_LIMIT, item.draw.vertex_count - first),
+            planned_positions.back().data() + first * 3U), TERRA_STATUS_OK, "read bounded prepared positions");
       }
       float repeated[2] = {-999.0F, -999.0F};
       require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, item.resource_id,
@@ -758,7 +762,7 @@ int main(int argc, char** argv) {
       require_status(terra_acquire_mesh_resource(coverage_context, item.resource_id),
                      TERRA_STATUS_INVALID_STATE, "cannot borrow unmaterialized payload");
     }
-    float sentinel[2] = {-999.0F, -999.0F};
+    float sentinel[3] = {-999.0F, -999.0F, -999.0F};
     require_status(terra_get_prepared_mesh_uv(coverage_context, cancelled_plan, planned.front().resource_id,
         0U, 1U, sentinel), TERRA_STATUS_INVALID_STATE, "reject cancelled UV read");
     require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, 0U, 0U, 1U, sentinel),
@@ -766,9 +770,24 @@ int main(int argc, char** argv) {
     require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, planned.front().resource_id,
         UINT32_MAX, 1U, sentinel), TERRA_STATUS_INVALID_ARGUMENT, "reject overflowing UV range");
     require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, planned.front().resource_id,
-        0U, TERRA_MESH_UV_SAMPLE_LIMIT + 1U, sentinel), TERRA_STATUS_INVALID_ARGUMENT, "reject excessive UV slice");
+        0U, TERRA_MESH_SAMPLE_LIMIT + 1U, sentinel), TERRA_STATUS_INVALID_ARGUMENT, "reject excessive UV slice");
     require(sentinel[0] == -999.0F && sentinel[1] == -999.0F, "rejected prepared UV read wrote output");
-    require(terra_mesh_payload_bytes(coverage_context) == 0U, "UV sampling allocated native mesh payload");
+    const auto sample_id = planned.front().resource_id;
+    require_status(terra_get_prepared_mesh_positions(coverage_context, cancelled_plan, sample_id, 0U, 1U, sentinel),
+        TERRA_STATUS_INVALID_STATE, "reject cancelled position read");
+    require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, 0U, 0U, 1U, sentinel),
+        TERRA_STATUS_INVALID_ARGUMENT, "reject unknown position resource");
+    require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, sample_id, UINT32_MAX, 1U, sentinel),
+        TERRA_STATUS_INVALID_ARGUMENT, "reject overflowing position range");
+    require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, sample_id,
+        0U, TERRA_MESH_SAMPLE_LIMIT + 1U, sentinel), TERRA_STATUS_INVALID_ARGUMENT, "reject excessive position slice");
+    require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, sample_id, 0U, 1U, nullptr),
+        TERRA_STATUS_INVALID_ARGUMENT, "reject null position output");
+    require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, sample_id,
+        planned.front().draw.vertex_count, 0U, nullptr), TERRA_STATUS_OK, "empty prepared position read");
+    require(sentinel[0] == -999.0F && sentinel[1] == -999.0F && sentinel[2] == -999.0F,
+        "rejected position read wrote output");
+    require(terra_mesh_payload_bytes(coverage_context) == 0U, "surface sampling allocated native mesh payload");
     const std::set<std::vector<float>> unique_uv(planned_uv.begin(), planned_uv.end());
     const auto vertex_count = planned.front().draw.vertex_count;
     const auto expected_native_bytes = (unique_planned.size() * 12U + unique_uv.size() * 8U) * vertex_count;
@@ -815,11 +834,16 @@ int main(int argc, char** argv) {
       require(materialized && std::memcmp(planned_uv[i].data(), materialized, planned_uv[i].size() * sizeof(float)) == 0,
           "prepared UV differs from materialized payload");
       native_uv.insert(materialized);
+      const auto* xyz = terra_get_mesh_position_view(coverage_context, planned[i].resource_id);
+      require(xyz && std::memcmp(planned_positions[i].data(), xyz, planned_positions[i].size() * sizeof(float)) == 0,
+          "prepared positions differ from materialized payload");
     }
     require(native_uv.size() == unique_uv.size() && terra_mesh_payload_bytes(coverage_context) == expected_native_bytes,
             "materialization did not share and charge each native UV allocation exactly once");
     require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, planned.front().resource_id,
         0U, 1U, sentinel), TERRA_STATUS_INVALID_STATE, "reject consumed UV plan");
+    require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, sample_id,
+        0U, 1U, sentinel), TERRA_STATUS_INVALID_STATE, "reject consumed position plan");
     require_status(terra_step_mesh_frame(coverage_context, plan.plan_id, UINT32_MAX, &production_complete),
                    TERRA_STATUS_INVALID_STATE, "consumed credit cannot be replayed");
     terra_frame_v1 coverage_frame{};

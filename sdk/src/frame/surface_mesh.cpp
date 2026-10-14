@@ -320,7 +320,7 @@ surface_mesh_status make_planar_patch_surface_impl(
 bool texture_grid_pattern::sample(std::uint32_t first_vertex,
     std::uint32_t vertex_count, float* output) const {
   if (!dimension || dimension > maximum_patch_dimension || orientation >= 8U ||
-      vertex_count > maximum_texture_sample_vertices || (vertex_count && !output)) return false;
+      vertex_count > maximum_surface_sample_vertices || (vertex_count && !output)) return false;
   const auto total = (dimension + 1U) * (dimension + 2U) / 2U;
   if (first_vertex > total || vertex_count > total - first_vertex) return false;
   const auto& corners = texture_patterns[orientation];
@@ -375,12 +375,56 @@ surface_mesh_status describe_patch_surface(
   return surface_mesh_status::ok;
 }
 
+surface_mesh_status sample_patch_positions(
+    const lod_patch& patch, std::uint8_t fragment,
+    const codec::height_fragment& heights, double height_scale,
+    bool cylindrical, double radius, const core::bounds2d& bounds,
+    std::uint32_t first_vertex, std::uint32_t vertex_count, float* output) {
+  const auto dimension = heights.dimension;
+  if (!dimension || dimension > maximum_patch_dimension ||
+      vertex_count > maximum_surface_sample_vertices || (vertex_count && !output))
+    return surface_mesh_status::invalid_argument;
+  const auto total = (dimension + 1U) * (dimension + 2U) / 2U;
+  if (first_vertex > total || vertex_count > total - first_vertex)
+    return surface_mesh_status::invalid_argument;
+  if (heights.values.size() != total || !std::isfinite(height_scale) || height_scale <= 0.0)
+    return surface_mesh_status::invalid_height;
+  patch_surface_mesh description;
+  const auto status = describe_patch_surface(patch, fragment, dimension,
+      cylindrical, radius, bounds, description);
+  if (status != surface_mesh_status::ok) return status;
+  // Checking all requested heights first makes rejection atomic, without a
+  // temporary vertex array. Other slices are validated when they are read.
+  for (std::uint32_t i = 0U; i < vertex_count; ++i) {
+    const auto height = height_scale * heights.values[first_vertex + i];
+    if (!std::isfinite(height) || (cylindrical && radius + height <= 0.0))
+      return surface_mesh_status::invalid_height;
+  }
+  if (!vertex_count) return surface_mesh_status::ok;
+  const auto& gp0 = patch.corners[(1U + 2U * fragment) % 4U];
+  const auto& gp1 = patch.corners[(2U + 2U * fragment) % 4U];
+  const auto& gp2 = patch.corners[(2U * fragment) % 4U];
+  const auto transform = core::coordinate_transform::cylindrical(radius);
+  std::uint32_t y = 0U, x = first_vertex;
+  while (x > dimension - y) { x -= dimension - y + 1U; ++y; }
+  for (std::uint32_t i = 0U; i < vertex_count; ++i) {
+    const auto grid = interpolated_grid_point(gp0, gp1, gp2, x, y, dimension);
+    auto uvh = cylindrical ? uvh_from_grid(grid) : planar_uvh_from_grid(grid, bounds);
+    uvh[2] = height_scale * heights.values[first_vertex + i];
+    const auto xyz = cylindrical ? transform.xyz_from_uvh(uvh) : uvh;
+    for (std::size_t axis = 0U; axis < 3U; ++axis)
+      output[3U * i + axis] = static_cast<float>(xyz[axis] - description.origin[axis]);
+    if (++x > dimension - y) { x = 0U; ++y; }
+  }
+  return surface_mesh_status::ok;
+}
+
 surface_mesh_status sample_patch_texture_coordinates(
     const lod_patch& patch, std::uint8_t fragment, std::uint32_t dimension,
     bool cylindrical, const core::bounds2d& bounds,
     std::uint32_t first_vertex, std::uint32_t vertex_count, float* output) {
   if (!dimension || dimension > maximum_patch_dimension ||
-      vertex_count > maximum_texture_sample_vertices || (vertex_count && !output))
+      vertex_count > maximum_surface_sample_vertices || (vertex_count && !output))
     return surface_mesh_status::invalid_argument;
   const auto total = (dimension + 1U) * (dimension + 2U) / 2U;
   if (first_vertex > total || vertex_count > total - first_vertex)

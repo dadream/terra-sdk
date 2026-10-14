@@ -1,5 +1,34 @@
 # Terra WebAssembly SDK v1
 
+## Prepared surface reads (ABI 32)
+
+`terra_get_prepared_mesh_positions` and `terra_get_prepared_mesh_uv` read exact
+Float32 relative positions and UVs from the current prepared candidate, including
+mixed old/new groups and partially produced resources. Both accept at most
+`TERRA_MESH_SAMPLE_LIMIT` (1024) vertices. Unproduced positions use the immutable
+height input captured during preparation; resident positions use their actual
+payload. Neither call materializes native mesh arrays, publishes a frame, nor
+mutates the imagery planner. An invalid call leaves output untouched. Empty
+ranges accept null output. Discard, replacement, deselection and completed
+materialization reject affected reads; background camera/height work does not.
+Lookup scans descriptors, so this work-count limit is not a wall-time guarantee.
+
+The Wasm adapter's `createPreparedSurfaceTask(planId, draw, maximumBytes)` yields
+between slices and refreshes memory views after each native call. It requires
+`preparedSurfaceBytes(draw)` credit for one shared native XYZ/UV slice plus both
+JS output arrays. It releases native scratch on completion, cancellation and
+failure, and rejects invalidation even after its final sampling yield. The
+caller retains output credit until releasing the result. Indices, derived
+measurement metadata and any Worker transfer copies require separate ownership;
+this task does not reserve those or enter persistent surface caches.
+
+This enables exact pre-production imagery measurement. It is not yet connected
+to runtime successor-cut selection: the existing native imagery controller has
+one mutable planning session, so candidate and displayed-image jobs must gain
+isolated ownership before concurrent forecasting. The current runtime continues
+to admit its completed current-cut imagery demand. Joint successor selection,
+end-to-end future height/UV credit and industrial latency acceptance remain open.
+
 ## Terrain transport and encoded input ownership
 
 The platform entry supplies the request adapter. Custom adapters receive
@@ -192,7 +221,7 @@ actual selected mesh footprint, including current unfunded imagery groups after
 reclamation. The root floor is preserved, and a new affordable view restores the
 preferred allowance. Partial parents quote only their present outputs.
 
-The current Worker protocol is v33, paired with C ABI31. Decoded record production
+The current Worker protocol is v33, paired with C ABI32. Decoded record production
 requires pre-funded output credit and reports actual residency in every Worker
 reply. Await `loadManifest` and `submitRecord`: resource pressure can defer them.
 Queued submissions can be cancelled before posting; issued output remains funded
@@ -344,7 +373,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 31 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 32 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -386,7 +415,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 31; older binaries are rejected.
+This development release requires ABI 32; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
