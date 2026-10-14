@@ -164,6 +164,7 @@ class FakeAbi {
 }
 
 class FakeRenderer {
+  terrainRefinementDemand() { return {bytes: 0, keep: []} }
   candidateCanYield() { return true }
   prepareMeshOutputs() { return null }
   reserveMeshOutputs(packet, bytes) {
@@ -1126,7 +1127,7 @@ async function testResourceContract() {
     assert(abi.destroyed && renderer.destroyed, 'Rejected resource adapter leaked runtime owners')
     assert.strictEqual(abi.loadedManifest, null, 'Incomplete adapter was started')
   }
-  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs']) {
+  for (const name of ['setMeshFrame', 'setCameraFrame', 'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs', 'terrainRefinementDemand']) {
     let renderer
     await assert.rejects(createRuntime({abi: new FakeAbi(), rendererFactory(node, options) {
       renderer = new FakeRenderer(options); renderer[name] = undefined; return renderer
@@ -1293,11 +1294,23 @@ async function testTerrainCapacityFeedback() {
   refund(); await receipt
   assert.strictEqual(remoteCapacity.select(2), 200, 'Actual native trim never restored precision')
   unregister(); remote.release()
+
+  // An undownloaded target is future demand, not spare terrain capacity.
+  const forecastLedger = new ResourceLedger(1000), live = forecastLedger.reserve('live', 400)
+  const forecast = new TerrainCapacity(200, 40, forecastLedger)
+  forecast.refuse(90, 1, 190)
+  assert.strictEqual(forecast.select(2, true, {bytes: 150, keep: []}), 160,
+    'Restoration spent the current imagery targets unfunded destinations')
+  live.resize(250)
+  assert.strictEqual(forecast.select(2, true, {bytes: 150, keep: []}), 200,
+    'Affordable imagery and terrain demand never regained precision')
+  assert.strictEqual(forecastLedger.bytes, 250, 'A demand quote allocated output')
+  live.release()
 }
 
 async function testTerrainPrecisionWakeup() {
   const abi = new FakeAbi(); abi.getRequests = () => []
-  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
   await settle(3)
   const capacity = runtime.terrainCapacity, preferred = capacity.bytes
   const occupied = runtime.resourceLedger.reserve('pressure', runtime.resourceLedger.maximumBytes - runtime.resourceLedger.bytes)
@@ -1311,7 +1324,15 @@ async function testTerrainPrecisionWakeup() {
       'A capacity receipt reopened refinement before recovery publication')
     runtime.meshCapacityBlocked = false
     runtime.frameClock.work.clear(); runtime.refreshPending = false
+    renderer.terrainRefinementDemand = () => null
     occupied.release(); await Promise.resolve()
+    assert.strictEqual(capacity.bytes, preferred - 30000, 'Unknown imagery demand reopened terrain precision')
+    assert(!runtime.frameClock.work.has('terrain'))
+    renderer.terrainRefinementDemand = () => ({bytes: runtime.resourceLedger.maximumBytes, keep: []})
+    runtime.retryTerrainPrecision()
+    assert.strictEqual(capacity.bytes, preferred - 30000, 'Pending imagery demand was treated as free space')
+    renderer.terrainRefinementDemand = () => ({bytes: 0, keep: []})
+    runtime.retryTerrainPrecision()
     assert.strictEqual(capacity.bytes, preferred, 'A real refund did not reopen an affordable new view')
     assert(runtime.frameClock.work.has('terrain'), 'Precision recovery changed policy without waking terrain')
     runtime.frameClock.work.clear(); runtime.refreshPending = false

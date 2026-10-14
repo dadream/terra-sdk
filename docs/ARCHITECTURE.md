@@ -2,20 +2,35 @@
 
 ## Terrain precision recovery after shared pressure (2026-10-15)
 
-`terrain_capacity` now asks the shared ledger whether a complete preferred mesh
-generation fits, including safely reclaimable cache and dependent ownership.
+`terrain_capacity` asks the shared ledger whether a complete preferred mesh
+generation and the current view's unfunded imagery targets fit, including safely
+reclaimable cache and dependent ownership.
 Free bytes alone are not a valid feasibility test: an idle cache deliberately
 retains useful data until another producer needs that space. Selection does not
 evict synchronous owners or spend their credit; native reclamation must return
 its actual receipt before it can improve feasibility. Every producer still
 acquires its own allocation grant.
 
-Restoration is attempted at resource/mesh receipts, with another check when
-preparation finishes. It schedules terrain only when the allowance increases.
+The renderer supplies this demand only after complete planning for its current
+camera. `TextureStore.resourceDemand()` deduplicates roots and target leaves,
+keeps their resident/reserved leases, and quotes missing destinations plus the
+serial input workspace not already owned. Unspent imagery-share credit offsets
+that quote once. Pending images are already charged; cached future targets cannot
+fund competing terrain by being evicted in the feasibility calculation. An old
+camera or incomplete plan supplies no restoration permission. The quote does
+not allocate output, download ancestors or change the source/LOD model.
+
+Restoration is attempted at resource/mesh receipts, when preparation finishes,
+and when the current imagery plan becomes available. Reading the terrain budget
+does not restore it. Recovery schedules terrain only when the allowance increases.
 Recovery, prepared candidates, partial targets and in-flight presentation cannot
 be reopened by this feedback. The same refused view remains reduced, preventing
 its own coarsening refunds from immediately undoing recovery. A new view may
-regain the preferred allowance if the complete three-owner mesh envelope fits.
+regain the preferred allowance if the three-owner mesh envelope and imagery quote
+fit together. This remains a conservative restoration check, not an initial
+terrain ceiling or an exact quote for every future height/UV allocation. Actual
+production groups still require their own grants. It prevents one source of
+premature refinement; it does not resolve initial oblique preparation latency.
 
 The desktop texture cache also distinguishes recently used textures from idle
 entries (`texture_manager::cleanup`). The SDK retains explicit shared ownership

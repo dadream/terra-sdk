@@ -504,7 +504,8 @@ class TerraGlobeRuntime {
       ((canvas, options) => new TerraWebGlRenderer(canvas, options))
     this.renderer = rendererFactory(this.canvas, rendererOptions)
     const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render', 'advanceResources',
-      'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs', 'stats', 'destroy']
+      'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs',
+      'terrainRefinementDemand', 'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
       `Terra renderer is missing ${name}`))
@@ -1538,6 +1539,7 @@ class TerraGlobeRuntime {
         this.scheduleImageryContinuation()
         return
       }
+      this.retryTerrainPrecision()
       if (streaming) { this.scheduleRender(); return }
       if (result.continuation) this.scheduleImageryContinuation(4)
       else if (plan.quality.planningComplete === false || this.renderer.current &&
@@ -1758,9 +1760,13 @@ class TerraGlobeRuntime {
   }
 
   retryTerrainPrecision() {
-    if (!this.terrainCapacity || !this.canRestoreTerrainPrecision()) return
+    if (!this.terrainCapacity || this.terrainCapacity.bytes === this.terrainCapacity.preferred ||
+        this.terrainCapacity.refusedView === this.cameraRevision || !this.renderer ||
+        !this.canRestoreTerrainPrecision()) return
+    const demand = this.renderer.terrainRefinementDemand()
+    if (!demand) return
     const before = this.terrainCapacity.bytes
-    if (this.terrainCapacity.select(this.cameraRevision) > before) this.scheduleRefresh()
+    if (this.terrainCapacity.select(this.cameraRevision, true, demand) > before) this.scheduleRefresh()
   }
 
   canRestoreTerrainPrecision() {
@@ -1828,7 +1834,7 @@ class TerraGlobeRuntime {
     if (!this.terrainCapacity || this.terrainCapacity.preferred !== budget.meshBudgetBytes)
       this.terrainCapacity = new TerrainCapacity(budget.meshBudgetBytes,
         32 * (dimension + 1) * (dimension + 2) / 2 * 20, this.resourceLedger)
-    budget.meshBudgetBytes = this.terrainCapacity.select(this.cameraRevision, this.canRestoreTerrainPrecision())
+    budget.meshBudgetBytes = this.terrainCapacity.bytes
     return budget
   }
 

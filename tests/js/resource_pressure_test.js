@@ -45,6 +45,40 @@ async function verifyImageryPressureFeedback() {
 
 async function main() {
   await verifyImageryPressureFeedback()
+  {
+    const {ResourceShare} = require('../../sdk/js/resources/resource_share')
+    const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+    const ledger = new ResourceLedger(2000), renderer = {resourceLedger: ledger, canvas: {}, options: {},
+      requestResources() {}, mode: 'texture', cameraVersion: 2, plannedCameraVersion: 2,
+      current: {imageryPlan: {quality: {planningComplete: true}}}}
+    const store = renderer.textures = new TextureStore(renderer, {urlForTile: () => '', maximumBytes: 2000})
+    store.estimatedTileBytes = 100; store.minimumWorkspaceBytes = () => 40
+    store.currentRoots.set('root', {})
+    for (const id of ['root', 'running', 'missing', 'staged']) store.targetDesired.set(id, {})
+    store.cache.set('root', {}, 100); store.cache.set('staged', {}, 100)
+    const running = store.cache.reserve('running', 100)
+    store.resourceShare = new ResourceShare(ledger, 'imagery-share', 400, 1000)
+    assert(store.resourceShare.grow(30))
+    try {
+      const quote = store.resourceDemand()
+      assert.strictEqual(quote.bytes, 110, 'Targets, grants or the serial input lane were mispriced')
+      assert.strictEqual(quote.keep.length, 3)
+      assert.strictEqual(ledger.bytes, 330, 'Forecast produced resources or evicted old data')
+      assert(ledger.canReserve(1800))
+      assert(!ledger.canReserve(1800, [], quote.keep), 'A staged target self-funded competing terrain')
+      const demand = () => TerraWebGlRenderer.prototype.terrainRefinementDemand.call(renderer)
+      assert.strictEqual(demand().bytes, 110)
+      renderer.plannedCameraVersion = 1
+      assert.strictEqual(demand(), null, 'Old-view targets authorized terrain refinement')
+      renderer.plannedCameraVersion = 2; renderer.current.imageryPlan.quality.planningComplete = false
+      assert.strictEqual(demand(), null, 'Incomplete target planning authorized terrain refinement')
+      renderer.mode = 'terrain'
+      assert.deepStrictEqual(demand(), {bytes: 0, keep: []})
+      running.cancel()
+      assert.strictEqual(store.resourceDemand().bytes, 210, 'Cancellation forgot still-desired output')
+    } finally {running.cancel(); store.destroy()}
+    assert.strictEqual(ledger.bytes, 0)
+  }
   // Ownership can change between UV pricing and destination admission. The
   // final group must report its remaining deficit without spending its offer.
   {

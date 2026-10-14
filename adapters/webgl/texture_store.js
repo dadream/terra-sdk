@@ -192,6 +192,25 @@ class TextureStore {
   minimumWorkspaceBytes() { return 0 }
   resolveCapacityPressure() { return false }
 
+  resourceDemand() {
+    const targets = new Set([...this.currentRoots.keys(), ...this.targetDesired.keys()])
+    const keep = []
+    let missing = 0
+    for (const id of targets) {
+      const entry = this.cache.entries.get(id), pending = this.cache.reservations.get(id)
+      if (entry) keep.push(entry.lease)
+      if (pending) keep.push(pending.lease)
+      if (!entry && !pending) ++missing
+    }
+    // Funded images are already in the ledger, including uploads not yet
+    // visible. Quote only missing destinations and their serial input lane;
+    // unused imagery share can fund that demand without a second allocation.
+    const workspace = missing ? Math.max(0, this.minimumWorkspaceBytes() -
+      (this.workspace ? this.workspace.bytes : 0)) : 0
+    const granted = this.resourceShare ? this.resourceShare.workspace.availableBytes : 0
+    return {bytes: Math.max(0, missing * Math.ceil(this.estimatedTileBytes) + workspace - granted), keep}
+  }
+
   setPreferredBytes(bytes) {
     if (this.resourceShare) {
       this.resourceShare.setPreferred(bytes)

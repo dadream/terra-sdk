@@ -1299,6 +1299,15 @@ class TerraWebGlRenderer {
       devicePixelRatio: this.options.devicePixelRatio || 1 }
   }
 
+  terrainRefinementDemand() {
+    if (this.mode !== 'texture') return {bytes: 0, keep: []}
+    const quality = this.current && this.current.imageryPlan && this.current.imageryPlan.quality
+    // A provisional or old-view cut cannot price the new view's demand.
+    if (!quality || !quality.planningComplete || quality.cameraCurrent === false ||
+        this.plannedCameraVersion !== this.cameraVersion) return null
+    return this.textures.resourceDemand()
+  }
+
   setImageryPlan(sequence, plan, measurements) {
     if (!this.current || this.current.frame.sequence !== sequence) return false
     const targets = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE))

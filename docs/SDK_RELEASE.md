@@ -1,5 +1,39 @@
 # Terra SDK Release Guide
 
+## Include unfunded imagery in terrain restoration (2026-10-15)
+
+The renderer now quotes current roots and target leaves before restoring the
+preferred terrain allowance. Cached/reserved destinations remain owned, missing
+destinations and serial input space contribute future demand, and existing unused
+imagery grants are counted once. Incomplete or old-camera plans cannot authorize
+restoration. Plan completion and actual resource receipts wake the check; reading
+the terrain budget has no restoration side effect. This extends the renderer
+adapter contract with `terrainRefinementDemand`; in-repository adapters and
+fixtures are updated directly. ABI31 / Worker v33 are unchanged.
+
+The old code fails the new unfunded-demand regression. Focused checks also cover
+staged-target protection, cancellation, no quote-time allocations, and restoration
+when both workloads fit. Final gates pass: CMake16/16, native SDK31/31, desktop
+baseline, real Wasm/Worker, source/compressed contracts, full release, Web280/280
+and planar26/26, with zero compiler warnings. Evidence:
+`viewer_verify_output/imagery_demand_20261015/`.
+
+Web replay took155.793s. Normal flight/oblique/roam imagery settled after
+2.665/3.275/3.015s; fault-network results were3.831/7.574/3.468s. All six endpoints
+met1.25px, with zero sampled blanks/missing images. Neither oblique replay restored
+terrain prematurely; both subsequent roam views restored8MiB and met terrain
+precision. The preceding fault-oblique run restored once before reducing again
+and took17.034s. These are individual software-GL traces, not a latency guarantee.
+
+Initial oblique preparation remains23.577s (fault21.574s), with terrain-budget
+limitations. This change does not solve initial convergence, exact joint demand
+planning, or P0–P4 acceptance. Rapid zoom received current imagery after1177ms;
+24 Wasm heap samples remained23,330,816 bytes. Core size767,499 bytes is advisory
+against512KiB; Wasm319,731 bytes retains SHA-256
+`aacff1a1f4d8bec2a471dac77584a68da04d9f80afe86150c575b2cd0c7f9404`.
+Memory budgets, precision and deadlines are unchanged. Deployment remains local
+on18766, and test-owned automation/temporary services must be stopped.
+
 ## Restore terrain precision from reclaimable capacity (2026-10-15)
 
 After oblique pressure, the previous policy kept the reduced terrain allowance
