@@ -2051,13 +2051,14 @@ class TerraGlobeRuntime {
     if (cached && cached.byteLength > maximumBytes) { this.recordCache.delete(key); cached = null }
     const releaseCached = cached ? this.recordCache.retain(key) : () => {}
     const waiting = this.terrainInputs.acquire(cached ? 2 * cached.byteLength : 3 * maximumBytes)
-    let task = null, credit = null
+    let task = null, credit = null, submission = null
     const current = () => !this.destroyed && !cancelled && owner === this.abi && !owner.destroyed
     const submitted = waiting.promise.then(async owned => {
       credit = owned
       if (!current()) return
       if (cached) {
-        await owner.submitRecord(request.kind, request.key, cached)
+        submission = owner.submitRecord(request.kind, request.key, cached)
+        await submission
         if (current()) { this.retries.delete(key); this.scheduleTerrainRefresh() }
         return
       }
@@ -2076,7 +2077,8 @@ class TerraGlobeRuntime {
       }
       const bytes = validateRecordPayload(response.data, response.header)
       if (!this.desiredRequests.has(key)) return
-      await owner.submitRecord(request.kind, request.key, bytes)
+      submission = owner.submitRecord(request.kind, request.key, bytes)
+      await submission
       if (!current()) return
       const reservation = this.recordCache.reserve(key, bytes.byteLength)
       if (reservation) {
@@ -2098,7 +2100,9 @@ class TerraGlobeRuntime {
     })
     // Keep the request slot until decode/submission finishes in the Worker;
     // otherwise fast network completions can queue unbounded record copies.
-    return { promise: submitted, abort() { cancelled = true; waiting.cancel(); if (task) task.abort() } }
+    return { promise: submitted, abort() { cancelled = true; waiting.cancel();
+      if (submission && submission.cancel) submission.cancel()
+      if (task) task.abort() } }
   }
 
   handleTerrainFailure(key, request, revision, error) {
@@ -2233,7 +2237,8 @@ class TerraGlobeRuntime {
       },
       terrain: Object.assign(this.recordCache.stats(), this.scheduler.stats(), {
         failedRequestCount: this.failedRequests.size,
-        input: this.terrainInputs ? this.terrainInputs.stats() : null
+        input: this.terrainInputs ? this.terrainInputs.stats() : null,
+        decoded: this.abi && this.abi.recordBudget ? this.abi.recordBudget.stats() : null
       }),
       terrainQueries: this.heightQueries.stats(),
       atmosphere: this.getAtmosphere(),

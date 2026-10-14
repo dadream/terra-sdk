@@ -247,7 +247,11 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       if (gpuOutputs) gpu.maximumBytes=shared ? 0 : size*5
       // Native + host (+ GPU) are physical payloads in both paths. Worker
       // loans retain Native ownership without another array reservation.
-      if (shared) frames.ledger.setLimit(size*(gpuOutputs ? 5*3+1 : 4*2+4)-1)
+      // This fixture has one root and a zero residual. Idle detail records
+      // can now yield to shared pressure; do not count that reclaimable cache
+      // as a fixed cost or it would fund the supposedly one-byte-short group.
+      const retainedRecordBytes = 4 * (64 * 64 + 65 * 65)
+      if (shared) frames.ledger.setLimit(size*(gpuOutputs ? 5*3+1 : 4*2+4)-1 + retainedRecordBytes)
       if(!flat) {
         await assert.rejects(read,e=>e.status===9,'An indivisible mountainous boundary was partially produced')
         assert.strictEqual(frames.copiedBytes,copied)
@@ -267,7 +271,8 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         if (refusedGroup) assert(refusedGroup.count >= 2, 'First group must remain blocked across native trim')
         refusedGroup = null
         assert(!first.replacementPlan.atomic, 'Partial production retained an atomic proof')
-        assert.strictEqual(first.draws.length,3)
+        assert.strictEqual(first.draws.length,3, JSON.stringify({worker, shared, flat, gpuOutputs, target, size,
+          recordBytes: abi.recordBudget.actual, memory: frames.ledger.stats()}))
         assert.strictEqual(first.updateState.pendingMeshGroups,1)
         assert.strictEqual(first.frame.decisionsComplete,false,'Partial production claimed target convergence')
         assert(first.frame.coverageComplete)

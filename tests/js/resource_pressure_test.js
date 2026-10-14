@@ -17,7 +17,7 @@ async function main() {
     replies.push(()=>{
       const released=Math.min(message.needed,nativeBytes-held)
       nativeBytes-=released
-      client.receive({id:message.id,value:released,nativeBytes,nativeRevision:revision})
+      client.receive({id:message.id,value:released,nativeBytes,recordBytes: 0, nativeRevision:revision})
     })
   }}
   client=new TerrainWorkerClient(worker,{workerTimeoutMs:1000})

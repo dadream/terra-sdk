@@ -12,7 +12,7 @@ module.exports = {
       return packet
     })())
   },
-  nativeRevision: 0,
+  recordBytes: 0, nativeRevision: 0,
   meshDraw(draw) { return Object.assign({textureResourceId: 4294967296 + draw.resourceId}, draw) },
   copyMeshPositions(draw) { return this.copyMeshResource(draw).positions },
   copyMeshUv(draw) { return this.copyMeshResource(draw).textureUv },
@@ -29,5 +29,7 @@ module.exports = {
     return this.nativeBudget
   },
   meshPayloadBytes() { return 0 },
+  recordPayloadBytes() { return 0 },
+  reclaimRecords() { return 0 },
   trimMeshCache() {}
 }

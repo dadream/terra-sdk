@@ -1,3 +1,4 @@
+const {NativeRecordBudget} = require('../../sdk/js/resources/native_record_budget')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const { invariant } = require('../../sdk/js/core/terra_globe_common')
@@ -379,7 +380,42 @@ class TerraAbi {
       trim: needed => this.reclaimNative(needed)
     })
     invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
+    if (!this.recordBudget || this.recordBudget.ledger !== ledger) {
+      invariant(!this.recordBudget || !this.recordBudget.credits.size && !this.recordBudget.queue.pending.length,
+        'Native record ledger cannot change during production')
+      const next = new NativeRecordBudget(ledger, this.recordPayloadBytes(), {
+        revision: () => this.nativeRevision,
+        trim: needed => this.reclaimRecords(needed)
+      })
+      if (this.recordBudget) this.recordBudget.close()
+      this.recordBudget = next
+    }
     return this.nativeBudget
+  }
+
+  recordPayloadBytes() {
+    return this.context ? this.module.call('terra_record_payload_bytes', this.context) >>> 0 : 0
+  }
+
+  reclaimRecords(needed) {
+    const before = this.recordPayloadBytes()
+    requireStatus(this.nativeCall('terra_trim_record_cache', this.context, Math.max(0, before - needed)),
+      'terra_trim_record_cache')
+    return before - this.recordPayloadBytes()
+  }
+
+  produceRecord(bytes, remoteCredit, produce) {
+    const run = credit => {
+      invariant(this.context, 'Native record producer is destroyed')
+      requireStatus(this.module.call('terra_set_record_work_limit', this.context, credit), 'terra_set_record_work_limit')
+      try { return produce() }
+      finally { if (this.context) this.module.call('terra_set_record_work_limit', this.context, 0) }
+    }
+    if (this.recordBudget) {
+      invariant(remoteCredit === undefined, 'Managed production cannot receive external record credit')
+      return this.recordBudget.run(bytes, run)
+    }
+    return run(remoteCredit === undefined ? bytes : remoteCredit)
   }
 
   meshPayloadBytes() {
@@ -391,11 +427,11 @@ class TerraAbi {
     finally {
       // nativeCall wraps mesh allocation/ownership mutations. Trimming is a
       // response to pressure, not a reason to repeat an unchanged no-op scan.
-      if (name !== 'terra_trim_mesh_cache') ++this.nativeRevision
-      if (this.nativeBudget) {
-        try { this.nativeBudget.observe(this.meshPayloadBytes()) }
-        catch (error) { this.destroy(); throw error }
-      }
+      if (!['terra_trim_mesh_cache', 'terra_trim_record_cache'].includes(name)) ++this.nativeRevision
+      try {
+        if (this.nativeBudget) this.nativeBudget.observe(this.meshPayloadBytes())
+        if (this.recordBudget) this.recordBudget.observe(this.recordPayloadBytes())
+      } catch (error) { this.destroy(); throw error }
     }
   }
 
@@ -494,7 +530,12 @@ class TerraAbi {
     }
   }
 
-  loadManifest(manifest) {
+  loadManifest(manifest, credit) {
+    return this.produceRecord(4 * manifest.patchDimension * manifest.patchDimension, credit,
+      () => this.loadManifestInput(manifest))
+  }
+
+  loadManifestInput(manifest) {
     invariant(manifest.transform === 'cylindrical'
       ? manifest.texture.kind === 'global-geodetic'
       : manifest.texture.kind !== 'global-geodetic' && JSON.stringify(manifest.texture.bounds) ===
@@ -1085,8 +1126,14 @@ class TerraAbi {
     return new Uint16Array(this.copyVector('terra_get_index_buffer', 2, [], maximumCount))
   }
 
-  submitRecord(kind, key, bytes) {
+  submitRecord(kind, key, bytes, credit) {
     bytes = terrainRecordBytes(this.manifest, kind, bytes)
+    const dimension = this.manifest.patchDimension + (kind === 1 ? 1 : 0)
+    return this.produceRecord(4 * dimension * dimension, credit,
+      () => this.submitRecordInput(kind, key, bytes))
+  }
+
+  submitRecordInput(kind, key, bytes) {
     const keyPointer = this.alloc(this.layout.key + bytes.byteLength)
     const dataPointer = keyPointer + this.layout.key
     try {
@@ -1175,6 +1222,7 @@ class TerraAbi {
       this.module.call('terra_destroy', this.context)
       this.context = 0
       if (this.nativeBudget) this.nativeBudget.close()
+      if (this.recordBudget) this.recordBudget.close()
     }
   }
 }

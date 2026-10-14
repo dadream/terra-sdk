@@ -42,6 +42,10 @@ module.exports = async function () {
   assert.throws(() => TerraAbi.prototype.submitHeightQueryRecord.call(abi, 1, 1, {}, tooLarge), e => e.code === 'response_too_large')
   const calls = [], client = Object.create(TerrainWorkerClient.prototype)
   client.manifest = manifest; client.call = (...args) => { calls.push(args); return Promise.resolve() }
+  client.send = message => {
+    assert.strictEqual(message.recordCreditBytes, 65 * 65 * 4)
+    calls.push([message.method, ...message.args]); return Promise.resolve()
+  }
   assert.throws(() => client.submitRecord(1, {}, tooLarge), e => e.code === 'response_too_large')
   assert.throws(() => client.submitHeightQueryRecord(1, 1, {}, tooLarge), e => e.code === 'response_too_large')
   assert.strictEqual(calls.length, 0)

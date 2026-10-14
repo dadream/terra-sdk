@@ -169,6 +169,7 @@ struct terra_context {
   std::uint64_t sequence = 0U;
   bool incremental_updates = false;
   terra::frame::record_storage record_storage{16U * 1024U * 1024U};
+  std::uint32_t record_work_limit = 16U * 1024U * 1024U;
   std::vector<terra_loaded_record> loaded_records;
   std::vector<terra_request_v1> failed_records;
   std::vector<terra_request_v1> requests;
@@ -1705,6 +1706,36 @@ terra_context* terra_create(void) {
 
 void terra_destroy(terra_context* context) { delete context; }
 
+terra_status terra_set_record_work_limit(terra_context* context, std::uint32_t bytes) {
+  if (!context || bytes > context->record_storage.maximum_bytes())
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid decoded output credit");
+  context->record_work_limit = bytes;
+  return succeed(context);
+}
+
+std::uint32_t terra_record_payload_bytes(const terra_context* context) {
+  return context ? static_cast<std::uint32_t>(context->record_storage.resident_bytes()) : 0U;
+}
+
+terra_status terra_trim_record_cache(terra_context* context, std::uint32_t maximum_bytes) {
+  if (!context) return TERRA_STATUS_INVALID_ARGUMENT;
+  while (context->record_storage.resident_bytes() > maximum_bytes) {
+    auto oldest = context->loaded_records.end();
+    for (auto it = context->loaded_records.begin(); it != context->loaded_records.end(); ++it) {
+      const bool active = std::any_of(context->record_references.begin(), context->record_references.end(),
+          [&](const terra_request_v1& ref) { return ref.kind == it->kind && same_key(ref.key, it->key); });
+      if (!active && it->samples.unique() && (oldest == context->loaded_records.end() ||
+          it->last_used_sequence < oldest->last_used_sequence)) oldest = it;
+    }
+    if (oldest == context->loaded_records.end()) break;
+    context->stats.decoded_value_count -= oldest->values().values.size();
+    context->loaded_records.erase(oldest);
+    ++context->record_revision;
+  }
+  context->stats.loaded_patch_count = context->loaded_records.size();
+  return succeed(context);
+}
+
 terra_status terra_load_terrain_manifest(terra_context* context,
                                  const terra_terrain_manifest_v3* manifest) {
   if (context == nullptr || manifest == nullptr ||
@@ -1734,6 +1765,8 @@ terra_status terra_load_terrain_manifest(terra_context* context,
       return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
                   terra::core::metadata_status_message(validation.status));
     }
+    if (std::size_t(input.patch_dimension) * input.patch_dimension * sizeof(std::int32_t) > context->record_work_limit)
+      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "procedural input exceeds decoded output credit");
     reset_runtime_state(*context);
     const terra::frame::mesh_index_status index_status =
         terra::frame::make_triangular_patch_strip_indices(
@@ -1899,6 +1932,8 @@ terra_status terra_submit_record(terra_context* context,
         return fail(context, map_decode_status(status), terra::codec::decode_status_message(status));
     } else {
       // Both incremental and full updates reserve before producing samples.
+      if (std::size_t(expected_dimension) * expected_dimension * sizeof(std::int32_t) > context->record_work_limit)
+        return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "record exceeds decoded output credit");
       if (!admit_decoded_record(*context,
           std::size_t(expected_dimension) * expected_dimension * sizeof(std::int32_t)))
         return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "decoded terrain capacity exceeded");

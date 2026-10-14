@@ -430,6 +430,11 @@ class TerrainWorkerHost {
       this.discardPendingMesh()
       return true
     }
+    if (message.type === 'trim-records') {
+      common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0,
+        'Record cache trim requires a byte deficit')
+      return this.abi.reclaimRecords(message.needed)
+    }
     if (message.type === 'trim-native') {
       common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0,
         'Native cache trim requires a byte deficit')
@@ -454,6 +459,11 @@ class TerrainWorkerHost {
         this.frames.clear(); this.imageryLevels.clear(); this.clearPlanning()
         this.measurementHistory.clear(); this.lastPlanningFrame = null
         this.admissionSignature = null
+      }
+      if (['loadManifest', 'submitRecord'].includes(message.method)) {
+        common.invariant(Number.isSafeInteger(message.recordCreditBytes) && message.recordCreditBytes >= 0 &&
+          message.recordCreditBytes <= 16 * 1024 * 1024, 'Worker record production requires credit')
+        return this.abi[message.method](...message.args, message.recordCreditBytes)
       }
       return this.abi[message.method](...message.args)
     }
@@ -792,6 +802,7 @@ function install(scope, options) {
   let running = false, draining = false
   const nativeBytes = () => host.abi && !host.destroyed ? host.abi.meshPayloadBytes() : 0
   const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
+  const recordBytes = () => host.abi && !host.destroyed ? host.abi.recordPayloadBytes() : 0
   const streams = new Map(), partitions = new Map()
   const respond = async message => {
     const previousCandidate = host.frames.candidate
@@ -802,7 +813,7 @@ function install(scope, options) {
         host.clearPlanning()
         measurementSender.clear()
         scope.postMessage({type: 'native-ownership', measurementReset: true,
-          nativeBytes: nativeBytes(), nativeRevision: nativeRevision()})
+          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes()})
         return
       }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
@@ -828,7 +839,7 @@ function install(scope, options) {
         ? measurementSender.prepare(value.measurements, host.frames.resources.keys()) : null
       if (transmission) value = Object.assign({}, value, {measurements: transmission.packet})
       scope.postMessage({ id: message.id, value, progress, measurementReset,
-        nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }, transferList(value))
+        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes() }, transferList(value))
       if (transmission) transmission.commit()
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
@@ -838,9 +849,9 @@ function install(scope, options) {
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
-        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() }
+        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes() }
         : { id: message.id, measurementReset, error: common.redactSensitiveText(error.message || String(error)),
-          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision() })
+          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes() })
     }
   }
   const drainControls = async () => {

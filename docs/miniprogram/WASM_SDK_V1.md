@@ -167,7 +167,12 @@ floating-point semantics without SIMD or threading requirements. Core package
 size is measured against an advisory 512 KiB reference; runtime resource budgets
 and numerical/navigation verification remain independent requirements.
 
-The current Worker protocol is v31, paired with C ABI28. Mesh production uses
+The current Worker protocol is v32, paired with C ABI29. Decoded record production
+requires pre-funded output credit and reports actual residency in every Worker
+reply. Await `loadManifest` and `submitRecord`: resource pressure can defer them.
+Queued submissions can be cancelled before posting; issued output remains funded
+until its receipt or confirmed producer termination. Reconstructed height pools,
+indices and metadata are not yet all in the shared ledger. Mesh production uses
 `terra_step_mesh_frame` instead of the old monolithic export. Keep the same
 whole-candidate byte credit across steps until completion/discard; a call scans
 at most64 descriptors and produces at most one fragment. The current frame is
@@ -309,7 +314,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 28 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 29 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -351,7 +356,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 28; older binaries are rejected.
+This development release requires ABI 29; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the

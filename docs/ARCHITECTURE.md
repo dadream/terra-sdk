@@ -1,5 +1,52 @@
 # Terra SDK Architecture
 
+## Decoded records cross the shared resource boundary (2026-10-15)
+
+`resources/native_record_budget` owns decoded record grants on the main thread.
+Manifest zero-input and each record decode acquire their dimension-derived output
+credit before calling native code or posting to the Worker. The native work limit
+checks that grant before reset, eviction or decoded-array production. The existing
+16 MiB record pool remains a separate safety ceiling, not a reservation of the
+entire cache. Local and Worker adapters use the same ledger ownership semantics.
+
+Worker protocol 32 reports actual record bytes on every success, error, progress
+and unsolicited ownership reply. Outstanding RPCs retain separate credits; one
+reply cannot refund another producer. Queued production waits on availability and
+can be cancelled before posting. Runtime input ownership remains held while waiting
+or awaiting submission. Completed production transfers its credit to retained
+native data and returns only unused bytes. All native ownership-changing calls also
+refresh record occupancy, including model cache pruning and dataset reset. Idle
+decoded records can be reclaimed by the shared ledger, preserving active model
+dependencies and the zero-detail input. Cross-ledger adoption funds existing data
+in the new ledger before releasing the old charge.
+
+Asynchronous platform Worker termination now retains mesh and record credit until
+the termination promise resolves. Rejecting pending RPCs does not prove the
+producer stopped. RPC rejection also waits for that receipt, keeping caller-owned
+input buffers funded until the producer stops. Browser Worker termination is synchronous. Direct Wasm teardown
+destroys the native context before closing ledger owners. Adapters expose
+awaitable manifest/submission operations under resource pressure; callers must
+await them. ABI29 and Worker32 reject older pairs; no compatibility path is kept.
+
+This integrates decoded records, not all native memory. Reconstructed heights,
+indices, metadata and several planner temporaries still require preproduction
+funding and receipts. Height reconstruction needs a resumable native production
+boundary because its destination set depends on the selected cut and shared
+prepared frames; reserving its entire 32 MiB pool is not the next-step design.
+Low-budget complete-group progress, real-provider/device latency and P0–P4
+acceptance remain open. Evidence: `viewer_verify_output/record_credit_20261014/`.
+
+Final checks pass CMake 16/16, SDK native 31/31, desktop baseline, Wasm/Worker and
+source/compressed contracts, release, Web 278/278 and planar 26/26 with zero
+compiler warnings. Record ownership is nonzero in the browser evidence (sampled
+residency up to 6,082,592 bytes) and participates in independent shared-budget
+sums. All six imagery endpoints meet 1.25px without sampled blank/missing regions,
+but fault-network oblique settlement remains 16.219s and terrain is budget-limited.
+Dataset reset still needs explicit reuse of the credit backing its necessarily
+retired records to progress when no extra zero-input credit fits. Reuse must remain
+safe across concurrent RPCs and failure; old record credit cannot simply be refunded
+before the reset receipt. That and resumable height production remain next work.
+
 ## Native record ownership and common production credit (2026-10-14)
 
 `core/payload_budget` now supplies move-only production/resident credit to both

@@ -270,8 +270,13 @@ int main(int argc, char** argv) {
                    "ABI 12 requires its complete terrain descriptor");
 
     terra_terrain_manifest_v3 manifest = globe_manifest();
+    require_status(terra_set_record_work_limit(context, 64U * 64U * 4U - 1U), TERRA_STATUS_OK, "short zero credit");
+    require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_RESOURCE_LIMIT, "reject uncredited zero input");
+    require(terra_record_payload_bytes(context) == 0U, "zero credit refusal produced payload");
+    require_status(terra_set_record_work_limit(context, 64U * 64U * 4U), TERRA_STATUS_OK, "exact zero credit");
     require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK,
                    "load manifest");
+    require(terra_record_payload_bytes(context) == 64U * 64U * 4U, "procedural input ownership receipt mismatch");
     terra_viewport_v1 viewport = default_viewport();
     require_status(terra_set_viewport(context, &viewport), TERRA_STATUS_OK,
                    "set viewport");
@@ -429,11 +434,19 @@ int main(int argc, char** argv) {
         std::vector<std::uint8_t>(65U * 65U * 16U + 4097U), TERRA_STATUS_RESOURCE_LIMIT);
     verify_rejected_record(context, *root0_detail,
         std::vector<std::uint8_t>(64U * 64U * 16U + 4097U), TERRA_STATUS_RESOURCE_LIMIT);
+    require_status(terra_set_record_work_limit(context, 65U * 65U * 4U - 1U), TERRA_STATUS_OK, "short root credit");
+    verify_rejected_record(context, *root0, root_record, TERRA_STATUS_RESOURCE_LIMIT);
+    require_status(terra_set_record_work_limit(context, 65U * 65U * 4U), TERRA_STATUS_OK, "exact root credit");
     require_status(terra_submit_record(
                        context, TERRA_REQUEST_ROOT, &root0->key,
                        root_record.data(), root_record.size()),
                    TERRA_STATUS_OK, "submit root with explicit record kind");
+    require_status(terra_set_record_work_limit(context, 0U), TERRA_STATUS_OK, "close decoded production");
     verify_duplicate_record(context, *root0, root_record);
+    require_status(terra_trim_record_cache(context, 0U), TERRA_STATUS_OK, "protect active records");
+    require(terra_record_payload_bytes(context) == (64U * 64U + 65U * 65U) * 4U,
+            "cache trim released active record or procedural input");
+    require_status(terra_set_record_work_limit(context, 16U * 1024U * 1024U), TERRA_STATUS_OK, "restore native host policy");
 
     const std::vector<std::uint8_t> root3_record = read_binary(argv[3]);
     const std::vector<std::uint8_t> detail3_record = read_binary(argv[4]);

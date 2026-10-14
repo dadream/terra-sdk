@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 28U
+#define TERRA_C_API_VERSION 29U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -395,6 +395,12 @@ terra_status terra_compute_atmosphere(
 
 terra_context* terra_create(void);
 void terra_destroy(terra_context* context);
+
+/* Host-funded decoded output per production call. Native hosts start with the
+ * 16 MiB pool limit; managed adapters set exact credit and close it after use. */
+terra_status terra_set_record_work_limit(terra_context* context, uint32_t bytes);
+uint32_t terra_record_payload_bytes(const terra_context* context);
+terra_status terra_trim_record_cache(terra_context* context, uint32_t maximum_bytes);
 
 terra_status terra_load_terrain_manifest(terra_context* context,
                                  const terra_terrain_manifest_v3* manifest);

@@ -1,3 +1,4 @@
+const {NativeRecordBudget} = require('../../sdk/js/resources/native_record_budget')
 const common = require('../../sdk/js/core/terra_globe_common')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
@@ -71,7 +72,8 @@ class TerrainWorkerClient {
     if (this.destroyed) return
     // Ownership reports remain authoritative after RPC cancellation. Idle
     // cancellation can also end the last native loan without another request.
-    if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision) {
+    if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision ||
+        !Number.isSafeInteger(message.recordBytes) || message.recordBytes < 0) {
       this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
     }
     this.nativeRevision = message.nativeRevision
@@ -79,6 +81,11 @@ class TerrainWorkerClient {
       try { this.nativeBudget.observe(message.nativeBytes) }
       catch (error) { this.crash(error); return }
     }
+    if (this.recordBudget) {
+      try { this.recordBudget.observe(message.recordBytes) }
+      catch (error) { this.crash(error); return }
+    }
+    this.nativeRecordBytes = message.recordBytes
     if (message.nativeBytes !== undefined) this.nativeBytes = message.nativeBytes
     if (message.measurementReset) this.measurementReceiver.clear()
     if (message.value && message.value.measurements) {
@@ -124,9 +131,7 @@ class TerrainWorkerClient {
   crash(error) {
     if (this.destroyed) return
     this.destroyed = true
-    this.fail(error)
-    this.worker.terminate()
-    this.closeNativeBudget()
+    this.terminateProducer(error)
     if (this.options.onFatal) this.options.onFatal(error)
   }
 
@@ -140,9 +145,15 @@ class TerrainWorkerClient {
     })
   }
 
-  async loadManifest(manifest) {
+  loadManifest(manifest) {
     this.manifest = manifest
-    return this.call('loadManifest', manifest)
+    return this.produceRecord(4 * manifest.patchDimension * manifest.patchDimension,
+      'loadManifest', [manifest])
+  }
+
+  produceRecord(bytes, method, args) {
+    const send = recordCreditBytes => this.send({type: 'call', method, args, recordCreditBytes})
+    return this.recordBudget ? this.recordBudget.run(bytes, send) : send(bytes)
   }
   notifyView() {
     const signature = JSON.stringify([this.viewport, this.camera, this.target])
@@ -170,7 +181,11 @@ class TerrainWorkerClient {
     // Structured clone includes the backing buffer, not only the visible view.
     return bytes.byteOffset || bytes.byteLength !== bytes.buffer.byteLength ? bytes.slice() : bytes
   }
-  submitRecord(kind, key, bytes) { return this.call('submitRecord', kind, key, this.recordBytes(kind, bytes)) }
+  submitRecord(kind, key, bytes) {
+    const dimension = this.manifest.patchDimension + (kind === 1 ? 1 : 0)
+    return this.produceRecord(4 * dimension * dimension, 'submitRecord',
+      [kind, key, this.recordBytes(kind, bytes)])
+  }
   noDataRecord(key) { return this.call('noDataRecord', key) }
   failRecord(kind, key) { this.command('failRecord', kind, key) }
   retryRecord(kind, key) { this.command('retryRecord', kind, key) }
@@ -332,6 +347,17 @@ class TerrainWorkerClient {
       failed: error => { if (!this.destroyed && this.options.onError) this.options.onError(error) }
     })
     common.invariant(this.nativeBudget.ledger === ledger, 'Native mesh ledger cannot change')
+    if (!this.recordBudget || this.recordBudget.ledger !== ledger) {
+      common.invariant(!this.recordBudget || !this.recordBudget.credits.size && !this.recordBudget.queue.pending.length,
+        'Native record ledger cannot change during production')
+      const next = new NativeRecordBudget(ledger, this.nativeRecordBytes || 0, {
+        revision: () => this.nativeRevision,
+        trim: needed => this.send({type: 'trim-records', needed}),
+        failed: error => { if (!this.destroyed && this.options.onError) this.options.onError(error) }
+      })
+      if (this.recordBudget) this.recordBudget.close()
+      this.recordBudget = next
+    }
   }
 
   async reserveNativeWork(owner, bytes, acquire = () => this.nativeBudget.ledger.reserve(owner, bytes)) {
@@ -343,6 +369,21 @@ class TerrainWorkerClient {
   closeNativeBudget() {
     this.measurementReceiver.clear()
     if (this.nativeBudget) this.nativeBudget.close()
+    if (this.recordBudget) this.recordBudget.close()
+  }
+
+  terminateProducer(error) {
+    if (this.nativeBudget) this.nativeBudget.retire()
+    if (this.recordBudget) this.recordBudget.retire()
+    const terminated = this.worker.terminate()
+    const completed = () => { this.closeNativeBudget(); this.fail(error) }
+    // Browser termination is synchronous; Node/platform adapters can return
+    // an explicit termination receipt. Rejected RPCs do not refund producers.
+    if (terminated && typeof terminated.then === 'function') {
+      this.termination = terminated.then(completed)
+      this.termination.catch(error => { if (this.options.onError) this.options.onError(error) })
+    } else completed()
+    return this.termination
   }
 
   async advanceTerrain(threshold, budget) {
@@ -353,11 +394,9 @@ class TerrainWorkerClient {
   }
 
   destroy() {
-    if (this.destroyed) return
+    if (this.destroyed) return this.termination
     this.destroyed = true
-    this.fail(new Error('Terrain Worker is destroyed'))
-    this.worker.terminate()
-    this.closeNativeBudget()
+    return this.terminateProducer(new Error('Terrain Worker is destroyed'))
   }
 }
 

@@ -18,7 +18,7 @@ class NativeMeshBudget {
   }
 
   begin(credit) {
-    invariant(this.resident && !this.credit && credit && this.ledger.leases.has(credit) &&
+    invariant(!this.retiring && this.resident && !this.credit && credit && this.ledger.leases.has(credit) &&
       credit.owner === 'mesh-native' && credit.phase === 'reserved',
       'Native mesh production is not credited')
     this.credit = credit
@@ -33,10 +33,17 @@ class NativeMeshBudget {
   }
 
   finish() {
+    if (this.retiring) return
     if (!this.credit) return
     this.resident.merge(this.credit)
     this.credit = null
     if (this.actual < this.resident.bytes) this.resident.resize(this.actual)
+  }
+
+  retire() {
+    this.retiring = true
+    if (this.unregister) this.unregister()
+    this.unregister = null
   }
 
   close() {

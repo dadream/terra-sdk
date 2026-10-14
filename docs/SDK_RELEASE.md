@@ -1,5 +1,63 @@
 # Terra SDK Release Guide
 
+## Decoded record grants and Worker receipts (2026-10-15)
+
+ABI29/Worker32 add host-funded decoded output and actual record ownership receipts.
+Native manifest/submission entry points reject insufficient work credit before
+reset/eviction/production. The JS shared ledger funds dimension-derived output,
+retains outstanding RPC credit and adopts only actual native residency. Waiting
+submissions can be cancelled before posting; issued work stays charged through
+completion. Native cache pruning/reset reports release, and idle record reclamation
+protects current dependencies and the procedural zero input. The 16 MiB native
+record ceiling remains unchanged; it is not reserved wholesale.
+
+Node/platform Worker termination promises now retain mesh/record credit until
+they resolve. Pending RPC rejection waits too, preserving caller input ownership
+through termination. Browser termination remains synchronous. Older ABI/protocol pairs
+are rejected. Callers must await manifest/submission operations under pressure.
+Synthetic zero-payload Worker fixtures now declare the mandatory ownership field;
+real-Wasm record tests verify delayed shared admission and release receipts.
+Mesh-only ownership sums now include independently retained decoded records, and
+group-capacity fixtures preserve their intended mesh window after accounting for
+that real input. Runtime default capacities, precision and deadlines are unchanged.
+
+Reconstructed heights, indices, metadata and planner scratch are not all connected
+to the shared ledger. High-angle latency, low-budget complete-group progress and
+real-device/provider acceptance remain open. Evidence belongs under
+`viewer_verify_output/record_credit_20261014/`; deployment stays local to port
+18766. The 512 KiB package reference remains advisory.
+
+Initial fixture failures are preserved: the delayed-admission test first set the
+entire limit below a single root's size (correct permanent refusal), and now holds
+real competing credit instead. The one-byte-short group fixture initially treated
+an idle detail record as fixed; reclaiming its 16,384 bytes correctly admitted the
+complete group. Its capacity now includes only the known nonreclaimable root/zero
+input. A synthetic transport test also needed the new credited-message boundary
+instead of its former generic-call stub. No assertion was relaxed to accept a
+partial result or missing coverage. Logs are `release-fixture-before.log`,
+`worker-groups-diagnostic.log` and `release-input-fixture-before.log`; the focused
+real-Wasm/Worker contracts pass after those corrections.
+
+Final gates pass CMake 16/16, native SDK 31/31, desktop baseline, real-Wasm/Worker
+contracts, source/compressed contracts, release packaging, Web 278/278 and planar
+26/26 with zero compiler warnings. The final Web replay took 149.822s. Normal
+flight/oblique/roam image settlement was 2.113/8.672/1.967s; fault-network settlement
+was 3.065/16.219/3.195s. All six image endpoints meet 1.25px, with zero sampled
+blank/missing regions. Oblique terrain remains budget-limited. Across 501 sampled
+record-owner reports, resident bytes reached 6,082,592 and issued credit 65,536;
+these participate in the independent shared-total check. All 24 fixed Wasm heap
+samples were 23,003,136 bytes. Rapid zoom obtained current imagery after 876ms
+and coarsened from level 8 to 2. Offline software GL is not device acceptance.
+
+Core package: 757,169 bytes (advisory); Wasm: 317,706 bytes, SHA-256
+`fbf5da3af0a479ba2c951411f82161bce4e1243294de523f226a95e34cbf5186`.
+Local deployment verifies ABI29, exports, served browser/Worker assets, Wasm and
+manifests against this worktree. The cleanup audit preserves the manual service.
+Extremely constrained dataset reload still needs safe reuse of credit backing
+records which reset will destroy; the current path requests the new zero input
+first. This is part of the outstanding low-budget liveness work, not evidence of
+global-budget completion.
+
 ## Native decoded record ownership (2026-10-14)
 
 Record and reconstructed-height storage now share `core/payload_budget` production
