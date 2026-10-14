@@ -1609,9 +1609,12 @@ class TerraGlobeRuntime {
       const model = this.terrainProgress && this.terrainProgress.progress
       // Refine in the background, but finish the admitted handoff for this
       // view. A newer model alone must not restart its partition/upload work.
+      // Native modelRevision describes a complete published cut, even while
+      // priorities/heights for further work are pending. Waiting for that work
+      // here can starve this usable checkpoint during continuous camera input.
       if (this.destroyed || this.paused || this.refreshing || this.meshFrames.candidate !== candidate ||
           candidate.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision) ||
-          this.presentingSequence || !model || model.pendingPriorityUpdateCount > 0 ||
+          this.presentingSequence || !model ||
           !(model.modelRevision > candidate.updateState.modelRevision) ||
           !this.renderer.candidateCanYield(candidate.frame.sequence)) return
       held = this.renderer.holdCandidate(candidate.frame.sequence)

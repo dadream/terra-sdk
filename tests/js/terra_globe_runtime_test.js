@@ -664,13 +664,14 @@ async function testFailedWorkerAdoption() {
 
 async function testCandidateReplacement() {
   const abi = new FakeAbi()
+  let pendingPriorities = 0
   abi.nextModel = 1
   const baseUpdate = abi.updateStep.bind(abi)
   abi.updateStep = () => { abi.model = abi.nextModel; return Object.assign(baseUpdate(), {drawCount: 1, coverageComplete: true}) }
   const state = revision => ({modelRevision: revision, topologyChangeCount: 0, pendingPriorityUpdateCount: 0, budgetExhausted: true})
   abi.getUpdateState = () => state(abi.model)
   abi.advanceTerrain = (threshold, budget) => Object.assign(state(abi.nextModel),
-    {budgetExhausted: !budget.coarseningOnly})
+    {budgetExhausted: !budget.coarseningOnly, pendingPriorityUpdateCount: pendingPriorities})
   abi.getRequests = () => []
   abi.getMeshResources = () => [{resourceId: abi.model, vertexCount: 3}]
   abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
@@ -704,8 +705,12 @@ async function testCandidateReplacement() {
     const candidate = runtime.meshFrames.candidate
     abi.nextModel = 3
     runtime.camera.longitudeDegrees += 1
+    pendingPriorities = 7 // A newer published cut can precede the next scan's completion.
     let entered = beginReceipt(), replacing = runtime.refresh()
+    await settle(3)
+    assert(renderer.held, 'Pending future priorities blocked an already published newer model')
     await entered
+    pendingPriorities = 0
     assert(renderer.held && runtime.meshFrames.candidate === candidate)
     assert.strictEqual(abi.updateCount, 2, 'Successor published before display ownership acknowledgement')
     // Continuous movement coalesces behind the one transaction.

@@ -3,6 +3,7 @@ const {outsideFrustumBox} = require('./frustum_bounds')
 const {projectTriangle, clipTriangle} = require('./triangle_projection')
 const {uvHull, compactRegions} = require('./surface_regions')
 const {surfaceBlocks, splitSurfaceBlock} = require('./surface_blocks')
+const {rememberDomain} = require('./measurement_domains')
 const {facingContext, blockFacing, backFacing} = require('./surface_facing')
 // Camera-independent surface derivatives and UV partitions.
 const { textureCellTransform, parentTextureTile } = require('../imagery/terra_texture_tiles')
@@ -180,9 +181,10 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
   const inputRegions=[]
   const addRegion=region=>inputRegions.push(region)
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
-  const pending = surface.blocks.map(block => ({block, depth:0})).reverse()
+  const pending = surface.blocks.map(block => ({block, rootUv:block.uv, path:[]})).reverse()
   while (pending.length) {
-    const {block, depth} = pending.pop()
+    const {block, rootUv, path} = pending.pop(), depth = path.length
+    const addBlockRegion = region => addRegion(rememberDomain(region, rootUv, path))
     const facing=blockFacing(block,origin,context)
     if(facing>0) continue
     const points=visibleBox(block,origin,context)
@@ -202,7 +204,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
     if (!boundsOnly && !shallow && depth < 2 && block.faces && block.faces.length > 64) {
       const children = yield* splitSurfaceBlock(surface, block)
       if (children) {
-        for (let i=children.length-1; i>=0; --i) pending.push({block:children[i], depth:depth+1})
+        for (let i=children.length-1; i>=0; --i) pending.push({block:children[i], rootUv, path:path.concat(i)})
         yield
         continue
       }
@@ -267,7 +269,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
       // mixed. Only surviving faces contribute density. Exporting every front
       // triangle here explodes active planning memory in folded terrain.
       // Partially clipped/deep blocks still retain local projective data.
-      if(shallow && blockError>0) addRegion({uv:block.uv,pixelsPerUv:blockError})
+      if(shallow && blockError>0) addBlockRegion({uv:block.uv,pixelsPerUv:blockError})
       yield
       continue
     }
@@ -278,7 +280,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
     })
     const region={uv:block.uv,pixelsPerUv:0}
     const minW=Math.min(...points.map(p=>p[3]))
-    if(!(minW>1e-9)) {pixelsPerUv=region.pixelsPerUv=Infinity;addRegion(region);continue}
+    if(!(minW>1e-9)) {pixelsPerUv=region.pixelsPerUv=Infinity;addBlockRegion(region);continue}
     points.forEach(p=>{
       const nx=p[0]/p[3],ny=p[1]/p[3]
       centerDistance=Math.min(centerDistance,Math.hypot(nx,ny))
@@ -295,7 +297,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
       region.pixelsPerUv=Math.max(region.pixelsPerUv,(derivative+residual)/minW)
     })
     pixelsPerUv=Math.max(pixelsPerUv,region.pixelsPerUv)
-    addRegion(region)
+    addBlockRegion(region)
     yield
   }
   const regions=boundsOnly?inputRegions:yield* compactRegions(inputRegions)

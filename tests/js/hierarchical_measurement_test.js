@@ -4,7 +4,7 @@ const {invertMatrix4} = require('../../sdk/js/math/matrix')
 const {refineMeasurements} = require('../../adapters/wasm/measurement_refinement')
 const {splitSurfaceBlock} = require('../../sdk/js/terrain/surface_blocks')
 
-module.exports = function () {
+module.exports = function (refine = refineMeasurements) {
   const positions=[],uv=[],indices=[],size=48
   for(let y=0;y<size;++y) for(let x=0;x<size;++x) {
     for(const corners of [[[0,0],[0,1],[1,0]],[[1,0],[0,1],[1,1]]]) {
@@ -48,8 +48,19 @@ module.exports = function () {
   assert(measured.refinable && !precise.refinable)
   assert.strictEqual(model.blocks,roots)
   assert.strictEqual(JSON.stringify(roots),original,'A camera measurement mutated persistent mesh summaries')
-  assert.deepStrictEqual(drain(refineMeasurements(model,[0,0,0],context,measured),true).regions,precise.regions,
+  const published=JSON.stringify(measured),projected=measured.regions.filter(region=>region.projection)
+  const loose=measured.regions.filter(region=>!region.projection)
+  assert(projected.length && loose.some(region=>!roots.some(block=>block.uv===region.uv)),
+    'Refinement fixture omitted transient domains with already exact regions')
+  const refined=drain(refine(model,[0,0,0],context,measured),true)
+  assert.deepStrictEqual(refined.regions,precise.regions,
     'Hierarchical summaries prevented final precision refinement')
+  assert(projected.every(region=>refined.regions.includes(region)),
+    'Transient domains forced recomputation of already exact projection regions')
+  assert.strictEqual(JSON.stringify(measured),published,'Refinement mutated published measurements')
+  const foreign={...measured,regions:measured.regions.map(region=>({...region,uv:{...region.uv}}))}
+  assert.deepStrictEqual(drain(refine(model,[0,0,0],context,foreign),true).regions,precise.regions,
+    'Uncertified transient regions omitted an unknown measurement domain')
   const error=(result,u,v)=>{
     const cell={minimumU:u-1e-9,maximumU:u+1e-9,minimumV:v-1e-9,maximumV:v+1e-9}
     return result.regions.reduce((n,r)=>r.uv.minimumU<=cell.maximumU && r.uv.maximumU>=cell.minimumU &&
@@ -75,6 +86,9 @@ module.exports = function () {
   const cancelled=surface.surfaceMeasurements(model,[0,0,0],context)
   for(let i=0;i<8;++i)cancelled.next()
   cancelled.return()
+  const cancelledRefinement=refine(model,[0,0,0],context,measured)
+  for(let i=0;i<3;++i)cancelledRefinement.next()
+  cancelledRefinement.return()
   assert.strictEqual(JSON.stringify(roots),original)
   console.log('Hierarchical projection domains, conservative density, refinement and Wasm growth passed')
 }

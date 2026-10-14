@@ -1,5 +1,32 @@
 # Terra SDK Architecture
 
+## Refine certified measurement domains (2026-10-14)
+
+Transient UV subdivisions carry numeric-region provenance through a WeakMap:
+the immutable root UV identity and at most two child indices. Tightening resolves
+those paths cooperatively, reconstructs each needed ancestor once, and measures
+only the requested scalar-bound domains. Existing projective regions retain their
+original objects and numeric results. Unknown, foreign or empty region provenance takes the
+complete measurement path; bounds alone never authorize omission of geometry.
+Exact tightening also replaces provisional visibility. If every scalar domain
+is rejected and no projective region survives, the mesh is invisible; retaining
+the old box-visible flag would make completed image demand look incomplete.
+
+History retains neither terrain models nor transient face lists through these
+certificates. The scalar region, root UV bounds and short path fit the existing
+168-byte per-region numeric quote. Regenerated subdivisions belong to the active
+task and disappear on completion/cancellation. Borrowed Wasm views are reacquired
+after yields; persistent model summaries remain unchanged. Region transport and
+C ABI26/Worker29 are unchanged. This removes a repeated whole-mesh precision pass;
+it does not establish industrial frame latency or live-provider acceptance.
+
+Terrain handoff distinguishes a complete native model revision from pending
+priority/height work for its next continuation. A stale candidate that can yield
+may use a newer published revision without waiting for all future priorities.
+Same-view preparation, first changed-group progress, immutable ownership and
+display-retention receipts still gate replacement; pending work is never a
+certificate that an incomplete topology may be drawn.
+
 ## Shared immutable mesh coordinates across adapters (2026-10-14)
 
 C ABI26 exposes each native UV layout through `terra_mesh_resource_v3`;

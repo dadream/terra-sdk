@@ -27,6 +27,63 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Continue transient measurement domains (2026-10-14)
+
+Scalar measurement regions now retain only their root UV identity and bounded
+subdivision path. Precision refinement rebuilds the requested paths cooperatively
+and reuses already exact projective regions. Previously, descendant domains were
+absent from the root block list and forced a complete repeat of mesh measurement.
+Foreign/unknown provenance and mesh-wide summaries without regions still trigger
+complete measurement. Certificates never
+retain models, vertex arrays or subdivision face lists in projection history; their
+numeric metadata fits the existing per-region quote. C ABI26/Worker29 stay unchanged.
+
+The fixed offline oblique input contains93 affected meshes and1,134 descendant
+domains. Final region hashes remain identical to both the prior implementation
+and an independent complete recomputation. Position-view reads fall236,257→187,336;
+cooperative slices23,809→5,945. A single local measurement observed499→282ms for
+this step; it does not establish total interaction latency. The strengthened
+identity/precision contract fails against the previous package and passes source.
+Evidence: `viewer_verify_output/measurement_domains_20261014/`.
+
+The initial reuse implementation failed oblique preparation: exact facing rejected
+every scalar domain in some meshes, but refinement retained their provisional
+visible flag. Native demand then omitted those meshes while the consumer kept
+waiting for them and retaining obsolete images. Refinement now updates visibility
+and the all-scalar UV envelope. A two-triangle deterministic regression fails the
+initial implementation; all272 refinable meshes in the fixed input now match full
+recomputation for regions and visibility. Failed browser evidence is retained in
+`diagnostic/` and `demand_diagnostic/`. An earlier DevTools timeout without a full
+report remains in `web_devtools_timeout/`; its cause is not established.
+
+The corrected measurement run completed oblique preparation and settlement but
+failed motion mesh progress (`web_motion_checkpoint/`). Native had published
+newer complete cuts, while the runtime rejected them because subsequent priority
+or height work remained pending. Stale candidate handoff now accepts a newer
+published model without that extra barrier. Same-view preparation, first changed
+group progress, ownership receipts and cumulative production credit remain
+required. The deterministic pending-seven-priorities regression fails the prior
+runtime; runtime and renderer suites pass the correction.
+
+Final baseline,29 native SDK tests, installed consumption, Wasm/Worker, source
+and compressed contracts, reproducible packaging and the complete release gate
+pass without compiler warnings. Web254/254 and planar26/26 pass. Ordinary and
+fault-injected flight/oblique/roam have no sampled blanks or missing imagery and
+meet the original1.25px target. Oblique motion publishes1/4 mesh changes; its
+settlement takes12.908/17.129s, versus12.060/17.827s previously. These mixed
+observations do not prove a general latency improvement. Oblique terrain remains
+capacity-limited; flight and roam finish without a terrain limitation.
+
+Rapid zoom recovers usable imagery in787ms and coarsens level7→2. All24 repeated
+heap samples are22,806,528 bytes. The fault replay exercises41 transient503s,
+37 successful retries and534 reordered responses; final requests/timers are0.
+Core size is641,885 bytes (512KiB advisory); Wasm is214,738 bytes with unchanged
+ABI26/Worker29. Test-owned browsers, profiles, temporary servers, containers and
+display are stopped. The user-requested local18766 service remains running.
+
+Industrial latency, large replacement groups, real-source long trajectories,
+walking and platform acceptance remain outstanding. Deployment is local18766.
+
 ## Select terrain by unique mesh payload (2026-10-14)
 
 The persistent CBDAM controller accepts `maximum_visible_mesh_bytes` in place

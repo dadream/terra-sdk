@@ -578,11 +578,14 @@ async function main() {
       cameraPosition:[0,0,1e8]}})
   const preciseModel=economical.frames.resources.get(3).model
   surfacePlan.surfaceMeasurements = function* (...args) {
-    if (!args[3]) {if(args[0]===preciseModel)++preciseVisits;else ++exactVisits}
+    // A domain subset borrows its immutable owner's getters through a prototype
+    // overlay. Attribute that work to the same mesh, not an unrelated resource.
+    const preciseOwner=args[0]===preciseModel || Object.getPrototypeOf(args[0])===preciseModel
+    if (!args[3]) {if(preciseOwner)++preciseVisits;else ++exactVisits}
     const measured=yield* precise(...args)
     // Even a finite bound larger than source-tile SSE may drive a finer Native
     // target; conservative budget/level limits must trigger the exact fallback.
-    if (args[3]) measured.pixelsPerUv=args[0]===preciseModel?Infinity:500
+    if (args[3]) measured.pixelsPerUv=preciseOwner?Infinity:500
     return measured
   }
   try {

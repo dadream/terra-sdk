@@ -55,6 +55,31 @@ module.exports = function verifyMeasurementReuse(refine = refineMeasurements) {
       assert.deepStrictEqual(drain(refine(model, [0,0,0], context, foreign)).regions, complete.regions)
     }
   }
+  // Correlated derivatives make the box's facing interval inconclusive even
+  // though both triangles face away. Tightening must retract that visibility:
+  // otherwise the planner emits no cells but the consumer waits for this mesh.
+  const hiddenModel = surface.prepareSurface(new Float32Array([
+    -.2,-.2,0, .2,-.2,0, -.2,.2,0, .2,.2,0, -.2,.2,0, .2,-.2,0
+  ]), new Float32Array([0,0,1,0,0,1, 0,0,1,0,0,1]),
+  new Uint16Array([0,1,2,2,3,3,3,4,5]), 0, 9)
+  const matrix = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
+  const context = surface.projectionContext({projectionView: matrix},
+    {width: 400, height: 400}, invertMatrix4(matrix))
+  const previous = drain(original(hiddenModel, [0,0,0], context))
+  const complete = drain(original(hiddenModel, [0,0,0], context, false, true))
+  assert(previous.visible && previous.refinable && previous.regions.length)
+  assert.strictEqual(complete.visible, false)
+  const refined = drain(refine(hiddenModel, [0,0,0], context, previous))
+  assert.strictEqual(refined.visible, false, 'Exact rejection retained provisional visibility')
+  assert.deepStrictEqual(refined.regions, complete.regions)
+  assert.deepStrictEqual(refined.uv, complete.uv)
+  const {mergeImageryDemand} = require('../../sdk/js/imagery/imagery_demand')
+  const target = {resourceId: 1, geometryKey: 'hidden', texture: {level: 0}}
+  const merged = mergeImageryDemand([target], null, {draws: [], quality: {planningComplete: true}},
+    new Map(), [{...refined, resourceId: 1}], {sameView: true, measurementsCurrent: true,
+      workerPlanning: true, hidden: () => false, rootDraw: draw => draw})
+  assert.strictEqual(merged.plan.quality.planningComplete, true,
+    'A fully rejected mesh kept completed image planning alive')
 }
 
 if (require.main === module) {
