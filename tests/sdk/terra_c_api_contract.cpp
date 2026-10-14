@@ -32,6 +32,31 @@ void require_status(terra_status actual, terra_status expected,
   }
 }
 
+void verify_rejected_record(terra_context* context, const terra_request_v1& request,
+                            const std::vector<std::uint8_t>& bytes) {
+  terra_stats_v1 before{};
+  before.struct_size = sizeof(before);
+  require_status(terra_get_stats(context, &before), TERRA_STATUS_OK, "read record rejection baseline");
+  using namespace test_allocations;
+  // Observe the C boundary itself, including codec temporaries. A malformed
+  // record must not allocate either its advertised array or a valid first
+  // patch before discovering an unwanted second patch.
+  largest_allocation = 0U;
+  measuring = true;
+  const auto status = terra_submit_record(context, request.kind, &request.key,
+                                          bytes.data(), bytes.size());
+  measuring = false;
+  const auto largest = largest_allocation;
+  require_status(status, TERRA_STATUS_DECODE_ERROR, "reject malformed terrain shape");
+  require(largest < 1024U, "rejected terrain shape allocated decoded payload before validation");
+  terra_stats_v1 after{};
+  after.struct_size = sizeof(after);
+  require_status(terra_get_stats(context, &after), TERRA_STATUS_OK, "read rejected record state");
+  require(after.loaded_patch_count == before.loaded_patch_count &&
+          after.decoded_value_count == before.decoded_value_count,
+          "shape rejection changed decoded terrain ownership");
+}
+
 std::vector<std::uint8_t> read_binary(const char* path) {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
@@ -354,12 +379,20 @@ int main(int argc, char** argv) {
             "initial request frontier bypassed the parent chain");
 
     const std::vector<std::uint8_t> root_record = read_binary(argv[1]);
+    const std::vector<std::uint8_t> detail0_record = read_binary(argv[2]);
+    verify_rejected_record(context, *root0, detail0_record);
+    verify_rejected_record(context, *root0_detail, root_record);
+    // A tiny valid header advertises a 1024x1024 array, while this dataset
+    // requires only 65x65 roots. The old general decoder allocated 4 MiB.
+    verify_rejected_record(context, *root0, {6, 0, 0, 0, 0xc0, 4, 0, 0, 0, 0});
+    auto dual_record = root_record;
+    dual_record.insert(dual_record.end(), root_record.begin() + 4U, root_record.end());
+    verify_rejected_record(context, *root0, dual_record);
     require_status(terra_submit_record(
                        context, TERRA_REQUEST_ROOT, &root0->key,
                        root_record.data(), root_record.size()),
                    TERRA_STATUS_OK, "submit root with explicit record kind");
 
-    const std::vector<std::uint8_t> detail0_record = read_binary(argv[2]);
     const std::vector<std::uint8_t> root3_record = read_binary(argv[3]);
     const std::vector<std::uint8_t> detail3_record = read_binary(argv[4]);
     const std::vector<std::uint8_t> child_record = read_binary(argv[5]);

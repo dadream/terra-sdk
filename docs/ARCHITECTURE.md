@@ -1,5 +1,73 @@
 # Terra SDK Architecture
 
+## Reconcile expanded imagery planning after shared refusal (2026-10-14)
+
+The offline fault-network oblique run exposed an idle admission deadlock: four
+target images were missing at 1.610px, with no producer, upload, partition work
+or pending reclamation. The 88 MiB ledger had 1,364,426 free bytes; four images
+plus the serial input workspace alone require 2,446,672 bytes. A previous share
+grant had already been spent, so its nominal planning allowance did not promise
+that this replacement peak would remain available. This was a capacity policy
+gap, not an image request or decoder failure.
+
+Complete-group admission now returns the shared shortfall after its synchronous
+victim plan and funded offers. Once the view and complete plan are current, all
+production/receipts are idle, and no asynchronous reclamation is pending, the
+producer may retract expanded allowance by that shortfall rounded to a physical
+image. It preserves the preferred share, live display ownership and the original
+requested pixel error. Replanning uses the existing complete/coarse handover and
+submission receipts; retraction itself cannot refund displayed allocations.
+Transient pipeline pressure, stale views and the unchanged old plan do not
+trigger retraction. Growth stays paused until the existing terrain-admission
+policy permits it again. Diagnostics expose the shortfall, retracted bytes and
+`resource-budget` limitation.
+
+This is bounded recovery for an overextended share, not a permanently reserved
+replacement pool. A preferred share that itself cannot fit a complete transition
+still needs explicit capacity handling. Full native accounting and fair global
+progress guarantees remain open; do not present a capacity-limited feasible cut
+as meeting the requested image precision. Evidence and the original failure are
+under `viewer_verify_output/terrain_ingress_20261014/`.
+
+Validation: native/CMake and desktop baselines, source/distribution contracts,
+the release gate, Web 278/278 and planar 26/26 pass with no compiler warnings.
+The full passing navigation run did not exercise retraction, so it is regression
+evidence, not proof of this recovery branch. A separate offline browser probe
+held 4,959,772 additional ledger bytes and exercised two retractions (three
+physical images, 1,048,572 bytes). Neither retraction reduced displayed ownership
+or credited live bytes. Missing targets reached zero while the probe still held
+its allocation; the observed display then still used two fallbacks at 1.466px.
+After the probe's real release, the endpoint reached 1.24751px in 17.540s with
+zero sampled blank/missing regions. This does not prove target precision under
+the held allocation or industrial latency. Terrain remained budget-limited.
+The probe's first attempt rejected an incorrectly typed fixture before SDK
+creation; it is retained separately, not counted as a runtime regression.
+
+## Admit terrain record shape before decoding (2026-10-14)
+
+`terra_submit_record` now uses the same dimension-bounded, single-patch decoder
+as independent height queries. The codec exposes a nonallocating envelope/shape
+validator. A terrain submission validates against the manifest and request kind,
+admits the expected decoded cache payload, and only then decodes. Roots require
+dimension+1; details require dimension. Wrong shapes and extra second patches
+are rejected before decoded allocation or idle-cache eviction. Valid record
+formats, height reconstruction and ABI28/Worker31 are unchanged.
+
+Previously the general record decoder allocated its advertised arrays before
+the terrain boundary checked shape and cache capacity. The native allocation
+observer reproduces this ordering bug and verifies rejection of wrong root/detail
+shapes, a 1024x1024 declaration and a two-patch record without decoded payload
+allocation; ordinary records still load afterward.
+
+This is one admission boundary, not complete native memory ownership. Decoded
+terrain and reconstructed heights still have separate 16/32 MiB safety pools
+outside shared mesh/imagery accounting. Browser record bodies are still consumed
+via `arrayBuffer()` before runtime size checks, and valid decode scratch/metadata
+are not all credited. Remaining work must bound ingress and fund native outputs
+before production, retaining credits until actual Worker/native release receipts.
+Do not add post-allocation accounting and describe it as an enforced global cap.
+Evidence: `viewer_verify_output/terrain_ingress_20261014/`.
+
 ## Instance resource policy and frame resolution (2026-10-14)
 
 `sdk/js/resources/resource_policy.js` normalizes immutable capacities at creation.

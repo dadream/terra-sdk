@@ -7,6 +7,7 @@ class ImageryGroupAdmission {
   }
 
   admit(children, bytes, failed, workspace, workspaceBytes = 0, outputs = null, retainedWorkspaceBytes = workspaceBytes, grants = []) {
+    this.refusal = {}
     const requests = []
     let missing = false
     for (const [key] of children) {
@@ -21,7 +22,7 @@ class ImageryGroupAdmission {
     const outputBytes = outputs ? outputs.bytes : 0
     this.cache.ledger.size(outputBytes)
     const reserve = funding => this.cache.reserveBatch(requests, producerBytes + outputBytes,
-      workspace ? workspace.owner : this.cache.owner, outputs ? outputs.keep : [], funding.concat(grants))
+      workspace ? workspace.owner : this.cache.owner, outputs ? outputs.keep : [], funding.concat(grants), this.refusal)
     const batch = workspace ? workspace.fund(Math.max(workspaceBytes, retainedWorkspaceBytes), reserve) : reserve([])
     if (!batch) return false
     for (const [key] of requests) {

@@ -58,6 +58,8 @@ function rendererStats(renderer, exactTimings) {
   if (!targetMet) {
     if (qualityStats.limitedByProjection) limitationReasons.push('projection')
     if (qualityStats.limitedByTextureBudget) limitationReasons.push('texture-budget')
+    if (textureStats.sharedCapacityBlocked || textureStats.resourceShare &&
+        textureStats.resourceShare.pressured && textureStats.resourceShare.retractions) limitationReasons.push('resource-budget')
     if (qualityStats.limitedByPartitionBudget || renderer.partitionBudgetLimited) limitationReasons.push('partition-budget')
     if (qualityStats.limitedByLevel) limitationReasons.push('source-level')
   }

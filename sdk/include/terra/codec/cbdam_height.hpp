@@ -41,6 +41,10 @@ decode_status decode_cbdam_height_record(const std::uint8_t* data,
 
 // Single-patch records with an expected square dimension. Validate both the
 // envelope and shape before any decoded-array allocation.
+decode_status validate_cbdam_height_record_patch(const std::uint8_t* data,
+                                                 std::size_t size,
+                                                 std::uint32_t dimension);
+
 decode_status decode_cbdam_height_record_patch(const std::uint8_t* data,
                                                std::size_t size,
                                                std::uint32_t dimension,

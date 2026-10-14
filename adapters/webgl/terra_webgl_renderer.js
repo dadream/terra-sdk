@@ -1559,6 +1559,7 @@ class TerraWebGlRenderer {
       if (geometryChanged) this.renderRequested = true
       if (this.partitionPublication.advance()) this.renderRequested = true
     }
+    if (this.mode === 'texture') this.textures.resolveCapacityPressure()
     return true
   }
 

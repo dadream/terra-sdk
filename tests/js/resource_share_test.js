@@ -83,3 +83,23 @@ const {ImageryGroupAdmission} = require('../../sdk/js/imagery/imagery_group_admi
   assert.strictEqual(ledger.bytes, 0)
 }
 console.log('Funded imagery shares, multi-source atomic admission and receipt-owned revocation passed')
+
+// Retraction distinguishes unused credit from already owned outputs. The
+// preferred policy is unchanged; reducing it would require a different plan.
+{
+  const ledger = new ResourceLedger(100), share = new ResourceShare(ledger, 'imagery-share', 40, 80)
+  assert(share.grow(40))
+  const live = share.fund(funding => ledger.reserve('display', 25, [], [], funding))
+  assert(live)
+  assert(share.retract(30))
+  assert.strictEqual(share.bytes, 50)
+  assert.strictEqual(share.stats().unusedBytes, 10)
+  assert.strictEqual(ledger.bytes, 35, 'Retraction credited a live image before its receipt')
+  assert(share.retract(100))
+  assert.strictEqual(share.bytes, 40)
+  assert.strictEqual(ledger.bytes, 25)
+  assert.strictEqual(share.retract(1), false)
+  assert.strictEqual(share.stats().retractedBytes, 40)
+  live.release(); share.revoke()
+  assert.strictEqual(ledger.leases.size, 0)
+}

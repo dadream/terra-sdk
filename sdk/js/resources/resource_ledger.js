@@ -56,7 +56,7 @@ class ResourceLedger {
     return Boolean(this.planRoom(this.size(bytes), victims, keep))
   }
 
-  planRoom(bytes, victims = [], keep = []) {
+  planRoom(bytes, victims = [], keep = [], refusal = null) {
     if (this.reclaiming) return null
     if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes))
       return {selected: new Set(), released: new Set()}
@@ -112,6 +112,8 @@ class ResourceLedger {
       }
     }
     if (this.maximumBytes && projected > this.maximumBytes) {
+      if (refusal) Object.assign(refusal, {reason: 'shared-budget',
+        shortfallBytes: projected - this.maximumBytes, requestedBytes: bytes})
       this.reclamation.request(projected - this.maximumBytes)
       return null
     }
@@ -120,10 +122,10 @@ class ResourceLedger {
 
   // Plan every victim before evicting anything. Failed admission is atomic,
   // including local-cache victims required independently of the shared limit.
-  makeRoom(bytes, victims = [], keep = []) {
+  makeRoom(bytes, victims = [], keep = [], refusal = null) {
     if (this.reclaiming) return false
     if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes)) return true
-    const plan = this.planRoom(bytes, victims, keep)
+    const plan = this.planRoom(bytes, victims, keep, refusal)
     if (!plan) return false
     const {selected, released} = plan
     const before = this.bytes
@@ -139,7 +141,7 @@ class ResourceLedger {
     return true
   }
 
-  reserve(owner, bytes, victims = [], keep = [], funding = []) {
+  reserve(owner, bytes, victims = [], keep = [], funding = [], refusal = null) {
     bytes = this.size(bytes)
     let supplied = 0
     const sources = new Set(), transfers = []
@@ -155,7 +157,7 @@ class ResourceLedger {
     // Already owned credit is transferred only after the complete victim plan
     // succeeds. Protect its source, including indirect reclamation edges; a
     // refused group neither refunds the offer nor partially evicts its peers.
-    if (!this.makeRoom(bytes - supplied, victims, keep.concat(Array.from(sources)))) return null
+    if (!this.makeRoom(bytes - supplied, victims, keep.concat(Array.from(sources)), refusal)) return null
     const credit = this.create(owner, bytes - supplied, 'reserved')
     for (const {offer, amount} of transfers) if (amount) {
       credit.merge(offer.lease.split(amount, 'reserved', owner))

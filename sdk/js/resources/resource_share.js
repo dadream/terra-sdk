@@ -16,6 +16,8 @@ class ResourceShare {
     this.attempts = 0
     this.grants = 0
     this.revocations = 0
+    this.retractions = 0
+    this.retractedBytes = 0
     this.refused = null
   }
 
@@ -39,6 +41,21 @@ class ResourceShare {
 
   fund(reserve) { return this.workspace.fund(0, reserve) }
 
+  // A spent grant is not a permanent promise of future replacement room.
+  // Constrain planning after a confirmed complete-group refusal. Live assets
+  // keep their credit until their own receipts; only unused grants refund now.
+  retract(bytes) {
+    bytes = Math.min(this.ledger.size(bytes), this.extraBytes)
+    if (!bytes) return false
+    this.extraBytes -= bytes
+    this.workspace.trim(this.extraBytes)
+    this.pressured = true
+    this.refused = null
+    ++this.retractions
+    this.retractedBytes += bytes
+    return true
+  }
+
   revoke(pressure = false) {
     const changed = this.extraBytes > 0
     if (changed) ++this.revocations
@@ -61,7 +78,8 @@ class ResourceShare {
   stats() {
     return {preferredBytes: this.preferredBytes, maximumBytes: this.maximumBytes,
       grantedBytes: this.bytes, extraBytes: this.extraBytes, unusedBytes: this.workspace.availableBytes,
-      pressured: this.pressured, attempts: this.attempts, grants: this.grants, revocations: this.revocations}
+      pressured: this.pressured, attempts: this.attempts, grants: this.grants, revocations: this.revocations,
+      retractions: this.retractions, retractedBytes: this.retractedBytes}
   }
 }
 

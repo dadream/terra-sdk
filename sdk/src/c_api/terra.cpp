@@ -1879,32 +1879,33 @@ terra_status terra_submit_record(terra_context* context,
                 "terrain record is not requested by the current frame");
   }
   TERRA_C_API_TRY {
-    terra::codec::height_patch_record decoded;
-    const terra::codec::decode_status decode_status =
-        terra::codec::decode_cbdam_height_record(data, data_size, decoded);
-    if (decode_status != terra::codec::decode_status::ok) {
-      return fail(context, map_decode_status(decode_status),
-                  terra::codec::decode_status_message(decode_status));
-    }
     const std::uint32_t expected_dimension =
         kind == TERRA_REQUEST_ROOT
             ? context->manifest.patch_dimension + 1U
             : context->manifest.patch_dimension;
-    if (decoded.has_second ||
-        decoded.first.rows != expected_dimension ||
-        decoded.first.columns != expected_dimension) {
-      return fail(context, TERRA_STATUS_DECODE_ERROR,
-                  "terrain record shape does not match its request kind");
+    const auto shape_status = terra::codec::validate_cbdam_height_record_patch(
+        data, data_size, expected_dimension);
+    if (shape_status != terra::codec::decode_status::ok)
+      return fail(context, map_decode_status(shape_status),
+                  terra::codec::decode_status_message(shape_status));
+    const bool incoming = find_record(*context, kind, *key) == nullptr;
+    // Reserve decoded cache capacity before producing the expected array.
+    // Invalid envelopes/shapes cannot evict reusable cache entries either.
+    if (incoming && context->incremental_updates && !admit_decoded_record(*context,
+        std::size_t(expected_dimension) * expected_dimension * sizeof(std::int32_t))) {
+      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "decoded terrain capacity exceeded");
     }
-    if (find_record(*context, kind, *key) == nullptr) {
-      if (context->incremental_updates && !admit_decoded_record(*context,
-          decoded.first.values.capacity() * sizeof(std::int32_t))) {
-        return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "decoded terrain capacity exceeded");
-      }
+    terra::codec::height_patch decoded;
+    const auto decode_status = terra::codec::decode_cbdam_height_record_patch(
+        data, data_size, expected_dimension, decoded);
+    if (decode_status != terra::codec::decode_status::ok)
+      return fail(context, map_decode_status(decode_status),
+                  terra::codec::decode_status_message(decode_status));
+    if (incoming) {
       terra_loaded_record record;
       record.kind = kind;
       record.key = *key;
-      record.values = std::move(decoded.first);
+      record.values = std::move(decoded);
       context->stats.decoded_value_count += record.values.values.size();
       context->loaded_records.push_back(std::move(record));
       ++context->record_revision;

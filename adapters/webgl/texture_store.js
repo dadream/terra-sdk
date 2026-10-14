@@ -190,6 +190,7 @@ class TextureStore {
   }
 
   minimumWorkspaceBytes() { return 0 }
+  resolveCapacityPressure() { return false }
 
   setPreferredBytes(bytes) {
     if (this.resourceShare) {

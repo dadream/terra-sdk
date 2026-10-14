@@ -27,6 +27,45 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Expanded imagery share recovery (2026-10-14)
+
+An idle complete-group refusal now reports its actual shared shortfall. For a
+current complete plan, after production and reclamation receipts have finished,
+the SDK can retract only the expanded imagery allowance needed to cover that
+shortfall, rounded to physical images. Existing safe handover retains displayed
+textures until submission; neither the requested error nor the preferred share
+is changed. Diagnostics include shared shortage/retraction and `resource-budget`.
+This closes a stranded expanded-plan path, not all low-capacity progress cases.
+There is no default budget increase, hard 512 KiB gate, ABI change or 49 deployment.
+
+Engineering checks: CMake/desktop baseline, source/compressed contracts, release,
+Web 278/278 and planar 26/26 pass, with zero compiler warnings. Ordinary and
+fault-network imagery endpoints meet 1.25px; oblique terrain remains limited.
+The passing full run did not exercise retraction. A separate offline browser
+pressure probe did: two retractions preserved live display ownership and cleared
+target misses; after the probe released its competing allocation, imagery reached
+1.24751px. This is not target-precision proof under retained extra pressure or
+industrial latency acceptance. Original failure and probe results remain under
+`viewer_verify_output/terrain_ingress_20261014/`. Core size is 741,707 bytes
+(advisory); Wasm is 311,352 bytes. Local service updates use port 18766.
+
+## Terrain record admission precedes decoded allocation (2026-10-14)
+
+Terrain submissions now share the dimension-bounded single-patch decoder with
+independent height queries. A nonallocating codec validator checks the envelope
+and manifest/request shape before decoded cache admission and decoding. Wrong
+root/detail dimensions and second-patch payloads cannot allocate decoded arrays
+or evict idle cache entries before rejection. Valid formats and ABI28/Worker31
+remain unchanged. Native allocation observation fails on the previous ordering
+and passes with wrong dimensions, a 1024x1024 declaration and a dual record;
+ordinary terrain input still succeeds afterward.
+
+This does not complete global native accounting: decoded records and reconstructed
+heights retain separate 16/32 MiB safety pools, browser body consumption is not yet
+stream-bounded, and valid decode scratch/metadata are not fully credited. Do not
+claim this fixes the oblique capacity limit or the preceding intermittent browser
+stall. Evidence: `viewer_verify_output/terrain_ingress_20261014/`.
+
 ## Fixed instance resource capacities (2026-10-14)
 
 Resource policy is now normalized once at viewer creation. Public

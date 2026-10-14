@@ -92,12 +92,50 @@ class ProducedTextureStore extends TextureStore {
       peakBytes - this.pipelineBytes() - growth + surplus)
     this.admitting = true
     try {
-      return this.fundShare(grants => this.groupAdmission.admit(children, this.requestBytes(), this.failed,
+      const admitted = this.fundShare(grants => this.groupAdmission.admit(children, this.requestBytes(), this.failed,
         this.workspace, workspaceBytes, outputs, retained, grants))
+      const refusal = this.groupAdmission.refusal
+      if (!admitted && refusal.reason === 'shared-budget') {
+        this.capacityPressure = {shortfallBytes: refusal.shortfallBytes, keys: Array.from(children.keys()),
+          ownedBytes: this.cache.ledger.bytes, maximumBytes: this.requestedMaximumBytes,
+          camera: this.renderer.cameraVersion, generation: this.generation}
+      }
+      return admitted
     } finally {
       this.admitting = false
       this.updatePipelineLimit()
     }
+  }
+
+  resolveCapacityPressure() {
+    const r = this.renderer, pressure = this.capacityPressure, share = this.resourceShare
+    const quality = r.current && r.current.imageryPlan && r.current.imageryPlan.quality
+    // A pending producer/receipt has a funded continuation; waiting for it is
+    // backpressure. Only an idle, still-current refusal can reduce planning.
+    if (!pressure || !share || !share.extraBytes || !quality || !quality.planningComplete ||
+        quality.cameraCurrent === false || quality.maximumTextureCount !== this.targetCapacity() ||
+        pressure.maximumBytes !== this.requestedMaximumBytes || pressure.generation !== this.generation ||
+        pressure.camera !== r.cameraVersion || r.plannedCameraVersion !== r.cameraVersion ||
+        pressure.ownedBytes !== this.cache.ledger.bytes || this.cache.ledger.reclamation.pending ||
+        this.inputJobs || this.cache.reservations.size || this.preparing ||
+        this.scheduler.active.size || this.scheduler.queued.size ||
+        r.pendingSubmission || r.meshOutputPlan || r.heldCandidate || r.geometryPublicationPending ||
+        r.partitionActive || r.partitionUploads && r.partitionUploads.length ||
+        r.partitionQueue && r.partitionQueue.length || r.partitionGroups && r.partitionGroups.current ||
+        r.presentation && r.presentation.active || !r.options.onImageryPlanningChange ||
+        !pressure.keys.some(id => this.targetDesired.has(id) && this.admissionBlocked.has(id) && !this.gpuReady(id))) return false
+    // Retraction changes only the expanded planning allowance. Quantize the
+    // actual shared shortfall by one physical image, preserving the preferred
+    // share and all submitted endpoints. The coarser plan uses existing safe
+    // handover/receipt rules; no speculative refund funds this replacement.
+    const imageBytes = Math.ceil(this.estimatedTileBytes)
+    const bytes = Math.ceil(pressure.shortfallBytes / imageBytes) * imageBytes
+    if (!share.retract(bytes)) return false
+    this.capacityPressure = null
+    this.applyShareLimit()
+    r.options.onImageryPlanningChange()
+    r.requestRender()
+    return true
   }
 
   releasePreparedGroup(children) {
@@ -438,6 +476,10 @@ class ProducedTextureStore extends TextureStore {
     result.maximumInputBytes = this.maximumInputBytes
     result.inputHighWaterBytes = this.inputHighWaterBytes
     result.waitingInputRequests = this.inputBlocked.size
+    const pressure = this.capacityPressure
+    result.sharedCapacityBlocked = Boolean(pressure && pressure.generation === this.generation &&
+      pressure.camera === this.renderer.cameraVersion && pressure.keys.some(id => this.admissionBlocked.has(id)))
+    result.sharedShortfallBytes = result.sharedCapacityBlocked ? pressure.shortfallBytes : 0
     result.recoveringPresentation = Boolean(this.recovering)
     if (this.recovering && Array.from(this.renderer.presentedTextures.keys()).some(key => this.failed.has(key))) {
       result.blockedByFailure = true
