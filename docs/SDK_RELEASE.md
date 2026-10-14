@@ -27,6 +27,48 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Fixed instance resource capacities (2026-10-14)
+
+Resource policy is now normalized once at viewer creation. Public
+`maximumTerrainMeshBytes` selects the terrain position/unique-UV limit (default
+8/16 MiB, maximum 16 MiB); `maximumPartitionBytes` selects partition payload
+capacity (default 16/32 MiB). Defaults use the initial 700,000 CSS-pixel threshold.
+Terrain capacity must hold the manifest's root coverage; invalid configuration
+fails before renderer creation. Geometry cache capacity is twice the terrain
+selection limit, while all actual allocations still need shared global credit.
+
+Resize updates resolution, screen error and scheduling without changing the
+instance's total or local capacity preferences. Funded imagery-share growth
+remains available. This fixes implicit redistribution on resize and gives hosts
+explicit terrain/partition controls; it does not increase defaults or promise
+precision when the workload exceeds available memory. The prior default oblique
+case was selection-capacity limited with publication complete, not waiting for a
+replacement receipt. ABI28/Worker31 remain unchanged. Evidence:
+`viewer_verify_output/terrain_envelope_20261014/`.
+
+The first formal Web run and a subsequent full CPU-profile diagnostic both
+failed with a 20s DevTools `Runtime.evaluate` timeout. The latter last recorded
+entry into network flight. Neither produced a terminal scenario report. The isolated network
+diagnostic passed, and the complete diagnostic with Debugger enabled passed all
+278 checks. These observations do not locate or fix the intermittent stall;
+the resource-policy change must not be described as its remedy. All failed-run
+and diagnostic automation was closed. The lifecycle/browser stall remains an
+open industrial-stability issue.
+
+A further formal run was interrupted by a workstation reboot at 20:31; it is
+not a pass. After verifying process cleanup, the unmodified formal release gate
+and planar gate pass: 278 Web checks and 26 planar checks. CMake and desktop
+baseline also pass with zero compiler warnings. Ordinary flight/oblique/roam
+settlement is 2.229/8.310/2.347s, fault-network 3.498/16.894/2.758s. Imagery meets
+1.25px in all six with zero sampled blanks/missing images; oblique terrain is
+still capacity-limited. Rapid zoom coarsens level 8→2 with current-view usable
+imagery after 1,203ms. All 24 heap samples are 23,265,280B. Fault replay exercises
+48 transient 503s, 43 successful retries and 503 reordered deliveries, ending
+with zero active requests/timers. Test processes, containers and profiles are
+closed. Core is 741,340B (724.0KiB, advisory), Wasm is unchanged at 311,654B.
+This single formal pass does not rule out the earlier intermittent stall or
+complete the industrial P0–P4 objective.
+
 ## Scalar triangle-density computation (2026-10-14)
 
 The portable SDK now owns a dedicated triangle-density kernel with scalar

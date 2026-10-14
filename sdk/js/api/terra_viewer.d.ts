@@ -243,11 +243,22 @@ export interface ViewerCreateOptions {
    * reported as limited quality. */
   maximumResourceBytes?: number
   /** Positive safe integer ceiling for the imagery target share, in bytes;
-   * defaults to maximumResourceBytes. Starts with a viewport-sized preferred
-   * share, then may obtain credit inside the fixed global envelope. Temporary
+   * defaults to maximumResourceBytes. Starts with an initial-viewport preferred
+   * share (unchanged on resize), then may obtain credit inside the fixed global envelope. Temporary
    * replacement overlap also requires global admission. Lowering the target
    * share never refunds displayed images before their replacement receipts. */
   maximumImageryBytes?: number
+  /** Positive safe integer limit for selected terrain positions and unique UV
+   * layouts. Defaults to 8 MiB, or 16 MiB above 700,000 initial CSS pixels;
+   * maximum 16 MiB. Must hold the manifest's root coverage. Fixed at creation.
+   * The geometry cache allows twice this amount for replacement overlap;
+   * native/host/GPU ownership still competes inside maximumResourceBytes.
+   * Raising this limit does not guarantee terrain precision or convergence. */
+  maximumTerrainMeshBytes?: number
+  /** Positive safe integer capacity for terrain/imagery partition payloads.
+   * Defaults to 16 MiB, or 32 MiB above 700,000 initial CSS pixels. Fixed at
+   * creation; actual allocations still require shared global admission. */
+  maximumPartitionBytes?: number
   serviceOrigin?: string
   manifestPath?: string
   textureId?: string

@@ -1,5 +1,30 @@
 # Terra SDK Architecture
 
+## Instance resource policy and frame resolution (2026-10-14)
+
+`sdk/js/resources/resource_policy.js` normalizes immutable capacities at creation.
+The initial CSS viewport chooses defaults; resizing changes resolution, screen
+error and scheduling, but no longer rewrites the geometry/partition/imagery shares
+inside a fixed global envelope. Imagery may still obtain funded extra credit from
+the ledger; an unchanged preferred share does not revoke those grants on resize.
+
+Public `maximumTerrainMeshBytes` bounds selected positions and unique UV layouts
+(default 8/16 MiB, native ceiling 16 MiB). Geometry cache capacity is twice this
+value for replacement overlap. `maximumPartitionBytes` controls the local
+partition payload capacity (default 16/32 MiB). Defaults use the existing 700,000
+initial CSS-pixel threshold. The manifest's root-coverage requirement is checked
+before creating renderer resources. All actual host/native/GPU payloads continue
+to require shared admission; local ceilings are not reserved memory, process RSS
+limits, or guarantees that a requested precision fits the total envelope.
+
+The preceding 640x360 oblique replay stopped at 320 selected fragments, near the
+default 8 MiB cut cap. Publication was complete with no pending replacement groups
+or blocked candidate; this was a selection-capacity limit, not a missing release
+receipt. A fixed offline view selects 320 fragments at 8 MiB and 483 at 12 MiB,
+both still limited. This change makes capacity configurable and stable; it does
+not enlarge defaults or claim industrial oblique convergence. Evidence:
+`viewer_verify_output/terrain_envelope_20261014/`.
+
 ## Triangle density computation in the portable SDK (2026-10-14)
 
 The bounded surface measurement iterator delegates exact per-triangle density

@@ -422,11 +422,14 @@ async function main() {
   for (const entry of [viewerModule, mini]) {
     let configuration
     const viewer = await entry.TerraViewer.create({mode: 'planar',
+      maximumTerrainMeshBytes: 12*1024*1024, maximumPartitionBytes: 10*1024*1024,
       createRuntime: async options => { configuration = options; return new FakePlanarRuntime() }})
     assert.strictEqual(configuration.createWorker,
       entry === viewerModule ? TerrainWorkerClient.create : undefined)
     assert.strictEqual(configuration.request, entry === viewerModule
       ? require('../../adapters/browser/browser_request').browserRequest : undefined)
+    assert.strictEqual(configuration.maximumTerrainMeshBytes, 12*1024*1024)
+    assert.strictEqual(configuration.maximumPartitionBytes, 10*1024*1024)
     viewer.destroy()
   }
   const request = () => {throw new Error('Custom request should only be forwarded')}

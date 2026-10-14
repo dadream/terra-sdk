@@ -453,15 +453,15 @@ function deriveFrameBudget(viewport, capabilities, quality) {
       2 * Math.tan(verticalFovRadians / 2), 0.00001, 0.05),
     maximumConcurrentRequests: area > 700000 ? 3 : 5,
     uploadBudgetMs: area > 700000 ? 4 : 7,
-    // Initial total policy, independent of the local cache shares below.
-    // The runtime fixes this envelope at creation, including across resize.
+    // Initial capacity defaults. The runtime fixes all resource shares at
+    // creation; later viewport changes only affect resolution/scheduling.
     maximumResourceBytes: (area > 700000 ? 168 : 88) * 1024 * 1024,
     // Includes the displayed cut and one candidate. Each cut is admitted
     // against half this capacity by terrainResourceBudget.
     geometryCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
     partitionCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
     // The image adapter derives resident count from source pixel size and
-    // its actual CPU/GPU ownership. Viewport area only chooses the byte pool.
+    // its actual CPU/GPU ownership. Initial viewport area chooses the byte pool.
     textureCacheBytes: area > 700000 ? 96 * 1024 * 1024 : 48 * 1024 * 1024
   }
 }

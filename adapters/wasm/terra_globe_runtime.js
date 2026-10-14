@@ -1,5 +1,6 @@
 const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
-const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/resource_ledger')
+const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const {createResourcePolicy} = require('../../sdk/js/resources/resource_policy')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
@@ -326,12 +327,10 @@ class TerraGlobeRuntime {
     this.terrainRetryTimers = new Map()
     this.failedRequests = new Map()
     this.failureExpiry = new Map()
-    const resourceLimit = this.options.maximumResourceBytes === undefined
-      ? deriveFrameBudget(this.options.viewport || {width: 1, height: 1}, {}, this.frameQuality).maximumResourceBytes
-      : finiteResourceLimit(this.options.maximumResourceBytes)
-    this.resourceLedger = new ResourceLedger(resourceLimit)
-    this.maximumImageryBytes = this.options.maximumImageryBytes === undefined
-      ? resourceLimit : finiteResourceLimit(this.options.maximumImageryBytes)
+    this.resourcePolicy = createResourcePolicy(this.options,
+      deriveFrameBudget(this.options.viewport || {width: 1, height: 1}, {}, this.frameQuality))
+    this.resourceLedger = new ResourceLedger(this.resourcePolicy.maximumResourceBytes)
+    this.maximumImageryBytes = this.resourcePolicy.maximumImageryBytes
     this.releaseMeshListener = this.resourceLedger.subscribe(() => this.retryMeshCapacity())
     this.recordCache = new ResourceCache({
       ledger: this.resourceLedger, owner: 'record-cache',
@@ -425,11 +424,11 @@ class TerraGlobeRuntime {
       (this.options.workerFactory || typeof Worker !== 'undefined'))
     const rawManifest = this.options.manifest || await this.fetchManifest()
     this.manifest = this.validateRuntimeManifest(rawManifest)
+    const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
+    this.budget = this.frameBudget(viewport, {})
+    terrainResourceBudget(this.manifest.patchDimension, this.budget, this.options.terrainUpdateBudget)
     if (this.manifest.transform === 'cylindrical' && this.groundDemands.options.enabled)
       this.heightQueries.reserveProgress()
-    const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
-    this.budget = deriveFrameBudget(viewport, {}, this.frameQuality)
-    this.budget.maximumResourceBytes = this.resourceLedger.maximumBytes
     this.canvas.width = this.budget.physicalWidth
     this.canvas.height = this.budget.physicalHeight
     const partitionTask = (planning, resourceId, cells, geometry, maximumBytes) => {
@@ -538,8 +537,7 @@ class TerraGlobeRuntime {
       `Terra renderer is missing ${name}`))
     this.meshFrames.reserveOutputs = (packet, bytes) => this.renderer.reserveMeshOutputs(packet, bytes)
     this.meshFrames.prepareOutputs = packet => this.renderer.prepareMeshOutputs(packet)
-    this.budget = deriveFrameBudget(viewport,
-      this.renderer.capabilities(), this.frameQuality)
+    this.budget = this.frameBudget(viewport, this.renderer.capabilities())
     this.applyBudget()
     this.canvas.width = this.budget.physicalWidth
     this.canvas.height = this.budget.physicalHeight
@@ -767,8 +765,7 @@ class TerraGlobeRuntime {
 
   resize(viewport) {
     invariant(!this.destroyed, 'Terra globe runtime is destroyed')
-    this.budget = deriveFrameBudget(viewport,
-      this.renderer.capabilities(), this.frameQuality)
+    this.budget = this.frameBudget(viewport, this.renderer.capabilities())
     this.applyBudget()
     this.canvas.width = this.budget.physicalWidth
     this.canvas.height = this.budget.physicalHeight
@@ -778,9 +775,13 @@ class TerraGlobeRuntime {
     this.refresh()
   }
 
+  frameBudget(viewport, capabilities) {
+    return Object.assign(deriveFrameBudget(viewport, capabilities, this.frameQuality), this.resourcePolicy)
+  }
+
   applyBudget() {
-    // Cache shares and viewport changes cannot rewrite the owner's total.
-    this.budget.maximumResourceBytes = this.resourceLedger.maximumBytes
+    // Resolution/scheduling changes cannot rewrite instance capacities.
+    Object.assign(this.budget, this.resourcePolicy)
     const maximumTerrainRequests = Math.max(1, Math.min(
       this.maximumTerrainRequests, this.budget.maximumConcurrentRequests))
     this.scheduler.maximumConcurrent = maximumTerrainRequests
