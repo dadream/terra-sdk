@@ -140,6 +140,11 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
+The portable release compiles and links with `-O3` plus LTO, retaining strict
+floating-point semantics without SIMD or threading requirements. Core package
+size is measured against an advisory 512 KiB reference; runtime resource budgets
+and numerical/navigation verification remain independent requirements.
+
 The current Worker protocol is v30, paired with C ABI27. Imagery input packing
 is a persistent task with refreshed memory views after yields and explicit
 scratch release on cancellation. Native projection normalization consumes bounded

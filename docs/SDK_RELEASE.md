@@ -27,6 +27,42 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Runtime-optimized Wasm distribution (2026-10-14)
+
+The release target compiles and links with `-O3` and the existing LTO. It retains
+strict floating-point semantics and portable instructions; ABI27/Worker30,
+imports, memory limits, model algorithms and runtime budgets are unchanged.
+This supersedes historical `-Oz` release notes below. Package growth remains
+visible and advisory rather than driving changes to the terrain/imagery model.
+
+The fixed offline comparison replays terrain capacity recovery, immutable height
+snapshots and twelve imagery plans of 16,384 mixed regions. LOD time caps are
+disabled in this diagnostic to hold the operation stream constant. After one
+warmup pair, three measured pairs alternate build order. All eight runs have
+identical output digests and operation counts. Median total native call times
+are 600→286ms (121 terrain preparations), 334→179ms (99 model advances),
+197→161ms (90 materializations) and 40→20ms (12 imagery plans).
+Wasm increases from 215,340 to 311,895B, an additional 94.3KiB.
+
+These totals establish throughput for that fixed workload, not application
+settlement, frame rate or cold-network startup. Materialization still reaches
+approximately 15ms in the diagnostic; bounded work and device acceptance remain
+unfinished. Evidence: `viewer_verify_output/wasm_optimization_20261014/`.
+
+The desktop baseline and full aggregate release gate pass on the first run:
+254 Web checks, 26 planar checks, native/source/compressed contracts, reproducible
+Wasm, packages and site checks, with zero compiler warnings. Core is 739,727B
+(722.4KiB). Ordinary flight/oblique/roam settlement is 2.464/8.582/3.328s;
+fault-network settlement is 3.580/16.096/2.063s. All six reach imagery 1.25px
+with zero sampled blanks/missing images; oblique terrain remains capacity-limited.
+Rapid zoom coarsens level 8→2, but current-view imagery takes 1,507ms versus the
+previous 990ms; ordinary roam is also slower. Display-clock-dependent motion and
+time-budgeted work differ, so the fixed-workload gain is not an application-wide
+latency guarantee. All 24 heap samples are 23,068,672B. Fault replay records
+48 transient 503s, 38 successful retries and 519 reordered deliveries, ending
+with zero active requests/timers. Test browsers, containers, servers and profiles
+are stopped; the manual local service remains running.
+
 ## Cooperative imagery input and normalization: ABI27 / Worker30 (2026-10-14)
 
 Imagery input packing is now a persistent Worker task. Each iterator slice

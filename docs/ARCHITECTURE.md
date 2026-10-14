@@ -1,5 +1,28 @@
 # Terra SDK Architecture
 
+## Runtime performance is the Wasm release priority (2026-10-14)
+
+The portable Wasm target now compiles and links with `-O3` and the existing LTO.
+It keeps strict floating-point semantics and introduces no SIMD, threads, new
+imports or ABI change. The 512 KiB core package reference is advisory; shrinking
+the binary is not a reason to penalize every terrain and imagery update.
+Earlier `-Oz` and mandatory 512 KiB statements below describe historical builds.
+
+An offline comparison uses the same source and fixed operation counts, with LOD
+time limits disabled only in the diagnostic workload. It reuses the terrain
+capacity-recovery and immutable-height-snapshot contracts and twelve plans of
+16,384 mixed imagery regions. One pair warms the engine; three measured pairs
+alternate build order. All eight runs produce the same exact output digest and
+operation counts. Median native totals change from 600 to 286ms for terrain
+preparation, 334 to 179ms for model advancement, 197 to 161ms for materialization
+and 40 to 20ms for imagery planning. The module grows from 215,340 to 311,895B.
+
+Compilation policy improves throughput; it does not make a synchronous operation
+interruptible. The fixed workload still observes approximately 15ms materialization
+calls. Production deadlines, resource admission and atomic publication remain
+unchanged, and long-call, device and application-level acceptance remain open.
+Evidence: `viewer_verify_output/wasm_optimization_20261014/fixed_workload.json`.
+
 ## Include imagery input initialization in cooperative work (2026-10-14)
 
 The Worker owns one imagery input task per admission signature. It preserves

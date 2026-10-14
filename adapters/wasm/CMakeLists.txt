@@ -40,14 +40,15 @@ target_compile_definitions(terra_sdk_wasm PRIVATE
 target_compile_options(terra_sdk_wasm PRIVATE
     -Wall
     -Wextra
-    -Oz
+    -O3
     -flto
     -fno-exceptions)
 
-# Optimize the portable Wasm distribution; package size is an advisory metric.
+# Prioritize runtime throughput in the portable Wasm distribution. Package size
+# is advisory; keep strict floating-point semantics and portable instructions.
 # Behavioral, native parity and navigation gates run the distributed binary.
 target_link_options(terra_sdk_wasm PRIVATE
-    -Oz
+    -O3
     -flto
     "--no-entry"
     "-sSTANDALONE_WASM=1"
