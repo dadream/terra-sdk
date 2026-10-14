@@ -495,7 +495,9 @@ class TerraWebGlRenderer {
   }
 
   pumpPartitionRequests() {
-    if (this.partitionActive || !this.partitionQueue.length || this.contextLost || this.paused) return
+    if (this.partitionActive || !this.partitionQueue.length || this.destroyed || this.contextLost || this.paused) return
+    this.prunePartitionRequests(true)
+    if (!this.partitionQueue.length) return
     // Elevate only the demanded cells. A handoff must not drag an unrelated
     // fine batch to the front merely because it shares the same terrain mesh.
     const prepared = (job, cell) => this.partitionGroups.rank(job.geometry.key, cell.key)
@@ -644,11 +646,15 @@ class TerraWebGlRenderer {
 
   prunePartitionRequests(demand = false) {
     this.partitionGroups.refresh()
-    const needed = (job, cell) => this.partitionGroups.protects(job.geometry.key, cell.key) || this.geometryPinnedKeys.has(job.geometry.key) &&
-      (!demand || this.partitionPublication.wanted(job.geometry.key, cell.key))
+    const needed = (job, cell) => {
+      const owner = this.geometry.entries.get(job.geometry.key)
+      return job.generation === this.partitionGeneration && owner && owner.value === job.geometry &&
+        (this.partitionGroups.protects(job.geometry.key, cell.key) || this.geometryPinnedKeys.has(job.geometry.key) &&
+          (!demand || this.partitionPublication.wanted(job.geometry.key, cell.key)))
+    }
     this.partitionQueue = this.partitionQueue.filter(job => {
       job.cells = job.cells.filter(cell => {
-        if (needed(job, cell)) return true
+        if (!job.geometry.partitions.has(cell.key) && needed(job, cell)) return true
         job.geometry.partitionPending.delete(cell.key)
         return false
       })

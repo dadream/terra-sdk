@@ -1,5 +1,40 @@
 # Terra SDK Release Guide
 
+## Partition planning completion boundary (2026-10-14)
+
+Partition pricing now resumes only through the bounded background resource clock.
+It previously recursively pumped Promise completions, starving presentation/timers
+when an obsolete task or a retained handoff matched an unrelated empty display
+footprint. Queue reconciliation now precedes pricing; current-cut matching requires
+a queued UV destination, and invalid candidates borrow no resources. Existing
+whole-group admission, old display ownership and cancellation receipts remain.
+No API/ABI, default resource limit, precision or timeout is changed.
+
+A deterministic handoff regression fails before the fix and passes afterwards;
+the renderer contracts check background progress independently of display/GPU
+delivery. Evidence belongs under `viewer_verify_output/stall_boundary_20261014/`.
+The test-only non-yielding detector identified the repeated stack and was stopped;
+its interrupted run is diagnostic evidence, not a passing release run. Two earlier
+diagnostic script syntax/setup failures occurred before SDK creation. Original
+failures are retained. Industrial latency, native memory accounting, complete-group
+progress under low budgets and device acceptance still require their own work.
+
+Final validation passes CMake 16/16, SDK native 29/29, desktop baseline,
+source/compressed contracts, full release packaging, uninstrumented Web 278/278
+and planar 26/26, with zero compiler warnings. The initial Web attempt stopped
+at a synthetic partition fixture with no declared demand; registering its retained
+demand fixes that fixture without relaxing assertions. Its failure is preserved
+under `web_initial_fixture`; the final full replay is under `web_final`.
+
+Normal flight/oblique/roam settled in 2.180/9.261/3.010s; the fault-network runs
+settled in 3.049/20.989/2.894s. All six imagery endpoints meet 1.25px, with zero
+sampled blank/missing regions. Oblique terrain remains budget-limited. Rapid zoom
+received latest-view imagery after 1,384ms and coarsened from level 8 to 2. All
+24 fixed Wasm heap samples were 22,609,920 bytes. These software-GL/offline results
+do not establish real-device latency or eliminate every cause of stutter. Core
+size is 746,655 bytes (512 KiB advisory); Wasm remains 311,428 bytes with unchanged
+ABI28/Worker31. Deployment is restricted to local background service port 18766.
+
 ## Terrain input transport contract (2026-10-14)
 
 Platform request adapters now receive required maximumResponseBytes. Binary

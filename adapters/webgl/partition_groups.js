@@ -248,26 +248,34 @@ class PartitionGroups {
     const r = this.renderer, first = r.partitionQueue[0]
     if (!first) return false
     const publication = r.partitionPublication
-    const ids = Array.from(publication.pending.values()).find(ids => ids.has(first.geometry.key))
-    const group = this.current = {rows: new Map(), required: new Set(), pending: new Map(), images: [],
+    // A retained handoff can share a mesh with an unrelated current cut. Only
+    // price that cut when it actually owns one of the queued UV destinations.
+    const ids = first.cells.some(cell => publication.required.has(first.geometry.key + ':' + cell.key)) &&
+      Array.from(publication.pending.values()).find(ids => ids.has(first.geometry.key))
+    const group = {rows: new Map(), required: new Set(), pending: new Map(), images: [],
       releases: [], generation: r.partitionGeneration, demand: Boolean(ids), task: null}
     const imageIds = new Set()
     for (const id of ids || [first.geometry.key]) {
       const owner = r.geometry.entries.get(id)
-      if (!owner) { this.release(); return false }
+      if (!owner) return false
       const draws = ids ? publication.meshes.get(id) : []
       const cells = ids ? draws.filter(draw => draw.imageryClipCell && !draw.imageryDirectClip).map(draw => r.partitionCell(draw)) : first.cells
       const row = {geometry: owner.value, owner, partitions: owner.value.partitions, cells: Array.from(new Map(cells.map(cell => [cell.key, cell])).values())}
       group.rows.set(id, row)
       row.cells.forEach(cell => group.required.add(id + ':' + cell.key))
-      group.releases.push(r.geometry.retain(id), holdMeshes([row.geometry.resource]))
       draws.forEach(draw => { if (draw.imageryTarget) imageIds.add(key(draw.imageryTarget)) })
     }
     for (const id of imageIds) {
       const entry = r.textures.cache.entries.get(id)
-      if (!entry || !r.textures.gpuReady(id)) { this.release(); return false }
-      group.images.push([id, entry]); group.releases.push(r.textures.cache.retain(id))
+      if (!entry || !r.textures.gpuReady(id)) return false
+      group.images.push([id, entry])
     }
+    // Reject obsolete metadata before borrowing resources: releasing an
+    // invalid candidate must not manufacture an availability wakeup/retry.
+    if (!this.valid(group)) return false
+    this.current = group
+    for (const [id, row] of group.rows) group.releases.push(r.geometry.retain(id), holdMeshes([row.geometry.resource]))
+    for (const [id] of group.images) group.releases.push(r.textures.cache.retain(id))
     // The task remains the single planning lane through cancellation receipts.
     group.task = {cancel() {}}
     this.price(group).catch(error => {
@@ -276,7 +284,7 @@ class PartitionGroups {
       group.task = null
       if (!group.pool || !this.valid(group)) {
         const blocked = this.valid(group)
-        this.release()
+        this.release(group)
         // Releasing borrowed ownership changes availability. Record refusal
         // afterwards, otherwise our own refund immediately retries the group.
         if (blocked) {
@@ -287,7 +295,10 @@ class PartitionGroups {
           })
         }
       }
-      if (!r.destroyed && !r.paused && !r.contextLost) { r.pumpPartitionRequests(); r.requestResources() }
+      // Resume through the bounded resource clock. Direct pumping here can
+      // repeatedly price an empty/obsolete group in the same microtask turn,
+      // preventing presentation from advancing the cut that would retire it.
+      if (!r.destroyed && !r.paused && !r.contextLost) r.requestResources()
     })
     return false
   }

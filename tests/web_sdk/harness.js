@@ -645,6 +645,9 @@
       const geometry = renderer.geometry.values()[0], cell = {key: 'preparation-fixture', bounds: {
         minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}}
       const beforePartition = draws
+      // Explicit retained demand keeps this non-displayed fixture valid while
+      // the normal queue sweep removes work with no current or handoff owner.
+      renderer.partitionPublication.handoff.add(geometry.key + ':' + cell.key)
       renderer.requestPartitionSet(geometry, [cell])
       await waitFor('partition pricing starts', () => {renderer.render(false); return finishPlan}, 5000)
       finishPlan([{key:cell.key,bytes:12}])

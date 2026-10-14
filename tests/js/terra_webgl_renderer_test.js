@@ -1216,14 +1216,18 @@ async function testPartitionPriorityAndCancellation() {
   const a = {key: 'a', resourceId: 1, partitions: new Map()}
   const b = {key: 'b', resourceId: 2, partitions: new Map()}
   const cell = key => ({key, bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}})
+  const advance = async () => {
+    renderer.pumpPartitionRequests(); await settle()
+    renderer.pumpPartitionRequests(); await settle()
+  }
   try {
     renderer.geometry.set(a.key, a, 0); renderer.geometry.set(b.key, b, 0)
     renderer.geometryPinnedKeys = new Set([a.key, b.key])
+    renderer.partitionPublication.handoff = new Set(['a:background', 'b:ordinary', 'b:handoff'])
     renderer.requestPartitionSet(a, [cell('background')])
     renderer.requestPartitionSet(b, [cell('ordinary'), cell('handoff'), cell('handoff')])
     renderer.requestPartitionSet(b, [cell('handoff')], 3)
-    renderer.pumpPartitionRequests()
-    await settle()
+    await advance()
     assert.deepStrictEqual(tasks[0].cells.map(value => value.key), ['handoff'],
       'Handoff priority did not overtake older work, or promoted unrelated cells')
     const charged = renderer.partitionCpuBytes
@@ -1241,9 +1245,9 @@ async function testPartitionPriorityAndCancellation() {
     assert.strictEqual(renderer.partitionCpuBytes, 0)
     assert(!b.partitions.has('handoff'), 'Cancelled completion cached an empty ready cell')
     renderer.setPaused(false)
+    renderer.partitionPublication.handoff.add('b:handoff')
     renderer.requestPartitionSet(b, [cell('handoff')], 3)
-    renderer.pumpPartitionRequests()
-    await settle()
+    await advance()
     assert.strictEqual(tasks[1].cells[0].key, 'handoff', 'Cancelled work could not be requested again')
     renderer.resetWorker()
     assert(tasks[1].cancelled)
@@ -1254,16 +1258,15 @@ async function testPartitionPriorityAndCancellation() {
     assert.strictEqual(renderer.partitionUploads.length, 0)
     renderer.geometry.set(a.key, a, 0)
     renderer.geometryPinnedKeys.add(a.key)
+    renderer.partitionPublication.handoff.add('a:limited')
     renderer.requestPartitionSet(a, [cell('limited')])
-    renderer.pumpPartitionRequests()
-    await settle()
+    await advance()
     tasks[2].finish({limited: true, requiredBytes: tasks[2].maximumBytes + 1})
     await settle()
     assert.strictEqual(renderer.partitionCpuBytes, 0)
     assert(a.partitionBlocked.has('limited'))
     renderer.requestPartitionSet(a, [cell('limited')])
-    renderer.pumpPartitionRequests()
-    await settle()
+    await advance()
     assert.strictEqual(tasks.length, 3, 'Refunding rejected output caused an unbounded admission retry loop')
   } finally { renderer.destroy() }
   assert.strictEqual(renderer.resourceLedger.bytes, 0, 'Destroyed renderer retained shared allocations')
@@ -1341,6 +1344,7 @@ async function testPartitionOutputAdmission() {
     renderer.geometry.set(geometry.key, geometry, 0)
     renderer.geometryPinnedKeys.add(geometry.key)
     const request = async () => {
+      renderer.partitionPublication.handoff.add(geometry.key + ':' + cell.key)
       renderer.requestPartitionSet(geometry, [cell]); renderer.pumpPartitionRequests(); await settle()
     }
     await request()
@@ -1361,6 +1365,7 @@ async function testPartitionOutputAdmission() {
     occupied.release(); occupied = null
     await request()
     plans[2].finish([{key: cell.key, bytes: 66}]); await settle()
+    renderer.pumpPartitionRequests(); await settle()
     assert.strictEqual(outputs.length, 1, 'Capacity change failed to wake blocked work')
     // Equal aggregate bytes must not permit an output for a different cell.
     outputs[0].finish([{cell: {key: 'wrong'}, positions: new Float32Array(9),
@@ -1374,6 +1379,7 @@ async function testPartitionOutputAdmission() {
     }
     await request()
     plans[3].finish([{key: cell.key, bytes: 0}]); await settle()
+    renderer.pumpPartitionRequests(); await settle()
     assert.strictEqual(geometry.partitions.get(cell.key).indexCount, 0)
     assert(!renderer.partitionActive && !renderer.partitionUploads.length && !geometry.partitionPending.size,
       'Empty intersections waited forever for a nonempty GPU batch')
@@ -1710,6 +1716,7 @@ async function testUploadBudget() {
       return {promise: Promise.resolve(wanted.map(cell => ({cell,positions,uv,indices}))), cancel() {}}
     }
     renderer.textures.frontierKeys = new Set(cells.map(cell => cell.key))
+    cells.forEach(cell => renderer.partitionPublication.handoff.add(geometry.key + ':' + cell.key))
     renderer.requestPartitionSet(geometry, cells)
     await waitUntil('A completely admitted group did not progress through bounded batches', () => {
       // Normal imagery presentation reasserts demand when upload receipts
@@ -1980,12 +1987,15 @@ async function testPartitionPreparationWithoutRedraw() {
       const before = draws(), index = plans.length
       const cell = {key: empty ? 'empty' : 'visible', bounds: {
         minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}
+      renderer.partitionPublication.handoff.add(geometry.key + ':' + cell.key)
       renderer.requestPartitionSet(geometry, [cell])
       renderer.render(false); await tick()
       assert.strictEqual(plans.length, index + 1, 'A resource wake failed to start partition planning')
       assert.strictEqual(draws(), before, 'Enqueuing partition work redrew unchanged terrain')
       assert.strictEqual(renderer.pendingSubmission, null)
       plans[index].finish([{key: cell.key, bytes: empty ? 0 : 6}]); await tick()
+      assert.strictEqual(outputs.length, index, 'Pricing completion started production without a background turn')
+      renderer.render(false); await tick()
       assert.strictEqual(outputs.length, index + 1)
       for (let i = 0; i < 4; ++i) renderer.render(false)
       assert.strictEqual(draws(), before, 'Waiting for CPU partition output redrew terrain')
@@ -2038,10 +2048,12 @@ async function testPartitionPreparationDuringGpuWait() {
     const before = uploads(), geometry = renderer.geometry.values()[0]
     const cells = Array.from({length: 9}, (_,i) => ({key: 'prepared-' + i, sourceUv: true, bounds: {
       minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}))
+    cells.forEach(cell => renderer.partitionPublication.handoff.add(geometry.key + ':' + cell.key))
     renderer.requestPartitionSet(geometry, cells)
     for (let i = 0; i < 4; ++i) { renderer.render(false); await tick() }
     assert.strictEqual(plans.length, 1, 'CPU partition planning waited for an unrelated GPU receipt')
     plans[0].finish(cells.map(cell => ({key: cell.key, bytes: 6}))); await tick()
+    renderer.render(false); await tick()
     const admitted = renderer.partitionActive.cells
     assert.strictEqual(admitted.length, 8)
     assert.strictEqual(outputs.length, 1)
@@ -2525,6 +2537,7 @@ async function testDependentMeshReclamation() {
     renderer.setMeshFrame(candidate.frame, candidate.draws, candidate.resources, indices, {modelRevision: 1})
     renderer.processUploads(Infinity)
     const geometry = renderer.geometry.get(candidate.draws[0].geometryKey), key = 'partial-cell'
+    renderer.partitionPublication.handoff.add(geometry.key + ':' + key)
     renderer.requestPartitionSet(geometry, [{key, bounds: {minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}])
     await waitUntil('Owned partition did not complete', () => {
       renderer.pumpPartitionRequests(); renderer.processPartitionUploads(Infinity)

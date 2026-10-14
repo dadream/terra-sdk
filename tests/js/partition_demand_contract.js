@@ -29,6 +29,9 @@ module.exports = async function ({Renderer, FakeGl, FakeCanvas, stagePartitionJo
     assert(!geometry.partitionPending.has(cell(0).key))
     renderer.requestPartitionSet(geometry,[cell(1)],10)
     renderer.pumpPartitionRequests();await settle()
+    // Pricing resumes production on the next background turn, never inside
+    // its Promise completion. This fixture drives that clock explicitly.
+    renderer.pumpPartitionRequests();await settle()
     assert.strictEqual(tasks.length,1)
     assert.strictEqual(tasks[0].cells[0].key,cell(1).key)
     renderer.partitionPublication.setHandoff([draw(1)])

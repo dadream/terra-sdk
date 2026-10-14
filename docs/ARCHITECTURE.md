@@ -1,5 +1,44 @@
 # Terra SDK Architecture
 
+## Partition planning yields to the resource clock (2026-10-14)
+
+An offline fault-network flight reproduced the main-thread stall. A bounded
+diagnostic counted collection operations between timer turns and captured
+`PartitionGroups.prepare -> price.finally -> pumpPartitionRequests -> prepare`.
+The old completion callback recursively pumped through Promise microtasks. A
+retained handoff cell could share a mesh with an unrelated pending display cut;
+matching only the mesh selected an empty UV footprint, leaving the actual queued
+cell unproduced. Invalid groups could enter the same immediate-completion loop.
+Presentation and timers could not advance the state that would retire that work.
+
+The renderer now retires obsolete/completed queue entries before pricing, using
+generation, immutable geometry ownership and current/handoff/admitted demand.
+Publication-group selection also requires an actual queued UV destination in the
+current cut. Candidate metadata is validated before borrowing assets, so rejecting
+it does not create its own availability wakeup. Async completion wakes the existing
+bounded background clock; it never directly pumps another group. Task cancellation
+still holds producer ownership until its receipt. This changes neither tree identity,
+requested precision nor runtime resource limits.
+
+The new handoff regression fails on the old implementation and passes with this
+change. Contracts also check obsolete generations/geometry, completed output,
+independent valid work, no recursive completion and continued production through
+the real FrameCoordinator while display callbacks are held. Diagnostic evidence
+is under `viewer_verify_output/stall_boundary_20261014/`. The loop detector was
+test-only and intentionally interrupted; it is not part of the SDK or release
+acceptance. Native stacks alone had insufficient symbols to identify this cause.
+
+Validation: CMake 16/16, SDK native 29/29, desktop baseline, source/compressed
+contracts, the full release gate, uninstrumented Web 278/278 and planar 26/26 pass
+with zero compiler warnings. The first Web attempt rejected a synthetic partition
+fixture that had queued work without declaring demand; the fixture now supplies
+retained demand. That failure is preserved as `web_initial_fixture`, separate from
+the final passing run. The final Web run took 157.667s, with no sampled blank/missing
+regions and all six imagery endpoints within 1.25px. Fault-network oblique
+settlement still took 20.989s and terrain remained budget-limited. This fixes a
+proven starvation path; target-device latency and the complete P0–P4 requirements
+remain open. Package size is advisory; ABI28/Worker31 and the Wasm are unchanged.
+
 ## Bounded terrain ingress and producer ownership (2026-10-14)
 
 Rendering terrain now funds an input lane before renderer/imagery creation. Its

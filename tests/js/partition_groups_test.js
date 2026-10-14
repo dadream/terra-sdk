@@ -7,18 +7,19 @@ const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presen
 const {ImageryGroupAdmission} = require('../../sdk/js/imagery/imagery_group_admission')
 const {imageryMembers} = require('../../adapters/webgl/imagery_candidate')
 const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
+const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
 function fixture(limit) {
-  const r = {resourceLedger: new ResourceLedger(limit), partitionQueue: [], partitionGeneration: 1,
+  const r = {resourceLedger: new ResourceLedger(limit), partitionQueue: [], partitionUploads: [], partitionGeneration: 1,
     geometryPinnedKeys: new Set(), partitionBytes: 0, partitionReservedBytes: 0, partitionCpuBytes: 0,
     partitionCapacityBytes: limit, options: {}, onDiagnostic(kind, value) { throw Error(kind + ': ' + value.message) },
     requestResources() {}, pumpPartitionRequests() {}, prunePartitions() {},
     requestPartitionSet(geometry, cells) {
       const queued = this.partitionQueue.find(job => job.geometry === geometry)
       if (queued) cells.forEach(cell => { if (!queued.cells.some(c => c.key === cell.key)) queued.cells.push(cell) })
-      else this.partitionQueue.push({geometry, cells})
+      else this.partitionQueue.push({geometry, cells, generation: this.partitionGeneration})
     },
     partitionCell(draw) { return {key: key(draw.texture)} },
     blockPartitionJob(row) { row.geometry.blocked = this.resourceLedger.availabilityRevision }
@@ -39,7 +40,8 @@ function fixture(limit) {
       texture: {level: 1, matrix: 1, row: 0, column}, imageryClipCell: true,
       imageryTarget: {level: 0, matrix: 0, row: 0, column: 0}}))
     r.textures.cache.set(key(draws[0].imageryTarget), {}, 0)
-    r.partitionQueue.push({geometry, cells: draws.map(r.partitionCell)})
+    geometry.partitionPending = new Set(draws.map(draw => key(draw.texture)))
+    r.partitionQueue.push({geometry, cells: draws.map(r.partitionCell), generation: r.partitionGeneration})
     return draws
   }
   const close = () => { groups.release(); r.geometry.clear(); r.textures.cache.clear(); assert.strictEqual(r.resourceLedger.bytes, 0) }
@@ -47,6 +49,60 @@ function fixture(limit) {
 }
 
 async function main() {
+  // A retained handoff cell can share a mesh with an unrelated current cut.
+  // An unadvanced publication group with no missing UVs must not price an
+  // empty group repeatedly while the queued handoff cell never gets produced.
+  const handoffOnly = fixture(1000), ho = handoffOnly.r
+  const old = handoffOnly.add(1, 'current', 1)
+  const ready = ho.textures.gpuReady
+  ho.textures.gpuReady = () => false
+  ho.partitionPublication.prepare(old.map(draw => Object.assign({}, draw, {imageryClipCell: false})))
+  ho.textures.gpuReady = ready
+  ho.partitionPublication.setHandoff(old)
+  let pumping = 0
+  ho.pumpPartitionRequests = () => { if (++pumping < 8) handoffOnly.groups.prepare() }
+  handoffOnly.groups.prepare()
+  await tick()
+  assert.strictEqual(handoffOnly.tasks.length, 1, 'A queued handoff was replaced by repeated empty publication pricing')
+  assert.strictEqual(pumping, 0, 'Pricing completion recursively entered another planner microtask')
+  handoffOnly.tasks[0].finish(); await tick()
+  assert.strictEqual(pumping, 0)
+  assert(handoffOnly.groups.current.pending.has('1:' + key(old[0].texture)))
+  handoffOnly.close()
+
+  const obsolete = fixture(1000), o = obsolete.r
+  o.partitionPublication.prepare(obsolete.add(1, 'old'))
+  o.geometryPinnedKeys.clear()
+  const availability = o.resourceLedger.availabilityRevision
+  let repeated = 0, wakes = 0
+  o.requestResources = () => { ++wakes }
+  o.pumpPartitionRequests = () => { if (++repeated < 8) obsolete.groups.prepare() }
+  obsolete.groups.prepare(); await tick()
+  assert.strictEqual(repeated, 0, 'An invalid group kept repricing without an external state change')
+  assert.strictEqual(obsolete.groups.current, null)
+  assert.strictEqual(o.geometry.entries.get(1).holds || 0, 0)
+  assert.strictEqual(o.resourceLedger.availabilityRevision, availability, 'Invalid metadata changed resource availability')
+  assert.strictEqual(wakes, 0, 'An invalid candidate woke its own retry')
+  obsolete.close()
+
+  // Drop stale/completed queue entries before group pricing, retaining the
+  // pending flags of a still-current independent producer.
+  const queued = fixture(1000), qv = queued.r
+  const queuedDraws = [1,2,3,4,5,6].flatMap(id => queued.add(id, 'group-' + id, 1))
+  qv.partitionPublication.prepare(queuedDraws.slice(0,5))
+  const original = qv.partitionQueue.map(job => job.geometry)
+  qv.geometryPinnedKeys.delete(1)
+  qv.partitionQueue[1].generation = 0
+  qv.geometry.set(3, {key:3, partitions:new Map()}, 0)
+  original[3].partitions.set(key(queuedDraws[3].texture), {byteSize:0})
+  qv.prunePartitionRequests = TerraWebGlRenderer.prototype.prunePartitionRequests
+  TerraWebGlRenderer.prototype.pumpPartitionRequests.call(qv)
+  assert.deepStrictEqual(qv.partitionQueue.map(job => job.geometry.key), [5])
+  for (const id of [1,2,3,4,6]) assert.strictEqual(original[id-1].partitionPending.size, 0)
+  assert.strictEqual(original[4].partitionPending.size, 1)
+  assert.deepStrictEqual(queued.tasks.map(task => task.id), [5])
+  queued.tasks[0].finish(); await tick(); queued.close()
+
   // A complete world group is priced in one batch, but still reserves no
   // output until every mesh cost has arrived and the entire footprint fits.
   for (const capacity of [59, 100]) {

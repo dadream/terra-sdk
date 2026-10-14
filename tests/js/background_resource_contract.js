@@ -55,10 +55,13 @@ module.exports = async ({Renderer, AsyncGl, FakeCanvas, publishFrame, frame, dra
     const geometry = renderer.geometry.values()[0], uploadsBefore = gl.calls.filter(c => c.name === 'bufferData').length
     const cells = Array.from({length: 8}, (_, i) => ({key: 'clock-' + i, sourceUv: true,
       bounds: {minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 0.5}}))
+    cells.forEach(cell => renderer.partitionPublication.handoff.add(geometry.key + ':' + cell.key))
     renderer.requestPartitionSet(geometry, cells)
     for (let i = 0; i < 4; ++i) await work()
     assert.strictEqual(plans.length, 1)
     plans[0].finish(cells.map(cell => ({key: cell.key, bytes: 6}))); await settle()
+    assert.strictEqual(outputs.length, 0, 'Pricing completion bypassed the background clock')
+    await work()
     assert.strictEqual(outputs.length, 1)
     outputs[0].finish(cells.map(cell => ({cell, indices: new Uint16Array([0,2,1]),
       positions: new Float32Array(0), uv: new Float32Array(0)}))); await settle()
