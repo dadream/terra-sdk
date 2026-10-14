@@ -3,7 +3,58 @@ const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {NativeRecordBudget} = require('../../sdk/js/resources/native_record_budget')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 
+async function verifyReset() {
+  const ledger = new ResourceLedger(100), budget = new NativeRecordBudget(ledger, 40)
+  const pressure = ledger.reserve('pressure', 60)
+  let reply
+  const reset = budget.runReset(40, bytes => {
+    assert.strictEqual(bytes, 40)
+    assert.strictEqual(ledger.bytes, 100, 'Reset refunded live records before the receipt')
+    return new Promise(resolve => {reply = resolve})
+  })
+  let nextStarted = false
+  const next = budget.runReset(40, () => {nextStarted = true; budget.observe(40)})
+  await Promise.resolve()
+  assert(!nextStarted, 'Concurrent reset reused issued credit')
+  budget.observe(40); reply(); await reset; await next
+  assert(nextStarted, 'Returned resident credit did not wake the next reset')
+  assert.strictEqual(ledger.bytes, 100)
+  const cancelled = budget.runReset(50, () => {throw new Error('cancelled reset ran')})
+  assert.strictEqual(budget.resident.bytes, 40, 'Failed reset admission split resident credit')
+  cancelled.cancel(); await assert.rejects(cancelled, /cancelled/)
+  assert.throws(() => budget.runReset(40, () => {throw new Error('bad manifest')}), /bad manifest/)
+  assert.strictEqual(budget.resident.bytes, 40, 'Failure lost old record ownership')
+  const growing = budget.runReset(50, () => budget.observe(50))
+  pressure.release(); await growing
+  assert.strictEqual(ledger.bytes, 50)
+  assert.strictEqual(ledger.stats().reservedBytes, 0)
+
+  // An unrelated producer may complete on either side of the reset receipt.
+  for (const resetFirst of [true, false]) {
+    let decodeReply, resetReply
+    const decode = budget.run(20, () => new Promise(resolve => {decodeReply = resolve}))
+    const reloading = budget.runReset(50, () => new Promise(resolve => {resetReply = resolve}))
+    assert.strictEqual(ledger.bytes, 70)
+    budget.observe(resetFirst ? 50 : 70)
+    if (resetFirst) { resetReply(); await reloading }
+    else { decodeReply(); await decode }
+    assert.strictEqual(ledger.bytes, 70, 'One receipt refunded another producer')
+    budget.observe(resetFirst ? 70 : 50)
+    if (resetFirst) { decodeReply(); await decode }
+    else { resetReply(); await reloading }
+    assert.strictEqual(ledger.bytes, resetFirst ? 70 : 50)
+    budget.observe(50)
+  }
+  await assert.rejects(budget.runReset(50, () => {
+    budget.observe(0)
+    return Promise.reject(new Error('reset production failed'))
+  }), /reset production failed/)
+  assert.strictEqual(ledger.bytes, 0, 'Failure after reset retained destroyed records')
+  budget.close(); assert.strictEqual(ledger.bytes, 0)
+}
+
 async function main() {
+  await verifyReset()
   const ledger = new ResourceLedger(100), budget = new NativeRecordBudget(ledger)
   let replyA, replyB
   const a = budget.run(40, () => new Promise(resolve => {replyA = resolve}))
@@ -42,8 +93,10 @@ async function main() {
   client = new TerrainWorkerClient(worker, {workerTimeoutMs: 1000})
   client.setResourceLedger(shared)
   client.nativeBudget.begin(shared.reserve('mesh-native', 20))
+  client.recordBudget.run(36, () => client.recordBudget.observe(36))
   client.manifest = {patchDimension: 2}
-  const request = client.produceRecord(36, 'submitRecord', [])
+  const request = client.loadManifest({patchDimension: 3})
+  assert.strictEqual(client.manifest.patchDimension, 2, 'Pending reset published its manifest')
   let releasedInput = false
   request.catch(() => {releasedInput = true})
   const rejected = assert.rejects(request, /destroyed/)
@@ -71,7 +124,7 @@ async function main() {
   receive(); await checked
   assert.strictEqual(owned.bytes, 20, 'Failed RPC lost actual retained native ownership')
   remote.destroy(); assert.strictEqual(owned.bytes, 0)
-  console.log('Native record grants, queued cancellation, concurrent receipts and producer termination passed')
+  console.log('Native record grants, reset reuse, queued cancellation, concurrent receipts and producer termination passed')
 }
 const deadline = setTimeout(() => {console.error('Native record credit contract did not finish'); process.exit(1)}, 10000)
 main().catch(error => {console.error(error); process.exitCode = 1}).finally(() => clearTimeout(deadline))

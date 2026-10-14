@@ -171,7 +171,12 @@ The current Worker protocol is v32, paired with C ABI29. Decoded record producti
 requires pre-funded output credit and reports actual residency in every Worker
 reply. Await `loadManifest` and `submitRecord`: resource pressure can defer them.
 Queued submissions can be cancelled before posting; issued output remains funded
-until its receipt or confirmed producer termination. Reconstructed height pools,
+until its receipt or confirmed producer termination. Manifest reset alone may
+transfer settled decoded-record credit: native reset frees that payload before
+producing the new zero input. This avoids requiring two generations to fit at
+once; issued RPC credit is never reused, and old ownership stays charged until
+its actual receipt. Manifest/imagery identity is published only on success.
+Worker scheduling retirement is not a rollback transaction. Reconstructed height pools,
 indices and metadata are not yet all in the shared ledger. Mesh production uses
 `terra_step_mesh_frame` instead of the old monolithic export. Keep the same
 whole-candidate byte credit across steps until completion/discard; a call scans

@@ -449,21 +449,23 @@ class TerrainWorkerHost {
         'noDataRecord', 'retryRecord', 'computeAtmosphere', 'sampleTerrain',
         'getHeightQueryRegion', 'beginHeightQuery', 'stepHeightQuery', 'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery']
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
+      const recordProduction = ['loadManifest', 'submitRecord'].includes(message.method)
+      if (recordProduction) common.invariant(Number.isSafeInteger(message.recordCreditBytes) && message.recordCreditBytes >= 0 &&
+        message.recordCreditBytes <= 16 * 1024 * 1024, 'Worker record production requires credit')
       if (message.method === 'loadManifest') {
         this.clearPartitions()
         this.discardPendingMesh()
         this.terrainEpoch.clear()
-        this.manifest = message.args[0]
         this.imageryScale = null
         this.coarseningRevision = null
         this.frames.clear(); this.imageryLevels.clear(); this.clearPlanning()
         this.measurementHistory.clear(); this.lastPlanningFrame = null
         this.admissionSignature = null
       }
-      if (['loadManifest', 'submitRecord'].includes(message.method)) {
-        common.invariant(Number.isSafeInteger(message.recordCreditBytes) && message.recordCreditBytes >= 0 &&
-          message.recordCreditBytes <= 16 * 1024 * 1024, 'Worker record production requires credit')
-        return this.abi[message.method](...message.args, message.recordCreditBytes)
+      if (recordProduction) {
+        const result = await this.abi[message.method](...message.args, message.recordCreditBytes)
+        if (message.method === 'loadManifest') this.manifest = message.args[0]
+        return result
       }
       return this.abi[message.method](...message.args)
     }

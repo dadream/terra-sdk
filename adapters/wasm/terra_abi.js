@@ -404,7 +404,7 @@ class TerraAbi {
     return before - this.recordPayloadBytes()
   }
 
-  produceRecord(bytes, remoteCredit, produce) {
+  produceRecord(bytes, remoteCredit, produce, reset = false) {
     const run = credit => {
       invariant(this.context, 'Native record producer is destroyed')
       requireStatus(this.module.call('terra_set_record_work_limit', this.context, credit), 'terra_set_record_work_limit')
@@ -413,7 +413,7 @@ class TerraAbi {
     }
     if (this.recordBudget) {
       invariant(remoteCredit === undefined, 'Managed production cannot receive external record credit')
-      return this.recordBudget.run(bytes, run)
+      return reset ? this.recordBudget.runReset(bytes, run) : this.recordBudget.run(bytes, run)
     }
     return run(remoteCredit === undefined ? bytes : remoteCredit)
   }
@@ -532,7 +532,7 @@ class TerraAbi {
 
   loadManifest(manifest, credit) {
     return this.produceRecord(4 * manifest.patchDimension * manifest.patchDimension, credit,
-      () => this.loadManifestInput(manifest))
+      () => this.loadManifestInput(manifest), true)
   }
 
   loadManifestInput(manifest) {
@@ -541,7 +541,7 @@ class TerraAbi {
       : manifest.texture.kind !== 'global-geodetic' && JSON.stringify(manifest.texture.bounds) ===
         JSON.stringify([[manifest.minimumU, manifest.minimumV], [manifest.maximumU, manifest.maximumV]]),
     'Imagery coordinate model or extent does not match terrain')
-    this.imageryAdapter = new ImageryAdapter(manifest.texture)
+    const imageryAdapter = new ImageryAdapter(manifest.texture)
     const pointer = this.alloc(this.layout.manifest)
     try {
       const view = this.module.refreshMemory().dataView
@@ -560,6 +560,7 @@ class TerraAbi {
       requireStatus(this.nativeCall('terra_load_terrain_manifest', this.context, pointer),
         'terra_load_terrain_manifest')
       this.manifest = manifest
+      this.imageryAdapter = imageryAdapter
     } finally {
       this.free(pointer)
     }

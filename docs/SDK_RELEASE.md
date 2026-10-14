@@ -1,5 +1,39 @@
 # Terra SDK Release Guide
 
+## Reuse settled record credit during manifest reset (2026-10-15)
+
+Manifest reload now transfers settled decoded-record ownership into its production
+credit, atomically funding only any additional bytes. Native reset frees the old
+records before producing the new zero input. This guarantee is specific to reset;
+ordinary decode cannot reuse live ownership or another RPC's in-flight credit.
+Old data remains charged until the actual receipt. Equal-size completion wakes
+queued resets even when the ledger total does not change. Admission refusal,
+queued cancellation, native failure and asynchronous termination preserve the
+same ownership rules. Default limits, ABI29 and Worker32 are unchanged.
+
+The manifest and imagery adapter are published after successful loading. Worker
+reload still retires old scheduling work before the native call; this is not a
+rollback transaction for the complete dataset/display. The actual-Wasm regression
+stalls on the previous implementation at exact occupied capacity. Direct and
+Worker paths now pass repeated full-budget reload and invalid-manifest refusal;
+unit coverage also checks growth, concurrent receipt orders and termination.
+Evidence: `viewer_verify_output/record_reset_20261015/`.
+
+Reconstructed heights, indices, metadata and scratch still need shared accounting;
+low-budget complete-group progress and industrial device/provider acceptance stay
+open. Package size remains advisory against 512 KiB. Deployment is local18766 only.
+
+Final gates pass CMake16/16, nativeSDK31/31, desktop baseline, real-Wasm/Worker,
+source/compressed contracts, full release, Web278/278 and planar26/26, with zero
+compiler warnings. Web replay:151.720s; normal flight/oblique/roam image settlement:
+2.662/9.361/2.490s; fault-network settlement:2.914/15.092/2.297s. All six image
+endpoints meet1.25px with zero sampled blank/missing regions. Oblique terrain
+remains budget-limited. Rapid zoom reaches current imagery in670ms, level8 to2.
+All24 fixed heap samples are23,003,136B. Core757,488B is advisory; Wasm317,706B
+retains SHA-256 fbf5da3af0a479ba2c951411f82161bce4e1243294de523f226a95e34cbf5186.
+These offline software-GL measurements do not establish device latency guarantees.
+All test automation was cleaned up; the manual local service remains running.
+
 ## Decoded record grants and Worker receipts (2026-10-15)
 
 ABI29/Worker32 add host-funded decoded output and actual record ownership receipts.

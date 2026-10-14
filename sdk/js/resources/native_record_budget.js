@@ -20,16 +20,29 @@ class NativeRecordBudget {
     })
   }
 
-  begin(bytes) {
+  begin(bytes, reset = false) {
     if (!this.resident || this.retiring) throw Object.assign(new Error('Native record producer is closed'), {name: 'AbortError'})
     if (this.ledger.maximumBytes && bytes > this.ledger.maximumBytes)
       throw Object.assign(new Error('Native record exceeds the shared resource limit'), {status: 9})
-    const credit = this.ledger.reserve('terrain-record-native', bytes)
+    let credit
+    if (reset) {
+      // Native manifest reset releases all decoded records before producing its
+      // zero input. Transfer only settled ownership, never another RPC's credit.
+      // The ledger protects the source and transfers atomically on admission;
+      // old payload remains charged until the reset's actual ownership receipt.
+      this.resident.mark('reserved')
+      try {
+        credit = this.ledger.reserve('terrain-record-native', bytes, [], [],
+          [{lease: this.resident, bytes: Math.min(bytes, this.resident.bytes)}])
+      } finally { this.resident.mark('resident') }
+    } else credit = this.ledger.reserve('terrain-record-native', bytes)
     if (credit) this.credits.add(credit)
     return credit
   }
 
-  run(bytes, produce) {
+  runReset(bytes, produce) { return this.run(bytes, produce, true) }
+
+  run(bytes, produce, reset = false) {
     const execute = credit => {
       try {
         if (!this.resident || this.retiring || !this.credits.has(credit))
@@ -40,9 +53,9 @@ class NativeRecordBudget {
         return result
       } catch (error) { this.finish(credit); throw error }
     }
-    const credit = this.begin(bytes)
+    const credit = this.begin(bytes, reset)
     if (credit) return execute(credit)
-    const waiting = this.queue.wait(() => this.begin(bytes))
+    const waiting = this.queue.wait(() => this.begin(bytes, reset))
     const promise = waiting.promise.then(execute)
     promise.cancel = waiting.cancel
     return promise
@@ -64,6 +77,9 @@ class NativeRecordBudget {
     // Other issued operations can already be represented by this receipt.
     // Their credit remains held until their own terminal reply.
     if (this.actual < this.resident.bytes) this.resident.resize(this.actual)
+    // An equal-size reset returns reusable resident ownership without freeing
+    // ledger bytes. That is still an admission event for a subsequent reset.
+    this.queue.wake()
   }
 
   retire() {

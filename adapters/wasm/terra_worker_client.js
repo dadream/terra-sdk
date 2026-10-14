@@ -146,14 +146,18 @@ class TerrainWorkerClient {
   }
 
   loadManifest(manifest) {
-    this.manifest = manifest
     return this.produceRecord(4 * manifest.patchDimension * manifest.patchDimension,
       'loadManifest', [manifest])
   }
 
   produceRecord(bytes, method, args) {
-    const send = recordCreditBytes => this.send({type: 'call', method, args, recordCreditBytes})
-    return this.recordBudget ? this.recordBudget.run(bytes, send) : send(bytes)
+    const reset = method === 'loadManifest'
+    const send = recordCreditBytes => this.send({type: 'call', method, args, recordCreditBytes}).then(value => {
+      if (reset) this.manifest = args[0]
+      return value
+    })
+    if (!this.recordBudget) return send(bytes)
+    return reset ? this.recordBudget.runReset(bytes, send) : this.recordBudget.run(bytes, send)
   }
   notifyView() {
     const signature = JSON.stringify([this.viewport, this.camera, this.target])
