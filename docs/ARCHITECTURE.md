@@ -1,5 +1,43 @@
 # Terra SDK Architecture
 
+## Price the selected terrain window before further growth (2026-10-15)
+
+`terrain/terrain_demand` now binds refinement eligibility to the immutable frame
+selected for production. An affordable predecessor imagery cut cannot authorize
+another topology window while the selected surface's image demand is unknown.
+The runtime holds a cancellable expectation during preparation and installs a
+published expectation only after renderer adoption; the renderer quotes the
+sequence of its complete current-camera imagery plan. Direct Wasm and Worker
+use the same gate. A new camera/source/Worker generation may select its first
+surface, and obsolete preparation cannot install a barrier for the new view.
+
+Unknown pricing pauses topology with a zero change allowance while priorities,
+I/O and publication continue. It does not activate capacity recovery, which
+invalidates native refinement dependency protection. Actual pressure still uses
+coarsening-only recovery and may bypass the pricing wait. A new view can select
+its first surface; an unchanged immutable cut with a complete current-camera
+price retains its bounded lookahead without another preparation wait. Downloads
+and GPU preparation do not become a global barrier.
+Once the matching plan is affordable, unfinished terrain resumes even
+before its images arrive. Pricing an already-converged cut does not manufacture
+another frame. Cancelling preparation removes only that preparation's expectation,
+so pause/discard cannot wait forever for a frame that will never be published.
+A zero-change background pass has spent no topology credit; pricing completion
+returns that window to unfinished terrain. Mutated/failed windows and unfinished
+mesh groups retain their publication limits. Diagnostics distinguish `planning` from `capacity` and count
+entries into planning waits. This bounds unpriced topology lookahead; it does not
+reserve every future height/UV allocation or prove final working-set feasibility.
+The new expectation is evaluated before scheduling the next terrain turn.
+Deferred refinement reported as native budget exhaustion cannot itself wake
+another zero-change publication; priority and partial mesh continuations still
+run, while a completed price wakes deferred topology.
+
+The desktop `terrain_model::update_refine` processes geometry changes and texture
+priority/extraction in the same background cycle. The SDK's Worker preparation,
+imagery planning and display receipts are separate asynchronous stages; the frame
+identity supplies the coordination that a single desktop update cycle provides.
+This does not copy the desktop's texture time slice into the Web display thread.
+
 ## Shared terrain index GPU ownership (2026-10-15)
 
 `adapters/webgl/index_buffer` owns the fixed terrain strip's GPU destination.

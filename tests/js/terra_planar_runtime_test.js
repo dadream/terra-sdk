@@ -114,7 +114,7 @@ class FakeRenderer {
     const credit = this.options.resourceLedger.reserve('mesh-transfer', bytes)
     return credit && {credit, valid: () => true, release() {}}
   }
-  terrainRefinementDemand() { return {bytes: 0, keep: []} }
+  terrainRefinementDemand() { return {sequence: this.frame ? this.frame.sequence : 0, bytes: 0, keep: []} }
   constructor(options) {
     this.options = options
     this.mode = options.mode || 'texture'
@@ -127,7 +127,7 @@ class FakeRenderer {
   }
   setBudget() {}
   resize() {}
-  setMeshFrame() {}
+  setMeshFrame(frame) { this.frame = frame }
   holdCandidate() { return null }
   discardCandidate() {}
   releaseCandidate() {}

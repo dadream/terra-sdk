@@ -241,6 +241,11 @@ used with a newer rendering camera while the next selection progresses. In that
 case `renderer.quality.terrainSelectionCurrent` is false; geometry coverage can
 still be complete. The renderer never rewinds the live camera to a model's old
 selection camera. `presentedSequence` advances only after a GPU submission receipt.
+`terrainSelection.demand.reason` is `planning` while a selected terrain frame
+awaits its matching imagery price, `capacity` when known demand cannot fit, or
+`null` when refinement is eligible. `planningWaits` counts entries into planning
+waits; `pauses`/`resumptions` count overall refinement backpressure transitions.
+Eligibility is not download completion or a guarantee of final target precision.
 `renderer.transition.localReplacement` separately reports dependency-group preparation,
 group count and locally submitted groups while that complete-frame receipt is pending.
 Shared boundary changes commit together; independent ready regions can advance and

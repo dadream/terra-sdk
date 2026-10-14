@@ -1628,7 +1628,7 @@ class TerraGlobeRuntime {
       let phaseStartedAt = monotonicNow()
       const revision = this.cameraRevision
       let meshFrame, background
-      const updateBudget = this.terrainUpdateBudget()
+      const updateBudget = this.terrainUpdateBudget(this.meshCapacityBlocked)
       // Recovery includes publication. Re-enabling refinement here rebuilds
       // speculative leaf heights before the smaller surface can return bytes.
       updateBudget.coarseningOnly = this.meshCapacityBlocked || updateBudget.coarseningOnly
@@ -1689,6 +1689,10 @@ class TerraGlobeRuntime {
       try {
         this.renderer.setMeshFrame(frame, draws, meshFrame.resources, indices,
           meshFrame.updateState, meshFrame.imageryPlan, meshFrame.measurements, presentation)
+        if (this.renderMode !== 'height' && presentation.selectionCurrent) {
+          this.terrainDemand.expect(this.terrainDemandView(), frame.sequence)
+          this.updateTerrainDemand()
+        }
       } catch (error) {
         if (meshFrame.outputs) meshFrame.outputs.release()
         throw error
@@ -1709,7 +1713,7 @@ class TerraGlobeRuntime {
       this.scheduleRender()
       if (frame.decisionsComplete === false && (!this.terrainDemand.blocked && requests.length === 0 ||
         (meshFrame.updateState.pendingPriorityUpdateCount > 0 || meshFrame.updateState.pendingMeshGroups > 0 ||
-          meshFrame.updateState.budgetExhausted))) {
+          meshFrame.updateState.budgetExhausted && this.terrainDemand.reason !== 'planning'))) {
         this.scheduleRefresh()
       }
       this.publishState()
@@ -1774,16 +1778,29 @@ class TerraGlobeRuntime {
     if (this.terrainCapacity.select(this.cameraRevision, true, demand) > before) this.scheduleRefresh()
   }
 
+  terrainDemandView() {
+    return [this.cameraRevision, this.imageryRevision || 0,
+      this.abi && this.abi.generation || 0, this.renderMode || 'texture'].join(':')
+  }
+
   updateTerrainDemand() {
-    return this.terrainDemand.update([this.cameraRevision, this.imageryRevision || 0,
-      this.abi && this.abi.generation || 0].join(':'),
+    return this.terrainDemand.update(this.terrainDemandView(),
       this.renderer ? this.renderer.terrainRefinementDemand() : null)
   }
 
   retryTerrainDemand() {
     if (this.destroyed || this.paused || this.workerRecovering) return
     const blocked = this.terrainDemand.blocked
-    if (!this.updateTerrainDemand() && blocked) this.scheduleRefresh()
+    // Pricing a converged cut is not new terrain work. Reopening it would
+    // prepare another identical frame and immediately create another wait.
+    if (!this.updateTerrainDemand() && blocked &&
+        (!this.lastFrame || this.lastFrame.decisionsComplete === false)) {
+      // A planning-only lookahead has no topology to publish. Reuse its
+      // unspent window instead of materializing the same coarse cut forever.
+      // Real mutations and failed/recovering windows keep their existing cap.
+      if (this.terrainChanges === 0) this.terrainChanges = undefined
+      this.scheduleRefresh()
+    }
   }
 
   canRestoreTerrainPrecision() {
@@ -1798,10 +1815,22 @@ class TerraGlobeRuntime {
     const viewRevision = packet.selectionViewRevision === undefined
       ? epoch ? epoch.viewRevision : this.cameraRevision : packet.selectionViewRevision
     if (!this.abi.isWorker) this.terrainEpoch.finish(packet.updateState)
+    let releaseDemand
+    const surface = this.meshFrames.candidate || this.meshFrames.presented
+    const price = this.renderer.terrainRefinementDemand()
+    const priced = price && surface && price.sequence === surface.frame.sequence &&
+      packet.updateState.modelRevision === surface.updateState.modelRevision &&
+      packet.draws && packet.draws.length === surface.draws.length &&
+      packet.draws.every((draw, i) => draw.resourceId === surface.draws[i].resourceId &&
+        draw.textureResourceId === surface.draws[i].textureResourceId && draw.flags === surface.draws[i].flags)
+    if (this.renderMode !== 'height' && viewRevision ===
+        (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision) && !priced) {
+      releaseDemand = this.terrainDemand.prepare(this.terrainDemandView(), packet.frame.sequence)
+    }
     this.terrainPreparation = {active: true, changes: 0, ran: false, pending: null, blocked: this.meshCapacityBlocked,
-      modelRevision: packet.updateState.modelRevision, viewRevision}
-    // The selected immutable input has its own ownership. The model can use
-    // one bounded lookahead window while UV pricing/admission finishes.
+      modelRevision: packet.updateState.modelRevision, viewRevision, releaseDemand}
+    // An unchanged, already priced surface can retain its bounded lookahead.
+    // Otherwise priority and I/O work continue without speculative topology.
     this.schedulePreparationAdvance()
   }
 
@@ -1847,14 +1876,19 @@ class TerraGlobeRuntime {
     return true
   }
 
-  terrainUpdateBudget() {
+  terrainUpdateBudget(recover = false) {
     const dimension = this.manifest.patchDimension
     const budget = terrainResourceBudget(dimension, this.budget, this.options.terrainUpdateBudget)
     if (!this.terrainCapacity || this.terrainCapacity.preferred !== budget.meshBudgetBytes)
       this.terrainCapacity = new TerrainCapacity(budget.meshBudgetBytes,
         32 * (dimension + 1) * (dimension + 2) / 2 * 20, this.resourceLedger)
     budget.meshBudgetBytes = this.terrainCapacity.bytes
-    budget.coarseningOnly = this.updateTerrainDemand()
+    const blocked = this.updateTerrainDemand()
+    budget.coarseningOnly = recover || blocked && this.terrainDemand.reason === 'capacity'
+    // Recovery invalidates native dependency protection and skips speculative
+    // height production. Unknown pricing is not memory pressure: retain that
+    // work and pause topology until priced, without toggling recovery mode.
+    if (!recover && blocked && this.terrainDemand.reason === 'planning') budget.maximumChangeCount = 0
     return budget
   }
 
@@ -1921,6 +1955,7 @@ class TerraGlobeRuntime {
     work.active = false
     this.frameClock.cancelWork('terrain-model')
     if (work.pending) await work.pending
+    if (work.releaseDemand) work.releaseDemand()
     this.terrainPreparation = null
     return work.ran ? {changes: work.changes, requests: work.requests} : undefined
   }
@@ -1931,7 +1966,7 @@ class TerraGlobeRuntime {
     let continueModel = false, capacityFailure = false
     const viewRevision = this.cameraRevision
     try {
-      const budget = this.terrainUpdateBudget()
+      const budget = this.terrainUpdateBudget(recover)
       // Charge actual native mutations across continuations. Priority-only and
       // height-preparation calls do not spend the pending publication's credit.
       const maximum = budget.maximumChangeCount === undefined ? 32 : budget.maximumChangeCount

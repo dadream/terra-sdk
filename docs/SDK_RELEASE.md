@@ -1,5 +1,59 @@
 # Terra SDK Release Guide
 
+## Imagery pricing bounds terrain lookahead (2026-10-15)
+
+Terrain preparation now records the selected frame whose image demand must be
+priced before another refinement window grows. An older affordable cut or an
+incomplete plan cannot release that gate. Current planning and real capacity
+receipts resume unfinished terrain without waiting for image downloads; completed
+terrain stays idle. Unknown pricing pauses topology, preserving native refinement
+dependencies while priority work, I/O and publication continue. Actual capacity
+recovery retains its coarsening path and bypasses that pause.
+Camera/source/Worker generations isolate the wait, and new views can select their
+first surface. Direct and Worker paths share the policy.
+
+Preparation owns a cancellable expectation; only successful renderer adoption
+installs the published expectation. Pause/discard therefore cannot retain a wait
+for an abandoned frame. When pricing finishes, a zero-change background pass
+returns its unspent topology window, while real changes and failed windows remain
+bounded by publication. The initial prototype's browser failure after pause is
+retained in `web_unpriced_only/`; it is not successful release evidence.
+
+The second attempt (`web_recovery_mode/`) failed the frozen-input reset: 2,059
+frames and 2,056 planning waits did not settle. It had reused capacity recovery
+for planning waits, repeatedly invalidating refinement protection. Scheduling
+deferral now uses zero topology allowance without changing recovery mode, and an
+unchanged already-priced immutable surface does not create another wait. The
+contracts check both dependency preservation and real recovery's ability to run.
+An additional deterministic contract reproduces zero-change publication spinning
+when deferred refinement is reported as budget exhaustion. Adoption now evaluates
+the new wait before continuation decisions, and only pricing completion reopens
+that topology work; priority and partial mesh continuations remain runnable.
+
+The predecessor-price regression fails on the previous implementation. Existing
+idle-publication tests guard against self-triggered frame loops; browser normal
+and fault-network oblique checks require actual planning waits and their release.
+This is a versioned demand boundary, not a complete future height/UV reservation
+or industrial performance sign-off. Budgets, precision, deadlines, ABI31 and
+Worker33 remain unchanged. Evidence: `viewer_verify_output/priced_window_20261015/`.
+
+Final CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/minified contracts, complete release, Web282/282 and planar26/26 pass
+with zero compiler warnings. Web replay takes172.571s. Normal flight/oblique/roam
+imagery settles in3.500/4.538/2.418s after stopping; injected-network replay takes
+5.016/14.735/3.117s. All six imagery endpoints meet1.25px with zero sampled blanks
+or missing tiles; both roam endpoints recover8MiB and target terrain precision.
+Rapid zoom obtains current usable imagery in479ms.
+
+This is a correctness boundary, not a general speedup: normal/fault oblique
+preparation is22.659/21.724s versus16.193/20.893s previously; fault settlement
+increases from8.505s to14.735s. Terrain error improves from0.007830/0.011176 to
+0.006616/0.006321 and capacity reductions fall from5/7 to4/2, but terrain remains
+budget-limited above its0.001860 target. Node peaks do not consistently improve.
+Full working-set coordination and pricing latency remain open; software-GL
+results are not device acceptance. Core773,530B is advisory; Wasm319,731B and its
+hash are unchanged. Deployment remains local18766; P0–P4 is not complete.
+
 ## Shared terrain index GPU ownership (2026-10-15)
 
 The fixed strip index destination joins geometry admission before first-frame

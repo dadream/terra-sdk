@@ -270,7 +270,7 @@ async function main() {
             const credit = options.resourceLedger.reserve('mesh-transfer', bytes)
             return credit && {credit, valid: () => true, release() {}}
           },
-          terrainRefinementDemand() { return {bytes: 0, keep: []} },
+          terrainRefinementDemand() { return {sequence: this.current ? this.current.sequence : 0, bytes: 0, keep: []} },
           setMeshFrame(frame, draws, resources, indices, updateState, imageryPlan, measurements, presentation) {
             this.current = Object.assign({}, frame, presentation && presentation.camera)
             this.frames.push({ frame: this.current, selectionFrame: frame, draws, resources, presentation, updateState })

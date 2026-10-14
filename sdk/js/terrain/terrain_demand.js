@@ -5,21 +5,45 @@ class TerrainDemand {
   constructor(ledger) {
     this.ledger = ledger
     this.blocked = false
+    this.reason = null
     this.pauses = this.resumptions = 0
+    this.planningWaits = 0
+  }
+
+  expect(view, sequence) { this.expected = {view, sequence} }
+
+  prepare(view, sequence) {
+    const pending = this.pending = {view, sequence}
+    return () => {if (this.pending === pending) this.pending = null}
   }
 
   update(view, demand) {
     const before = this.blocked
+    const reason = this.reason
     // A new camera/source must be able to select its first surface. Within the
     // same view, incomplete replacement planning cannot erase known pressure.
-    if (view !== this.view) {this.view = view; this.blocked = false}
-    if (demand) this.blocked = !this.ledger.canReserve(demand.bytes, [], demand.keep)
+    if (view !== this.view) {
+      this.view = view; this.reason = null
+    }
+    // The prepared cut must acquire its own complete imagery price before
+    // another topology window grows. An affordable predecessor price cannot
+    // authorize allocations for a newer, still-unmeasured surface.
+    const expected = this.pending && this.pending.view === view ? this.pending :
+      this.expected && this.expected.view === view ? this.expected : null
+    if (expected && (!demand || !(demand.sequence >= expected.sequence))) {
+      if (this.reason !== 'capacity') this.reason = 'planning'
+    }
+    else if (demand) this.reason = this.ledger.canReserve(demand.bytes, [], demand.keep) ? null : 'capacity'
+    else if (!expected && this.reason === 'planning') this.reason = null
+    this.blocked = this.reason !== null
+    if (this.reason === 'planning' && reason !== 'planning') ++this.planningWaits
     if (!before && this.blocked) ++this.pauses
     if (before && !this.blocked) ++this.resumptions
     return this.blocked
   }
 
-  stats() {return {blocked: this.blocked, pauses: this.pauses, resumptions: this.resumptions}}
+  stats() {return {blocked: this.blocked, reason: this.reason, planningWaits: this.planningWaits,
+    pauses: this.pauses, resumptions: this.resumptions}}
 }
 
 module.exports = {TerrainDemand}

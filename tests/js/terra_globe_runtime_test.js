@@ -164,7 +164,8 @@ class FakeAbi {
 }
 
 class FakeRenderer {
-  terrainRefinementDemand() { return {bytes: 0, keep: []} }
+  terrainRefinementDemand() { return {sequence: this.frames.length ? this.frames[this.frames.length - 1].frame.sequence : 0,
+    bytes: 0, keep: []} }
   candidateCanYield() { return true }
   prepareMeshOutputs() { return null }
   reserveMeshOutputs(packet, bytes) {
@@ -1332,10 +1333,10 @@ async function testTerrainPrecisionWakeup() {
     occupied.release(); await Promise.resolve()
     assert.strictEqual(capacity.bytes, preferred - 30000, 'Unknown imagery demand reopened terrain precision')
     assert(!runtime.frameClock.work.has('terrain'))
-    renderer.terrainRefinementDemand = () => ({bytes: runtime.resourceLedger.maximumBytes, keep: []})
+    renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence, bytes: runtime.resourceLedger.maximumBytes, keep: []})
     runtime.retryTerrainPrecision()
     assert.strictEqual(capacity.bytes, preferred - 30000, 'Pending imagery demand was treated as free space')
-    renderer.terrainRefinementDemand = () => ({bytes: 0, keep: []})
+    renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence, bytes: 0, keep: []})
     runtime.retryTerrainPrecision()
     assert.strictEqual(capacity.bytes, preferred, 'A real refund did not reopen an affordable new view')
     assert(runtime.frameClock.work.has('terrain'), 'Precision recovery changed policy without waking terrain')
@@ -1351,9 +1352,10 @@ async function testTerrainDemandBackpressure() {
   await settle(3)
   try {
     const preferred = runtime.terrainUpdateBudget().meshBudgetBytes
-    renderer.terrainRefinementDemand = () => ({bytes: runtime.resourceLedger.maximumBytes, keep: []})
+    renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence, bytes: runtime.resourceLedger.maximumBytes, keep: []})
     assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true,
       'Terrain continued speculative refinement through an unfunded current imagery cut')
+    assert.strictEqual(runtime.terrainDemand.reason, 'capacity')
     assert.strictEqual(runtime.terrainCapacity.bytes, preferred, 'Demand backpressure reduced terrain precision')
     runtime.frameClock.work.clear(); runtime.refreshPending = false
     runtime.retryTerrainDemand()
@@ -1376,9 +1378,9 @@ async function testTerrainDemandBackpressure() {
     ++runtime.cameraRevision
     assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
       'An old view prevented a new view from selecting its first surface')
-    renderer.terrainRefinementDemand = () => ({bytes: runtime.resourceLedger.maximumBytes, keep: []})
+    renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence, bytes: runtime.resourceLedger.maximumBytes, keep: []})
     assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true)
-    renderer.terrainRefinementDemand = () => ({bytes: 1, keep: []})
+    renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence, bytes: 1, keep: []})
     runtime.retryTerrainDemand()
     assert(runtime.frameClock.work.has('terrain'), 'Affordable future demand never resumed terrain')
     assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
@@ -1391,6 +1393,88 @@ async function testTerrainDemandBackpressure() {
     assert.strictEqual(runtime.terrainCapacity.bytes, selected - 1,
       'A tiny refusal consumed unused allowance instead of forcing a smaller selected cut')
   } finally {runtime.destroy()}
+}
+
+async function testUnpricedTerrainWindow() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  try {
+    const sequence = runtime.lastFrame.sequence + 1
+    runtime.lastFrame = Object.assign({}, runtime.lastFrame, {decisionsComplete: false})
+    renderer.terrainRefinementDemand = () => ({sequence: sequence - 1, bytes: 0, keep: []})
+    runtime.beginTerrainPreparation({frame: {sequence}, updateState: {modelRevision: 2},
+      selectionViewRevision: runtime.cameraRevision})
+    assert.strictEqual(runtime.terrainUpdateBudget().maximumChangeCount, 0,
+      'An affordable predecessor image plan authorized refinement beyond an unpriced terrain window')
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
+      'Planning wait invalidated native dependency protection through capacity recovery')
+    const recovery = runtime.terrainUpdateBudget(true)
+    assert(recovery.coarseningOnly && recovery.maximumChangeCount !== 0,
+      'Pending pricing prevented actual capacity recovery')
+    renderer.terrainRefinementDemand = () => null
+    assert.strictEqual(runtime.terrainUpdateBudget().maximumChangeCount, 0,
+      'Incomplete imagery planning released the unpriced terrain window')
+    await runtime.finishTerrainPreparation()
+    renderer.terrainRefinementDemand = () => ({sequence: sequence - 1, bytes: 0, keep: []})
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
+      'Cancelled preparation kept waiting for a frame that can never be priced')
+    const update = abi.updateStep.bind(abi)
+    const updateState = abi.getUpdateState.bind(abi)
+    abi.updateStep = (...args) => Object.assign(update(...args), {decisionsComplete: false})
+    abi.getUpdateState = () => Object.assign(updateState(), {budgetExhausted: true})
+    await runtime.refresh()
+    abi.updateStep = update
+    abi.getUpdateState = updateState
+    assert.strictEqual(runtime.lastFrame.sequence, sequence)
+    await runtime.meshReceipts.tail
+    assert.strictEqual(runtime.presentingSequence, null,
+      'The selected frame has not completed its ownership receipt')
+    assert.strictEqual(runtime.terrainUpdateBudget().maximumChangeCount, 0,
+      'Publishing the selected frame lost its own pending imagery price')
+    assert(!runtime.frameClock.work.has('terrain') && !runtime.refreshPending,
+      'Unpriced deferred refinement kept publishing equivalent zero-change frames')
+    runtime.frameClock.work.clear(); runtime.refreshPending = false
+    renderer.terrainRefinementDemand = () => ({sequence, bytes: 0, keep: []})
+    runtime.retryTerrainDemand()
+    assert(runtime.frameClock.work.has('terrain'), 'Pricing completion did not release the terrain window')
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
+      'A priced affordable cut waited for imagery downloads')
+    const surface = runtime.meshFrames.presented
+    runtime.beginTerrainPreparation(Object.assign({}, surface, {frame: {sequence: sequence + 1},
+      selectionViewRevision: runtime.cameraRevision}))
+    assert(runtime.terrainUpdateBudget().maximumChangeCount !== 0,
+      'An unchanged priced surface created another preparation/pricing wakeup loop')
+    await runtime.finishTerrainPreparation()
+    // A planning wait can leave a zero-change lookahead after its display
+    // receipt. The next selection must use that unspent topology window,
+    // rather than repeatedly publishing the same coarse model with a zero cap.
+    renderer.terrainRefinementDemand = () => null
+    runtime.terrainUpdateBudget()
+    runtime.terrainChanges = 0
+    renderer.terrainRefinementDemand = () => ({sequence, bytes: 0, keep: []})
+    runtime.retryTerrainDemand()
+    const prepare = abi.prepareMeshFrame.bind(abi), budgets = []
+    abi.prepareMeshFrame = (threshold, budget) => {budgets.push(budget); return prepare(threshold, budget)}
+    await runtime.refresh()
+    assert(budgets.length && budgets[0].maximumChangeCount !== 0,
+      'Completed imagery pricing kept publishing zero-change terrain windows: ' + JSON.stringify({
+        budgets: budgets.map(budget => budget.maximumChangeCount), changes: runtime.terrainChanges,
+        refreshing: runtime.refreshing, presenting: runtime.presentingSequence, demand: runtime.terrainDemand.stats()}))
+    renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence,
+      bytes: runtime.resourceLedger.maximumBytes, keep: []})
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true,
+      'A completed but unfunded image cut released terrain refinement')
+    ++runtime.cameraRevision
+    renderer.terrainRefinementDemand = () => null
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
+      'The previous view prevented first-surface selection for a new camera')
+    runtime.beginTerrainPreparation({frame: {sequence: sequence + 1}, updateState: {modelRevision: 3},
+      selectionViewRevision: runtime.cameraRevision - 1})
+    assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, false,
+      'An obsolete preparation reinstated the previous view barrier')
+    await runtime.finishTerrainPreparation()
+  } finally {await runtime.finishTerrainPreparation(); runtime.destroy()}
 }
 
 async function testHeightCapacityParking() {
@@ -2128,6 +2212,7 @@ async function main() {
   await testTerrainCapacityFeedback()
   await testTerrainPrecisionWakeup()
   await testTerrainDemandBackpressure()
+  await testUnpricedTerrainWindow()
   await testCandidateReplacement()
   await testSameViewCandidateProgress()
   await testPreparationModelProgress()

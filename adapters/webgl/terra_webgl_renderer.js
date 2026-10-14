@@ -1307,7 +1307,7 @@ class TerraWebGlRenderer {
     // A provisional or old-view cut cannot price the new view's demand.
     if (!quality || !quality.planningComplete || quality.cameraCurrent === false ||
         this.plannedCameraVersion !== this.cameraVersion) return null
-    return this.textures.resourceDemand()
+    return Object.assign({sequence: this.current.frame.sequence}, this.textures.resourceDemand())
   }
 
   setImageryPlan(sequence, plan, measurements) {

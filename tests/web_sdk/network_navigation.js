@@ -105,7 +105,8 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
         const gate=result.settlement.final.selection.demand
         const before=result.preparation.samples[0].state.selection.demand
         check('network_oblique_joint_demand',!gate.blocked&&gate.pauses>before.pauses&&
-          gate.resumptions>before.resumptions,JSON.stringify({before,final:gate}))
+          gate.resumptions>before.resumptions&&gate.reason===null&&
+          gate.planningWaits>before.planningWaits,JSON.stringify({before,final:gate}))
         const share = result.settlement.final.textures.resourceShare
         check('network_oblique_plans_before_images',share && share.grantsBeforeImagesReady > 0,
           JSON.stringify(share))

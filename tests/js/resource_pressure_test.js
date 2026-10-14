@@ -50,7 +50,7 @@ async function main() {
     const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
     const ledger = new ResourceLedger(2000), renderer = {resourceLedger: ledger, canvas: {}, options: {},
       requestResources() {}, mode: 'texture', cameraVersion: 2, plannedCameraVersion: 2,
-      current: {imageryPlan: {quality: {planningComplete: true}}}}
+      current: {frame: {sequence: 1}, imageryPlan: {quality: {planningComplete: true}}}}
     const store = renderer.textures = new TextureStore(renderer, {urlForTile: () => '', maximumBytes: 2000})
     store.estimatedTileBytes = 100; store.minimumWorkspaceBytes = () => 40
     store.currentRoots.set('root', {})
