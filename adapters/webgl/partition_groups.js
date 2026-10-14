@@ -49,8 +49,13 @@ class PartitionGroups {
 
   admissionContext() {
     const r = this.renderer
+    // A new surface/share can need a fresh complete-group price without
+    // changing owned bytes. Pressure recovery must not clear the image queue's
+    // refusal while leaving this earlier admission gate parked on the old cut.
     return [r.partitionAdmissionRevision || 0,
-      r.partitionCapacityBytes, r.cameraVersion, r.textures.generation].join(':')
+      r.partitionCapacityBytes, r.cameraVersion, r.textures.generation,
+      r.current && r.current.frame && r.current.frame.sequence,
+      r.textures.requestedMaximumBytes, r.textures.protectionRevision || 0].join(':')
   }
 
   refuse(group, name) {

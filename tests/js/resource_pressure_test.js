@@ -95,6 +95,7 @@ async function main() {
     Object.assign(plan, {valid: () => true, attempt: {}, preparationWorkspace: workspace,
       requirements: () => ({missing: new Map(), reused: new Map(), bytes: 0}),
       renderer: {geometry: new ResourceCache({ledger}), textures: {}, partitionCapacityBytes: 100,
+        indices: {quote: () => 0, fund: outputs => outputs},
         partitionBytes: 0, partitionReservedBytes: 0, partitionCpuBytes: 0, prunePartitions() {}}})
     assert.strictEqual(plan.fund({draws: []}, 20), null)
     assert.strictEqual(plan.capacityShortfallBytes, 10)

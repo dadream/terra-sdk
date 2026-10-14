@@ -1,6 +1,7 @@
 const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store')
 const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const {SubmissionQueue} = require('./submission_queue')
+const {IndexBuffer} = require('./index_buffer')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/resource_ledger')
 const {imageryDraws} = require('./imagery_draws')
@@ -67,7 +68,7 @@ class TerraWebGlRenderer {
     this.program = null
     this.attributes = null
     this.uniforms = null
-    this.indexBuffer = null
+    this.indices = new IndexBuffer(this)
     this.atmosphere = defaultAtmosphere()
     this.atmosphereProgram = null
     this.atmosphereBuffer = null
@@ -193,6 +194,8 @@ class TerraWebGlRenderer {
   initialize(providedGl) { initializePrograms(this, providedGl) }
 
   get pendingSubmission() { return this.submissions.pending }
+  get indexBuffer() { return this.indices.current ? this.indices.current.buffer : null }
+  get uploadedIndices() { return this.indices.current ? this.indices.current.source : null }
   get queuedGeometryCount() { return this.uploadQueue.filter(item => item.kind === 'mesh').length }
 
   capabilities() {
@@ -1121,8 +1124,7 @@ class TerraWebGlRenderer {
 
   promoteCurrentSurfaceIfReady(publish = true) {
     if (this.heldCandidate) return this.handoff.wait('model-replacement')
-    if (this.current && this.current.indices !== this.uploadedIndices &&
-        (!this.preparedIndices || this.preparedIndices.source !== this.current.indices)) {
+    if (this.current && !this.indices.ready(this.current.indices)) {
       return this.handoff.wait('index-upload')
     }
     this.updatePresentationBridges()
@@ -1412,6 +1414,7 @@ class TerraWebGlRenderer {
     const selectionCurrent = !presentation || presentation.selectionCurrent
     const replacementPlan = presentation && presentation.replacementPlan
     const outputs = presentation && presentation.outputs
+    this.indices.accept(indices, outputs)
     if (presentation) frame = Object.assign({}, frame, presentation.camera)
     const previous = this.current
     const sameCamera = previous && frame.projectionView.every((v, i) =>
@@ -1626,6 +1629,7 @@ class TerraWebGlRenderer {
   submitDisplay() {
     const batch = new GlSubmission(this.gl)
     try {
+      this.indices.hold(batch)
       if (this.visibility && this.visibility.target) this.visibility.target.submit(batch)
       this.submissions.submit(batch, true)
       this.wakeResources(16)
@@ -1676,15 +1680,9 @@ class TerraWebGlRenderer {
   }
 
   stageAuxiliaryResources() {
-    const gl = this.gl, indices = this.current.indices
+    const gl = this.gl
     if (this.visibility && this.visibility.target) this.visibility.target.prepare(this.visibility.needsDepth())
-    if (indices !== this.uploadedIndices && (!this.preparedIndices || this.preparedIndices.source !== indices)) {
-      this.stageResources('indices', {bytes: indices.byteLength, objects: 1}, resources => resources.buffer(gl.ELEMENT_ARRAY_BUFFER, indices), buffer => {
-        if (!this.current || this.current.indices !== indices) return false
-        if (this.preparedIndices) gl.deleteBuffer(this.preparedIndices.buffer)
-        this.preparedIndices = {source: indices, buffer}
-      })
-    }
+    this.indices.stage(this.current.indices)
     if (this.atmosphereProgram && this.uploadedAtmosphere !== this.atmosphere) {
       const value = this.atmosphere
       this.createAtmosphereTexture(value, texture => {
@@ -1770,8 +1768,10 @@ class TerraWebGlRenderer {
   reserveMeshOutputs(packet, producerBytes) {
     if (this.destroyed || this.paused || this.contextLost) return null
     const generation = this.partitionGeneration
-    const outputs = this.geometry.reserveBatch(geometryRequests(packet.draws, geometryKey), producerBytes, 'mesh-transfer')
+    const indexBytes = this.indices.quote(packet)
+    const outputs = this.geometry.reserveBatch(geometryRequests(packet.draws, geometryKey), producerBytes + indexBytes, 'mesh-transfer')
     if (!outputs) return null
+    this.indices.fund(outputs, indexBytes)
     const valid = outputs.valid
     outputs.valid = () => !this.destroyed && !this.contextLost &&
       generation === this.partitionGeneration && valid()
@@ -1927,16 +1927,7 @@ class TerraWebGlRenderer {
   }
 
   uploadIndexBuffer(indices) {
-    if (!this.gl) {
-      return
-    }
-    if (indices === this.uploadedIndices) return
-    const next = this.preparedIndices && this.preparedIndices.source === indices ? this.preparedIndices.buffer :
-      this.allocateResources('indices', resources => resources.buffer(this.gl.ELEMENT_ARRAY_BUFFER, indices))
-    this.preparedIndices = null
-    if (this.indexBuffer) this.gl.deleteBuffer(this.indexBuffer)
-    this.indexBuffer = next
-    this.uploadedIndices = indices
+    if (this.gl) this.indices.activate(indices)
   }
 
   createFallbackTexture() {
@@ -1998,7 +1989,7 @@ class TerraWebGlRenderer {
     this.visibility = null
     this.submitDraws(null)
     this.submissions.cancel(true)
-    this.preparedIndices = null
+    this.indices.clear(true)
     this.clearReplacement()
     this.partitionGeneration += 1
     this.clearPartitionWork()
@@ -2060,8 +2051,7 @@ class TerraWebGlRenderer {
     this.destroyed = true
     if (this.releaseMemoryListener) this.releaseMemoryListener()
     this.submissions.cancel(this.contextLost)
-    if (this.preparedIndices && !this.contextLost) this.gl.deleteBuffer(this.preparedIndices.buffer)
-    this.preparedIndices = null
+    this.indices.clear(this.contextLost)
     this.clearReplacement()
     this.lastSubmittedSurface = null
     this.renderedSurface = null
@@ -2078,9 +2068,6 @@ class TerraWebGlRenderer {
       this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored)
     }
     if (this.gl) {
-      if (this.indexBuffer) {
-        this.gl.deleteBuffer(this.indexBuffer)
-      }
       if (this.overlayBuffer) {
         this.gl.deleteBuffer(this.overlayBuffer)
       }

@@ -103,7 +103,7 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
     await until(() => prices.length === 2 && !renderer.pendingSubmission && !renderer.renderRequested,
       'Resumed preparation did not restart')
     // Optional cached display commands may be reclaimed; old images and meshes may not.
-    const before = store.cache.bytes + renderer.geometry.bytes
+    const before = store.cache.bytes + renderer.geometry.bytes + renderer.current.indices.byteLength
     const completeBytes = 4 * store.requestBytes() + store.minimumWorkspaceBytes() + uvBytes + serialBytes
     renderer.resourceLedger.setLimit(before + completeBytes - 1)
     holdPrice = false; prices[1].finish()

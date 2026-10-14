@@ -101,6 +101,10 @@ class MeshFrames {
     try {
       const tryReserve = async value => {
         outputs = undefined
+        // All CBDAM draws share one immutable strip. Price its GPU destination
+        // with the first copied frame, before geometry can consume its space.
+        value.indexBytes = this.indices ? 0 : value.draws.reduce((count, draw) =>
+          Math.max(count, draw.firstIndex + draw.indexCount), 0) * 2
         const plan = value.nativePlan
         // A full candidate borrows cached targets which a smaller group may
         // release again. Native feasibility belongs to each selected cut;

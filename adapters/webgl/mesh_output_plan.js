@@ -184,7 +184,7 @@ class MeshOutputPlan {
       current.knownPartitionBytes = bytes
       this.reused = reused
       if (r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes > r.partitionCapacityBytes) return false
-      const plan = r.geometry.planBatch(requests, producerBytes + 2 * bytes,
+      const plan = r.geometry.planBatch(requests, producerBytes + 2 * bytes + r.indices.quote(packet),
         Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
       if (!plan) return false
       // Pricing and materialization are sequential stages of the same work.
@@ -317,10 +317,12 @@ class MeshOutputPlan {
     r.prunePartitions(2 * bytes, r.partitionCapacityBytes)
     if (r.partitionBytes + r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes > r.partitionCapacityBytes) return null
     const refusal = {}
+    const indexBytes = r.indices.quote(packet)
     const outputs = this.preparationWorkspace.fund(0, funding => r.geometry.reserveBatch(geometryRequests(packet.draws,
-      this.geometryKey), producerBytes + 2 * bytes, 'mesh-transfer',
+      this.geometryKey), producerBytes + 2 * bytes + indexBytes, 'mesh-transfer',
       Array.from(reused.values(), item => item.part.allocation).filter(Boolean), funding, refusal))
     if (!outputs) { this.capacityShortfallBytes = refusal.shortfallBytes || 0; return null }
+    r.indices.fund(outputs, indexBytes)
     this.capacityShortfallBytes = 0
     if (r.textures.resourceShare) r.textures.resourceShare.pressured = false
     this.attempt.state = 'admitted'

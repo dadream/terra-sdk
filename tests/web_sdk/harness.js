@@ -1078,6 +1078,7 @@
       state.terrainQueries.ownedBytes + state.terrainQueries.progressAvailableBytes +
       state.terrainQueries.regions.bytes + state.terrainQueries.regions.reservedBytes +
       resources.geometry.bytes + resources.geometry.reservedBytes +
+      runtime.renderer.indices.bytes +
       resources.textures.bytes + resources.textures.reservedBytes +
       (resources.textures.resourceShare ? resources.textures.resourceShare.unusedBytes : 0) +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +

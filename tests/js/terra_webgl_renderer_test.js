@@ -1427,7 +1427,8 @@ function testGeometryOutputAdmission() {
     assert(!output.valid(), 'Lost GL context still accepted new mesh production')
     const before = ledger.bytes
     output.release()
-    assert.strictEqual(ledger.bytes, before - 36, 'Cancelling destination refunded the active producer')
+    assert.strictEqual(ledger.bytes, before - 36 - renderer.current.indices.byteLength,
+      'Cancelling geometry/index destinations refunded the active producer')
     output.credit.release(); output = null
   } finally {
     if (output) { output.release(); output.credit.release() }
@@ -1532,7 +1533,7 @@ function testGlAllocationAndSubmission() {
 
     const oldIndices = renderer.indexBuffer
     nextError = 0x0505
-    assert.throws(() => renderer.uploadIndexBuffer(new Uint16Array([2,1,0])), /allocation failed/)
+    assert.throws(() => renderer.indices.stage(new Uint16Array([2,1,0])), /allocation failed/)
     assert.strictEqual(renderer.indexBuffer, oldIndices, 'Failed index replacement retired the displayed buffer')
     assert.strictEqual(renderer.uploadedIndices, indices)
     assert(!gl.calls.some(call => call.name === 'deleteBuffer' && call.args[0] === oldIndices))
@@ -2572,6 +2573,7 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  require('./terrain_index_budget_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, draw})
   await require('./shared_geometry_upload_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw})
   testResourceLimitOwnership()
   await testUnchangedCandidateYield()

@@ -1,5 +1,38 @@
 # Terra SDK Architecture
 
+## Shared terrain index GPU ownership (2026-10-15)
+
+`adapters/webgl/index_buffer` owns the fixed terrain strip's GPU destination.
+Previously auxiliary uploads bypassed the shared ledger. The first copied mesh
+now quotes the shared strip once from its draw ranges; geometry and index output
+are admitted together before mesh materialization. Fixed-footprint UV admission
+includes the same destination. Unclaimed output returns with its transaction;
+claimed credit follows upload, prepared display and submitted display receipts.
+Exhausting one upload command slice keeps the unsubmitted destination's credit;
+it is deferred work, not a cancelled production transaction.
+
+Standalone uploads also reserve before `bufferData`. Refusal issues no GPU work
+and retains the old display; ledger availability wakes the existing resource
+queue. Publication never allocates a fallback index buffer. Superseded/failed
+uploads return only their own credit, and replacing a buffer cannot refund an
+outstanding display's hold. Context loss releases lost handles without deleting
+them through a restored context. The browser evidence independently sums index
+grants, pending uploads and retained buffers alongside other managed owners.
+
+This closes the GPU strip boundary only. Native/Worker/host index arrays,
+metadata and other auxiliary allocations still need explicit ownership. It is
+not a complete joint terrain/imagery working-set planner or evidence of industrial
+oblique latency. The ABI31/Worker33 contract, resource limits and precision remain
+unchanged; package size remains advisory.
+
+Complete imagery-group refusals are scoped to the selected frame, imagery share
+and cache protection revision as well as shared availability, camera/source and
+UV capacity. A successor frame can reuse every physical mesh, so byte ownership
+need not change when pressure recovery asks for a fresh price. Reusing the old
+refusal in that case parks requests behind an already-invalid cost. Unchanged
+probes still preserve each other's refusal stamps and do not spin on their own
+borrow/release notifications.
+
 ## Coordinate terrain growth with planned imagery demand (2026-10-15)
 
 `terrain/terrain_demand` applies backpressure before speculative topology growth.

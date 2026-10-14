@@ -285,11 +285,8 @@ function initializePrograms(renderer, providedGl) {
       'inverse_projection_view camera_scaled east north up sun_direction sun_visible sky_texture', 'atmosphere')
     renderer.atmosphereAttributes = sky.attributes; renderer.atmosphereUniforms = sky.uniforms
   }
-  renderer.indexBuffer = null
-  renderer.uploadedIndices = null
   renderer.overlayBuffer = null
   renderer.overlayData = null
-  renderer.preparedIndices = null
   renderer.fallbackTexture = renderer.createFallbackTexture()
   if (renderer.atmosphereProgram) {
     renderer.atmosphereBuffer = renderer.allocateResources('atmosphere', resources =>

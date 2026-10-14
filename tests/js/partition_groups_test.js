@@ -276,6 +276,28 @@ async function main() {
   assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
     'A concurrent external refund was hidden by the probe release')
   await tick()
+  // Pressure recovery reprices a successor surface without necessarily
+  // refunding GPU/native bytes (the meshes may be shared). A refusal from the
+  // predecessor must not intercept that retry and leave all producers idle.
+  q.current.frame = {sequence: 1}
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+    'A successor surface inherited an obsolete complete-group refusal')
+  await tick()
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked')
+  q.current.frame.sequence = 2
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+    'An unchanged ledger hid a changed surface from image admission')
+  await tick()
+  images.requestedMaximumBytes = 500
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+    'An imagery share change inherited its previous local-capacity refusal')
+  await tick()
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked')
+  images.protectionRevision = 1
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+    'Changed cache victim eligibility inherited an obsolete refusal')
+  await tick()
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked')
   refused.close()
   console.log('Complete UV groups, shared workspace, independent admission and late cancellation passed')
 }

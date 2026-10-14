@@ -1062,6 +1062,7 @@ async function testHandoffPlanLifetime() {
       renderer.requestRender = () => { ++presentationWakes; options.requestRender() }
       renderer.resourceLedger = options.resourceLedger
       renderer.geometry = new ResourceCache({ledger: options.resourceLedger, owner: 'geometry'})
+      renderer.indices = {quote: () => 0, fund: outputs => outputs} // No GPU index producer in this lifetime fixture.
       renderer.displaySurface = {current: {draws: []}} // This lifetime fixture borrows no displayed geometry.
       const images = new ResourceCache({ledger: options.resourceLedger, owner: 'images'})
       images.set(key(tile), {}, 1); images.set(key(leaf), {}, 1)

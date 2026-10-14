@@ -1,5 +1,45 @@
 # Terra SDK Release Guide
 
+## Shared terrain index GPU ownership (2026-10-15)
+
+The fixed strip index destination joins geometry admission before first-frame
+production. Upload, prepared display and submitted display receipts retain its
+shared-ledger credit. Standalone rendering also obtains credit before GPU
+allocation; publication no longer creates an unadmitted fallback buffer. Stale
+and failed uploads, context loss and teardown release their own allocations.
+
+Focused contracts cover one-byte-short refusal, exact complete-group admission,
+no second grant during upload, display-held retirement, failure and context loss.
+Deferring an upload because its command slice is full retains its destination
+credit, so another producer cannot steal the already-funded completion path.
+The existing exact-capacity imagery fixture now includes its actual index bytes,
+without changing production limits or its one-byte refusal boundary. Browser
+ownership reconciliation includes reserved and retained index destinations.
+
+This is the GPU index boundary, not all native/Worker/host index memory or a
+solution to the joint working-set and industrial latency requirements. P0–P4
+remain open. ABI31/Worker v33 and Wasm stay unchanged. Evidence is under
+`viewer_verify_output/gpu_indices_20261015/`; deployment remains local on18766.
+
+The first browser replay failed oblique preparation with eight missing target
+images and no active producer; it is retained as `web_index_only/`. A focused
+regression also reproduces obsolete complete-group refusal reuse when a successor
+frame shares its predecessor's allocations. Refusal validity now includes frame
+sequence, imagery share and cache protection, while unchanged failed probes stay
+parked. No resource, precision or deadline gate is relaxed.
+The extra read-only replay in `trace/` did not reproduce shared pressure; it does
+not establish the unique cause of the initial browser failure. The invalidation
+and upload-deferral regressions are deterministic and fail before their fixes.
+
+Final gates pass: CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/compressed contracts, complete release, Web282/282 and planar26/26, with
+zero compiler warnings. The150.105s replay reaches1.25px at all six imagery
+endpoints without sampled blanks/missing images; both roam cases restore8MiB and
+target terrain precision. Normal/fault oblique preparation takes16.193/20.893s,
+then imagery settles in4.000/8.505s after motion. Terrain remains budget-limited
+(errors0.007830/0.011176), so industrial latency/terrain precision remain open.
+Core size771,739B is advisory; Wasm319,731B and its hash remain unchanged.
+
 ## Coordinate terrain growth with imagery demand (2026-10-15)
 
 `terrain/terrain_demand` pauses speculative terrain refinement when the complete
