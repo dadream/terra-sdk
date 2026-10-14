@@ -38,18 +38,14 @@ bool intersects(const core::bounds2d& left, const core::bounds2d& right) {
       left.maximum[1] > right.minimum[1];
 }
 
-bool intersects_hull(const std::vector<core::vector2d>& hull,
-                     const core::bounds2d& cell) {
-  if (hull.size() < 3U) return true;
-  for (std::size_t i = 0U; i < hull.size(); ++i) {
-    const auto& a = hull[i];
-    const auto& b = hull[(i + 1U) % hull.size()];
-    const double dx = b[0] - a[0], dy = b[1] - a[1];
-    const double u = dy > 0.0 ? cell.minimum[0] : cell.maximum[0];
-    const double v = dx > 0.0 ? cell.maximum[1] : cell.minimum[1];
-    if (dx * (v - a[1]) - dy * (u - a[0]) <= 0.0) return false;
-  }
-  return true;
+bool outside_hull_edge(const std::vector<core::vector2d>& hull,
+                       const core::bounds2d& cell, std::size_t i) {
+  const auto& a = hull[i];
+  const auto& b = hull[(i + 1U) % hull.size()];
+  const double dx = b[0] - a[0], dy = b[1] - a[1];
+  const double u = dy > 0.0 ? cell.minimum[0] : cell.maximum[0];
+  const double v = dx > 0.0 ? cell.maximum[1] : cell.minimum[1];
+  return dx * (v - a[1]) - dy * (u - a[0]) <= 0.0;
 }
 
 double milliseconds() {
@@ -155,6 +151,17 @@ struct imagery_controller::implementation {
     node* parent = nullptr;
     bool split = false;
   };
+  struct child_measurement {
+    node* parent = nullptr;
+    unsigned child = 0U;
+    std::size_t source = 0U, region = 0U, edge = 0U;
+    bool source_started = false;
+    core::bounds2d cell;
+    double divisor = 1.0, error = 0.0;
+    reference ref;
+    std::vector<reference> refs;
+    std::vector<node*> completed;
+  };
   using priority_queue = std::set<std::pair<double, std::string>>;
   struct exchange_plan {
     node* target = nullptr;
@@ -182,6 +189,7 @@ struct imagery_controller::implementation {
   priority_queue restoring;
   priority_queue coarsening;
   std::unique_ptr<exchange_plan> exchange;
+  std::unique_ptr<child_measurement> child_work;
   std::set<std::string> splits;
   std::size_t draws = 0U;
   std::size_t minimum_draws = 0U;
@@ -262,75 +270,87 @@ struct imagery_controller::implementation {
   }
 
   node& measure(const imagery::node_key& tile, std::vector<reference> refs,
-                double measured_error = -1.0) {
+                double measured_error) {
     const auto key = tile_key(tile);
     node& result = nodes[key];
     result.tile = tile;
     result.split = splits.count(key) != 0U;
     result.refs = std::move(refs);
-    result.error = 0.0;
+    result.error = measured_error;
     result.revision = revision;
     result.children_revision = 0U;
-    if (measured_error >= 0.0) result.error = measured_error;
-    else for (const auto& ref : result.refs) {
-      const auto& surface = surfaces[ref.surface];
-      const auto cell = cell_bounds(surface.source, tile);
-      const double divisor = budget.tile_size *
-          std::ldexp(1.0, tile.level - surface.source.level);
-      for (const auto region : ref.regions) {
-        result.error = std::max(result.error,
-            region_error(surface.regions[region], cell) / divisor);
-      }
-    }
     result.resource = budget.resource_key ? budget.resource_key(tile, result.error) : key;
     binding_failed = binding_failed || result.resource.empty();
     return result;
   }
 
-  std::vector<node*> children(node& parent) {
-    std::vector<node*> result;
-    if (parent.children_revision == revision) return parent.children;
-    parent.children_revision = revision;
+  // One priority credit visits at most 64 hull edges, region references or
+  // bookkeeping boundaries. A dense near-horizon parent cannot monopolize a
+  // continuation. The published cut keeps its parent until all four children
+  // have complete measurements and their common capacity check succeeds.
+  bool children_ready(node& parent) {
+    if (parent.children_revision == revision) return true;
     if (parent.tile.column > (std::numeric_limits<int>::max() - 1) / 2 ||
-        parent.tile.row > (std::numeric_limits<int>::max() - 1) / 2) return result;
-    for (int row = 0; row < 2; ++row) {
-      for (int column = 0; column < 2; ++column) {
-        const imagery::node_key tile(parent.tile.level + 1,
-            parent.tile.row * 2 + row, parent.tile.column * 2 + column);
-        std::vector<reference> refs;
-        double error = 0.0;
-        for (const auto& source_ref : parent.refs) {
-          const auto& surface = surfaces[source_ref.surface];
-          const auto cell = cell_bounds(surface.source, tile);
-          if (!intersects_hull(surface.hull, cell)) continue;
-          reference ref;
-          ref.surface = source_ref.surface;
-          const double divisor = budget.tile_size *
-              std::ldexp(1.0, tile.level - surface.source.level);
-          for (const auto index : source_ref.regions) {
-            if (!intersects(surface.regions[index].uv, cell)) continue;
-            const double measured = region_error(surface.regions[index], cell);
-            if (measured > 0.0) {
-              ref.regions.push_back(index);
-              error = std::max(error, measured / divisor);
-            }
-          }
-          if (!ref.regions.empty()) refs.push_back(std::move(ref));
+        parent.tile.row > (std::numeric_limits<int>::max() - 1) / 2) {
+      parent.children.clear(); parent.children_revision = revision;
+      return true;
+    }
+    if (!child_work) {
+      child_work.reset(new child_measurement());
+      child_work->parent = &parent;
+    }
+    auto& work = *child_work;
+    for (std::size_t remaining = 64U; remaining; --remaining) {
+      const imagery::node_key tile(parent.tile.level + 1,
+          parent.tile.row * 2 + static_cast<int>(work.child / 2U),
+          parent.tile.column * 2 + static_cast<int>(work.child % 2U));
+      if (work.source == parent.refs.size()) {
+        if (!work.refs.empty()) {
+          node& child = measure(tile, std::move(work.refs), work.error);
+          child.parent = &parent; work.completed.push_back(&child);
         }
-        if (!refs.empty()) {
-          node& child = measure(tile, std::move(refs), error);
-          child.parent = &parent;
-          result.push_back(&child);
+        work.refs.clear(); work.source = 0U; work.error = 0.0;
+        if (++work.child == 4U) {
+          parent.children = std::move(work.completed);
+          parent.children_revision = revision;
+          child_work.reset();
+          return true;
         }
+        continue;
+      }
+      const auto& source_ref = parent.refs[work.source];
+      const auto& surface = surfaces[source_ref.surface];
+      if (!work.source_started) {
+        work.ref = reference(); work.ref.surface = source_ref.surface;
+        work.region = work.edge = 0U;
+        work.cell = cell_bounds(surface.source, tile);
+        work.divisor = budget.tile_size * std::ldexp(1.0, tile.level - surface.source.level);
+        work.source_started = true;
+      } else if (surface.hull.size() >= 3U && work.edge < surface.hull.size()) {
+        if (outside_hull_edge(surface.hull, work.cell, work.edge++)) {
+          ++work.source; work.source_started = false;
+        }
+      } else if (work.region < source_ref.regions.size()) {
+        const auto index = source_ref.regions[work.region++];
+        const auto& region = surface.regions[index];
+        if (!intersects(region.uv, work.cell)) continue;
+        const double measured = region_error(region, work.cell);
+        if (measured > 0.0) {
+          work.ref.regions.push_back(index);
+          work.error = std::max(work.error, measured / work.divisor);
+        }
+      } else {
+        if (!work.ref.regions.empty()) work.refs.push_back(std::move(work.ref));
+        ++work.source; work.source_started = false;
       }
     }
-    parent.children = result;
-    return result;
+    return false;
   }
 
   bool begin(std::vector<imagery_surface> input,
              const imagery_budget& limits) {
     exchange.reset();
+    child_work.reset();
     valid = false;
     binding_failed = false;
     const auto& surfaces = this->surfaces;
@@ -412,7 +432,15 @@ struct imagery_controller::implementation {
     }
   }
 
+  void discard_children_under(const node& ancestor) {
+    if (!child_work) return;
+    for (const node* value = child_work->parent; value; value = value->parent) {
+      if (value == &ancestor) { child_work.reset(); return; }
+    }
+  }
+
   void collapse(node& value) {
+    discard_children_under(value);
     const auto key = tile_key(value.tile);
     for (auto* child : value.children) {
       const auto child_key = tile_key(child->tile);
@@ -526,6 +554,9 @@ struct imagery_controller::implementation {
     for (const auto& tile : tiles) {
       node& value = nodes.at(tile_key(tile));
       if (!value.split) continue;
+      // Confirming the unchanged parent must not restart its pending work.
+      // Only an actual ancestor collapse invalidates the child measurement.
+      discard_children_under(value);
       std::vector<node*> pending{&value};
       while (!pending.empty()) {
         node& child = *pending.back(); pending.pop_back();
@@ -570,25 +601,27 @@ struct imagery_controller::implementation {
     }
     while (!measuring.empty() && priorities < maximum_priorities && time_left()) {
       node& value = *measuring.back();
-      measuring.pop_back();
       ++priorities;
       const auto key = tile_key(value.tile);
       if (value.split && std::isfinite(value.error) &&
           value.error < budget.requested_pixel_error * 0.8) {
         // A valid parent bound covers the whole subtree. Retire descendants
         // lazily instead of remeasuring every obsolete fine leaf before merging.
-        if (changes >= maximum_changes) { measuring.push_back(&value); break; }
+        if (changes >= maximum_changes) break;
         value.split = false;
         ++changes;
       }
       if (value.split && value.tile.level < static_cast<int>(budget.maximum_level)) {
-        const auto descendants = children(value);
+        if (!children_ready(value)) continue;
+        const auto& descendants = value.children;
         if (!descendants.empty()) {
           measured_splits.insert(key);
+          measuring.pop_back();
           measuring.insert(measuring.end(), descendants.begin(), descendants.end());
           continue;
         }
       }
+      measuring.pop_back();
       value.split = false;
       measured_leaves[key] = &value;
       measured_draws += value.refs.size();
@@ -635,11 +668,12 @@ struct imagery_controller::implementation {
       // region with greater error in the latest measured view.
       auto& queue = restoring.empty() ? refining : refining.empty() ||
           restoring.begin()->first <= refining.begin()->first ? restoring : refining;
-      const auto key = queue.begin()->second;
-      queue.erase(queue.begin());
+      const auto key = child_work ? tile_key(child_work->parent->tile) : queue.begin()->second;
       ++priorities;
       node& value = *leaves.at(key);
-      const auto children_of_node = children(value);
+      if (!children_ready(value)) continue;
+      refining.erase({-value.error, key}); restoring.erase({-value.error, key});
+      const auto& children_of_node = value.children;
       if (children_of_node.empty()) continue;
       std::size_t next_draws = draws - value.refs.size();
       for (const auto* child : children_of_node) next_draws += child->refs.size();
@@ -668,12 +702,17 @@ struct imagery_controller::implementation {
       if (value.error > budget.requested_pixel_error && std::isfinite(value.error)) {
         if (value.tile.level >= static_cast<int>(budget.maximum_level)) result.limited_by_level = true;
         else if (result.decisions_complete) {
-          const auto descendants = children(*current);
+          // Diagnostics must never launch a synchronous child scan. A queue
+          // refusal has already measured its children; a partition receipt
+          // can suppress work without them and supplies its own limit proof.
+          const auto& descendants = value.children;
           std::size_t count = draws - value.refs.size();
-          for (const auto* child : descendants) count += child->refs.size();
-          result.limited_by_texture_budget = result.limited_by_texture_budget ||
+          if (value.children_revision == revision) {
+            for (const auto* child : descendants) count += child->refs.size();
+            result.limited_by_texture_budget = result.limited_by_texture_budget ||
               split_resource_count(value, descendants) > budget.maximum_texture_count;
-          result.limited_by_draw_budget = result.limited_by_draw_budget || count > budget.maximum_draw_count;
+            result.limited_by_draw_budget = result.limited_by_draw_budget || count > budget.maximum_draw_count;
+          }
           result.limited_by_partition_budget = result.limited_by_partition_budget || partition_blocked.count(tile_key(value.tile)) != 0U;
           ++result.pending_refinement_count;
         }

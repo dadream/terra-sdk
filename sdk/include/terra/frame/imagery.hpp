@@ -86,8 +86,10 @@ class imagery_controller {
   void clear();
   // Own the measurement snapshot. Callers retaining their input pass an lvalue;
   // adapters with a converted snapshot transfer it without another region copy.
-  // Projective normalization runs in update_step (64 regions per priority
-  // credit). The source-resource base budget is verified after normalization;
+  // Projective normalization and child measurement run in update_step. One
+  // priority credit visits at most 64 regions/hull edges; child preparation
+  // keeps the parent cut until its complete split is measured and admitted.
+  // The source-resource base budget is verified after normalization;
   // failure returns an incomplete cut. Retain prior demand while rebuilding.
   bool begin(std::vector<imagery_surface> surfaces,
              const imagery_budget& budget);

@@ -122,6 +122,136 @@ void verify_initialization_replacement() {
           "a rejected initialization poisoned the next valid snapshot");
 }
 
+void verify_child_measurement_slices() {
+  constexpr std::size_t region_count = 8192U;
+  for (const bool projective : {false, true}) {
+    terra::frame::imagery_budget budget;
+    budget.maximum_level = 1U;
+    budget.maximum_texture_count = 4U;
+    auto small = surface(41U);
+    small.regions[0].pixels_per_uv = 512.0;
+    if (projective) {
+      auto& region = small.regions[0];
+      region.projection = {{0.0, 512.0, 0.0, 0.0, 0.0, 512.0, 0.02, 0.5, 0.25}};
+      region.triangle = {{{{0.0, 0.0}}, {{1.0, 0.0}}, {{0.0, 1.0}}}};
+      auto other = region;
+      other.triangle = {{{{1.0, 1.0}}, {{0.0, 1.0}}, {{1.0, 0.0}}}};
+      small.regions.push_back(other);
+    }
+    terra::frame::imagery_controller oracle;
+    const auto expected = oracle.plan({small}, budget);
+    auto large = small;
+    large.regions.clear();
+    for (std::size_t i = 0U; i < region_count; ++i) large.regions.push_back(small.regions[i % small.regions.size()]);
+    // Repeated convex edges define exactly the same domain. They also expose
+    // an otherwise unbounded hull-only loop, independently of region clipping.
+    for (unsigned i = 1U; i < 128U; ++i) large.hull.insert(large.hull.end(), small.hull.begin(), small.hull.end());
+    terra::frame::imagery_controller controller;
+    require(controller.begin({large}, budget), "dense child fixture was rejected");
+    terra::frame::imagery_cut cut;
+    unsigned initialization = 0U;
+    do {
+      cut = controller.update_step(0U, 1U, 0.0);
+      require(++initialization < 256U && cut.complete && cut.change_count == 0U,
+              "dense root initialization failed");
+    } while (cut.rebuilding);
+    const auto root_tiles = tiles(cut);
+    require(root_tiles.size() == 1U && !cut.decisions_complete, "dense fixture has no pending refinement");
+    unsigned slices = 0U, changes = 0U;
+    do {
+      cut = controller.update_step(1U, 1U, 0.0);
+      require(cut.complete && !cut.rebuilding && cut.priority_update_count <= 1U && cut.change_count <= 1U,
+              "child measurement violated its work allowance");
+      changes += cut.change_count;
+      if (!cut.change_count) require(tiles(cut) == root_tiles && !cut.decisions_complete &&
+          cut.pending_refinement_count > 0U, "incomplete children replaced the parent or lost their queue entry");
+      require(++slices < 1024U, "child measurement did not converge");
+      if (!cut.decisions_complete && slices % 17U == 0U)
+        require(controller.accept_cut({small.source}, slices), "unchanged-parent receipt rejected pending child work");
+    } while (!cut.decisions_complete);
+    require(slices >= 4U * region_count / 64U && changes == 1U,
+            "dense child scanning escaped the per-priority work limit");
+    require(tiles(cut) == tiles(expected) && cut.draws.size() == expected.draws.size() &&
+                cut.maximum_pixel_error == expected.maximum_pixel_error &&
+                cut.limited_by_level == expected.limited_by_level,
+            "sliced children changed the independent compact-domain result");
+    std::fprintf(stderr, "imagery child projective=%d regions=%zu hull=%zu slices=%u\n",
+                 projective, region_count, large.hull.size(), slices);
+    require(controller.begin({large}, budget), "dense retained cut could not rebase");
+    unsigned retained_slices = 0U;
+    do {
+      cut = controller.update_step(1U, 1U, 0.0);
+      require(cut.complete && cut.change_count == 0U && ++retained_slices < 1024U,
+              "retained child measurement changed topology or failed to converge");
+      if (!cut.decisions_complete) require(cut.rebuilding,
+          "partially remeasured retained children became publishable");
+    } while (!cut.decisions_complete);
+    require(tiles(cut) == tiles(expected) && cut.maximum_pixel_error == expected.maximum_pixel_error,
+            "retained child slices changed the current-view cut");
+
+    // Replace a dense partial child job with a distant view. No continuation
+    // may read its old regions or mark its incomplete children as current.
+    auto distant = surface(42U);
+    distant.regions.front().pixels_per_uv = 64.0;
+    for (const unsigned cancel_after : {1U, 127U, 255U}) {
+      controller.clear();
+      require(controller.begin({large}, budget), "child cancellation fixture was rejected");
+      do { cut = controller.update_step(0U, 1U, 0.0); } while (cut.rebuilding);
+      for (unsigned i = 0U; i < cancel_after; ++i) {
+        cut = controller.update_step(1U, 1U, 0.0);
+        require(!cut.decisions_complete && cut.change_count == 0U, "child cancellation was tested after commitment");
+      }
+      require(controller.begin({distant}, budget), "view replacement rejected a partial child job");
+      cut = controller.update_step(1U, 1U, 0.0);
+      cut = controller.update_step(1U, 1U, 0.0);
+      require(cut.decisions_complete && cut.draws.size() == 1U && cut.draws.front().draw_index == 42U &&
+                  cut.maximum_pixel_error == 0.25, "view replacement resumed stale child work");
+      require(tiles(controller.plan({small}, budget)) == tiles(expected), "replaced child work poisoned later refinement");
+    }
+    for (const unsigned cancel_after : {127U, 255U}) {
+      using namespace test_allocations;
+      live_bytes = peak_bytes = allocations = largest_allocation = 0U;
+      measuring = true;
+      {
+        terra::frame::imagery_controller cancelled;
+        require(cancelled.begin({large}, budget), "child ownership fixture was rejected");
+        auto partial = cancelled.update_step(0U, 1U, 0.0);
+        while (partial.rebuilding) partial = cancelled.update_step(0U, 1U, 0.0);
+        for (unsigned i = 0U; i < cancel_after; ++i) partial = cancelled.update_step(1U, 1U, 0.0);
+        require(!partial.decisions_complete, "child ownership fixture already completed");
+        cancelled.clear();
+      }
+      measuring = false;
+      require(live_bytes == 0U, "partial child scratch survived reset/destruction");
+    }
+  }
+  terra::frame::imagery_controller controller, oracle;
+  terra::frame::imagery_budget budget;
+  budget.maximum_level = 2U; budget.maximum_texture_count = 16U;
+  auto small = surface(51U), dense = small;
+  dense.regions.resize(1024U, small.regions.front());
+  const auto expected = oracle.plan({small}, budget);
+  require(controller.begin({dense}, budget), "ancestor receipt fixture was rejected");
+  auto cut = controller.update_step(1U, 1024U, 0.0);
+  require(cut.selected_texture_count == 4U && cut.change_count == 1U, "ancestor fixture did not split its root");
+  for (unsigned i = 0U; i < 5U; ++i) {
+    cut = controller.update_step(1U, 1U, 0.0);
+    require(!cut.decisions_complete && cut.change_count == 0U, "ancestor fixture has no partial grandchild measurement");
+  }
+  require(controller.accept_cut({small.source}, 1U), "ancestor collapse rejected a partial child task");
+  cut = controller.update_step(1U, 1U, 0.0);
+  require(cut.decisions_complete && cut.selected_texture_count == 1U && cut.limited_by_partition_budget,
+          "ancestor collapse retained work from a removed leaf");
+  require(controller.accept_cut({}, 2U), "ancestor capacity recovery was rejected");
+  unsigned recovery = 0U;
+  do {
+    cut = controller.update_step(1U, 1U, 0.0);
+    require(cut.complete && ++recovery < 1024U, "ancestor recovery did not converge");
+  } while (!cut.decisions_complete);
+  require(tiles(cut) == tiles(expected) && cut.maximum_pixel_error == expected.maximum_pixel_error,
+          "ancestor receipt poisoned subsequent child measurement");
+}
+
 void verify_target_priority(bool constrain_draws) {
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
@@ -374,6 +504,7 @@ void verify_projective_snapshot() {
 int main() {
   verify_snapshot_ownership();
   verify_initialization_replacement();
+  verify_child_measurement_slices();
   verify_projective_snapshot();
   verify_target_priority(false);
   verify_target_priority(true);

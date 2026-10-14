@@ -1,5 +1,41 @@
 # Terra SDK Release Guide
 
+## Cooperative native imagery child measurement (2026-10-15)
+
+A native imagery priority previously scanned every region and hull edge associated
+with a parent before checking its time allowance. Child measurement now persists
+across continuations: one priority credit processes at most64 region references,
+hull edges or state boundaries. The parent remains in the published cut and queue
+until all children are measured and their existing capacity check admits the split.
+Retained-cut remeasurement uses the same path. New input, reset and actual
+ancestor collapse retire obsolete scratch; repeated unchanged-parent receipts
+preserve progress. Quality reporting reads completed child
+measurements instead of launching another unbudgeted scan.
+
+Dense8192-region/512-edge scalar and projective inputs take545 single-credit
+continuations and match equivalent compact inputs. Tests also cover unchanged
+retained topology, cancellation, view replacement, reset/destruction ownership,
+and the existing fast-ascent parent shortcut. This bounds a computational stage,
+not the entire pipeline's absolute execution time or allocator cost.
+
+Runtime successor joint admission, complete metadata ownership/budgeting and
+industrial device/provider acceptance remain open. ABI33/Worker33, SSE, topology
+and memory allowances, and scenario deadlines are unchanged. Package512KiB remains
+advisory. Evidence is in`viewer_verify_output/imagery_child_slices_20261015/`;
+deployment is local18766 only.
+
+CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker, source/minified
+contracts, full release, Web282/282 and planar26/26 pass with zero compiler
+warnings. Web replay is165.719s; all six imagery endpoints meet1.25px with zero
+sampled blank/missing regions. Normal/fault oblique preparation is17.042/20.708s
+and settlement5.418/12.906s; terrain errors0.006659/0.011284 remain above0.001860.
+The previous shared-layout replay settled these imagery cases in6.871/9.717s:
+this increment establishes bounded child computation, not overall latency or
+industrial performance acceptance. Reusing unchanged continuation outputs and
+eliminating repeated readback/partition pricing remain necessary follow-up work.
+Core786,858B is advisory. Wasm323,430B has SHA-256
+`294a43cb62a6344cfdce2712a51a835ee04749705960cc637f23038a7bb3a864`.
+
 ## Shared immutable surface layouts (2026-10-15)
 
 Mesh surface preparation now shares face IDs, UV bounds, winding and boundary
