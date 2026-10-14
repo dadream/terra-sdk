@@ -1,5 +1,40 @@
 # Terra SDK Release Guide
 
+## Native height storage ownership (2026-10-14)
+
+Reconstructed CBDAM heights now use an explicit payload owner shared by caches
+and immutable prepared frames. Root/refinement production acquires credit before
+allocating; refinement includes codec matrices, all child outputs and any copies
+needed to preserve shared samples. Child transfer changes ownership without
+refunding live data. Only the final reader releases a retired block. The native
+32 MiB limit includes production scratch, and height-state readback no longer
+allocates a cache-deduplication set. Independent queries reuse the same scratch
+formulas. There is no C ABI/Worker version or terrain data-format change.
+
+The new C-boundary readback regression fails against the previous implementation.
+Actual allocation observation also checks dimensions 2/8/64/256, one-byte-short
+admission, shared snapshots, output transfer, copy-credit isolation and cleanup.
+This completes a prerequisite of global native accounting, not the JS/Worker
+budget bridge, decoded-record/metadata ownership or low-capacity progression.
+Evidence: `viewer_verify_output/height_storage_20261014/`. Deployment remains local
+to port 18766; the 512 KiB package reference is advisory.
+
+Final gates pass: CMake 16/16, native SDK 30/30, desktop baseline, source and
+compressed contracts, full release packaging, Web 278/278 and planar 26/26.
+Compiler warnings: zero. The uninstrumented Web replay took 149.892s. Normal
+flight/oblique/roam imagery settled in 2.531/8.174/2.416s; fault-network runs took
+3.094/14.989/2.444s. All six imagery endpoints meet 1.25px with zero sampled
+blank/missing regions. Oblique terrain remains budget-limited. Rapid zoom obtained
+latest-view imagery after 854ms and coarsened from level 8 to 2. All 24 fixed Wasm
+heap samples were 23,134,208 bytes. Offline software GL does not establish device
+latency or completion of the industrial acceptance work.
+
+Core package: 749,249 bytes (advisory); Wasm: 314,022 bytes, SHA-256
+`ab8b385fb2f169b454ac59bcb74a750a17c62ff09a2b57be2f61f29fae34d24d`.
+ABI28/Worker31 remain unchanged. Local service verification compares the served
+browser/Worker bundles, Wasm and release manifest with the current worktree and
+checks that test-owned processes have stopped; the manual service remains running.
+
 ## Partition planning completion boundary (2026-10-14)
 
 Partition pricing now resumes only through the bounded background resource clock.

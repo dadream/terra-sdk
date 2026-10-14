@@ -30,6 +30,7 @@ add_executable(terra_sdk_wasm
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_query.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_demand.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_session.cpp"
+    "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/height_storage.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/c_api/terra.cpp")
 
 target_compile_features(terra_sdk_wasm PRIVATE cxx_std_14)

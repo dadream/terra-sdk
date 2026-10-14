@@ -2,6 +2,7 @@
 
 #include <terra/codec/cbdam_hierarchy.hpp>
 #include <terra/frame/height_query.hpp>
+#include <terra/frame/height_storage.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +10,7 @@
 namespace terra {
 namespace frame {
 namespace {
-std::size_t fragment_bytes(std::size_t n) { return (n + 1U) * (n + 2U) / 2U * 4U; }
+std::size_t fragment_bytes(std::size_t n) { return height_storage::fragment_bytes(n); }
 bool same(const height_session_request& a, const height_session_request& b) {
   return a.level == b.level && a.id == b.id && a.root == b.root;
 }
@@ -163,7 +164,7 @@ struct height_session::implementation {
         node.record.rows = node.record.columns = request.patch_dimension;
         node.record.values.assign(n * n, 0);
       }
-      const auto scratch = (2U * (n + 1U) * (n + 1U) + n * n + (2U * n + 1U) * (2U * n + 1U)) * 4U;
+      const auto scratch = height_storage::workspace_bytes(n);
       if (!admit(scratch + 4U * fragment_bytes(n))) return;
       codec::height_refinement refined;
       if (codec::refine_cbdam_height(node.height, node.record, refined) != codec::hierarchy_status::ok) {
@@ -218,8 +219,7 @@ height_session_state height_session::step(std::size_t maximum_work) {
         const auto& plan = s.planner.plan();
         const std::size_t n = s.request.patch_dimension;
         const auto root_peak = (n + 1U) * (n + 1U) * 4U + 2U * fragment_bytes(n);
-        const auto refinement_peak = (2U * (n + 1U) * (n + 1U) + 2U * n * n +
-            (2U * n + 1U) * (2U * n + 1U)) * 4U + 6U * fragment_bytes(n);
+        const auto refinement_peak = height_storage::workspace_bytes(n) + n * n * 4U + 6U * fragment_bytes(n);
         if (s.maximum < (plan.nodes.size() == 1U ? root_peak : std::max(root_peak, refinement_peak))) {
           s.result.reasons = height_capacity; s.status = height_session_state::failed; continue;
         }

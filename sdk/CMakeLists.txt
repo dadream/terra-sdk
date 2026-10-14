@@ -62,6 +62,7 @@ add_library(terra_frame STATIC
     src/frame/height_query.cpp
     src/frame/height_demand.cpp
     src/frame/height_session.cpp
+    src/frame/height_storage.cpp
     include/terra/frame/camera.hpp
     include/terra/frame/imagery.hpp
     include/terra/frame/frame_packet.hpp
@@ -71,7 +72,8 @@ add_library(terra_frame STATIC
     include/terra/frame/surface_mesh.hpp
     include/terra/frame/height_query.hpp
     include/terra/frame/height_demand.hpp
-    include/terra/frame/height_session.hpp)
+    include/terra/frame/height_session.hpp
+    include/terra/frame/height_storage.hpp)
 add_library(Terra::frame ALIAS terra_frame)
 
 set_target_properties(terra_frame PROPERTIES

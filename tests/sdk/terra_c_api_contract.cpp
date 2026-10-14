@@ -136,6 +136,23 @@ void verify_readback(const terra_context* context, reader_t read,
           "C ABI readback changed sizing, output, sentinel or rejection semantics");
 }
 
+void verify_height_ownership_readback(terra_context* context) {
+  terra_update_state_v2 before{};
+  before.struct_size = sizeof(before);
+  require_status(terra_get_update_state(context, &before), TERRA_STATUS_OK, "height ownership baseline");
+  require(before.height_bytes > 0U, "height ownership fixture has no samples");
+  auto first = before, second = before;
+  using namespace test_allocations;
+  allocations = 0U;
+  measuring = true;
+  const auto a = terra_get_update_state(context, &first);
+  const auto b = terra_get_update_state(context, &second);
+  measuring = false;
+  require(a == TERRA_STATUS_OK && b == TERRA_STATUS_OK && first.height_bytes == before.height_bytes &&
+          second.height_bytes == before.height_bytes, "ownership readback changed live height bytes");
+  require(allocations == 0U, "height ownership readback allocated a cache-deduplication container");
+}
+
 void verify_imagery_readback(terra_context* context) {
   terra_imagery_options_v4 options{};
   options.struct_size = sizeof(options); options.api_version = TERRA_C_API_VERSION;
@@ -629,6 +646,7 @@ int main(int argc, char** argv) {
     require(plan.api_version == TERRA_C_API_VERSION && plan.plan_id > 0U &&
                 plan.resident_mesh_bytes == 0U && plan.additional_mesh_bytes > 0U,
             "metadata preparation allocated native arrays");
+    verify_height_ownership_readback(coverage_context);
     const auto cancelled_plan = plan.plan_id;
     const auto prepared_sequence = plan.frame.sequence;
     require_status(terra_discard_mesh_plan(coverage_context, plan.plan_id), TERRA_STATUS_OK,

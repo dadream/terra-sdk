@@ -10,6 +10,7 @@
 #include <terra/frame/frame_packet.hpp>
 #include <terra/frame/height_query.hpp>
 #include <terra/frame/height_session.hpp>
+#include <terra/frame/height_storage.hpp>
 #include <terra/frame/imagery.hpp>
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
@@ -93,9 +94,8 @@ struct patch_key_less {
 
 struct terra_height {
   // Model metadata is local; prepared publications share immutable samples.
-  std::shared_ptr<terra::codec::height_diamond> samples =
-      std::make_shared<terra::codec::height_diamond>();
-  bool has_fragment(std::size_t fragment) const { return samples->has_fragment(fragment); }
+  terra::frame::height_storage::handle samples;
+  bool has_fragment(std::size_t fragment) const { return samples && samples->has_fragment(fragment); }
   terra::core::grid_diamond diamond;
   double minimum_height = 0.0;
   double maximum_height = 0.0;
@@ -103,11 +103,6 @@ struct terra_height {
   std::array<std::uint64_t, 2U> content_revision{{0U, 0U}};
   std::array<std::uint32_t, 2U> data_level{{0U, 0U}};
   std::array<double, 2U> data_spacing{{0.0, 0.0}};
-  terra_height& operator=(terra::codec::height_diamond&& value) {
-    samples = std::make_shared<terra::codec::height_diamond>(std::move(value));
-    range_valid = false;
-    return *this;
-  }
 };
 using height_map = std::map<terra_patch_key_v1, terra_height, patch_key_less>;
 
@@ -142,7 +137,7 @@ struct terra_prepared_mesh_frame {
   terra_mesh_output output;
   std::vector<terra_patch_decision_v1> patches;
   std::uint64_t height_revision = 0U;
-  std::map<terra_patch_key_v1, std::shared_ptr<const terra::codec::height_diamond>, patch_key_less> height_inputs;
+  std::map<terra_patch_key_v1, std::shared_ptr<const terra::frame::height_storage::block>, patch_key_less> height_inputs;
   std::vector<terra_replacement_input> replacement_inputs;
   std::unique_ptr<terra::frame::surface_replacement_plan> replacement;
   std::size_t replacement_cursor = 0U;
@@ -192,6 +187,7 @@ struct terra_context {
   terra_update_state_v2 update_state{};
   terra::frame::lod_resource_state terrain_resources;
   std::uint64_t record_revision = 1U;
+  terra::frame::height_storage height_storage{32U * 1024U * 1024U};
   height_map heights;
   std::set<terra_patch_key_v1, patch_key_less> procedural_details;
   std::set<terra_patch_key_v1, patch_key_less> confirmed_no_data;
@@ -475,13 +471,7 @@ std::size_t height_sample_bytes(const terra::codec::height_diamond& height) {
 }
 
 std::size_t height_payload_bytes(const terra_context& context) {
-  std::set<const terra::codec::height_diamond*> counted;
-  std::size_t bytes = 0U;
-  for (const auto& height : context.heights)
-    if (counted.insert(height.second.samples.get()).second) bytes += height_sample_bytes(*height.second.samples);
-  if (context.prepared_mesh) for (const auto& height : context.prepared_mesh->height_inputs)
-    if (counted.insert(height.second.get()).second) bytes += height_sample_bytes(*height.second);
-  return bytes;
+  return context.height_storage.resident_bytes();
 }
 
 void prune_height_cache(terra_context& context,
@@ -525,7 +515,7 @@ void prune_height_cache(terra_context& context,
       }
     }
     if (oldest == context.heights.end()) break;
-    bytes -= height_sample_bytes(*oldest->second.samples);
+    bytes -= height_sample_bytes(oldest->second.samples->value());
     if (oldest->first.level > 0U) {
       const auto& diamond = oldest->second.diamond;
       for (std::size_t f = 0U; f < 2U; ++f) {
@@ -724,7 +714,7 @@ void update_height_range(terra_context& context, const terra_patch_key_v1& key) 
   double maximum = -minimum;
   for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
     if (!height.has_fragment(fragment)) continue;
-    for (const auto value : height.samples->fragments[fragment].values) {
+    for (const auto value : height.samples->value().fragments[fragment].values) {
       const double metres = value * context.manifest.height_scale_factor;
       minimum = std::min(minimum, metres);
       maximum = std::max(maximum, metres);
@@ -770,14 +760,18 @@ terra_status prepare_terrain_heights(
     if (kind == TERRA_REQUEST_ROOT) {
       context.height_last_used[key] = context.sequence + 1U;
       if (heights.count(key) != 0U) continue;
-      terra::codec::height_diamond root;
+      terra::frame::height_storage::handle root;
+      const auto required = 2U * terra::frame::height_storage::fragment_bytes(context.manifest.patch_dimension);
+      if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
+        prune_height_cache(context, cut, required);
       const terra::codec::hierarchy_status status =
-          terra::codec::make_cbdam_root_height(record->values, root);
+          context.height_storage.root(record->values, root);
       if (status != terra::codec::hierarchy_status::ok) {
-        return fail(&context, map_hierarchy_status(status),
+        return fail(&context, status == terra::codec::hierarchy_status::resource_limit
+                        ? TERRA_STATUS_CAPACITY_PENDING : map_hierarchy_status(status),
                     terra::codec::hierarchy_status_message(status));
       }
-      heights[key] = std::move(root);
+      heights[key].samples = std::move(root);
       heights[key].diamond = to_diamond(request.patch);
       for (std::size_t f = 0U; f < 2U; ++f) {
         heights[key].data_spacing[f] = query_spacing(context, heights[key].diamond, f);
@@ -788,13 +782,13 @@ terra_status prepare_terrain_heights(
     }
 
     const height_map::iterator parent = heights.find(key);
-    if (parent == heights.end()) {
+    if (parent == heights.end() || !parent->second.samples) {
       continue;
     }
 
     context.height_last_used[key] = context.sequence + 1U;
     const terra::core::grid_diamond parent_diamond = to_diamond(request.patch);
-    const std::uint8_t parent_mask = parent->second.samples->fragment_mask;
+    const std::uint8_t parent_mask = parent->second.samples->value().fragment_mask;
     bool retained_children = context.height_refinements[key] == parent_mask;
     for (std::size_t fragment = 0U; fragment < 2U && retained_children; ++fragment) {
       if (!parent->second.has_fragment(fragment)) continue;
@@ -814,14 +808,33 @@ terra_status prepare_terrain_heights(
       }
     }
     if (retained_children) continue;
-    terra::codec::height_refinement refinement;
+    std::size_t copied_bytes = 0U;
+    for (std::size_t f = 0U; f < 2U; ++f) {
+      if (!parent->second.has_fragment(f)) continue;
+      for (std::size_t c = 0U; c < 2U; ++c) {
+        const auto child = context.manifest.transform == TERRA_TRANSFORM_PLANAR
+            ? parent_diamond.planar_child_diamond(f, c) : parent_diamond.cylindrical_child_diamond(f, c);
+        const auto id = child.id();
+        const auto found = heights.find({key.level + 1U, id[0], id[1], id[2]});
+        if (found != heights.end()) copied_bytes += terra::frame::height_storage::copy_bytes(
+            found->second.samples, fragment_from_parent(child, request.patch.id));
+      }
+    }
+    const auto dimension = context.manifest.patch_dimension;
+    const auto required = 4U * terra::frame::height_storage::fragment_bytes(dimension) +
+        std::max(terra::frame::height_storage::workspace_bytes(dimension), copied_bytes);
+    if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
+      prune_height_cache(context, cut, required);
+    terra::frame::height_storage::refinement production;
     const terra::codec::hierarchy_status status =
-        terra::codec::refine_cbdam_height(
-            *parent->second.samples, procedural ? context.zero_detail : record->values, refinement);
+        context.height_storage.refine(parent->second.samples->value(),
+            procedural ? context.zero_detail : record->values, copied_bytes, production);
     if (status != terra::codec::hierarchy_status::ok) {
-      return fail(&context, map_hierarchy_status(status),
+      return fail(&context, status == terra::codec::hierarchy_status::resource_limit
+                      ? TERRA_STATUS_CAPACITY_PENDING : map_hierarchy_status(status),
                   terra::codec::hierarchy_status_message(status));
     }
+    const auto& refinement = production.value();
 
     ++context.height_build_count;
     for (std::size_t parent_fragment = 0U; parent_fragment < 2U;
@@ -846,26 +859,15 @@ terra_status prepare_terrain_heights(
         const std::size_t child_fragment =
             fragment_from_parent(child, request.patch.id);
         terra_height& child_height = heights[child_key];
-        if (child_height.samples->dimension != 0U &&
-            child_height.samples->dimension != refinement.dimension) {
+        if (child_height.samples && child_height.samples->value().dimension != 0U &&
+            child_height.samples->value().dimension != refinement.dimension) {
           return fail(&context, TERRA_STATUS_INTERNAL_ERROR,
                       "height hierarchy dimension mismatch");
         }
         const auto& incoming = refinement.children[2U * parent_fragment + child_index];
         const bool changed = !child_height.has_fragment(child_fragment) ||
-            child_height.samples->fragments[child_fragment].values != incoming.values;
+            child_height.samples->value().fragments[child_fragment].values != incoming.values;
         if (changed) {
-          const auto& samples = child_height.samples;
-          if (!samples.unique()) {
-            const std::size_t copied_bytes = height_sample_bytes(*samples);
-            const std::size_t incoming_bytes = incoming.values.capacity() * sizeof(std::int32_t);
-            const std::size_t replaced_bytes = samples->fragments[child_fragment].values.capacity() * sizeof(std::int32_t);
-            const std::size_t extra = copied_bytes + incoming_bytes - replaced_bytes;
-            prune_height_cache(context, cut, extra);
-            if (context.height_cache_bytes + extra > 32U * 1024U * 1024U)
-              return fail(&context, TERRA_STATUS_CAPACITY_PENDING, "prepared height inputs occupy terrain capacity");
-            child_height.samples = std::make_shared<terra::codec::height_diamond>(*samples);
-          }
           terra_surface_key surface_key;
           surface_key.patch = child_key;
           surface_key.fragment = static_cast<std::uint8_t>(child_fragment);
@@ -882,10 +884,9 @@ terra_status prepare_terrain_heights(
         child_height.data_spacing[child_fragment] = procedural
             ? parent->second.data_spacing[parent_fragment] : query_spacing(context, child, child_fragment);
         if (changed) {
-          child_height.samples->dimension = refinement.dimension;
-          child_height.samples->fragment_mask |= std::uint8_t(1U) << child_fragment;
-          child_height.samples->fragments[child_fragment] =
-              std::move(refinement.children[2U * parent_fragment + child_index]);
+          if (!context.height_storage.replace(child_height.samples, child_fragment,
+                  production, 2U * parent_fragment + child_index))
+            return fail(&context, TERRA_STATUS_INTERNAL_ERROR, "height output exceeded its admitted footprint");
         }
         context.height_last_used[child_key] = context.sequence + 1U;
         update_height_range(context, child_key);
@@ -1303,10 +1304,10 @@ terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit,
     terra::frame::patch_surface_mesh generated;
     const auto& manifest = context.manifest;
     const auto status = manifest.transform == TERRA_TRANSFORM_PLANAR
-        ? terra::frame::make_planar_patch_positions(patch, fragment, height->second->fragments[fragment],
+        ? terra::frame::make_planar_patch_positions(patch, fragment, height->second->value().fragments[fragment],
             manifest.height_scale_factor, terra::core::bounds2d({{manifest.minimum_u, manifest.minimum_v}},
             {{manifest.maximum_u, manifest.maximum_v}}), generated)
-        : terra::frame::make_cylindrical_patch_positions(patch, fragment, height->second->fragments[fragment],
+        : terra::frame::make_cylindrical_patch_positions(patch, fragment, height->second->value().fragments[fragment],
             manifest.height_scale_factor, manifest.radius, generated);
     if (status != terra::frame::surface_mesh_status::ok)
       return fail(&context, status == terra::frame::surface_mesh_status::resource_limit
@@ -1984,8 +1985,8 @@ terra_status terra_retry_record(terra_context* context,
 bool detail_height_ready(const terra_context& context, const terra_patch_key_v1& key) {
   const auto height = context.heights.find(key);
   const auto refined = context.height_refinements.find(key);
-  if (height == context.heights.end() || refined == context.height_refinements.end() ||
-      refined->second != height->second.samples->fragment_mask) return false;
+  if (height == context.heights.end() || !height->second.samples || refined == context.height_refinements.end() ||
+      refined->second != height->second.samples->value().fragment_mask) return false;
   const auto& diamond = height->second.diamond;
   for (std::size_t f = 0U; f < 2U; ++f) {
     const auto point = diamond.corner(2U * f + 1U);
@@ -2738,7 +2739,7 @@ static terra_status mesh_boundary(terra_context& context, const terra_mesh_resou
     const auto height = inputs.find(to_key(source.patch));
     if (height == inputs.end() || !height->second->has_fragment(source.fragment))
       return fail(&context, TERRA_STATUS_INVALID_STATE, "missing boundary height");
-    const auto& input = height->second->fragments[source.fragment];
+    const auto& input = height->second->value().fragments[source.fragment];
     const auto status = m.transform == TERRA_TRANSFORM_CYLINDRICAL
         ? terra::frame::make_cylindrical_patch_boundary(source.patch, source.fragment, input,
             m.height_scale_factor, m.radius, generated)
@@ -3002,7 +3003,7 @@ terra_status terra_sample_terrain(const terra_context* context, double u, double
       double height = 0.0;
       const auto& h = entry.second;
       if (!h.has_fragment(f) || !terra::frame::sample_height_fragment(
-          h.diamond, f, h.samples->fragments[f], point, height)) continue;
+          h.diamond, f, h.samples->value().fragments[f], point, height)) continue;
       result.available = 1U;
       result.fragment = static_cast<std::uint32_t>(f);
       result.key = entry.first;

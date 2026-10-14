@@ -1,5 +1,46 @@
 # Terra SDK Architecture
 
+## Native height payload ownership (2026-10-14)
+
+`frame/height_storage` owns reconstructed height arrays and their production
+credit. The C boundary retains model metadata and cache policy; it no longer
+constructs or mutates height payload directly. Blocks expose const samples, and
+cache entries and prepared publications share the same ownership token. A cache
+erase cannot refund a block still borrowed by a prepared frame. The final reader
+destroys arrays before their credit is released, including after store teardown.
+
+Root construction funds both fragments before the codec runs. Refinement funds
+four output fragments plus the greater of codec scratch or the admitted copies
+of unchanged shared fragments. Codec completion releases its matrices but retains
+all unfinished output/copy credit. Moving a child transfers that credit into its
+resident block. A shared destination copies only its unaffected fragment; the
+replaced old fragment remains owned by its existing readers. Copy credit is
+separate from other children's destinations and cannot consume them. Production
+failure and abandoned refinements release their own remaining arrays and credit.
+
+The existing 32 MiB native height limit now includes these transient arrays as
+well as live unique samples. Rendering and independent height-query code share
+the dimension-dependent scratch formulas. Height-byte reporting is constant-time
+and allocation-free; it no longer allocates a deduplication set on every status
+read. The C ABI/Worker protocol, CBDAM values, serialized formats and eight-root
+texture model are unchanged.
+
+This is the native ownership prerequisite, not completion of P1's global budget.
+The 16 MiB decoded record cache, zero-detail/index arrays, metadata and the bridge
+to the JS shared ledger still need their own preallocation admission and actual
+Worker receipts. Do not add these bytes only after production or reserve an
+unrelated full cache maximum as a substitute for that contract. Low-budget
+complete-group progress and device acceptance remain separate required work.
+Evidence is under `viewer_verify_output/height_storage_20261014/`.
+
+Validation passes CMake 16/16, native SDK 30/30, desktop baseline, release and
+source/compressed contracts, Web 278/278 and planar 26/26 with zero compiler
+warnings. The former C-boundary implementation fails the allocation-free
+readback regression. All six replay imagery endpoints meet 1.25px without sampled
+blank/missing regions, but fault-network oblique settlement still takes 14.989s
+and terrain remains budget-limited. These are offline software-GL observations;
+neither native global accounting nor industrial device acceptance is complete.
+
 ## Partition planning yields to the resource clock (2026-10-14)
 
 An offline fault-network flight reproduced the main-thread stall. A bounded
