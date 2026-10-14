@@ -1,5 +1,25 @@
 # Terra WebAssembly SDK v1
 
+## Immutable imagery output (ABI 34)
+
+`terra_imagery_quality_v4` replaces v3. Its 56-byte layout retains the first
+48 bytes and adds a session-local `uint64_t draw_revision` at offset48. The
+revision identifies immutable draw content; quality and completion flags still
+update on every step. Read quality first, and fetch draws only when that revision
+changes. Reset never reuses a published revision within the same session. Session
+IDs are separate namespaces. New input, source mapping and session replacement
+invalidate adapted-output caches. ABI34 rejects older binaries; no v3 quality
+export remains. Worker protocol33 is unchanged.
+
+Native cuts hold shared immutable draw arrays, including stable empty/root
+coverage during rebuilding. Retained arrays outlive their controller. The C
+adapter converts only new arrays; the Wasm adapter reuses bound rows and derived
+metrics. Changing capacity diagnostics copies rows instead of mutating a retained
+plan. Worker partition fits cache one completed price by immutable input identity
+and admission options, while preserving fresh native quality fields. Cancellation
+cannot publish a partial price. These caches do not make input conversion,
+changed-output construction or the direct synchronous path fully time-bounded.
+
 ## Independent imagery planning sessions (ABI 33)
 
 Every native imagery operation takes a context-local `session_id` obtained from
@@ -248,7 +268,7 @@ actual selected mesh footprint, including current unfunded imagery groups after
 reclamation. The root floor is preserved, and a new affordable view restores the
 preferred allowance. Partial parents quote only their present outputs.
 
-The current Worker protocol is v33, paired with C ABI33. Decoded record production
+The current Worker protocol is v33, paired with C ABI34. Decoded record production
 requires pre-funded output credit and reports actual residency in every Worker
 reply. Await `loadManifest` and `submitRecord`: resource pressure can defer them.
 Queued submissions can be cancelled before posting; issued output remains funded
@@ -400,7 +420,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 33 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 34 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -442,7 +462,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 33; older binaries are rejected.
+This development release requires ABI 34; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the

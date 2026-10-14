@@ -170,7 +170,9 @@ struct terra_imagery_session {
   std::uint32_t id = 0U;
   terra::frame::imagery_controller controller;
   std::vector<terra_imagery_draw_v3> draws;
-  terra_imagery_quality_v3 quality{};
+  terra_imagery_quality_v4 quality{};
+  std::shared_ptr<const std::vector<terra::frame::imagery_draw>> snapshot;
+  std::uint64_t draw_revision = 0U;
 };
 
 struct terra_context {
@@ -2447,7 +2449,7 @@ size_t terra_sizeof_imagery_surface_v3(void) { return sizeof(terra_imagery_surfa
 size_t terra_sizeof_imagery_region_v3(void) { return sizeof(terra_imagery_region_v3); }
 size_t terra_sizeof_imagery_hull_point_v3(void) { return sizeof(terra_imagery_hull_point_v3); }
 size_t terra_sizeof_imagery_draw_v3(void) { return sizeof(terra_imagery_draw_v3); }
-size_t terra_sizeof_imagery_quality_v3(void) { return sizeof(terra_imagery_quality_v3); }
+size_t terra_sizeof_imagery_quality_v4(void) { return sizeof(terra_imagery_quality_v4); }
 
 static const terra_imagery_session* read_imagery_session(const terra_context* context, std::uint32_t id) {
   if (context && id) for (const auto& session : context->imagery_sessions)
@@ -2490,41 +2492,51 @@ terra_status terra_reset_imagery(terra_context* context, std::uint32_t session_i
   TERRA_C_API_TRY {
     session->controller.clear();
     session->draws.clear();
-    session->quality = terra_imagery_quality_v3{};
+    session->snapshot.reset();
+    session->quality = terra_imagery_quality_v4{};
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected imagery reset error")
 }
 
-static void publish_imagery(terra_context* context, terra_imagery_session& session, const terra::frame::imagery_cut& cut) {
-  session.draws.clear();
-  session.draws.reserve(cut.draws.size());
-  for (const auto& draw : cut.draws) {
-    terra_imagery_draw_v3 value{};
-    value.struct_size = sizeof(value);
-    value.draw_index = draw.draw_index;
-    value.texture.level = draw.tile.level;
-    value.texture.root = draw.tile.root(context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL);
-    value.texture.row = draw.tile.row;
-    value.texture.column = draw.tile.column;
-    value.pixel_error = draw.pixel_error;
-    session.draws.push_back(value);
+static bool publish_imagery(terra_context* context, terra_imagery_session& session, const terra::frame::imagery_cut& cut) {
+  if (session.snapshot != cut.draws) {
+    if (session.draw_revision == std::numeric_limits<std::uint64_t>::max())
+      return false;
+    std::vector<terra_imagery_draw_v3> next;
+    next.reserve(cut.draws->size());
+    for (const auto& draw : *cut.draws) {
+      terra_imagery_draw_v3 value{};
+      value.struct_size = sizeof(value);
+      value.draw_index = draw.draw_index;
+      value.texture.level = draw.tile.level;
+      value.texture.root = draw.tile.root(context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL);
+      value.texture.row = draw.tile.row;
+      value.texture.column = draw.tile.column;
+      value.pixel_error = draw.pixel_error;
+      next.push_back(value);
+    }
+    session.draws = std::move(next);
+    session.snapshot = cut.draws;
+    ++session.draw_revision;
   }
   auto& quality = session.quality;
-  quality = terra_imagery_quality_v3{};
+  quality = terra_imagery_quality_v4{};
   quality.struct_size = sizeof(quality);
   quality.api_version = TERRA_C_API_VERSION;
   quality.requested_pixel_error = cut.requested_pixel_error;
   quality.feasible_pixel_error = cut.feasible_pixel_error;
   quality.maximum_pixel_error = cut.maximum_pixel_error;
   quality.selected_texture_count = cut.selected_texture_count;
-  quality.draw_count = cut.draws.size();
+  quality.draw_count = cut.draws->size();
+  quality.draw_revision = session.draw_revision;
   quality.cached_node_count = cut.cached_node_count;
   quality.limit_flags = (cut.limited_by_texture_budget ? 1U : 0U) |
       (cut.limited_by_draw_budget ? 2U : 0U) | (cut.limited_by_level ? 4U : 0U) |
       (!std::isfinite(cut.maximum_pixel_error) ? 8U : 0U) |
       (cut.limited_by_partition_budget ? 16U : 0U) | (!cut.decisions_complete ? 32U : 0U) |
       (cut.rebuilding ? 64U : 0U);
+  return true;
 }
 
 static terra_status plan_imagery_internal(terra_context* context, std::uint32_t session_id,
@@ -2650,7 +2662,8 @@ static terra_status plan_imagery_internal(terra_context* context, std::uint32_t 
     }
     const auto cut = session->controller.plan(std::move(input), budget);
     if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery cut cannot satisfy its base budget");
-    publish_imagery(context, *session, cut);
+    if (!publish_imagery(context, *session, cut))
+      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "imagery draw revision exhausted");
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected imagery planning error")
@@ -2685,7 +2698,8 @@ terra_status terra_step_imagery(terra_context* context, std::uint32_t session_id
   TERRA_C_API_TRY {
     const auto cut = session->controller.update_step(maximum_changes, maximum_priorities, maximum_milliseconds);
     if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery initialization or continuation is invalid");
-    publish_imagery(context, *session, cut);
+    if (!publish_imagery(context, *session, cut))
+      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "imagery draw revision exhausted");
     *complete = cut.decisions_complete ? 1U : 0U;
     return succeed(context);
   }
@@ -2721,7 +2735,7 @@ terra_status terra_get_imagery_draws(const terra_context* context, std::uint32_t
   return copy_vector(context, &session->draws, draws, capacity, count);
 }
 
-terra_status terra_get_imagery_quality(const terra_context* context, std::uint32_t session_id, terra_imagery_quality_v3* quality) {
+terra_status terra_get_imagery_quality(const terra_context* context, std::uint32_t session_id, terra_imagery_quality_v4* quality) {
   if (context == nullptr || !valid_input(quality)) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery quality");
   const auto* session = read_imagery_session(context, session_id);
   if (!session) return fail(context, TERRA_STATUS_INVALID_STATE, "stale imagery session");

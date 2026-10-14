@@ -72,7 +72,9 @@ struct imagery_cut {
   double maximum_pixel_error = 0.0;
   std::size_t selected_texture_count = 0U;
   std::size_t cached_node_count = 0U;
-  std::vector<imagery_draw> draws;
+  // Immutable output; unchanged cuts share identity across progress updates.
+  // A retained snapshot remains valid after begin, clear or owner destruction.
+  std::shared_ptr<const std::vector<imagery_draw>> draws;
 };
 
 // Terrain fragments contribute measurements to one spatial imagery cut.

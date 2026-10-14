@@ -4,6 +4,7 @@ const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const loader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const {PartitionFitCache} = require('../../sdk/js/terrain/partition_fit_cache')
 const { surfaceIds, selectReplacementGroups } = require('../../sdk/js/terrain/surface_replacement')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { holdMeshes, ownMeshWork } = require('../../sdk/js/resources/mesh_ownership')
@@ -64,6 +65,7 @@ class TerrainWorkerHost {
     this.measurementHistory = new SurfaceMeasurementCache()
     this.publishedMeasurements = new Map()
     this.partitionJobs = new Map()
+    this.partitionFitCache = new PartitionFitCache()
   }
 
   observeView(message) {
@@ -638,7 +640,7 @@ class TerrainWorkerHost {
       }
       if (!this.partitionFit) {
         this.partitionFit = { signature: admission, plan: plan,
-          work: ownMeshWork(surfacePlan.fitPartitionSteps(plan, imagery,
+          work: ownMeshWork(this.partitionFitCache.fit(plan, imagery,
             modelFor), resources.values()) }
         // A candidate is not request demand until its complete UV footprint has
         // been priced. Publishing here starts I/O for a cut this same fit may
@@ -739,6 +741,7 @@ class TerrainWorkerHost {
     if (this.partitionFit) this.partitionFit.work.return()
     this.measurementJob = null
     this.partitionFit = null
+    this.partitionFitCache.clear()
     this.planSequence = null
     this.planningSignature = null
     this.lastImageryPlan = null

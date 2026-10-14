@@ -128,9 +128,9 @@ class TerraAbi {
   }
 
   readImageryLayout() {
-    const sizes = { options: 48, surface: 48, region: 168, hull_point: 16, draw: 32, quality: 48 }
+    const sizes = { options: 48, surface: 48, region: 168, hull_point: 16, draw: 32, quality: 56 }
     Object.keys(sizes).forEach(name => invariant(
-      this.module.call(`terra_sizeof_imagery_${name}_v${name === 'options' ? 4 : 3}`) === sizes[name],
+      this.module.call(`terra_sizeof_imagery_${name}_v${name === 'options' || name === 'quality' ? 4 : 3}`) === sizes[name],
       `Unsupported Terra imagery ${name} layout`))
     return sizes
   }

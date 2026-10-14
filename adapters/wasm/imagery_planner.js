@@ -37,7 +37,7 @@ class ImageryPlanner {
     if (this.closed) return
     this.closed = true
     this.cancelTasks()
-    this.input = this.adapter = null
+    this.input = this.adapter = this.output = null
     this.abi.imageryPlanners.delete(this)
   }
 
@@ -81,7 +81,7 @@ class ImageryPlanner {
       invariant(this.input && signature === this.signature, 'Imagery continuation has no matching input')
       return this.continuePlan(this.input.draws, this.input.options)
     }
-    this.input = null
+    this.input = this.output = null
     this.adapter = new ImageryAdapter(descriptor)
     if (this.signature !== signature || value.resetHistory) {
       this.call('terra_reset_imagery')
@@ -181,56 +181,74 @@ class ImageryPlanner {
   }
 
   readPlan(draws, value) {
-    const qualityPointer = this.abi.alloc(48)
+    const qualityPointer = this.abi.alloc(56)
     try {
-      const buffer = this.abi.copyVector('terra_get_imagery_draws', 32, [this.id])
-      const output = new DataView(buffer), result = []
-      const selectedLevels = []
-      for (let offset = 0; offset < buffer.byteLength; offset += 32) {
-        const source = draws[output.getUint32(offset + 4, true)]
-        invariant(source, 'Core imagery returned an invalid draw index')
-        const node = { level: output.getUint32(offset + 8, true), root: output.getInt32(offset + 12, true),
-          row: output.getInt32(offset + 16, true), column: output.getInt32(offset + 20, true) }
-        const nodeError = output.getFloat64(offset + 24, true)
-        const coarseRoot = node.level === 0 && this.adapter.levelOffset > 0 &&
-          this.adapter.source.maximum_level >= this.adapter.levelOffset &&
-          nodeError * Math.pow(2, this.adapter.levelOffset) <= (value.targetPixelError || 1.25)
-        const binding = this.adapter.bind(node, coarseRoot ? 0 : undefined)
-        const tile = binding.resource
-        const t = textureCellTransform(source.texture, tile)
-        const error = nodeError * this.adapter.tileSize / binding.effectivePixels
-        selectedLevels.push(tile.level)
-        result.push(Object.assign({}, source, { texture: tile, textureNode: node, binding, sourceTexture: source.texture,
-          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
-          imageryClipCell: tile.level > source.texture.level, imageryCoverageDraw: false,
-          imageryPixelError: error, imageryPriority: error, imageryDesiredLevel: tile.level }))
-      }
       let view = this.abi.module.refreshMemory().dataView
-      view.setUint32(qualityPointer, 48, true)
+      view.setUint32(qualityPointer, 56, true)
       requireStatus(this.abi.module.call('terra_get_imagery_quality', this.abi.context, this.id, qualityPointer), 'terra_get_imagery_quality')
       view = this.abi.module.refreshMemory().dataView
+      // Copy scalars before draw readback can allocate or grow Wasm memory.
       const requested = view.getFloat64(qualityPointer + 8, true)
-      const maximum = result.reduce((m, draw) => Math.max(m, draw.imageryPixelError), 0)
-      const feasible = Math.max(requested, maximum)
-      const textureCount = new Set(result.map(draw => `${draw.texture.level}/${draw.texture.row}/${draw.texture.column}`)).size
-      invariant(textureCount === view.getUint32(qualityPointer + 32, true),
-        'Core and source adapter disagree about physical imagery resources')
+      const textureCount = view.getUint32(qualityPointer + 32, true)
+      const drawCount = view.getUint32(qualityPointer + 36, true)
+      const cachedNodeCount = view.getUint32(qualityPointer + 40, true)
       const flags = view.getUint32(qualityPointer + 44, true)
-      result.forEach(draw => { draw.imageryCapacityCoarsened = !!(flags & 19) && draw.imageryPixelError > requested })
-      return { draws: result, coverageDraws: [], levels: new Set(), quality: {
-        targetPixelError: requested, feasiblePixelError: feasible, measuredMaxPixelError: maximum,
-        sourceDrawCount: this.sourceDrawCount, renderedDrawCount: result.length, desiredDrawCount: result.length,
-        selectedTextureCount: textureCount, desiredTextureCount: textureCount,
+      const revision = `${view.getUint32(qualityPointer + 52, true)}:${view.getUint32(qualityPointer + 48, true)}`
+      if (!this.output || this.output.revision !== revision || this.output.requested !== requested) {
+        const buffer = this.abi.copyVector('terra_get_imagery_draws', 32, [this.id])
+        const output = new DataView(buffer), result = []
+        const selectedLevels = []
+        for (let offset = 0; offset < buffer.byteLength; offset += 32) {
+          const source = draws[output.getUint32(offset + 4, true)]
+          invariant(source, 'Core imagery returned an invalid draw index')
+          const node = { level: output.getUint32(offset + 8, true), root: output.getInt32(offset + 12, true),
+            row: output.getInt32(offset + 16, true), column: output.getInt32(offset + 20, true) }
+          const nodeError = output.getFloat64(offset + 24, true)
+          const coarseRoot = node.level === 0 && this.adapter.levelOffset > 0 &&
+            this.adapter.source.maximum_level >= this.adapter.levelOffset &&
+            nodeError * Math.pow(2, this.adapter.levelOffset) <= (value.targetPixelError || 1.25)
+          const binding = this.adapter.bind(node, coarseRoot ? 0 : undefined)
+          const tile = binding.resource
+          const t = textureCellTransform(source.texture, tile)
+          const error = nodeError * this.adapter.tileSize / binding.effectivePixels
+          selectedLevels.push(tile.level)
+          result.push(Object.assign({}, source, { texture: tile, textureNode: node, binding, sourceTexture: source.texture,
+            imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
+            imageryClipCell: tile.level > source.texture.level, imageryCoverageDraw: false,
+            imageryPixelError: error, imageryPriority: error, imageryDesiredLevel: tile.level,
+            imageryCapacityCoarsened: !!(flags & 19) && error > requested }))
+        }
+        const textureCount = new Set(result.map(draw => `${draw.texture.level}/${draw.texture.row}/${draw.texture.column}`)).size
+        this.output = {revision, draws: result, requested, capacity: !!(flags & 19), metrics: {
+          measuredMaxPixelError: result.reduce((m, draw) => Math.max(m, draw.imageryPixelError), 0),
+          renderedDrawCount: result.length, desiredDrawCount: result.length,
+          selectedTextureCount: textureCount, desiredTextureCount: textureCount,
+          selectedLevelMinimum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.min(a, b)) : null,
+          selectedLevelMaximum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.max(a, b)) : null,
+          clippedDrawCount: result.filter(draw => draw.imageryClipCell).length,
+          coarsenedDrawCount: result.filter(draw => draw.texture.level < draw.sourceTexture.level).length
+        }}
+      }
+      const snapshot = this.output, capacity = !!(flags & 19), metrics = snapshot.metrics
+      invariant(metrics.selectedTextureCount === textureCount && snapshot.draws.length === drawCount,
+        'Core and source adapter disagree about physical imagery resources')
+      if (snapshot.capacity !== capacity) {
+        // Previously returned plans own their rows. A changed diagnostic must
+        // not mutate a snapshot retained by another stage of the pipeline.
+        snapshot.draws = snapshot.draws.map(draw => ({...draw,
+          imageryCapacityCoarsened: capacity && draw.imageryPixelError > requested}))
+        snapshot.capacity = capacity
+      }
+      return { draws: snapshot.draws, coverageDraws: [], levels: new Set(), quality: {
+        ...metrics, targetPixelError: requested,
+        feasiblePixelError: Math.max(requested, metrics.measuredMaxPixelError),
+        sourceDrawCount: this.sourceDrawCount,
         maximumTextureCount: value.maximumTextures || 214, desiredTextureCountIsUpperBound: false,
-        selectedLevelMinimum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.min(a, b)) : null,
-        selectedLevelMaximum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.max(a, b)) : null,
-        clippedDrawCount: result.filter(draw => draw.imageryClipCell).length,
-        coarsenedDrawCount: result.filter(draw => draw.texture.level < draw.sourceTexture.level).length,
-        coverageDrawCount: 0, coverageGuaranteed: true, limitedByBudget: !!(flags & 19),
+        coverageDrawCount: 0, coverageGuaranteed: true, limitedByBudget: capacity,
         planningComplete: !(flags & 32), rebuilding: !!(flags & 64), limitedByPartitionBudget: !!(flags & 16),
         limitedByTextureBudget: !!(flags & 1), limitedByLevel: !!(flags & 4), limitedByProjection: !!(flags & 8),
-        meetsTarget: maximum <= requested * 1.001, spatialCut: true, planner: 'terra-core',
-        cachedNodeCount: view.getUint32(qualityPointer + 40, true)
+        meetsTarget: metrics.measuredMaxPixelError <= requested * 1.001, spatialCut: true, planner: 'terra-core',
+        cachedNodeCount
       } }
     } finally { this.abi.free(qualityPointer) }
   }
@@ -256,7 +274,7 @@ class ImageryPlanner {
     this.assertOpen()
     this.cancelTasks()
     this.call('terra_reset_imagery')
-    this.signature = null; this.input = null; this.sourceDrawCount = 0
+    this.signature = null; this.input = this.output = null; this.sourceDrawCount = 0
   }
 
 }

@@ -205,7 +205,7 @@ void verify_imagery_readback(terra_context* context) {
   std::uint32_t complete = 1U;
   require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
                  "continue imagery normalization");
-  terra_imagery_quality_v3 quality{};
+  terra_imagery_quality_v4 quality{};
   quality.struct_size = sizeof(quality);
   require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read pending imagery quality");
   std::size_t count = 1U;
@@ -215,6 +215,8 @@ void verify_imagery_readback(terra_context* context) {
   // A candidate may initialize, accept, reset and close while the displayed
   // session is halfway through normalization. Its partial result must not move.
   const auto held = quality;
+  require(terra_sizeof_imagery_quality_v4() == 56U && held.draw_revision > 0U,
+          "immutable imagery output has no ABI identity");
   auto next_surface = surface; next_surface.region_count = 1U;
   auto next_region = region; next_region.pixels_per_uv = 512.0;
   require_status(terra_plan_imagery(context, candidate, &options, &next_surface, 1U, &next_region, 1U, nullptr, 0U),
@@ -236,10 +238,20 @@ void verify_imagery_readback(terra_context* context) {
   for (unsigned round = 0U; !complete && round < 1024U; ++round) {
     require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
                    "finish imagery normalization");
+    require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read continued identity");
+    if (!quality.draw_count) require(quality.draw_revision == held.draw_revision,
+        "normalization republished unchanged output");
   }
   require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read initialized imagery quality");
   require(complete && !(quality.limit_flags & 96U) && quality.maximum_pixel_error == 0.25,
           "deferred initialization borrowed changed caller input or failed to finish");
+  require(quality.draw_revision > held.draw_revision, "new cut retained the empty output revision");
+  const auto completed_revision = quality.draw_revision;
+  require_status(terra_reset_imagery(context, session), TERRA_STATUS_OK, "reset output identity");
+  require_status(terra_plan_imagery(context, session, &options, &next_surface, 1U, &region, 1U, nullptr, 0U),
+      TERRA_STATUS_OK, "replace reset output");
+  require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read reset identity");
+  require(quality.draw_revision > completed_revision, "reset reused a published output revision");
   require_status(terra_close_imagery(context, candidate), TERRA_STATUS_OK, "close candidate session");
   require_status(terra_close_imagery(context, session), TERRA_STATUS_OK, "close displayed session");
 }

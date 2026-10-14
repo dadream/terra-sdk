@@ -1,5 +1,41 @@
 # Terra SDK Release Guide
 
+## Immutable imagery output snapshots (ABI34, 2026-10-15)
+
+Native continuation shares immutable draw content until the cut or input changes.
+C conversion, Wasm readback/source binding and Worker partition pricing reuse that
+identity, while progress and quality remain current. The56-byte
+`terra_imagery_quality_v4` adds a64-bit session-local draw revision at offset48;
+reset never reuses it. All in-repository callers require ABI34 with no legacy
+quality wrapper. Worker33, runtime budgets, precision and deadlines are unchanged.
+
+Retained snapshots survive input replacement/reset/destruction. Capacity flag
+changes copy adapted rows, preserving earlier plans. Partition reuse requires the
+same immutable input and admission options; cancelled work cannot replace a
+completed price. This removes redundant continuation work, not changed-output
+allocation, all pipeline long tasks or runtime successor joint admission.
+Metadata budgeting and industrial provider/device acceptance remain open.
+Package512KiB is advisory. Evidence is under
+`viewer_verify_output/imagery_output_snapshot_20261015/`; deployment is local18766.
+
+Final CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/minified contracts, full release, Web282/282 and planar26/26 pass with zero
+compiler warnings. Dense Wasm input takes642 continuations with only3 draw reads
+and638 snapshot reuses; two further reads follow reset/new input. Final results
+match synchronous planning, including fresh completion/capacity flags. Native
+unchanged large cuts allocate no new output; retained output outlives its owner.
+
+The158.555s software-GL replay reaches1.25px at all six imagery endpoints with
+zero sampled blanks/missing regions. Normal/fault oblique preparation is
+21.209/14.587s and settlement5.555/8.947s; terrain error0.006020/0.006546 exceeds
+0.001860. Prior preparation17.042/20.708s and settlement5.418/12.906s show mixed
+changes. This proves reuse correctness, not industrial latency or a causal overall
+speedup. Core789,119B remains advisory; Wasm325,212B has SHA-256
+`803afb1455f06d2e06632ef4f6fd956443ec8d1fd9c25038df2037b8f854a772`.
+Early failures (disabled Wasm exceptions, stale ABI assertions and the moved
+partition instrumentation entry) are preserved separately and corrected without
+relaxing budgets, precision or scenario deadlines.
+
 ## Cooperative native imagery child measurement (2026-10-15)
 
 A native imagery priority previously scanned every region and hull edge associated

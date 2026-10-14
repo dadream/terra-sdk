@@ -31,7 +31,7 @@ terra::frame::imagery_surface surface(std::uint32_t index) {
 
 std::set<std::string> tiles(const terra::frame::imagery_cut& cut) {
   std::set<std::string> result;
-  for (const auto& draw : cut.draws) result.insert(std::to_string(draw.tile.level) + "/" +
+  for (const auto& draw : *cut.draws) result.insert(std::to_string(draw.tile.level) + "/" +
       std::to_string(draw.tile.row) + "/" + std::to_string(draw.tile.column));
   return result;
 }
@@ -59,7 +59,7 @@ void verify_snapshot_ownership() {
               "begin duplicated the transferred measurement snapshot");
       if (!cancel) {
         auto cut = controller.update_step(1U, 1U, 0.0);
-        require(cut.complete && cut.rebuilding && !cut.decisions_complete && cut.draws.empty(),
+        require(cut.complete && cut.rebuilding && !cut.decisions_complete && cut.draws->empty(),
                 "large input normalization escaped the initialization work budget");
         std::size_t rounds = 1U;
         while (!cut.decisions_complete) {
@@ -67,8 +67,8 @@ void verify_snapshot_ownership() {
                   "input initialization exceeded its work allowance or failed to converge");
           cut = controller.update_step(1U, 1U, 0.0);
         }
-        require(cut.complete && cut.decisions_complete && cut.draws.size() == 1U &&
-                    cut.draws.front().draw_index == 7U && cut.maximum_pixel_error == 16.0,
+        require(cut.complete && cut.decisions_complete && cut.draws->size() == 1U &&
+                    cut.draws->front().draw_index == 7U && cut.maximum_pixel_error == 16.0,
                 "transferred snapshot changed the imagery cut");
       }
     }
@@ -92,6 +92,31 @@ void verify_snapshot_ownership() {
           "snapshot replacement retained the previous measurement");
 }
 
+void verify_output_lifetime() {
+  terra::frame::imagery_cut held;
+  {
+    terra::frame::imagery_controller controller;
+    terra::frame::imagery_budget budget;
+    budget.maximum_texture_count = budget.maximum_draw_count = 4096U;
+    held = controller.plan({surface(3U)}, budget);
+    require(held.draws->size() >= 256U, "output lifetime fixture did not create a large cut");
+    test_allocations::allocations = 0U;
+    test_allocations::measuring = true;
+    const auto repeated = controller.update_step(0U, 0U, 0.0);
+    test_allocations::measuring = false;
+    require(repeated.draws == held.draws && test_allocations::allocations == 0U,
+            "unchanged large output allocated another draw list");
+    controller.clear();
+    auto distant = surface(42U); distant.regions.front().pixels_per_uv = 64.0;
+    const auto next = controller.plan({distant}, budget);
+    require(next.draws != held.draws && next.draws->size() == 1U,
+            "reset reused a stale draw snapshot");
+  }
+  require(held.draws->size() >= 256U && held.draws->front().draw_index == 3U &&
+              held.draws->front().pixel_error == 1.0,
+          "output snapshot borrowed the destroyed controller");
+}
+
 void verify_initialization_replacement() {
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
@@ -104,11 +129,11 @@ void verify_initialization_replacement() {
     require(controller.begin({large}, budget), "large replacement input was rejected");
     for (unsigned i = 0; i < steps; ++i) {
       const auto partial = controller.update_step(1U, 1U, 0.0);
-      require(partial.rebuilding && partial.draws.empty(), "incomplete roots escaped initialization");
+      require(partial.rebuilding && partial.draws->empty(), "incomplete roots escaped initialization");
     }
     const auto cut = controller.plan({replacement}, budget);
-    require(cut.decisions_complete && cut.draws.size() == 1U &&
-                cut.draws.front().draw_index == 2U && cut.maximum_pixel_error == 0.25,
+    require(cut.decisions_complete && cut.draws->size() == 1U &&
+                cut.draws->front().draw_index == 2U && cut.maximum_pixel_error == 0.25,
             "replacement resumed obsolete initialization work");
   }
   // A cheap root estimate cannot grant source capacity before normalization.
@@ -156,6 +181,7 @@ void verify_child_measurement_slices() {
               "dense root initialization failed");
     } while (cut.rebuilding);
     const auto root_tiles = tiles(cut);
+    const auto root_output = cut.draws;
     require(root_tiles.size() == 1U && !cut.decisions_complete, "dense fixture has no pending refinement");
     unsigned slices = 0U, changes = 0U;
     do {
@@ -163,6 +189,8 @@ void verify_child_measurement_slices() {
       require(cut.complete && !cut.rebuilding && cut.priority_update_count <= 1U && cut.change_count <= 1U,
               "child measurement violated its work allowance");
       changes += cut.change_count;
+      require(cut.change_count ? cut.draws != root_output : cut.draws == root_output,
+              "measurement progress rebuilt the draw snapshot or changed cut retained old identity");
       if (!cut.change_count) require(tiles(cut) == root_tiles && !cut.decisions_complete &&
           cut.pending_refinement_count > 0U, "incomplete children replaced the parent or lost their queue entry");
       require(++slices < 1024U, "child measurement did not converge");
@@ -171,7 +199,9 @@ void verify_child_measurement_slices() {
     } while (!cut.decisions_complete);
     require(slices >= 4U * region_count / 64U && changes == 1U,
             "dense child scanning escaped the per-priority work limit");
-    require(tiles(cut) == tiles(expected) && cut.draws.size() == expected.draws.size() &&
+    require(root_output->size() == 1U && root_output->front().tile.level == 0,
+            "refinement mutated a retained parent snapshot");
+    require(tiles(cut) == tiles(expected) && cut.draws->size() == expected.draws->size() &&
                 cut.maximum_pixel_error == expected.maximum_pixel_error &&
                 cut.limited_by_level == expected.limited_by_level,
             "sliced children changed the independent compact-domain result");
@@ -204,7 +234,7 @@ void verify_child_measurement_slices() {
       require(controller.begin({distant}, budget), "view replacement rejected a partial child job");
       cut = controller.update_step(1U, 1U, 0.0);
       cut = controller.update_step(1U, 1U, 0.0);
-      require(cut.decisions_complete && cut.draws.size() == 1U && cut.draws.front().draw_index == 42U &&
+      require(cut.decisions_complete && cut.draws->size() == 1U && cut.draws->front().draw_index == 42U &&
                   cut.maximum_pixel_error == 0.25, "view replacement resumed stale child work");
       require(tiles(controller.plan({small}, budget)) == tiles(expected), "replaced child work poisoned later refinement");
     }
@@ -272,7 +302,7 @@ void verify_target_priority(bool constrain_draws) {
     cut = controller.update_step(1U, 1U, 0.0);
     require(cut.complete && cut.change_count <= 1U && cut.priority_update_count <= 1U &&
                 cut.selected_texture_count <= budget.maximum_texture_count &&
-                cut.draws.size() <= budget.maximum_draw_count,
+                cut.draws->size() <= budget.maximum_draw_count,
             "target-priority replacement exceeded a bounded work or capacity limit");
     require(++rounds < 128U, "target-priority replacement did not converge");
   } while (!cut.decisions_complete);
@@ -281,7 +311,7 @@ void verify_target_priority(bool constrain_draws) {
               !cut.limited_by_draw_budget,
           "retained sub-target detail blocked a feasible requested-quality cut");
   std::size_t quiet_count = 0U;
-  for (const auto& draw : cut.draws) if (draw.draw_index == 0U) ++quiet_count;
+  for (const auto& draw : *cut.draws) if (draw.draw_index == 0U) ++quiet_count;
   require(quiet_count == 1U, "replacement did not release the redundant fine region");
   const auto admitted = tiles(cut);
   for (double error : {1.21, 1.24, 1.2}) {
@@ -332,7 +362,7 @@ void verify_impossible_exchange(bool constrain_draws) {
       require(cut.complete && cut.change_count == 0U && cut.priority_update_count <= 1U,
               "an infeasible exchange changed the retained cut");
       require(++rounds < 64U, "infeasible exchange did not finish pricing");
-      if (!cut.rebuilding) require(std::count_if(cut.draws.begin(), cut.draws.end(),
+      if (!cut.rebuilding) require(std::count_if(cut.draws->begin(), cut.draws->end(),
           [](const terra::frame::imagery_draw& draw) { return draw.draw_index == 0U; }) ==
           (constrain_draws ? 4 : 2), "an infeasible exchange published a coarsened donor");
     } while (!cut.decisions_complete);
@@ -353,7 +383,7 @@ void verify_nested_exchange(int cancel_after, bool shared_images) {
   };
   auto quiet = surface(0U), urgent = surface(1U);
   quiet.regions[0].pixels_per_uv = 2.6 * 256.0;
-  require(controller.plan({quiet}, budget).draws.size() == 16U,
+  require(controller.plan({quiet}, budget).draws->size() == 16U,
           "nested-exchange fixture did not retain two levels");
   quiet.regions[0].pixels_per_uv = 2.4 * 256.0;
   urgent.source.column = 1;
@@ -368,11 +398,11 @@ void verify_nested_exchange(int cancel_after, bool shared_images) {
     cut = controller.update_step(1U, 1U, 0.0);
     changes += cut.change_count;
     require(cut.complete && cut.change_count <= 1U && cut.priority_update_count <= 1U &&
-                cut.draws.size() <= budget.maximum_draw_count,
+                cut.draws->size() <= budget.maximum_draw_count,
             "nested exchange exceeded bounded work or capacity");
     require(++rounds < 256U, "nested exchange did not converge");
     if (cut.rebuilding) hidden_changes += cut.change_count;
-    else if (changes) require(std::count_if(cut.draws.begin(), cut.draws.end(),
+    else if (changes) require(std::count_if(cut.draws->begin(), cut.draws->end(),
         [](const terra::frame::imagery_draw& draw) { return draw.draw_index == 0U; }) == 1,
         "nested exchange published a donor-only intermediate cut");
     if (cancel_after >= 0 && changes == static_cast<std::size_t>(cancel_after) &&
@@ -384,8 +414,8 @@ void verify_nested_exchange(int cancel_after, bool shared_images) {
       cut = controller.update_step(1U, 1U, 0.0);
       for (unsigned i = 0U; !cut.decisions_complete && i < 64U; ++i)
         cut = controller.update_step(1U, 1U, 0.0);
-      require(cut.complete && cut.decisions_complete && cut.draws.size() == 1U &&
-                  cut.draws.front().draw_index == 0U && cut.maximum_pixel_error == 0.5,
+      require(cut.complete && cut.decisions_complete && cut.draws->size() == 1U &&
+                  cut.draws->front().draw_index == 0U && cut.maximum_pixel_error == 0.5,
               "cancelled exchange leaked old demand into the new view");
       cancelled = true;
       break;
@@ -399,11 +429,11 @@ void verify_nested_exchange(int cancel_after, bool shared_images) {
   } while (!cut.decisions_complete);
   if (cancel_after >= 0) require(cancelled, "cancellation did not exercise a pending exchange");
   else {
-    require(changes == 6U && hidden_changes == 5U && cut.draws.size() == 21U &&
+    require(changes == 6U && hidden_changes == 5U && cut.draws->size() == 21U &&
                 cut.maximum_pixel_error == 4.0 && cut.limited_by_draw_budget,
             "nested exchange did not replace five donors with one urgent split");
     std::set<std::string> physical;
-    for (const auto& draw : cut.draws) physical.insert(shared_images ?
+    for (const auto& draw : *cut.draws) physical.insert(shared_images ?
         budget.resource_key(draw.tile, draw.pixel_error) : std::to_string(draw.tile.level) + "/" +
             std::to_string(draw.tile.row) + "/" + std::to_string(draw.tile.column));
     require(cut.selected_texture_count == physical.size(), "exchange lost shared physical resource counts");
@@ -442,7 +472,7 @@ void verify_shared_exchange() {
             "shared exchange exceeded its physical-image budget");
     if (changes == 1U) require(cut.rebuilding, "shared exchange published only its donor");
   } while (!cut.decisions_complete);
-  require(changes == 2U && cut.draws.size() == 6U && cut.selected_texture_count == 5U &&
+  require(changes == 2U && cut.draws->size() == 6U && cut.selected_texture_count == 5U &&
               cut.maximum_pixel_error <= budget.requested_pixel_error,
           "exchange failed to retain an image shared by donor, target and another root");
 }
@@ -476,9 +506,9 @@ void verify_projective_snapshot() {
       cut = controller.update_step(2U, 3U, 0.0);
       require(++rounds < 2048U, "projective snapshot did not converge");
     } while (!cut.decisions_complete);
-    require(cut.complete && !cut.draws.empty(), "projective snapshot lost coverage");
+    require(cut.complete && !cut.draws->empty(), "projective snapshot lost coverage");
     double maximum = 0.0;
-    for (const auto& draw : cut.draws) {
+    for (const auto& draw : *cut.draws) {
       const double scale = std::ldexp(1.0, draw.tile.level - value.source.level);
       const double u = draw.tile.column / scale - value.source.column;
       const double v = draw.tile.row / scale - value.source.row;
@@ -503,6 +533,7 @@ void verify_projective_snapshot() {
 
 int main() {
   verify_snapshot_ownership();
+  verify_output_lifetime();
   verify_initialization_replacement();
   verify_child_measurement_slices();
   verify_projective_snapshot();
@@ -549,12 +580,12 @@ int main() {
           "capacity must admit local refinement without resetting the original demand");
   require(limited.requested_pixel_error == 1.0 && limited.pending_refinement_count > 0U,
           "unmet original demand was discarded");
-  require(limited.draws.front().tile.level >= 3, "capacity pressure reset the cut to roots");
+  require(limited.draws->front().tile.level >= 3, "capacity pressure reset the cut to roots");
   budget.maximum_texture_count = 512U;
   budget.maximum_draw_count = 32U;
   const auto draw_limited = controller.plan({whole}, budget);
   require(draw_limited.complete && draw_limited.limited_by_draw_budget &&
-              draw_limited.draws.size() == 31U && draw_limited.feasible_pixel_error == 4.0,
+              draw_limited.draws->size() == 31U && draw_limited.feasible_pixel_error == 4.0,
           "draw budget did not constrain the feasible texture error");
   budget.maximum_draw_count = 1024U;
   auto unbounded = whole;
@@ -598,7 +629,7 @@ int main() {
   urgent.source.column = 1;
   const auto reallocated = controller.plan({quiet, urgent}, budget);
   std::size_t quiet_count = 0U, urgent_count = 0U;
-  for (const auto& draw : reallocated.draws) {
+  for (const auto& draw : *reallocated.draws) {
     if (draw.draw_index == 0U) ++quiet_count;
     else ++urgent_count;
   }
@@ -657,7 +688,7 @@ int main() {
           "a zoom reversal resurrected stale splits or lost fine demand");
   std::vector<terra::imagery::node_key> accepted;
   accepted.emplace_back(3, 0, 0);
-  for (const auto& draw : retained.draws) {
+  for (const auto& draw : *retained.draws) {
     if (draw.tile.row < 2 && draw.tile.column < 2) continue;
     accepted.push_back(draw.tile);
   }
@@ -684,7 +715,7 @@ int main() {
     return std::to_string(node.level) + "/" + std::to_string(node.row) + "/" + std::to_string(node.column);
   };
   const auto shared = controller.plan(roots, budget);
-  require(shared.complete && shared.draws.size() == 8U && shared.selected_texture_count == 2U,
+  require(shared.complete && shared.draws->size() == 8U && shared.selected_texture_count == 2U,
           "shared source images were budgeted as eight independent internal roots");
   budget.requested_pixel_error = -1.0;
   require(!controller.plan({whole}, budget).complete, "invalid imagery budget was accepted");

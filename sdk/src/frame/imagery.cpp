@@ -207,6 +207,53 @@ struct imagery_controller::implementation {
   std::uint64_t admission_revision = 0U;
   std::map<std::string, double> partition_blocked;
   std::string prune_position;
+  enum class output_kind { none, empty, roots, leaves };
+  output_kind output_type = output_kind::none;
+  std::uint64_t leaf_revision = 0U, output_leaf_revision = 0U;
+  std::shared_ptr<const std::vector<imagery_draw>> output;
+  std::vector<node*> output_nodes;
+  double output_error = 0.0;
+  std::size_t output_textures = 0U;
+  bool output_level_limited = false;
+
+  void read_output(imagery_cut& result, output_kind kind) {
+    if (output_type != kind || (kind == output_kind::leaves && output_leaf_revision != leaf_revision)) {
+      std::vector<node*> visible;
+      if (kind == output_kind::roots) visible = roots;
+      else if (kind == output_kind::leaves) {
+        visible.reserve(leaves.size());
+        for (const auto& leaf : leaves) visible.push_back(leaf.second);
+      }
+      auto next = std::make_shared<std::vector<imagery_draw>>();
+      std::size_t count = 0U;
+      for (const auto* value : visible) count += value->refs.size();
+      next->reserve(count);
+      double error = 0.0;
+      bool level_limited = false;
+      std::set<std::string> selected;
+      for (const auto* value : visible) {
+        error = std::max(error, value->error);
+        level_limited = level_limited || (value->error > budget.requested_pixel_error &&
+          std::isfinite(value->error) && value->tile.level >= static_cast<int>(budget.maximum_level));
+        selected.insert(value->resource);
+        for (const auto& ref : value->refs) {
+          imagery_draw draw;
+          draw.draw_index = surfaces[ref.surface].draw_index;
+          draw.tile = value->tile;
+          draw.pixel_error = value->error;
+          next->push_back(draw);
+        }
+      }
+      // Commit identity and summaries together, only after allocation succeeds.
+      output = std::move(next); output_nodes = std::move(visible);
+      output_error = error; output_textures = selected.size(); output_level_limited = level_limited;
+      output_type = kind; output_leaf_revision = leaf_revision;
+    }
+    result.draws = output;
+    result.maximum_pixel_error = output_error;
+    result.selected_texture_count = output_textures;
+    result.limited_by_level = output_level_limited;
+  }
 
   // The owned measurement snapshot stores the error over each complete region.
   // Ancestors containing that region need no repeated projective clipping.
@@ -219,12 +266,14 @@ struct imagery_controller::implementation {
   }
 
   void add_leaf(node& value) {
+    ++leaf_revision;
     leaves[tile_key(value.tile)] = &value;
     ++resources[value.resource];
     draws += value.refs.size();
   }
 
   void remove_leaf(node& value) {
+    ++leaf_revision;
     leaves.erase(tile_key(value.tile));
     const auto found = resources.find(value.resource);
     if (found != resources.end() && --found->second == 0U) resources.erase(found);
@@ -353,6 +402,8 @@ struct imagery_controller::implementation {
     child_work.reset();
     valid = false;
     binding_failed = false;
+    output_type = output_kind::none;
+    output.reset(); output_nodes.clear();
     const auto& surfaces = this->surfaces;
     const auto& budget = limits;
     imagery_cut result;
@@ -592,6 +643,7 @@ struct imagery_controller::implementation {
     }
     if (!valid) return imagery_cut();
     if (!initializing_roots.empty()) {
+      read_output(result, output_kind::empty);
       result.complete = true;
       result.rebuilding = true;
       result.maximum_pixel_error = result.feasible_pixel_error = std::numeric_limits<double>::infinity();
@@ -629,6 +681,7 @@ struct imagery_controller::implementation {
     if (measuring_cut && measuring.empty()) {
       measuring_cut = false;
       leaves.swap(measured_leaves);
+      ++leaf_revision;
       measured_leaves.clear();
       splits.swap(measured_splits);
       measured_splits.clear();
@@ -693,15 +746,13 @@ struct imagery_controller::implementation {
     result.change_count = changes;
     result.priority_update_count = priorities;
     result.pending_refinement_count = restoring.size() + refining.size();
-    std::vector<node*> visible;
-    if (rebuilding) visible.assign(roots.begin(), roots.end());
-    else for (const auto& leaf : leaves) visible.push_back(leaf.second);
-    for (auto* current : visible) {
+    read_output(result, rebuilding ? output_kind::roots : output_kind::leaves);
+    // Progress changes independently of output identity. Only a completed cut
+    // needs the refusal diagnostics; continuation never rescans every draw.
+    if (result.decisions_complete) for (auto* current : output_nodes) {
       const node& value = *current;
-      result.maximum_pixel_error = std::max(result.maximum_pixel_error, value.error);
       if (value.error > budget.requested_pixel_error && std::isfinite(value.error)) {
-        if (value.tile.level >= static_cast<int>(budget.maximum_level)) result.limited_by_level = true;
-        else if (result.decisions_complete) {
+        if (value.tile.level < static_cast<int>(budget.maximum_level)) {
           // Diagnostics must never launch a synchronous child scan. A queue
           // refusal has already measured its children; a partition receipt
           // can suppress work without them and supplies its own limit proof.
@@ -717,17 +768,7 @@ struct imagery_controller::implementation {
           ++result.pending_refinement_count;
         }
       }
-      for (const auto& ref : value.refs) {
-        imagery_draw draw;
-        draw.draw_index = surfaces[ref.surface].draw_index;
-        draw.tile = value.tile;
-        draw.pixel_error = value.error;
-        result.draws.push_back(draw);
-      }
     }
-    std::set<std::string> selected_resources;
-    for (const auto* value : visible) selected_resources.insert(value->resource);
-    result.selected_texture_count = selected_resources.size();
     // Feasible error describes the admitted cut. It never replaces the demand.
     result.feasible_pixel_error = std::max(result.requested_pixel_error, result.maximum_pixel_error);
     result.complete = true;

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 33U
+#define TERRA_C_API_VERSION 34U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -336,7 +336,7 @@ typedef struct terra_imagery_draw_v3 {
   double pixel_error;
 } terra_imagery_draw_v3;
 
-typedef struct terra_imagery_quality_v3 {
+typedef struct terra_imagery_quality_v4 {
   uint32_t struct_size;
   uint32_t api_version;
   double requested_pixel_error;
@@ -348,7 +348,10 @@ typedef struct terra_imagery_quality_v3 {
   uint32_t limit_flags; /* 1: textures, 2: draws, 4: source level, 8: projection,
                            16: partition admission, 32: planning in progress,
                            64: rebuilding; root draws are not replacement demand */
-} terra_imagery_quality_v3;
+  /* Session-local immutable draw identity. Changes on new input/cut, not on
+     measurement progress. Never reused after resetting this session. */
+  uint64_t draw_revision;
+} terra_imagery_quality_v4;
 
 typedef struct terra_atmosphere_parameters_v1 {
   uint32_t struct_size;
@@ -618,7 +621,7 @@ size_t terra_sizeof_imagery_surface_v3(void);
 size_t terra_sizeof_imagery_region_v3(void);
 size_t terra_sizeof_imagery_hull_point_v3(void);
 size_t terra_sizeof_imagery_draw_v3(void);
-size_t terra_sizeof_imagery_quality_v3(void);
+size_t terra_sizeof_imagery_quality_v4(void);
 /* One displayed cut and one speculative candidate may plan independently.
  * Sessions own persistent trees, input normalization, admission history and
  * output. They share coordinate rules, not mutable planner state. Open requires
@@ -652,7 +655,7 @@ terra_status terra_step_imagery(terra_context* context, uint32_t session_id, uin
 terra_status terra_get_imagery_draws(const terra_context* context, uint32_t session_id,
     terra_imagery_draw_v3* draws, size_t capacity, size_t* count);
 terra_status terra_get_imagery_quality(const terra_context* context, uint32_t session_id,
-    terra_imagery_quality_v3* quality);
+    terra_imagery_quality_v4* quality);
 /* Empty draws update the resource epoch and resume previously denied demand.
    Nonempty draws feed a partition-admitted cut back into the persistent tree. */
 terra_status terra_accept_imagery(terra_context* context, uint32_t session_id,

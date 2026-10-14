@@ -16,6 +16,7 @@ async function main() {
     assert(abi.imageryLayout, 'Core imagery exports are missing')
     await require('./imagery_session_contract')(abi.module,abi.manifest)
     await require('./imagery_input_contract')(abi,descriptor)
+    await require('./imagery_output_contract')(abi,descriptor)
     await require('./measurement_refinement_contract')(abi,descriptor)
     abi.resetImagery()
     const square = [[0, 0], [1, 0], [1, 1], [0, 1]]
