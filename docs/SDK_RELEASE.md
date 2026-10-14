@@ -27,6 +27,35 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Acquire borrowed views per projection batch (2026-10-14)
+
+Exact terrain projection now refreshes borrowed position/UV views once per
+64-triangle synchronous batch, reacquiring them after every cooperative yield.
+Face-tree construction keeps its independent synchronous acquisition. No native
+loan, geometry payload, SSE bound, budget or scheduling boundary is changed.
+
+The regression fails on the old implementation and passes after this change,
+including Wasm memory growth after every measurement yield. Fixed offline data
+has 272 refinable meshes: all projection-region hashes match before/after and
+each result matches complete recomputation. Position acquisitions fall from
+896,041 to18,039 with the same19,930 slices. One local borrowed-mesh run measures
+1,170→1,032ms; a copied-array control is1,049→1,048ms. These are observations of
+this step, not a statistical or end-to-end navigation performance claim.
+Evidence: `viewer_verify_output/measurement_views_20261014/`. Industrial latency,
+large replacement groups, live-provider trajectories and device acceptance remain
+open; C ABI26 and Worker29 are unchanged.
+
+Baseline,29 native CTests, installed consumers, source/compressed Wasm/Worker
+contracts, Web254/254 and planar26/26 pass without compiler warnings. Ordinary
+flight/oblique/roam settle in2.999/11.896/2.693s; fault-network cases settle in
+3.780/18.192/2.595s, with no sampled blanks/missing imagery. Oblique imagery meets
+1.25px but terrain remains capacity-limited. Oblique preparation is14.726/22.792s
+versus13.626/20.943s previously; varying motion work and network timing preclude
+an overall speedup claim. Rapid zoom obtains usable imagery in952ms and coarsens
+8→2. All24 heap samples are23,199,744 bytes. Fault replay finishes47 transient503s,
+42 successful retries and610 reordered responses with zero active requests or
+timers. Core642,275 bytes is advisory; Wasm remains214,738 bytes.
+
 ## Park optional queries after displayed imagery converges (2026-10-14)
 
 A fixed-view visibility sweep now parks when the actual submitted image meets

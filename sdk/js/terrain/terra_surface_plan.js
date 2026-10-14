@@ -210,11 +210,14 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
       }
     }
     if (!boundsOnly && block.faces && (!shallow || tight)) {
-      let index=0,blockError=0
+      let index=0,blockError=0,positionValues,textureValues
       for (const f of shallow ? block.faces : visibleFaces(surface,block,origin,context)) {
-        // A Worker may borrow native memory. Reacquire views after any yield;
-        // a terrain/control turn may have grown and detached the old buffer.
-        const positionValues=surface.positions,textureValues=surface.uv
+        // Native memory can grow in a terrain/control turn after a yield.
+        // Acquire once per synchronous batch, never once per triangle; the
+        // borrowed getters validate ownership and refresh the Wasm memory view.
+        if(index%64===0) {
+          positionValues=surface.positions;textureValues=surface.uv
+        }
         const clip=projectTriangle(positionValues,textureValues,faces,f,origin,m)
         let polygon=facing===0 && backFacing(clip) ? [] : clip
         if(!shallow && polygon.length) polygon=clipTriangle(polygon)

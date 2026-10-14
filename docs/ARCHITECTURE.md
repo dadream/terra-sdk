@@ -1,5 +1,15 @@
 # Terra SDK Architecture
 
+## Bound borrowed vertex-view acquisition (2026-10-14)
+
+Exact surface projection acquires its borrowed position/UV views once per
+64-triangle synchronous batch. Native memory can grow only after this Worker
+task yields; the next batch reacquires both views before reading any vertices.
+The optional face-tree construction still obtains its own view synchronously.
+This removes per-triangle ownership validation and memory-view refresh without
+retaining a view across a resumed batch, extending a native loan, adding a
+geometry copy, or changing projection bounds and scheduling yield points.
+
 ## Park optional observation after displayed precision converges (2026-10-14)
 
 Visibility queries reduce imagery demand under capacity pressure. A started

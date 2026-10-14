@@ -26,9 +26,10 @@ module.exports = function (refine = refineMeasurements) {
   const memory=new WebAssembly.Memory({initial:Math.ceil((p.byteLength+t.byteLength)/65536)})
   new Float32Array(memory.buffer,0,p.length).set(p)
   new Float32Array(memory.buffer,p.byteLength,t.length).set(t)
+  let positionReads=0,uvReads=0
   Object.defineProperties(model,{
-    positions:{get:()=>new Float32Array(memory.buffer,0,p.length)},
-    uv:{get:()=>new Float32Array(memory.buffer,p.byteLength,t.length)}
+    positions:{get:()=>{++positionReads;return new Float32Array(memory.buffer,0,p.length)}},
+    uv:{get:()=>{++uvReads;return new Float32Array(memory.buffer,p.byteLength,t.length)}}
   })
   const parent=roots.find(block=>block.faces.length>64),split=splitSurfaceBlock(model,parent)
   let childStep,splitSteps=0
@@ -39,11 +40,19 @@ module.exports = function (refine = refineMeasurements) {
   assert(splitSteps>1 && childStep.value && childStep.value.length<=4)
   assert.deepStrictEqual(childStep.value.flatMap(child=>child.faces).sort((a,b)=>a-b),
     parent.faces.slice().sort((a,b)=>a-b),'Subdivision lost or duplicated a terrain face')
-  const drain=(work,grow=false)=>{let result,steps=0;do{
-    result=work.next();++steps;if(grow && !result.done && steps%16===0)memory.grow(1)
+  const drain=(work,grow=false,checkViews=false)=>{let result,steps=0;do{
+    const beforePositions=positionReads,beforeUv=uvReads
+    result=work.next();++steps
+    if(checkViews) {
+      // One acquisition per batch, plus an optional acceleration-tree build.
+      // Cross-Wasm view validation must not scale with the triangle count.
+      assert(positionReads-beforePositions<=2 && uvReads-beforeUv<=1,
+        'A projection slice repeatedly reacquired its native vertex views')
+    }
+    if(grow && !result.done && (checkViews || steps%16===0))memory.grow(1)
   }while(!result.done);return result.value}
-  const measured=drain(surface.surfaceMeasurements(model,[0,0,0],context),true)
-  const precise=drain(surface.surfaceMeasurements(model,[0,0,0],context,false,true),true)
+  const measured=drain(surface.surfaceMeasurements(model,[0,0,0],context),true,true)
+  const precise=drain(surface.surfaceMeasurements(model,[0,0,0],context,false,true),true,true)
   assert(precise.regions.length<model.faces.length/12,'Difficult blocks still exported most triangles individually')
   assert(measured.refinable && !precise.refinable)
   assert.strictEqual(model.blocks,roots)
