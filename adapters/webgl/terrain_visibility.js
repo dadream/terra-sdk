@@ -80,14 +80,29 @@ class TerrainVisibility {
     }
   }
 
+  targetSatisfied() {
+    const r = this.renderer, display = r.qualityStats
+    const plan = r.current && r.current.imageryPlan && r.current.imageryPlan.quality
+    return Boolean(display && plan && plan.planningComplete === true && plan.cameraCurrent !== false &&
+      r.lastSubmittedSurface === r.current && r.presentedCameraVersion === r.cameraVersion &&
+      r.plannedCameraVersion === r.cameraVersion && !r.presentation.active && !display.coverageSubmitted &&
+      Number.isFinite(plan.targetPixelError) && plan.targetPixelError > 0 &&
+      Number.isFinite(display.resolvedMaxPixelError) && display.resolvedMaxPixelError <= plan.targetPixelError * 1.001)
+  }
+
+  needsObservation() {
+    return !this.failed && (this.pending.length > 0 || !this.targetSatisfied() &&
+      (!this.done || this.hiddenIds.size !== this.publishedIds.size))
+  }
+
   needsDepth() {
     const r = this.renderer
     if (!r.current || r.interactionActive || r.heldCandidate ||
         r.displaySurface && r.displaySurface.current !== r.current) return false
-    // Completing a sweep can make the plan affordable. Keep its samples until
-    // all queries and accumulated proof have finished, independent of that
-    // feedback; release them once only the immutable visibility evidence remains.
-    if (this.valid()) return !this.failed && (!this.done || this.hiddenIds.size !== this.publishedIds.size)
+    // A plan becoming affordable alone is insufficient: its imagery must reach
+    // the current display. Then optional observation parks, keeping progress and
+    // evidence but releasing depth after any issued query receipts are consumed.
+    if (this.valid()) return this.needsObservation()
     return r.plannedCameraVersion === r.cameraVersion && Boolean(r.current.imageryPlan &&
       r.current.imageryPlan.quality.limitedByTextureBudget)
   }
@@ -184,6 +199,13 @@ class TerrainVisibility {
         gl.deleteQuery(item.query)
       }
       this.pending = []
+      if (this.targetSatisfied()) {
+        // Completed hidden results remain valid under the existing coverage
+        // guard. Publish/continue only if precision demand returns; unqueried
+        // members remain unknown and the sweep is not marked complete.
+        if (this.target && this.target.valid()) r.requestResources()
+        return
+      }
       this.publish()
       if (this.index === this.draws.length) {
         this.done = true
@@ -256,7 +278,7 @@ class TerrainVisibility {
     if (this.invalidated) return true
     if (r.interactionActive || surface.current !== r.current || r.heldCandidate) return false
     if (this.target && this.target.reusable(surface)) return false
-    if (this.valid()) return !this.failed && (!this.done || this.hiddenIds.size !== this.publishedIds.size)
+    if (this.valid()) return this.needsObservation()
     return r.plannedCameraVersion === r.cameraVersion && r.current.imageryPlan &&
       r.current.imageryPlan.quality.limitedByTextureBudget
   }
@@ -264,16 +286,14 @@ class TerrainVisibility {
   resume(surface, submitted) {
     const r = this.renderer
     if (!this.target || !this.target.reusable(surface) || r.interactionActive ||
-        surface.current !== r.current || r.heldCandidate || this.valid() &&
-        (this.failed || this.done && this.hiddenIds.size === this.publishedIds.size)) return
+        surface.current !== r.current || r.heldCandidate || this.valid() && !this.needsObservation()) return
     this.target.observe(() => this.observe(surface, false, submitted.filter(([draw]) => !(draw.flags & 1)), true))
   }
 
   advance() {
     const r = this.renderer, surface = {current: r.current}
     if (!this.target || !this.target.reusable(surface) || this.target.current.busy ||
-        !this.valid() || r.interactionActive || r.heldCandidate || this.failed ||
-        this.done && this.hiddenIds.size === this.publishedIds.size) return
+        !this.valid() || r.interactionActive || r.heldCandidate || !this.needsObservation()) return
     this.target.observe(() => this.observe(surface, false, null, true))
   }
 

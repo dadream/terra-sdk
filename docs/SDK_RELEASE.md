@@ -27,6 +27,41 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Park optional queries after displayed imagery converges (2026-10-14)
+
+A fixed-view visibility sweep now parks when the actual submitted image meets
+the current plan's error target. The camera/surface must match, planning must be
+complete, and coarse coverage or an active transition prevents parking. Issued
+queries still complete and release their GL objects. The cursor, hidden results
+and existing evidence remain valid under the original coverage guard; untested
+members remain unknown. New private results wait for renewed demand before
+publishing, and a stricter/unmet target resumes the same sweep. Retained depth
+retires through the existing GPU receipt.
+
+The previous fault-network oblique replay met displayed precision and quality
+quiescence at16.986s, but continued whole-scene draws for optional query batches
+until23.670s. Its memory snapshot had no retained depth target. A real WebGL
+regression fails before this change and passes after it, including six negative
+cases that must keep scanning, unchanged pixels and an eight-query bound.
+Evidence: `viewer_verify_output/visibility_demand_20261014/`.
+
+The complete baseline, 29 native CTests, installed consumers, Wasm/Worker source
+and formal-package contracts, Web254 checks and planar26 checks pass with zero
+compiler warnings. Ordinary flight/oblique/roam settlement is3.015/12.590/2.345s;
+fault-network settlement is3.516/21.291/3.210s, with no sampled blanks or missing
+imagery. Both oblique runs remain terrain-capacity-limited and end at1.2255/
+1.2471px. In the fault replay, displayed precision and quality quiescence arrive
+at20.991s, leaving0.300s until the whole scenario is stable (including its stable
+observation window), versus6.684s in the prior trace. Workload/network timing is
+not fixed, so these total times are not a general acceleration claim. The long
+model/imagery preparation before precision converges remains unresolved.
+
+Rapid zoom gets usable imagery in799ms and coarsens level8→2. The24 heap samples
+plateau at23,134,208 bytes. Fault replay includes51 transient503s,45 successful
+retries and610 reorders; active requests/timers and test-owned resources are zero
+after cleanup. Core642,260 bytes is advisory against512KiB; Wasm214,738 bytes,
+ABI26 and Worker29 are unchanged.
+
 ## Complete a partial terrain target before extending it (2026-10-14)
 
 A fixed-view cut with pending boundary groups now continues production without

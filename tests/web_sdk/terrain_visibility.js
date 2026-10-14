@@ -159,11 +159,48 @@ window.verifyTerrainVisibility = async function (sdk) {
     }
     check(observer.snapshot() && observer.snapshot().revision>previousRevision,
       'Observer replacement reused an old Worker receipt revision')
+    const satisfactionCases = ['current', 'camera', 'plan', 'coverage', 'transition', 'surface', 'precision']
+    for (const kind of satisfactionCases) {
+      observer.reset()
+      const quality = r.current.imageryPlan.quality = {limitedByTextureBudget:true,
+        planningComplete:true, cameraCurrent:true, targetPixelError:1.25}
+      r.qualityStats = {resolvedMaxPixelError:2, coverageSubmitted:0}
+      r.presentedCameraVersion = r.cameraVersion
+      r.lastSubmittedSurface = r.current
+      r.presentation = {active:0}
+      observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+      await completed()
+      const index = observer.index, notified = notifications
+      r.qualityStats.resolvedMaxPixelError = 1
+      if (kind === 'camera') r.presentedCameraVersion = -1
+      if (kind === 'plan') quality.planningComplete = false
+      if (kind === 'coverage') r.qualityStats.coverageSubmitted = 1
+      if (kind === 'transition') r.presentation.active = 1
+      if (kind === 'surface') r.lastSubmittedSurface = {}
+      if (kind === 'precision') quality.targetPixelError = .5
+      observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+      if (kind === 'current') {
+        check(live.size===0 && observer.index===index && !observer.done,
+          'Satisfied imagery kept issuing optional visibility queries')
+        check(notifications===notified && !observer.needsDraw({current:r.current}) && !observer.needsDepth(),
+          'Satisfied imagery kept repainting or retaining optional depth')
+        check(observer.hiddenIds.has(2) && !observer.snapshot(),
+          'Parking discarded a completed query or published unnecessary feedback')
+        r.qualityStats.resolvedMaxPixelError = 2
+        check(observer.needsDraw({current:r.current}) && observer.needsDepth(),
+          'Renewed precision demand did not wake the remaining sweep')
+        observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+        check(observer.index>index && live.size>0 && observer.snapshot(),
+          'Renewed demand failed to continue retained visibility progress')
+      } else check(observer.index>index && live.size>0,
+        'Unproven display quality parked visibility: '+kind)
+      await completed()
+    }
     check(gl.getError()===gl.NO_ERROR,'Visibility fixture generated a GL error')
     return {maximumQueries,notifications,pixelsUnchanged:true,conservativeHidden:[2,5,11],
       earlyIndex,workerBackpressure:true,coverageExpansion:true,equivalentSubdivision:true,cancellationBound:true,
       offscreenCoveragePreserved:true,visibleCoverageRevoked:true,
-      failureRevoked:true,receiptGeneration:true,invalidated:true}
+      failureRevoked:true,receiptGeneration:true,invalidated:true,satisfactionCases}
   } finally {
     if(sync)gl.deleteSync(sync)
     if(observer)observer.destroy()

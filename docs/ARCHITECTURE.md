@@ -1,5 +1,23 @@
 # Terra SDK Architecture
 
+## Park optional observation after displayed precision converges (2026-10-14)
+
+Visibility queries reduce imagery demand under capacity pressure. A started
+sweep no longer obliges the renderer to finish every optional query after the
+actual current display has met its target. Parking requires a completed,
+camera-current plan, matching submitted surface and camera, no coarse coverage
+or active fade, and a finite displayed error within the current plan's target.
+An affordable plan alone is insufficient. Already issued queries still await
+their normal completion/availability receipt and release their query objects.
+
+Parking retains the query cursor, collected hidden results and existing
+published evidence under the same camera/model/coverage validity checks.
+Unqueried members stay unknown and the sweep is not marked complete. Additional
+hidden results remain private until demand returns, avoiding unnecessary Worker
+feedback and redraws. Retained depth is released through its existing GPU
+ownership receipt. A stricter target or loss of displayed precision resumes the
+remaining sweep; camera, model and occluder changes still invalidate old proof.
+
 ## Finish selected terrain groups before further topology (2026-10-14)
 
 For a fixed selection view, a candidate/presented cut with `pendingMeshGroups`
@@ -6935,10 +6953,11 @@ runtime. Full SDK release and P0–P4 remain incomplete.
 The browser renderer owns a demand-driven `DisplayTarget` in the WebGL adapter.
 An affordable view renders directly to the default framebuffer. A camera-current,
 texture-capacity-limited plan may start a visibility sweep; only then does the
-resource lane request retained attachments. A started sweep keeps them through
-all queries and accumulated proof publication, even if its feedback makes the
-plan affordable. Completion releases attachments but retains the immutable
-visibility evidence. Interaction, a new camera or a held terrain replacement
+resource lane request retained attachments. A started sweep keeps them while
+issued queries need receipts or the displayed precision still needs observation;
+an affordable plan alone cannot retire them. Confirmed displayed precision parks
+the remaining sweep and releases attachments while retaining immutable evidence
+and the query cursor. Completion also releases attachments. Interaction, a new camera or a held terrain replacement
 withdraws attachment demand. Withdrawal during allocation rejects publication
 at its receipt; a borrowed target retires through the existing GPU receipt.
 
