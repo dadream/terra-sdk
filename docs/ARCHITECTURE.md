@@ -1,5 +1,32 @@
 # Terra SDK Architecture
 
+## Finish selected terrain groups before further topology (2026-10-14)
+
+For a fixed selection view, a candidate/presented cut with `pendingMeshGroups`
+keeps topology credit at zero while its remaining boundary groups are produced.
+This applies to frame production and both background advancement paths. Priority
+and height continuations still run, as do record requests; exhausted topology
+alone does not reschedule work while group production is pending. Completing the
+target, changing the camera, or entering explicit capacity-recovery coarsening
+allows the bounded topology window again. GPU upload budgets and the ownership
+of old display, prepared outputs and partial receipts keep their separate roles.
+
+Without this rule, every small partial receipt could fund another topology
+window before its larger remaining groups had been produced. The replacement
+proof and imagery measurements then repeatedly followed a moving target even
+after input stopped. A persistent partial target makes those groups actionable
+and lets the existing native boundary proof reuse operate across continuations.
+Incoming heights can still revise content; this is not a frozen data snapshot.
+
+The frozen imagery footprint can also use the complete original triangle strip
+of a newly funded mesh, just as an inherited mesh already can. Source-UV shader
+clipping does not depend on generating a smaller cell index buffer first. A
+resident ancestor partition remains preferable when available; otherwise the
+funded base buffers supply the conservative superset. The existing highp
+precision bound and WebGL1 fallback still require explicit geometric clipping.
+Base geometry is still produced, uploaded and acknowledged under its ordinary
+transaction; this removes a redundant UV prerequisite, not mesh ownership.
+
 ## Refine certified measurement domains (2026-10-14)
 
 Transient UV subdivisions carry numeric-region provenance through a WeakMap:

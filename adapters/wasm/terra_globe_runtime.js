@@ -1652,7 +1652,7 @@ class TerraGlobeRuntime {
         this.budget, this.options.terrainUpdateBudget)
       // Publish the bounded lookahead before advancing another topology batch.
       // A failed admission retains this window, so retry cannot enlarge it.
-      if (this.terrainChanges !== undefined) updateBudget.maximumChangeCount = 0
+      if (this.terrainChanges !== undefined || this.pendingTerrainTarget()) updateBudget.maximumChangeCount = 0
       try {
         if (this.abi.isWorker) {
           const packet = await this.abi.step(this.budget.lodThreshold,
@@ -1800,8 +1800,19 @@ class TerraGlobeRuntime {
     })
   }
 
+  pendingTerrainTarget() {
+    const surface = this.meshFrames.candidate || this.meshFrames.presented
+    return Boolean(surface && surface.updateState.pendingMeshGroups > 0 &&
+      surface.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision))
+  }
+
   async advanceModel(budget) {
     this.applyNativeCamera()
+    // Finish a fixed view's selected cut before extending its topology again.
+    // Otherwise each partial receipt restarts boundary planning for a new target
+    // and can indefinitely postpone its larger groups. Priorities, heights and
+    // I/O still advance; camera changes and capacity recovery can revise the cut.
+    if (!budget.coarseningOnly && this.pendingTerrainTarget()) budget.maximumChangeCount = 0
     if (this.abi.isWorker) return this.abi.advanceTerrain(this.budget.lodThreshold, budget)
     const viewport = {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
       fovRadians: this.fovRadians}
@@ -1832,7 +1843,8 @@ class TerraGlobeRuntime {
         viewRevision: result.selectionViewRevision, progress: result.progress}
       this.syncTerrainRequests(result.requests)
       continuation = result.progress.pendingPriorityUpdateCount > 0 ||
-        result.progress.budgetExhausted && !result.progress.limitedByCapacity && work.changes < maximum ||
+        result.progress.budgetExhausted && budget.maximumChangeCount > 0 &&
+          !result.progress.limitedByCapacity && work.changes < maximum ||
         result.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)
       if (continuation || result.progress.modelRevision !== work.modelRevision ||
           result.selectionViewRevision !== work.viewRevision) this.refreshPending = true
@@ -1886,7 +1898,8 @@ class TerraGlobeRuntime {
         viewRevision: result.selectionViewRevision, progress: result.progress}
       this.syncTerrainRequests(result.requests)
       continueModel = result.progress.pendingPriorityUpdateCount > 0 ||
-        result.progress.budgetExhausted && (recover ? maximum > 0 : !result.progress.limitedByCapacity && this.terrainChanges < maximum) ||
+        result.progress.budgetExhausted && budget.maximumChangeCount > 0 &&
+          (recover || !result.progress.limitedByCapacity && this.terrainChanges < maximum) ||
         result.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)
       if (recover) {
         this.meshRecovery.changed = this.meshRecovery.changed || changes > 0 ||

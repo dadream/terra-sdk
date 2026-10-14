@@ -126,7 +126,7 @@ class MeshOutputPlan {
         const cell = Object.assign({}, draw, {geometryKey: id, sourceTexture: source, texture: tile,
           imageryTarget: target, imageryHandover: true, imageryCellScale: t.scale,
           imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY, imageryClipCell: tile.level > source.level})
-        const parent = geometry && meshPartitionSource(r, geometry, cell)
+        const parent = meshPartitionSource(r, geometry, cell)
         if (parent) {
           cell.imageryDirectClip = true
           cell.imageryIndexCell = parent.cell

@@ -27,6 +27,49 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Complete a partial terrain target before extending it (2026-10-14)
+
+A fixed-view cut with pending boundary groups now continues production without
+new topology mutations. This covers initial frame preparation and background
+advancement during pricing or handoff. Priority/height work and record requests
+continue; topology exhaustion alone parks until production progress. Completion,
+a new camera, and explicit capacity-recovery coarsening restore bounded topology
+work. The existing upload batches, resource credit and display receipts remain
+responsible for actual production and presentation.
+
+The prior oblique replay kept view197 fixed while models234→274 superseded
+one to three pending groups. The deterministic regression fails that prior
+behavior and verifies draining pending priorities without spinning, preserving
+display ownership, and resuming topology on all three release paths. Full runtime
+contracts pass. Evidence: `viewer_verify_output/terrain_target_20261014/`.
+
+The first browser replay of that change alone failed flight terrain progress:
+one indivisible group required 264 new GPU objects, and UV pricing plus
+generation delayed publication beyond the motion. That failed evidence is
+retained in `web_partial_only/`; the progress criterion was not relaxed. The
+handoff now applies its existing source-UV clipping to new funded meshes too.
+Their complete original strip is valid coverage before cell partitions exist.
+Resident ancestor partitions still reduce overdraw when available, and deep
+cells/WebGL1 retain explicit clipping. Focused renderer contracts verify both
+paths, the shared precision bound, complete coverage and resource release.
+
+Final validation passes the CMake baseline, 29 native CTests, installed consumers,
+Wasm/Worker source and compressed-package contracts, all254 Web checks and
+all26 planar checks with zero compiler warnings. Flight changes geometry3/5
+times during ordinary/fault-network motion. Rapid zoom reaches usable imagery
+in800ms and coarsens level8→2. The24 heap samples plateau at23,068,672 bytes;
+fault replay records51 transient503s,43 successful retries and589 reorders,
+with no active requests or timers after disposal.
+
+This is a dependency/correctness increment, not proven oblique acceleration.
+Ordinary settlement is2.780/13.499/2.762s for flight/oblique/roam; fault-network
+settlement is3.782/23.670/3.277s. The prior oblique values were12.908/17.129s.
+Both current oblique runs still report terrain capacity limits and converge
+imagery within1.25px. The replay confirms fixed-view groups drain before the
+next topology window, but total convergence and software-GL frame rates remain
+below industrial requirements. Core size is642,260 bytes (512KiB advisory),
+Wasm214,738 bytes, with unchanged ABI26/Worker29. Test-owned resources are closed.
+
 ## Continue transient measurement domains (2026-10-14)
 
 Scalar measurement regions now retain only their root UV identity and bounded

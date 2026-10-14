@@ -933,6 +933,79 @@ async function testPreparationModelProgress() {
   } finally { runtime.destroy() }
 }
 
+async function testPartialTargetTopology() {
+  for (const resume of ['camera', 'completion', 'recovery']) {
+    const abi = new FakeAbi(), production = [], advances = []
+    let model = 1, selected = 1, remaining = 0, release, preparing
+    const update = abi.updateStep.bind(abi)
+    abi.getRequests = () => []
+    abi.updateStep = (threshold, budget) => {
+      production.push(budget.maximumChangeCount)
+      selected = model
+      return Object.assign(update(), {drawCount: 1, coverageComplete: true})
+    }
+    abi.getUpdateState = () => ({modelRevision: selected, topologyChangeCount: 0,
+      pendingPriorityUpdateCount: 0, pendingMeshGroups: remaining, budgetExhausted: false})
+    abi.getMeshResources = () => [{resourceId: selected, vertexCount: 3}]
+    abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
+      positions: new Float32Array(9), textureUv: new Float32Array(6)})
+    abi.advanceTerrain = (threshold, budget) => {
+      advances.push(budget.maximumChangeCount)
+      const changes = Math.min(8, budget.maximumChangeCount)
+      model += changes
+      return {modelRevision: model, topologyChangeCount: changes,
+        pendingPriorityUpdateCount: advances.length === 1 ? 2 : 0,
+        budgetExhausted: true, limitedByCapacity: false}
+    }
+    const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+    try {
+      for (let i = 0; i < 20 && !runtime.meshFrames.candidate; ++i) await settle()
+      const first = runtime.meshFrames.candidate
+      first.updateState.pendingMeshGroups = 2
+      await runtime.presentMeshFrame(first.frame.sequence)
+      runtime.frameClock.work.clear()
+      remaining = 0 // This continuation will finish the original target.
+      renderer.prepareMeshOutputs = () => ({
+        admit: (packet, bytes) => new Promise(resolve => {
+          release = () => resolve(renderer.reserveMeshOutputs(packet, bytes))
+        }), release() {}
+      })
+      preparing = runtime.refresh()
+      for (let i = 0; i < 30 && advances.length < 2; ++i) await settle()
+      assert.strictEqual(production[production.length - 1], 0,
+        'A partial target changed topology before producing its remaining groups')
+      assert.deepStrictEqual(advances, [0, 0],
+        'Preparation replaced a pending target or stopped its priority continuation')
+      assert.strictEqual(model, selected)
+      assert(!runtime.frameClock.work.has('terrain-model'),
+        'A pending group spun topology-only work while waiting for production')
+      assert.strictEqual(runtime.meshFrames.presented, first)
+      if (resume === 'camera') {
+        runtime.camera.longitudeDegrees += 1
+        await runtime.refresh()
+      } else {
+        release(); await preparing; preparing = null
+        if (resume === 'recovery') {
+          runtime.meshFrames.candidate.updateState.pendingMeshGroups = 1
+          runtime.meshRecovery = {changed: false, revision: model}
+          await runtime.advanceTerrain(true)
+        } else {
+          await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
+          runtime.frameClock.work.clear()
+          preparing = runtime.refresh()
+        }
+      }
+      for (let i = 0; i < 30 && advances.length === 2; ++i) await settle()
+      assert.strictEqual(advances[2], 32, `${resume} did not resume bounded topology work`)
+      assert(model > selected || resume === 'completion', 'Resumed work made no model progress')
+    } finally {
+      runtime.destroy()
+      if (release) release()
+      if (preparing) await preparing
+    }
+  }
+}
+
 async function testHandoffPlanLifetime() {
   const {MeshOutputPlan} = require('../../adapters/webgl/mesh_output_plan')
   const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
@@ -963,6 +1036,7 @@ async function testHandoffPlanLifetime() {
       renderer.partitionBytes = renderer.partitionReservedBytes = renderer.partitionCpuBytes = 0
       renderer.prunePartitions = () => {}
       renderer.partitionCell = draw => ({key: key(draw.texture)})
+      renderer.sourceUvScale = () => 0 // Exercise the explicit-clipping handoff lifetime.
       options.meshPartitionWorkspaceBytes = () => 0 // This fixture uses no native scratch.
       options.createMeshPartitionPlanTask = (id, rows, onRows) =>
         require('./reference/mesh_cost_batch')(rows, onRows,
@@ -1789,6 +1863,7 @@ async function main() {
   await testCandidateReplacement()
   await testSameViewCandidateProgress()
   await testPreparationModelProgress()
+  await testPartialTargetTopology()
   await testHandoffPlanLifetime()
   await testIncrementalConvergence()
   await testNetworkWaitDoesNotSpin()

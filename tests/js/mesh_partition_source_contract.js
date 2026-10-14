@@ -44,8 +44,14 @@ module.exports = async function verifyPartitionSources(Renderer, canvas) {
       const plan = r.prepareMeshOutputs(packet)
       outputs = await plan.admit(packet, 80)
       assert(outputs && outputs.valid())
-      assert.deepStrictEqual(priced, direct ? [2] : [1,2], 'Borrowing hid new/deep/WebGL1 UV output work')
+      assert.deepStrictEqual(priced, direct ? [] : [1,2],
+        'A funded source-UV mesh waited for redundant handoff partitions, or WebGL1 skipped clipping')
       const footprint = plan.draws([old])
+      const incoming = plan.draws([draw(2)])
+      assert.strictEqual(incoming.length, 7)
+      assert.strictEqual(incoming.filter(d => d.imageryDirectClip).length, direct ? 7 : 0)
+      assert(incoming.every(d => !d.imageryIndexCell), 'New geometry borrowed an unrelated mesh partition')
+      assert.strictEqual(outputs.credit.bytes, 80, 'Direct clipping bypassed mesh production credit')
       assert.strictEqual(footprint.length, 7)
       assert.strictEqual(visibilityCoverage(footprint.map(d => [d, d.imageryClipCell]), r.geometry, new Set()).get('mesh:1'), 1,
         'A camera-cropped old footprint was treated as complete new coverage')
@@ -57,6 +63,8 @@ module.exports = async function verifyPartitionSources(Renderer, canvas) {
           'Newly exposed cells did not retain original mesh coverage')
         assert.strictEqual(meshPartitionSource(r, geometry, {...footprint[0], imageryCellScale: 4096}), null,
           'Deep cell bypassed the source-UV precision bound')
+        assert.strictEqual(meshPartitionSource(r, null, {...incoming[0], imageryCellScale: 4096}), null,
+          'New geometry bypassed the same source-UV precision bound')
       }
       r.prunePartitions(10000, 10000)
       if (direct) assert.strictEqual(geometry.partitions.get(key(parent)), part, 'Borrowed parent was evicted before handoff')

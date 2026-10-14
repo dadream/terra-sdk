@@ -6,22 +6,22 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyPipeline({Renderer, FakeGl, FakeCanvas}) {
-  for (const limit of [24, 48]) await verifyWindow(Renderer, FakeGl, FakeCanvas, limit)
+  for (const limit of [264, 528]) await verifyWindow(Renderer, FakeGl, FakeCanvas, limit)
 }
 
 async function verifyWindow(Renderer, FakeGl, FakeCanvas, limit) {
-  const windowJobs = limit / 24, windowCells = limit / 6
+  const cellBytes = 66, windowJobs = limit / (4 * cellBytes), windowCells = limit / cellBytes
   const gl = new FakeGl(), produced = [], tick = () => new Promise(resolve => setTimeout(resolve, 0))
-  const r = new Renderer(new FakeCanvas(gl), {urlForTile: () => '', uploadBudgetObjects: 8, uploadBudgetBytes: limit,
+  const r = new Renderer(new FakeCanvas(gl), {urlForTile: () => '', uploadBudgetObjects: 24, uploadBudgetBytes: limit,
     meshPartitionWorkspaceBytes: () => 0,
     createMeshPartitionPlanTask(id, rows, onRows) {
-      return costBatch(rows, onRows, row => row.cells.map(cell => ({key: cell.key, bytes: 6})))
+      return costBatch(rows, onRows, row => row.cells.map(cell => ({key: cell.key, bytes: cellBytes})))
     },
     createPartitionTask(id, cells, geometry, bytes) {
-      assert.strictEqual(bytes, cells.length * 6)
+      assert.strictEqual(bytes, cells.length * cellBytes)
       produced.push(id)
       return {promise: Promise.resolve(cells.map(cell => ({cell, indices: new Uint16Array([0,1,2]),
-        positions: new Float32Array(), uv: new Float32Array()}))), cancel() {}}
+        positions: new Float32Array(9), uv: new Float32Array(6)}))), cancel() {}}
     }})
   let outputs, batch
   try {
@@ -29,6 +29,9 @@ async function verifyWindow(Renderer, FakeGl, FakeCanvas, limit) {
     // Keeping GPU completion pending must allow one further upload batch, but
     // cannot drain the entire cut into an unbounded CPU-ready queue.
     r.sourceUvPartitions = true
+    // Exercise explicit partition production beyond the direct-clip precision
+    // bound; shallow handoffs can now use the funded base mesh immediately.
+    r.sourceUvScale = () => 1
     const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
     const draws = Array.from({length: 9}, (_, i) => ({resourceId: i + 1, textureResourceId: 4294967297 + i, texture: tile, vertexCount: 3}))
     for (const draw of draws) {
@@ -47,12 +50,12 @@ async function verifyWindow(Renderer, FakeGl, FakeCanvas, limit) {
     await fill()
     assert.strictEqual(produced.length, windowJobs, 'Ready output serialized preparation or exceeded one upload window')
     assert.strictEqual(r.partitionUploads.length, windowJobs)
-    batch = r.uploadBatch = new GlSubmission(gl, null, new UploadBudget(limit, 8))
+    batch = r.uploadBatch = new GlSubmission(gl, null, new UploadBudget(limit, 24))
     r.processPartitionUploads(Infinity)
     r.uploadBatch = null
     assert.strictEqual(batch.items.length, windowJobs, 'Independent mesh uploads paid separate completion boundaries')
     assert.strictEqual(batch.budget.bytes, limit)
-    assert.strictEqual(batch.budget.objects, windowCells)
+    assert.strictEqual(batch.budget.objects, 3 * windowCells)
     assert(r.geometry.values().every(g => g.partitions.size === 0), 'Unacknowledged uploads were published')
     const charged = r.resourceLedger.bytes
     await fill()
@@ -61,13 +64,13 @@ async function verifyWindow(Renderer, FakeGl, FakeCanvas, limit) {
     assert.strictEqual(r.resourceLedger.bytes, charged, 'Lookahead created unfunded output')
     batch.commit(); batch = null
     assert.strictEqual(r.geometry.values().reduce((n,g) => n + g.partitions.size, 0), windowCells)
-    assert.strictEqual(r.partitionCpuBytes, (36 - windowCells) * 6)
-    batch = r.uploadBatch = new GlSubmission(gl, null, new UploadBudget(limit, 8))
+    assert.strictEqual(r.partitionCpuBytes, (36 - windowCells) * cellBytes)
+    batch = r.uploadBatch = new GlSubmission(gl, null, new UploadBudget(limit, 24))
     r.processPartitionUploads(Infinity); r.uploadBatch = null
     assert.strictEqual(batch.items.length, windowJobs)
     batch.cancel(); batch = null
     assert.strictEqual(r.partitionUploads.length, windowJobs, 'Failed batch lost independent retry inputs')
-    assert.strictEqual(r.partitionReservedBytes, (36 - windowCells) * 6)
+    assert.strictEqual(r.partitionReservedBytes, (36 - windowCells) * cellBytes)
   } finally {
     r.uploadBatch = null
     if (batch) batch.cancel()
