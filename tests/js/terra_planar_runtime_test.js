@@ -1,3 +1,4 @@
+const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
 
 const common = require('../../sdk/js/core/terra_globe_common')
@@ -57,7 +58,7 @@ class FakeAbi {
 
   prepareMeshFrame(threshold, budget) {
       const frame = this.updateStep(threshold, budget)
-      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources().map(nativeFixture.meshDraw),
         nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
     }
     materializeMeshFrame(packet) { packet.nativePlan = null }

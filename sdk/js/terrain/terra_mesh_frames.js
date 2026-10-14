@@ -1,7 +1,7 @@
 const { invariant } = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
 const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups} = require('./surface_replacement')
-const {ownMesh} = require('../resources/mesh_ownership')
+const {MeshCopyPlan, textureResourceKey} = require('../resources/mesh_coordinates')
 
 // Each immutable resource owns a CPU copy or a loan from the native producer.
 // Keep the displayed cut until its replacement has actually reached the GPU.
@@ -10,6 +10,7 @@ class MeshFrames {
     this.ledger = ledger
     this.owner = owner
     this.resources = new Map()
+    this.textureResources = new Map()
     this.indices = null
     this.candidate = null
     this.presented = null
@@ -22,8 +23,7 @@ class MeshFrames {
   }
 
   async read(abi, threshold, budget) {
-    let credit, packet, native, outputs, failure
-    const leases = new Map()
+    let credit, packet, native, outputs, failure, copies
     try {
       native = abi.setResourceLedger(this.ledger)
       packet = this.describe(abi, threshold, budget)
@@ -43,20 +43,20 @@ class MeshFrames {
         } finally { if (this.replacementTask === task) this.replacementTask = null; scratch.release() }
       }
       const admitted = await this.admitProduction(packet,
-        value => this.missing(value.draws).reduce((n, draw) => n + draw.vertexCount * 20, 0),
+        value => {
+          const next = new MeshCopyPlan(this, value.draws)
+          if (copies) copies.release()
+          copies = next
+          return copies.bytes
+        },
         (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
         groups => abi.selectMeshGroups(plan, groups), refine)
       packet = admitted.packet; credit = admitted.credit; outputs = admitted.outputs
       if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
-      const missing = this.missing(packet.draws)
       native.begin(credit.split(packet.nativePlan.additionalBytes, 'reserved', 'mesh-native'))
-      missing.forEach(draw => leases.set(draw.resourceId, credit.split(draw.vertexCount * 20, 'reserved', this.owner)))
-      const result = this.copy(abi, Object.assign({}, packet, {outputs}), draw => {
-        const lease = leases.get(draw.resourceId)
-        leases.delete(draw.resourceId)
-        try { return ownMesh(abi.copyMeshResource(draw), lease) }
-        catch (error) { lease.release(); throw error }
-      })
+      copies.allocate(credit)
+      abi.materializeMeshFrame(packet)
+      const result = copies.read(abi, Object.assign({}, packet, {outputs}))
       outputs = null // The candidate now owns every unclaimed destination.
       return result
     } catch (error) {
@@ -72,7 +72,7 @@ class MeshFrames {
         if (native) native.finish()
         if (credit) credit.release()
         if (outputs) outputs.release()
-        leases.forEach(lease => lease.release())
+        if (copies) copies.release()
         // Refunds from this failed attempt must not wake the same refusal.
         if (failure && failure.status === 9) failure.capacityRevision = this.ledger.availabilityRevision
       }
@@ -194,7 +194,7 @@ class MeshFrames {
         additions.set(draw.resourceId, acquire(draw))
       }
       return this.adopt(Object.assign({}, packet, {indices: this.indices || abi.getIndices(),
-        additions: Array.from(additions.values())}))
+        additions: Array.from(additions.values()), copiedBytes: 0}))
     } catch (error) {
       additions.forEach(resource => resource.ownership.retire())
       throw error
@@ -258,7 +258,6 @@ class MeshFrames {
     const indices = this.indices || packet.indices
     invariant(indices, 'Mesh frame indices are unavailable')
     const required = new Set(packet.draws.map(draw => draw.resourceId)), additions = new Map()
-    let bytes = 0
     packet.additions.forEach(resource => {
       const id = resource.resourceId
       invariant(Number.isInteger(id) && id > 0 && id <= 0xffffffff &&
@@ -268,28 +267,22 @@ class MeshFrames {
         resource.textureUv instanceof Float32Array && resource.positions.length > 0 &&
         resource.positions.length % 3 === 0 && resource.textureUv.length * 3 === resource.positions.length * 2,
       'Mesh resource arrays are invalid')
+      invariant(resource.ownership, 'Mesh payload must be owned before adoption')
       additions.set(id, resource)
-      bytes += resource.positions.byteLength + resource.textureUv.byteLength
     })
     const resources = new Map(packet.draws.map(draw => {
+      textureResourceKey(draw)
       const resource = this.resources.get(draw.resourceId) || additions.get(draw.resourceId)
       invariant(resource, 'Mesh frame resource is unavailable')
+      invariant(resource.textureResourceId === draw.textureResourceId && resource.positions.length === draw.vertexCount * 3,
+        'Mesh payload differs from the candidate')
       return [draw.resourceId, resource]
     }))
     // Validation and copying must finish before any owner changes. A failed
     // read/transfer cannot replace displayed content or retain partial additions.
     const candidate = Object.assign({}, packet, {resources, indices, meshIdentity: surfaceIds(packet.draws).join(',')})
-    const owned = []
-    try {
-      additions.forEach(resource => {
-        if (!resource.ownership) {
-          ownMesh(resource, this.reserve(resource.positions.byteLength + resource.textureUv.byteLength))
-          owned.push(resource)
-        }
-      })
-    } catch (error) { owned.forEach(resource => resource.ownership.retire()); throw error }
     additions.forEach((resource, id) => this.resources.set(id, resource))
-    this.copiedBytes += bytes
+    this.copiedBytes += packet.copiedBytes || 0
     this.indices = indices
     this.candidate = candidate
     return this.candidate
@@ -322,6 +315,9 @@ class MeshFrames {
     for (const frame of [this.candidate, this.presented]) if (frame && frame.outputs) frame.outputs.release()
     this.resources.forEach(resource => resource.ownership.retire())
     this.resources.clear()
+    // Retired GPU/jobs can still own the old pool. New terrain generations must
+    // not acquire a same-numbered UV identity from that source.
+    this.textureResources = new Map()
     this.indices = null
     this.candidate = null
     this.presented = null

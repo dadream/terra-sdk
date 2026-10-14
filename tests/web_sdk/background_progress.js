@@ -69,14 +69,14 @@ window.verifyBackgroundProgress = async function (sdk) {
         {image: source, texture, width: 256, height: 256}, 611668), () => {})
     }
     renderer.textures.scheduler.resume()
-    const geometry = {resourceId: 1, flags: 0, key: {level: 0, i: 0, j: 0, k: 0}, fragment: 0,
+    const geometry = {resourceId:1, textureResourceId:4294967296 + (1), flags: 0, key: {level: 0, i: 0, j: 0, k: 0}, fragment: 0,
       texture: fine, origin: [0,0,0], firstIndex: 0, indexCount: 4, vertexCount: 4}
     const frame = {sequence: 1, coverageComplete: true,
       projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), cameraPosition: [0,0,2]}
     renderer.setMeshFrame(frame, [geometry], new Map([[1, {resourceId: 1,
       positions: new Float32Array([-1,-1,0,1,-1,0,-1,1,0,1,1,0]),
       textureUv: new Float32Array([0,0,1,0,0,1,1,1])}]]), new Uint16Array([1,0,3,2]), {modelRevision: 1})
-    await until(() => renderer.geometry.entries.size === 1 && !renderer.pendingSubmission,
+    await until(() => renderer.geometry.stats().entries === 1 && !renderer.pendingSubmission,
       'Geometry preparation waited for display delivery')
     require(draws === 0 && !renderer.displaySurface, 'Background preparation published a display')
     renderer.setMode('texture')

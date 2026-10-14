@@ -140,7 +140,7 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v28, paired with C ABI25. Imagery admission prices
+The current Worker protocol is v29, paired with C ABI26. Imagery admission prices
 each complete resident mesh group in one bounded Worker batch. Missing retired
 models use retained host geometry; cancellation awaits the final producer receipt.
 Neither path produces UV arrays before complete-group resource admission.
@@ -158,7 +158,10 @@ The host reconstructs the same exact projection inputs; source meshes and cached
 Worker measurements retain ownership. Partial and completed snapshots use the
 same layout, and older Worker/host pairs are rejected. Worker geometry now borrows
 immutable Native payloads through balanced acquire/release calls instead of
-retaining duplicate arrays. Host upload/recovery copies remain independent.
+retaining duplicate arrays. Host upload/recovery positions remain independent. UV transfer additions carry their
+own identity, are reused across meshes and are borrowed before asynchronous
+admission. GPU position and UV buffers share one cache budget; publication waits
+for their actual GPU receipt. No old protocol/layout fallback is provided.
 Prepared terrain holds immutable height sample references. Native advancement may
 continue during UV pricing and resource admission without invalidating the plan;
 changed samples copy only when shared, and retired sample bytes remain in the
@@ -261,7 +264,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 22 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 26 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -303,7 +306,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 22; older binaries are rejected.
+This development release requires ABI 26; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -337,10 +340,14 @@ published arrays, descriptors and receipt sequence stay valid. The request
 frontier may advance. Retry after demand, ownership or capacity changes; the
 Web runtime reports `terrain-memory` and parks rather than spinning.
 
-`terra_get_mesh_resources` returns 104-byte descriptors with immutable content
-IDs. Position/UV views are local to each resource; `first_vertex` gives the
+`terra_get_mesh_resources` returns 112-byte `terra_mesh_resource_v3` descriptors
+with separate immutable position (`resource_id`) and UV (`texture_resource_id`)
+identities. The uint64 UV identity occupies offset 16; the draw range starts at
+offset 24. IDs are scoped to a terrain context; a new Worker generation cannot
+reuse the previous source's resources. Regular certified layouts share bit-exact
+UV arrays across terrain heights; planar and nonregular layouts remain independent. Position/UV views are local to each resource; `first_vertex` gives the
 cumulative logical offset for statistics and consumer-side reconstruction, not
-an offset into those local views. Copy a new resource once when crossing to the
+an offset into those local views. Copy each new position resource and each missing UV identity once when crossing to the
 rendering host; Worker jobs borrow the native resource. The former native
 concatenated position/UV buffers and separate draw query are removed in ABI 14.
 After its complete cut reaches the GPU, acknowledge the current sequence with

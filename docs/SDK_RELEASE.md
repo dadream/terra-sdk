@@ -27,6 +27,43 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Transfer and upload immutable shared mesh UV (2026-10-14)
+
+C ABI26 replaces the mesh descriptor with 112-byte `terra_mesh_resource_v3`.
+Worker29 carries separate position and UV additions. The host borrows existing
+coordinates before admission, copies each missing UV identity once, and keeps it
+through every live mesh/query/upload owner. GeometryCache funds positions and UV
+under one combined budget. Ordered GPU batches can stage both together while
+publication still requires the actual receipt. Rollback, delayed cancellation,
+source retirement and context recovery preserve those ownership dependencies.
+Old ABI/protocol pairs are rejected; in-repository fixtures and package consumers
+use the new contract. No terrain model, imagery SSE or memory limit is relaxed.
+
+Fixed offline oblique cuts retain the same geometry/UV hashes and convergence
+steps. Their 195/292/391 meshes now own eight host UV arrays, reducing host payload
+by 3,208,920 / 4,873,440 / 6,572,280 bytes. GPU destination quotes share the same
+unique costs; they are not measurements of driver memory. The direct/Worker
+contracts verify shared array identity and source retirement; the renderer
+contract verifies shared GL handles, same-batch publication, failure/cancellation
+and context-loss cleanup. Evidence: `viewer_verify_output/shared_mesh_uv_20261014/`.
+
+Visible terrain selection still uses the conservative full-layout cost. Converting
+that estimate, large replacement groups, industrial latency, live-provider long
+trajectories, walking and final platform acceptance remain open. Deploy only the
+local port18766 service; 49 remains the unchanged data upstream.
+
+Final baseline, 29 native SDK tests, install consumers, Wasm/Worker, source and
+compressed contracts and the full release gate passed; Web254/254 and planar26/26,
+with no compiler warnings. Ordinary and injected-network flight/oblique/roam had
+zero sampled blanks/missing regions and met 1.25px imagery precision. Oblique/roam
+terrain remain capacity-limited. Network oblique prepared in17.109s and settled in
+10.902s at1.247024px. Rapid zoom recovered in1209ms (level8→2), slower than the
+previous463ms replay; the moving worksets differ, so these times do not establish
+a causal performance gain. All24 heap samples were22,675,456 bytes. Fault injection
+recorded47 transient503s,38 successful retries and523 reordered deliveries, with
+zero active requests/timers after destruction. Core640,099 bytes is advisory;
+Wasm213,706 bytes. Industrial navigation acceptance remains incomplete.
+
 ## Separate Fetch header latency from funded body production (2026-10-14)
 
 The bounded diagnostic replay of `66eacd1` measured about 189 ms from request to

@@ -6,7 +6,7 @@ const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
 const {ImageryGroupAdmission} = require('../../sdk/js/imagery/imagery_group_admission')
 const {imageryMembers} = require('../../adapters/webgl/imagery_candidate')
-const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
+const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
@@ -134,7 +134,7 @@ async function main() {
   const late = fixture(1000), l = late.r
   l.partitionPublication.prepare(late.add(1, 'old'))
   const mesh = {positions: new Float32Array(3), textureUv: new Float32Array(2)}
-  ownMesh(mesh, l.resourceLedger.reserve('mesh', 20))
+  ownPayload(mesh, l.resourceLedger.reserve('mesh', 20), 20)
   l.geometry.get(1).resource = mesh
   late.groups.prepare()
   mesh.ownership.retire()

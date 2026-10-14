@@ -2,7 +2,7 @@ const assert = require('assert')
 const {createReplacementTask} = require('./reference/surface_replacement')
 const {patch, surface} = require('./terrain_surface_fixture')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
+const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
 
 const lower = [[0, 0], [1, 0], [0, 1]], upper = [[1, 1], [0, 1], [1, 0]]
 function groups(before, after, global = false) {
@@ -51,8 +51,9 @@ for (const cancel of [true, false]) {
   const after = surface([patch(21, lower, undefined, 2)])
   const ledger = new ResourceLedger()
   const resources = [...before.meshResources.values(), ...after.meshResources.values()]
-  resources.forEach(resource => ownMesh(resource, ledger.reserve('mesh-host',
-    resource.positions.byteLength + resource.textureUv.byteLength)))
+  resources.forEach(resource => ownPayload(resource, ledger.reserve('mesh-host',
+    resource.positions.byteLength + resource.textureUv.byteLength),
+    resource.positions.byteLength + resource.textureUv.byteLength))
   const task = createReplacementTask(before, after, false)
   resources.forEach(resource => resource.ownership.retire())
   assert(ledger.bytes > 0, 'Pending boundary scan released retired payload')

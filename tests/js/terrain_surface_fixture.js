@@ -23,7 +23,7 @@ function patch(id, corners, height = () => 0, dimension = 3, anchor = {level: 0,
     triangle(rows[y] + x, rows[y] + x + 1, rows[y + 1] + x)
     if (x < dimension - y - 1) triangle(rows[y + 1] + x + 1, rows[y + 1] + x, rows[y] + x + 1)
   }
-  return {draw: {resourceId: id, geometryKey: `mesh:${id}`, key: {level: 0, i: 0, j: 0, k: 0},
+  return {draw: {resourceId: id, textureResourceId: 4294967296 + id, geometryKey: `mesh:${id}`, key: {level: 0, i: 0, j: 0, k: 0},
     textureNode: anchor, texture: {level: anchor.level, matrix: anchor.level, row: anchor.row, column: anchor.column},
     origin: [0, 0, 0], firstIndex: 0, firstVertex: 0, indexCount: indices.length, vertexCount: positions.length / 3},
   resource: {resourceId: id, positions: new Float32Array(positions), textureUv: new Float32Array(uv)},

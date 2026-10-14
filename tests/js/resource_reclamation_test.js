@@ -1,11 +1,11 @@
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-const {ownMesh, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+const {ownPayload, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 
 function mesh(ledger) {
   const lease = ledger.reserve('mesh-host', 60)
-  return {lease, resource: ownMesh({positions: new Float32Array(9), textureUv: new Float32Array(6)}, lease)}
+  return {lease, resource: ownPayload({positions: new Float32Array(9), textureUv: new Float32Array(6)}, lease, 60)}
 }
 function cache(ledger, pins = new Set()) {
   return new ResourceCache({ledger, owner: 'geometry-gpu', canEvict: key => !pins.has(key),

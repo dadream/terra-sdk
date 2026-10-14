@@ -1,3 +1,4 @@
+const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
@@ -20,7 +21,7 @@ module.exports = async function verifyPartitionSources(Renderer, canvas) {
       }})
     r.sourceUvPartitions = direct
     const source = {level: 0, matrix: 0, row: 0, column: 0}, parent = child(source, 1, 0, 0), leaf = child(parent, 1, 0, 0)
-    const draw = resourceId => ({resourceId, geometryKey: 'mesh:' + resourceId, texture: source,
+    const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, geometryKey: 'mesh:' + resourceId, texture: source,
       vertexCount: 4, firstIndex: 0, indexCount: 4, origin: [0,0,0]})
     const positions = new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]), uv = new Float32Array([0,0, 1,0, 0,1, 1,1])
     const model = prepareSurface(positions, uv, new Uint16Array([0,2,1,3]), 0, 4)
@@ -29,7 +30,7 @@ module.exports = async function verifyPartitionSources(Renderer, canvas) {
     const geometry = {key: 'mesh:1', resourceId: 1, model, partitions: new Map([[key(parent), part]]), partitionBytes: 6}
     let outputs
     try {
-      r.geometry.set('mesh:1', geometry, 80); r.geometryPinnedKeys.add('mesh:1')
+      installGeometry(r, draw(1), geometry); r.geometryPinnedKeys.add('mesh:1')
       r.partitionBytes = 6
       const old = draw(1)
       r.displaySurface = {current: {draws: [old]}, renderDraws: [old]}

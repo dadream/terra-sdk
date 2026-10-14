@@ -1,3 +1,4 @@
+const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
@@ -11,11 +12,11 @@ function fixture(Renderer, canvas, options) {
     meshPartitionWorkspaceBytes: () => 0
   }, options))
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
-  const draw = resourceId => ({resourceId, texture: tile, vertexCount: 3, firstIndex: 0, indexCount: 3})
+  const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile, vertexCount: 3, firstIndex: 0, indexCount: 3})
   const model = surface.prepareSurface(new Float32Array([0,0,0,1,0,0,0,1,0]),
     new Float32Array([0,0,1,0,0,1]), new Uint16Array([0,1,2]), 0, 3)
   const geometry = {key: 'mesh:1', resourceId: 1, model, partitions: new Map()}
-  r.geometry.set('mesh:1', geometry, 60)
+  installGeometry(r, draw(1), geometry)
   r.geometryPinnedKeys.add('mesh:1')
   r.displaySurface = {current: {draws: [draw(1)]}, renderDraws: []}
   r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})

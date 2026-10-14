@@ -3,7 +3,7 @@ const {TerrainWorkerHost} = require('../../adapters/wasm/terra_worker_host')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 const {partitionGroupPlan} = require('../../adapters/wasm/resident_partition_plan')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
+const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 
 module.exports = async function () {
@@ -17,7 +17,7 @@ module.exports = async function () {
     const rows = Array.from({length:80}, (_, i) => ({resourceId: i + 1, cells}))
     for (const row of rows) {
       const resource = {positions: new Float32Array(3), textureUv: new Float32Array(2), model}
-      ownMesh(resource, ledger.reserve('input', 20))
+      ownPayload(resource, ledger.reserve('input', 20), 20)
       host.frames.resources.set(row.resourceId, resource)
     }
     rows.push({resourceId: 1000, cells})

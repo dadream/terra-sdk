@@ -106,7 +106,7 @@ docker run --rm \
 {
   "schema": "terra.sdk-package.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 25,
+  "c_abi_version": 26,
   "kind": "native",
   "desktop_dependencies_included": false,
   "terrain_data_included": false
@@ -150,7 +150,7 @@ JSON
 {
   "schema": "terra.sdk-release.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 25,
+  "c_abi_version": 26,
   "native_archive": "${NATIVE_ARCHIVE}",
   "native_sha256": "${native_sha}",
   "miniprogram_archive": "${MINIPROGRAM_ARCHIVE}",

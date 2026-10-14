@@ -1,4 +1,4 @@
-const TERRA_ABI_VERSION = 25
+const TERRA_ABI_VERSION = 26
 const DEFAULT_WASM_PATH = 'wasm/terra_sdk.wasm'
 
 function createTerraImports() {

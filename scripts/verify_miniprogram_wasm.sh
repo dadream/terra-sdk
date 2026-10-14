@@ -124,6 +124,8 @@ set +e
     "${WASM_IMAGE}" node tests/js/resource_cache_test.js
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/resource_reclamation_test.js
+  docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/shared_mesh_coordinates_test.js
 
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" node tests/js/native_mesh_budget_test.js
@@ -353,7 +355,7 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 # must not change public properties, scheduling or rendering.
 for contract in terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
-  terra_worker_scheduling terra_globe_runtime resource_cache resource_reclamation native_mesh_budget resource_pressure height_queries ground_demands terrain_walk depth_encoding submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer; do
+  terra_worker_scheduling terra_globe_runtime resource_cache resource_reclamation shared_mesh_coordinates native_mesh_budget resource_pressure height_queries ground_demands terrain_walk depth_encoding submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"
@@ -378,7 +380,7 @@ cat > "${PACKAGE_DIR}/release_manifest.json" <<JSON
 {
   "schema": "terra.sdk-package.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 25,
+  "c_abi_version": 26,
   "wasm_size": ${wasm_size},
   "core_size": ${core_size},
   "worker_size": $(stat -c %s "${PACKAGE_DIR}/terra_worker.js"),

@@ -45,7 +45,7 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
   try {
     const roots = [0,1,0].map(column => ({level: 0, matrix: 0, row: 0, column}))
     const draws = roots.map((texture, i) => Object.assign(draw(0), {
-      resourceId: 101+i, texture, origin: [0,0,0], vertexCount: 4, indexCount: 4}))
+      resourceId: 101+i, textureResourceId: 4294967397+i, texture, origin: [0,0,0], vertexCount: 4, indexCount: 4}))
     const resources = new Map(draws.map(d => [d.resourceId, {resourceId: d.resourceId,
       positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]))

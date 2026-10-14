@@ -1,4 +1,5 @@
 const nativeFixture = require('./reference/native_mesh_fixture')
+const adoptPacket = require('./reference/mesh_packet')
 const assert = require('assert')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
@@ -8,18 +9,18 @@ const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {holdMeshes, ownMeshWork} = require('../../sdk/js/resources/mesh_ownership')
 
 function packet(sequence, ids, added = ids) {
-  return {frame: {sequence}, draws: ids.map(resourceId => ({resourceId, vertexCount: 3})),
+  return {frame: {sequence}, draws: ids.map(resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, vertexCount: 3})),
     indices: new Uint16Array([0, 1, 2]), additions: added.map(resourceId => ({resourceId,
       positions: new Float32Array(9), textureUv: new Float32Array(6)}))}
 }
 function fixture() {
   const frames = new MeshFrames()
-  frames.adopt(packet(1, [1, 2, 3, 4])); frames.present(1)
-  frames.adopt(packet(2, [4, 5, 6], [5, 6]))
+  adoptPacket(frames, packet(1, [1, 2, 3, 4])); frames.present(1)
+  adoptPacket(frames, packet(2, [4, 5, 6], [5, 6]))
   return frames
 }
 const ids = map => Array.from(map.keys()).sort((a, b) => a - b)
-const retained = values => values.map(resourceId => ({resourceId, vertexCount: 3}))
+const retained = values => values.map(resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, vertexCount: 3}))
 const deferred = () => {
   let resolve, reject
   const promise = new Promise((a, b) => {resolve = a; reject = b})
@@ -28,7 +29,7 @@ const deferred = () => {
 
 async function testAdmission() {
   const frames = new MeshFrames()
-  frames.adopt(packet(1, [1])); frames.present(1)
+  adoptPacket(frames, packet(1, [1])); frames.present(1)
   const displayed = frames.presented, mesh = frames.resources.get(1), indices = frames.indices
   const copied = frames.copiedBytes
   const unchanged = () => {
@@ -44,13 +45,13 @@ async function testAdmission() {
   const malformed = packet(2, [2])
   malformed.additions[0].textureUv = new Float32Array(4)
   invalid.push(malformed)
-  for (const value of invalid) { assert.throws(() => frames.adopt(value)); unchanged() }
+  for (const value of invalid) { assert.throws(() => adoptPacket(frames, value)); unchanged() }
   const next = packet(2, [1, 2, 3], [2, 3])
   const abi = {
     ...nativeFixture,
     prepareMeshFrame(threshold, budget) {
       const frame = this.updateStep(threshold, budget)
-      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources().map(nativeFixture.meshDraw),
         nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
     },
     materializeMeshFrame(packet) { packet.nativePlan = null },
@@ -69,7 +70,7 @@ async function testAdmission() {
   unchanged()
   const wait = deferred(), boundaryEntered = deferred()
   const cancelledFrames = new MeshFrames()
-  cancelledFrames.adopt(packet(1, [1])); cancelledFrames.present(1)
+  adoptPacket(cancelledFrames, packet(1, [1])); cancelledFrames.present(1)
   next.frame.coverageComplete = true
   // Boundary work now starts only after the complete destinations are denied.
   cancelledFrames.reserveOutputs = () => null
@@ -87,7 +88,7 @@ async function testAdmission() {
   abi.copyMeshResource = draw => { ++copies; return Object.assign({}, next.additions.find(value => value.resourceId === draw.resourceId)) }
   next.draws.push({resourceId: 2, vertexCount: 3})
   const accepted = await frames.read(abi, 1, {})
-  assert.strictEqual(copies, 2, 'Repeated draws copied the same resource again')
+  assert.strictEqual(copies, 4, 'Repeated draws copied the same resource again')
   assert.strictEqual(accepted.resources.get(1), mesh)
   assert.strictEqual(accepted.indices, indices)
   assert.strictEqual(frames.copiedBytes, copied + 120)
@@ -103,7 +104,7 @@ async function main() {
   const producer = {...nativeFixture,
     prepareMeshFrame(threshold, budget) {
       const frame = this.updateStep(threshold, budget)
-      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources().map(nativeFixture.meshDraw),
         nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}}
     },
     materializeMeshFrame(packet) { packet.nativePlan = null },
@@ -116,7 +117,7 @@ async function main() {
   await assert.rejects(bounded.read(producer, 1), error => error.status === 9)
   assert.strictEqual(copies, 0, 'Direct Wasm copied part of a refused publication')
   assert.strictEqual(ledger.bytes, 0)
-  bounded.adopt(initial); bounded.present(1)
+  adoptPacket(bounded, initial); bounded.present(1)
   const release = holdMeshes(bounded.resources.values())
   const work = ownMeshWork((function* () {yield 1; throw new Error('work failed')})(), bounded.resources.values())
   bounded.clear()
@@ -147,7 +148,7 @@ async function main() {
   frames.discard(2)
   assert.deepStrictEqual(ids(frames.resources), [2,3,4,5], 'Discarding a candidate lost its already displayed mesh')
   assert.throws(() => frames.commitRetention(prepared), /Stale/)
-  frames.adopt(packet(3, [5,7], [7]))
+  adoptPacket(frames, packet(3, [5,7], [7]))
   frames.commitRetention(frames.prepareRetention(3, retained([2,3,5,7])))
   assert.deepStrictEqual(ids(frames.resources), [2,3,5,7], 'A second mixed version lost its predecessor')
   assert(frames.present(3))

@@ -47,7 +47,7 @@ window.verifyGpuProgress = async function (sdk) {
     // runtime's minimum global coverage policy.
     seed(fine, red)
     renderer.textures.scheduler.resume()
-    const geometry = {resourceId: 1, flags: 0, key: {level: 0, i: 0, j: 0, k: 0}, fragment: 0,
+    const geometry = {resourceId:1, textureResourceId:4294967296 + (1), flags: 0, key: {level: 0, i: 0, j: 0, k: 0}, fragment: 0,
       texture: fine, origin: [0,0,0], firstIndex: 0, indexCount: 4, vertexCount: 4}
     renderer.setMeshFrame({sequence: 1, coverageComplete: true,
       projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), cameraPosition: [0,0,2]},

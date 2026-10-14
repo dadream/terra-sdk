@@ -55,7 +55,7 @@ window.verifyEncodedResidency = async function (sdk) {
     require(store instanceof sdk.testEncoded.EncodedTextureStore, 'Browser factory bypassed encoded residency')
     renderer.setMeshFrame({sequence: 1, coverageComplete: true,
       projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), cameraPosition: [0,0,2]},
-    [tile,second].map((texture,i) => ({resourceId: i+1, flags: 0, key: {level: 0, i, j: 0, k: 0}, fragment: 0,
+    [tile,second].map((texture,i) => ({resourceId:i+1, textureResourceId:4294967296 + (i+1), flags: 0, key: {level: 0, i, j: 0, k: 0}, fragment: 0,
       texture, origin: [0,0,0], firstIndex: 0, indexCount: 4, vertexCount: 4})),
     new Map([0,1].map(i => [i+1, {resourceId: i+1,
       positions: new Float32Array([i-1,-1,0,i,-1,0,i-1,1,0,i,1,0]),
@@ -164,7 +164,7 @@ async function verifyReplacementImageryGroup(sdk, blob) {
     const sharedLimit = ledger.maximumBytes
     renderer.setMeshFrame({sequence: 1, coverageComplete: true,
       projectionView: new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), cameraPosition: [0,0,2]},
-    tiles.map((texture,i) => ({resourceId: i+1, flags: 0, key: {level: 1, i: i & 1, j: i >> 1, k: 0}, fragment: 0,
+    tiles.map((texture,i) => ({resourceId:i+1, textureResourceId:4294967296 + (i+1), flags: 0, key: {level: 1, i: i & 1, j: i >> 1, k: 0}, fragment: 0,
       texture, origin: [0,0,0], firstIndex: 0, indexCount: 4, vertexCount: 4})),
     new Map(tiles.map((tile,i) => [i+1, {resourceId: i+1,
       positions: new Float32Array([tile.column-1,tile.row-1,0, tile.column,tile.row-1,0,
@@ -230,7 +230,7 @@ async function verifyImageResidency(sdk, blob) {
     store.setSource(()=>url,[])
     renderer.setMeshFrame({sequence:1,coverageComplete:true,
       projectionView:new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),cameraPosition:[0,0,2]},
-    [{resourceId:1,flags:0,key:{level:0,i:0,j:0,k:0},fragment:0,texture:tile,
+    [{resourceId:1, textureResourceId:4294967296 + (1), flags:0,key:{level:0,i:0,j:0,k:0},fragment:0,texture:tile,
       origin:[0,0,0],firstIndex:0,indexCount:4,vertexCount:4}],
     new Map([[1,{resourceId:1,positions:new Float32Array([-1,-1,0,1,-1,0,-1,1,0,1,1,0]),
       textureUv:new Float32Array([0,0,1,0,0,1,1,1])}]]),new Uint16Array([1,0,3,2]),{modelRevision:1})

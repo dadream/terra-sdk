@@ -66,7 +66,7 @@ async function main() {
         assert.strictEqual(message.maximumNativeBytes, 40)
         assert.strictEqual(frames.ledger.bytes, 60)
         assert.strictEqual(frames.ledger.stats().owners['mesh-native'].reserved, 40)
-        materializeReply = () => reply({frame: {sequence: 1}, draws: [], additions: [], updateState: {},
+        materializeReply = () => reply({frame: {sequence: 1}, draws: [], additions: [], textureAdditions: [], updateState: {},
           indices: new Uint16Array(3)}, result === 'over-credit' ? 61 : result === 'partial-failure' ? 35 : 60,
         result === 'partial-failure' ? 'native generation failed' : undefined)
       } else Promise.resolve().then(() => reply(true, result === 'partial-failure' ? 35 : 60))

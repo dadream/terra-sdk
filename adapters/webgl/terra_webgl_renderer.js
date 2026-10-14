@@ -6,6 +6,8 @@ const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/
 const {imageryDraws} = require('./imagery_draws')
 const {PartitionGroups} = require('./partition_groups')
 const {MeshOutputPlan} = require('./mesh_output_plan')
+const {GeometryCache, geometryRequests} = require('./geometry_cache')
+const {textureResourceKey} = require('../../sdk/js/resources/mesh_coordinates')
 const {PartitionPublication} = require('./partition_publication')
 const {partitionStagingBudget} = require('./partition_staging')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
@@ -19,7 +21,7 @@ const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagn
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
 const {mergeImageryDemand} = require('../../sdk/js/imagery/imagery_demand')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
-const {patchKeyString, ResourceCache,
+const {patchKeyString,
   textureKeyString: tileKey, invariant} = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
@@ -140,7 +142,7 @@ class TerraWebGlRenderer {
       this.options.maximumResourceBytes === undefined ? 64 * 1024 * 1024 : this.options.maximumResourceBytes))
     this.surfaceCommands = new SurfaceCommands(this.resourceLedger)
     this.partitionCpuBytes = 0
-    this.geometry = new ResourceCache({
+    this.geometry = new GeometryCache({
       ledger: this.resourceLedger, owner: 'geometry-gpu',
       // The entry count is an idle-cache target. Display handoff may
       // temporarily exceed that count, but every byte still needs admission.
@@ -191,6 +193,7 @@ class TerraWebGlRenderer {
   initialize(providedGl) { initializePrograms(this, providedGl) }
 
   get pendingSubmission() { return this.submissions.pending }
+  get queuedGeometryCount() { return this.uploadQueue.filter(item => item.kind === 'mesh').length }
 
   capabilities() {
     const gl = this.gl
@@ -1012,6 +1015,10 @@ class TerraWebGlRenderer {
       })
     }
     this.currentGeometryKeys().forEach((key) => pinned.add(key))
+    for (const surface of [this.current, this.displaySurface && this.displaySurface.current]) {
+      if (surface) for (const draw of surface.draws)
+        if (pinned.has(draw.geometryKey)) pinned.add(textureResourceKey(draw))
+    }
     this.geometryPinnedKeys = pinned
     this.prunePartitionRequests()
     if (this.current && this.displaySurface && this.displaySurface.current === this.current) {
@@ -1747,8 +1754,7 @@ class TerraWebGlRenderer {
   reserveMeshOutputs(packet, producerBytes) {
     if (this.destroyed || this.paused || this.contextLost) return null
     const generation = this.partitionGeneration
-    const outputs = this.geometry.reserveBatch(new Map(packet.draws.map(draw =>
-      [geometryKey(draw), draw.vertexCount * 20])), producerBytes, 'mesh-transfer')
+    const outputs = this.geometry.reserveBatch(geometryRequests(packet.draws, geometryKey), producerBytes, 'mesh-transfer')
     if (!outputs) return null
     const valid = outputs.valid
     outputs.valid = () => !this.destroyed && !this.contextLost &&
@@ -1760,25 +1766,30 @@ class TerraWebGlRenderer {
     const wanted = new Set()
     const queued = new Map(this.uploadQueue.map(item => [item.key, item]))
     const additions = []
-    for (let index = 0; index < draws.length; ++index) {
-      const draw = draws[index]
-      const key = geometryKey(draw)
-      draw.geometryKey = key
+    const needed = (key, create) => {
       wanted.add(key)
       const reservation = outputs && outputs.take(key)
       if (queued.has(key) && reservation) queued.get(key).reservation = reservation
       if (this.geometry.has(key) || queued.has(key) || this.geometry.reservations.has(key) && !reservation) {
         if (reservation && !queued.has(key)) reservation.cancel()
-        continue
+        return
       }
+      const item = Object.assign(create(), {key, reservation})
+      additions.push(item); queued.set(key, item)
+    }
+    for (let index = 0; index < draws.length; ++index) {
+      const draw = draws[index]
+      const key = geometryKey(draw)
+      draw.geometryKey = key
       const resource = this.current.meshResources.get(draw.resourceId)
       invariant(resource, 'Mesh resource is unavailable')
       const localPositions = resource.positions, localUv = resource.textureUv
-      const model = resource.model || surfacePlan.prepareSurface(localPositions, localUv,
-        this.current.indices, draw.firstIndex, draw.indexCount)
-      const item = { key, resourceId: draw.resourceId, resource, positions: localPositions, uv: localUv, model, reservation }
-      additions.push(item)
-      queued.set(key, item)
+      const uvKey = textureResourceKey(draw)
+      needed(uvKey, () => ({kind: 'uv', resource: resource.uvResource || resource, uv: localUv}))
+      needed(key, () => ({kind: 'mesh', uvKey, resourceId: draw.resourceId, resource,
+        positions: localPositions, uv: localUv,
+        model: resource.model || surfacePlan.prepareSurface(localPositions, localUv,
+          this.current.indices, draw.firstIndex, draw.indexCount)}))
     }
     this.uploadQueue = this.uploadQueue.filter(item => {
       if (wanted.has(item.key)) return true
@@ -1800,18 +1811,30 @@ class TerraWebGlRenderer {
 
   processUploads(uploadDeadline) {
     this.geometryBudgetLimited = false
+    let waitingCoordinates = false
+    const waiting = []
+    const stagedCoordinates = new Map()
+    let remaining = this.uploadQueue.length
     const deadline = uploadDeadline === undefined
       ? monotonicNow() + (this.options.uploadBudgetMs || 6) : uploadDeadline
-    while (this.uploadQueue.length && monotonicNow() <= deadline) {
+    try { while (remaining-- > 0 && this.uploadQueue.length && monotonicNow() <= deadline) {
       const item = this.uploadQueue.shift()
       if (this.geometry.has(item.key)) {
         if (item.reservation) item.reservation.cancel()
         item.releaseMesh()
         continue
       }
-      const bytes = item.positions.byteLength + item.uv.byteLength
+      const coordinates = item.kind === 'uv'
+      const residentUv = !coordinates && this.geometry.get(item.uvKey)
+      const uv = coordinates ? null : residentUv || stagedCoordinates.get(item.uvKey)
+      if (!coordinates && !uv) {
+        waiting.push(item)
+        waitingCoordinates = true
+        continue // Stage bounded coordinate producers; resume these on receipt.
+      }
+      const bytes = coordinates ? item.uv.byteLength : item.positions.byteLength
       const work = this.uploadBatch && this.uploadBatch.budget
-      if (work && !work.fits(bytes, 2)) {
+      if (work && !work.fits(bytes, 1)) {
         ++work.deferred
         this.uploadQueue.unshift(item)
         break
@@ -1824,43 +1847,65 @@ class TerraWebGlRenderer {
         break
       }
       item.reservation = reservation
+      // A position upload may follow its UV in the same ordered submission.
+      // Borrow the destination until that earlier upload actually publishes;
+      // only then convert it to an owned resident dependency.
+      let releaseUv = coordinates ? () => {} : residentUv
+        ? this.geometry.holdCoordinates(item.uvKey, reservation.lease)
+        : this.geometry.borrowReservation(item.uvKey, this.geometry.reservations.get(item.uvKey)).release
+      invariant(releaseUv, 'Geometry upload lost its shared UV owner')
       const gl = this.gl
       const asset = {
+        kind: coordinates ? 'uv' : 'mesh',
         key: item.key,
         resource: item.resource,
         releaseMesh: item.releaseMesh,
+        releaseUv,
         positionBuffer: null,
-        uvBuffer: null,
+        uvBuffer: uv && uv.uvBuffer,
         positions: item.positions,
         uv: item.uv,
         model: item.model,
         resourceId: item.resourceId || null,
         partitions: new Map()
       }
-      const accepted = this.stageResources('geometry', {bytes, objects: 2}, resources => ({
-          positionBuffer: resources.buffer(gl.ARRAY_BUFFER, item.positions),
-          uvBuffer: resources.buffer(gl.ARRAY_BUFFER, item.uv)
-        }), buffers => {
+      const cancel = () => {
+        asset.releaseUv()
+        asset.releaseMesh.ownedBy(null)
+        const wanted = coordinates ? this.current && this.current.draws.some(draw => textureResourceKey(draw) === item.key)
+          : this.currentGeometryKeys().has(item.key)
+        if (!this.contextLost && !this.destroyed && reservation.valid() && wanted) {
+          this.uploadQueue.unshift(item)
+        } else { reservation.cancel(); asset.releaseMesh() }
+      }
+      const accepted = this.stageResources('geometry', {bytes, objects: 1}, resources => {
+        const buffers = coordinates ? {uvBuffer: resources.buffer(gl.ARRAY_BUFFER, item.uv)}
+          : {positionBuffer: resources.buffer(gl.ARRAY_BUFFER, item.positions)}
         Object.assign(asset, buffers)
+        return buffers
+      }, () => {
+        if (!coordinates && !residentUv) {
+          if (this.geometry.get(item.uvKey) !== uv) { cancel(); return false }
+          const owned = this.geometry.holdCoordinates(item.uvKey, reservation.lease)
+          releaseUv(); asset.releaseUv = releaseUv = owned
+        }
         asset.releaseMesh.ownedBy(reservation.lease)
         const committed = reservation.commit(asset)
         if (committed) {
+          if (coordinates) this.geometry.ownCoordinates(item.key)
           this.geometryPublicationPending = true
           this.requestResources()
           this.resourceLedger.available()
         }
-        if (!committed) asset.releaseMesh()
+        if (!committed) { asset.releaseUv(); asset.releaseMesh() }
         return committed
-      }, () => {
-        asset.releaseMesh.ownedBy(null)
-        if (!this.contextLost && !this.destroyed && reservation.valid() && this.currentGeometryKeys().has(item.key)) {
-          this.uploadQueue.unshift(item)
-        } else { reservation.cancel(); asset.releaseMesh() }
-      }, false)
+      }, cancel, false)
       if (!accepted) break
-    }
+      if (coordinates) stagedCoordinates.set(item.key, asset)
+    } } finally { this.uploadQueue.unshift(...waiting) }
     if (!this.uploadBatch) this.ensureCurrentGeometryQueued()
-    if (this.uploadQueue.length && !this.geometryBudgetLimited) {
+    if (this.uploadQueue.length && !this.geometryBudgetLimited &&
+        (!waitingCoordinates || this.uploadQueue.some(item => item.kind === 'uv'))) {
       this.requestResources()
     }
   }
@@ -1976,15 +2021,16 @@ class TerraWebGlRenderer {
   }
 
   disposeGeometry(value) {
+    if (value && value.releaseUv) value.releaseUv()
     if (value && value.releaseMesh) value.releaseMesh()
     if (!value || !this.gl) {
       return
     }
-    this.releasePartitions(value)
+    if (value.kind !== 'uv') this.releasePartitions(value)
     if (value.positionBuffer && !this.contextLost) {
       this.gl.deleteBuffer(value.positionBuffer)
     }
-    if (value.uvBuffer && !this.contextLost) {
+    if (value.kind === 'uv' && value.uvBuffer && !this.contextLost) {
       this.gl.deleteBuffer(value.uvBuffer)
     }
   }

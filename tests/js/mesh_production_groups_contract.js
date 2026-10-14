@@ -1,3 +1,4 @@
+const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
@@ -21,7 +22,7 @@ module.exports = async function verifyProductionGroups(Renderer, canvas) {
         })
       }})
     const tile={level:0,matrix:0,row:0,column:0}, leaf=child(tile,1,0,0)
-    const draw=resourceId=>({resourceId,texture:tile,vertexCount:3})
+    const draw=resourceId=>({resourceId, textureResourceId: 4294967296 + resourceId,texture:tile,vertexCount:3})
     const before=[1,2,3,4].map(draw), after=[11,12,13,14,15].map(draw)
     const proof={groups:[{before:[3],after:[12,13]}, {before:[1,2],after:[11]}, {before:[4],after:[14,15]}]}
     const packet={draws:after, frame:{coverageComplete:true}, nativePlan:{id:10,
@@ -33,7 +34,7 @@ module.exports = async function verifyProductionGroups(Renderer, canvas) {
     try {
       before.forEach(d=>{
         const id='mesh:'+d.resourceId
-        r.geometry.set(id,{key:id,partitions:new Map(),partitionBytes:0},60)
+        installGeometry(r,d,{key:id,partitions:new Map(),partitionBytes:0})
         r.geometryPinnedKeys.add(id)
       })
       r.displaySurface={current:{draws:before},renderDraws:[]}
@@ -74,7 +75,7 @@ module.exports = async function verifyProductionGroups(Renderer, canvas) {
 async function verifyFullFallback() {
   for (const mode of ['workspace-refused','indivisible','destinations-refused']) {
     const ledger=new ResourceLedger(1000), frames=new MeshFrames(ledger), selected=[]
-    const draw=resourceId=>({resourceId,vertexCount:3})
+    const draw=resourceId=>({resourceId, textureResourceId: 4294967296 + resourceId,vertexCount:3})
     const packet={draws:[3,4].map(draw),frame:{coverageComplete:true},
       nativePlan:{additionalBytes:120,residentBytes:0,reclaimableBytes:0,maximumBytes:1000},
       replacementPlan:{atomic:true,groups:[{before:[1,2],after:[3,4]}]}}

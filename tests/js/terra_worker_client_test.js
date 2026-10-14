@@ -76,12 +76,12 @@ async function main() {
         ? {nativeRevision: 0, nativeBytes: 0, id: message.id, error: 'boundary failed'}
         : {nativeRevision: 0, nativeBytes: 0, id: message.id, value: message.type === 'step'
           ? {sequence: 1, frame: {coverageComplete: true}, replacementPlan: {atomic: true, groups: []},
-            draws: outcome === 'copy-capacity' ? [{resourceId: 1, vertexCount: 9}] : [],
+            draws: outcome === 'copy-capacity' ? [{resourceId: 1, textureResourceId: 4294967297, vertexCount: 9}] : [],
             missing: outcome === 'copy-capacity' ? [1] : [], boundaryBytes: 128, requests: [],
             nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 100}}
           : message.type === 'replacement' ? {groups: []}
           : message.type === 'materialize' ? {frame: {sequence: 1}, updateState: {}, draws: [],
-            additions: [], indices: new Uint16Array([0,1,2])} : true}))
+            additions: [], textureAdditions: [], indices: new Uint16Array([0,1,2])} : true}))
     }}
     workerClient = new TerrainWorkerClient(worker)
     try {

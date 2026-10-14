@@ -63,6 +63,7 @@ struct terra_surface_key_less {
 
 struct terra_mesh_resource {
   std::uint32_t id = 0U;
+  std::uint64_t texture_id = 0U;
   terra::frame::patch_surface_mesh mesh;
   // Shared by exact layout identity, immutable once populated. Planning owns
   // only the empty resource; payload production still requires native credit.
@@ -114,7 +115,7 @@ struct terra_mesh_output {
   std::size_t position_float_count = 0U;
   std::size_t texture_float_count = 0U;
   std::vector<std::shared_ptr<terra_mesh_resource>> frame_surfaces;
-  std::vector<terra_mesh_resource_v2> mesh_resources;
+  std::vector<terra_mesh_resource_v3> mesh_resources;
 };
 
 struct terra_replacement_input {
@@ -124,7 +125,7 @@ struct terra_replacement_input {
 };
 
 struct terra_mesh_target {
-  terra_mesh_resource_v2 description{};
+  terra_mesh_resource_v3 description{};
   terra::frame::lod_patch patch;
   std::weak_ptr<terra_mesh_resource> resource;
 };
@@ -579,6 +580,7 @@ void attach_mesh_texture(terra_context& context, terra_mesh_resource& resource) 
   // ownership contract. They must never alias based solely on triangle corners.
   const std::uint64_t key = regular ? pattern.dimension * 8U + pattern.orientation
       : (UINT64_C(1) << 32U) + resource.id;
+  resource.texture_id = key;
   auto& weak = context.texture_registry[key];
   resource.texture_uv = weak.lock();
   if (!resource.texture_uv) weak = resource.texture_uv = std::make_shared<std::vector<float>>();
@@ -1008,7 +1010,7 @@ std::vector<terra_mesh_target> mesh_targets(const terra_mesh_output& output) {
 }
 
 void append_mesh_resource(terra_mesh_output& output,
-    const std::shared_ptr<terra_mesh_resource>& resource, terra_mesh_resource_v2 value) {
+    const std::shared_ptr<terra_mesh_resource>& resource, terra_mesh_resource_v3 value) {
   value.draw.first_vertex = static_cast<std::uint32_t>(output.position_float_count / 3U);
   output.position_float_count += value.position_float_count;
   output.texture_float_count += value.texture_float_count;
@@ -1185,11 +1187,12 @@ terra_status build_mesh_plan(
     output.position_float_count += vertex_count * 3U;
     output.texture_float_count += vertex_count * 2U;
     output.frame_surfaces.push_back(resource);
-    terra_mesh_resource_v2 description{};
+    terra_mesh_resource_v3 description{};
     description.struct_size = sizeof(description);
     description.resource_id = resource->id;
     description.position_float_count = vertex_count * 3U;
     description.texture_float_count = vertex_count * 2U;
+    description.texture_resource_id = resource->texture_id;
     description.draw = range;
     output.mesh_resources.push_back(description);
     return TERRA_STATUS_OK;
@@ -2277,8 +2280,8 @@ size_t terra_sizeof_update_state_v2(void) {
   return sizeof(terra_update_state_v2);
 }
 
-size_t terra_sizeof_mesh_resource_v2(void) {
-  return sizeof(terra_mesh_resource_v2);
+size_t terra_sizeof_mesh_resource_v3(void) {
+  return sizeof(terra_mesh_resource_v3);
 }
 
 size_t terra_sizeof_frame_receipt_v2(void) {
@@ -2579,7 +2582,7 @@ terra_status terra_prepare_mesh_frame(terra_context* context, float threshold,
 }
 
 terra_status terra_get_prepared_mesh_resources(const terra_context* context,
-    std::uint32_t plan_id, terra_mesh_resource_v2* resources, std::size_t capacity, std::size_t* count) {
+    std::uint32_t plan_id, terra_mesh_resource_v3* resources, std::size_t capacity, std::size_t* count) {
   if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id)
     return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh plan");
   return copy_vector(context, &context->prepared_mesh->output.mesh_resources, resources, capacity, count);
@@ -2897,10 +2900,11 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
       if (found == old.end()) return fail(context, TERRA_STATUS_INVALID_STATE, "missing mesh group input");
       const auto& resource = found->second;
       const auto& mesh = resource->mesh;
-      terra_mesh_resource_v2 value{};
+      terra_mesh_resource_v3 value{};
       value.struct_size = sizeof(value); value.resource_id = resource_id;
       value.position_float_count = static_cast<std::uint32_t>(mesh.positions_xyz.size());
       value.texture_float_count = static_cast<std::uint32_t>(resource->texture_uv->size());
+      value.texture_resource_id = resource->texture_id;
       auto& draw = value.draw;
       draw.struct_size = sizeof(draw); draw.fragment = mesh.fragment; draw.key = to_key(mesh.patch);
       draw.texture = {static_cast<std::uint32_t>(mesh.texture_node.level),
@@ -3156,7 +3160,7 @@ terra_status terra_get_update_state(const terra_context* context,
 }
 
 terra_status terra_get_mesh_resources(const terra_context* context,
-                                      terra_mesh_resource_v2* resources,
+                                      terra_mesh_resource_v3* resources,
                                       std::size_t capacity,
                                       std::size_t* count) {
   return copy_vector(context, context == nullptr ? nullptr : &context->output.mesh_resources,

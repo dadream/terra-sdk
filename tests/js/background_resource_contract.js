@@ -45,7 +45,7 @@ module.exports = async ({Renderer, AsyncGl, FakeCanvas, publishFrame, frame, dra
     assert.strictEqual(renderer.geometry.entries.size, 0, 'An upload was published before its receipt')
     for (let i = 0; i < 5; ++i) { gl.complete(); await work() }
     assert.strictEqual(drawCount(), 0, 'Background progress submitted a display')
-    assert.strictEqual(renderer.geometry.entries.size, 1)
+    assert.strictEqual(renderer.geometry.values().length, 1)
     assert.strictEqual(renderer.displaySurface, null, 'Preparation claimed display ownership')
     assert.deepStrictEqual(receipts, [])
     display()

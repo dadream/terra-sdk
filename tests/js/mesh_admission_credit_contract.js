@@ -1,3 +1,4 @@
+const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
@@ -27,11 +28,11 @@ module.exports = async function verifyAdmissionCredit(Renderer, canvas) {
       })}
     }})
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
-  const draw = resourceId => ({resourceId, texture: tile, vertexCount: 3})
+  const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile, vertexCount: 3})
   const packet = {draws: [draw(2)], nativePlan: {
     id: 10, residentBytes: 0, additionalBytes: 30, reclaimableBytes: 0, maximumBytes: 10000}}
   try {
-    r.geometry.set('mesh:1', {key: 'mesh:1', partitions: new Map()}, 60)
+    installGeometry(r, draw(1), {key: 'mesh:1', partitions: new Map()})
     r.geometryPinnedKeys.add('mesh:1')
     r.displaySurface = {current: {draws: [draw(1)]}, renderDraws: []}
     r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})

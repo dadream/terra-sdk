@@ -21,7 +21,7 @@ window.verifySurfacePublication = async function (sdk) {
     }
     const pixels=()=>{const out=new Uint8Array(64*64*4);gl.readPixels(0,0,64,64,gl.RGBA,gl.UNSIGNED_BYTE,out);return out}
     try {
-      const target={resourceId:1,flags:0,key:{level:0,i:1,j:2,k:3},fragment:0,
+      const target={resourceId:1, textureResourceId:4294967296 + (1), flags:0,key:{level:0,i:1,j:2,k:3},fragment:0,
         texture:{level:0,matrix:0,row:0,column:0},origin:[0,0,0],firstVertex:0,vertexCount:4,firstIndex:0,indexCount:4}
       renderer.setMeshFrame({sequence:1,coverageComplete:true,
         projectionView:new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),cameraPosition:[10,20,30]},

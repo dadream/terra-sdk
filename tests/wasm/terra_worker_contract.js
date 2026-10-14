@@ -39,12 +39,14 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v28', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v29', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const directQuery = await require('./height_query_contract')(oracle)
     const workerQuery = await require('./height_query_contract')(client, true)
     for (const name of ['heightMeters', 'sampleSpacingMeters', 'level', 'dataLevel'])
       assert.strictEqual(workerQuery[name], directQuery[name], 'Height query Worker parity: ' + name)
+    await require('./shared_transfer_contract')(oracle, false)
+    await require('./shared_transfer_contract')(client, true, frames.ledger)
     await require('./prepared_uv_contract').bootstrapWorker(client, manifest, fs.readFileSync(path.join(__dirname,
       '../../testdata/miniprogram/golden/globe_root_0_record.bin')), frames.ledger)
     const verifyRetention = require('./mesh_retention_contract')

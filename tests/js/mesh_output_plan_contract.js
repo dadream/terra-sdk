@@ -1,3 +1,4 @@
+const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
 const costBatch = require('./reference/mesh_cost_batch')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
@@ -24,13 +25,13 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
         uv: new Float32Array(6), indices: new Uint16Array(3)}))), cancel() {}}
     }})
   const tile = {level: 0, matrix: 0, row: 0, column: 0}
-  const old = {resourceId: 1, texture: tile, vertexCount: 3}
-  const fresh = {resourceId: 2, texture: tile, vertexCount: 3}
+  const old = {resourceId: 1, textureResourceId: 4294967297, texture: tile, vertexCount: 3}
+  const fresh = {resourceId: 2, textureResourceId: 4294967298, texture: tile, vertexCount: 3}
   const packet = {draws: [fresh], nativePlan: {id: 10}}
   const leaf = child(tile, 1, 0, 0)
   let outputs, claimed
   try {
-    r.geometry.set('mesh:1', {key: 'mesh:1', partitions: new Map()}, 60)
+    installGeometry(r, old, {key: 'mesh:1', partitions: new Map()})
     r.geometryPinnedKeys.add('mesh:1')
     r.displaySurface = {current: {draws: [old]}, renderDraws: []}
     r.presentation.cells.set(key(leaf), {cell: leaf, a: tile, b: leaf})
@@ -66,9 +67,8 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
     assert.strictEqual(outputs.credit.bytes, 60)
     assert.strictEqual(r.partitionCpuBytes, 264)
     assert.strictEqual(r.partitionReservedBytes, 264)
-    const destination = outputs.take('mesh:2')
     const geometry = {key: 'mesh:2', resourceId: 2, partitions: new Map()}
-    assert(destination.commit(geometry))
+    installGeometry(r, fresh, geometry, outputs)
     r.geometryPinnedKeys.add('mesh:2')
     const cells = frozen.map(d => r.partitionCell(d))
     r.requestPartitionSet(geometry, cells)
@@ -168,7 +168,7 @@ async function verifyEarlyRefusal(Renderer, canvas) {
         })
       }})
     const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
-    const draw = resourceId => ({resourceId, texture: tile, vertexCount: 3})
+    const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile, vertexCount: 3})
     const before = [draw(1), draw(4)], after = [draw(2), draw(3)]
     const packet = {draws: after, frame: {coverageComplete: true},
       nativePlan: {id: 10, residentBytes: 0, additionalBytes: 120, reclaimableBytes: 0, maximumBytes: 10000},
@@ -179,7 +179,7 @@ async function verifyEarlyRefusal(Renderer, canvas) {
     try {
       before.forEach(d => {
         const id = 'mesh:' + d.resourceId
-        r.geometry.set(id, {key: id, partitions: new Map(), partitionBytes: 0}, 60)
+        installGeometry(r, d, {key: id, partitions: new Map(), partitionBytes: 0})
         r.geometryPinnedKeys.add(id)
       })
       r.displaySurface = {current: {draws: before}, renderDraws: []}

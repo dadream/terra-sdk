@@ -6,7 +6,7 @@ const loader = require('../../adapters/wasm/terra_wasm')
 const STATUS_OK = 0
 const STATUS_INVALID_ARGUMENT = 1
 const STATUS_BUFFER_TOO_SMALL = 6
-const API_VERSION = 25
+const API_VERSION = 26
 const INITIAL_MEMORY_BYTES = 16 * 1024 * 1024
 const MAXIMUM_MEMORY_BYTES = 256 * 1024 * 1024
 
@@ -546,13 +546,13 @@ async function main() {
     requireStatus(exports.terra_get_mesh_resources(context, 0, 0, countPointer),
       STATUS_BUFFER_TOO_SMALL, 'mesh resource sizing')
     const drawCount = access.refresh().view.getUint32(countPointer, true)
-    const meshSize = exports.terra_sizeof_mesh_resource_v2()
-    requireCondition(meshSize === 104, 'mesh resource layout changed')
+    const meshSize = exports.terra_sizeof_mesh_resource_v3()
+    requireCondition(meshSize === 112, 'mesh resource layout changed')
     const resourcesPointer = alloc(drawCount * meshSize)
     requireStatus(exports.terra_get_mesh_resources(context, resourcesPointer, drawCount, countPointer),
       STATUS_OK, 'read immutable mesh resources')
     view = access.refresh().view
-    const drawsPointer = resourcesPointer + 16
+    const drawsPointer = resourcesPointer + 24
     const firstDraw = {
       key: readKey(view, drawsPointer + 8),
       fragment: view.getUint32(drawsPointer + 4, true),
@@ -571,7 +571,7 @@ async function main() {
       const offset = resourcesPointer + i * meshSize
       const id = view.getUint32(offset + 4, true)
       const pc = view.getUint32(offset + 8, true), tc = view.getUint32(offset + 12, true)
-      const firstVertex = view.getUint32(offset + 56, true)
+      const firstVertex = view.getUint32(offset + 64, true)
       const p = exports.terra_get_mesh_position_view(context, id)
       const t = exports.terra_get_mesh_texture_view(context, id)
       requireCondition(p && t && pc * 2 === tc * 3, 'immutable mesh views are incomplete')

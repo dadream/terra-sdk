@@ -1,3 +1,4 @@
+const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
 const {GlSubmission, UploadBudget} = require('../../adapters/webgl/gl_allocation')
 const costBatch = require('./reference/mesh_cost_batch')
@@ -29,10 +30,10 @@ async function verifyWindow(Renderer, FakeGl, FakeCanvas, limit) {
     // cannot drain the entire cut into an unbounded CPU-ready queue.
     r.sourceUvPartitions = true
     const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
-    const draws = Array.from({length: 9}, (_, i) => ({resourceId: i + 1, texture: tile, vertexCount: 3}))
+    const draws = Array.from({length: 9}, (_, i) => ({resourceId: i + 1, textureResourceId: 4294967297 + i, texture: tile, vertexCount: 3}))
     for (const draw of draws) {
       const id = 'mesh:' + draw.resourceId
-      r.geometry.set(id, {key: id, resourceId: draw.resourceId, partitions: new Map()}, 60)
+      installGeometry(r, draw, {key: id, resourceId: draw.resourceId, partitions: new Map()})
       r.geometryPinnedKeys.add(id)
     }
     r.displaySurface = {current: {draws: [{...draws[0], resourceId: 1000}]}, renderDraws: []}

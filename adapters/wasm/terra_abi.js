@@ -332,7 +332,7 @@ class TerraAbi {
       budget: ['terra_sizeof_update_budget_v2', 40],
       state: ['terra_sizeof_update_state_v2', 104],
       plan: ['terra_sizeof_mesh_plan_v1', 368],
-      mesh: ['terra_sizeof_mesh_resource_v2', 104],
+      mesh: ['terra_sizeof_mesh_resource_v3', 112],
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
@@ -789,11 +789,13 @@ class TerraAbi {
     const view = new DataView(buffer)
     const result = []
     for (let offset = 0; offset < buffer.byteLength; offset += this.incrementalLayout.mesh) {
-      const draw = this.imageryAdapter.prepareDraw(readDraw(view, offset + 16))
+      const draw = this.imageryAdapter.prepareDraw(readDraw(view, offset + 24))
       draw.resourceId = view.getUint32(offset + 4, true)
       draw.positionFloatCount = view.getUint32(offset + 8, true)
       draw.textureFloatCount = view.getUint32(offset + 12, true)
+      draw.textureResourceId = view.getUint32(offset + 16, true) + view.getUint32(offset + 20, true) * 4294967296
       invariant(draw.resourceId > 0 &&
+        Number.isSafeInteger(draw.textureResourceId) && draw.textureResourceId > 0 &&
         draw.positionFloatCount === draw.vertexCount * 3 &&
         draw.textureFloatCount === draw.vertexCount * 2,
       'Incremental mesh descriptor is invalid')
@@ -807,23 +809,24 @@ class TerraAbi {
   }
 
   copyMeshResource(draw) {
+    return {resourceId: draw.resourceId, textureResourceId: draw.textureResourceId,
+      positions: this.copyMeshPositions(draw), textureUv: this.copyMeshUv(draw)}
+  }
+
+  copyMeshPositions(draw) { return this.copyMeshView(draw, 'terra_get_mesh_position_view', draw.positionFloatCount) }
+  copyMeshUv(draw) { return this.copyMeshView(draw, 'terra_get_mesh_texture_view', draw.textureFloatCount) }
+
+  copyMeshView(draw, name, count) {
     invariant(this.incrementalLayout && draw &&
       Number.isInteger(draw.resourceId) && draw.resourceId > 0 &&
       draw.resourceId <= 0xffffffff, 'Mesh resource ID is invalid')
-    const copy = (name, count) => {
-      const pointer = this.module.call(name, this.context, draw.resourceId)
-      const byteLength = count * 4
-      const memory = this.module.refreshMemory().bytes
-      invariant(Number.isSafeInteger(byteLength) && byteLength > 0 &&
-        pointer > 0 && pointer + byteLength <= memory.byteLength,
-      `${name} returned an invalid mesh view`)
-      return new Float32Array(memory.slice(pointer, pointer + byteLength).buffer)
-    }
-    return {
-      resourceId: draw.resourceId,
-      positions: copy('terra_get_mesh_position_view', draw.positionFloatCount),
-      textureUv: copy('terra_get_mesh_texture_view', draw.textureFloatCount)
-    }
+    const pointer = this.module.call(name, this.context, draw.resourceId)
+    const byteLength = count * 4
+    const memory = this.module.refreshMemory().bytes
+    invariant(Number.isSafeInteger(byteLength) && byteLength > 0 &&
+      pointer > 0 && pointer + byteLength <= memory.byteLength,
+    `${name} returned an invalid mesh view`)
+    return new Float32Array(memory.slice(pointer, pointer + byteLength).buffer)
   }
 
   presentFrame(sequence) {

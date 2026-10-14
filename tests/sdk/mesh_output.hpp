@@ -18,7 +18,7 @@ inline mesh_output read_mesh_output(const terra_context* context) {
   const auto sized = terra_get_mesh_resources(context, nullptr, 0U, &count);
   if (sized != TERRA_STATUS_OK && sized != TERRA_STATUS_BUFFER_TOO_SMALL)
     throw std::runtime_error("mesh descriptor sizing failed");
-  std::vector<terra_mesh_resource_v2> resources(count);
+  std::vector<terra_mesh_resource_v3> resources(count);
   if (terra_get_mesh_resources(context, resources.data(), count, &count) != TERRA_STATUS_OK)
     throw std::runtime_error("mesh descriptor read failed");
   mesh_output result;

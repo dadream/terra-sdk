@@ -175,8 +175,8 @@ function rendererStats(renderer, exactTimings) {
       coverageGeometry: current && current.frame
         ? Number(current.frame.coverageDrawCount) || 0 : 0,
       coverageComplete: renderer.currentGeometryCoverageReady(),
-      queuedGeometry: renderer.uploadQueue.length,
-      pinnedGeometry: renderer.geometryPinnedKeys.size
+      queuedGeometry: renderer.queuedGeometryCount,
+      pinnedGeometry: Array.from(renderer.geometryPinnedKeys).filter(key => !key.startsWith('uv:')).length
     },
     mode: renderer.mode
   }

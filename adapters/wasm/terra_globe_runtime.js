@@ -688,7 +688,7 @@ class TerraGlobeRuntime {
     }
     const methods = ['setResourceLedger', 'loadManifest', 'setViewport', 'setCamera', 'prepareMeshFrame',
       'materializeMeshFrame', 'discardMeshPlan',
-      'getUpdateState', 'getMeshResources', 'copyMeshResource', 'getRequests',
+      'getUpdateState', 'getMeshResources', 'copyMeshPositions', 'copyMeshUv', 'getRequests',
       'getIndices', 'getCameraSnapshot', 'submitRecord', 'failRecord',
       'retryRecord', 'advanceTerrain', 'retainMeshes', 'presentFrame', 'destroy']
     if (this.manifest && this.manifest.transform === 'cylindrical') {

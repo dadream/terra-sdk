@@ -1,3 +1,4 @@
+const adoptPacket = require('./reference/mesh_packet')
 function replacementPresentation(renderer, after) {
   const before = renderer.displaySurface && renderer.displaySurface.current
   let replacementPlan = null
@@ -262,6 +263,7 @@ function publishFrame(renderer, view, draws, positions, uv, indices) {
       state.resources.set(key, resource)
     }
     input.resourceId = resource.resourceId
+    input.textureResourceId = 4294967296 + resource.resourceId
     input.geometryKey = rendererModule.geometryKey(input)
     resources.set(resource.resourceId, resource)
     return Object.assign({}, input)
@@ -388,7 +390,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     onPresented: sequence => receipts.push(sequence)
   })
   try {
-    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const target = Object.assign(draw(4), {resourceId: 51, textureResourceId: 4294967347, origin: [0,0,0], vertexCount: 4, indexCount: 4})
     const coverage = Object.assign({}, target, {flags: 1,
       texture: {level: 0, matrix: 1, row: 0, column: 1}})
     const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
@@ -709,7 +711,7 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     onDrawsSubmitted: value => snapshots.push(value)
   })
   try {
-    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const target = Object.assign(draw(4), {resourceId: 51, textureResourceId: 4294967347, origin: [0,0,0], vertexCount: 4, indexCount: 4})
     const coverage = Object.assign({}, target, {resourceId: 53, flags: 1,
       texture: {level: 0, matrix: 1, row: 0, column: 1}})
     const resource = {positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
@@ -820,7 +822,7 @@ function testSubmittedSurfaceClipping() {
     textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])})
   const owner = {indices: new Uint16Array([0,2,1,3]),
     meshResources: new Map([[1, mesh(10)], [2, mesh(15)], [3, mesh(20)]])}
-  const draw = {geometryKey: 'mesh:1', resourceId: 1, origin: [0,0,0],
+  const draw = {geometryKey: 'mesh:1', resourceId: 1, textureResourceId: 4294967297, origin: [0,0,0],
     firstIndex: 0, indexCount: 4, vertexCount: 4, flags: 0, imageryClipCell: true,
     imageryCellScale: 2, imageryCellOffsetX: -1, imageryCellOffsetY: -1}
   const submitted = [[draw, true]]
@@ -968,7 +970,7 @@ async function testSameCameraDemandContinuity() {
     maximumTextureRequests: 64, maximumTextureRetries: 0
   })
   try {
-    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const target = Object.assign(draw(4), {resourceId: 51, textureResourceId: 4294967347, origin: [0,0,0], vertexCount: 4, indexCount: 4})
     const coverage = Object.assign({}, target, {flags: 1,
       texture: {level: 0, matrix: 1, row: 0, column: 1}})
     const resource = {positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
@@ -1055,7 +1057,7 @@ async function testMovingCameraDemandOwnership() {
     maximumTextureRequests:64, maximumTextureRetries:0
   })
   try {
-    const target = Object.assign(draw(4), {textureNode:{level:1,root:6,row:3,column:4},resourceId:51, origin:[0,0,0], vertexCount:4, indexCount:4})
+    const target = Object.assign(draw(4), {textureNode:{level:1,root:6,row:3,column:4},resourceId:51, textureResourceId:4294967347, origin:[0,0,0], vertexCount:4, indexCount:4})
     const resource = {positions:new Float32Array([-1,-1,0,1,-1,0,-1,1,0,1,1,0]),
       textureUv:new Float32Array([0,0,1,0,0,1,1,1])}
     const resources = new Map([[51,resource]]), indices = new Uint16Array([0,2,1,3])
@@ -1137,7 +1139,7 @@ async function testPanPartitionCoverage() {
     maximumTextureRetries: 0, prefetchTextureAncestors: false
   })
   try {
-    const target = Object.assign(draw(4), {resourceId: 51, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const target = Object.assign(draw(4), {resourceId: 51, textureResourceId: 4294967347, origin: [0,0,0], vertexCount: 4, indexCount: 4})
     const coverage = Object.assign({}, target, {flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
     const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
       textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}
@@ -1382,14 +1384,14 @@ async function testPartitionOutputAdmission() {
 
 function testGeometryOutputAdmission() {
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-  const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
+  const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
   const ledger = new ResourceLedger(180), renderer = new RawRenderer(new FakeCanvas(new FakeGl()), {
     resourceLedger: ledger, geometryCacheBytes: 120, mode: 'height', urlForTile: () => ''})
   let output, resource
   try {
     renderer.geometry.set('mesh:1', {key: 'mesh:1', partitions: new Map()}, 60)
     renderer.geometryPinnedKeys.add('mesh:1')
-    const draws = [Object.assign(draw(0), {resourceId: 2, vertexCount: 3})]
+    const draws = [Object.assign(draw(0), {resourceId: 2, textureResourceId: 4294967298, vertexCount: 3})]
     ledger.setLimit(179)
     assert.strictEqual(renderer.reserveMeshOutputs({draws}, 60), null,
       'Mesh production was admitted without its GPU destination')
@@ -1398,12 +1400,12 @@ function testGeometryOutputAdmission() {
     output = renderer.reserveMeshOutputs({draws}, 60)
     assert(output && output.valid() && renderer.geometry.reservedBytes === 60)
     assert.strictEqual(ledger.reserve('competitor', 1), null)
-    resource = ownMesh({resourceId: 2, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
-      textureUv: new Float32Array([0,0,1,0,0,1])}, output.credit.split(60, 'reserved', 'mesh-host'))
+    resource = ownPayload({resourceId: 2, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
+      textureUv: new Float32Array([0,0,1,0,0,1])}, output.credit.split(60, 'reserved', 'mesh-host'), 60)
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 1}), draws, new Map([[2, resource]]),
       new Uint16Array([0,2,1]), {modelRevision: 1}, null, null, {outputs: output, selectionCurrent: true})
     output.release(); output.credit.release()
-    assert.strictEqual(renderer.uploadQueue.length, 1, 'Pre-admitted geometry was mistaken for an active upload')
+    assert.strictEqual(renderer.uploadQueue.length, 2, 'Pre-admitted geometry was mistaken for an active upload')
     const reserve = renderer.geometry.reserve
     renderer.geometry.reserve = () => assert.fail('GPU upload attempted a second resource admission')
     try { renderer.processUploads(Infinity) } finally { renderer.geometry.reserve = reserve }
@@ -1419,7 +1421,7 @@ function testGeometryOutputAdmission() {
     assert(!output.valid(), 'Lost GL context still accepted new mesh production')
     const before = ledger.bytes
     output.release()
-    assert.strictEqual(ledger.bytes, before - 60, 'Cancelling destination refunded the active producer')
+    assert.strictEqual(ledger.bytes, before - 36, 'Cancelling destination refunded the active producer')
     output.credit.release(); output = null
   } finally {
     if (output) { output.release(); output.credit.release() }
@@ -1441,9 +1443,15 @@ function testGlAllocationAndSubmission() {
   const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0])
   const textureUv = new Float32Array([0,0, 1,0, 0,1])
   const indices = new Uint16Array([0,2,1])
-  const resource = {positions, textureUv}, meshDraw = Object.assign(draw(0), {resourceId: 51})
-  const publish = sequence => renderer.setMeshFrame(Object.assign(frame(), {sequence}),
-    [meshDraw], new Map([[51, resource]]), indices, {modelRevision: 1})
+  const resource = {positions, textureUv}, meshDraw = Object.assign(draw(0), {resourceId: 51, textureResourceId: 4294967347})
+  const publish = sequence => {
+    const outputs = renderer.reserveMeshOutputs({draws: [meshDraw]}, 0)
+    assert(outputs)
+    try { renderer.setMeshFrame(Object.assign(frame(), {sequence}),
+      [meshDraw], new Map([[51, resource]]), indices, {modelRevision: 1}, null, null,
+      {outputs, selectionCurrent: true}) }
+    finally { outputs.release(); outputs.credit.release() }
+  }
   try {
     const {GlSubmission} = require('../../adapters/webgl/gl_allocation')
     const batch = new GlSubmission(gl), published = [], cancelled = []
@@ -1483,8 +1491,8 @@ function testGlAllocationAndSubmission() {
     assert(!renderer.geometry.has('mesh:51'))
     assert.strictEqual(renderer.geometry.stats().reservedBytes, 60,
       'A retryable allocation failure refunded its guaranteed destination')
-    assert.strictEqual(renderer.uploadQueue.length, 1)
-    assert.strictEqual(gl.calls.filter(call => call.name === 'deleteBuffer').length - deleted, 2)
+    assert.strictEqual(renderer.uploadQueue.length, 2)
+    assert.strictEqual(gl.calls.filter(call => call.name === 'deleteBuffer').length - deleted, 1)
     assert.deepStrictEqual(receipts, [], 'Failed geometry allocation issued a receipt')
     renderer.render()
     assert.deepStrictEqual(receipts, [1])
@@ -1588,13 +1596,15 @@ function testStandaloneGeometryAdmission() {
   const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0]), uv = new Float32Array([0,0, 1,0, 0,1])
   const busy = renderer.geometry.reserve('busy', 60)
   try {
-    renderer.uploadQueue.push({key: 'next', positions, uv, model: {},
+    renderer.uploadQueue.push({kind: 'uv', key: 'uv:0:1', uv,
+      releaseMesh: require('../../sdk/js/resources/mesh_ownership').holdMeshes([])},
+      {kind: 'mesh', key: 'next', uvKey: 'uv:0:1', positions, uv, model: {},
       releaseMesh: require('../../sdk/js/resources/mesh_ownership').holdMeshes([])})
     const before = gl.calls.filter(call => call.name === 'bufferData').length
     renderer.processUploads(Infinity)
     assert.strictEqual(gl.calls.filter(call => call.name === 'bufferData').length, before,
       'Standalone geometry allocated GPU buffers before obtaining capacity')
-    assert.strictEqual(renderer.uploadQueue.length, 1)
+    assert.strictEqual(renderer.uploadQueue.length, 2)
     assert(!renderer.geometry.has('next'))
     busy.cancel()
     renderer.processUploads(Infinity)
@@ -1671,7 +1681,7 @@ async function testUploadBudget() {
   const indices = new Uint16Array([0,2,1]), resources = new Map()
   const draws = Array.from({length: 6}, (_, i) => {
     resources.set(i + 1, {positions, textureUv: uv})
-    return Object.assign(draw(i), {resourceId: i + 1})
+    return Object.assign(draw(i), {resourceId: i + 1, textureResourceId: 4294967297+i})
   })
   const performance = global.performance
   global.performance = {now: () => 1000} // Cheap GL calls must still consume work credit.
@@ -1686,7 +1696,7 @@ async function testUploadBudget() {
         'A frame submitted unbounded buffer bytes despite cheap GL calls')
       assert(uploads.length <= 3, 'A frame exceeded its GPU object allowance')
     }
-    assert.strictEqual(renderer.geometry.entries.size, 6, 'Finite upload credit starved geometry')
+    assert.strictEqual(renderer.geometry.values().length, 6, 'Finite upload credit starved geometry')
     assert(renderer.overlayBuffer && renderer.uploadedIndices === indices)
 
     const geometry = renderer.geometry.get(draws[0].geometryKey)
@@ -2244,17 +2254,17 @@ async function testRetiredCandidateDestinations() {
       const output = reserve()
       assert(output)
       publish(2, next, output)
-      assert.strictEqual(renderer.uploadQueue.length, 2)
+      assert.strictEqual(renderer.uploadQueue.length, 4)
       const display = renderer.displaySurface
       let held = renderer.holdCandidate(2)
       assert(held)
       renderer.releaseCandidate(held) // Failed CPU retention must preserve the original producer.
-      assert.strictEqual(renderer.uploadQueue.length, 2)
-      assert.strictEqual(renderer.geometry.reservations.size, 2)
+      assert.strictEqual(renderer.uploadQueue.length, 4)
+      assert.strictEqual(renderer.geometry.reservations.size, 4)
       if (inFlight) {
         gl.complete(); renderer.render(false)
         assert(renderer.pendingSubmission)
-        assert.strictEqual(renderer.uploadQueue.length, 1)
+        assert.strictEqual(renderer.uploadQueue.length, 2)
       }
       held = renderer.holdCandidate(2)
       assert(held)
@@ -2264,7 +2274,7 @@ async function testRetiredCandidateDestinations() {
       renderer.discardCandidate(held)
       renderer.discardCandidate(held)
       assert.strictEqual(renderer.uploadQueue.length, 0, 'Retired producer kept a paused upload queue')
-      assert.strictEqual(renderer.geometry.reservations.size, inFlight ? 1 : 0,
+      assert.strictEqual(renderer.geometry.reservations.size, inFlight ? 2 : 0,
         'Queued and submitted destinations did not keep separate lifetimes')
       assert.strictEqual(renderer.displaySurface, display)
       assert(!renderer.geometryPinnedKeys.has('mesh:54'))
@@ -2304,7 +2314,7 @@ function testAsynchronousUploads() {
   })
   const indices = new Uint16Array([0,2,1])
   const publish = id => renderer.setMeshFrame(Object.assign(frame(), {sequence: id}),
-    [Object.assign(draw(0), {resourceId: id})], new Map([[id, {
+    [Object.assign(draw(0), {resourceId: id, textureResourceId: 4294967296+id})], new Map([[id, {
       positions: new Float32Array([0,0,0, 1,0,0, 0,1,0]), textureUv: new Float32Array([0,0, 1,0, 0,1])
     }]]), indices, {modelRevision: id})
   const nextFrame = () => { gl.complete(); return renderer.render() }
@@ -2442,20 +2452,21 @@ async function testMeshOwnership() {
   const retained = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
     mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
   try {
-    const indices = new Uint16Array([0,2,1]), descriptor = Object.assign(draw(0), {resourceId: 1})
-    frames.adopt({frame: Object.assign(frame(), {sequence: 1}), draws: [descriptor], indices,
+    const indices = new Uint16Array([0,2,1]), descriptor = Object.assign(draw(0), {resourceId: 1, textureResourceId: 4294967297})
+    adoptPacket(frames, {frame: Object.assign(frame(), {sequence: 1}), draws: [descriptor], indices,
       additions: [{resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]), textureUv: new Float32Array([0,0,1,0,0,1])}]})
     const candidate = frames.candidate
     retained.setMeshFrame(candidate.frame, candidate.draws, candidate.resources, indices, {modelRevision: 1})
-    retained.render()
+    retained.render(); retained.render()
+    assert(retained.displaySurface, 'Ownership fixture must reach a submitted display')
     frames.clear()
-    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
+    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 36,
       'Clearing Worker frame ownership forgot renderer-held input')
-    retained.contextWasLost(); retained.contextWasRestored(); retained.render()
-    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
+    retained.contextWasLost(); retained.contextWasRestored(); retained.render(); retained.render()
+    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 36,
       'Context restoration lost its CPU payload owner')
     retained.resetWorker()
-    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
+    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 36,
       'Worker recovery released the retained display')
   } finally { frames.clear(); retained.destroy() }
   await settle()
@@ -2472,8 +2483,8 @@ async function testQueuedMeshOwnership() {
     try {
       const indices = new Uint16Array([0,2,1])
       for (const sequence of [1,2]) {
-        frames.adopt({frame: Object.assign(frame(), {sequence}),
-          draws: [Object.assign(draw(0), {resourceId: 1})], indices,
+        adoptPacket(frames, {frame: Object.assign(frame(), {sequence}),
+          draws: [Object.assign(draw(0), {resourceId: 1, textureResourceId: 4294967297})], indices,
           additions: [{resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
             textureUv: new Float32Array([0,0,1,0,0,1])}]})
         const candidate = frames.candidate
@@ -2481,8 +2492,8 @@ async function testQueuedMeshOwnership() {
           {modelRevision: sequence, workerGeneration: 1})
         frames.clear()
       }
-      assert.strictEqual(renderer.uploadQueue.length, 1)
-      assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 120,
+      assert.strictEqual(renderer.uploadQueue.length, 2)
+      assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 72,
         'Same-ID reentry lost the queued old allocation while holding the new frame')
       if (upload) {
         renderer.processUploads()
@@ -2505,8 +2516,8 @@ async function testDependentMeshReclamation() {
   let query, incoming
   try {
     const indices = new Uint16Array([0,2,1])
-    frames.adopt({frame: Object.assign(frame(), {sequence: 1}),
-      draws: [Object.assign(draw(0), {resourceId: 1})], indices,
+    adoptPacket(frames, {frame: Object.assign(frame(), {sequence: 1}),
+      draws: [Object.assign(draw(0), {resourceId: 1, textureResourceId: 4294967297})], indices,
       additions: [{resourceId: 1, positions: new Float32Array([0,0,0,1,0,0,0,1,0]),
         textureUv: new Float32Array([0,0,1,0,0,1])}]})
     const candidate = frames.candidate
@@ -2528,7 +2539,7 @@ async function testDependentMeshReclamation() {
     ledger.setLimit(ledger.bytes)
     const directlyReclaimable = Array.from(ledger.leases).filter(lease => lease.reclaimable && lease.reclaimable())
       .reduce((n, lease) => n + lease.bytes, 0)
-    const bytes = directlyReclaimable + partBytes + 1
+    const bytes = directlyReclaimable + geometry.uv.byteLength + partBytes + 1
     assert.strictEqual(ledger.reserve('next-model', bytes), null)
     assert(renderer.geometry.has(geometry.key), 'A live query was reclaimed with the idle GPU asset')
     query()
@@ -2548,6 +2559,7 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  await require('./shared_geometry_upload_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw})
   testResourceLimitOwnership()
   await testUnchangedCandidateYield()
   require('./submitted_terrain_test').testSubmittedTerrain()
@@ -3824,7 +3836,7 @@ async function main() {
   const geometryEntries = atmosphereRenderer.stats().geometry.entries
   publishFrame(atmosphereRenderer, frame(), [draw(0)], positions,
     textureUv, indices)
-  assert.strictEqual(atmosphereRenderer.uploadQueue.length, 1)
+  assert.strictEqual(atmosphereRenderer.uploadQueue.length, 2)
   assert.strictEqual(atmosphereRenderer.stats().geometry.entries,
     geometryEntries)
   atmosphereRenderer.render()
@@ -3874,7 +3886,7 @@ async function main() {
     urlForTile: () => 'https://tiles.example/0.jpg', mode: 'height',
     onPresented: sequence => receipts.push(sequence)
   })
-  const meshDraw = Object.assign(draw(0), { resourceId: 51, firstVertex: 999 })
+  const meshDraw = Object.assign(draw(0), { resourceId: 51, textureResourceId: 4294967347, firstVertex: 999 })
   const mesh = { resourceId: 51, positions, textureUv }
   const resources = new Map([[51, mesh]])
   const meshState = { modelRevision: 1 }

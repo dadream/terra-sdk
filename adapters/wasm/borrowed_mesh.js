@@ -33,14 +33,14 @@ function borrowMesh(abi, draw) {
     }
     const positions = view('terra_get_mesh_position_view', draw.positionFloatCount)
     const textureUv = view('terra_get_mesh_texture_view', draw.textureFloatCount)
-    const resource = {resourceId: id}
+    const resource = {resourceId: id, textureResourceId: draw.textureResourceId}
     Object.defineProperties(resource, {
       positions: {enumerable: true, get: positions},
       textureUv: {enumerable: true, get: textureUv}
     })
     // Reference counting is shared with frame/job ownership. No ledger lease
     // is created: NativeMeshBudget already charges the one physical payload.
-    return ownMesh(resource, {bytes: (draw.positionFloatCount + draw.textureFloatCount) * 4,
+    return ownMesh(resource, {bytes: draw.positionFloatCount * 4,
       mark() {}, release})
   } catch (error) { release(); throw error }
 }

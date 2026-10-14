@@ -5,6 +5,7 @@ const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
 const {UploadBudget} = require('./gl_allocation')
 const {meshPartitionSource} = require('./mesh_partition_source')
 const {intersectsCell} = require('../../sdk/js/terrain/terra_surface_plan')
+const {geometryRequests} = require('./geometry_cache')
 
 // One terrain publication inherits a fixed spatial imagery cut. Later imagery
 // goals cannot enlarge its prerequisites while its meshes are being produced.
@@ -52,9 +53,9 @@ class MeshOutputPlan {
   }
 
   geometryCost(draws) {
-    const missing = new Map(draws.filter(draw => !this.renderer.geometry.has(this.geometryKey(draw)))
-      .map(draw => [draw.resourceId, draw.vertexCount * 20]))
-    return {bytes: Array.from(missing.values()).reduce((sum, bytes) => sum + bytes, 0), objects: 2 * missing.size}
+    const missing = new Map(Array.from(geometryRequests(draws, this.geometryKey))
+      .filter(([key]) => !this.renderer.geometry.has(key)))
+    return {bytes: Array.from(missing.values()).reduce((sum, bytes) => sum + bytes, 0), objects: missing.size}
   }
 
   needsLocalProduction(packet) {
@@ -158,7 +159,7 @@ class MeshOutputPlan {
       rows.get(draw.geometryKey).cells.push(r.partitionCell(draw))
     }
     this.required = rows
-    const requests = new Map(packet.draws.map(draw => [this.geometryKey(draw), draw.vertexCount * 20]))
+    const requests = geometryRequests(packet.draws, this.geometryKey)
     const workspace = this.preparationWorkspace = new ResourceWorkspace('mesh-preparation')
     this.preparationHolds = []
     for (const id of requests.keys()) {
@@ -312,8 +313,8 @@ class MeshOutputPlan {
     if (2 * bytes > r.partitionCapacityBytes) return null
     r.prunePartitions(2 * bytes, r.partitionCapacityBytes)
     if (r.partitionBytes + r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes > r.partitionCapacityBytes) return null
-    const outputs = this.preparationWorkspace.fund(0, funding => r.geometry.reserveBatch(new Map(packet.draws.map(draw =>
-      [this.geometryKey(draw), draw.vertexCount * 20])), producerBytes + 2 * bytes, 'mesh-transfer',
+    const outputs = this.preparationWorkspace.fund(0, funding => r.geometry.reserveBatch(geometryRequests(packet.draws,
+      this.geometryKey), producerBytes + 2 * bytes, 'mesh-transfer',
       Array.from(reused.values(), item => item.part.allocation).filter(Boolean), funding))
     if (!outputs) return null
     if (r.textures.resourceShare) r.textures.resourceShare.pressured = false

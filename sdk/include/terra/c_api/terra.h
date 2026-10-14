@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 25U
+#define TERRA_C_API_VERSION 26U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -270,13 +270,16 @@ typedef struct terra_replacement_member_v1 {
   uint32_t resource_id;
 } terra_replacement_member_v1;
 
-typedef struct terra_mesh_resource_v2 {
+typedef struct terra_mesh_resource_v3 {
   uint32_t struct_size;
   uint32_t resource_id;
   uint32_t position_float_count;
   uint32_t texture_float_count;
+  /* Immutable UV layout identity, scoped to this terrain context. Equal IDs
+   * imply bit-identical arrays independent of mesh height and lifetime. */
+  uint64_t texture_resource_id;
   terra_draw_range_v1 draw;
-} terra_mesh_resource_v2;
+} terra_mesh_resource_v3;
 
 typedef struct terra_frame_receipt_v2 {
   uint32_t struct_size;
@@ -424,7 +427,7 @@ terra_status terra_retry_record(terra_context* context,
 terra_status terra_update(terra_context* context, float lod_threshold);
 size_t terra_sizeof_update_budget_v2(void);
 size_t terra_sizeof_update_state_v2(void);
-size_t terra_sizeof_mesh_resource_v2(void);
+size_t terra_sizeof_mesh_resource_v3(void);
 size_t terra_sizeof_frame_receipt_v2(void);
 terra_status terra_update_step(terra_context* context, float lod_threshold,
                                const terra_update_budget_v2* budget);
@@ -434,7 +437,7 @@ size_t terra_sizeof_mesh_plan_v1(void);
 terra_status terra_prepare_mesh_frame(terra_context* context, float lod_threshold,
     const terra_update_budget_v2* budget, terra_mesh_plan_v1* plan);
 terra_status terra_get_prepared_mesh_resources(const terra_context* context,
-    uint32_t plan_id, terra_mesh_resource_v2* resources, size_t capacity, size_t* count);
+    uint32_t plan_id, terra_mesh_resource_v3* resources, size_t capacity, size_t* count);
 #define TERRA_MESH_UV_SAMPLE_LIMIT 1024U
 /* Samples exact UVs of a resource in the current (possibly mixed) candidate,
  * before production. Caller owns/credits 2 * vertex_count floats; at most
@@ -537,7 +540,7 @@ uint32_t terra_get_no_data_count(const terra_context* context);
 terra_status terra_get_update_state(const terra_context* context,
                                     terra_update_state_v2* state);
 terra_status terra_get_mesh_resources(const terra_context* context,
-                                      terra_mesh_resource_v2* resources,
+                                      terra_mesh_resource_v3* resources,
                                       size_t capacity, size_t* count);
 /* Stable content IDs let consumers transfer only previously unseen meshes.
  * Views have the same lifetime as v1 views. Presenting the current sequence

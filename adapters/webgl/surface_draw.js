@@ -25,7 +25,7 @@ function drawSurface(renderer, force = true) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0))
     renderer.renderAtmosphere(relative, viewFrame.cameraPosition)
     renderer.submitDraws(null)
-    renderer.drawStats = {submitted: 0, queued: renderer.uploadQueue.length}
+    renderer.drawStats = {submitted: 0, queued: renderer.queuedGeometryCount}
     return renderer.drawStats
   }
   textures.beginFrame()
@@ -237,7 +237,7 @@ function drawSurface(renderer, force = true) {
   if (lost || error !== gl.NO_ERROR) {
     renderer.surfaceCommands.clear()
     if (!lost) renderer.onDiagnostic('webgl_error', { error })
-    renderer.drawStats = { submitted: 0, queued: renderer.uploadQueue.length }
+    renderer.drawStats = { submitted: 0, queued: renderer.queuedGeometryCount }
     return renderer.drawStats
   }
   renderer.surfaceCommands.retain(renderer, plan)
@@ -268,7 +268,7 @@ function drawSurface(renderer, force = true) {
   if (coverageSubmitted > 0 || renderer.visibility && renderer.visibility.invalidated) {
     maximumResolvedError = Number.POSITIVE_INFINITY
   }
-  renderer.drawStats = { submitted, queued: renderer.uploadQueue.length }
+  renderer.drawStats = { submitted, queued: renderer.queuedGeometryCount }
   renderer.qualityStats = Object.assign({}, surface.quality, {
     transitioningCells: presentation.active,
     resolvedMaxPixelError: maximumResolvedError,

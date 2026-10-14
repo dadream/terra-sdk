@@ -1,7 +1,7 @@
 const common = require('../../sdk/js/core/terra_globe_common')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
-const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
+const {MeshCopyPlan} = require('../../sdk/js/resources/mesh_coordinates')
 const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const {MeasurementReceiver} = require('./measurement_transport')
@@ -262,57 +262,44 @@ class TerrainWorkerClient {
       } finally { if (scratch) scratch.release() }
     }
     selected.draws.forEach(draw => { draw.workerGeneration = this.generation })
-    let reservation, outputs
+    let reservation, outputs, copies
     try {
       const admitted = await frames.admitProduction(selected, value => {
         value.draws.forEach(draw => { draw.workerGeneration = this.generation })
-        return Array.from(new Map(value.draws.map(draw => [draw.resourceId, draw])).values())
-          .reduce((n, draw) => n + draw.vertexCount * 20 *
-            Number(!frames.resources.has(draw.resourceId)), 0)
+        const next = new MeshCopyPlan(frames, value.draws)
+        if (copies) copies.release()
+        copies = next
+        return copies.bytes
       }, (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
       groups => this.send({type: 'select-groups', planId: native.id, groups}), refine)
       selected = admitted.packet; reservation = admitted.credit; outputs = admitted.outputs; native = selected.nativePlan
     }
     catch (error) {
+      if (copies) copies.release()
       if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
       if (error.status === 9) { error.requests = selected.requests; error.modelRevision = selected.modelRevision;
         error.capacityRevision = frames.ledger.availabilityRevision }
       throw error
     }
-    const host = new Map(), owned = []
-    const unique = Array.from(new Map(selected.draws.map(draw => [draw.resourceId, draw])).values())
     let result
     let failure
     try {
       if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
       this.nativeBudget.begin(reservation.split(native.additionalBytes, 'reserved', 'mesh-native'))
-      unique.forEach(draw => {
-        const size = draw.vertexCount * 20
-        if (!frames.resources.has(draw.resourceId)) host.set(draw.resourceId,
-          reservation.split(size, 'reserved', 'mesh-host'))
-      })
+      copies.allocate(reservation)
       result = await this.send({type: 'materialize', sequence: selected.sequence, planId: native.id,
-        maximumNativeBytes: native.additionalBytes})
+        maximumNativeBytes: native.additionalBytes, residentTextureIds: copies.residentTextureIds})
       const indices = result.indices || frames.indices
-      result.additions.forEach(resource => {
-        const lease = host.get(resource.resourceId)
-        common.invariant(lease && lease.bytes === resource.positions.byteLength + resource.textureUv.byteLength,
-          'Mesh transfer exceeded its credit')
-        ownMesh(resource, lease)
-        host.delete(resource.resourceId)
-        owned.push(resource)
-        const draw = result.draws.find(draw => draw.resourceId === resource.resourceId)
+      this.lastMemoryBytes = result.memoryBytes
+      result.updateState.workerGeneration = this.generation
+      const frame = copies.adopt(Object.assign({}, result, {outputs}), (resource, draw) => {
         resource.model = surfacePlan.attachSurface(resource.model, resource.positions,
           resource.textureUv, indices, draw.firstIndex, draw.indexCount)
       })
-      this.lastMemoryBytes = result.memoryBytes
-      result.updateState.workerGeneration = this.generation
-      const frame = frames.adopt(Object.assign({}, result, {outputs}))
       outputs = null
       return frame
     } catch (error) {
       failure = error
-      owned.forEach(resource => resource.ownership.retire())
       if (!this.destroyed) {
         await this.send({type: 'discard-plan', planId: native.id})
         await this.discardFrame(selected.sequence)
@@ -322,7 +309,7 @@ class TerrainWorkerClient {
       this.nativeBudget.finish()
       reservation.release()
       if (outputs) outputs.release()
-      host.forEach(lease => lease.release())
+      copies.release()
       if (failure && failure.status === 9) failure.capacityRevision = frames.ledger.availabilityRevision
     }
   }

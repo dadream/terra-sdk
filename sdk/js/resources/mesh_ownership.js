@@ -1,10 +1,10 @@
-// Position/UV payload belongs to one allocation, regardless of how many frame,
-// renderer or background-job references borrow it. Retiring a frame does not
-// release bytes still used by one of those borrowers.
-function ownMesh(resource, lease) {
-  if (!lease || lease.bytes !== resource.positions.byteLength + resource.textureUv.byteLength) {
+// Each physical allocation has one lease. Dependencies keep their own lease;
+// retiring a producer cannot refund data still borrowed by frames or GPU work.
+function ownPayload(resource, lease, bytes, dispose = () => {}) {
+  if (!lease || lease.bytes !== bytes) {
     if (lease) lease.release()
-    throw new Error('Mesh payload differs from its reservation')
+    dispose()
+    throw new Error('Payload differs from its reservation')
   }
   let references = 1, retired = false
   const borrowers = new Set()
@@ -14,7 +14,7 @@ function ownMesh(resource, lease) {
     return owners.every(Boolean) ? owners : null
   }
   const changed = () => { if (lease.reclaimWith() && lease.availabilityChanged) lease.availabilityChanged() }
-  const release = () => { if (--references === 0) lease.release() }
+  const release = () => { if (--references === 0) { dispose(); lease.release() } }
   const ownership = {
     hold() {
       if (!references) throw new Error('Mesh payload has been released')
@@ -39,8 +39,14 @@ function ownMesh(resource, lease) {
   try {
     Object.defineProperty(resource, 'ownership', {value: ownership})
     lease.mark('resident')
-  } catch (error) { lease.release(); throw error }
+  } catch (error) { dispose(); lease.release(); throw error }
   return resource
+}
+
+function ownMesh(resource, lease) {
+  const release = resource.uvResource ? resource.uvResource.ownership.hold() : () => {}
+  if (release.ownedBy) release.ownedBy(lease)
+  return ownPayload(resource, lease, resource.positions.byteLength, release)
 }
 
 function holdMeshes(resources) {
@@ -66,4 +72,4 @@ function ownMeshWork(work, resources) {
   }
 }
 
-module.exports = {ownMesh, holdMeshes, ownMeshWork}
+module.exports = {ownPayload, ownMesh, holdMeshes, ownMeshWork}

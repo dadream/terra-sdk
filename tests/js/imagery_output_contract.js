@@ -59,7 +59,7 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
     const store = renderer.textures
     const seed = tile => store.cache.set(key(tile), {texture: gl.createTexture(), width: 16, height: 16}, store.requestBytes())
     globalCoverageTextureTiles(descriptor).concat(source).forEach(seed)
-    const draws = [101,102].map(resourceId => Object.assign(draw(0), {resourceId, texture: source,
+    const draws = [101,102].map(resourceId => Object.assign(draw(0), {resourceId, textureResourceId: 4294967296+resourceId, texture: source,
       origin: [0,0,0], vertexCount: 4, indexCount: 4}))
     const resources = new Map(draws.map(d => [d.resourceId, {resourceId: d.resourceId,
       positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),

@@ -1,13 +1,17 @@
 const {NativeMeshBudget} = require('../../../sdk/js/resources/native_mesh_budget')
 const {ownMesh} = require('../../../sdk/js/resources/mesh_ownership')
 
-// Legacy JS fixtures own no actual native arrays. Real-Wasm and dedicated
+// JS fixtures own no actual native arrays. Real-Wasm and dedicated
 // production-credit tests exercise nonzero native residency and failures.
 module.exports = {
   nativeRevision: 0,
+  meshDraw(draw) { return Object.assign({textureResourceId: 4294967296 + draw.resourceId}, draw) },
+  copyMeshPositions(draw) { return this.copyMeshResource(draw).positions },
+  copyMeshUv(draw) { return this.copyMeshResource(draw).textureUv },
   borrowMeshResource(draw) {
     const resource = this.copyMeshResource(draw)
-    return ownMesh(resource, {bytes: resource.positions.byteLength + resource.textureUv.byteLength,
+    resource.textureResourceId = draw.textureResourceId
+    return ownMesh(resource, {bytes: resource.positions.byteLength,
       mark() {}, release() {}})
   },
   reuseReplacementPlan() { return null },

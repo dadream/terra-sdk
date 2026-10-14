@@ -23,7 +23,7 @@ async function main() {
     ...nativeFixture,
     prepareMeshFrame(threshold, budget) {
       const frame = this.updateStep(threshold, budget)
-      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources(),
+      return {frame, updateState: this.getUpdateState(), draws: this.getMeshResources().map(nativeFixture.meshDraw),
         nativePlan: {id: 1, residentBytes: native.size*60,
           additionalBytes: ids.filter(id => !native.has(id)).length*60,
           reclaimableBytes: 0, maximumBytes: 67108864}}
@@ -40,7 +40,7 @@ async function main() {
       const value = native.get(draw.resourceId)
       if (!value.resource) value.resource = this.copyMeshResource(draw)
       ++value.holds
-      return ownMesh(Object.assign({}, value.resource), {bytes:60, mark() {}, release:() => {
+      return ownMesh(Object.assign({}, value.resource, {textureResourceId: draw.textureResourceId}), {bytes:36, mark() {}, release:() => {
         if (!--value.holds) native.delete(draw.resourceId)
         ++this.nativeRevision
       }})
@@ -87,7 +87,7 @@ async function main() {
     assert.strictEqual(ledger.bytes, 120, 'Native payload and host copy must both be charged')
     assert.strictEqual(ledger.stats().owners['mesh-native'].resident, 60)
     assert(!ledger.stats().owners['mesh-worker'], 'Borrowing charged a duplicate Worker payload')
-    assert.strictEqual(ledger.stats().owners['mesh-host'].resident, 60)
+    assert.strictEqual(ledger.stats().owners['mesh-host'].resident, 36)
     const first = frames.presented
     await read(); await present()
     assert.strictEqual(copies, 1, 'A reused immutable mesh was copied again')
@@ -108,7 +108,7 @@ async function main() {
     assert.strictEqual(boundaryRuns, 0, 'An admitted complete Worker transfer sampled boundaries')
     assert(frames.presented.replacementPlan.atomic)
     assert.strictEqual(ledger.bytes, 180)
-    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 60,
+    assert.strictEqual(ledger.stats().owners['mesh-host'].retired, 36,
       'Retiring a frame forgot the renderer/query borrower')
     releaseOld(); releaseOld()
     assert.strictEqual(ledger.bytes, 120)

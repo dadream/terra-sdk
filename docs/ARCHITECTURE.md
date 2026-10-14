@@ -1,5 +1,32 @@
 # Terra SDK Architecture
 
+## Shared immutable mesh coordinates across adapters (2026-10-14)
+
+C ABI26 exposes each native UV layout through `terra_mesh_resource_v3`;
+Worker29 transports missing UV identities separately from position additions.
+`MeshCopyPlan` borrows existing coordinates before quoting native/host/GPU
+production and allocates only missing arrays. Every mesh owns its position lease
+and borrows a separately charged UV lease. Source retirement, failed adoption and
+late cancellation retain those loans until the last real user releases them.
+Equal certified native layout IDs imply bit-identical UV arrays, not merely
+matching corner bounds. Nonregular cylindrical and planar layouts remain unique.
+
+`GeometryCache` admits positions and coordinates under one aggregate local/global
+budget. It prices physical allocations once, protects borrowed UV during eviction,
+and exposes reclamation dependencies on every mesh owner. The renderer may stage
+UV and dependent positions in the same ordered GPU batch. Positions borrow the
+UV destination, converting it to a resident dependency only after its receipt.
+Failed or cancelled batches preserve funded retries; context loss releases all
+batch ownership and reconstruction uses retained host arrays. Geometry diagnostics
+count meshes separately from `coordinateEntries`.
+
+This removes repeated original mesh UV copies and uploads. It does not share
+clipped partition outputs or relax their exact coverage/seam proofs. Terrain
+selection still uses its conservative full-layout estimate; recalibrating that
+estimate requires certified per-layout costs, including nonregular meshes.
+Large replacement groups, industrial input/frame latency, live-provider long
+trajectories, walking policy and platform acceptance remain outstanding.
+
 ## Independent height-query receipt ownership (2026-10-14)
 
 A height query may have its own network input in flight when rendering loads

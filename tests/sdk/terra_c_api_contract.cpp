@@ -582,11 +582,11 @@ int main(int argc, char** argv) {
     std::size_t planned_count = 0U;
     require_status(terra_get_prepared_mesh_resources(coverage_context, plan.plan_id, nullptr, 0U, &planned_count),
                    TERRA_STATUS_BUFFER_TOO_SMALL, "size prepared descriptors");
-    std::vector<terra_mesh_resource_v2> planned(planned_count);
+    std::vector<terra_mesh_resource_v3> planned(planned_count);
     require_status(terra_get_prepared_mesh_resources(coverage_context, plan.plan_id, planned.data(), planned.size(), &planned_count),
                    TERRA_STATUS_OK, "read prepared descriptors");
-    verify_readback<terra_mesh_resource_v2>(coverage_context,
-        [&](const terra_context* owner, terra_mesh_resource_v2* output, std::size_t capacity, std::size_t* count) {
+    verify_readback<terra_mesh_resource_v3>(coverage_context,
+        [&](const terra_context* owner, terra_mesh_resource_v3* output, std::size_t capacity, std::size_t* count) {
           return terra_get_prepared_mesh_resources(owner, plan.plan_id, output, capacity, count);
         }, TERRA_STATUS_INVALID_STATE);
     std::set<std::uint32_t> unique_planned;
@@ -671,7 +671,7 @@ int main(int argc, char** argv) {
 
     require(terra_sizeof_update_budget_v2() == sizeof(terra_update_budget_v2) &&
                 terra_sizeof_update_state_v2() == sizeof(terra_update_state_v2) &&
-                terra_sizeof_mesh_resource_v2() == sizeof(terra_mesh_resource_v2) &&
+                terra_sizeof_mesh_resource_v3() == sizeof(terra_mesh_resource_v3) &&
                 terra_sizeof_frame_receipt_v2() == sizeof(terra_frame_receipt_v2),
             "incremental ABI size queries disagree with the native layouts");
     terra_update_state_v2 update_state{};
@@ -688,11 +688,11 @@ int main(int argc, char** argv) {
     require_status(terra_get_mesh_resources(coverage_context, nullptr, 0U,
                                             &resource_count),
                    TERRA_STATUS_BUFFER_TOO_SMALL, "mesh resource sizing");
-    std::vector<terra_mesh_resource_v2> resources(resource_count);
+    std::vector<terra_mesh_resource_v3> resources(resource_count);
     require_status(terra_get_mesh_resources(coverage_context, resources.data(),
                                             resources.size(), &resource_count),
                    TERRA_STATUS_OK, "get stable mesh resources");
-    verify_readback<terra_mesh_resource_v2>(coverage_context, terra_get_mesh_resources);
+    verify_readback<terra_mesh_resource_v3>(coverage_context, terra_get_mesh_resources);
     require(resource_count == coverage_frame.draw_count,
             "mesh resources do not describe the display draw set");
     for (const auto& resource : resources) {

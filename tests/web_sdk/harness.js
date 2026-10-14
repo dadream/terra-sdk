@@ -249,7 +249,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 25,
+    check('wasm_abi', module.exports.terra_abi_version() === 26,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -509,7 +509,7 @@
       for (const height of [-400,1600]) {
         abi.setCamera({distance:2, targetHeightMeters:height, tiltRadians:-88*Math.PI/180, yawRadians:0})
         const camera = abi.getCameraSnapshot()
-        const target = {resourceId:++sequence, flags:0, key:{level:0,i:1,j:2,k:3}, fragment:0,
+        const target = {resourceId:++sequence, textureResourceId:4294967296 + (sequence), flags:0, key:{level:0,i:1,j:2,k:3}, fragment:0,
           texture:{level:0,matrix:1,row:0,column:1}, origin:[0,0,runtime.manifest.radius+height],
           firstVertex:0,vertexCount:4,firstIndex:0,indexCount:4}
         renderer.setMeshFrame(Object.assign({sequence,coverageComplete:true},camera), [target],
@@ -552,7 +552,7 @@
     try {
       const projectionView = new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1])
       const cameraPosition = [10,20,30]
-      const target = {resourceId: 1, flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
+      const target = {resourceId:1, textureResourceId:4294967296 + (1), flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
         texture: {level: 0, matrix: 0, row: 0, column: 0}, origin: [0,0,0],
         firstVertex: 0, vertexCount: 4, firstIndex: 0, indexCount: 4}
       renderer.setMeshFrame({sequence: 1, coverageComplete: true, projectionView, cameraPosition},
@@ -560,7 +560,7 @@
           positions: new Float32Array([-0.5,-0.5,0, 0.5,-0.5,0, -0.5,0.5,0, 0.5,0.5,0]),
           textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([1,0,3,2]),
         {modelRevision: 1, pendingPriorityUpdateCount: 0})
-      await waitFor('GPU admission fixture upload', () => {renderer.render(); return renderer.geometry.entries.size === 1}, 10000)
+      await waitFor('GPU admission fixture upload', () => {renderer.render(); return renderer.geometry.stats().entries === 1}, 10000)
       await waitFor('GPU admission fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
       held = true
       renderer.render()
@@ -705,7 +705,7 @@
       const corners = upper ? [[1,1],[0,1],[1,0]] : [[0,0],[1,0],[0,1]]
       const centre = upper ? 2 / 3 : 1 / 3
       const points = [[centre,centre]].concat(corners)
-      return {draw: {resourceId:id, flags:0, key:{level:0,i:1,j:2,k:3}, fragment:upper ? 1 : 0,
+      return {draw: {resourceId:id, textureResourceId:4294967296 + (id), flags:0, key:{level:0,i:1,j:2,k:3}, fragment:upper ? 1 : 0,
         textureNode:{level:0,root:0,column:0,row:0}, texture:{level:0,matrix:0,column:0,row:0},
         origin:[0,0,0], firstVertex:0, vertexCount:4, firstIndex:0,indexCount:7},
       resource:{resourceId:id, positions:new Float32Array(points.flatMap((p,i)=>
@@ -855,7 +855,7 @@
       textureTransitionMs: 0
     })
     try {
-      const target = {resourceId: 1, flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
+      const target = {resourceId:1, textureResourceId:4294967296 + (1), flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
         texture: {level: 1, matrix: 2, row: 0, column: 0}, origin: [0,0,0],
         firstVertex: 0, vertexCount: 4, firstIndex: 0, indexCount: 4}
       renderer.setMeshFrame({sequence: 1, coverageComplete: true,
@@ -914,10 +914,10 @@
     try {
       const matrix = new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1])
       const frame = {sequence: 1, coverageComplete: true, projectionView: matrix, cameraPosition: [10,20,30]}
-      const target = {resourceId: 1, flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
+      const target = {resourceId:1, textureResourceId:4294967296 + (1), flags: 0, key: {level: 0, i: 1, j: 2, k: 3}, fragment: 0,
         texture: {level: 2, matrix: 3, row: 3, column: 4}, origin: [0,0,0],
         firstVertex: 0, vertexCount: 4, firstIndex: 0, indexCount: 4}
-      const root = Object.assign({}, target, {resourceId: 2, flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
+      const root = Object.assign({}, target, {resourceId:2, textureResourceId:4294967296 + (2), flags: 1, texture: {level: 0, matrix: 1, row: 0, column: 1}})
       renderer.setMeshFrame(frame, [target, root], new Map([[1, {resourceId: 1,
         positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
         textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}], [2, {resourceId: 2,
@@ -1080,7 +1080,7 @@
       (resources.transition.displayTarget ? resources.transition.displayTarget.bytes : 0)
     // Boundary planning is a separately admitted native scratch transaction;
     // capture can overlap it even after the current display submission finishes.
-    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-transfer', 'mesh-preparation', 'terrain-boundary-work'].reduce((n, owner) => {
+    const meshBytes = ['mesh-native', 'mesh-host', 'mesh-uv-host', 'mesh-transfer', 'mesh-preparation', 'terrain-boundary-work'].reduce((n, owner) => {
       const value = memory.owners[owner]
       return n + (value ? value.reserved + value.resident + value.retired : 0)
     }, 0)

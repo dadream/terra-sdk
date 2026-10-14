@@ -183,6 +183,9 @@ class TerrainWorkerHost {
       return this.describePendingMesh()
     }
     if (message.type === 'materialize') {
+      common.invariant(Array.isArray(message.residentTextureIds) && message.residentTextureIds.every(id =>
+        Number.isSafeInteger(id) && id > 0), 'Invalid resident UV identities')
+      const residentTextures = new Set(message.residentTextureIds)
       const pending = this.pendingMesh
       common.invariant(pending && pending.result.frame.sequence === message.sequence &&
         pending.result.nativePlan.id === message.planId,
@@ -198,7 +201,7 @@ class TerrainWorkerHost {
         this.pendingMesh = null
         message = pending.message
         const resident = new Set(message.residentIds)
-        const additions = []
+        const additions = [], textureAdditions = []
         const prepared = new Set()
         let started = Date.now()
         for (const draw of result.draws) {
@@ -211,9 +214,16 @@ class TerrainWorkerHost {
             resource.textureUv, result.indices, draw.firstIndex, draw.indexCount))
           // Worker jobs borrow the native payload; only the main-thread receiver
           // owns a copied upload/recovery resource. Never detach native memory.
-          if (!resident.has(draw.resourceId)) additions.push({ resourceId: draw.resourceId,
-            positions: resource.positions.slice(), textureUv: resource.textureUv.slice(),
-            model: { blocks: resource.model.blocks, bounds: resource.model.bounds, hull: resource.model.hull } })
+          if (!resident.has(draw.resourceId)) {
+            if (!residentTextures.has(draw.textureResourceId)) {
+              textureAdditions.push({textureResourceId: draw.textureResourceId,
+                workerGeneration: message.generation || 0, textureUv: resource.textureUv.slice()})
+              residentTextures.add(draw.textureResourceId)
+            }
+            additions.push({resourceId: draw.resourceId, textureResourceId: draw.textureResourceId,
+              positions: resource.positions.slice(),
+              model: {blocks: resource.model.blocks, bounds: resource.model.bounds, hull: resource.model.hull}})
+          }
           if (Date.now() - started >= 4) {
             if (this.yieldWork) await this.yieldWork()
             else await new Promise(resolve => setTimeout(resolve, 0))
@@ -226,7 +236,7 @@ class TerrainWorkerHost {
         // continuation and must not hold up a display receipt or data request.
         return { frame, draws: result.draws, updateState: result.updateState, replacementPlan: result.replacementPlan,
           selectionViewRevision: message.viewRevision,
-          requests: this.abi.getRequests(), additions,
+          requests: this.abi.getRequests(), additions, textureAdditions,
           indices: message.needsIndices ? result.indices.slice() : null,
           memoryBytes: this.abi.memoryBytes() }
       } catch (error) {
