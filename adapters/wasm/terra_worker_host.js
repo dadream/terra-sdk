@@ -11,7 +11,7 @@ const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const {MeasurementSender} = require('./measurement_transport')
-const {bindMeshModel} = require('./borrowed_mesh')
+const {createMeshTransferTask} = require('./mesh_transfer_preparation')
 const { WorkerTurn } = require('./worker_turn')
 const {createPreparedPartitionBatch} = require('./prepared_partitions')
 const {residentPartitionPlan} = require('./resident_partition_plan')
@@ -108,7 +108,7 @@ class TerrainWorkerHost {
       const beforeIds = displayed ? surfaceIds(displayed.draws) : []
       const boundaryBytes = result.replacementPlan && result.replacementPlan.atomic
         ? this.abi.replacementWorkBytes(result.nativePlan, beforeIds) : 0
-      this.pendingMesh = {result, message, beforeIds}
+      this.pendingMesh = {result, message, beforeIds, planId: result.nativePlan.id}
       result.boundaryBytes = boundaryBytes
       this.terrainEpoch.finish(result.updateState)
       return this.describePendingMesh()
@@ -180,65 +180,30 @@ class TerrainWorkerHost {
     if (message.type === 'materialize') {
       common.invariant(Array.isArray(message.residentTextureIds) && message.residentTextureIds.every(id =>
         Number.isSafeInteger(id) && id > 0), 'Invalid resident UV identities')
-      const residentTextures = new Set(message.residentTextureIds)
       const pending = this.pendingMesh
       common.invariant(pending && pending.result.frame.sequence === message.sequence &&
-        pending.result.nativePlan.id === message.planId,
+        pending.planId === message.planId,
         'Stale mesh transfer')
       common.invariant(!pending.result.boundaryBytes || pending.result.replacementPlan,
         'A complete-cut or boundary proof must precede mesh production')
       common.invariant(Number.isSafeInteger(message.maximumNativeBytes) &&
-        message.maximumNativeBytes >= pending.result.nativePlan.additionalBytes &&
+        message.maximumNativeBytes >= (pending.result.nativePlan ? pending.result.nativePlan.additionalBytes : 0) &&
         message.maximumNativeBytes <= 0xffffffff, 'Native mesh production is not credited')
       try {
-        if (!pending.productionTask) pending.productionTask = this.abi.createMeshTask(pending.result, message.maximumNativeBytes)
-        const produced = pending.productionTask.step()
-        if (!produced.done) return {pending: true}
-        common.invariant(produced.value && this.pendingMesh === pending, 'Mesh production was cancelled')
-        pending.productionTask = null
-        const result = this.frames.copy(this.abi, pending.result,
-          draw => this.abi.borrowMeshResource(draw))
-        this.pendingMesh = null
-        message = pending.message
-        const resident = new Set(message.residentIds)
-        const additions = [], textureAdditions = []
-        const prepared = new Set()
-        let started = Date.now()
-        for (const draw of result.draws) {
-          draw.workerGeneration = message.generation || 0
-          draw.geometryKey = `mesh:${message.generation || 0}:${draw.resourceId}`
-          if (prepared.has(draw.resourceId)) continue
-          prepared.add(draw.resourceId)
-          const resource = result.resources.get(draw.resourceId)
-          if (!resource.model) resource.model = bindMeshModel(resource, surfacePlan.prepareSurface(resource.positions,
-            resource.textureUv, result.indices, draw.firstIndex, draw.indexCount))
-          // Worker jobs borrow the native payload; only the main-thread receiver
-          // owns a copied upload/recovery resource. Never detach native memory.
-          if (!resident.has(draw.resourceId)) {
-            if (!residentTextures.has(draw.textureResourceId)) {
-              textureAdditions.push({textureResourceId: draw.textureResourceId,
-                workerGeneration: message.generation || 0, textureUv: resource.textureUv.slice()})
-              residentTextures.add(draw.textureResourceId)
-            }
-            additions.push({resourceId: draw.resourceId, textureResourceId: draw.textureResourceId,
-              positions: resource.positions.slice(),
-              model: {blocks: resource.model.blocks, bounds: resource.model.bounds, hull: resource.model.hull}})
-          }
-          if (Date.now() - started >= 4) {
-            if (this.yieldWork) await this.yieldWork()
-            else await new Promise(resolve => setTimeout(resolve, 0))
-            started = Date.now()
-          }
+        if (!pending.transferTask) {
+          if (!pending.productionTask) pending.productionTask = this.abi.createMeshTask(pending.result, message.maximumNativeBytes)
+          const produced = pending.productionTask.step()
+          if (!produced.done) return {pending: true}
+          common.invariant(produced.value && this.pendingMesh === pending, 'Mesh production was cancelled')
+          pending.productionTask = null
+          pending.transferTask = createMeshTransferTask(this.abi, this.frames, pending.result,
+            pending.message, message.residentTextureIds)
         }
-        const frame = Object.assign({}, result.frame, {
-          projectionView: result.frame.projectionView.slice(), cameraPosition: result.frame.cameraPosition.slice() })
-        // Publish terrain and its I/O immediately. Imagery has its own bounded
-        // continuation and must not hold up a display receipt or data request.
-        return { frame, draws: result.draws, updateState: result.updateState, replacementPlan: result.replacementPlan,
-          selectionViewRevision: message.viewRevision,
-          requests: this.abi.getRequests(), additions, textureAdditions,
-          indices: message.needsIndices ? result.indices.slice() : null,
-          memoryBytes: this.abi.memoryBytes() }
+        const prepared = pending.transferTask.step()
+        if (!prepared.done) return {pending: true}
+        common.invariant(prepared.value && this.pendingMesh === pending, 'Mesh preparation was cancelled')
+        this.pendingMesh = null
+        return prepared.value
       } catch (error) {
         this.discardFailedStep()
         throw error
@@ -421,7 +386,7 @@ class TerrainWorkerHost {
       } catch (error) { this.cancelPartition(message.id); throw error }
     }
     if (message.type === 'discard-plan') {
-      if (!this.pendingMesh || this.pendingMesh.result.nativePlan.id !== message.planId) return false
+      if (!this.pendingMesh || this.pendingMesh.planId !== message.planId) return false
       this.discardPendingMesh()
       return true
     }
@@ -749,6 +714,7 @@ class TerrainWorkerHost {
     const pending = this.pendingMesh
     this.pendingMesh = null
     if (pending && pending.productionTask) pending.productionTask.cancel()
+    if (pending && pending.transferTask) pending.transferTask.cancel()
     if (pending) this.abi.discardMeshPlan(pending.result.nativePlan)
   }
 

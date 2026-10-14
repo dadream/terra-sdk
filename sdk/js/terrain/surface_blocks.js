@@ -77,4 +77,4 @@ function* splitSurfaceBlock(surface, block) {
   return children.length > 1 ? children : null
 }
 
-module.exports = {surfaceBlocks, splitSurfaceBlock}
+module.exports = {surfaceBlockSteps, surfaceBlocks, splitSurfaceBlock}

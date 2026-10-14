@@ -15,9 +15,20 @@ module.exports = function verifyMeshBorrow(abi) {
       abi.module.call('terra_get_mesh_position_view', abi.context, draw.resourceId))
     assert.strictEqual(abi.meshPayloadBytes(), before, 'Native loans duplicated mesh payload')
     const indices = abi.getIndices()
-    const model = bindMeshModel(loan, surface.prepareSurface(loan.positions, loan.textureUv,
-      indices, draw.firstIndex, draw.indexCount))
+    const preparation = surface.createSurfaceTask({get positions() {return loan.positions},
+      get uv() {return loan.textureUv}}, indices, draw.firstIndex, draw.indexCount)
+    let prepared, preparationTurns = 0
+    try {
+      do {
+        prepared = preparation.step()
+        if (!prepared.done) {abi.module.exports.memory.grow(1); ++preparationTurns}
+      } while (!prepared.done)
+    } finally {if (!preparation.done) preparation.cancel()}
+    assert(preparationTurns > 0, 'Actual mesh preparation did not yield')
+    const model = bindMeshModel(loan, prepared.value)
     const reference = surface.prepareSurface(copy.positions, copy.textureUv, indices, draw.firstIndex, draw.indexCount)
+    assert.deepStrictEqual(model.blocks, reference.blocks)
+    assert.deepStrictEqual(model.hull, reference.hull)
     const context = surface.projectionContext(abi.getFrame(), {width: 1280, height: 720})
     const expected = surface.measureSurface(reference, draw.origin, context, true)
     const work = surface.surfaceMeasurements(model, draw.origin, context, false, true)

@@ -12,8 +12,12 @@ async function publish(send, message) {
   const selected = await send(message)
   if (message.type !== 'step') return selected
   if (selected.boundaryBytes) await send({type: 'replacement', planId: selected.nativePlan.id, maximumNativeBytes: selected.nativePlan.additionalBytes, maximumBytes: selected.boundaryBytes})
-  return send({type: 'materialize', residentTextureIds: [], sequence: selected.sequence, planId: selected.nativePlan.id,
-    maximumNativeBytes: selected.nativePlan.additionalBytes})
+  for (let i = 0; i < 10000; ++i) {
+    const result = await send({type: 'materialize', residentTextureIds: [], sequence: selected.sequence, planId: selected.nativePlan.id,
+      maximumNativeBytes: selected.nativePlan.additionalBytes})
+    if (!result.pending) return result
+  }
+  throw new Error('Mesh fixture did not finish its production slices')
 }
 const handle = (host, message) => publish(value => host.handle(value), message)
 
@@ -67,6 +71,7 @@ async function main() {
   await require('./imagery_priced_demand_test')()
   await require('./imagery_input_scheduling_test')()
   await require('./mesh_production_scheduling_test')()
+  await require('./mesh_preparation_scheduling_test')()
   // These scheduling fixtures deliberately need exact, resumable work. An
   // inconclusive near-plane bound must not take the safe-bound fast path.
   surfacePlan.surfaceMeasurements = function* (...args) {

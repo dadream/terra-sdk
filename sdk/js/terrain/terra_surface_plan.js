@@ -2,8 +2,9 @@ const {PLANES, dot, spectral, transform} = require('../math/projection')
 const {outsideFrustumBox} = require('./frustum_bounds')
 const {projectTriangle, clipTriangle} = require('./triangle_projection')
 const {triangleDensity} = require('./triangle_density')
-const {uvHull, compactRegions} = require('./surface_regions')
-const {surfaceBlocks, splitSurfaceBlock} = require('./surface_blocks')
+const {compactRegions} = require('./surface_regions')
+const {splitSurfaceBlock} = require('./surface_blocks')
+const {triangles, prepareSurface, prepareSurfaceSteps, createSurfaceTask} = require('./surface_preparation')
 const {rememberDomain} = require('./measurement_domains')
 const {facingContext, blockFacing, backFacing} = require('./surface_facing')
 // Camera-independent surface derivatives and UV partitions.
@@ -79,47 +80,6 @@ function visibleBox(block,origin,context) {
   }
   return result
 }
-const topologyCache = new WeakMap()
-
-function triangles(indices, first, count, vertexCount) {
-  let cached = topologyCache.get(indices)
-  if (!cached) {
-    cached = new Map()
-    topologyCache.set(indices, cached)
-  }
-  const key = first + '/' + count + '/' + vertexCount
-  if (cached.has(key)) return cached.get(key)
-  const values = []
-  for (let i = 2; i < count; ++i) {
-    const a = indices[first + i - 2], b = indices[first + i - 1]
-    const c = indices[first + i]
-    if (a >= vertexCount || b >= vertexCount || c >= vertexCount ||
-        a === b || b === c || a === c) continue
-    if (i % 2) values.push(b, a, c)
-    else values.push(a, b, c)
-  }
-  const result = new Uint16Array(values)
-  const edges = new Map()
-  for (let i = 0; i < result.length; i += 3) {
-    for (let e = 0; e < 3; ++e) {
-      const a = result[i + e], b = result[i + (e + 1) % 3]
-      const edge = Math.min(a, b) * vertexCount + Math.max(a, b)
-      edges.set(edge, (edges.get(edge) || 0) + 1)
-    }
-  }
-  const boundary = new Set()
-  edges.forEach((count, edge) => {
-    if (count === 1) {
-      boundary.add(Math.floor(edge / vertexCount))
-      boundary.add(edge % vertexCount)
-    }
-  })
-  result.boundary = Array.from(boundary)
-  cached.set(key, result)
-  return result
-}
-
-
 function intersectsCell(hull, minimumU, minimumV, maximumU, maximumV) {
   if (!hull || hull.length < 3) return true
   for (let i = 0; i < hull.length; ++i) {
@@ -132,42 +92,44 @@ function intersectsCell(hull, minimumU, minimumV, maximumU, maximumV) {
   return true
 }
 
-function prepareSurface(positions, uv, indices, firstIndex, indexCount) {
-  const faces = triangles(indices, firstIndex, indexCount, positions.length / 3)
-  const bounds = { minimumU: Infinity, minimumV: Infinity,
-    maximumU: -Infinity, maximumV: -Infinity }
-  for (let i = 0; i < uv.length; i += 2) {
-    bounds.minimumU = Math.min(bounds.minimumU, uv[i])
-    bounds.maximumU = Math.max(bounds.maximumU, uv[i])
-    bounds.minimumV = Math.min(bounds.minimumV, uv[i + 1])
-    bounds.maximumV = Math.max(bounds.maximumV, uv[i + 1])
-  }
-  return { positions, uv, faces, blocks: surfaceBlocks(positions, uv, faces, bounds), bounds,
-    hull: uvHull(uv, faces.boundary) }
-}
-const measurementTrees=new WeakMap()
-function faceTree(positions,indices,faces) {
-  const node={minimum:[Infinity,Infinity,Infinity],maximum:[-Infinity,-Infinity,-Infinity]}
-  faces.forEach(f=>{
-    for(let j=0;j<3;++j) for(let axis=0;axis<3;++axis) {
-      const value=positions[indices[f+j]*3+axis]
-      node.minimum[axis]=Math.min(node.minimum[axis],value)
-      node.maximum[axis]=Math.max(node.maximum[axis],value)
+const measurementTrees = new WeakMap()
+function* faceTree(surface, faces, first = 0, count = faces.length) {
+  const node = {minimum: [Infinity,Infinity,Infinity], maximum: [-Infinity,-Infinity,-Infinity]}
+  if (count <= 64) {
+    // Each vertex is visited once. Parent bounds are unions of completed
+    // children, instead of rescanning all faces at every tree depth.
+    const positions = surface.positions, indices = surface.faces
+    for (let i = first; i < first + count; ++i) {
+      const f = faces[i]
+      for (let j = 0; j < 3; ++j) for (let axis = 0; axis < 3; ++axis) {
+        const value = positions[indices[f + j] * 3 + axis]
+        node.minimum[axis] = Math.min(node.minimum[axis], value)
+        node.maximum[axis] = Math.max(node.maximum[axis], value)
+      }
     }
-  })
-  if(faces.length<=64) node.faces=faces
-  else { const middle=Math.floor(faces.length/2);node.children=[faceTree(positions,indices,faces.slice(0,middle)),faceTree(positions,indices,faces.slice(middle))] }
+    node.faces = faces.slice(first, first + count)
+    yield
+  } else {
+    const middle = Math.floor(count / 2)
+    node.children = [yield* faceTree(surface, faces, first, middle),
+      yield* faceTree(surface, faces, first + middle, count - middle)]
+    for (const child of node.children) for (let axis = 0; axis < 3; ++axis) {
+      node.minimum[axis] = Math.min(node.minimum[axis], child.minimum[axis])
+      node.maximum[axis] = Math.max(node.maximum[axis], child.maximum[axis])
+    }
+  }
   return node
 }
-function* visibleFaces(surface,block,origin,context) {
-  // Construction is synchronous. Acquire borrowed views once before recursion;
-  // the tree retains bounds/face IDs only, so no Wasm view crosses a yield.
-  if(!measurementTrees.has(block)) measurementTrees.set(block,faceTree(surface.positions,surface.faces,block.faces))
-  const pending=[measurementTrees.get(block)]
-  while(pending.length) {
-    const node=pending.pop()
-    if(outsideFrustumBox(node.minimum,node.maximum,origin,context.planes)) continue
-    if(node.children) pending.push(...node.children)
+function* visibleFaces(surface, block, origin, context) {
+  if (!measurementTrees.has(block)) {
+    const tree = yield* faceTree(surface, block.faces)
+    measurementTrees.set(block, tree)
+  }
+  const pending = [measurementTrees.get(block)]
+  while (pending.length) {
+    const node = pending.pop()
+    if (outsideFrustumBox(node.minimum, node.maximum, origin, context.planes)) continue
+    if (node.children) pending.push(...node.children)
     else yield* node.faces
   }
 }
@@ -214,6 +176,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
     if (!boundsOnly && block.faces && (!shallow || tight)) {
       let index=0,blockError=0,positionValues,textureValues
       for (const f of shallow ? block.faces : visibleFaces(surface,block,origin,context)) {
+        if (f === undefined) { yield; continue }
         // Native memory can grow in a terrain/control turn after a yield.
         // Acquire once per synchronous batch, never once per triangle; the
         // borrowed getters validate ownership and refresh the Wasm memory view.
@@ -679,4 +642,4 @@ function* fitPartitionSteps(initial, options, modelFor) {
 }
 function fitImageryPartitionBudget(initial, options, modelFor) { return drain(fitPartitionSteps(initial, options, modelFor)) }
 function partitionCacheStats() { return { bytes: partitionCacheBytes, hits: partitionCacheHits, entries: partitionLru.size } }
-module.exports = { triangles, regionError, prepareSurface, attachSurface, previewSurface, measureSurface, surfaceMeasurements, measurementRefinements, projectionContext, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionCacheStats, fitImageryPartitionBudget, fitPartitionSteps, intersectsCell }
+module.exports = { triangles, regionError, prepareSurface, prepareSurfaceSteps, createSurfaceTask, attachSurface, previewSurface, measureSurface, surfaceMeasurements, measurementRefinements, projectionContext, createPartitionPlanTask, createUvPartitionPlanTask, createPartitionTask, partitionCacheStats, fitImageryPartitionBudget, fitPartitionSteps, intersectsCell }
