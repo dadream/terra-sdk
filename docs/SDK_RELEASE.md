@@ -27,6 +27,44 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Select terrain by unique mesh payload (2026-10-14)
+
+The persistent CBDAM controller accepts `maximum_visible_mesh_bytes` in place
+of a fragment-count budget. It quotes positions plus unique certified UV layouts
+for each local split; visibility, coarsening and capacity exchanges use that same
+incremental cost. Root coverage is counted once even when also drawn normally.
+Nonregular fragments retain independent UV charges. Displayed meshes and pending
+production are still paid separately by the resource ownership/admission system.
+C ABI26 and Worker29 are unchanged; the C++ budget field is replaced directly.
+
+At the fixed offline oblique view, the same8/12/16MiB budgets now admit319/482/645
+meshes versus195/292/391. Actual position/UV payloads are8,348,340/12,543,960/
+16,739,580 bytes. Achieved terrain error decreases in all three cases, but remains
+above the original requested threshold; capacity limits still apply. Steps change
+from164/190/215 to198/223/189, so this is not a uniform latency claim. The previous
+Wasm fails the new regression because it stops at the duplicate-UV estimate; the
+new build passes frustum expansion, coarsening-only recovery, display immutability
+and resumed refinement. The cost-only browser run failed ordinary oblique motion
+progress and is retained in `web_cost_only/`. Completed dirty-priority continuations
+now publish their coherent topology before starting another mutation. An independent
+one-priority-per-step native regression fails against the previous library and
+passes the corrected controller without increasing work budgets. Evidence: `viewer_verify_output/terrain_cost_20261014/`.
+
+Large replacement groups, industrial latency, live-provider continuity, walking
+and device acceptance remain open. Deployment is restricted to local18766.
+
+Final baseline,29 native tests, installation consumers, Wasm/Worker, source and
+compressed contracts and the full release gate passed. Web254/254 and planar26/26
+passed with zero compiler warnings. Ordinary/network trajectories had no sampled
+blanks or missing imagery and reached the original1.25px target. Oblique motion
+published one changed mesh cut in each replay; ordinary/network oblique settled
+in12.060/17.827s. The latter is slower than the prior10.902s, with different moving
+worksets; industrial latency is still unresolved. Roam endpoints no longer report
+terrain capacity limits. Rapid zoom recovered in489ms, levels8→2. All24 independent
+repeated-replay heap samples were23,003,136 bytes.47 injected503s,43 successful
+retries and574 reorders left zero requests/timers after destruction. Core641,131
+bytes is advisory; Wasm214,738 bytes, C ABI26/Worker29. Local18766 only.
+
 ## Transfer and upload immutable shared mesh UV (2026-10-14)
 
 C ABI26 replaces the mesh descriptor with 112-byte `terra_mesh_resource_v3`.
@@ -47,9 +85,9 @@ contracts verify shared array identity and source retirement; the renderer
 contract verifies shared GL handles, same-batch publication, failure/cancellation
 and context-loss cleanup. Evidence: `viewer_verify_output/shared_mesh_uv_20261014/`.
 
-Visible terrain selection still uses the conservative full-layout cost. Converting
-that estimate, large replacement groups, industrial latency, live-provider long
-trajectories, walking and final platform acceptance remain open. Deploy only the
+That UV-sharing increment retained the conservative full-layout selection cost;
+the subsequent entry above replaces it. Large replacement groups, industrial
+latency, live-provider trajectories, walking and platform acceptance remain open. Deploy only the
 local port18766 service; 49 remains the unchanged data upstream.
 
 Final baseline, 29 native SDK tests, install consumers, Wasm/Worker, source and

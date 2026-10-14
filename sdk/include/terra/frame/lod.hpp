@@ -85,7 +85,9 @@ struct lod_update_budget {
   // Capacity limits admission of data-ready local splits, never the requested
   // error. Unmet demand survives until coarsening or a budget change frees space.
   std::size_t maximum_node_count = 0U;
-  std::size_t maximum_visible_fragment_count = 0U;
+  // Positions plus unique certified UV layouts, including persistent roots.
+  // Old display cuts and production overlap have separate resource admission.
+  std::size_t maximum_visible_mesh_bytes = 0U;
   std::size_t maximum_split_count = 0U;
   // Recover publication capacity without adding another refinement dependency.
   bool coarsening_only = false;

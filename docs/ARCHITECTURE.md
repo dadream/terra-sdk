@@ -22,8 +22,20 @@ count meshes separately from `coordinateEntries`.
 
 This removes repeated original mesh UV copies and uploads. It does not share
 clipped partition outputs or relax their exact coverage/seam proofs. Terrain
-selection still uses its conservative full-layout estimate; recalibrating that
-estimate requires certified per-layout costs, including nonregular meshes.
+selection now charges positions plus unique UV layouts using the same certificate
+as native production. Each persistent CBDAM node caches its two layout kinds.
+Incremental visibility/topology accounting counts root coverage once, shares
+certified layouts, and charges each nonregular fragment its own coordinates.
+A proposed local split quotes its complete resulting closure before mutation.
+Budget shrink and lower-priority exchanges use the same byte cost. This target
+cut estimate never refunds the displayed cut or in-flight allocations; resource
+leases and publication admission still fund that overlap separately.
+
+If a slice changes topology but cannot finish its dirty priorities, the next
+coherent continuation publishes that checkpoint before performing new mutations.
+This prevents repeated small-budget continuations from indefinitely withholding
+already completed cuts. It neither exceeds work budgets nor publishes partially
+classified topology; remaining refinement/coarsening stays in persistent queues.
 Large replacement groups, industrial input/frame latency, live-provider long
 trajectories, walking policy and platform acceptance remain outstanding.
 

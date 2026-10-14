@@ -471,7 +471,7 @@ function terrainResourceBudget(dimension, budget, options) {
   const vertexCount = (dimension + 1) * (dimension + 2) / 2
   const meshBytes = vertexCount * 5 * 4
   const workingBytes = Math.floor(budget.geometryCacheBytes / 2)
-  // Mesh capacity is charged to visible fragments by the native local planner.
+  // Native selection charges positions and unique UV layouts, including roots.
   // Topology has a separate safety limit; it is not a count of GPU meshes.
   invariant(workingBytes >= 32 * meshBytes, 'Terrain capacity cannot hold root coverage')
   const value = Object.assign({}, options)

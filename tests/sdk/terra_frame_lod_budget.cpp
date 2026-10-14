@@ -1,6 +1,7 @@
 #include <terra/core/coordinate_transform.hpp>
 #include <terra/frame/camera.hpp>
 #include <terra/frame/lod.hpp>
+#include <terra/frame/surface_mesh.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -67,6 +68,29 @@ float maximum_visible_error(const terra::frame::lod_cut& cut) {
   return result;
 }
 
+// Check actual generated arrays, including root/normal aliases and independent
+// UV layouts. Do not derive the expected cost from the scheduler's counters.
+std::size_t visible_payload_bytes(const terra::frame::lod_cut& cut, std::uint32_t dimension = 64U) {
+  std::set<std::pair<resource_key, std::uint8_t>> meshes;
+  std::set<std::vector<float>> shared_uv;
+  std::size_t bytes = 0U;
+  const auto append = [&](const terra::frame::lod_patch& patch) {
+    for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
+      if (!patch.has_fragment(fragment) || !meshes.emplace(resource_key(patch.level, patch.id), fragment).second) continue;
+      terra::frame::patch_surface_mesh mesh;
+      require(terra::frame::make_cylindrical_patch_surface(patch, fragment, dimension, 6378000.0, mesh) ==
+          terra::frame::surface_mesh_status::ok, "cost fixture cannot materialize terrain");
+      bytes += mesh.positions_xyz.size() * sizeof(float);
+      terra::frame::texture_grid_pattern pattern;
+      if (!terra::frame::describe_cylindrical_texture_pattern(patch, fragment, dimension, pattern) ||
+          shared_uv.insert(mesh.texture_uv).second) bytes += mesh.texture_uv.size() * sizeof(float);
+    }
+  };
+  for (const auto& request : cut.record_requests) if (request.kind == terra::frame::lod_record_kind::root) append(request.patch);
+  for (const auto& patch : cut.patches) if (patch.visible) append(patch);
+  return bytes;
+}
+
 terra::frame::lod_cut settle(terra::frame::cylindrical_lod_controller& model,
                             float threshold,
                             const terra::frame::camera_snapshot& camera,
@@ -96,6 +120,39 @@ terra::frame::lod_cut settle(terra::frame::cylindrical_lod_controller& model,
 
 int main() {
   const double radius = 6378000.0;
+  // Priority continuations must publish their completed topology checkpoint.
+  // With one priority per slice, starting another split immediately after the
+  // last dirty node used to keep the old root cut until all roots were split.
+  {
+    terra::frame::cylindrical_lod_controller checkpoints;
+    checkpoints.configure(radius, 64U, 4U, 65536U);
+    terra::frame::camera_snapshot view;
+    view.position = {{0.0, 0.0, radius * 2.0}};
+    for (auto& plane : view.clip_planes) plane = {{0.0, 0.0, 0.0, 1.0}};
+    resources data;
+    for (const auto& root : terra::core::cylindrical_roots()) {
+      data.state.available_roots.push_back({0U, root.id()});
+      data.state.available_details.push_back({0U, root.id()});
+    }
+    data.state.revision = 1U;
+    terra::frame::lod_update_budget work;
+    work.maximum_elapsed_milliseconds = 0.0;
+    work.maximum_priority_update_count = 1U;
+    std::size_t mutations = 0U;
+    bool published = false;
+    for (std::size_t step = 0U; step < 128U; ++step) {
+      const auto cut = checkpoints.update_step(0.0F, view, data.state, work);
+      require(cut.complete && cut.priority_update_count <= 1U, "checkpoint escaped priority budget");
+      mutations += cut.change_count;
+      if (cut.patches.size() != 8U) {
+        require(mutations == 1U && cut.pending_priority_update_count == 0U,
+            "coherent topology waited for unrelated refinements before publication");
+        published = true;
+        break;
+      }
+    }
+    require(published, "bounded priority continuation starved terrain publication");
+  }
   // A mountain can remain visible above a plane which excludes the ellipsoid.
   // Height arrival alone must change visibility without a camera or record change.
   terra::frame::cylindrical_lod_controller mountains;
@@ -213,7 +270,7 @@ int main() {
   camera.set_distance(6378.0);
   camera.set_tilt_radians(-76.3 * 3.14159265358979323846 / 180.0);
   camera.rotate_yaw_radians(14.5 * 3.14159265358979323846 / 180.0);
-  budget.maximum_visible_fragment_count = 64U;
+  budget.maximum_visible_mesh_bytes = 64U * 42900U;
   budget.maximum_node_count = 1024U;
   const auto reported = settle(grazing_model, threshold, camera.snapshot(), grazing_data, budget);
   require(reported.complete && reported.feasible_threshold == threshold && reported.node_count > 8U,
@@ -231,16 +288,11 @@ int main() {
     budget.maximum_priority_update_count = 3U;
     budget.maximum_change_count = 1U;
     budget.maximum_node_count = round % 2U ? 96U : 1024U;
-    budget.maximum_visible_fragment_count = round % 2U ? 40U : 128U;
+    budget.maximum_visible_mesh_bytes = (round % 2U ? 40U : 128U) * 42900U;
     budget.maximum_split_count = round % 2U ? 24U : 256U;
     const auto cut = settle(resizing, threshold, camera.snapshot(), resizing_data, budget);
-    std::size_t fragments = 16U;
-    for (const auto& patch : cut.patches) {
-      if (patch.visible) fragments += (patch.has_fragment(0U) ? 1U : 0U) +
-                                     (patch.has_fragment(1U) ? 1U : 0U);
-    }
-    require(fragments <= budget.maximum_visible_fragment_count,
-            "repeated capacity change lost visible-fragment accounting");
+    require(visible_payload_bytes(cut) <= budget.maximum_visible_mesh_bytes,
+            "repeated capacity change lost unique mesh accounting");
     require(cut.node_count - cut.patches.size() <= budget.maximum_split_count &&
                 cut.node_count <= budget.maximum_node_count,
             "same-view capacity reclamation stalled or lost split accounting");
@@ -250,7 +302,8 @@ int main() {
 
   // A full cache must exchange low-value closures for current demand. An
   // oblique visit used to leave a 9.56px fragment at a view that a cold model
-  // covered to 2.55px with the same 196-fragment budget. Exact topology need
+  // covered to 2.55px with the old 196-fragment budget. Keep its byte limit
+  // while charging shared UV once. Exact topology need
   // not match: hysteresis deliberately retains useful previously refined data.
   const double pi = 3.14159265358979323846;
   const float exchange_threshold = static_cast<float>(1.25 / 879.0 * 2.0 * std::tan(pi / 8.0));
@@ -270,7 +323,7 @@ int main() {
     exchange_budget.maximum_elapsed_milliseconds = 0.0;
     exchange_budget.maximum_change_count = 16U;
     exchange_budget.maximum_node_count = 1819U;
-    exchange_budget.maximum_visible_fragment_count = limit;
+    exchange_budget.maximum_visible_mesh_bytes = limit * 42900U;
     exchange_budget.maximum_split_count = 976U;
     terra::frame::cylindrical_lod_controller fresh;
     fresh.configure(radius, 64U, 30U, 65536U);
@@ -290,10 +343,8 @@ int main() {
         settle(moving_model, exchange_threshold, exchange_camera.snapshot(), moving_data, exchange_budget);
         move(destination);
         const auto arrived = settle(moving_model, exchange_threshold, exchange_camera.snapshot(), moving_data, exchange_budget);
-        std::size_t fragments = 16U;
-        for (const auto& patch : arrived.patches) if (patch.visible)
-          fragments += std::size_t(patch.has_fragment(0U)) + std::size_t(patch.has_fragment(1U));
-        require(arrived.complete && fragments <= limit && arrived.feasible_threshold == exchange_threshold,
+        require(arrived.complete && visible_payload_bytes(arrived) <= exchange_budget.maximum_visible_mesh_bytes &&
+                    arrived.feasible_threshold == exchange_threshold,
                 "capacity exchange lost coverage, exceeded its budget or changed requested error");
         require(maximum_visible_error(arrived) <= maximum_visible_error(reference_cut) * 1.2F,
                 "interaction history stranded high-error terrain behind lower-value detail");

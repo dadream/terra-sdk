@@ -2553,7 +2553,7 @@ static terra_status step_terrain(terra_context* context, float lod_threshold,
     const std::size_t vertex_count = (dimension + 1U) * (dimension + 2U) / 2U;
     const std::size_t height_nodes = (32U * 1024U * 1024U) / (2U * vertex_count * sizeof(std::int32_t));
     const std::size_t capacity = std::max<std::size_t>(8U, height_nodes > 136U ? height_nodes - 136U : 8U);
-    value.maximum_visible_fragment_count = context->terrain_mesh_budget / (vertex_count * 5U * sizeof(float));
+    value.maximum_visible_mesh_bytes = context->terrain_mesh_budget;
     const std::size_t root_bytes = 8U * (dimension + 1U) * (dimension + 1U) * sizeof(std::int32_t);
     value.maximum_split_count = (16U * 1024U * 1024U - std::min<std::size_t>(16U * 1024U * 1024U, root_bytes)) /
         (dimension * dimension * sizeof(std::int32_t));

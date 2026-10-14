@@ -1,6 +1,7 @@
 #include <terra/frame/lod.hpp>
 
 #include <terra/core/coordinate_transform.hpp>
+#include <terra/frame/surface_mesh.hpp>
 
 #include <algorithm>
 #include <array>
@@ -250,11 +251,27 @@ struct node {
   oriented_box bounds;
   double minimum_height = 0.0;
   double maximum_height = 0.0;
-  std::size_t accounted_visible_fragments = 0U;
+  // 0..7 are certified shared UV patterns; 8 is an independent allocation.
+  std::array<std::uint8_t, 2> texture_patterns{{8U, 8U}};
+  std::uint8_t accounted_fragment_mask = 0U;
   bool accounted_split = false;
 };
 
 using level_map = std::map<core::grid_point, node, morton_less>;
+
+struct mesh_cut_cost {
+  std::size_t fragments = 0U;
+  std::array<std::size_t, 9> coordinates{{}};
+
+  void add(std::uint8_t pattern) { ++fragments; ++coordinates[pattern]; }
+  void remove(std::uint8_t pattern) { --fragments; --coordinates[pattern]; }
+  std::size_t bytes(std::uint32_t dimension) const {
+    std::size_t unique_coordinates = coordinates[8U];
+    for (std::size_t i = 0U; i < 8U; ++i) unique_coordinates += coordinates[i] ? 1U : 0U;
+    const std::size_t vertices = (std::size_t(dimension) + 1U) * (dimension + 2U) / 2U;
+    return vertices * sizeof(float) * (3U * fragments + 2U * unique_coordinates);
+  }
+};
 
 struct selection_context {
   core::coordinate_transform transform;
@@ -595,9 +612,9 @@ struct cylindrical_lod_controller::implementation {
   std::size_t maximum_level = 0U;
   std::size_t maximum_node_count = 0U;
   std::size_t admission_node_count = 0U;
-  std::size_t visible_fragment_capacity = 0U;
+  std::size_t visible_mesh_capacity = 0U;
   std::size_t split_capacity = 0U;
-  std::size_t admitted_visible_fragments = 0U;
+  mesh_cut_cost visible_mesh_cost;
   std::size_t admitted_splits = 0U;
   bool admission_limited = false;
   bool coarsening_only = false;
@@ -632,6 +649,7 @@ struct cylindrical_lod_controller::implementation {
   std::size_t scan_remaining = 0U;
   level_map::const_iterator scan_position;
   lod_cut published_cut;
+  bool unpublished_topology = false;
 
   bool configured() const {
     return std::isfinite(radius) && radius > 0.0 &&
@@ -652,7 +670,7 @@ struct cylindrical_lod_controller::implementation {
     ready_refinements.clear();
     ready_coarsenings.clear();
     reclaimable_coarsenings.clear();
-    admitted_visible_fragments = 16U; // persistent root coverage
+    visible_mesh_cost = mesh_cut_cost();
     admitted_splits = 0U;
     dirty_nodes.clear();
     refinement_protected.clear();
@@ -667,6 +685,7 @@ struct cylindrical_lod_controller::implementation {
     scan_level = 0U;
     scan_remaining = 0U;
     published_cut = lod_cut();
+    unpublished_topology = false;
   }
 
   void initialize(double radius_value,
@@ -692,9 +711,13 @@ struct cylindrical_lod_controller::implementation {
       node root_node;
       root_node.diamond = root;
       root_node.has_fragment = {{true, true}};
+      describe_texture_patterns(0U, root_node);
+      // Root coverage survives every cut, including when its normal draw is
+      // invisible or refined. A visible root aliases that same physical mesh.
+      for (const auto pattern : root_node.texture_patterns) visible_mesh_cost.add(pattern);
       root_node.bounds = make_box(root, transform);
       levels[0U].emplace(root.id(), root_node);
-      account_node(levels[0U].at(root.id()), true);
+      account_node(0U, levels[0U].at(root.id()), true);
       ++node_count;
       const lod_patch patch = fixed_patch(0U, root_node);
       published_cut.patches.push_back(patch);
@@ -755,13 +778,27 @@ struct cylindrical_lod_controller::implementation {
     }
   }
 
-  void account_node(node& state, bool visible) {
-    admitted_visible_fragments -= state.accounted_visible_fragments;
+  void describe_texture_patterns(std::size_t level, node& state) const {
+    auto patch = fixed_patch(level, state);
+    patch.fragment_mask = 3U;
+    for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
+      texture_grid_pattern pattern;
+      state.texture_patterns[fragment] = describe_cylindrical_texture_pattern(
+          patch, fragment, patch_dimension, pattern) ? static_cast<std::uint8_t>(pattern.orientation) : 8U;
+    }
+  }
+
+  void account_node(std::size_t level, node& state, bool visible) {
     admitted_splits -= state.accounted_split ? 1U : 0U;
-    state.accounted_visible_fragments = state.leaf && visible
-        ? (state.has_fragment[0U] ? 1U : 0U) + (state.has_fragment[1U] ? 1U : 0U) : 0U;
+    for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
+      const auto bit = std::uint8_t(1U << fragment);
+      if (state.accounted_fragment_mask & bit) visible_mesh_cost.remove(state.texture_patterns[fragment]);
+      const bool charged = level > 0U && state.leaf && visible && state.has_fragment[fragment];
+      if (charged) visible_mesh_cost.add(state.texture_patterns[fragment]);
+      state.accounted_fragment_mask = charged ? state.accounted_fragment_mask | bit
+          : state.accounted_fragment_mask & ~bit;
+    }
     state.accounted_split = !state.leaf;
-    admitted_visible_fragments += state.accounted_visible_fragments;
     admitted_splits += state.accounted_split ? 1U : 0U;
   }
 
@@ -769,7 +806,7 @@ struct cylindrical_lod_controller::implementation {
     const auto patch = evaluated_patches.find({level, state.diamond.id()});
     // New children reserve visible fragments until their bounded priority
     // work proves them invisible. Existing nodes retain their evaluated view.
-    account_node(state, patch == evaluated_patches.end() || patch->second.visible);
+    account_node(level, state, patch == evaluated_patches.end() || patch->second.visible);
   }
 
   void refresh_node(const resource_key& key, const selection_context& view) {
@@ -788,7 +825,7 @@ struct cylindrical_lod_controller::implementation {
       return;
     }
     const lod_patch patch = priority(key.first, found->second, view);
-    account_node(found->second, patch.visible);
+    account_node(key.first, found->second, patch.visible);
     evaluated_patches[key] = patch;
     if (request_priority(key) == 0.0F) release_refinement_request(key);
     classify(patch, found->second);
@@ -1023,6 +1060,7 @@ struct cylindrical_lod_controller::implementation {
     }
     parent = levels[level].find(id);
     parent->second.leaf = true;
+    unpublished_topology = true;
     refinement_protected.erase({level, id});
     reclaim_cursor_valid = false;
     account_mutation(level, parent->second);
@@ -1031,6 +1069,39 @@ struct cylindrical_lod_controller::implementation {
   }
 
   using refinement_path = std::array<core::grid_point, 41>;
+
+  bool visible_mesh_over_capacity() const {
+    return visible_mesh_capacity && visible_mesh_cost.bytes(patch_dimension) > visible_mesh_capacity;
+  }
+
+  mesh_cut_cost cost_after_split(std::size_t level, const node& parent) const {
+    auto cost = visible_mesh_cost;
+    for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
+      if (parent.accounted_fragment_mask & (1U << fragment)) cost.remove(parent.texture_patterns[fragment]);
+      if (!parent.has_fragment[fragment]) continue;
+      for (std::size_t index = 0U; index < 2U; ++index) {
+        node child;
+        child.diamond = parent.diamond.cylindrical_child_diamond(fragment, index);
+        const auto child_fragment = fragment_from_parent(child.diamond, parent.diamond.id());
+        const node* existing = nullptr;
+        if (level + 1U < levels.size()) {
+          const auto found = levels[level + 1U].find(child.diamond.id());
+          if (found != levels[level + 1U].end()) existing = &found->second;
+        }
+        const auto patch = evaluated_patches.find({level + 1U, child.diamond.id()});
+        // Match account_mutation: an unmeasured child is reserved as visible.
+        // An existing child can already be owned by the neighbouring parent.
+        if (patch != evaluated_patches.end() && !patch->second.visible) continue;
+        if (existing) {
+          if (existing->leaf && !existing->has_fragment[child_fragment]) cost.add(existing->texture_patterns[child_fragment]);
+        } else {
+          describe_texture_patterns(level + 1U, child);
+          cost.add(child.texture_patterns[child_fragment]);
+        }
+      }
+    }
+    return cost;
+  }
 
   bool reclaim_for_refinement(const resource_key& request, std::size_t active_level,
                               const refinement_path& path, std::size_t& changes,
@@ -1118,17 +1189,11 @@ struct cylindrical_lod_controller::implementation {
       }
     }
     if (!resources.detail_available(level, id) || change_count >= maximum_change_count || clock.expired()) return false;
-    const std::size_t fragments = (current->second.has_fragment[0U] ? 1U : 0U) +
-        (current->second.has_fragment[1U] ? 1U : 0U);
-    const auto evaluated = evaluated_patches.find(resource_key(level, id));
-    const bool visible = evaluated != evaluated_patches.end() && evaluated->second.visible;
-    // Reserve the actual parent fragment closure, rather than treating every
-    // topological node as two visible GPU meshes. Children with tighter measured
-    // bounds release unused reservations when priorities are refreshed.
-    const std::size_t extra_visible = visible ? fragments : 2U * fragments;
+    // Quote this local closure with the same layout certificate as production.
+    // This is a target-cut cost, not a refund of the displayed parent's buffers.
     if (node_count + 4U > admission_node_count ||
         (split_capacity && admitted_splits + 1U > split_capacity) ||
-        (visible_fragment_capacity && admitted_visible_fragments + extra_visible > visible_fragment_capacity)) {
+        (visible_mesh_capacity && cost_after_split(level, current->second).bytes(patch_dimension) > visible_mesh_capacity)) {
       admission_limited = true;
       reclaimed = reclaim_for_refinement(request, level, path, change_count, clock);
       return false;
@@ -1160,6 +1225,7 @@ struct cylindrical_lod_controller::implementation {
         if (inserted.second) {
           ++node_count;
           inserted.first->second.diamond = child;
+          describe_texture_patterns(level + 1U, inserted.first->second);
           inserted.first->second.minimum_height = current->second.minimum_height;
           inserted.first->second.maximum_height = current->second.maximum_height;
           const auto* measured = indexed_resources.height_range(resource_key(level + 1U, child.id()));
@@ -1176,6 +1242,7 @@ struct cylindrical_lod_controller::implementation {
       }
     }
     ++change_count;
+    unpublished_topology = true;
     // Bounded work may stop between a dependency and its requesting split.
     // The request owns those pins until it completes or ceases to be demand.
     refinement_protected[{level, id}] = request;
@@ -1433,7 +1500,7 @@ struct cylindrical_lod_controller::implementation {
     }
     const step_clock clock(budget.maximum_elapsed_milliseconds);
     const auto previous_capacity = admission_node_count;
-    const auto previous_fragments = visible_fragment_capacity;
+    const auto previous_mesh_bytes = visible_mesh_capacity;
     const auto previous_splits = split_capacity;
     admission_node_count = budget.maximum_node_count == 0U ? maximum_node_count
         : std::min(maximum_node_count, budget.maximum_node_count);
@@ -1443,11 +1510,11 @@ struct cylindrical_lod_controller::implementation {
         resources.revision != resource_revision || resources.height_revision != height_revision;
     synchronize_resources(resources);
     std::size_t priority_updates = 0U;
-    visible_fragment_capacity = budget.maximum_visible_fragment_count;
+    visible_mesh_capacity = budget.maximum_visible_mesh_bytes;
     split_capacity = budget.maximum_split_count;
     admission_limited = false;
     const bool capacity_changed = coarsening_only != budget.coarsening_only || previous_capacity != admission_node_count ||
-        previous_fragments != visible_fragment_capacity || previous_splits != split_capacity;
+        previous_mesh_bytes != visible_mesh_capacity || previous_splits != split_capacity;
     coarsening_only = budget.coarsening_only;
     if (capacity_changed) {
       for (const auto& guard : refinement_protected) dirty_nodes.insert(guard.first);
@@ -1488,9 +1555,15 @@ struct cylindrical_lod_controller::implementation {
       return with_capacity(retained_cut(changes, priority_updates));
     }
 
+    // A previous slice already changed the graph. Once its dirty priorities
+    // are coherent, publish that checkpoint before starting another mutation.
+    // Otherwise a small priority/time budget can perpetually replace the last
+    // dirty closure with a new one while rendering only the old complete cut.
+    const bool publish_checkpoint = unpublished_topology;
+
     // Coarsening reclaims topology before admitting refinement. Every local
     // mutation updates only its nodes and neighbours in the persistent sets.
-    while (!ready_coarsenings.empty() &&
+    while (!publish_checkpoint && !ready_coarsenings.empty() &&
            changes < budget.maximum_change_count && !clock.expired()) {
       const candidate next = *ready_coarsenings.begin();
       ready_coarsenings.erase(ready_coarsenings.begin());
@@ -1504,8 +1577,8 @@ struct cylindrical_lod_controller::implementation {
 
     // A reduced budget reclaims the least urgent complete sibling closure.
     // It does not change the requested threshold or discard pending demand.
-    while ((node_count > admission_node_count ||
-            (visible_fragment_capacity && admitted_visible_fragments > visible_fragment_capacity) ||
+    while (!publish_checkpoint && (node_count > admission_node_count ||
+            visible_mesh_over_capacity() ||
             (split_capacity && admitted_splits > split_capacity)) &&
            changes < budget.maximum_change_count && !clock.expired()) {
       if (reclaimable_coarsenings.empty()) break;
@@ -1520,7 +1593,7 @@ struct cylindrical_lod_controller::implementation {
     std::vector<candidate> blocked;
     bool reclaimed_for_refinement = false;
     bool refinement_interrupted = false;
-    while (!coarsening_only && !ready_refinements.empty() &&
+    while (!publish_checkpoint && !coarsening_only && !ready_refinements.empty() &&
            changes < budget.maximum_change_count && !clock.expired()) {
       const candidate next = *ready_refinements.begin();
       ready_refinements.erase(ready_refinements.begin());
@@ -1552,7 +1625,7 @@ struct cylindrical_lod_controller::implementation {
         (!coarsening_only && !ready_refinements.empty()) ||
         (!reclaimable_coarsenings.empty() &&
          (node_count > admission_node_count ||
-          (visible_fragment_capacity && admitted_visible_fragments > visible_fragment_capacity) ||
+          visible_mesh_over_capacity() ||
           (split_capacity && admitted_splits > split_capacity)));
     const bool work_interrupted = topology_pending || refinement_interrupted || reclaimed_for_refinement;
     for (const candidate& waiting : blocked) {
@@ -1568,6 +1641,7 @@ struct cylindrical_lod_controller::implementation {
                              changes == 0U, changes,
                              std::max<std::size_t>(1U,
                                  budget.maximum_change_count));
+    unpublished_topology = false;
     published_cut.priority_update_count = priority_updates;
     published_cut.requested_threshold = requested_threshold;
     published_cut.feasible_threshold = threshold;
