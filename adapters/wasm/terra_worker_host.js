@@ -751,11 +751,12 @@ class TerrainWorkerHost {
 }
 
 function transferList(value) {
-  const result = []
+  const result = [], seen = new Set(), buffers = new Set()
   const visit = item => {
-    if (!item) return
+    if (!item || typeof item !== 'object' || seen.has(item)) return
+    seen.add(item)
     if (ArrayBuffer.isView(item)) {
-      if (!result.includes(item.buffer)) result.push(item.buffer)
+      if (!buffers.has(item.buffer)) {buffers.add(item.buffer); result.push(item.buffer)}
     } else if (Array.isArray(item)) item.forEach(visit)
     else if (typeof item === 'object') Object.keys(item).forEach(key => visit(item[key]))
   }

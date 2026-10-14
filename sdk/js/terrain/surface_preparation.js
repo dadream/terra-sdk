@@ -1,6 +1,8 @@
 const {CooperativeTask} = require('../runtime/cooperative_task')
 const {surfaceBlockSteps} = require('./surface_blocks')
 const {uvHull} = require('./surface_regions')
+const {surfaceLayout, getSurfaceLayout, rememberSurfaceLayout, applySurfaceLayout} = require('./surface_layout')
+const {invariant} = require('../core/terra_globe_common')
 
 // Only completed topology is shared. Cancellation must not publish a partially
 // populated strip or boundary to another surface using the same index buffer.
@@ -53,12 +55,13 @@ function triangles(indices, first, count, vertexCount) {
 
 // A source may borrow Wasm memory. Read views after each yield and return
 // getters, never the typed-array view from a previous slice.
-function* prepareSurfaceSteps(source, indices, firstIndex, indexCount) {
+function* prepareSurfaceSteps(source, indices, firstIndex, indexCount, layout) {
   const vertexCount = source.positions.length / 3
   const faces = yield* triangleSteps(indices, firstIndex, indexCount, vertexCount)
-  const bounds = {minimumU: Infinity, minimumV: Infinity,
+  invariant(!layout || layout.faces === faces && layout.vertexCount === vertexCount, 'Surface layout differs from mesh topology')
+  const bounds = layout ? layout.bounds : {minimumU: Infinity, minimumV: Infinity,
     maximumU: -Infinity, maximumV: -Infinity}
-  for (let first = 0; first < vertexCount; first += 256) {
+  for (let first = 0; !layout && first < vertexCount; first += 256) {
     if (first) yield
     const uv = source.uv, end = Math.min(vertexCount, first + 256)
     for (let i = first * 2; i < end * 2; i += 2) {
@@ -71,9 +74,10 @@ function* prepareSurfaceSteps(source, indices, firstIndex, indexCount) {
     positions: {enumerable: true, configurable: true, get: () => source.positions},
     uv: {enumerable: true, configurable: true, get: () => source.uv}
   })
-  model.blocks = yield* surfaceBlockSteps(model, bounds, 4, null)
+  model.blocks = yield* surfaceBlockSteps(model, bounds, 4, null, layout)
   // CBDAM boundaries have at most three patch edges (768 vertices at D256).
-  model.hull = uvHull(source.uv, faces.boundary)
+  model.hull = layout ? layout.hull : uvHull(source.uv, faces.boundary)
+  model.layout = layout || surfaceLayout(model, vertexCount)
   return model
 }
 
@@ -81,7 +85,27 @@ function createSurfaceTask(source, indices, firstIndex, indexCount) {
   return new CooperativeTask(prepareSurfaceSteps(source, indices, firstIndex, indexCount))
 }
 function prepareSurface(positions, uv, indices, firstIndex, indexCount) {
-  return drain(prepareSurfaceSteps({positions, uv}, indices, firstIndex, indexCount))
+  const faces = triangles(indices, firstIndex, indexCount, positions.length / 3)
+  const model = drain(prepareSurfaceSteps({positions, uv}, indices, firstIndex, indexCount, getSurfaceLayout(uv, faces)))
+  rememberSurfaceLayout(uv, model.layout)
+  return model
 }
 
-module.exports = {triangles, prepareSurface, prepareSurfaceSteps, createSurfaceTask}
+function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) {
+  const faces = triangles(indices, firstIndex, indexCount, positions.length / 3)
+  const model = Object.assign({}, summary, {positions, uv, faces})
+  if (Array.isArray(model.blocks) && model.hull) {
+    const layout = getSurfaceLayout(uv, faces)
+    if (layout) {
+      invariant(layout.vertexCount === positions.length / 3 && layout.blocks.length === model.blocks.length,
+        'Immutable surface layout changed')
+      applySurfaceLayout(model, layout)
+    } else {
+      model.layout = surfaceLayout(model, positions.length / 3)
+      rememberSurfaceLayout(uv, model.layout)
+    }
+  }
+  return model
+}
+
+module.exports = {triangles, prepareSurface, prepareSurfaceSteps, createSurfaceTask, attachSurface}

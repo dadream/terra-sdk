@@ -4,8 +4,8 @@ const {projectTriangle, clipTriangle} = require('./triangle_projection')
 const {triangleDensity} = require('./triangle_density')
 const {compactRegions} = require('./surface_regions')
 const {splitSurfaceBlock} = require('./surface_blocks')
-const {triangles, prepareSurface, prepareSurfaceSteps, createSurfaceTask} = require('./surface_preparation')
-const {rememberDomain} = require('./measurement_domains')
+const {triangles, prepareSurface, prepareSurfaceSteps, createSurfaceTask, attachSurface} = require('./surface_preparation')
+const {measurementRoot, rememberDomain} = require('./measurement_domains')
 const {facingContext, blockFacing, backFacing} = require('./surface_facing')
 // Camera-independent surface derivatives and UV partitions.
 const { textureCellTransform, parentTextureTile } = require('../imagery/terra_texture_tiles')
@@ -145,10 +145,10 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
   const density={uv:{},pixelsPerUv:0,centerDistance:Infinity}
   const addRegion=region=>inputRegions.push(region)
   const uv={minimumU:Infinity,minimumV:Infinity,maximumU:-Infinity,maximumV:-Infinity}
-  const pending = surface.blocks.map(block => ({block, rootUv:block.uv, path:[]})).reverse()
+  const pending = surface.blocks.map(block => ({block, root:measurementRoot(block), path:[]})).reverse()
   while (pending.length) {
-    const {block, rootUv, path} = pending.pop(), depth = path.length
-    const addBlockRegion = region => addRegion(rememberDomain(region, rootUv, path))
+    const {block, root, path} = pending.pop(), depth = path.length
+    const addBlockRegion = region => addRegion(rememberDomain(region, root, path))
     const facing=blockFacing(block,origin,context)
     if(facing>0) continue
     const points=visibleBox(block,origin,context)
@@ -168,7 +168,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
     if (!boundsOnly && !shallow && depth < 2 && block.faces && block.faces.length > 64) {
       const children = yield* splitSurfaceBlock(surface, block)
       if (children) {
-        for (let i=children.length-1; i>=0; --i) pending.push({block:children[i], rootUv, path:path.concat(i)})
+        for (let i=children.length-1; i>=0; --i) pending.push({block:children[i], root, path:path.concat(i)})
         yield
         continue
       }
@@ -496,10 +496,6 @@ function* partitionSteps(surface, cells, maximumBytes = Infinity) {
   return output
 }
 function createPartitionTask(surface, cells, maximumBytes) { return new CooperativeTask(partitionSteps(surface, cells, maximumBytes)) }
-function attachSurface(summary, positions, uv, indices, firstIndex, indexCount) {
-  return Object.assign({}, summary, { positions, uv,
-    faces: triangles(indices, firstIndex, indexCount, positions.length / 3) })
-}
 // Count the same clipped topology without allocating position/UV buffers.
 // This cost belongs to the whole imagery cut, before requests or GPU staging.
 function* partitionCost(surface, cells, cache = true) {

@@ -1,5 +1,38 @@
 # Terra SDK Release Guide
 
+## Shared immutable surface layouts (2026-10-15)
+
+Mesh surface preparation now shares face IDs, UV bounds, winding and boundary
+hulls by immutable UV template. Per-mesh height bounds, derivatives and visibility
+trees remain separate. Worker preparation reuses completed layouts; host weak
+ownership restores sharing across publications without retaining retired native
+loans. Transfer-list traversal visits each shared object and buffer only once.
+Refinement provenance uses mesh-specific tokens because a shared UV domain does
+not prove that height-dependent measurements belong to the same geometry.
+
+Eight orientations, independent relief summaries, Wasm memory growth, cancellation,
+source retirement and real Worker cross-publication reuse are covered. A bounded
+64-mesh/D64 rectangular fixture with eight layouts reduces static numeric payload
+from4,242,432B to530,304B and V8-serialized summaries from3,798,535B to550,034B.
+These figures exclude vertex arrays, allocator overhead and browser timing.
+
+This increment reduces duplicated metadata; complete metadata budgeting and
+runtime successor terrain/imagery joint admission are still pending. ABI33,
+Worker33, runtime budgets, precision and scenario deadlines stay unchanged.
+The512KiB package-size reference remains advisory. Evidence is under
+`viewer_verify_output/shared_surface_layout_20261015/`; deployment is local18766.
+CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker, source/minified
+contracts, full release, Web282/282 and planar26/26 pass with zero compiler
+warnings. Web replay is154.056s; all six imagery endpoints meet1.25px, with zero
+sampled blanks or missing tiles. Normal/fault oblique preparation is14.677/13.264s
+and settlement6.871/9.717s. Terrain errors0.006016/0.006631 still exceed0.001860.
+This is not industrial performance acceptance: compared with cooperative
+preparation, oblique preparation is faster but settlement is slower in this
+single software-GL replay. Core786,543B is advisory; Wasm323,115B retains SHA-256
+`aac4e60b36c8dde577726ff929380b0c731248fc7e6f00ca3319de357fab7b96`.
+Early fixture failures and their diagnosis are retained separately; final gates
+use the unchanged frozen production source.
+
 ## Isolated imagery planning sessions (2026-10-15)
 
 ABI33 replaces context-global imagery state with explicit session IDs on every

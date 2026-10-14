@@ -8,6 +8,9 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
   const resident = new Set(message.residentIds), residentTextures = new Set(residentTextureIds)
   const resources = new Map(), loans = [], holds = [], additions = [], textureAdditions = []
   const indices = frames.indices || abi.getIndices()
+  const layouts = new Map()
+  for (const resource of frames.resources.values()) if (resource.model && resource.model.layout)
+    layouts.set(resource.textureResourceId, resource.model.layout)
   let adopted = false
   try {
     for (const draw of packet.draws) {
@@ -22,8 +25,9 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
         resource.model = yield* prepareSurfaceSteps({
           get positions() { return resource.positions },
           get uv() { return resource.textureUv }
-        }, indices, draw.firstIndex, draw.indexCount)
+        }, indices, draw.firstIndex, draw.indexCount, layouts.get(draw.textureResourceId))
       }
+      layouts.set(draw.textureResourceId, resource.model.layout)
       if (!resident.has(draw.resourceId)) {
         if (!residentTextures.has(draw.textureResourceId)) {
           textureAdditions.push({textureResourceId: draw.textureResourceId,
