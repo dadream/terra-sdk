@@ -4,6 +4,7 @@ const {ownMesh} = require('../../../sdk/js/resources/mesh_ownership')
 // JS fixtures own no actual native arrays. Real-Wasm and dedicated
 // production-credit tests exercise nonzero native residency and failures.
 module.exports = {
+  ...require('./imagery_task_fixture'),
   nativeRevision: 0,
   meshDraw(draw) { return Object.assign({textureResourceId: 4294967296 + draw.resourceId}, draw) },
   copyMeshPositions(draw) { return this.copyMeshResource(draw).positions },

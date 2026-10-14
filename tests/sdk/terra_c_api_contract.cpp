@@ -124,6 +124,30 @@ void verify_imagery_readback(terra_context* context) {
   require_status(terra_plan_imagery(context, &options, &surface, 1U, &region, 1U, nullptr, 0U),
                  TERRA_STATUS_OK, "plan large imagery readback fixture");
   verify_readback<terra_imagery_draw_v3>(context, terra_get_imagery_draws);
+  region.pixels_per_uv = 64.0;
+  std::vector<terra_imagery_region_v3> many(16384U, region);
+  surface.region_count = many.size();
+  require_status(terra_begin_imagery(context, &options, &surface, 1U,
+      many.data(), many.size(), nullptr, 0U), TERRA_STATUS_OK, "stage imagery input");
+  many.front().pixels_per_uv = 4096.0;
+  many.clear();
+  std::uint32_t complete = 1U;
+  require_status(terra_step_imagery(context, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
+                 "continue imagery normalization");
+  terra_imagery_quality_v3 quality{};
+  quality.struct_size = sizeof(quality);
+  require_status(terra_get_imagery_quality(context, &quality), TERRA_STATUS_OK, "read pending imagery quality");
+  std::size_t count = 1U;
+  require_status(terra_get_imagery_draws(context, nullptr, 0U, &count), TERRA_STATUS_OK, "read pending imagery draws");
+  require(!complete && (quality.limit_flags & 96U) == 96U && count == 0U,
+          "C ABI exposed an incomplete input as usable image demand");
+  for (unsigned round = 0U; !complete && round < 1024U; ++round) {
+    require_status(terra_step_imagery(context, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
+                   "finish imagery normalization");
+  }
+  require_status(terra_get_imagery_quality(context, &quality), TERRA_STATUS_OK, "read initialized imagery quality");
+  require(complete && !(quality.limit_flags & 96U) && quality.maximum_pixel_error == 0.25,
+          "deferred initialization borrowed changed caller input or failed to finish");
 }
 
 }  // namespace

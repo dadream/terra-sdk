@@ -140,7 +140,15 @@ bash scripts/build_wasm.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The current Worker protocol is v29, paired with C ABI26. Imagery admission prices
+The current Worker protocol is v30, paired with C ABI27. Imagery input packing
+is a persistent task with refreshed memory views after yields and explicit
+scratch release on cancellation. Native projection normalization consumes bounded
+priority work. During initialization the rebuilding flag may accompany an empty
+draw set; retain prior imagery demand. A later step can reject infeasible source
+capacity after begin accepted the input. Old binaries and Worker pairs are rejected.
+The cooperative budget does not preempt individual synchronous Native calls.
+
+Imagery admission prices
 each complete resident mesh group in one bounded Worker batch. Missing retired
 models use retained host geometry; cancellation awaits the final producer receipt.
 Neither path produces UV arrays before complete-group resource admission.
@@ -264,7 +272,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 26 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 27 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -306,7 +314,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 26; older binaries are rejected.
+This development release requires ABI 27; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the

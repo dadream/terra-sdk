@@ -26,6 +26,7 @@ async function verifyRebuildDemand() {
       }
       let round = -1
       host.abi = {
+        ...require('./reference/imagery_task_fixture'),
         async planImageryAsync(draws, measure, options) {
           continuations.push(options.continuation)
           const stage = ++round

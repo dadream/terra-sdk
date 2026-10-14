@@ -356,7 +356,8 @@ class TerrainWorkerHost {
           settledRebases: this.imagerySettledRebases || 0,
           modelRevision: job.result.updateState.modelRevision, meshIdentity: job.result.meshIdentity}, plan, plan.pending ? {
           progress: m ? {stage: bounds ? 'coverage' : 'measurement',
-            index: bounds ? m.boundsIndex : m.index, measured: m.measured.size} : {stage: 'partition-budget'}
+            index: bounds ? m.boundsIndex : m.index, measured: m.measured.size}
+            : {stage: this.imageryTask ? 'input' : 'partition-budget'}
         } : null)
       } catch (error) { this.clearImageryJob(); throw error }
     }
@@ -635,9 +636,19 @@ class TerrainWorkerHost {
       if (this.partitionFit && this.partitionFit.signature !== admission) {
         this.partitionFit.work.return(); this.partitionFit = null
       }
-      plan = this.partitionFit ? this.partitionFit.plan
-        : await abi.planImageryAsync(sourceDraws, measure,
-          Object.assign({}, imagery, { maximumRounds: 1, continuation: same, detached: true, yieldWork }))
+      if (this.imageryTask && this.imageryTask.signature !== admission) {
+        this.imageryTask.task.cancel(); this.imageryTask = null
+      }
+      if (this.partitionFit) plan = this.partitionFit.plan
+      else {
+        if (!this.imageryTask) this.imageryTask = {signature: admission,
+          task: abi.createImageryTask(sourceDraws, measure,
+            Object.assign({}, imagery, {maximumRounds: 1, continuation: same, detached: true, yieldWork}))}
+        const next = await this.imageryTask.task.step()
+        if (!next.done) return {pending: true}
+        plan = next.value
+        this.imageryTask = null
+      }
       if (plan.quality.rebuilding) {
         // Native's temporary roots are coverage, not replacement demand. Keep
         // useful preview/fine requests alive and resume the measured cut before
@@ -733,6 +744,8 @@ class TerrainWorkerHost {
 
   clearPlanning() {
     this.clearImageryJob()
+    if (this.imageryTask) this.imageryTask.task.cancel()
+    this.imageryTask = null
     if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
     if (this.measurementJob && this.measurementJob.boundsWork) this.measurementJob.boundsWork.return()
     if (this.partitionFit) this.partitionFit.work.return()

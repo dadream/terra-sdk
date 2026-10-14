@@ -27,6 +27,51 @@ to adjust the reference. Packaging uses standard Terser compression without a
 custom receiver rewrite. Runtime CPU/GPU resource budgets are independent and
 remain enforced. Older dated entries below describe the policy at their time.
 
+## Cooperative imagery input and normalization: ABI27 / Worker30 (2026-10-14)
+
+Imagery input packing is now a persistent Worker task. Each iterator slice
+gathers 64 surfaces or writes 256 regions/hull points; the host advances the task
+under its existing eight-step/4ms cooperative budget. Resumption refreshes Wasm
+views. Admission changes and cancellation close the iterator and free scratch.
+Packing references immutable measurement arrays rather than flattening them or
+allocating temporary arrays per region. Native normalization/root measurement
+also continues under the priority budget, at most 64 regions per credit.
+
+ABI27 makes rebuilding-before-first-cut explicit. Initialization can return no
+draws; consumers retain prior demand. Physical source capacity can reject input
+after begin, once root errors are known. Old binaries/Worker pairs are rejected.
+Tests cover staged cancellation/replacement, invalid-input cleanup, independent
+native input ownership, memory growth between slices and exact final cut parity.
+
+Offline profiling found fewer than 2% duplicate exact measurements for identical
+mesh/view pairs. It instead identified input initialization outside the work
+budget. With the same diagnostic program, maximum native-begin time changes
+35.5→9.4ms and maximum input-iterator call 84.5→13.3ms. Oblique preparation changes
+27.301→24.470s and settlement18.518→20.511s; both satisfy imagery 1.25px without
+sampled blanks/missing images, while terrain stays capacity-limited. Different
+motion work/network timing and profiling overhead preclude an end-to-end speedup
+claim. Native conversion/validation and terrain operations still contain
+synchronous long calls; this is not a hard 4ms or industrial-latency guarantee.
+Evidence: `viewer_verify_output/worker_stages_20261014/` (`native/`, `after/`).
+
+Validation: CMake, desktop baseline, native and source/compressed Wasm contracts,
+distribution packages and product site checks pass with zero compiler warnings.
+The first aggregate release run failed at a 20s DevTools `Runtime.evaluate`
+timeout. Its failure remains in `release-final.log`. The same bundle and scenarios
+then passed all 254 Web checks with controller-side progress logging and unchanged
+timeouts (`web_observed/`); the remaining planar 26 and package gates also pass.
+The intermittent timeout is unresolved; this is not a clean first aggregate run.
+
+Ordinary flight/oblique/roam settlement is 2.815/11.664/2.947s; fault-network
+settlement is 3.599/21.829/3.112s. All six reach imagery 1.25px with zero sampled
+blanks/missing images; both oblique cases retain terrain-budget limitations.
+Rapid zoom obtains current-view imagery in 990ms and coarsens level 8→2. All 24
+heap samples are 23,396,352B. Fault replay records 50 transient 503s, 46 successful
+retries and 614 reordered deliveries, ending with zero active requests/timers.
+Core is 643,172B (~628.1KiB); Wasm is 215,340B. The 512KiB reference is advisory.
+Network oblique settlement is slower than the prior run, so overall performance
+acceptance remains open despite the shorter initialization slices.
+
 ## Acquire borrowed views per projection batch (2026-10-14)
 
 Exact terrain projection now refreshes borrowed position/UV views once per

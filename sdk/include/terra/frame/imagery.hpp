@@ -53,10 +53,11 @@ struct imagery_draw {
 };
 
 struct imagery_cut {
+  // A valid planning state; rebuilding can still have no publishable draws.
   bool complete = false;
   bool decisions_complete = false;
-  // Temporary root coverage while restoring a measured, budget-valid cut or
-  // pricing/completing a coarsen/refine exchange across bounded steps.
+  // Input normalization (no draws), temporary root coverage while restoring a
+  // measured, budget-valid cut, or a pending coarsen/refine exchange.
   // Keep the consumer's existing demand until rebuilding is false.
   bool rebuilding = false;
   std::size_t change_count = 0U;
@@ -85,6 +86,9 @@ class imagery_controller {
   void clear();
   // Own the measurement snapshot. Callers retaining their input pass an lvalue;
   // adapters with a converted snapshot transfer it without another region copy.
+  // Projective normalization runs in update_step (64 regions per priority
+  // credit). The source-resource base budget is verified after normalization;
+  // failure returns an incomplete cut. Retain prior demand while rebuilding.
   bool begin(std::vector<imagery_surface> surfaces,
              const imagery_budget& budget);
   imagery_cut update_step(std::size_t maximum_changes,

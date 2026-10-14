@@ -23,7 +23,7 @@ async function verifyDemandMeasurements() {
           (mode === 'limited' && index === 0 || bounds && mode !== 'safe') ? 500 : 100
         return {pixelsPerUv, visible: true, refinable: !tight, regions: []}
       }
-      host.abi = {async planImageryAsync(source, measure) {
+      host.abi = {...require('./reference/imagery_task_fixture'), async planImageryAsync(source, measure) {
         // In 'shared', region 2's safe-looking bound occupies the shared quota.
         const burden = mode === 'shared' && measure(source[1]).pixelsPerUv > 100
         const planned = source.map((draw, i) => ({...draw,

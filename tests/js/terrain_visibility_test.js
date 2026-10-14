@@ -145,7 +145,7 @@ async function verifyTerrainVisibility() {
   host.imageryMeasurements=raw;host.imagerySourceDraws=draws
   host.measurementSignature=JSON.stringify([camera,viewport,descriptor,undefined])
   host.measurementMeshRevision=1;host.measurementMeshIdentity='1,2'
-  host.abi={async planImageryAsync(source,measure) {
+  host.abi={...require('./reference/imagery_task_fixture'), async planImageryAsync(source,measure) {
     assert.strictEqual(measure(source[0]).visible,false)
     assert.strictEqual(measure(source[1]).visible,true)
     return {draws:[{...source[1],imageryPixelError:.4}],levels:new Set(),quality:{planningComplete:true,meetsTarget:true}}

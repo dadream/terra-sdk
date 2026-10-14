@@ -32,6 +32,7 @@ async function verifyPricedDemand() {
         camera:{distance:1}, viewport:{width:400,height:400}}
       let round = 0
       host.abi = {
+        ...require('./reference/imagery_task_fixture'),
         async planImageryAsync(draws) {
           const source = draws[0].texture
           return {draws:[0,1,2,3].map(i => ({...draws[0], sourceTexture:source,

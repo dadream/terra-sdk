@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 26U
+#define TERRA_C_API_VERSION 27U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -578,11 +578,14 @@ terra_status terra_plan_imagery(terra_context* context,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
     const terra_imagery_region_v3* regions, size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count);
-/* Copy input once, then continue priority work under a bounded budget.
- * Each step publishes a complete-coverage cut; quality bit 32 indicates that
- * planning continues. Complete means admission finished,
- * not that its SSE target fits the capacity or all textures reached the GPU.
- * Existing v2 structure layouts and synchronous planning remain unchanged. */
+/* Copy input once, then normalize projections and continue tree priorities
+ * under a bounded budget (at most 64 input regions per priority credit).
+ * Quality bit 64 marks rebuilding: initialization may return no draws, and
+ * callers must retain their prior demand until a usable cut is available.
+ * The source-resource base budget is checked after normalization; a step may
+ * reject an infeasible input accepted by begin. Bit 32 indicates more work.
+ * Completion means admission finished, not that its SSE target fits the
+ * capacity or all textures reached the GPU. Synchronous planning is unchanged. */
 terra_status terra_begin_imagery(terra_context* context,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,

@@ -139,6 +139,11 @@ struct imagery_controller::implementation {
     std::size_t surface = 0U;
     std::vector<std::size_t> regions;
   };
+  struct root_input {
+    imagery::node_key tile;
+    std::vector<reference> refs;
+    double error = 0.0;
+  };
   struct node {
     imagery::node_key tile;
     std::vector<reference> refs;
@@ -187,6 +192,10 @@ struct imagery_controller::implementation {
   std::map<std::string, node*> measured_leaves;
   std::set<std::string> measured_splits;
   std::size_t measured_draws = 0U;
+  std::map<std::string, root_input> initializing_roots;
+  std::map<std::string, root_input>::iterator initializing_root;
+  std::size_t initializing_reference = 0U;
+  std::size_t initializing_region = 0U;
   std::uint64_t admission_revision = 0U;
   std::map<std::string, double> partition_blocked;
   std::string prune_position;
@@ -337,8 +346,9 @@ struct imagery_controller::implementation {
     refining.clear(); restoring.clear(); coarsening.clear();
     measuring_cut = true;
     roots.clear(); measuring.clear(); measured_leaves.clear(); measured_splits.clear(); measured_draws = 0U;
+    initializing_roots.clear(); initializing_reference = initializing_region = 0U;
+    minimum_draws = 0U;
     this->surfaces = std::move(input); this->budget = limits;
-    std::map<std::string, std::pair<imagery::node_key, std::vector<reference>>> root_inputs;
     for (std::size_t i = 0U; i < surfaces.size(); ++i) {
       auto& surface = this->surfaces[i];
       if (!surface.source.is_valid() || surface.source.level > 27) return false;
@@ -352,29 +362,54 @@ struct imagery_controller::implementation {
         if (std::isnan(region.pixels_per_uv) || region.pixels_per_uv < 0.0 ||
             !std::isfinite(region.uv.minimum[0]) || !std::isfinite(region.uv.minimum[1]) ||
             !std::isfinite(region.uv.maximum[0]) || !std::isfinite(region.uv.maximum[1])) return false;
-        region.pixels_per_uv = imagery_region_error(region, region.uv);
         ref.regions.push_back(r);
       }
       if (ref.regions.empty()) continue;
-      auto& entry = root_inputs[tile_key(root)];
-      entry.first = root;
-      entry.second.push_back(std::move(ref));
+      auto& entry = initializing_roots[tile_key(root)];
+      entry.tile = root;
+      entry.refs.push_back(std::move(ref));
+      ++minimum_draws;
     }
-    std::size_t root_draws = 0U;
-    for (auto& root : root_inputs) {
-      node& value = measure(root.second.first, std::move(root.second.second));
-      value.parent = nullptr;
-      this->roots.push_back(&value);
-      measuring.push_back(&value);
-      root_draws += value.refs.size();
-    }
-    std::set<std::string> root_resources;
-    for (const auto* root : this->roots) root_resources.insert(root->resource);
-    if (binding_failed || root_resources.size() > budget.maximum_texture_count || root_draws > budget.maximum_draw_count) return false;
-    minimum_draws = root_draws;
+    if (minimum_draws > budget.maximum_draw_count) return false;
+    initializing_root = initializing_roots.begin();
     quality = result;
     valid = true;
     return true;
+  }
+
+  // Whole-region projective normalization belongs to the bounded work loop,
+  // just like tree priorities. One credit handles at most 64 input regions.
+  // No partial root set is published while this input snapshot is incomplete.
+  void initialize_regions() {
+    std::size_t remaining = 64U;
+    while (remaining && initializing_root != initializing_roots.end()) {
+      auto& root = initializing_root->second;
+      auto& ref = root.refs[initializing_reference];
+      auto& surface = surfaces[ref.surface];
+      auto& region = surface.regions[ref.regions[initializing_region]];
+      region.pixels_per_uv = imagery_region_error(region, region.uv);
+      const auto cell = cell_bounds(surface.source, root.tile);
+      const double divisor = budget.tile_size * std::ldexp(1.0, -surface.source.level);
+      root.error = std::max(root.error, region_error(region, cell) / divisor);
+      --remaining;
+      if (++initializing_region == ref.regions.size()) {
+        initializing_region = 0U;
+        if (++initializing_reference == root.refs.size()) {
+          initializing_reference = 0U;
+          node& value = measure(root.tile, std::move(root.refs), root.error);
+          value.parent = nullptr;
+          roots.push_back(&value);
+          measuring.push_back(&value);
+          ++initializing_root;
+        }
+      }
+    }
+    if (initializing_root == initializing_roots.end()) {
+      initializing_roots.clear();
+      std::set<std::string> root_resources;
+      for (const auto* root : roots) root_resources.insert(root->resource);
+      valid = !binding_failed && root_resources.size() <= budget.maximum_texture_count;
+    }
   }
 
   void collapse(node& value) {
@@ -520,6 +555,19 @@ struct imagery_controller::implementation {
     const double started = milliseconds();
     std::size_t changes = 0U, priorities = 0U;
     const auto time_left = [&]() { return maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds; };
+    while (!initializing_roots.empty() && priorities < maximum_priorities && time_left()) {
+      initialize_regions();
+      ++priorities;
+    }
+    if (!valid) return imagery_cut();
+    if (!initializing_roots.empty()) {
+      result.complete = true;
+      result.rebuilding = true;
+      result.maximum_pixel_error = result.feasible_pixel_error = std::numeric_limits<double>::infinity();
+      result.priority_update_count = priorities;
+      result.cached_node_count = nodes.size();
+      return result;
+    }
     while (!measuring.empty() && priorities < maximum_priorities && time_left()) {
       node& value = *measuring.back();
       measuring.pop_back();

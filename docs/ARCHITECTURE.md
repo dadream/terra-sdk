@@ -1,5 +1,37 @@
 # Terra SDK Architecture
 
+## Include imagery input initialization in cooperative work (2026-10-14)
+
+The Worker owns one imagery input task per admission signature. It preserves
+that task between replies and advances it through the existing eight-step/4ms
+cooperative task budget, rather than awaiting a complete input build inside one
+RPC. JavaScript gathers 64 surfaces or writes 256 regions/hull points per iterator
+slice. It references immutable measurements directly, avoiding flattened arrays
+and per-region temporary arrays. Every resumed write refreshes its Wasm view.
+Changed admission, cancellation and teardown cancel the iterator and free its
+scratch allocations; no partially packed input reaches Native. Diagnostics use
+the `input` stage while this work remains. Direct synchronous planning drains
+the same generator; asynchronous planning uses the same task implementation.
+
+Native owns the converted snapshot. Whole-region projective normalization and
+root-error accumulation now continue inside the imagery controller's budget,
+with at most 64 regions per priority credit. Root metadata and draw-budget
+validation still happen at begin; physical image identity/capacity is checked
+after root errors are known. Unfinished normalization publishes no draw set and
+sets `rebuilding`; the Worker retains prior demand. A new snapshot or clear
+retires unfinished initialization. Fine topology history remains persistent.
+
+C ABI27/Worker30 make this input-stage contract explicit: begin can accept valid
+input that a later step rejects for infeasible base coverage; a rebuilding cut
+can be empty. Consumers must not present it. Layouts are unchanged, but old
+binaries/Worker pairs are rejected. Final cut parity, caller-owned input
+isolation, cancellation, Wasm growth and native allocation release are tested.
+
+This is cooperative scheduling, not a hard 4ms guarantee. C ABI conversion and
+validation, allocation, output construction and indivisible terrain operations
+still have synchronous work. The measured initialization segment is shorter;
+industrial end-to-end latency and the remaining long calls require more work.
+
 ## Bound borrowed vertex-view acquisition (2026-10-14)
 
 Exact surface projection acquires its borrowed position/UV views once per

@@ -2491,7 +2491,7 @@ terra_status terra_step_imagery(terra_context* context, uint32_t maximum_changes
   }
   TERRA_C_API_TRY {
     const auto cut = context->imagery.update_step(maximum_changes, maximum_priorities, maximum_milliseconds);
-    if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery has not begun");
+    if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery initialization or continuation is invalid");
     publish_imagery(context, cut);
     *complete = cut.decisions_complete ? 1U : 0U;
     return succeed(context);

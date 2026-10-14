@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v29', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v30', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     const directQuery = await require('./height_query_contract')(oracle)
     const workerQuery = await require('./height_query_contract')(client, true)

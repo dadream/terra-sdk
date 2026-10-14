@@ -58,7 +58,15 @@ void verify_snapshot_ownership() {
       require(additional_peak < region_count * sizeof(terra::frame::imagery_region) / 4U,
               "begin duplicated the transferred measurement snapshot");
       if (!cancel) {
-        const auto cut = controller.update_step(1U, 1U, 0.0);
+        auto cut = controller.update_step(1U, 1U, 0.0);
+        require(cut.complete && cut.rebuilding && !cut.decisions_complete && cut.draws.empty(),
+                "large input normalization escaped the initialization work budget");
+        std::size_t rounds = 1U;
+        while (!cut.decisions_complete) {
+          require(cut.priority_update_count <= 1U && ++rounds < 1024U,
+                  "input initialization exceeded its work allowance or failed to converge");
+          cut = controller.update_step(1U, 1U, 0.0);
+        }
         require(cut.complete && cut.decisions_complete && cut.draws.size() == 1U &&
                     cut.draws.front().draw_index == 7U && cut.maximum_pixel_error == 16.0,
                 "transferred snapshot changed the imagery cut");
@@ -82,6 +90,36 @@ void verify_snapshot_ownership() {
   const auto replacement = controller.plan(std::move(input), budget);
   require(replacement.complete && replacement.maximum_pixel_error == 1.0,
           "snapshot replacement retained the previous measurement");
+}
+
+void verify_initialization_replacement() {
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.maximum_level = 0U;
+  auto large = surface(1U);
+  large.regions.resize(4096U, large.regions.front());
+  auto replacement = surface(2U);
+  replacement.regions.front().pixels_per_uv = 64.0;
+  for (const unsigned steps : {0U, 1U, 31U, 63U}) {
+    require(controller.begin({large}, budget), "large replacement input was rejected");
+    for (unsigned i = 0; i < steps; ++i) {
+      const auto partial = controller.update_step(1U, 1U, 0.0);
+      require(partial.rebuilding && partial.draws.empty(), "incomplete roots escaped initialization");
+    }
+    const auto cut = controller.plan({replacement}, budget);
+    require(cut.decisions_complete && cut.draws.size() == 1U &&
+                cut.draws.front().draw_index == 2U && cut.maximum_pixel_error == 0.25,
+            "replacement resumed obsolete initialization work");
+  }
+  // A cheap root estimate cannot grant source capacity before normalization.
+  auto other = replacement;
+  other.source.column = 1;
+  budget.maximum_texture_count = 1U;
+  require(controller.begin({replacement, other}, budget), "input staging did not accept valid regions");
+  require(!controller.update_step(1U, 1U, 0.0).complete,
+          "normalization published a base cut outside the physical resource budget");
+  require(controller.plan({replacement}, budget).complete,
+          "a rejected initialization poisoned the next valid snapshot");
 }
 
 void verify_target_priority(bool constrain_draws) {
@@ -335,6 +373,7 @@ void verify_projective_snapshot() {
 
 int main() {
   verify_snapshot_ownership();
+  verify_initialization_replacement();
   verify_projective_snapshot();
   verify_target_priority(false);
   verify_target_priority(true);
@@ -475,6 +514,10 @@ int main() {
   auto distant = whole;
   distant.regions[0].pixels_per_uv = 64.0;
   require(controller.begin({distant}, budget), "large ascent could not begin");
+  const auto initialized = controller.update_step(1U, 1U, 0.0);
+  require(initialized.rebuilding && !initialized.decisions_complete &&
+              initialized.priority_update_count == 1U && initialized.change_count == 0U,
+          "root normalization consumed an unaccounted work credit");
   const auto coarse = controller.update_step(1U, 1U, 0.0);
   require(coarse.decisions_complete && !coarse.rebuilding && coarse.selected_texture_count == 1U &&
               coarse.priority_update_count == 1U && coarse.change_count == 1U,

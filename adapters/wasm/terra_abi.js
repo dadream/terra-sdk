@@ -151,16 +151,12 @@ class TerraAbi {
   }
 
   async planImageryAsync(draws, measureDraw, options) {
-    const steps = this.imagerySteps(draws, measureDraw, Object.assign({}, options, { incremental: true }))
-    try {
-      let result = steps.next()
-      while (!result.done) {
-        if (options && options.yieldWork) await options.yieldWork()
-        else await new Promise(resolve => setTimeout(resolve, 0))
-        result = steps.next()
-      }
-      return result.value
-    } finally { steps.return() }
+    return this.createImageryTask(draws, measureDraw, options).run(options && options.yieldWork)
+  }
+
+  createImageryTask(draws, measureDraw, options) {
+    return new CooperativeTask(this.imagerySteps(draws, measureDraw,
+      Object.assign({}, options, {incremental: true})))
   }
 
   *imagerySteps(draws, measureDraw, options) {
@@ -173,18 +169,19 @@ class TerraAbi {
       this.resetImagery()
       this.imagerySignature = signature
     }
-    const surfaces = [], regions = [], hull = []
-    draws.forEach((draw, index) => {
+    const surfaces = []
+    let regionCount = 0, hullCount = 0
+    for (let index = 0; index < draws.length; ++index) {
+      const draw = draws[index]
       const m = measureDraw(draw)
-      if (!m.visible) return
-      const surface = { draw, index, firstRegion: regions.length, firstHull: hull.length }
-      const items = m.regions || [{ uv: m.bounds, pixelsPerUv: m.pixelsPerUv }]
-      regions.push(...items)
-      hull.push(...(m.hull || []))
-      surface.regionCount = regions.length - surface.firstRegion
-      surface.hullCount = hull.length - surface.firstHull
-      surfaces.push(surface)
-    })
+      if (m.visible) {
+        const regions = m.regions || [{ uv: m.bounds, pixelsPerUv: m.pixelsPerUv }]
+        const hull = m.hull || []
+        surfaces.push({draw, index, regions, hull, firstRegion: regionCount, firstHull: hullCount})
+        regionCount += regions.length; hullCount += hull.length
+      }
+      if (value.incremental && (index + 1) % 64 === 0) yield
+    }
     const pointers = []
     const alloc = bytes => {
       if (!bytes) return 0
@@ -192,7 +189,7 @@ class TerraAbi {
     }
     try {
       const optionPointer = alloc(48), surfacePointer = alloc(surfaces.length * 48)
-      const regionPointer = alloc(regions.length * 168), hullPointer = alloc(hull.length * 16)
+      const regionPointer = alloc(regionCount * 168), hullPointer = alloc(hullCount * 16)
       let view = this.module.refreshMemory().dataView
       view.setUint32(optionPointer, 48, true); view.setUint32(optionPointer + 4, wasmLoader.TERRA_ABI_VERSION, true)
       view.setUint32(optionPointer + 8, this.imageryAdapter.tileSize, true)
@@ -205,30 +202,42 @@ class TerraAbi {
       view.setUint32(optionPointer + 36, descriptor.level_zero_rows, true)
       view.setUint32(optionPointer + 40, descriptor.maximum_level, true)
       view.setUint32(optionPointer + 44, 0, true)
-      surfaces.forEach((surface, i) => {
+      for (let i = 0; i < surfaces.length; ++i) {
+        const surface = surfaces[i]
         const offset = surfacePointer + i * 48, tile = surface.draw.textureNode
         view.setUint32(offset, 48, true); view.setUint32(offset + 4, surface.index, true)
         view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.root, true)
         view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
-        view.setUint32(offset + 24, surface.firstRegion, true); view.setUint32(offset + 28, surface.regionCount, true)
-        view.setUint32(offset + 32, surface.firstHull, true); view.setUint32(offset + 36, surface.hullCount, true)
+        view.setUint32(offset + 24, surface.firstRegion, true); view.setUint32(offset + 28, surface.regions.length, true)
+        view.setUint32(offset + 32, surface.firstHull, true); view.setUint32(offset + 36, surface.hull.length, true)
         view.setUint32(offset + 40, value.detached ? 0 : surface.draw.resourceId || 0, true); view.setUint32(offset + 44, 0, true)
-      })
-      regions.forEach((region, i) => {
-        const offset = regionPointer + i * 168, uv = region.uv
-        ;[uv.minimumU, uv.minimumV, uv.maximumU, uv.maximumV, region.pixelsPerUv]
-          .forEach((number, j) => view.setFloat64(offset + j * 8, number, true))
-        ;(region.projection || new Array(9).fill(0)).forEach((n,j) => view.setFloat64(offset + 40 + j*8, n, true))
-        ;(region.triangle || [[0,0],[0,0],[0,0]]).flat().forEach((n,j) => view.setFloat64(offset + 112 + j*8, n, true))
+        if (value.incremental && (i + 1) % 64 === 0) { yield; view = this.module.refreshMemory().dataView }
+      }
+      let written = 0
+      for (const surface of surfaces) for (const region of surface.regions) {
+        const offset = regionPointer + written * 168, uv = region.uv
+        view.setFloat64(offset, uv.minimumU, true); view.setFloat64(offset + 8, uv.minimumV, true)
+        view.setFloat64(offset + 16, uv.maximumU, true); view.setFloat64(offset + 24, uv.maximumV, true)
+        view.setFloat64(offset + 32, region.pixelsPerUv, true)
+        for (let j = 0; j < 9; ++j) view.setFloat64(offset + 40 + j * 8, region.projection ? region.projection[j] : 0, true)
+        for (let j = 0; j < 3; ++j) {
+          view.setFloat64(offset + 112 + j * 16, region.triangle ? region.triangle[j][0] : 0, true)
+          view.setFloat64(offset + 120 + j * 16, region.triangle ? region.triangle[j][1] : 0, true)
+        }
         view.setFloat64(offset + 160, region.numeratorBound === undefined ? -1 : region.numeratorBound, true)
-      })
-      hull.forEach((point, i) => {
-        view.setFloat64(hullPointer + i * 16, point[0], true)
-        view.setFloat64(hullPointer + i * 16 + 8, point[1], true)
-      })
+        ++written
+        if (value.incremental && written % 256 === 0) { yield; view = this.module.refreshMemory().dataView }
+      }
+      written = 0
+      for (const surface of surfaces) for (const point of surface.hull) {
+        view.setFloat64(hullPointer + written * 16, point[0], true)
+        view.setFloat64(hullPointer + written * 16 + 8, point[1], true)
+        ++written
+        if (value.incremental && written % 256 === 0) { yield; view = this.module.refreshMemory().dataView }
+      }
       const method = value.incremental ? 'terra_begin_imagery' : 'terra_plan_imagery'
       requireStatus(this.module.call(method, this.context, optionPointer,
-        surfacePointer, surfaces.length, regionPointer, regions.length, hullPointer, hull.length),
+        surfacePointer, surfaces.length, regionPointer, regionCount, hullPointer, hullCount),
       method)
       this.imagerySourceDrawCount = surfaces.length
       if (value.incremental) {
