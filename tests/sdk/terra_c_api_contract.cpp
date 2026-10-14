@@ -173,6 +173,12 @@ void verify_height_ownership_readback(terra_context* context) {
 }
 
 void verify_imagery_readback(terra_context* context) {
+  std::uint32_t session = 0U, candidate = 0U, refused = 99U;
+  require_status(terra_open_imagery(context, &session), TERRA_STATUS_OK, "open displayed imagery session");
+  require_status(terra_open_imagery(context, &candidate), TERRA_STATUS_OK, "open candidate imagery session");
+  require(session && candidate && session != candidate, "imagery sessions alias");
+  require_status(terra_open_imagery(context, &refused), TERRA_STATUS_RESOURCE_LIMIT, "bound concurrent planners");
+  require(refused == 99U, "refused session wrote output");
   terra_imagery_options_v4 options{};
   options.struct_size = sizeof(options); options.api_version = TERRA_C_API_VERSION;
   options.tile_size = 256U; options.maximum_level = options.source_maximum_level = 6U;
@@ -183,33 +189,59 @@ void verify_imagery_readback(terra_context* context) {
   surface.struct_size = sizeof(surface); surface.region_count = 1U;
   terra_imagery_region_v3 region{};
   region.maximum_u = region.maximum_v = 1.0; region.pixels_per_uv = 16384.0;
-  require_status(terra_plan_imagery(context, &options, &surface, 1U, &region, 1U, nullptr, 0U),
+  require_status(terra_plan_imagery(context, session, &options, &surface, 1U, &region, 1U, nullptr, 0U),
                  TERRA_STATUS_OK, "plan large imagery readback fixture");
-  verify_readback<terra_imagery_draw_v3>(context, terra_get_imagery_draws);
+  verify_readback<terra_imagery_draw_v3>(context,
+      [&](const terra_context* owner, terra_imagery_draw_v3* out, std::size_t capacity, std::size_t* count) {
+        return terra_get_imagery_draws(owner, session, out, capacity, count);
+      });
   region.pixels_per_uv = 64.0;
   std::vector<terra_imagery_region_v3> many(16384U, region);
   surface.region_count = many.size();
-  require_status(terra_begin_imagery(context, &options, &surface, 1U,
+  require_status(terra_begin_imagery(context, session, &options, &surface, 1U,
       many.data(), many.size(), nullptr, 0U), TERRA_STATUS_OK, "stage imagery input");
   many.front().pixels_per_uv = 4096.0;
   many.clear();
   std::uint32_t complete = 1U;
-  require_status(terra_step_imagery(context, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
+  require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
                  "continue imagery normalization");
   terra_imagery_quality_v3 quality{};
   quality.struct_size = sizeof(quality);
-  require_status(terra_get_imagery_quality(context, &quality), TERRA_STATUS_OK, "read pending imagery quality");
+  require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read pending imagery quality");
   std::size_t count = 1U;
-  require_status(terra_get_imagery_draws(context, nullptr, 0U, &count), TERRA_STATUS_OK, "read pending imagery draws");
+  require_status(terra_get_imagery_draws(context, session, nullptr, 0U, &count), TERRA_STATUS_OK, "read pending imagery draws");
   require(!complete && (quality.limit_flags & 96U) == 96U && count == 0U,
           "C ABI exposed an incomplete input as usable image demand");
+  // A candidate may initialize, accept, reset and close while the displayed
+  // session is halfway through normalization. Its partial result must not move.
+  const auto held = quality;
+  auto next_surface = surface; next_surface.region_count = 1U;
+  auto next_region = region; next_region.pixels_per_uv = 512.0;
+  require_status(terra_plan_imagery(context, candidate, &options, &next_surface, 1U, &next_region, 1U, nullptr, 0U),
+      TERRA_STATUS_OK, "plan isolated candidate");
+  require_status(terra_accept_imagery(context, candidate, nullptr, 0U, 42U), TERRA_STATUS_OK, "accept isolated candidate");
+  require_status(terra_reset_imagery(context, candidate), TERRA_STATUS_OK, "reset isolated candidate");
+  require_status(terra_close_imagery(context, candidate), TERRA_STATUS_OK, "close isolated candidate");
+  const auto stale = candidate;
+  require_status(terra_open_imagery(context, &candidate), TERRA_STATUS_OK, "reuse free session slot");
+  require(candidate != stale, "session ID was reused");
+  require_status(terra_reset_imagery(context, stale), TERRA_STATUS_INVALID_STATE, "reject stale session reset");
+  require_status(terra_close_imagery(context, stale), TERRA_STATUS_INVALID_STATE, "reject stale session close");
+  std::uint32_t unchanged = 99U;
+  require_status(terra_step_imagery(context, stale, 1U, 1U, 0.0, &unchanged),
+      TERRA_STATUS_INVALID_STATE, "reject stale session continuation");
+  require(unchanged == 99U, "stale session wrote completion");
+  require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read preserved session");
+  require(std::memcmp(&held, &quality, sizeof(held)) == 0, "candidate work changed displayed session output");
   for (unsigned round = 0U; !complete && round < 1024U; ++round) {
-    require_status(terra_step_imagery(context, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
+    require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
                    "finish imagery normalization");
   }
-  require_status(terra_get_imagery_quality(context, &quality), TERRA_STATUS_OK, "read initialized imagery quality");
+  require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read initialized imagery quality");
   require(complete && !(quality.limit_flags & 96U) && quality.maximum_pixel_error == 0.25,
           "deferred initialization borrowed changed caller input or failed to finish");
+  require_status(terra_close_imagery(context, candidate), TERRA_STATUS_OK, "close candidate session");
+  require_status(terra_close_imagery(context, session), TERRA_STATUS_OK, "close displayed session");
 }
 
 }  // namespace

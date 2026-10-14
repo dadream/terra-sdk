@@ -1,5 +1,38 @@
 # Terra SDK Release Guide
 
+## Isolated imagery planning sessions (2026-10-15)
+
+ABI33 replaces context-global imagery state with explicit session IDs on every
+planning/readback/feedback operation. Two slots support the displayed cut and
+one speculative candidate. Trees, normalization, admission epochs and outputs
+are independent; the eight-root model and physical payload rules are unchanged.
+IDs are not reused, and successful manifest reset closes every native session.
+
+The Wasm planner is extracted into `adapters/wasm/imagery_planner.js`; each owner
+also holds its source mapping and continuation input. Existing direct/Worker
+display methods use the primary owner. New work cancels only the same owner's
+old task. Completion, cancellation, reset and destruction free packing scratch;
+failed manifest validation preserves the live owners. Tests interleave different
+source grids, native continuations and memory growth against serial independent
+oracles, and exercise cancellation, stale IDs and prepared-surface forecasting.
+
+This closes planning-state interference. Runtime successor pricing and joint
+admission/reuse are still pending; session count does not account for all native
+and JS metadata bytes. There is no precision/budget relaxation or claim of a
+latency fix. Worker protocol33 is unchanged. Evidence is under
+`viewer_verify_output/imagery_sessions_20261015/`; deployment is local18766 only.
+
+CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker, source/minified
+contracts, full release, Web282/282 and planar26/26 pass with zero compiler
+warnings. Web replay is154.839s; all six imagery endpoints meet1.25px with zero
+sampled blanks/missing tiles. Normal/fault oblique preparation is17.375/11.576s,
+settlement7.441/8.835s, and terrain errors0.008667/0.010257 remain above0.001860.
+This is not industrial performance acceptance. Core783,891B remains advisory;
+Wasm323,115B has SHA-256
+`aac4e60b36c8dde577726ff929380b0c731248fc7e6f00ca3319de357fab7b96`.
+Initial C-linkage helper naming and missing-constructor-state fixture failures
+are retained separately; only the final complete gate is acceptance evidence.
+
 ## Exact prepared terrain positions (2026-10-15)
 
 ABI32 adds `terra_get_prepared_mesh_positions` alongside the UV sampler, with a

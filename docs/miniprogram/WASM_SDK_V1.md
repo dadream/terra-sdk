@@ -1,5 +1,33 @@
 # Terra WebAssembly SDK v1
 
+## Independent imagery planning sessions (ABI 33)
+
+Every native imagery operation takes a context-local `session_id` obtained from
+`terra_open_imagery`; `terra_close_imagery` releases its tree and outputs. There
+are two slots (`TERRA_IMAGERY_SESSION_LIMIT`): one for the displayed cut and one
+for a speculative successor. Each owns its persistent refinement/coarsening
+history, input normalization, admission epoch, output and quality. The eight-root
+model and source-adapter rules are common. Terrain/image payloads are not copied.
+Session IDs are never reused during a context's lifetime. Successful manifest
+replacement and context destruction close all sessions; reset clears only the
+named session. Stale operations fail without modifying caller outputs or another
+session. These are interleavable tasks, not a thread-safety guarantee.
+
+`TerraAbi.createImageryPlanner()` returns an explicit owner with `plan`,
+`createTask`, `accept`, `reset` and `destroy`. It holds its own source mapping and
+continuation input. Existing direct/Worker display methods delegate to a lazy
+primary owner; there is no context-global native planning path. Starting a task
+cancels only the previous task of that owner. Completion/cancellation releases
+packing scratch. Successful manifest replacement and ABI destruction cancel all
+owned tasks; failed manifest validation preserves them. Close is idempotent in
+the Wasm owner, while the native API rejects a stale ID. Close explicit planners
+when finished. A third live session is refused rather than replacing either one.
+
+This removes the mutable-state collision between displayed and candidate plans.
+The session count is not a byte budget: input/tree/measurement metadata still
+needs complete ledger ownership before runtime speculative pricing is enabled.
+Candidate pricing, joint geometry/image admission and result reuse remain open.
+
 ## Prepared surface reads (ABI 32)
 
 `terra_get_prepared_mesh_positions` and `terra_get_prepared_mesh_uv` read exact
@@ -22,12 +50,11 @@ caller retains output credit until releasing the result. Indices, derived
 measurement metadata and any Worker transfer copies require separate ownership;
 this task does not reserve those or enter persistent surface caches.
 
-This enables exact pre-production imagery measurement. It is not yet connected
-to runtime successor-cut selection: the existing native imagery controller has
-one mutable planning session, so candidate and displayed-image jobs must gain
-isolated ownership before concurrent forecasting. The current runtime continues
-to admit its completed current-cut imagery demand. Joint successor selection,
-end-to-end future height/UV credit and industrial latency acceptance remain open.
+This enables exact pre-production imagery measurement. Isolated imagery sessions
+are available in ABI33, but prepared pricing is not yet connected to runtime
+successor-cut selection. The current runtime continues to admit its completed
+current-cut imagery demand. Joint successor selection, end-to-end future
+height/UV/measurement credit and industrial latency acceptance remain open.
 
 ## Terrain transport and encoded input ownership
 
@@ -221,7 +248,7 @@ actual selected mesh footprint, including current unfunded imagery groups after
 reclamation. The root floor is preserved, and a new affordable view restores the
 preferred allowance. Partial parents quote only their present outputs.
 
-The current Worker protocol is v33, paired with C ABI32. Decoded record production
+The current Worker protocol is v33, paired with C ABI33. Decoded record production
 requires pre-funded output credit and reports actual residency in every Worker
 reply. Await `loadManifest` and `submitRecord`: resource pressure can defer them.
 Queued submissions can be cancelled before posting; issued output remains funded
@@ -373,7 +400,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 32 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 33 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -415,7 +442,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 32; older binaries are rejected.
+This development release requires ABI 33; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the

@@ -40,6 +40,7 @@ async function main() {
   const direct = Object.create(TerraAbi.prototype)
   direct.context = 1
   direct.nativeRevision = 0
+  direct.imageryPlanners = new Set()
   direct.nativeBudget = new NativeMeshBudget(ledger)
   direct.nativeBudget.begin(ledger.reserve('mesh-native', 10))
   let destroyed = false

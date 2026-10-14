@@ -8,7 +8,8 @@ const { NativeMeshBudget } = require('../../sdk/js/resources/native_mesh_budget'
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {createPreparedPartitionTask} = require('./prepared_partitions')
 const {createPreparedSurfaceTask} = require('./prepared_surface')
-const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ImageryPlanner} = require('./imagery_planner')
+const {statusError, requireStatus} = require('./abi_status')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
 const BOUNDARY = {
   bytes: 'terra_mesh_replacement_work_bytes', begin: 'terra_begin_mesh_replacement',
@@ -36,20 +37,6 @@ const ABI_LAYOUT = {
   stats: 56,
   atmosphereParameters: 32,
   atmosphereResult: 72
-}
-
-function statusError(operation, status, detail) {
-  const suffix = detail ? `: ${detail}` : ''
-  return Object.assign(new Error(
-    `${operation} failed with Terra status ${status}${suffix}`), {status})
-}
-
-function requireStatus(status, operation, allowed) {
-  const accepted = allowed || [STATUS_OK]
-  if (accepted.indexOf(status) < 0) {
-    throw statusError(operation, status)
-  }
-  return status
 }
 
 function readU64(view, offset) {
@@ -96,6 +83,7 @@ function readDraw(view, offset) {
 class TerraAbi {
   constructor(module) {
     this.nativeRevision = 0
+    this.imageryPlanners = new Set()
     invariant(module && module.exports, 'Terra Wasm module is required')
     this.module = module
     this.exports = module.exports
@@ -147,198 +135,31 @@ class TerraAbi {
     return sizes
   }
 
-  planImagery(draws, measureDraw, options) {
-    const steps = this.imagerySteps(draws, measureDraw, options)
-    let result = steps.next()
-    while (!result.done) result = steps.next()
-    return result.value
+  createImageryPlanner() { return new ImageryPlanner(this) }
+
+  getImageryPlanner() {
+    if (!this.primaryImagery || this.primaryImagery.closed) this.primaryImagery = this.createImageryPlanner()
+    return this.primaryImagery
   }
+
+  invalidateImageryPlanners() {
+    for (const planner of Array.from(this.imageryPlanners)) planner.invalidate()
+    this.primaryImagery = null
+  }
+
+  planImagery(draws, measureDraw, options) { return this.getImageryPlanner().plan(draws, measureDraw, options) }
 
   async planImageryAsync(draws, measureDraw, options) {
     return this.createImageryTask(draws, measureDraw, options).run(options && options.yieldWork)
   }
 
   createImageryTask(draws, measureDraw, options) {
-    return new CooperativeTask(this.imagerySteps(draws, measureDraw,
-      Object.assign({}, options, {incremental: true})))
+    return this.getImageryPlanner().createTask(draws, measureDraw, options)
   }
 
-  *imagerySteps(draws, measureDraw, options) {
-    invariant(this.imageryLayout, 'Core imagery planning is unavailable')
-    const value = options || {}, descriptor = value.descriptor || {}
-    this.imageryAdapter = new ImageryAdapter(descriptor)
-    if (value.continuation) return this.continueImagery(draws, value)
-    const signature = JSON.stringify(descriptor)
-    if (this.imagerySignature !== signature || value.resetHistory) {
-      this.resetImagery()
-      this.imagerySignature = signature
-    }
-    const surfaces = []
-    let regionCount = 0, hullCount = 0
-    for (let index = 0; index < draws.length; ++index) {
-      const draw = draws[index]
-      const m = measureDraw(draw)
-      if (m.visible) {
-        const regions = m.regions || [{ uv: m.bounds, pixelsPerUv: m.pixelsPerUv }]
-        const hull = m.hull || []
-        surfaces.push({draw, index, regions, hull, firstRegion: regionCount, firstHull: hullCount})
-        regionCount += regions.length; hullCount += hull.length
-      }
-      if (value.incremental && (index + 1) % 64 === 0) yield
-    }
-    const pointers = []
-    const alloc = bytes => {
-      if (!bytes) return 0
-      const pointer = this.alloc(bytes); pointers.push(pointer); return pointer
-    }
-    try {
-      const optionPointer = alloc(48), surfacePointer = alloc(surfaces.length * 48)
-      const regionPointer = alloc(regionCount * 168), hullPointer = alloc(hullCount * 16)
-      let view = this.module.refreshMemory().dataView
-      view.setUint32(optionPointer, 48, true); view.setUint32(optionPointer + 4, wasmLoader.TERRA_ABI_VERSION, true)
-      view.setUint32(optionPointer + 8, this.imageryAdapter.tileSize, true)
-      view.setUint32(optionPointer + 12, this.imageryAdapter.maximumDepth, true)
-      view.setFloat64(optionPointer + 16, value.targetPixelError || 1.25, true)
-      view.setUint32(optionPointer + 24, value.maximumTextures || 214, true)
-      view.setUint32(optionPointer + 28, draws.length +
-        (Number.isInteger(value.maximumDraws) ? value.maximumDraws : 512), true)
-      view.setUint32(optionPointer + 32, descriptor.level_zero_columns, true)
-      view.setUint32(optionPointer + 36, descriptor.level_zero_rows, true)
-      view.setUint32(optionPointer + 40, descriptor.maximum_level, true)
-      view.setUint32(optionPointer + 44, 0, true)
-      for (let i = 0; i < surfaces.length; ++i) {
-        const surface = surfaces[i]
-        const offset = surfacePointer + i * 48, tile = surface.draw.textureNode
-        view.setUint32(offset, 48, true); view.setUint32(offset + 4, surface.index, true)
-        view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.root, true)
-        view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
-        view.setUint32(offset + 24, surface.firstRegion, true); view.setUint32(offset + 28, surface.regions.length, true)
-        view.setUint32(offset + 32, surface.firstHull, true); view.setUint32(offset + 36, surface.hull.length, true)
-        view.setUint32(offset + 40, value.detached ? 0 : surface.draw.resourceId || 0, true); view.setUint32(offset + 44, 0, true)
-        if (value.incremental && (i + 1) % 64 === 0) { yield; view = this.module.refreshMemory().dataView }
-      }
-      let written = 0
-      for (const surface of surfaces) for (const region of surface.regions) {
-        const offset = regionPointer + written * 168, uv = region.uv
-        view.setFloat64(offset, uv.minimumU, true); view.setFloat64(offset + 8, uv.minimumV, true)
-        view.setFloat64(offset + 16, uv.maximumU, true); view.setFloat64(offset + 24, uv.maximumV, true)
-        view.setFloat64(offset + 32, region.pixelsPerUv, true)
-        for (let j = 0; j < 9; ++j) view.setFloat64(offset + 40 + j * 8, region.projection ? region.projection[j] : 0, true)
-        for (let j = 0; j < 3; ++j) {
-          view.setFloat64(offset + 112 + j * 16, region.triangle ? region.triangle[j][0] : 0, true)
-          view.setFloat64(offset + 120 + j * 16, region.triangle ? region.triangle[j][1] : 0, true)
-        }
-        view.setFloat64(offset + 160, region.numeratorBound === undefined ? -1 : region.numeratorBound, true)
-        ++written
-        if (value.incremental && written % 256 === 0) { yield; view = this.module.refreshMemory().dataView }
-      }
-      written = 0
-      for (const surface of surfaces) for (const point of surface.hull) {
-        view.setFloat64(hullPointer + written * 16, point[0], true)
-        view.setFloat64(hullPointer + written * 16 + 8, point[1], true)
-        ++written
-        if (value.incremental && written % 256 === 0) { yield; view = this.module.refreshMemory().dataView }
-      }
-      const method = value.incremental ? 'terra_begin_imagery' : 'terra_plan_imagery'
-      requireStatus(this.module.call(method, this.context, optionPointer,
-        surfacePointer, surfaces.length, regionPointer, regionCount, hullPointer, hullCount),
-      method)
-      this.imagerySourceDrawCount = surfaces.length
-      if (value.incremental) {
-        const done = alloc(4)
-        let rounds = 0
-        do {
-          requireStatus(this.module.call('terra_step_imagery', this.context, 16, 64, 4, done), 'terra_step_imagery')
-          if (this.module.refreshMemory().dataView.getUint32(done, true) || ++rounds >= (value.maximumRounds || Infinity)) break
-          yield
-        } while (true)
-      }
-      return this.readImageryPlan(draws, value)
-    } finally { pointers.forEach(pointer => this.free(pointer)) }
-  }
+  acceptImagery(plan, epoch) { this.getImageryPlanner().accept(plan, epoch) }
 
-  continueImagery(draws, options) {
-    const pointer = this.alloc(4)
-    try {
-      requireStatus(this.module.call('terra_step_imagery', this.context, 16, 64, 4, pointer), 'terra_step_imagery')
-      return this.readImageryPlan(draws, options)
-    } finally { this.free(pointer) }
-  }
-
-  readImageryPlan(draws, value) {
-    const qualityPointer = this.alloc(48)
-    try {
-      const buffer = this.copyVector('terra_get_imagery_draws', 32)
-      const output = new DataView(buffer), result = []
-      const selectedLevels = []
-      for (let offset = 0; offset < buffer.byteLength; offset += 32) {
-        const source = draws[output.getUint32(offset + 4, true)]
-        invariant(source, 'Core imagery returned an invalid draw index')
-        const node = { level: output.getUint32(offset + 8, true), root: output.getInt32(offset + 12, true),
-          row: output.getInt32(offset + 16, true), column: output.getInt32(offset + 20, true) }
-        const nodeError = output.getFloat64(offset + 24, true)
-        const coarseRoot = node.level === 0 && this.imageryAdapter.levelOffset > 0 &&
-          this.imageryAdapter.source.maximum_level >= this.imageryAdapter.levelOffset &&
-          nodeError * Math.pow(2, this.imageryAdapter.levelOffset) <= (value.targetPixelError || 1.25)
-        const binding = this.imageryAdapter.bind(node, coarseRoot ? 0 : undefined)
-        const tile = binding.resource
-        const t = textureCellTransform(source.texture, tile)
-        const error = nodeError * this.imageryAdapter.tileSize / binding.effectivePixels
-        selectedLevels.push(tile.level)
-        result.push(Object.assign({}, source, { texture: tile, textureNode: node, binding, sourceTexture: source.texture,
-          imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
-          imageryClipCell: tile.level > source.texture.level, imageryCoverageDraw: false,
-          imageryPixelError: error, imageryPriority: error, imageryDesiredLevel: tile.level }))
-      }
-      let view = this.module.refreshMemory().dataView
-      view.setUint32(qualityPointer, 48, true)
-      requireStatus(this.module.call('terra_get_imagery_quality', this.context, qualityPointer), 'terra_get_imagery_quality')
-      view = this.module.refreshMemory().dataView
-      const requested = view.getFloat64(qualityPointer + 8, true)
-      const maximum = result.reduce((m, draw) => Math.max(m, draw.imageryPixelError), 0)
-      const feasible = Math.max(requested, maximum)
-      const textureCount = new Set(result.map(draw => `${draw.texture.level}/${draw.texture.row}/${draw.texture.column}`)).size
-      invariant(textureCount === view.getUint32(qualityPointer + 32, true),
-        'Core and source adapter disagree about physical imagery resources')
-      const flags = view.getUint32(qualityPointer + 44, true)
-      result.forEach(draw => { draw.imageryCapacityCoarsened = !!(flags & 19) && draw.imageryPixelError > requested })
-      return { draws: result, coverageDraws: [], levels: new Set(), quality: {
-        targetPixelError: requested, feasiblePixelError: feasible, measuredMaxPixelError: maximum,
-        sourceDrawCount: this.imagerySourceDrawCount, renderedDrawCount: result.length, desiredDrawCount: result.length,
-        selectedTextureCount: textureCount, desiredTextureCount: textureCount,
-        maximumTextureCount: value.maximumTextures || 214, desiredTextureCountIsUpperBound: false,
-        selectedLevelMinimum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.min(a, b)) : null,
-        selectedLevelMaximum: selectedLevels.length ? selectedLevels.reduce((a, b) => Math.max(a, b)) : null,
-        clippedDrawCount: result.filter(draw => draw.imageryClipCell).length,
-        coarsenedDrawCount: result.filter(draw => draw.texture.level < draw.sourceTexture.level).length,
-        coverageDrawCount: 0, coverageGuaranteed: true, limitedByBudget: !!(flags & 19),
-        planningComplete: !(flags & 32), rebuilding: !!(flags & 64), limitedByPartitionBudget: !!(flags & 16),
-        limitedByTextureBudget: !!(flags & 1), limitedByLevel: !!(flags & 4), limitedByProjection: !!(flags & 8),
-        meetsTarget: maximum <= requested * 1.001, spatialCut: true, planner: 'terra-core',
-        cachedNodeCount: view.getUint32(qualityPointer + 40, true)
-      } }
-    } finally { this.free(qualityPointer) }
-  }
-
-  acceptImagery(plan, epoch) {
-    const tiles = plan ? Array.from(new Map(plan.draws.flatMap(draw => this.imageryAdapter.nodesForResource(draw.texture).filter(node => node.root === draw.textureNode.root)).map(node => [`${node.level}/${node.row}/${node.column}`, node])).values()) : []
-    const pointer = tiles.length ? this.alloc(tiles.length * 32) : 0
-    try {
-      const view = this.module.refreshMemory().dataView
-      tiles.forEach((tile, i) => {
-        const offset = pointer + i * 32
-        view.setUint32(offset, 32, true); view.setUint32(offset + 4, 0, true)
-        view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.root, true)
-        view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
-        view.setFloat64(offset + 24, 0, true)
-      })
-      requireStatus(this.module.call('terra_accept_imagery', this.context, pointer, tiles.length, epoch), 'terra_accept_imagery')
-    } finally { if (pointer) this.free(pointer) }
-  }
-
-  resetImagery() {
-    requireStatus(this.module.call('terra_reset_imagery', this.context), 'terra_reset_imagery')
-  }
+  resetImagery() { if (this.primaryImagery && !this.primaryImagery.closed) this.primaryImagery.reset() }
 
   readIncrementalLayout() {
     const sizes = {
@@ -349,7 +170,7 @@ class TerraAbi {
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
-    const functions = ['terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
+    const functions = ['terra_open_imagery', 'terra_close_imagery', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
       'terra_step_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
@@ -615,6 +436,7 @@ class TerraAbi {
       this.discardTerrainWork()
       requireStatus(this.nativeCall('terra_load_terrain_manifest', this.context, pointer),
         'terra_load_terrain_manifest')
+      this.invalidateImageryPlanners()
       this.manifest = manifest
       this.imageryAdapter = imageryAdapter
     } finally {
@@ -941,7 +763,8 @@ class TerraAbi {
     const view = new DataView(buffer)
     const result = []
     for (let offset = 0; offset < buffer.byteLength; offset += this.incrementalLayout.mesh) {
-      const draw = this.imageryAdapter.prepareDraw(readDraw(view, offset + 24))
+      const adapter = this.primaryImagery && this.primaryImagery.adapter || this.imageryAdapter
+      const draw = adapter.prepareDraw(readDraw(view, offset + 24))
       draw.resourceId = view.getUint32(offset + 4, true)
       draw.positionFloatCount = view.getUint32(offset + 8, true)
       draw.textureFloatCount = view.getUint32(offset + 12, true)
@@ -1289,6 +1112,7 @@ class TerraAbi {
   }
 
   destroy() {
+    this.invalidateImageryPlanners()
     this.activeHeightWork = null
     if (this.context) {
       this.module.call('terra_destroy', this.context)

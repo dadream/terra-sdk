@@ -36,10 +36,14 @@ module.exports = async function verifyPreparedSnapshot(module) {
     const sampledSurface = await preparedSurface.read(held, plans[0])
     const priced = preparedSurface.measurements(held, plans[0], sampledSurface, true)
     assert(priced.some(value => value.visible && value.pixelsPerUv > 0), 'Prepared forecast has no visible surface')
-    // This serial oracle owns the planner exclusively. Runtime integration
-    // must isolate candidate queries from the currently displayed imagery job.
-    const forecast = held.planImagery(plans[0].draws, draw => priced[plans[0].draws.indexOf(draw)],
-      {descriptor:manifest.texture, detached:true, resetHistory:true, targetPixelError:1.25})
+    // Candidate pricing owns its planner independently of the display. Closing
+    // it must preserve the prepared height snapshot and the later publication.
+    const predictor = held.createImageryPlanner()
+    let forecast
+    try {
+      forecast = predictor.plan(plans[0].draws, draw => priced[plans[0].draws.indexOf(draw)],
+        {descriptor:manifest.texture, detached:true, resetHistory:true, targetPixelError:1.25})
+    } finally { predictor.destroy() }
     assert.strictEqual(held.meshPayloadBytes(), originalBytes, 'Prepared pricing allocated native mesh payload')
     const before = held.getUpdateState().heightBytes
     immediate.materializeMeshFrame(plans[1])

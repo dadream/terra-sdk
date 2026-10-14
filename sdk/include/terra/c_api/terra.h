@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 32U
+#define TERRA_C_API_VERSION 33U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -619,7 +619,17 @@ size_t terra_sizeof_imagery_region_v3(void);
 size_t terra_sizeof_imagery_hull_point_v3(void);
 size_t terra_sizeof_imagery_draw_v3(void);
 size_t terra_sizeof_imagery_quality_v3(void);
-terra_status terra_plan_imagery(terra_context* context,
+/* One displayed cut and one speculative candidate may plan independently.
+ * Sessions own persistent trees, input normalization, admission history and
+ * output. They share coordinate rules, not mutable planner state. Open requires
+ * a manifest; closing a session or loading a manifest invalidates its ID.
+ * IDs are context-local and never reused within that context's lifetime.
+ * Reset clears one session without changing its ID or the other session.
+ * Session count bounds concurrent planners, not their metadata byte usage. */
+#define TERRA_IMAGERY_SESSION_LIMIT 2U
+terra_status terra_open_imagery(terra_context* context, uint32_t* session_id);
+terra_status terra_close_imagery(terra_context* context, uint32_t session_id);
+terra_status terra_plan_imagery(terra_context* context, uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
     const terra_imagery_region_v3* regions, size_t region_count,
@@ -632,22 +642,22 @@ terra_status terra_plan_imagery(terra_context* context,
  * reject an infeasible input accepted by begin. Bit 32 indicates more work.
  * Completion means admission finished, not that its SSE target fits the
  * capacity or all textures reached the GPU. Synchronous planning is unchanged. */
-terra_status terra_begin_imagery(terra_context* context,
+terra_status terra_begin_imagery(terra_context* context, uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
     const terra_imagery_region_v3* regions, size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count);
-terra_status terra_step_imagery(terra_context* context, uint32_t maximum_changes,
+terra_status terra_step_imagery(terra_context* context, uint32_t session_id, uint32_t maximum_changes,
     uint32_t maximum_priorities, double maximum_milliseconds, uint32_t* complete);
-terra_status terra_get_imagery_draws(const terra_context* context,
+terra_status terra_get_imagery_draws(const terra_context* context, uint32_t session_id,
     terra_imagery_draw_v3* draws, size_t capacity, size_t* count);
-terra_status terra_get_imagery_quality(const terra_context* context,
+terra_status terra_get_imagery_quality(const terra_context* context, uint32_t session_id,
     terra_imagery_quality_v3* quality);
 /* Empty draws update the resource epoch and resume previously denied demand.
    Nonempty draws feed a partition-admitted cut back into the persistent tree. */
-terra_status terra_accept_imagery(terra_context* context,
+terra_status terra_accept_imagery(terra_context* context, uint32_t session_id,
     const terra_imagery_draw_v3* draws, size_t count, uint32_t admission_revision);
-terra_status terra_reset_imagery(terra_context* context);
+terra_status terra_reset_imagery(terra_context* context, uint32_t session_id);
 
 terra_status terra_get_camera_snapshot(const terra_context* context,
                                        terra_camera_snapshot_v1* snapshot);

@@ -14,6 +14,7 @@ async function main() {
       heightScale: 1, minimumU: -180, minimumV: -90, maximumU: 180, maximumV: 90,
       radius: 6378000, texture: descriptor })
     assert(abi.imageryLayout, 'Core imagery exports are missing')
+    await require('./imagery_session_contract')(abi.module,abi.manifest)
     await require('./imagery_input_contract')(abi,descriptor)
     await require('./measurement_refinement_contract')(abi,descriptor)
     abi.resetImagery()
@@ -109,7 +110,7 @@ async function main() {
     // Native topology operation per call so intermediate cuts are observed.
     const call = abi.module.call
     abi.module.call = function(name, ...args) {
-      if (name === 'terra_step_imagery') { args[1] = 1; args[2] = 1; args[3] = 0 }
+      if (name === 'terra_step_imagery') { args[2] = 1; args[3] = 1; args[4] = 0 }
       return call.call(this, name, ...args)
     }
     try {
