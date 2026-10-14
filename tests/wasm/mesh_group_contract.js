@@ -158,7 +158,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       await abi.setPlanarLevel(0)
       let targetIds
       if (!worker) {
-        const packet=abi.prepareMeshFrame(0.005,budget), before=surfaceIds(old.draws)
+        const packet=await abi.prepareMeshFrame(0.005,budget), before=surfaceIds(old.draws)
         assert.strictEqual(abi.reuseReplacementPlan(packet.nativePlan,before),null,
           'A different target reused an obsolete boundary proof')
         const bytes=abi.replacementWorkBytes(packet.nativePlan,before)
@@ -251,7 +251,9 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       // can now yield to shared pressure; do not count that reclaimable cache
       // as a fixed cost or it would fund the supposedly one-byte-short group.
       const retainedRecordBytes = 4 * (64 * 64 + 65 * 65)
-      if (shared) frames.ledger.setLimit(size*(gpuOutputs ? 5*3+1 : 4*2+4)-1 + retainedRecordBytes)
+      const retainedHeightBytes = 65 * 66 * 2 * 2 // Active planar root fragments.
+      const meshLimit = size*(gpuOutputs ? 5*3+1 : 4*2+4)-1
+      if (shared) frames.ledger.setLimit(meshLimit + retainedRecordBytes + retainedHeightBytes)
       if(!flat) {
         await assert.rejects(read,e=>e.status===9,'An indivisible mountainous boundary was partially produced')
         assert.strictEqual(frames.copiedBytes,copied)
@@ -266,11 +268,30 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       }
       for (const target of [0,1]) {
         await abi.setPlanarLevel(target)
+        // This contract isolates whole-group mesh admission. Height pressure
+        // may now have evicted detail inputs: reconstruct the requested cut
+        // first, then price its real protected inputs in addition to the same
+        // one-byte-short mesh allowance. Height admission has its own contract.
+        if (shared) {
+          frames.ledger.setLimit(0)
+          for (let turn = 0; turn < 4; ++turn) {
+            const state = await abi.advanceTerrain(0.005, budget)
+            const requests = worker ? state.requests : abi.getRequests()
+            if (!requests.length) break
+            for (const r of requests) await abi.submitRecord(r.kind,r.key,fs.readFileSync(path.join(__dirname,
+              '../../testdata/miniprogram/golden', r.kind === 1 ? 'planar_root_record.bin' : 'planar_root_detail_record.bin')))
+          }
+          if (worker) {
+            await abi.send({type:'trim-records',needed:abi.recordBudget.actual})
+            await abi.send({type:'trim-heights',needed:abi.heightBudget.actual})
+          } else { abi.reclaimRecords(abi.recordBudget.actual); abi.reclaimHeights(abi.heightBudget.actual) }
+          frames.ledger.setLimit(meshLimit + abi.recordBudget.actual + abi.heightBudget.actual)
+        }
         refusedGroup = gpuOutputs ? {count: 0} : null
         const before=frames.presented, first=await read()
         if (refusedGroup) assert(refusedGroup.count >= 2, 'First group must remain blocked across native trim')
         refusedGroup = null
-        assert(!first.replacementPlan.atomic, 'Partial production retained an atomic proof')
+        assert(!first.replacementPlan.atomic, 'Partial production retained an atomic proof: ' + JSON.stringify({worker, shared, flat, gpuOutputs, target, size, heights:abi.heightBudget.stats(), memory:frames.ledger.stats()}))
         assert.strictEqual(first.draws.length,3, JSON.stringify({worker, shared, flat, gpuOutputs, target, size,
           recordBytes: abi.recordBudget.actual, memory: frames.ledger.stats()}))
         assert.strictEqual(first.updateState.pendingMeshGroups,1)

@@ -26,14 +26,17 @@ class MeshFrames {
     let credit, packet, native, outputs, failure, copies
     try {
       native = abi.setResourceLedger(this.ledger)
-      packet = this.describe(abi, threshold, budget)
+      packet = await this.describe(abi, threshold, budget)
       if (this.onPreparation) this.onPreparation(packet)
       const plan = packet.nativePlan
       const beforeIds = this.presented ? surfaceIds(this.presented.draws) : []
       const refine = async () => {
         const bytes = abi.replacementWorkBytes(plan, beforeIds)
-        const scratch = await this.reserveNativeWork('terrain-boundary-work', bytes)
-        if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'), {status: 9})
+        const refusal = {}
+        const scratch = await this.reserveNativeWork('terrain-boundary-work', bytes,
+          () => this.ledger.reserve('terrain-boundary-work', bytes, [], [], [], refusal))
+        if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
+          {status: 9, capacityShortfallBytes: refusal.shortfallBytes})
         let task
         try {
           task = this.replacementTask = abi.createReplacementTask(plan, beforeIds, bytes)
@@ -93,7 +96,7 @@ class MeshFrames {
   async admitProduction(packet, copyBytes, reserve, select, refine) {
     let outputs
     const preparation = this.prepareOutputs && this.prepareOutputs(packet)
-    let transferred = false
+    let transferred = false, shortfall = Infinity
     try {
       const tryReserve = async value => {
         outputs = undefined
@@ -105,6 +108,8 @@ class MeshFrames {
         const bytes = plan.additionalBytes + copyBytes(value)
         if (preparation) {
           outputs = await preparation.admit(value, bytes)
+          if (!outputs && preparation.capacityShortfallBytes > 0)
+            shortfall = Math.min(shortfall, preparation.capacityShortfallBytes)
           return outputs && outputs.credit
         }
         const acquire = this.reserveOutputs ? () => {
@@ -175,13 +180,17 @@ class MeshFrames {
         }
       }
       throw Object.assign(new Error('Mesh production capacity is occupied'),
-        {status: 9, capacityRevision: this.ledger.availabilityRevision})
+        {status: 9, capacityRevision: this.ledger.availabilityRevision,
+          capacityShortfallBytes: Number.isFinite(shortfall) ? shortfall : 0})
     } finally { if (preparation && !transferred) preparation.release() }
   }
 
-  describe(abi, threshold, budget) {
+  async describe(abi, threshold, budget) {
     invariant(!this.candidate, 'A mesh frame is awaiting presentation')
-    const packet = abi.prepareMeshFrame(threshold, budget)
+    return this.describePacket(abi, await abi.prepareMeshFrame(threshold, budget))
+  }
+
+  describePacket(abi, packet) {
     if (this.presented) packet.replacementPlan = identityReplacementPlan(this.presented.draws, packet.draws) ||
       abi.reuseReplacementPlan(packet.nativePlan, surfaceIds(this.presented.draws)) ||
       atomicReplacementPlan(this.presented.draws, packet.draws)

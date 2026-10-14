@@ -56,6 +56,7 @@ class height_storage {
   static std::size_t copy_bytes(const handle& destination, std::size_t replaced_fragment);
   static std::size_t fragment_bytes(std::size_t dimension);
   static std::size_t workspace_bytes(std::size_t dimension);
+  static std::size_t refinement_bytes(const codec::height_diamond& parent, std::size_t copies);
   std::size_t resident_bytes() const;
   std::size_t work_bytes() const;
   std::size_t peak_bytes() const;

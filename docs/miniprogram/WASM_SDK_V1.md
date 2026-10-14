@@ -167,7 +167,7 @@ floating-point semantics without SIMD or threading requirements. Core package
 size is measured against an advisory 512 KiB reference; runtime resource budgets
 and numerical/navigation verification remain independent requirements.
 
-C ABI30 adds a resumable native height-production boundary. Native callers set
+C ABI31 adds a resumable native height-production boundary. Native callers set
 `terra_set_height_work_limit(bytes, maximum_builds)` before an update operation.
 `WORK_PENDING` retains its selected camera, topology, immutable record inputs and
 dependency cursor; output remains untouched. `terra_height_work_bytes` prices the
@@ -180,12 +180,19 @@ new/coarsening selection after demand or ownership changes; cached payload stays
 charged. It is not an ordinary continuation or a reason for a busy retry. A finite build limit caps each dependency scan at64
 entries. A single codec operation and final metadata work have no wall-time bound.
 
-The JS runtime still uses the native batch policy; the new height boundary is not
-yet connected to shared-ledger admission or Worker grant/receipt messages. Do not
-count this native step as completion of global height accounting. The existing
-Worker wire format stays v32; only ABI30 binaries are accepted.
+Direct Wasm and Worker adapters fund one root/refinement at a time through the
+shared ledger. Await managed `prepareMeshFrame` and `advanceTerrain`. Each Worker
+continuation carries its work ID and byte grant; every reply reports actual height
+bytes. Cancellation retains issued credit until the reply or producer termination.
+`terra_trim_height_cache` releases idle cache entries while preserving the selected
+cut and immutable prepared readers. After one reclamation attempt, refused height
+work discards its cursor and lets runtime coarsen; a refused recovery parks until
+real capacity/input changes. Shared deficits lower the CBDAM working cut from its
+actual selected mesh footprint, including current unfunded imagery groups after
+reclamation. The root floor is preserved, and a new affordable view restores the
+preferred allowance. Partial parents quote only their present outputs.
 
-The current Worker protocol is v32, paired with C ABI30. Decoded record production
+The current Worker protocol is v33, paired with C ABI31. Decoded record production
 requires pre-funded output credit and reports actual residency in every Worker
 reply. Await `loadManifest` and `submitRecord`: resource pressure can defer them.
 Queued submissions can be cancelled before posting; issued output remains funded
@@ -194,8 +201,8 @@ transfer settled decoded-record credit: native reset frees that payload before
 producing the new zero input. This avoids requiring two generations to fit at
 once; issued RPC credit is never reused, and old ownership stays charged until
 its actual receipt. Manifest/imagery identity is published only on success.
-Worker scheduling retirement is not a rollback transaction. Reconstructed height pools,
-indices and metadata are not yet all in the shared ledger. Mesh production uses
+Worker scheduling retirement is not a rollback transaction. Indices, metadata and
+some native scratch are not yet all in the shared ledger. Mesh production uses
 `terra_step_mesh_frame` instead of the old monolithic export. Keep the same
 whole-candidate byte credit across steps until completion/discard; a call scans
 at most64 descriptors and produces at most one fragment. The current frame is
@@ -337,7 +344,7 @@ registry and a pinned Ubuntu digest.
 ## ABI Contract
 
 The installed target is `Terra::c_api`; the C-compatible header is
-`terra/c_api/terra.h`. ABI 30 uses opaque `terra_context` handles, fixed-width
+`terra/c_api/terra.h`. ABI 31 uses opaque `terra_context` handles, fixed-width
 integers, versioned structures with `struct_size`, explicit status values, and
 caller-owned buffers. No exception crosses the ABI.
 
@@ -379,7 +386,7 @@ calls `terra_retry_record`, which clears the unavailable state so the next
 update requests the record again.
 Record kind is mandatory; use `terra_submit_record` and `terra_fail_record`.
 The old patch wrappers and the mixed terrain/imagery manifest are removed.
-This development release requires ABI 30; older binaries are rejected.
+This development release requires ABI 31; older binaries are rejected.
 
 `terra_advance_terrain` advances bounded CBDAM selection, height preparation and
 the request frontier without publishing render buffers. Its output uses the
@@ -484,11 +491,11 @@ before authorizing materialization; `step` returns an adopted `MeshFrames` candi
 Worker loans add no payload charge. Background jobs hold those loans after frame
 retirement, so Native payload accounting includes them until the final release.
 The host copy and GPU buffers retain independent lifetimes and receipts. Native,
-host and GPU mesh allocations participate in the shared resource ledger; native
-height/decoded-record storage has separate limits. Neither ledger is total process memory.
+host and GPU mesh allocations, decoded records and reconstructed height payload
+participate in the shared ledger. Native record/height pools retain safety ceilings. Neither ledger is total process memory.
 The UI previews camera matrices, uploads admitted GPU buffers within a shared
 frame deadline, and acknowledges presentation. Hosts without Worker support use
-the same C API synchronously; they do not gain background execution. The
+the same C API in yielding slices; they do not gain background execution. The
 standalone Wasm clock is a monotonic f64 host import, so no Wasm BigInt integration
 is required. Serialized terrain/imagery formats and v1 exports are unchanged.
 

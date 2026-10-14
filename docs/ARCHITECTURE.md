@@ -1,8 +1,41 @@
 # Terra SDK Architecture
 
+## Shared height production and reclamation (2026-10-15)
+
+ABI31 / Worker v33 connect the native resumable height producer to the same
+main-thread ledger as decoded records, meshes and imagery. `terrain/height_work`
+drives one bounded native slice per grant. `resources/native_payload_budget`
+retains resident and outstanding ownership until actual receipts; the adapters
+report height bytes on every native ownership change and Worker response. The
+32 MiB height pool remains a safety ceiling, not an up-front reservation. Idle
+heights can yield to pressure; active dependencies and prepared readers cannot.
+
+A capacity refusal discards the selection cursor before coarsening recovery.
+Recovery constructs only selected-surface heights, excluding speculative children
+of selected leaves. Its coarsening policy remains in force during replacement
+preparation; background refinement cannot spend the recovered capacity before
+that replacement is admitted.
+Actual shared-budget shortfalls from height grants, boundary work, complete mesh
+groups and current unfunded imagery groups feed `terrain/terrain_capacity`: it lowers the CBDAM mesh allowance
+from the actual selected cut using its three geometry owners (native, host, GPU),
+preserving the root floor. Imagery feedback waits for cache receipts, excludes
+funded producers and validates camera, mesh sequence and current target keys.
+This is selection pressure, not permission to allocate or drop displayed data.
+A new view can restore the preferred allowance only with space for a full mesh
+generation. Own coarsening refunds cannot reopen the same refused view. If no
+further reduction can help, runtime parks until demand/ownership changes. Cache eviction
+must not invalidate a mesh target whose selected content has not changed:
+replacement history follows model/content identity, not the global height-cache
+revision. Direct asynchronous selection rejects overlapping work and late
+continuations after a source reset. Worker work IDs isolate stale continuations.
+
+Remaining boundaries include metadata/indices, strict CPU wall-time limits,
+low-budget complete-group progress and industrial/device/provider acceptance.
+Package size is advisory; runtime ownership and precision budgets are unchanged.
+
 ## Decoded records cross the shared resource boundary (2026-10-15)
 
-`resources/native_record_budget` owns decoded record grants on the main thread.
+`resources/native_payload_budget` owns decoded record grants on the main thread.
 Manifest zero-input and each record decode acquire their dimension-derived output
 credit before calling native code or posting to the Worker. The native work limit
 checks that grant before reset, eviction or decoded-array production. The existing

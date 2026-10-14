@@ -46,7 +46,7 @@ module.exports = function verifyHeightWork(module) {
           const quote = native('terra_height_work_bytes'), before = payload()
           assert.deepStrictEqual(sliced.getFrame(), oldFrame, 'Height continuation published a frame')
           if (quote) {
-            assert(quote === rootBytes || quote === refineBytes, 'Unexpected height production quote')
+            assert(quote === rootBytes || quote === refineBytes || quote === refineBytes - rootBytes, 'Unexpected height production quote')
             if (quote === rootBytes) ++roots; else ++refinements
             grant(quote - 1)
             assert.throws(() => sliced.prepareMeshFrame(0.005, budget), e => e.status === 10)

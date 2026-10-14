@@ -85,6 +85,37 @@ void verify_refinement(std::uint32_t n) {
             test_allocations::live_bytes == 0U, "refinement lifetime leaked output or workspace");
   }
 }
+void verify_partial_refinement(std::uint32_t n) {
+  terra::codec::height_diamond parent;
+  require(terra::codec::make_cbdam_root_height(patch(n + 1U, 19), parent) == hierarchy_status::ok,
+          "create partial parent");
+  parent.fragments[1] = terra::codec::height_fragment();
+  parent.fragment_mask = 1U;
+  const auto detail = patch(n, 2);
+  const auto fragment = height_storage::fragment_bytes(n);
+  const auto quote = 2U * fragment + height_storage::workspace_bytes(n);
+  require(height_storage::refinement_bytes(parent, 0U) == quote,
+          "partial parent was quoted for absent child fragments");
+  for (const bool enough : {false, true}) {
+    height_storage storage(quote - (enough ? 0U : 1U));
+    begin_observation();
+    {
+      height_storage::refinement work;
+      const auto status = storage.refine(parent, detail, 0U, work);
+      if (enough) {
+        require(status == hierarchy_status::ok && test_allocations::peak_bytes == quote &&
+                storage.work_bytes() == 2U * fragment,
+                "partial refinement quote differs from observed allocation");
+      } else {
+        require(status == hierarchy_status::resource_limit && test_allocations::allocations == 0U,
+                "partial refinement allocated without its complete grant");
+      }
+    }
+    test_allocations::measuring = false;
+    require(test_allocations::live_bytes == 0U && storage.work_bytes() == 0U,
+            "partial refinement retained its scratch or outputs");
+  }
+}
 void verify_shared_destination() {
   const std::uint32_t n = 64U;
   const auto input = patch(n + 1U, 37), detail = patch(n, 3);
@@ -131,7 +162,7 @@ void verify_shared_destination() {
 
 int main() {
   try {
-    for (const auto n : {2U, 8U, 64U, 256U}) { verify_root(n); verify_refinement(n); }
+    for (const auto n : {2U, 8U, 64U, 256U}) { verify_root(n); verify_refinement(n); verify_partial_refinement(n); }
     verify_shared_destination();
     std::cout << "Height payload ownership, observed production peaks and immutable replacement passed\n";
   } catch (const std::exception& error) {

@@ -128,7 +128,7 @@ struct terra_mesh_target {
 };
 
 struct terra_replacement_history {
-  std::uint64_t model_revision = 0U, height_revision = 0U;
+  std::uint64_t model_revision = 0U;
   terra_frame_v1 frame{};
   std::vector<terra_mesh_target> target;
   std::vector<terra::frame::replacement_member> members;
@@ -206,6 +206,8 @@ struct terra_context {
   terra::frame::height_storage height_storage{32U * 1024U * 1024U};
   height_map heights;
   std::unique_ptr<terra_terrain_work> terrain_work;
+  terra::frame::lod_cut height_active_cut;
+  bool height_active_coarsening = false;
   std::uint32_t height_work_limit = 32U * 1024U * 1024U;
   std::uint32_t height_work_builds = UINT32_MAX;
   std::set<terra_patch_key_v1, patch_key_less> procedural_details;
@@ -491,11 +493,13 @@ std::size_t height_payload_bytes(const terra_context& context) {
 
 void prune_height_cache(terra_context& context,
                          const terra::frame::lod_cut& cut,
-                         std::size_t incoming_bytes = 0U) {
-  std::set<terra_patch_key_v1, patch_key_less> active;
+                         std::size_t incoming_bytes = 0U, bool coarsening_only = false) {
+  std::set<terra_patch_key_v1, patch_key_less> active, leaves;
+  if (coarsening_only) for (const auto& patch : cut.patches) leaves.insert(to_key(patch));
   for (const auto& request : cut.record_requests) {
     active.insert(to_key(request.patch));
     if (request.kind != terra::frame::lod_record_kind::detail ||
+        leaves.count(to_key(request.patch)) ||
         (find_record(context, TERRA_REQUEST_DETAIL, to_key(request.patch)) == nullptr &&
          !context.procedural_details.count(to_key(request.patch)))) continue;
     const auto diamond = to_diamond(request.patch);
@@ -776,6 +780,13 @@ terra_status prepare_terrain_heights(
         request.kind == terra::frame::lod_record_kind::root
             ? TERRA_REQUEST_ROOT
             : TERRA_REQUEST_DETAIL;
+    // Recovery needs the selected surface, never speculative children of its
+    // leaves. Producing those children here consumes the room that coarsening
+    // is meant to return and can keep height/cache revisions moving forever.
+    if (kind == TERRA_REQUEST_DETAIL && work.budget.coarsening_only &&
+        std::any_of(cut.patches.begin(), cut.patches.end(), [&](const terra::frame::lod_patch& patch) {
+          return patch.level == request.patch.level && patch.id == request.patch.id;
+        })) continue;
     const auto& record = work.inputs[work.cursor];
     const bool procedural = kind == TERRA_REQUEST_DETAIL && context.procedural_details.count(key) != 0U;
     if (record == nullptr && !procedural) {
@@ -789,7 +800,7 @@ terra_status prepare_terrain_heights(
       const auto required = 2U * terra::frame::height_storage::fragment_bytes(context.manifest.patch_dimension);
       if (!admit(required)) return TERRA_STATUS_WORK_PENDING;
       if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
-        prune_height_cache(context, cut, required);
+        prune_height_cache(context, cut, required, work.budget.coarsening_only);
       const terra::codec::hierarchy_status status =
           context.height_storage.root(record->value(), root);
       if (status != terra::codec::hierarchy_status::ok) {
@@ -846,12 +857,10 @@ terra_status prepare_terrain_heights(
             found->second.samples, fragment_from_parent(child, request.patch.id));
       }
     }
-    const auto dimension = context.manifest.patch_dimension;
-    const auto required = 4U * terra::frame::height_storage::fragment_bytes(dimension) +
-        std::max(terra::frame::height_storage::workspace_bytes(dimension), copied_bytes);
+    const auto required = terra::frame::height_storage::refinement_bytes(parent->second.samples->value(), copied_bytes);
     if (!admit(required)) return TERRA_STATUS_WORK_PENDING;
     if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
-      prune_height_cache(context, cut, required);
+      prune_height_cache(context, cut, required, work.budget.coarsening_only);
     terra::frame::height_storage::refinement production;
     const terra::codec::hierarchy_status status =
         context.height_storage.refine(parent->second.samples->value(),
@@ -1027,9 +1036,11 @@ terra_status admit_mesh_publication(terra_context& context, terra_prepared_mesh_
 }
 
 bool replacement_history_current(const terra_context& context) {
+  // Model identity includes the selected fragments' content revisions. An idle
+  // height eviction changes cache availability, not this immutable target; using
+  // the global cache revision here would restart incomplete group publication.
   return context.replacement_history &&
-      context.replacement_history->model_revision == context.model_revision &&
-      context.replacement_history->height_revision == context.height_revision;
+      context.replacement_history->model_revision == context.model_revision;
 }
 
 std::vector<terra_mesh_target> mesh_targets(const terra_mesh_output& output) {
@@ -1515,6 +1526,8 @@ void reset_runtime_state(terra_context& context) {
   context.confirmed_no_data.clear();
   ++context.height_revision;
   context.terrain_work.reset();
+  context.height_active_cut = terra::frame::lod_cut();
+  context.height_active_coarsening = false;
   context.height_refinements.clear();
   context.height_last_used.clear();
   context.height_cache_bytes = 0U;
@@ -2265,7 +2278,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
           incoming += fragment_bytes * (found == context->heights.end() ? 2U
               : (found->second.has_fragment(0U) ? 0U : 1U) + (found->second.has_fragment(1U) ? 0U : 1U));
         }
-        prune_height_cache(*context, cut, incoming);
+        prune_height_cache(*context, cut, incoming, work->budget.coarsening_only);
         if (context->height_cache_bytes + incoming > 32U * 1024U * 1024U) {
           return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "terrain height capacity exceeded");
         }
@@ -2310,8 +2323,10 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
       // Model advancement owns no render snapshot. All candidate arrays,
       // resource IDs and its receipt sequence remain immutable until publish.
       prune_inactive_records(*context, cut);
-      prune_height_cache(*context, cut);
+      prune_height_cache(*context, cut, 0U, work->budget.coarsening_only);
       *progress = model_state;
+      context->height_active_coarsening = work->budget.coarsening_only;
+      context->height_active_cut = std::move(work->cut);
       return succeed(context);
     }
     context->prepared_mesh.reset();
@@ -2331,7 +2346,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
       decisions.push_back(decision);
     }
     prune_inactive_records(*context, cut);
-    prune_height_cache(*context, cut);
+    prune_height_cache(*context, cut, 0U, work->budget.coarsening_only);
     const terra_status render_status = build_mesh_plan(
         *context, cut, plan->output, expected_draw_count, omitted_draw_count,
         coverage_draw_count, coverage_complete);
@@ -2394,6 +2409,8 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
         if (status != TERRA_STATUS_OK) { context->prepared_mesh.reset(); return status; }
       }
     }
+    context->height_active_coarsening = work->budget.coarsening_only;
+    context->height_active_cut = std::move(work->cut);
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected frame update error")
@@ -2943,7 +2960,6 @@ terra_status terra_end_mesh_replacement(terra_context* context, std::uint32_t id
       plan.replacement_sealed = true;
       std::unique_ptr<terra_replacement_history> history(new terra_replacement_history());
       history->model_revision = plan.description.state.model_revision;
-      history->height_revision = plan.height_revision;
       history->frame = plan.description.frame;
       history->target = mesh_targets(plan.output);
       history->members = plan.replacement_members;
@@ -3080,6 +3096,17 @@ std::uint32_t terra_height_work_bytes(const terra_context* context) {
 
 std::uint32_t terra_height_payload_bytes(const terra_context* context) {
   return context ? static_cast<std::uint32_t>(height_payload_bytes(*context)) : 0U;
+}
+
+terra_status terra_trim_height_cache(terra_context* context, std::uint32_t maximum_bytes) {
+  if (!context) return TERRA_STATUS_INVALID_ARGUMENT;
+  TERRA_C_API_TRY {
+    const auto maximum = context->height_storage.maximum_bytes();
+    const auto& cut = context->terrain_work ? context->terrain_work->cut : context->height_active_cut;
+    prune_height_cache(*context, cut, maximum - std::min<std::size_t>(maximum, maximum_bytes),
+        context->terrain_work ? context->terrain_work->budget.coarsening_only : context->height_active_coarsening);
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "height cache reclamation failed")
 }
 
 terra_status terra_discard_terrain_work(terra_context* context) {

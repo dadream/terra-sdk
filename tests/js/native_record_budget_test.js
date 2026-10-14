@@ -1,10 +1,10 @@
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {NativeRecordBudget} = require('../../sdk/js/resources/native_record_budget')
+const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 
 async function verifyReset() {
-  const ledger = new ResourceLedger(100), budget = new NativeRecordBudget(ledger, 40)
+  const ledger = new ResourceLedger(100), budget = new NativePayloadBudget(ledger, 'terrain-record-native', 40)
   const pressure = ledger.reserve('pressure', 60)
   let reply
   const reset = budget.runReset(40, bytes => {
@@ -53,9 +53,33 @@ async function verifyReset() {
   budget.close(); assert.strictEqual(ledger.bytes, 0)
 }
 
+async function verifyHeightTermination() {
+  let posted, terminated
+  const ledger = new ResourceLedger(100)
+  const client = new TerrainWorkerClient({
+    postMessage(message) { posted = message },
+    terminate() { return new Promise(resolve => {terminated = resolve}) }
+  })
+  client.setResourceLedger(ledger)
+  const task = client.requestTerrain({type: 'advance'})
+  const rejected = assert.rejects(task, /destroyed/)
+  client.receive({id: posted.id, nativeRevision: 0, nativeBytes: 0, recordBytes: 0, heightBytes: 0,
+    value: {heightPending: true, heightWorkBytes: 40, workId: 1}})
+  for (let i = 0; i < 8 && posted.type !== 'terrain-continue'; ++i) await Promise.resolve()
+  assert.strictEqual(posted.type, 'terrain-continue')
+  assert.strictEqual(posted.heightCreditBytes, 40)
+  assert.strictEqual(ledger.bytes, 40)
+  const closing = client.destroy()
+  await Promise.resolve()
+  assert.strictEqual(ledger.bytes, 40, 'Worker cancellation refunded an active height producer')
+  terminated(); await closing; await rejected
+  assert.strictEqual(ledger.bytes, 0)
+}
+
 async function main() {
   await verifyReset()
-  const ledger = new ResourceLedger(100), budget = new NativeRecordBudget(ledger)
+  await verifyHeightTermination()
+  const ledger = new ResourceLedger(100), budget = new NativePayloadBudget(ledger, 'terrain-record-native')
   let replyA, replyB
   const a = budget.run(40, () => new Promise(resolve => {replyA = resolve}))
   const b = budget.run(40, () => new Promise(resolve => {replyB = resolve}))
@@ -115,7 +139,7 @@ async function main() {
   const owned = new ResourceLedger(100)
   const remote = new TerrainWorkerClient({terminate() {}, postMessage(message) {
     receive = () => remote.receive({id: message.id, nativeRevision: 1, nativeBytes: 0,
-      recordBytes: 20, error: 'decode failed'})
+      recordBytes: 20, heightBytes: 0, error: 'decode failed'})
   }})
   remote.setResourceLedger(owned)
   const failure = remote.produceRecord(40, 'submitRecord', [])

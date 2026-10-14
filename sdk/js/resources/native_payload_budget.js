@@ -3,14 +3,15 @@ const {ResourceWaitQueue} = require('./resource_wait_queue')
 
 // One credit per synchronous native production/RPC. Cancellation is not a
 // receipt: retain every issued credit until completion or producer termination.
-class NativeRecordBudget {
-  constructor(ledger, bytes = 0, provider = null) {
+class NativePayloadBudget {
+  constructor(ledger, owner, bytes = 0, provider = null) {
     this.ledger = ledger
+    this.owner = owner
     this.actual = bytes
     this.credits = new Set()
     this.queue = new ResourceWaitQueue()
-    this.resident = ledger.reserve('terrain-record-native', bytes)
-    if (!this.resident) throw Object.assign(new Error('Native record capacity is occupied'), {status: 9})
+    this.resident = ledger.reserve(this.owner, bytes)
+    if (!this.resident) throw Object.assign(new Error('Native payload capacity is occupied'), {status: 9})
     this.resident.mark('resident')
     this.unsubscribe = ledger.subscribe(() => this.queue.wake())
     this.unregister = provider && ledger.reclamation.register({
@@ -20,10 +21,10 @@ class NativeRecordBudget {
     })
   }
 
-  begin(bytes, reset = false) {
-    if (!this.resident || this.retiring) throw Object.assign(new Error('Native record producer is closed'), {name: 'AbortError'})
+  begin(bytes, reset = false, refusal = null) {
+    if (!this.resident || this.retiring) throw Object.assign(new Error('Native payload producer is closed'), {name: 'AbortError'})
     if (this.ledger.maximumBytes && bytes > this.ledger.maximumBytes)
-      throw Object.assign(new Error('Native record exceeds the shared resource limit'), {status: 9})
+      throw Object.assign(new Error('Native payload exceeds the shared resource limit'), {status: 9})
     let credit
     if (reset) {
       // Native manifest reset releases all decoded records before producing its
@@ -32,31 +33,44 @@ class NativeRecordBudget {
       // old payload remains charged until the reset's actual ownership receipt.
       this.resident.mark('reserved')
       try {
-        credit = this.ledger.reserve('terrain-record-native', bytes, [], [],
+        credit = this.ledger.reserve(this.owner, bytes, [], [],
           [{lease: this.resident, bytes: Math.min(bytes, this.resident.bytes)}])
       } finally { this.resident.mark('resident') }
-    } else credit = this.ledger.reserve('terrain-record-native', bytes)
+    } else credit = this.ledger.reserve(this.owner, bytes, [], [], [], refusal)
     if (credit) this.credits.add(credit)
     return credit
+  }
+
+  execute(credit, produce) {
+    try {
+      if (!this.resident || this.retiring || !this.credits.has(credit))
+        throw Object.assign(new Error('Native payload producer is closed'), {name: 'AbortError'})
+      const result = produce(credit.bytes)
+      if (result && typeof result.then === 'function') return result.finally(() => this.finish(credit))
+      this.finish(credit)
+      return result
+    } catch (error) { this.finish(credit); throw error }
+  }
+
+  // A terrain producer cannot wait indefinitely while it owns the selection
+  // needed for coarsening. Await one real reclamation attempt, then report
+  // capacity refusal so the caller can discard its cursor and recover.
+  async tryRun(bytes, produce) {
+    const refusal = {}
+    let credit = this.begin(bytes, false, refusal)
+    if (!credit) { await this.ledger.reclamation.pending; credit = this.begin(bytes, false, refusal) }
+    if (!credit) throw Object.assign(new Error('Native payload capacity is occupied'),
+      {status: 9, capacityShortfallBytes: refusal.shortfallBytes})
+    return this.execute(credit, produce)
   }
 
   runReset(bytes, produce) { return this.run(bytes, produce, true) }
 
   run(bytes, produce, reset = false) {
-    const execute = credit => {
-      try {
-        if (!this.resident || this.retiring || !this.credits.has(credit))
-          throw Object.assign(new Error('Native record producer is closed'), {name: 'AbortError'})
-        const result = produce(credit.bytes)
-        if (result && typeof result.then === 'function') return result.finally(() => this.finish(credit))
-        this.finish(credit)
-        return result
-      } catch (error) { this.finish(credit); throw error }
-    }
     const credit = this.begin(bytes, reset)
-    if (credit) return execute(credit)
+    if (credit) return this.execute(credit, produce)
     const waiting = this.queue.wait(() => this.begin(bytes, reset))
-    const promise = waiting.promise.then(execute)
+    const promise = waiting.promise.then(credit => this.execute(credit, produce))
     promise.cancel = waiting.cancel
     return promise
   }
@@ -65,7 +79,7 @@ class NativeRecordBudget {
     const funded = this.resident && this.resident.bytes +
       Array.from(this.credits).reduce((sum, credit) => sum + credit.bytes, 0)
     invariant(this.resident && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= funded,
-      'Native record allocation exceeded its credit')
+      'Native payload allocation exceeded its credit')
     this.actual = bytes
     if (bytes < this.resident.bytes) this.resident.resize(bytes)
   }
@@ -105,4 +119,4 @@ class NativeRecordBudget {
   }
 }
 
-module.exports = {NativeRecordBudget}
+module.exports = {NativePayloadBudget}

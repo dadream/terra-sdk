@@ -249,7 +249,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 30,
+    check('wasm_abi', module.exports.terra_abi_version() === 31,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -1072,6 +1072,7 @@
       // The rendering input workspace reports both active loans and free
       // serial credit; neither is part of the encoded record cache.
       state.terrain.input.reservedBytes + state.terrain.decoded.creditedBytes +
+      state.terrain.heights.creditedBytes +
       // Active loans plus unused protected credit are disjoint, including
       // a retiring old-source query while the replacement owns a new reserve.
       state.terrainQueries.ownedBytes + state.terrainQueries.progressAvailableBytes +

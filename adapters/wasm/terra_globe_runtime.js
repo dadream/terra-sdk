@@ -1,6 +1,7 @@
 const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
 const {createResourcePolicy} = require('../../sdk/js/resources/resource_policy')
+const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
@@ -393,7 +394,7 @@ class TerraGlobeRuntime {
     this.manifest = this.validateRuntimeManifest(rawManifest)
     const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
     this.budget = this.frameBudget(viewport, {})
-    terrainResourceBudget(this.manifest.patchDimension, this.budget, this.options.terrainUpdateBudget)
+    this.terrainUpdateBudget()
     this.terrainInputs = new TerrainInputBudget(this.resourceLedger, this.manifest.patchDimension)
     if (this.manifest.transform === 'cylindrical' && this.groundDemands.options.enabled)
       this.heightQueries.reserveProgress()
@@ -466,6 +467,7 @@ class TerraGlobeRuntime {
       requestResources: delay => this.scheduleResources(delay),
       cancelResources: () => this.frameClock.cancelWork('resources'),
       onImageryPlanningChange: () => this.refreshImagery(),
+      onResourcePressure: pressure => this.recoverSharedCapacity(pressure),
       geometryCacheBytes: this.budget.geometryCacheBytes,
       partitionCacheBytes: this.budget.partitionCacheBytes,
       managedResources: true,
@@ -1617,8 +1619,10 @@ class TerraGlobeRuntime {
       let phaseStartedAt = monotonicNow()
       const revision = this.cameraRevision
       let meshFrame, background
-      const updateBudget = terrainResourceBudget(this.manifest.patchDimension,
-        this.budget, this.options.terrainUpdateBudget)
+      const updateBudget = this.terrainUpdateBudget()
+      // Recovery includes publication. Re-enabling refinement here rebuilds
+      // speculative leaf heights before the smaller surface can return bytes.
+      updateBudget.coarseningOnly = this.meshCapacityBlocked
       // Publish the bounded lookahead before advancing another topology batch.
       // A failed admission retains this window, so retry cannot enlarge it.
       if (this.terrainChanges !== undefined || this.pendingTerrainTarget()) updateBudget.maximumChangeCount = 0
@@ -1706,6 +1710,7 @@ class TerraGlobeRuntime {
         monotonicNow() - startedAt)
       this.terrainEpoch.clear()
       if (error.status === 9) {
+        this.reduceTerrainCapacity(error.capacityShortfallBytes)
         this.terrainChanges = Infinity
         this.meshCapacityBlocked = true
         this.meshCapacityRevision = error.capacityRevision === undefined
@@ -1716,7 +1721,8 @@ class TerraGlobeRuntime {
         this.scheduleRefresh()
         this.lastError = ''
         this.syncTerrainRequests(error.requests || [])
-        this.diagnostic('terrain_mesh_capacity_pending', {})
+        this.diagnostic('terrain_mesh_capacity_pending', {message: error.message,
+          shortfallBytes: error.capacityShortfallBytes, modelRevision: error.modelRevision})
         this.publishState()
         return
       }
@@ -1753,7 +1759,7 @@ class TerraGlobeRuntime {
     const viewRevision = packet.selectionViewRevision === undefined
       ? epoch ? epoch.viewRevision : this.cameraRevision : packet.selectionViewRevision
     if (!this.abi.isWorker) this.terrainEpoch.finish(packet.updateState)
-    this.terrainPreparation = {active: true, changes: 0, ran: false, pending: null, blocked: false,
+    this.terrainPreparation = {active: true, changes: 0, ran: false, pending: null, blocked: this.meshCapacityBlocked,
       modelRevision: packet.updateState.modelRevision, viewRevision}
     // The selected immutable input has its own ownership. The model can use
     // one bounded lookahead window while UV pricing/admission finishes.
@@ -1775,6 +1781,41 @@ class TerraGlobeRuntime {
       surface.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision))
   }
 
+  reduceTerrainCapacity(shortfall) {
+    const surface = this.meshFrames.presented
+    const positions = new Map(), uv = new Map()
+    if (surface) for (const draw of surface.draws) {
+      if (!draw.positionFloatCount || !draw.textureFloatCount) continue
+      positions.set(draw.resourceId, draw.positionFloatCount * 4)
+      uv.set(draw.textureResourceId, draw.textureFloatCount * 4)
+    }
+    const selected = [...positions.values(), ...uv.values()].reduce((n, bytes) => n + bytes, 0)
+    return this.terrainCapacity.refuse(shortfall, this.cameraRevision, selected || undefined)
+  }
+
+  recoverSharedCapacity(pressure) {
+    if (this.destroyed || this.paused || this.meshRecovery || !this.terrainCapacity) return false
+    const signature = [this.abi.generation || 0, this.cameraRevision, pressure.sequence, pressure.keys.join(',')].join(':')
+    if (signature === this.lastResourcePressure || !this.reduceTerrainCapacity(pressure.shortfallBytes)) return false
+    this.lastResourcePressure = signature
+    this.terrainChanges = Infinity
+    this.meshCapacityBlocked = true
+    this.meshCapacityRevision = this.resourceLedger.availabilityRevision
+    this.meshRecovery = {changed: false, revision: this.lastSurface && this.lastSurface.updateState.modelRevision}
+    this.scheduleRefresh()
+    return true
+  }
+
+  terrainUpdateBudget() {
+    const dimension = this.manifest.patchDimension
+    const budget = terrainResourceBudget(dimension, this.budget, this.options.terrainUpdateBudget)
+    if (!this.terrainCapacity || this.terrainCapacity.preferred !== budget.meshBudgetBytes)
+      this.terrainCapacity = new TerrainCapacity(budget.meshBudgetBytes,
+        32 * (dimension + 1) * (dimension + 2) / 2 * 20, this.resourceLedger)
+    budget.meshBudgetBytes = this.terrainCapacity.select(this.cameraRevision)
+    return budget
+  }
+
   async advanceModel(budget) {
     this.applyNativeCamera()
     // Finish a fixed view's selected cut before extending its topology again.
@@ -1789,7 +1830,7 @@ class TerraGlobeRuntime {
       viewRevision: this.cameraRevision, threshold: this.budget.lodThreshold})
     try {
       this.applyAbiCamera(selection.camera, selection.viewport)
-      const progress = this.abi.advanceTerrain(selection.threshold, budget)
+      const progress = await this.abi.advanceTerrain(selection.threshold, budget)
       this.terrainEpoch.finish(progress)
       return {progress, selectionViewRevision: selection.viewRevision, requests: this.abi.getRequests()}
     } finally { if (!this.destroyed) this.applyAbiCamera(this.camera, viewport) }
@@ -1799,7 +1840,7 @@ class TerraGlobeRuntime {
     const started = monotonicNow(), revision = this.terrainWorkRevision
     let continuation = false
     try {
-      const budget = terrainResourceBudget(this.manifest.patchDimension, this.budget, this.options.terrainUpdateBudget)
+      const budget = this.terrainUpdateBudget()
       const maximum = budget.maximumChangeCount === undefined ? 32 : budget.maximumChangeCount
       budget.maximumChangeCount = Math.max(0, maximum - work.changes)
       const result = await this.advanceModel(budget)
@@ -1845,11 +1886,10 @@ class TerraGlobeRuntime {
   async advanceTerrain(recover = false) {
     const started = monotonicNow(), workRevision = this.terrainWorkRevision
     this.refreshing = true
-    let continueModel = false
+    let continueModel = false, capacityFailure = false
     const viewRevision = this.cameraRevision
     try {
-      const budget = terrainResourceBudget(this.manifest.patchDimension,
-        this.budget, this.options.terrainUpdateBudget)
+      const budget = this.terrainUpdateBudget()
       // Charge actual native mutations across continuations. Priority-only and
       // height-preparation calls do not spend the pending publication's credit.
       const maximum = budget.maximumChangeCount === undefined ? 32 : budget.maximumChangeCount
@@ -1883,9 +1923,27 @@ class TerraGlobeRuntime {
       return true
     } catch (error) {
       this.terrainEpoch.clear()
-      this.lastError = redactSensitiveText(error.message || String(error))
-      this.diagnostic('terrain_advance_failed', {message: this.lastError})
-      continueModel = ++this.consecutiveRefreshFailures <= this.maximumRefreshRetries
+      if (error.status === 9) {
+        capacityFailure = true
+        const reduced = this.reduceTerrainCapacity(error.capacityShortfallBytes)
+        this.meshCapacityBlocked = true
+        this.meshCapacityRevision = error.capacityRevision === undefined
+          ? this.resourceLedger.availabilityRevision : error.capacityRevision
+        // The height cursor was cancelled before this refusal. Allow one
+        // coarsening pass; if it also cannot fit, park until real input or
+        // ownership changes instead of retrying the same unfunded production.
+        this.meshRecovery = recover && !reduced ? null : {changed: false, revision: error.modelRevision}
+        continueModel = !recover || reduced
+        this.lastError = ''
+        this.syncTerrainRequests(error.requests || [])
+        this.diagnostic('terrain_height_capacity_pending', {message: error.message,
+          shortfallBytes: error.capacityShortfallBytes, recovering: recover, reduced})
+        this.publishState()
+      } else {
+        this.lastError = redactSensitiveText(error.message || String(error))
+        this.diagnostic('terrain_advance_failed', {message: this.lastError})
+        continueModel = ++this.consecutiveRefreshFailures <= this.maximumRefreshRetries
+      }
     } finally {
       recordTiming(this.performanceStats.modelAdvance, monotonicNow() - started)
       this.refreshing = false
@@ -1893,7 +1951,7 @@ class TerraGlobeRuntime {
       // A settled model parks while presentation is blocked. A new camera,
       // data arrival or bounded model continuation wakes it; never poll the GPU
       // barrier. A coherent changed model may subsequently replace preparation.
-      if (!this.destroyed && !this.paused && (continueModel || !recover && (!this.meshFrames.candidate ||
+      if (!this.destroyed && !this.paused && (continueModel || !capacityFailure && !recover && (!this.meshFrames.candidate ||
           workRevision !== this.terrainWorkRevision) || viewRevision !== this.cameraRevision)) {
         this.refreshPending = false
         this.scheduleRefresh()
@@ -2223,8 +2281,10 @@ class TerraGlobeRuntime {
         this.abi && this.abi.nativeBudget ? {meshBytes: this.abi.nativeBudget.actual} : null) : null,
       resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
+        capacity: this.terrainCapacity && this.terrainCapacity.stats(),
         submitted: this.submittedTerrain.snapshot(),
         meshCapacityBlocked: this.meshCapacityBlocked,
+        recovery: this.meshRecovery && Object.assign({}, this.meshRecovery),
         supersededCandidateCount: this.supersededCandidateCount,
         retiredMeshCount: this.meshFrames.retiredCount,
         retiredMeshArrayBytes: this.meshFrames.retiredBytes,
@@ -2238,7 +2298,8 @@ class TerraGlobeRuntime {
       terrain: Object.assign(this.recordCache.stats(), this.scheduler.stats(), {
         failedRequestCount: this.failedRequests.size,
         input: this.terrainInputs ? this.terrainInputs.stats() : null,
-        decoded: this.abi && this.abi.recordBudget ? this.abi.recordBudget.stats() : null
+        decoded: this.abi && this.abi.recordBudget ? this.abi.recordBudget.stats() : null,
+        heights: this.abi && this.abi.heightBudget ? this.abi.heightBudget.stats() : null
       }),
       terrainQueries: this.heightQueries.stats(),
       atmosphere: this.getAtmosphere(),

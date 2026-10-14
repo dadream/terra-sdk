@@ -55,6 +55,7 @@ class TerrainWorkerHost {
     this.abi = null
     this.frames = new MeshFrames(undefined, 'mesh-worker')
     this.terrainEpoch = new TerrainEpoch()
+    this.nextTerrainWorkId = 1
     this.destroyed = false
     this.imageryLevels = new Set()
     this.latestViewRevision = 0
@@ -83,6 +84,41 @@ class TerrainWorkerHost {
       draws: result.draws, requests: this.abi.getRequests()}
   }
 
+  terrainSlice(bytes) {
+    const pending = this.pendingTerrain, message = pending.message
+    const previousCandidate = this.frames.candidate
+    try {
+      this.abi.setViewport(message.viewport.width, message.viewport.height, message.viewport.fovRadians)
+      if (message.camera.longitudeDegrees !== undefined) {
+        this.abi.setGlobeTarget(message.camera.longitudeDegrees, message.camera.latitudeDegrees)
+      } else this.abi.setPlanarTarget(message.camera.x, message.camera.y)
+      this.abi.setCamera(message.camera)
+      const value = this.abi.heightSlice(bytes, () => message.type === 'advance'
+        ? this.abi.advanceTerrain(message.threshold, message.budget)
+        : this.abi.prepareMeshFrame(message.threshold, message.budget))
+      if (value.heightPending) return Object.assign({}, value, {workId: pending.id})
+      this.pendingTerrain = null
+      if (message.type === 'advance') {
+        this.terrainEpoch.finish(value)
+        return {progress: value, selectionViewRevision: message.viewRevision,
+          requests: this.abi.getRequests(), memoryBytes: this.abi.memoryBytes()}
+      }
+      const result = this.frames.describePacket(this.abi, value)
+      const displayed = this.frames.presented
+      const beforeIds = displayed ? surfaceIds(displayed.draws) : []
+      const boundaryBytes = result.replacementPlan && result.replacementPlan.atomic
+        ? this.abi.replacementWorkBytes(result.nativePlan, beforeIds) : 0
+      this.pendingMesh = {result, message, beforeIds}
+      result.boundaryBytes = boundaryBytes
+      this.terrainEpoch.finish(result.updateState)
+      return this.describePendingMesh()
+    } catch (error) {
+      this.pendingTerrain = null; this.terrainEpoch.clear(); this.abi.discardTerrainWork()
+      if (message.type === 'step' && !previousCandidate) this.discardFailedStep()
+      throw error
+    }
+  }
+
   async handle(message) {
     common.invariant(!this.destroyed, 'Terrain Worker is destroyed')
     if (message.type === 'initialize') {
@@ -94,70 +130,29 @@ class TerrainWorkerHost {
       return { ready: true, protocol: WORKER_PROTOCOL }
     }
     common.invariant(this.abi, 'Terrain Worker is not initialized')
-    if (message.type === 'advance') {
+    if (message.type === 'advance' || message.type === 'step') {
+      common.invariant(!this.pendingTerrain, 'Terrain production is already pending')
+      if (message.type === 'step') common.invariant(!this.pendingMesh, 'A mesh transfer is awaiting admission')
       const selection = this.terrainEpoch.begin(message, this.latestView)
-      this.abi.setViewport(selection.viewport.width, selection.viewport.height, selection.viewport.fovRadians)
-      if (selection.camera.longitudeDegrees !== undefined) {
-        this.abi.setGlobeTarget(selection.camera.longitudeDegrees, selection.camera.latitudeDegrees)
-      } else this.abi.setPlanarTarget(selection.camera.x, selection.camera.y)
-      this.abi.setCamera(selection.camera)
-      try {
-        const progress = this.abi.advanceTerrain(selection.threshold, selection.budget)
-        this.terrainEpoch.finish(progress)
-        return {progress, selectionViewRevision: selection.viewRevision,
-          requests: this.abi.getRequests(), memoryBytes: this.abi.memoryBytes()}
-      } catch (error) { this.terrainEpoch.clear(); throw error }
+      this.pendingTerrain = {id: this.nextTerrainWorkId++, message: selection}
+      return this.terrainSlice(0)
     }
-    if (message.type === 'step') {
-      common.invariant(!this.pendingMesh, 'A mesh transfer is awaiting admission')
-      // Geometry and requests remain reusable after the camera moves. Finish a
-      // coherent selection epoch; presentation will use the live camera.
-      message = this.terrainEpoch.begin(message, this.latestView)
-      const previousCandidate = this.frames.candidate
-      try {
-        this.abi.setViewport(message.viewport.width, message.viewport.height, message.viewport.fovRadians)
-        if (message.camera.longitudeDegrees !== undefined) {
-          this.abi.setGlobeTarget(message.camera.longitudeDegrees, message.camera.latitudeDegrees)
-        } else {
-          this.abi.setPlanarTarget(message.camera.x, message.camera.y)
-        }
-        this.abi.setCamera(message.camera)
-        let result = this.frames.describe(this.abi, message.threshold, message.budget)
-        // A retained cut is valid fallback, but is not a new visible selection.
-        // Finish a bounded number of priority batches before paying for imagery
-        // measurement and GPU publication. Yield between every native batch so
-        // receipts and latest-camera notifications do not wait for the scan.
-        const batchStarted = Date.now()
-        for (let round = 1; round < 8 && Date.now() - batchStarted < 4 &&
-          result.updateState.pendingPriorityUpdateCount > 0; ++round) {
-          if (this.yieldWork) await this.yieldWork()
-          else await new Promise(resolve => setTimeout(resolve, 0))
-          result = this.frames.describe(this.abi, message.threshold, message.budget)
-        }
-        const displayed = this.frames.presented
-        // Priority-only work can continue in the background without another GPU
-        // receipt for the same content and camera. Keep each native batch bounded
-        // and stop as soon as a new mesh, view, or request needs publication.
-        for (let round = 1; round < 8 && Date.now() - batchStarted < 4 && displayed && !displayed.partial && result.updateState.budgetExhausted &&
-          !result.frame.requestCount && result.updateState.modelRevision === displayed.updateState.modelRevision &&
-          result.frame.projectionView.every((v, i) => v === displayed.frame.projectionView[i]) &&
-          result.frame.cameraPosition.every((v, i) => v === displayed.frame.cameraPosition[i]); ++round) {
-          if (this.yieldWork) await this.yieldWork()
-          else await new Promise(resolve => setTimeout(resolve, 0))
-          result = this.frames.describe(this.abi, message.threshold, message.budget)
-        }
-        const beforeIds = displayed ? surfaceIds(displayed.draws) : []
-        const boundaryBytes = result.replacementPlan && result.replacementPlan.atomic
-          ? this.abi.replacementWorkBytes(result.nativePlan, beforeIds) : 0
-        this.pendingMesh = {result, message, beforeIds}
-        result.boundaryBytes = boundaryBytes
-        this.terrainEpoch.finish(result.updateState)
-        return this.describePendingMesh()
-      } catch (error) {
-        this.terrainEpoch.clear()
-        if (!previousCandidate) this.discardFailedStep()
-        throw error
-      }
+    if (message.type === 'terrain-continue') {
+      common.invariant(this.pendingTerrain && this.pendingTerrain.id === message.workId,
+        'Stale terrain production continuation')
+      common.invariant(Number.isSafeInteger(message.heightCreditBytes) && message.heightCreditBytes >= 0 &&
+        message.heightCreditBytes <= 32 * 1024 * 1024, 'Terrain continuation requires height credit')
+      return this.terrainSlice(message.heightCreditBytes)
+    }
+    if (message.type === 'terrain-cancel') {
+      if (!this.pendingTerrain || this.pendingTerrain.id !== message.workId) return false
+      this.abi.discardTerrainWork(); this.pendingTerrain = null; this.terrainEpoch.clear()
+      return true
+    }
+    if (message.type === 'trim-heights') {
+      common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0,
+        'Height cache trim requires a byte deficit')
+      return this.abi.reclaimHeights(message.needed)
     }
     if (message.type === 'replacement') {
       const pending = this.pendingMesh
@@ -453,6 +448,7 @@ class TerrainWorkerHost {
       if (recordProduction) common.invariant(Number.isSafeInteger(message.recordCreditBytes) && message.recordCreditBytes >= 0 &&
         message.recordCreditBytes <= 16 * 1024 * 1024, 'Worker record production requires credit')
       if (message.method === 'loadManifest') {
+        this.abi.discardTerrainWork(); this.pendingTerrain = null
         this.clearPartitions()
         this.discardPendingMesh()
         this.terrainEpoch.clear()
@@ -470,6 +466,7 @@ class TerrainWorkerHost {
       return this.abi[message.method](...message.args)
     }
     if (message.type === 'destroy') {
+      this.abi.discardTerrainWork(); this.pendingTerrain = null
       this.discardPendingMesh()
       this.clearPartitions()
       this.terrainEpoch.clear()
@@ -804,6 +801,7 @@ function install(scope, options) {
   let running = false, draining = false
   const nativeBytes = () => host.abi && !host.destroyed ? host.abi.meshPayloadBytes() : 0
   const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
+  const heightBytes = () => host.abi && !host.destroyed ? host.abi.heightPayloadBytes() : 0
   const recordBytes = () => host.abi && !host.destroyed ? host.abi.recordPayloadBytes() : 0
   const streams = new Map(), partitions = new Map()
   const respond = async message => {
@@ -815,7 +813,7 @@ function install(scope, options) {
         host.clearPlanning()
         measurementSender.clear()
         scope.postMessage({type: 'native-ownership', measurementReset: true,
-          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes()})
+          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes()})
         return
       }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
@@ -841,7 +839,7 @@ function install(scope, options) {
         ? measurementSender.prepare(value.measurements, host.frames.resources.keys()) : null
       if (transmission) value = Object.assign({}, value, {measurements: transmission.packet})
       scope.postMessage({ id: message.id, value, progress, measurementReset,
-        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes() }, transferList(value))
+        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes() }, transferList(value))
       if (transmission) transmission.commit()
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
@@ -851,9 +849,9 @@ function install(scope, options) {
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
-        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes() }
+        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes() }
         : { id: message.id, measurementReset, error: common.redactSensitiveText(error.message || String(error)),
-          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes() })
+          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes() })
     }
   }
   const drainControls = async () => {
@@ -882,7 +880,7 @@ function install(scope, options) {
       while (work.length || controls.length) {
         await drainControls()
         if (work.length) {
-          const isTerrain = m => m.type === 'step' || m.type === 'advance' || m.type === 'replacement' || m.type === 'materialize'
+          const isTerrain = m => m.type === 'step' || m.type === 'advance' || m.type === 'terrain-continue' || m.type === 'replacement' || m.type === 'materialize'
           const terrain = work.findIndex(isTerrain)
           const background = work.findIndex(m => !isTerrain(m))
           const index = terrain >= 0 && (!host.backgroundTurn || background < 0) ? terrain :
@@ -925,7 +923,7 @@ function install(scope, options) {
       host.observeView(message)
       return
     }
-    const control = ['retain', 'present', 'discard', 'discard-plan'].includes(message.type) ||
+    const control = ['retain', 'present', 'discard', 'discard-plan', 'terrain-cancel', 'trim-heights'].includes(message.type) ||
       message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere',
         'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery'].includes(message.method)
     ;(control ? controls : work).push(message)

@@ -1,5 +1,56 @@
 # Terra SDK Release Guide
 
+## Shared height grants and idle reclamation (2026-10-15)
+
+ABI31 / Worker v33 replace the previous native-only boundary with direct/Worker
+shared admission. Each root/refinement receives its own pre-production grant;
+partial parents price only present outputs. Every ownership receipt includes
+actual height payload, and runtime state exposes `terrain.heights` separately.
+Idle cache reclamation preserves active dependencies and prepared snapshots.
+Refusal discards the cursor before bounded coarsening recovery, and unfunded
+recovery parks. Cancellation or platform termination cannot refund live work.
+
+The group contract exposed a real interaction: idle height eviction invalidated
+an unchanged mesh target through the global cache revision. Replacement history
+now uses selected model/content identity. Geometry-only pressure fixtures first
+reconstruct their requested cut and add its measured protected record/height
+inputs to the unchanged one-byte-short mesh allowance. Height refusal/recovery
+has a separate real direct/Worker contract. No image/coverage limit is relaxed.
+The first Web replay then exposed a real cross-owner stall: about43 MiB of live
+imagery,15 MiB of heights and three mesh copies filled the88 MiB ledger, while
+recovery kept selecting against the old8 MiB mesh allowance. Shared shortfalls
+now reduce the CBDAM working cut through `terrain_capacity`; complete display
+receipts still control retirement. A new affordable view can restore the preferred
+allowance, while own refunds cannot cause same-view oscillation. Default total
+memory, precision and30s scene limits remain unchanged.
+A subsequent fault-network replay exposed two remaining paths: subtracting from
+an unused configured allowance did not force the smaller current cut to coarsen,
+and an unfunded imagery group did not report its deficit to terrain selection.
+Feedback now starts from the actual selected mesh footprint and includes current
+imagery groups after reclamation, excluding funded producers and stale targets.
+Recovery does not build speculative child heights. That rule also governs the
+replacement preparation, with background refinement paused until admission;
+otherwise publication immediately rebuilds the children coarsening just released.
+Evidence is under `viewer_verify_output/height_credit_20261015/`.
+
+Validation passed: CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/compressed contracts, complete release, Web278/278 and planar26/26; zero
+compiler warnings. The152.612s Web replay settled normal flight/oblique/roam imagery
+in2.981/3.548/2.190s and fault-network imagery in3.766/7.015/1.712s, all within1.25px
+with zero sampled blanks/missing images. Oblique initial preparation still took
+21.710s (fault25.276s). Terrain remained budget-limited in oblique and subsequent
+roam after its working cut was reduced to about2.5MiB; restoring preferred terrain
+precision remains a separate acceptance item. These are offline software-GL
+results, not industrial device latency evidence.
+
+Core package765,966 bytes is advisory; Wasm319,731 bytes has SHA-256
+`aacff1a1f4d8bec2a471dac77584a68da04d9f80afe86150c575b2cd0c7f9404`.
+
+This closes the height payload bridge, not the entire industrial upgrade.
+Metadata/indices, some scratch, strict CPU time slicing, low-budget complete-group
+progress and device/provider acceptance remain open. 512 KiB remains advisory;
+application deployment stays on the local18766 service.
+
 ## Resumable native height production (2026-10-15)
 
 ABI30 adds per-call height credit and build windows, a next-operation quote,

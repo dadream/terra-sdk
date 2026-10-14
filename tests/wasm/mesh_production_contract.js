@@ -59,7 +59,7 @@ module.exports = async function verifyMeshProduction(module) {
           // model/camera work while this producer holds the candidate snapshot.
           module.exports.memory.grow(1)
           abi.setGlobeTarget(rounds, 0)
-          abi.advanceTerrain(1, {...budget, maximumChangeCount: 0})
+          await abi.advanceTerrain(1, {...budget, maximumChangeCount: 0})
         }
         if (rounds === cancelAfter) {
           assert(!result.done, 'Cancellation fixture completed too early')
@@ -68,14 +68,14 @@ module.exports = async function verifyMeshProduction(module) {
           assert.deepStrictEqual(abi.getFrame(), frame)
           assert.strictEqual(module.call('terra_step_mesh_frame', abi.context, plan.id, plan.additionalBytes, 0), 2)
           native.finish()
-          assert.strictEqual(ledger.bytes, abi.meshPayloadBytes() + abi.recordBudget.actual, 'Cancellation refunded retained cache bytes')
+          assert.strictEqual(ledger.bytes, abi.meshPayloadBytes() + abi.recordBudget.actual + abi.heightBudget.actual, 'Cancellation refunded retained cache bytes')
           assert(ledger.bytes > 0, 'Fixture did not retain completed cache allocations')
-          const successor = abi.prepareMeshFrame(1, budget)
+          const successor = await abi.prepareMeshFrame(1, budget)
           assert(successor.nativePlan.additionalBytes < plan.additionalBytes,
             'Cancellation poisoned completed resources instead of reusing them')
           abi.discardMeshPlan(successor.nativePlan)
           abi.trimMeshCache(0)
-          assert.strictEqual(ledger.bytes, abi.recordBudget.actual, 'Unowned cancelled output could not be reclaimed')
+          assert.strictEqual(ledger.bytes, abi.recordBudget.actual + abi.heightBudget.actual, 'Unowned cancelled output could not be reclaimed')
           break
         }
         assert(rounds < 128, 'Production did not finish')
@@ -86,7 +86,7 @@ module.exports = async function verifyMeshProduction(module) {
         packet.draws.forEach((draw, i) => assert.deepStrictEqual(abi.copyMeshResource(draw), expected[i],
           'Interleaved work or memory growth changed the immutable output'))
         native.finish()
-        assert.strictEqual(ledger.bytes, abi.meshPayloadBytes() + abi.recordBudget.actual)
+        assert.strictEqual(ledger.bytes, abi.meshPayloadBytes() + abi.recordBudget.actual + abi.heightBudget.actual)
       }
     } finally {
       if (task) task.cancel()

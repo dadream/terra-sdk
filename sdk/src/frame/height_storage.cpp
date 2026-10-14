@@ -1,6 +1,7 @@
 #include <terra/frame/height_storage.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace terra {
@@ -26,6 +27,15 @@ std::size_t height_storage::fragment_bytes(std::size_t n) {
 std::size_t height_storage::workspace_bytes(std::size_t n) {
   return (2U * (n + 1U) * (n + 1U) + n * n + (2U * n + 1U) * (2U * n + 1U)) * sizeof(std::int32_t);
 }
+std::size_t height_storage::refinement_bytes(const codec::height_diamond& parent, std::size_t copies) {
+  if (parent.dimension == 0U || parent.dimension > codec::maximum_cbdam_patch_dimension)
+    return std::numeric_limits<std::size_t>::max();
+  const auto payload = 2U * (std::size_t(parent.has_fragment(0U)) + std::size_t(parent.has_fragment(1U))) *
+      fragment_bytes(parent.dimension);
+  const auto temporary = std::max(workspace_bytes(parent.dimension), copies);
+  return temporary > std::numeric_limits<std::size_t>::max() - payload
+      ? std::numeric_limits<std::size_t>::max() : payload + temporary;
+}
 std::size_t height_storage::resident_bytes() const { return budget_.resident_bytes(); }
 std::size_t height_storage::work_bytes() const { return budget_.work_bytes(); }
 std::size_t height_storage::peak_bytes() const { return budget_.peak_bytes(); }
@@ -46,9 +56,7 @@ codec::hierarchy_status height_storage::refine(const codec::height_diamond& pare
     const codec::height_patch& detail, std::size_t copies, refinement& output) {
   if (output.allocation_.attached() || parent.dimension == 0U || parent.dimension > codec::maximum_cbdam_patch_dimension)
     return codec::hierarchy_status::invalid_shape;
-  const auto payload = 4U * fragment_bytes(parent.dimension);
-  if (payload > budget_.maximum_bytes() || copies > budget_.maximum_bytes() - payload) return codec::hierarchy_status::resource_limit;
-  if (!budget_.reserve(payload + std::max(workspace_bytes(parent.dimension), copies), output.allocation_))
+  if (!budget_.reserve(refinement_bytes(parent, copies), output.allocation_))
     return codec::hierarchy_status::resource_limit;
   const auto status = codec::refine_cbdam_height(parent, detail, output.value_);
   if (status != codec::hierarchy_status::ok) {

@@ -87,7 +87,7 @@ async function bootstrapWorker(abi, manifest, root, ledger) {
   await abi.loadManifest(manifest)
   let tested = false
   for (let i=0;i<4 && !tested;++i) {
-    const packet = await abi.send({type:'step',threshold:1, budget:{maximumChangeCount:32,
+    const packet = await abi.requestTerrain({type:'step',threshold:1, budget:{maximumChangeCount:32,
       maximumPriorityUpdateCount:256}, residentIds:[],needsIndices:true,generation:abi.generation,
       camera:{distance:20000000,tiltRadians:0,yawRadians:0,longitudeDegrees:0,latitudeDegrees:0},
       viewport:{width:640,height:360,fovRadians:Math.PI/6},viewRevision:abi.viewRevision})

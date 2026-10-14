@@ -1,4 +1,5 @@
-const {NativeRecordBudget} = require('../../sdk/js/resources/native_record_budget')
+const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
+const {runHeightWork} = require('../../sdk/js/terrain/height_work')
 const common = require('../../sdk/js/core/terra_globe_common')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
@@ -73,7 +74,8 @@ class TerrainWorkerClient {
     // Ownership reports remain authoritative after RPC cancellation. Idle
     // cancellation can also end the last native loan without another request.
     if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision ||
-        !Number.isSafeInteger(message.recordBytes) || message.recordBytes < 0) {
+        !Number.isSafeInteger(message.recordBytes) || message.recordBytes < 0 ||
+        !Number.isSafeInteger(message.heightBytes) || message.heightBytes < 0) {
       this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
     }
     this.nativeRevision = message.nativeRevision
@@ -86,6 +88,11 @@ class TerrainWorkerClient {
       catch (error) { this.crash(error); return }
     }
     this.nativeRecordBytes = message.recordBytes
+    if (this.heightBudget) {
+      try { this.heightBudget.observe(message.heightBytes) }
+      catch (error) { this.crash(error); return }
+    }
+    this.nativeHeightBytes = message.heightBytes
     if (message.nativeBytes !== undefined) this.nativeBytes = message.nativeBytes
     if (message.measurementReset) this.measurementReceiver.clear()
     if (message.value && message.value.measurements) {
@@ -269,7 +276,7 @@ class TerrainWorkerClient {
 
   async step(threshold, budget, frames, imagery) {
     this.setResourceLedger(frames.ledger)
-    let selected = await this.send({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
+    let selected = await this.requestTerrain({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       generation: this.generation,
       residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
@@ -279,10 +286,12 @@ class TerrainWorkerClient {
     const refine = async () => {
       let scratch
       try {
-        scratch = await this.reserveNativeWork('terrain-boundary-work', selected.boundaryBytes)
+        const refusal = {}
+        scratch = await this.reserveNativeWork('terrain-boundary-work', selected.boundaryBytes,
+          () => frames.ledger.reserve('terrain-boundary-work', selected.boundaryBytes, [], [], [], refusal))
         if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
           {status: 9, requests: selected.requests, modelRevision: selected.modelRevision,
-            capacityRevision: frames.ledger.availabilityRevision})
+            capacityShortfallBytes: refusal.shortfallBytes, capacityRevision: frames.ledger.availabilityRevision})
         return await this.send({type: 'replacement', planId: native.id, maximumBytes: scratch.bytes})
       } finally { if (scratch) scratch.release() }
     }
@@ -354,13 +363,24 @@ class TerrainWorkerClient {
     if (!this.recordBudget || this.recordBudget.ledger !== ledger) {
       common.invariant(!this.recordBudget || !this.recordBudget.credits.size && !this.recordBudget.queue.pending.length,
         'Native record ledger cannot change during production')
-      const next = new NativeRecordBudget(ledger, this.nativeRecordBytes || 0, {
+      const next = new NativePayloadBudget(ledger, 'terrain-record-native', this.nativeRecordBytes || 0, {
         revision: () => this.nativeRevision,
         trim: needed => this.send({type: 'trim-records', needed}),
         failed: error => { if (!this.destroyed && this.options.onError) this.options.onError(error) }
       })
       if (this.recordBudget) this.recordBudget.close()
       this.recordBudget = next
+    }
+    if (!this.heightBudget || this.heightBudget.ledger !== ledger) {
+      common.invariant(!this.heightBudget || !this.heightBudget.credits.size,
+        'Native height ledger cannot change during production')
+      const next = new NativePayloadBudget(ledger, 'terrain-height-native', this.nativeHeightBytes || 0, {
+        revision: () => this.nativeRevision,
+        trim: needed => this.send({type: 'trim-heights', needed}),
+        failed: error => { if (!this.destroyed && this.options.onError) this.options.onError(error) }
+      })
+      if (this.heightBudget) this.heightBudget.close()
+      this.heightBudget = next
     }
   }
 
@@ -374,11 +394,13 @@ class TerrainWorkerClient {
     this.measurementReceiver.clear()
     if (this.nativeBudget) this.nativeBudget.close()
     if (this.recordBudget) this.recordBudget.close()
+    if (this.heightBudget) this.heightBudget.close()
   }
 
   terminateProducer(error) {
     if (this.nativeBudget) this.nativeBudget.retire()
     if (this.recordBudget) this.recordBudget.retire()
+    if (this.heightBudget) this.heightBudget.retire()
     const terminated = this.worker.terminate()
     const completed = () => { this.closeNativeBudget(); this.fail(error) }
     // Browser termination is synchronous; Node/platform adapters can return
@@ -390,8 +412,24 @@ class TerrainWorkerClient {
     return this.termination
   }
 
+  requestTerrain(message) {
+    common.invariant(this.heightBudget, 'Terrain production requires a shared ledger')
+    let workId
+    return runHeightWork(async bytes => {
+      const result = await this.send(workId === undefined ? message
+        : {type: 'terrain-continue', workId, heightCreditBytes: bytes})
+      if (result.heightPending) {
+        common.invariant(Number.isSafeInteger(result.workId) && result.workId > 0,
+          'Invalid terrain work identity')
+        workId = result.workId
+      } else workId = undefined
+      return result
+    }, this.heightBudget, () => workId !== undefined && !this.destroyed
+      ? this.send({type: 'terrain-cancel', workId}) : undefined)
+  }
+
   async advanceTerrain(threshold, budget) {
-    const result = await this.send({type: 'advance', threshold, budget, viewRevision: this.viewRevision,
+    const result = await this.requestTerrain({type: 'advance', threshold, budget, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport})
     this.lastMemoryBytes = result.memoryBytes
     return result

@@ -1211,16 +1211,19 @@ async function testMeshCapacityCoarsening() {
   await settle(3)
   const update = abi.updateStep.bind(abi), displayed = runtime.meshFrames.presented
   let model = 1, advances = 0, attempts = 0
+  const preferred = runtime.terrainUpdateBudget().meshBudgetBytes
   abi.updateStep = (threshold, budget) => {
     ++attempts
     if (model < 3) throw Object.assign(new Error('candidate exceeds destination'),
-      {status: 9, requests: [], modelRevision: model})
+      {status: 9, requests: [], modelRevision: model, capacityShortfallBytes: 90000})
     assert.strictEqual(budget.maximumChangeCount, 0, 'Recovered publication refined before admission')
+    assert.strictEqual(budget.coarseningOnly, true, 'Recovered publication rebuilt speculative heights')
     return update()
   }
   abi.advanceTerrain = (threshold, budget) => {
     assert.strictEqual(budget.coarseningOnly, true, 'Recovery can create new refinement dependencies')
     assert.strictEqual(budget.maximumChangeCount, 32)
+    assert.strictEqual(budget.meshBudgetBytes, preferred - 30000, 'Recovery ignored the shared byte deficit')
     ++advances; ++model
     return {modelRevision: model, topologyChangeCount: advances === 1 ? 32 : 1,
       pendingPriorityUpdateCount: 0, budgetExhausted: advances === 1, limitedByCapacity: true}
@@ -1238,8 +1241,53 @@ async function testMeshCapacityCoarsening() {
     assert(runtime.frameClock.work.has('terrain'), 'Completed coarsening did not wake production')
     runtime.frameClock.work.clear(); await runtime.refresh()
     assert.strictEqual(attempts, 2)
+    assert.strictEqual(advances, 2, 'Recovery publication started speculative background work')
     assert.strictEqual(runtime.meshCapacityBlocked, false)
   } finally {runtime.destroy()}
+}
+
+function testTerrainCapacityFeedback() {
+  const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
+  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const ledger = new ResourceLedger(1000), occupied = ledger.reserve('other-owners', 900)
+  const capacity = new TerrainCapacity(200, 40, ledger)
+  assert(!capacity.refuse(undefined, 1))
+  assert(capacity.refuse(90, 1, 190))
+  assert.strictEqual(capacity.select(1), 160)
+  assert.strictEqual(capacity.select(2), 160, 'A new view regained unfunded working-set capacity')
+  occupied.release()
+  assert.strictEqual(capacity.select(1), 160, 'Own refunds reopened the refused view and oscillated')
+  assert.strictEqual(capacity.select(2), 200, 'A new affordable view never regained refinement')
+  assert(capacity.refuse(1000, 2))
+  assert.strictEqual(capacity.bytes, 40, 'Capacity feedback lost mandatory root coverage')
+  assert(!capacity.refuse(1000, 2), 'Minimum capacity advertised another productive reduction')
+}
+
+async function testHeightCapacityParking() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  const displayed = runtime.meshFrames.presented, occupied = runtime.resourceLedger.reserve('height-pressure', 1)
+  const attempts = []
+  abi.advanceTerrain = (threshold, budget) => {
+    attempts.push(budget.coarseningOnly)
+    throw Object.assign(new Error('height credit occupied'), {status: 9, requests: [],
+      capacityRevision: runtime.resourceLedger.availabilityRevision})
+  }
+  try {
+    runtime.frameClock.work.clear()
+    await runtime.advanceTerrain()
+    assert(runtime.meshRecovery && runtime.meshCapacityBlocked)
+    runtime.frameClock.work.clear()
+    await runtime.refresh()
+    assert.deepStrictEqual(attempts, [false, true])
+    assert.strictEqual(runtime.meshRecovery, null)
+    assert(!runtime.frameClock.work.has('terrain'), 'Unfunded coarsening spun the terrain queue')
+    assert.strictEqual(runtime.meshFrames.presented, displayed)
+    assert.strictEqual(runtime.lastError, '')
+    occupied.release(); await Promise.resolve()
+    assert(runtime.frameClock.work.has('terrain'), 'Real capacity release did not wake height work')
+  } finally {occupied.release(); runtime.destroy()}
 }
 
 async function testCapacityReleasedDuringRecovery() {
@@ -1945,6 +1993,8 @@ async function main() {
   await testMeshCapacityBackpressure()
   await testMeshCapacityCoarsening()
   await testCapacityReleasedDuringRecovery()
+  await testHeightCapacityParking()
+  testTerrainCapacityFeedback()
   await testCandidateReplacement()
   await testSameViewCandidateProgress()
   await testPreparationModelProgress()

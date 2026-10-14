@@ -34,17 +34,19 @@ module.exports = async function verifyPreparedSnapshot(module) {
     const before = held.getUpdateState().heightBytes
     immediate.materializeMeshFrame(plans[1])
     const expected = plans[1].draws.map(draw => immediate.copyMeshResource(draw))
-    let progress, built = 0
+    let progress, built = 0, peakHeights = before
     for (let i = 0; i < 12; ++i) {
       held.setGlobeTarget(i * 5, 20)
       held.setCamera({...camera, distance: 500000, yawRadians: i * 0.1})
       submit(held); progress = held.advanceTerrain(0.005, budget)
+      peakHeights = Math.max(peakHeights, held.heightPayloadBytes())
+      held.reclaimHeights(32 * 1024 * 1024)
       built += progress.heightBuildCount
       assert.deepStrictEqual(held.getFrame(), originalFrame, 'Background model published the prepared frame')
       assert.strictEqual(held.meshPayloadBytes(), originalBytes, 'Background model materialized uncredited meshes')
       assert(held.getUpdateState().heightBytes <= 32 * 1024 * 1024)
     }
-    assert(built > 0 && held.getUpdateState().heightBytes > before, 'Fixture did not add height inputs')
+    assert(built > 0 && peakHeights > before, 'Fixture did not add height inputs')
     assert(progress.modelRevision > plans[0].updateState.modelRevision, 'Fixture did not advance the model')
     assert.deepStrictEqual(preparedUv.read(held, plans[0]), sampled)
     const native = plans[0].nativePlan

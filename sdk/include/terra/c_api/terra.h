@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 30U
+#define TERRA_C_API_VERSION 31U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -526,6 +526,9 @@ terra_status terra_set_height_work_limit(terra_context* context, uint32_t bytes,
     uint32_t maximum_builds);
 uint32_t terra_height_work_bytes(const terra_context* context);
 uint32_t terra_height_payload_bytes(const terra_context* context);
+/* Reclaim only idle unique samples. Active dependency closures and immutable
+ * prepared snapshots remain held; read actual bytes after the trim receipt. */
+terra_status terra_trim_height_cache(terra_context* context, uint32_t maximum_bytes);
 terra_status terra_discard_terrain_work(terra_context* context);
 /* Advance CBDAM selection, height preparation and the request frontier without
  * publishing a mesh frame. The current candidate's arrays, sequence and receipt

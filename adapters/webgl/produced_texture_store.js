@@ -98,7 +98,9 @@ class ProducedTextureStore extends TextureStore {
       if (!admitted && refusal.reason === 'shared-budget') {
         this.capacityPressure = {shortfallBytes: refusal.shortfallBytes, keys: Array.from(children.keys()),
           ownedBytes: this.cache.ledger.bytes, maximumBytes: this.requestedMaximumBytes,
-          camera: this.renderer.cameraVersion, generation: this.generation}
+          camera: this.renderer.cameraVersion, generation: this.generation,
+          sequence: this.renderer.current && this.renderer.current.frame && this.renderer.current.frame.sequence}
+        this.scheduleTerrainPressure()
       }
       return admitted
     } finally {
@@ -107,7 +109,36 @@ class ProducedTextureStore extends TextureStore {
     }
   }
 
+  scheduleTerrainPressure() {
+    const r = this.renderer
+    if (!r.options.onResourcePressure || this.terrainPressurePending) return
+    this.terrainPressurePending = true
+    Promise.resolve(this.cache.ledger.reclamation.pending).then(() => {
+      this.terrainPressurePending = false
+      const pressure = this.capacityPressure
+      const quality = r.current && r.current.imageryPlan && r.current.imageryPlan.quality
+      // A live decoder, submission or mesh producer already owns a way forward.
+      // Escalate only a current unfunded group after real cache reclamation.
+      if (!pressure || pressure.generation !== this.generation ||
+          pressure.camera !== r.cameraVersion || r.plannedCameraVersion !== r.cameraVersion ||
+          this.cache.ledger.reclamation.pending || !quality || !quality.planningComplete || this.inputJobs || this.cache.reservations.size ||
+          this.scheduler.active.size || r.pendingSubmission || r.meshOutputPlan || r.heldCandidate ||
+          r.geometryPublicationPending || r.partitionActive || r.partitionUploads && r.partitionUploads.length ||
+          r.presentation && r.presentation.active ||
+          !pressure.keys.some(id => this.targetDesired.has(id) && !this.gpuReady(id))) return
+      const shortfallBytes = pressure.shortfallBytes + this.cache.ledger.bytes - pressure.ownedBytes
+      if (r.current && r.current.frame && pressure.sequence !== r.current.frame.sequence || shortfallBytes <= 0) {
+        // Price the new footprint (or retry now-affordable demand) once. An old
+        // blocked signature must not park forever after its owner has changed.
+        this.capacityPressure = null
+        this.admissionSignature = null; this.admissionBlocked.clear()
+        this.scheduleAdvance()
+      } else if (r.options.onResourcePressure({...pressure, shortfallBytes})) this.capacityPressure = null
+    }).catch(error => { this.terrainPressurePending = false; this.lastError = error.message })
+  }
+
   resolveCapacityPressure() {
+    if (this.capacityPressure) this.scheduleTerrainPressure()
     const r = this.renderer, pressure = this.capacityPressure, share = this.resourceShare
     const quality = r.current && r.current.imageryPlan && r.current.imageryPlan.quality
     // A pending producer/receipt has a funded continuation; waiting for it is

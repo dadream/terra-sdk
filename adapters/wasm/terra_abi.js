@@ -1,4 +1,5 @@
-const {NativeRecordBudget} = require('../../sdk/js/resources/native_record_budget')
+const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
+const {runHeightWork} = require('../../sdk/js/terrain/height_work')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const { invariant } = require('../../sdk/js/core/terra_globe_common')
@@ -383,18 +384,70 @@ class TerraAbi {
     if (!this.recordBudget || this.recordBudget.ledger !== ledger) {
       invariant(!this.recordBudget || !this.recordBudget.credits.size && !this.recordBudget.queue.pending.length,
         'Native record ledger cannot change during production')
-      const next = new NativeRecordBudget(ledger, this.recordPayloadBytes(), {
+      const next = new NativePayloadBudget(ledger, 'terrain-record-native', this.recordPayloadBytes(), {
         revision: () => this.nativeRevision,
         trim: needed => this.reclaimRecords(needed)
       })
       if (this.recordBudget) this.recordBudget.close()
       this.recordBudget = next
     }
+    if (!this.heightBudget || this.heightBudget.ledger !== ledger) {
+      invariant(!this.heightBudget || !this.heightBudget.credits.size,
+        'Native height ledger cannot change during production')
+      const next = new NativePayloadBudget(ledger, 'terrain-height-native', this.heightPayloadBytes(), {
+        revision: () => this.nativeRevision, trim: needed => this.reclaimHeights(needed)
+      })
+      if (this.heightBudget) this.heightBudget.close()
+      this.heightBudget = next
+    }
     return this.nativeBudget
   }
 
   recordPayloadBytes() {
     return this.context ? this.module.call('terra_record_payload_bytes', this.context) >>> 0 : 0
+  }
+
+  heightPayloadBytes() {
+    return this.context ? this.module.call('terra_height_payload_bytes', this.context) >>> 0 : 0
+  }
+
+  reclaimHeights(needed) {
+    const before = this.heightPayloadBytes()
+    requireStatus(this.nativeCall('terra_trim_height_cache', this.context, Math.max(0, before - needed)),
+      'terra_trim_height_cache')
+    return before - this.heightPayloadBytes()
+  }
+
+  discardTerrainWork() {
+    this.activeHeightWork = null
+    if (this.context) requireStatus(this.nativeCall('terra_discard_terrain_work', this.context), 'terra_discard_terrain_work')
+  }
+
+  heightSlice(bytes, produce) {
+    invariant(this.context, 'Native height producer is destroyed')
+    requireStatus(this.module.call('terra_set_height_work_limit', this.context, bytes, 1), 'terra_set_height_work_limit')
+    try { return produce() }
+    catch (error) {
+      if (error.status !== 10) throw error
+      return {heightPending: true, heightWorkBytes: this.module.call('terra_height_work_bytes', this.context),
+        requests: this.getRequests()}
+    } finally {
+      if (this.context) this.module.call('terra_set_height_work_limit', this.context, 0, 1)
+    }
+  }
+
+  async heightWork(produce) {
+    invariant(!this.activeHeightWork, 'A terrain selection is already active')
+    const work = this.activeHeightWork = {}
+    try {
+      return await runHeightWork(bytes => {
+        if (this.activeHeightWork !== work)
+          throw Object.assign(new Error('Terrain selection was cancelled'), {name: 'AbortError'})
+        return this.heightSlice(bytes, produce)
+      }, this.heightBudget, () => {
+        if (this.activeHeightWork === work) this.discardTerrainWork()
+      }, () => new Promise(resolve => setTimeout(resolve, 0)))
+    } finally { if (this.activeHeightWork === work) this.activeHeightWork = null }
   }
 
   reclaimRecords(needed) {
@@ -427,10 +480,11 @@ class TerraAbi {
     finally {
       // nativeCall wraps mesh allocation/ownership mutations. Trimming is a
       // response to pressure, not a reason to repeat an unchanged no-op scan.
-      if (!['terra_trim_mesh_cache', 'terra_trim_record_cache'].includes(name)) ++this.nativeRevision
+      if (!['terra_trim_mesh_cache', 'terra_trim_record_cache', 'terra_trim_height_cache'].includes(name)) ++this.nativeRevision
       try {
         if (this.nativeBudget) this.nativeBudget.observe(this.meshPayloadBytes())
         if (this.recordBudget) this.recordBudget.observe(this.recordPayloadBytes())
+        if (this.heightBudget) this.heightBudget.observe(this.heightPayloadBytes())
       } catch (error) { this.destroy(); throw error }
     }
   }
@@ -557,6 +611,7 @@ class TerraAbi {
       view.setFloat64(pointer + 48, manifest.maximumU, true)
       view.setFloat64(pointer + 56, manifest.maximumV, true)
       view.setFloat64(pointer + 64, manifest.radius, true)
+      this.discardTerrainWork()
       requireStatus(this.nativeCall('terra_load_terrain_manifest', this.context, pointer),
         'terra_load_terrain_manifest')
       this.manifest = manifest
@@ -630,6 +685,11 @@ class TerraAbi {
   }
 
   prepareMeshFrame(lodThreshold, options) {
+    return this.heightBudget ? this.heightWork(() => this.prepareMeshFrameRaw(lodThreshold, options))
+      : this.prepareMeshFrameRaw(lodThreshold, options)
+  }
+
+  prepareMeshFrameRaw(lodThreshold, options) {
     const pointer = this.alloc(this.incrementalLayout.plan)
     try {
       this.module.refreshMemory().dataView.setUint32(pointer, this.incrementalLayout.plan, true)
@@ -777,6 +837,11 @@ class TerraAbi {
   }
 
   advanceTerrain(lodThreshold, options) {
+    return this.heightBudget ? this.heightWork(() => this.advanceTerrainRaw(lodThreshold, options))
+      : this.advanceTerrainRaw(lodThreshold, options)
+  }
+
+  advanceTerrainRaw(lodThreshold, options) {
     const pointer = this.alloc(this.incrementalLayout.state)
     try {
       this.module.refreshMemory().dataView.setUint32(pointer, this.incrementalLayout.state, true)
@@ -1219,11 +1284,13 @@ class TerraAbi {
   }
 
   destroy() {
+    this.activeHeightWork = null
     if (this.context) {
       this.module.call('terra_destroy', this.context)
       this.context = 0
       if (this.nativeBudget) this.nativeBudget.close()
       if (this.recordBudget) this.recordBudget.close()
+      if (this.heightBudget) this.heightBudget.close()
     }
   }
 }

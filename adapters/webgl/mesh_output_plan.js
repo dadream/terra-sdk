@@ -150,6 +150,7 @@ class MeshOutputPlan {
       producerBytes, knownPartitionBytes: 0, pricedMeshes: 0, residentMeshes: 0, sampledMeshes: 0,
       batches: 0, progressSlices: 0, production: this.production, state: 'checking'}
     ++stats.attempts
+    this.capacityShortfallBytes = 0
     const footprint = this.draws(packet.draws)
     current.inheritedMeshes = new Set(footprint.filter(draw => this.inherited.has(draw.geometryKey)).map(draw => draw.geometryKey)).size
     current.directCoverageCells = footprint.filter(draw => draw.imageryDirectClip).length
@@ -192,14 +193,16 @@ class MeshOutputPlan {
       const needed = Math.max(plan.bytes, scratchBytes)
       const growth = Math.max(0, needed - workspace.bytes)
       if (growth) {
-        let credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep)
+        const refusal = {}
+        let credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep, [], refusal)
         if (!credit && r.textures.withdrawShare && r.textures.withdrawShare(true)) {
           // Unused imagery grants refund immediately. Displayed images keep
           // their holds until a complete coarser replacement is submitted.
           if (r.options.onImageryPlanningChange) r.options.onImageryPlanningChange()
-          credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep)
+          credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep, [], refusal)
         }
-        if (!credit) return false
+        if (!credit) { this.capacityShortfallBytes = refusal.shortfallBytes || 0; return false }
+        this.capacityShortfallBytes = 0
         workspace.accept(credit)
       }
       current.fundedBytes = workspace.bytes
@@ -313,10 +316,12 @@ class MeshOutputPlan {
     if (2 * bytes > r.partitionCapacityBytes) return null
     r.prunePartitions(2 * bytes, r.partitionCapacityBytes)
     if (r.partitionBytes + r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes > r.partitionCapacityBytes) return null
+    const refusal = {}
     const outputs = this.preparationWorkspace.fund(0, funding => r.geometry.reserveBatch(geometryRequests(packet.draws,
       this.geometryKey), producerBytes + 2 * bytes, 'mesh-transfer',
-      Array.from(reused.values(), item => item.part.allocation).filter(Boolean), funding))
-    if (!outputs) return null
+      Array.from(reused.values(), item => item.part.allocation).filter(Boolean), funding, refusal))
+    if (!outputs) { this.capacityShortfallBytes = refusal.shortfallBytes || 0; return null }
+    this.capacityShortfallBytes = 0
     if (r.textures.resourceShare) r.textures.resourceShare.pressured = false
     this.attempt.state = 'admitted'
     this.pool = new OutputTransaction(outputs.credit.split(bytes, 'reserved', 'partition-output'),

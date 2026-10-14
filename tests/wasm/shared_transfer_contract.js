@@ -40,7 +40,7 @@ module.exports = async function verifySharedTransfer(abi, worker, ledger) {
     const textureBytes = Array.from(uniqueUv.values()).reduce((n, uv) => n + uv.byteLength, 0)
     const nativeBytes = worker ? abi.nativeBytes : abi.meshPayloadBytes()
     assert.strictEqual(frames.copiedBytes, positionBytes + textureBytes)
-    assert.strictEqual(frames.ledger.bytes, nativeBytes + positionBytes + textureBytes + abi.recordBudget.actual)
+    assert.strictEqual(frames.ledger.bytes, nativeBytes + positionBytes + textureBytes + abi.recordBudget.actual + abi.heightBudget.actual)
     assert(!frames.ledger.stats().owners['mesh-worker'], 'Worker native views were charged as duplicate CPU arrays')
     const stable = await read()
     assert.strictEqual(stable.additions.length, 0)

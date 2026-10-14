@@ -6,7 +6,70 @@ const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {TextureStore} = require('../../adapters/webgl/texture_store')
 const tick = async () => {for(let i=0;i<12;++i)await Promise.resolve()}
 
+async function verifyImageryPressureFeedback() {
+  const {ProducedTextureStore} = require('../../adapters/webgl/produced_texture_store')
+  const ledger = new ResourceLedger(100), held = ledger.reserve('display', 100)
+  const notified = [], repriced = [], store = Object.create(ProducedTextureStore.prototype)
+  Object.assign(store, {generation: 1, inputJobs: 0, admissionBlocked: new Set(),
+    scheduleAdvance() {repriced.push(true)}, cache: {ledger, reservations: new Map()},
+    scheduler: {active: new Map()}, targetDesired: new Map([['leaf', {}]]), gpuReady: () => false,
+    renderer: {cameraVersion: 1, plannedCameraVersion: 1,
+      current: {frame: {sequence: 1}, imageryPlan: {quality: {planningComplete: true}}},
+      options: {onResourcePressure(value) {notified.push(value.shortfallBytes); return true}}}})
+  const pressure = () => ({generation: 1, camera: 1, ownedBytes: 100, shortfallBytes: 20, keys: ['leaf'], sequence: 1})
+  store.capacityPressure = pressure(); store.inputJobs = 1
+  store.scheduleTerrainPressure(); await tick()
+  assert.strictEqual(notified.length, 0, 'A funded decoder forced terrain coarsening')
+  store.inputJobs = 0; store.renderer.cameraVersion = 2
+  store.scheduleTerrainPressure(); await tick()
+  assert.strictEqual(notified.length, 0, 'An obsolete image target forced terrain coarsening')
+  store.renderer.cameraVersion = 1; store.renderer.current.frame.sequence = 2
+  store.scheduleTerrainPressure(); await tick()
+  assert.strictEqual(notified.length, 0, 'An obsolete mesh footprint forced terrain coarsening')
+  assert.strictEqual(repriced.length, 1, 'A changed mesh never repriced its blocked imagery group')
+  store.renderer.current.frame.sequence = 1
+  store.capacityPressure = pressure()
+  store.scheduleTerrainPressure()
+  store.capacityPressure = {...pressure(), shortfallBytes: 25}
+  store.scheduleTerrainPressure()
+  assert.strictEqual(notified.length, 0, 'Pressure escaped before its cache receipt')
+  await tick()
+  assert.deepStrictEqual(notified, [25])
+  assert.strictEqual(store.capacityPressure, null)
+  assert.strictEqual(ledger.bytes, 100, 'Pressure feedback refunded displayed ownership')
+  store.capacityPressure = pressure(); held.resize(90)
+  store.scheduleTerrainPressure(); await tick()
+  assert.deepStrictEqual(notified, [25, 10], 'A partial cache receipt lost the remaining shared deficit')
+  held.release()
+}
+
 async function main() {
+  await verifyImageryPressureFeedback()
+  // Ownership can change between UV pricing and destination admission. The
+  // final group must report its remaining deficit without spending its offer.
+  {
+    const {MeshOutputPlan} = require('../../adapters/webgl/mesh_output_plan')
+    const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
+    const ledger = new ResourceLedger(100), held = ledger.reserve('display', 90)
+    const workspace = new ResourceWorkspace('mesh-preparation')
+    workspace.accept(ledger.reserve('mesh-preparation', 10))
+    const plan = Object.create(MeshOutputPlan.prototype)
+    Object.assign(plan, {valid: () => true, attempt: {}, preparationWorkspace: workspace,
+      requirements: () => ({missing: new Map(), reused: new Map(), bytes: 0}),
+      renderer: {geometry: new ResourceCache({ledger}), textures: {}, partitionCapacityBytes: 100,
+        partitionBytes: 0, partitionReservedBytes: 0, partitionCpuBytes: 0, prunePartitions() {}}})
+    assert.strictEqual(plan.fund({draws: []}, 20), null)
+    assert.strictEqual(plan.capacityShortfallBytes, 10)
+    assert.strictEqual(workspace.bytes, 10, 'Refused destination spent the pricing envelope')
+    held.resize(80)
+    const outputs = plan.fund({draws: []}, 20)
+    assert(outputs && outputs.valid())
+    assert.strictEqual(plan.capacityShortfallBytes, 0)
+    assert.strictEqual(ledger.bytes, 100)
+    // The fixture has no renderer lifecycle; release its actual owners.
+    outputs.credit.release(); plan.pool.release(); workspace.retire(); held.release()
+    assert.strictEqual(ledger.bytes, 0)
+  }
   // Synchronous victims cannot be partially evicted to speculate on a remote
   // refund. Pressure alone owns no destination and grants no credit.
   const ledger=new ResourceLedger(100), replies=[], calls=[]
@@ -17,7 +80,7 @@ async function main() {
     replies.push(()=>{
       const released=Math.min(message.needed,nativeBytes-held)
       nativeBytes-=released
-      client.receive({id:message.id,value:released,nativeBytes,recordBytes: 0, nativeRevision:revision})
+      client.receive({id:message.id,value:released,nativeBytes,recordBytes: 0, heightBytes: 0, nativeRevision:revision})
     })
   }}
   client=new TerrainWorkerClient(worker,{workerTimeoutMs:1000})

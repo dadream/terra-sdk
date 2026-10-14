@@ -91,7 +91,7 @@ module.exports = async function verifyRetention(abi, worker, ledger) {
   assert.deepStrictEqual(mixed, displayed.map(d=>d.resourceId).sort((a,b)=>a-b))
 
   if (!worker) {
-    const plan = abi.prepareMeshFrame(0.005,budget)
+    const plan = await abi.prepareMeshFrame(0.005,budget)
     const before = require('../../sdk/js/terrain/surface_replacement').surfaceIds(displayed)
     assert.strictEqual(abi.reuseReplacementPlan(plan.nativePlan,before),null,
       'An arbitrary mixed retention bypassed the whole-group boundary invariant')
