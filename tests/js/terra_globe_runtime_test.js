@@ -251,6 +251,7 @@ async function createRuntime(options) {
   const runtime = await runtimeModule.TerraGlobeRuntime.create(Object.assign({
     canvas: canvas(),
     manifest: manifest(),
+    request() { throw new Error('Test transport is not configured') },
     serviceOrigin: 'https://terrain.example',
     terrainRefreshBatchMs: 0,
     terrainRefreshMaximumDelayMs: 0,
@@ -1511,6 +1512,54 @@ async function testTransportAbortIsNotCancellation() {
   } finally {second.runtime.destroy()}
 }
 
+async function testTerrainInputLifecycle() {
+  const {maximumEncodedRecordBytes} = require('../../sdk/js/terrain/terrain_record')
+  for (const kind of ['oversized', 'invalid-type', 'decode']) {
+    const abi = new FakeAbi()
+    let attempts = 0, submissions = 0
+    abi.submitRecord = () => { ++submissions; throw new Error('Invalid terrain encoding') }
+    const result = await createRuntime({abi, maximumTerrainRetries: kind === 'decode' ? 0 : 2,
+      terrainRetryDelayMs: 0, request(options) {
+        ++attempts
+        assert.strictEqual(options.maximumResponseBytes, maximumEncodedRecordBytes(64, 1))
+        return {promise: Promise.resolve(kind === 'oversized'
+          ? {statusCode: 200, data: new ArrayBuffer(options.maximumResponseBytes + 1)}
+          : kind === 'invalid-type' ? {statusCode: 200, data: {invalid: true}} : response(payload())), abort() {}}
+      }})
+    try {
+      await settle(8)
+      assert.strictEqual(attempts, 1, 'Invalid transport input was repeatedly requested')
+      assert.strictEqual(submissions, kind === 'decode' ? 1 : 0)
+      assert.strictEqual(result.runtime.recordCache.entries.size, 0, 'Rejected input entered the encoded cache')
+      assert.strictEqual(result.runtime.terrainInputs.stats().availableBytes,
+        result.runtime.terrainInputs.minimumBytes, 'Completed input did not return its serial credit')
+    } finally { result.runtime.destroy() }
+  }
+
+  // An ABI operation may outlive the consumer. Hold its actual completion
+  // receipt, rather than treating runtime destruction as an allocation refund.
+  let complete, entered = false
+  const abi = new FakeAbi(), submitted = new Promise(resolve => {complete = resolve})
+  abi.submitRecord = () => { entered = true; return submitted }
+  const {runtime} = await createRuntime({abi, request() {
+    return {promise: Promise.resolve(response(payload())), abort() {}}
+  }})
+  try {
+    for (let i = 0; i < 20 && !entered; ++i) await settle()
+    assert(entered, 'Terrain submission did not start')
+    assert.strictEqual(runtime.terrainInputs.stats().availableBytes, 0)
+    assert.strictEqual(runtime.recordCache.entries.size, 0, 'Input was cached before decode succeeded')
+    runtime.destroy()
+    const held = Array.from(runtime.resourceLedger.leases).filter(lease => lease.owner === 'terrain-input')
+    assert.strictEqual(held.reduce((sum, lease) => sum + lease.bytes, 0), runtime.terrainInputs.minimumBytes,
+      'Destroy refunded input before the ABI completion receipt')
+    complete(); await settle(4)
+    assert.strictEqual(runtime.terrainInputs.stats().reservedBytes, 0)
+    assert.strictEqual(runtime.recordCache.entries.size, 0, 'Late ABI completion resurrected the cache')
+    assert.strictEqual(runtime.scheduler.active.size, 0)
+  } finally { complete(); runtime.destroy() }
+}
+
 async function testSparseNotFoundIsNotRetried() {
   const abi = new FakeAbi()
   let requests = 0
@@ -1619,17 +1668,18 @@ async function testPublicImageryAndLifecycle() {
 async function testWxCancellation() {
   let aborts = 0
   global.wx = {
-    request() {
+    request(options) {
       return {
         abort() {
+          options.fail({errMsg: 'cancelled'})
           aborts += 1
         }
       }
     }
   }
-  const task = runtimeModule.requestWithWx({
+  const task = require('../../adapters/miniprogram/wx_request').requestWithWx({
     url: 'https://terrain.example/record',
-    responseType: 'arraybuffer'
+    responseType: 'arraybuffer', maximumResponseBytes: 71696
   })
   task.abort()
   await assert.rejects(task.promise, /cancelled/)
@@ -1712,12 +1762,12 @@ async function testConfirmedNoData() {
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
   const detail = runtimeModule.REQUEST_DETAIL
   for (const [kind, statusCode, data, confirmed] of [
-    [detail, 404, buffer, true], [detail, 404, problem, true],
-    [detail, 404, JSON.parse(problem), true],
-    [detail, 404, '{"code":"patch_not_found"}', false],
-    [detail, 404, '{"error":{"code":"dataset_not_found"}}', false],
-    [detail, 404, '<html>Not found</html>', false],
-    [detail, 500, problem, false], [runtimeModule.REQUEST_ROOT, 404, problem, false]
+    [detail, 404, buffer, true], [detail, 404, new Uint8Array(buffer), true],
+    [detail, 404, JSON.parse(problem), false],
+    [detail, 404, new Uint8Array(Buffer.from('{"code":"patch_not_found"}')), false],
+    [detail, 404, new Uint8Array(Buffer.from('{"error":{"code":"dataset_not_found"}}')), false],
+    [detail, 404, new Uint8Array(Buffer.from('<html>Not found</html>')), false],
+    [detail, 500, buffer, false], [runtimeModule.REQUEST_ROOT, 404, buffer, false]
   ]) {
     const abi = new FakeAbi(), absent = []
     abi.getRequests = () => absent.length || abi.failures.length ? [] : [{kind, key: recordRequest.key}]
@@ -1874,6 +1924,7 @@ async function testPartialMeshReceiptContinues() {
 
 async function main() {
   await testResourceBudgetOwnership()
+  await testTerrainInputLifecycle()
   await testTransportAbortIsNotCancellation()
   await testPartialMeshReceiptContinues()
   await testSubmittedClearanceScheduling()

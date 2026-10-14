@@ -11,6 +11,8 @@ assert(!Array.from(worker.keys()).some(name => name.includes('webgl') || name.in
 const browserScope = {}
 vm.runInNewContext(browserBundle(root), { self: browserScope })
 assert(!moduleGraph(root, browserExports).has(workerExports.worker), 'The UI bundle includes Worker execution')
+assert(!Array.from(moduleGraph(root, browserExports).keys()).some(file => file.startsWith('adapters/miniprogram/')),
+  'Browser runtime includes a Mini Program transport')
 const miniGraph = moduleGraph(root, miniprogramEntries)
 assert(!Array.from(miniGraph.keys()).some(file => file.startsWith('adapters/browser/') ||
   /terra_worker_|worker_protocol/.test(file)), 'Mini Program includes browser Worker code')

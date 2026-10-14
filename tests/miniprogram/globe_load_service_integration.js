@@ -5,39 +5,52 @@ const http = require('http')
 const imageryProfiles = require('../../sdk/js/imagery/terra_imagery_profiles')
 const runtimeModule = require('../../adapters/wasm/terra_globe_runtime')
 const wasmModule = require('../../adapters/wasm/terra_wasm')
+const {responseLimit, responseSizeError} = require('../../sdk/js/transport/response_limits')
 
 const BEIJING_SHARED_DIAMOND = '/patches/-134217728/134217728/-134217728'
 
 const requestEvidence = []
 
 function requestWithNode(options) {
+  const maximumBytes = responseLimit(options.maximumResponseBytes)
   let request = null
   const promise = new Promise((resolve, reject) => {
+    let result = null, failure = null
     const requestOptions = process.env.TERRA_TEST_HOST_HEADER
       ? {
           headers: { Host: process.env.TERRA_TEST_HOST_HEADER }
         }
       : {}
     request = http.get(options.url, requestOptions, (response) => {
-      const chunks = []
-      response.on('data', (chunk) => chunks.push(chunk))
+      const body = Buffer.alloc(maximumBytes)
+      let length = 0
+      response.on('data', (chunk) => {
+        if (chunk.length > maximumBytes - length) {
+          failure = responseSizeError(); request.destroy(failure); return
+        }
+        chunk.copy(body, length); length += chunk.length
+      })
+      response.on('error', error => { failure = error; request.destroy(error) })
       response.on('end', () => {
-        const body = Buffer.concat(chunks)
         const data = options.responseType === 'arraybuffer'
-          ? body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)
-          : body.toString('utf8')
+          ? body.buffer.slice(body.byteOffset, body.byteOffset + length)
+          : body.toString('utf8', 0, length)
         requestEvidence.push({ url: options.url, status: response.statusCode })
-        resolve({
+        result = {
           statusCode: response.statusCode,
           data,
           header: response.headers
-        })
+        }
       })
     })
     request.setTimeout(options.timeout || 15000, () => {
       request.destroy(new Error(`Request timed out: ${options.url}`))
     })
-    request.on('error', reject)
+    request.on('error', error => { failure = error })
+    request.on('close', () => {
+      if (failure || !result) reject(failure || new Error('Terrain response closed before completion'))
+      else resolve(result)
+    })
   })
   return {
     promise,

@@ -84,20 +84,7 @@
   }
 
   function browserRequest(options) {
-    const controller = new AbortController()
-    const promise = fetch(options.url, {
-      method: options.method || 'GET',
-      signal: controller.signal,
-      cache: 'no-store'
-    }).then(async (response) => {
-      const data = options.responseType === 'arraybuffer'
-        ? await response.arrayBuffer()
-        : await response.json()
-      const header = {}
-      response.headers.forEach((value, name) => { header[name] = value })
-      return { statusCode: response.status, data, header }
-    })
-    return { promise, abort: () => controller.abort() }
+    return sdk.transport.browserRequest(options)
   }
 
   async function instantiateWasm() {

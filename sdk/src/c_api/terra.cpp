@@ -1883,6 +1883,8 @@ terra_status terra_submit_record(terra_context* context,
         kind == TERRA_REQUEST_ROOT
             ? context->manifest.patch_dimension + 1U
             : context->manifest.patch_dimension;
+    if (data_size > std::size_t(expected_dimension) * expected_dimension * 16U + 4096U)
+      return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "terrain encoded record exceeds ingress limit");
     const auto shape_status = terra::codec::validate_cbdam_height_record_patch(
         data, data_size, expected_dimension);
     if (shape_status != terra::codec::decode_status::ok)

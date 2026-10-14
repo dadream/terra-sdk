@@ -1,4 +1,5 @@
 const common = require('../../sdk/js/core/terra_globe_common')
+const {responseLimit, binaryResponseBytes} = require('../../sdk/js/transport/response_limits')
 
 function requestPath(url) {
   common.invariant(typeof url === 'string' && url.length > 0,
@@ -18,14 +19,15 @@ function createCloudbaseRequest(options) {
   'CloudBase service name is invalid')
 
   return function cloudbaseRequest(requestOptions) {
+    responseLimit(requestOptions.maximumResponseBytes)
     common.invariant(typeof wx !== 'undefined' && wx.cloud &&
       typeof wx.cloud.callContainer === 'function',
     'wx.cloud.callContainer is unavailable')
     let settled = false
-    let rejectRequest = null
-    const promise = new Promise((resolve, reject) => {
-      rejectRequest = reject
-      wx.cloud.callContainer({
+    let cancelled = false
+    const promise = Promise.resolve().then(() => {
+      if (cancelled) throw new Error('Terrain request was cancelled')
+      return wx.cloud.callContainer({
         config: { env: config.envId },
         path: requestPath(requestOptions.url),
         method: requestOptions.method || 'GET',
@@ -34,30 +36,23 @@ function createCloudbaseRequest(options) {
         }),
         responseType: requestOptions.responseType,
         timeout: requestOptions.timeout || 15000
-      }).then((response) => {
-        if (!settled) {
-          settled = true
-          resolve({
-            statusCode: response.statusCode,
-            header: response.header || {},
-            data: response.data
-          })
-        }
-      }).catch((error) => {
-        if (!settled) {
-          settled = true
-          reject(new Error(error && error.errMsg
-            ? error.errMsg
-            : 'CloudBase terrain request failed'))
-        }
       })
-    })
+    }).then((response) => {
+      if (cancelled) throw new Error('Terrain request was cancelled')
+      if (requestOptions.responseType === 'arraybuffer') binaryResponseBytes(response.data, requestOptions.maximumResponseBytes)
+      return {statusCode: response.statusCode, header: response.header || {}, data: response.data}
+    }).catch((error) => {
+      if (cancelled) throw new Error('Terrain request was cancelled')
+      if (error && error.code) throw error
+      throw new Error(error && (error.errMsg || error.message) || 'CloudBase terrain request failed')
+    }).finally(() => { settled = true })
     return {
       promise,
       abort() {
         if (!settled) {
-          settled = true
-          rejectRequest(new Error('Terrain request was cancelled'))
+          // callContainer exposes no abort handle here. Keep its producer and
+          // concurrency ownership until the actual native promise completes.
+          cancelled = true
         }
       }
     }

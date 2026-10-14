@@ -1,5 +1,54 @@
 # Terra SDK Architecture
 
+## Bounded terrain ingress and producer ownership (2026-10-14)
+
+Rendering terrain now funds an input lane before renderer/imagery creation. Its
+serial reserve is three times the maximum root record envelope, inside the fixed
+shared resource total; additional concurrent inputs borrow actual shared room.
+For manifest patch dimension D, the encoded bound is (D+1)^2*16+4096 for roots and
+D^2*16+4096 for details, matching independent height queries. D=64 reserves
+215,088 bytes for one rendering input. A cached source retains its cache lease
+and funds two further copies. FIFO waits wake on credit availability; cancellation
+and destruction retain active credit until physical transport/submission exits.
+This is a continuation reserve for encoded ingress, not decoded terrain storage.
+
+Browser transport consumes a readable body into bounded storage, checks actual
+chunks even when Content-Length is absent or understated, and keeps its deadline
+through body completion. Metadata input is limited to 1 MiB. Shared GETs require
+consistent limits; transport, direct ABI and Worker boundaries reject oversized
+binary records before SDK copies. Worker subviews are compacted before structured
+clone, so a tiny view cannot clone its much larger backing buffer. Native record
+submission also checks the encoded envelope before shape validation/decoding.
+Only successful current ABI submissions enter the reusable encoded record cache.
+Browser and Mini Program entries now supply their own transport; the generic
+runtime no longer imports WX request behavior.
+
+Custom request adapters receive maximumResponseBytes and must bound receiving.
+Their promise must settle only after the actual producer exits, including abort;
+TerrainTransport cancels consumers separately and retains the shared GET slot.
+WX/CloudBase adapters wait for the native completion callback/promise and reject
+oversized binary responses before further SDK copies. They cannot presently bound
+the platform's opaque receive buffer or native JSON parsing. Browser network
+chunks, metadata object overhead, decode scratch and the separate 16/32 MiB native
+decoded/reconstructed pools are not a proven global process-memory envelope.
+Wasm executable loading has a separate lifecycle and is not terrain record ingress.
+
+Focused contracts cover streaming overflow/deadlines, funded serial progress,
+shared limits, copy rejection, large-backed subviews, real cancellation receipts,
+failed-decode cache exclusion and destruction during submission. Full gate evidence
+is recorded under viewer_verify_output/record_input_20261014/; focused contracts
+alone do not establish industrial navigation latency or device acceptance.
+
+Full validation completed with an explicit limitation: the formal Web runner
+again timed out at Runtime.evaluate before a terminal report. A subsequent full
+stage-logged/profiled diagnostic passed 278 checks and the standard evidence
+checker; planar passed 26. Native, source/distribution, packaging and desktop
+gates pass with zero compiler warnings. The first Web accounting failure was a
+missing test sum for the 215,088-byte input reserve, now included independently.
+Neither the diagnostic pass nor the input changes establish that the earlier
+intermittent browser stall is fixed. See SDK_RELEASE.md and record_input_20261014
+for the original failure and diagnostic evidence.
+
 ## Reconcile expanded imagery planning after shared refusal (2026-10-14)
 
 The offline fault-network oblique run exposed an idle admission deadlock: four
@@ -61,9 +110,10 @@ allocation; ordinary records still load afterward.
 
 This is one admission boundary, not complete native memory ownership. Decoded
 terrain and reconstructed heights still have separate 16/32 MiB safety pools
-outside shared mesh/imagery accounting. Browser record bodies are still consumed
-via `arrayBuffer()` before runtime size checks, and valid decode scratch/metadata
-are not all credited. Remaining work must bound ingress and fund native outputs
+outside shared mesh/imagery accounting. At this earlier step browser record bodies
+were consumed via `arrayBuffer()` before runtime size checks; the subsequent
+bounded-ingress change above addresses that path. Valid decode scratch/metadata
+are not all credited. Remaining work must fund native outputs
 before production, retaining credits until actual Worker/native release receipts.
 Do not add post-allocation accounting and describe it as an enforced global cap.
 Evidence: `viewer_verify_output/terrain_ingress_20261014/`.

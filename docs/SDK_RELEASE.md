@@ -1,5 +1,48 @@
 # Terra SDK Release Guide
 
+## Terrain input transport contract (2026-10-14)
+
+Platform request adapters now receive required maximumResponseBytes. Binary
+responses are ArrayBuffer or Uint8Array; encoded root/detail limits derive from
+manifest patch dimension. Browser receiving enforces actual streamed bytes and a
+body deadline; metadata is bounded to 1 MiB. A task promise represents actual
+producer completion, including after abort. Shared GET cancellation does not
+refund concurrency or input credit before that completion.
+
+The runtime funds one serial rendering input before imagery and holds additional
+concurrent credit until transport/ABI exit. Rejected or stale submissions are not
+inserted into the encoded cache. Both ABI adapters validate input before copies;
+Worker subviews cannot clone an oversized backing buffer. Mini Program transport
+is owned by its platform entry. Development callers must implement the new request
+contract; no legacy adapter fallback is provided. ABI28/Worker31 are unchanged.
+
+WX/CloudBase callback buffers remain platform allocations outside SDK-enforced
+receiving limits. Native decoded/reconstructed pools and valid decode scratch are
+not all in the shared ledger. This does not complete global memory accounting,
+low-budget complete-group progress, or real-device industrial acceptance. The
+512 KiB package reference stays advisory. Verification and local deployment
+evidence belong under viewer_verify_output/record_input_20261014/.
+
+Validation: CMake and desktop baseline pass (16 baseline and 29 SDK native
+tests), as do source/distribution contracts, reproducible Wasm, planar 26/26,
+release packaging and product-site checks, with zero compiler warnings. The
+first Web attempt stopped because its independent ownership sum omitted the new
+215,088-byte input lane; the checker now includes that workspace. The subsequent
+unmodified browser runner hit the previously observed 20s Runtime.evaluate timeout
+without a terminal report. A full diagnostic replay with stage logging and CPU
+profiling passed all 278 unchanged checks and the standard evidence checker.
+This is not a clean aggregate release pass or a fix for the intermittent stall.
+
+In that diagnostic replay, ordinary flight/oblique/roam image settlement was
+2.031/8.002/2.528s and fault-network settlement 3.048/16.663/2.144s. All six image
+endpoints met 1.25px with zero sampled blanks/missing regions; oblique terrain
+remained capacity-limited. All 24 heap samples were 22,544,384 bytes. Profiling and
+software GL are not real-device latency acceptance. Original failures, CPU trace,
+process observations and cleanup receipts are retained in record_input_20261014.
+The intermittent browser/lifecycle stall remains an open industrial-stability
+item. Core size is 746,329 bytes (advisory), Wasm 311,428 bytes; ABI28/Worker31 stay
+unchanged. Deployment is restricted to the local background service at port 18766.
+
 ## Release Surfaces
 
 Terra SDK `0.1.x` publishes two generated archives:
@@ -61,8 +104,9 @@ and passes with wrong dimensions, a 1024x1024 declaration and a dual record;
 ordinary terrain input still succeeds afterward.
 
 This does not complete global native accounting: decoded records and reconstructed
-heights retain separate 16/32 MiB safety pools, browser body consumption is not yet
-stream-bounded, and valid decode scratch/metadata are not fully credited. Do not
+heights retain separate 16/32 MiB safety pools, and valid decode scratch/metadata
+are not fully credited. Browser body consumption was unbounded at this step and
+is addressed by the later input transport change above. Do not
 claim this fixes the oblique capacity limit or the preceding intermittent browser
 stall. Evidence: `viewer_verify_output/terrain_ingress_20261014/`.
 

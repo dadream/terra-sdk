@@ -6,6 +6,7 @@ const { NativeMeshBudget } = require('../../sdk/js/resources/native_mesh_budget'
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {createPreparedPartitionTask} = require('./prepared_partitions')
 const { textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
+const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
 const BOUNDARY = {
   bytes: 'terra_mesh_replacement_work_bytes', begin: 'terra_begin_mesh_replacement',
   step: 'terra_step_mesh_replacement', get: 'terra_get_mesh_replacement', end: 'terra_end_mesh_replacement'
@@ -517,6 +518,7 @@ class TerraAbi {
       view.setFloat64(pointer + 64, manifest.radius, true)
       requireStatus(this.nativeCall('terra_load_terrain_manifest', this.context, pointer),
         'terra_load_terrain_manifest')
+      this.manifest = manifest
     } finally {
       this.free(pointer)
     }
@@ -980,6 +982,7 @@ class TerraAbi {
     } finally { this.free(pointer) }
   }
   submitHeightQueryRecord(id, kind, key, bytes) {
+    bytes = terrainRecordBytes(this.manifest, kind, bytes)
     const pointer = this.alloc(this.layout.key + bytes.byteLength)
     try {
       const memory = this.module.refreshMemory()
@@ -1083,8 +1086,9 @@ class TerraAbi {
   }
 
   submitRecord(kind, key, bytes) {
-    const keyPointer = this.alloc(this.layout.key)
-    const dataPointer = this.alloc(bytes.byteLength)
+    bytes = terrainRecordBytes(this.manifest, kind, bytes)
+    const keyPointer = this.alloc(this.layout.key + bytes.byteLength)
+    const dataPointer = keyPointer + this.layout.key
     try {
       let memory = this.module.refreshMemory()
       writeKey(memory.dataView, keyPointer, key)
@@ -1092,7 +1096,6 @@ class TerraAbi {
       requireStatus(this.nativeCall('terra_submit_record', this.context, kind,
         keyPointer, dataPointer, bytes.byteLength), 'terra_submit_record')
     } finally {
-      this.free(dataPointer)
       this.free(keyPointer)
     }
   }

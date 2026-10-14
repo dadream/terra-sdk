@@ -39,6 +39,9 @@ const {HeightQueries} = require('../../sdk/js/terrain/height_queries')
 const {GroundDemands} = require('../../sdk/js/terrain/ground_demands')
 const eyeView = require('../../sdk/js/camera/eye_view')
 const {TerrainWalk} = require('../../sdk/js/camera/terrain_walk')
+const {maximumEncodedRecordBytes, isMissingTerrainRecord} = require('../../sdk/js/terrain/terrain_record')
+const {MAXIMUM_METADATA_BYTES} = require('../../sdk/js/transport/response_limits')
+const {TerrainInputBudget} = require('../../sdk/js/terrain/terrain_input_budget')
 
 const STATUS_OK = 0
 const STATUS_BUFFER_TOO_SMALL = 6
@@ -97,43 +100,6 @@ function orderTerrainRequests(requests) {
     .map((item) => item.request)
 }
 
-
-function requestWithWx(options) {
-  invariant(typeof wx !== 'undefined' && typeof wx.request === 'function',
-    'wx.request is unavailable')
-  let request = null
-  let rejectPromise = null
-  let settled = false
-  const promise = new Promise((resolve, reject) => {
-    rejectPromise = reject
-    request = wx.request({
-      url: options.url,
-      method: options.method || 'GET',
-      responseType: options.responseType,
-      timeout: options.timeout || 15000,
-      success(response) {
-        settled = true
-        resolve(response)
-      },
-      fail(error) {
-        settled = true
-        reject(new Error(error && error.errMsg ? error.errMsg : 'wx.request failed'))
-      }
-    })
-  })
-  return {
-    promise,
-    abort() {
-      if (!settled) {
-        settled = true
-        if (request && typeof request.abort === 'function') {
-          request.abort()
-        }
-        rejectPromise(new Error('Terrain request was cancelled'))
-      }
-    }
-  }
-}
 
 function parseJsonResponse(response, operation) {
   invariant(response && response.statusCode >= 200 && response.statusCode < 300,
@@ -300,7 +266,7 @@ class TerraGlobeRuntime {
       : Math.max(this.terrainRefreshBatchMs,
         this.terrainRefreshMaximumDelayMs)
     this.serviceOrigin = this.options.serviceOrigin || ''
-    this.request = this.options.request || requestWithWx
+    this.request = this.options.request
     this.maximumTerrainRequests = Number.isInteger(
       this.options.maximumTerrainRequests)
       ? clamp(this.options.maximumTerrainRequests, 1, 8)
@@ -419,6 +385,7 @@ class TerraGlobeRuntime {
   }
 
   async initialize() {
+    invariant(typeof this.request === 'function', 'Runtime requires a platform request adapter')
     this.workerEnabled = Boolean(this.options.abi ? this.options.abi.isWorker :
       this.options.workerUrl && this.options.createWorker &&
       (this.options.workerFactory || typeof Worker !== 'undefined'))
@@ -427,6 +394,7 @@ class TerraGlobeRuntime {
     const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
     this.budget = this.frameBudget(viewport, {})
     terrainResourceBudget(this.manifest.patchDimension, this.budget, this.options.terrainUpdateBudget)
+    this.terrainInputs = new TerrainInputBudget(this.resourceLedger, this.manifest.patchDimension)
     if (this.manifest.transform === 'cylindrical' && this.groundDemands.options.enabled)
       this.heightQueries.reserveProgress()
     this.canvas.width = this.budget.physicalWidth
@@ -758,7 +726,7 @@ class TerraGlobeRuntime {
     invariant(this.serviceOrigin, 'Terrain service origin is required')
     const url = joinServiceUrl(this.serviceOrigin,
       this.options.manifestPath || '/terra/v1/datasets/globe/manifest')
-    const task = this.request({ url, method: 'GET', timeout: 15000 })
+    const task = this.request({ url, method: 'GET', timeout: 15000, maximumResponseBytes: MAXIMUM_METADATA_BYTES })
     const response = await task.promise
     return parseJsonResponse(response, 'Terrain manifest request')
   }
@@ -2050,31 +2018,7 @@ class TerraGlobeRuntime {
       desired.add(key)
       this.desiredRequests.set(key, request)
       const cached = this.recordCache.get(key)
-      if (cached) {
-        if (this.abi.isWorker) {
-          const owner = this.abi
-          this.scheduler.enqueue(key, () => {
-            const value = this.recordCache.get(key)
-            if (!value) return this.startTerrainRequest(key, request, this.cameraRevision)
-            return {promise: owner.submitRecord(request.kind, request.key, value)
-              .then(() => this.scheduleTerrainRefresh()).catch(error => {
-                if (owner !== this.abi || owner.destroyed) return
-                this.recordCache.delete(key)
-                this.handleTerrainFailure(key, request, this.cameraRevision, error)
-              }), abort() {}}
-          }, terrainRequestPriority(request))
-          return
-        }
-        try {
-          this.abi.submitRecord(request.kind, request.key, cached)
-          this.scheduleRefresh()
-        } catch (error) {
-          this.recordCache.delete(key)
-          this.diagnostic('record_cache_rejected', { key, message: error.message })
-        }
-        return
-      }
-      if (!this.failedRequests.has(key)) {
+      if (cached || !this.failedRequests.has(key)) {
         this.enqueueTerrainRequest(key, request, this.cameraRevision)
       }
     })
@@ -2102,56 +2046,59 @@ class TerraGlobeRuntime {
       : this.manifest.detailEndpoint
     const url = joinServiceUrl(this.serviceOrigin,
       replaceTemplate(endpoint, request.key))
-    let task
-    try {
-      task = this.terrainTransport.request({
-        url,
-        method: 'GET',
-        responseType: 'arraybuffer',
-        timeout: 15000
-      }, terrainRequestPriority(request))
-      invariant(task && task.promise,
-        'Terrain request must return a cancellable promise')
-    } catch (error) {
-      this.handleTerrainFailure(key, request, revision, error)
-      return { promise: Promise.resolve(), abort() {} }
-    }
-    const submitted = task.promise.then(async (response) => {
-      if (this.destroyed) {
+    const maximumBytes = maximumEncodedRecordBytes(this.manifest.patchDimension, request.kind)
+    let cached = this.recordCache.get(key)
+    if (cached && cached.byteLength > maximumBytes) { this.recordCache.delete(key); cached = null }
+    const releaseCached = cached ? this.recordCache.retain(key) : () => {}
+    const waiting = this.terrainInputs.acquire(cached ? 2 * cached.byteLength : 3 * maximumBytes)
+    let task = null, credit = null
+    const current = () => !this.destroyed && !cancelled && owner === this.abi && !owner.destroyed
+    const submitted = waiting.promise.then(async owned => {
+      credit = owned
+      if (!current()) return
+      if (cached) {
+        await owner.submitRecord(request.kind, request.key, cached)
+        if (current()) { this.retries.delete(key); this.scheduleTerrainRefresh() }
         return
       }
+      task = this.terrainTransport.request({url, method: 'GET', responseType: 'arraybuffer',
+        maximumResponseBytes: maximumBytes, timeout: 15000}, terrainRequestPriority(request))
+      const response = await task.promise
+      if (!current()) return
       if (response.statusCode < 200 || response.statusCode >= 300) {
         const error = new Error(
           `Terrain record returned HTTP ${response.statusCode}`)
         error.statusCode = response.statusCode
         if (request.kind === REQUEST_DETAIL && response.statusCode === 404) {
-          try {
-            const data = response.data
-            const body = typeof data === 'string' ? data : (data instanceof ArrayBuffer
-              ? String.fromCharCode(...new Uint8Array(data).subarray(0, 4096)) : data)
-            const problem = typeof body === 'string' ? JSON.parse(body) : body
-            error.noData = problem && problem.error && problem.error.code === 'patch_not_found'
-          } catch (_) { /* Unrecognized responses remain failures. */ }
+          error.noData = isMissingTerrainRecord(response.data)
         }
         throw error
       }
       const bytes = validateRecordPayload(response.data, response.header)
+      if (!this.desiredRequests.has(key)) return
+      await owner.submitRecord(request.kind, request.key, bytes)
+      if (!current()) return
       const reservation = this.recordCache.reserve(key, bytes.byteLength)
       if (reservation) {
         try { reservation.commit(bytes.slice()) } finally { reservation.cancel() }
       }
-      if (!this.desiredRequests.has(key) || owner !== this.abi || owner.destroyed) {
-        return
-      }
-      await this.abi.submitRecord(request.kind, request.key, bytes)
       this.retries.delete(key)
       this.scheduleTerrainRefresh()
     }).catch((error) => {
-      if (!cancelled && owner === this.abi && !owner.destroyed) this.handleTerrainFailure(key, request, revision, error)
+      if (current()) {
+        if (cached) this.recordCache.delete(key)
+        this.handleTerrainFailure(key, request, revision, error)
+      }
+    }).finally(async () => {
+      // A cancelled shared consumer can reject before its physical GET exits.
+      // Its input envelope cannot fund another producer until that receipt.
+      if (task) await task.done
+      releaseCached()
+      if (credit) credit.release()
     })
     // Keep the request slot until decode/submission finishes in the Worker;
     // otherwise fast network completions can queue unbounded record copies.
-    return { promise: submitted, abort() { cancelled = true; task.abort() } }
+    return { promise: submitted, abort() { cancelled = true; waiting.cancel(); if (task) task.abort() } }
   }
 
   handleTerrainFailure(key, request, revision, error) {
@@ -2172,7 +2119,7 @@ class TerraGlobeRuntime {
     const attempt = (this.retries.get(key) || 0) + 1
     this.retries.set(key, attempt)
     const unavailable = error && (error.statusCode === 404 || error.statusCode === 410)
-    if (!unavailable && attempt <= this.maximumTerrainRetries) {
+    if (!unavailable && !(error && error.retryable === false) && attempt <= this.maximumTerrainRetries) {
       const delay = attempt * this.terrainRetryDelayMs
       const timer = setTimeout(() => {
         this.terrainRetryTimers.delete(key)
@@ -2285,7 +2232,8 @@ class TerraGlobeRuntime {
           this.presentedSurface.updateState.modelRevision
       },
       terrain: Object.assign(this.recordCache.stats(), this.scheduler.stats(), {
-        failedRequestCount: this.failedRequests.size
+        failedRequestCount: this.failedRequests.size,
+        input: this.terrainInputs ? this.terrainInputs.stats() : null
       }),
       terrainQueries: this.heightQueries.stats(),
       atmosphere: this.getAtmosphere(),
@@ -2384,6 +2332,7 @@ class TerraGlobeRuntime {
     this.releaseMeshListener()
     this.frameClock.destroy()
     this.scheduler.clear()
+    if (this.terrainInputs) this.terrainInputs.destroy()
     this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
     this.terrainRetryTimers.clear()
     this.recordCache.clear()
@@ -2625,5 +2574,4 @@ module.exports = {
   planarCamera,
   parseJsonResponse,
   terrainRequestPriority,
-  requestWithWx
 }

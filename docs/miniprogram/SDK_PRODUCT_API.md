@@ -1,5 +1,21 @@
 # TerraViewer V1 Product API
 
+## Custom terrain transport
+
+`ViewerCreateOptions.request` accepts a `TerrainRequestOptions` object and returns
+a `TerrainRequestTask`. Options include URL, GET method, optional `arraybuffer`
+response type, timeout and required `maximumResponseBytes`. Binary response data
+must be `ArrayBuffer` or `Uint8Array`. Bound actual bytes while receiving; do not
+trust Content-Length alone. Oversized input is a nonretryable transport error.
+A task's promise must settle after the physical producer exits even after `abort()`;
+SDK consumer cancellation and shared GET ownership are handled separately.
+
+Browser/Mini Program entries supply platform defaults. Browser receiving is
+stream-bounded. WX/CloudBase currently validate binary size at completion before
+SDK copies, and cannot enforce limits on platform-owned receive/JSON buffers.
+Runtime `terrain.input` reports funded/available/minimum bytes and waiting inputs;
+it is part of shared accounting, not a process-memory or native-heap measurement.
+
 `TerraViewer` 是小程序和 Web 共用的轻量地形可视化入口。V1 支持
 Planar/Globe 地形与影像、确定性相机交互、最多 256 个 POI、一条最多
 2048 点的实线路线，以及显式地表高程状态。它不包含 GIS 图层系统、

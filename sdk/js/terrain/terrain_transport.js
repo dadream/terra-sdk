@@ -1,4 +1,5 @@
 const {RequestScheduler, invariant} = require('../core/terra_globe_common')
+const {responseLimit, binaryResponseBytes} = require('../transport/response_limits')
 
 // Reference-counted, URL-keyed terrain GETs. Rendering and independent queries
 // share both the network concurrency cap and the response. Cancelling one owner
@@ -16,9 +17,12 @@ class TerrainTransport {
     invariant(!this.destroyed && options && options.url &&
       (options.method || 'GET') === 'GET' && options.responseType === 'arraybuffer',
     'Terrain transport requires a binary GET')
+    const maximumBytes = responseLimit(options.maximumResponseBytes)
     let entry = this.entries.get(options.url)
+    invariant(!entry || entry.maximumBytes === maximumBytes, 'Shared terrain request has inconsistent byte limits')
     if (!entry) {
-      entry = {key: ++this.serial, url: options.url, consumers: new Set(), task: null, finished: false, priority}
+      entry = {key: ++this.serial, url: options.url, maximumBytes,
+        options: Object.assign({}, options), consumers: new Set(), task: null, finished: false, priority}
       entry.done = new Promise(resolve => { entry.finish = resolve })
       this.entries.set(options.url, entry)
     }
@@ -37,11 +41,15 @@ class TerrainTransport {
     }
     this.scheduler.enqueue(entry.key, () => {
       try {
-        entry.task = this.requestImpl(options)
+        entry.task = this.requestImpl(entry.options)
         invariant(entry.task && entry.task.promise && typeof entry.task.abort === 'function',
           'Terrain producer must support cancellation')
-        return {promise: Promise.resolve(entry.task.promise).then(
-          response => finish(null, response), error => finish(error)), abort: () => entry.task.abort()}
+        return {promise: Promise.resolve(entry.task.promise).then(response => {
+          // Custom/native transports must obey the limit while receiving too.
+          // This boundary prevents an oversized result entering caches/Wasm.
+          binaryResponseBytes(response.data, maximumBytes)
+          finish(null, response)
+        }).catch(error => finish(error)), abort: () => entry.task.abort()}
       } catch (error) { finish(error); return {promise: Promise.resolve(), abort() {}} }
     }, entry.priority)
     const abort = () => {

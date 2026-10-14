@@ -33,7 +33,8 @@ void require_status(terra_status actual, terra_status expected,
 }
 
 void verify_rejected_record(terra_context* context, const terra_request_v1& request,
-                            const std::vector<std::uint8_t>& bytes) {
+                            const std::vector<std::uint8_t>& bytes,
+                            terra_status expected = TERRA_STATUS_DECODE_ERROR) {
   terra_stats_v1 before{};
   before.struct_size = sizeof(before);
   require_status(terra_get_stats(context, &before), TERRA_STATUS_OK, "read record rejection baseline");
@@ -47,7 +48,7 @@ void verify_rejected_record(terra_context* context, const terra_request_v1& requ
                                           bytes.data(), bytes.size());
   measuring = false;
   const auto largest = largest_allocation;
-  require_status(status, TERRA_STATUS_DECODE_ERROR, "reject malformed terrain shape");
+  require_status(status, expected, "reject malformed terrain input");
   require(largest < 1024U, "rejected terrain shape allocated decoded payload before validation");
   terra_stats_v1 after{};
   after.struct_size = sizeof(after);
@@ -388,6 +389,10 @@ int main(int argc, char** argv) {
     auto dual_record = root_record;
     dual_record.insert(dual_record.end(), root_record.begin() + 4U, root_record.end());
     verify_rejected_record(context, *root0, dual_record);
+    verify_rejected_record(context, *root0,
+        std::vector<std::uint8_t>(65U * 65U * 16U + 4097U), TERRA_STATUS_RESOURCE_LIMIT);
+    verify_rejected_record(context, *root0_detail,
+        std::vector<std::uint8_t>(64U * 64U * 16U + 4097U), TERRA_STATUS_RESOURCE_LIMIT);
     require_status(terra_submit_record(
                        context, TERRA_REQUEST_ROOT, &root0->key,
                        root_record.data(), root_record.size()),

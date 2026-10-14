@@ -1,5 +1,27 @@
 # Terra WebAssembly SDK v1
 
+## Terrain transport and encoded input ownership
+
+The platform entry supplies the request adapter. Custom adapters receive
+`{url, method: 'GET', responseType, timeout, maximumResponseBytes}` and return
+`{promise, abort}`. Binary responses must contain an `ArrayBuffer` or `Uint8Array`.
+The promise must settle only when the underlying producer actually exits,
+including cancellation; consumer cancellation is managed separately by the SDK.
+Enforce the byte limit during receiving, not solely from Content-Length. Browser
+transport provides this contract with a bounded readable-body consumer. Native
+WX/CloudBase adapters reject oversized results before further copies but cannot
+currently bound their platforms' opaque receive buffers.
+
+Root/detail encoded envelopes are `(D+1)^2*16+4096` / `D^2*16+4096`, where D is the
+manifest patch dimension; metadata input is at most 1 MiB. Rendering reserves
+one three-copy root input lane in the shared resource ledger before imagery starts.
+Further concurrency requires real credit. Cached data keeps its cache lease and
+funds two copies. Transport/submission completion returns the credit; destroying
+or cancelling the consumer alone does not. Worker and direct ABI validate input
+before copying, and native submission checks the same encoded envelope. Only
+successful current submissions populate the encoded cache. These limits do not
+unify the separate native decoded/reconstructed pools or bound process RSS.
+
 ## Purpose
 
 The v1 package exposes the platform-neutral Terra core, CBDAM decoder, camera,

@@ -2,6 +2,7 @@ const {finiteNumber, invariant, patchKeyString, joinServiceUrl, replaceTemplate,
   validateRecordPayload} = require('../core/terra_globe_common')
 const {HeightRegions} = require('./height_regions')
 const {ResourceWorkspace} = require('../resources/resource_workspace')
+const {maximumEncodedRecordBytes, isMissingTerrainRecord} = require('./terrain_record')
 
 const error = (code, message) => Object.assign(new Error(message), {code})
 const reasonNames = [[1, 'no-data'], [2, 'request-failed'], [4, 'source-level'],
@@ -9,7 +10,7 @@ const reasonNames = [[1, 'no-data'], [2, 'request-failed'], [4, 'source-level'],
 
 const defaultQueryBytes = manifest => Math.max(2 * 1024 * 1024, manifest.patchDimension ** 2 * 128)
 function queryFootprint(manifest, maximumBytes) {
-  const n = manifest.patchDimension + 1, ingressBytes = n * n * 16 + 4096
+  const n = manifest.patchDimension + 1, ingressBytes = maximumEncodedRecordBytes(manifest.patchDimension, 1)
   // Two host responses, Worker clones, Native encoded buffers and region
   // export. The same quote funds both a default progress reserve and each job.
   const regionBytes = n * (n + 1) / 2 * 4 + 104
@@ -268,7 +269,8 @@ class HeightQueries {
     }
     for (let attempt = 0; ; ++attempt) {
       this.check(job)
-      const task = runtime.terrainTransport.request({url, method: 'GET', responseType: 'arraybuffer', timeout: 15000},
+      const task = runtime.terrainTransport.request({url, method: 'GET', responseType: 'arraybuffer', timeout: 15000,
+        maximumResponseBytes: maximumEncodedRecordBytes(job.manifest.patchDimension, request.kind)},
         request.kind === 1 ? 0x7fffffff : 0x50000000)
       job.tasks.add(task); job.producers.add(task.done)
       task.done.then(() => job.producers.delete(task.done))
@@ -276,15 +278,7 @@ class HeightQueries {
         const response = await task.promise
         this.check(job)
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          let noData = false
-          if (response.statusCode === 404) {
-            try {
-              const data = response.data
-              const body = typeof data === 'string' ? JSON.parse(data) : data instanceof ArrayBuffer
-                ? JSON.parse(String.fromCharCode(...new Uint8Array(data).subarray(0, 4096))) : data
-              noData = body && body.error && body.error.code === 'patch_not_found'
-            } catch (_) { /* A generic 404 is a service failure, not an empty dataset. */ }
-          }
+          const noData = response.statusCode === 404 && isMissingTerrainRecord(response.data)
           if (noData) {
             this.absences.add(url)
             if (this.absences.size > 1024) this.absences.delete(this.absences.values().next().value)
@@ -302,7 +296,7 @@ class HeightQueries {
         this.check(job)
         if (cause.status === 5) throw error('terrain_query_capacity', cause.message)
         if (cause.status === 4) throw cause
-        if (attempt >= runtime.maximumTerrainRetries || cause.statusCode === 404 || cause.statusCode === 410) {
+        if (cause.retryable === false || attempt >= runtime.maximumTerrainRetries || cause.statusCode === 404 || cause.statusCode === 410) {
           await job.abi.heightQueryUnavailable(job.id, request.kind, request.key, true); return
         }
         await this.yield(job, (attempt + 1) * runtime.terrainRetryDelayMs)

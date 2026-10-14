@@ -18,7 +18,7 @@ class TestAbortController {
   }
   abort() { this.signal.aborted = true; this.listeners.forEach(callback => callback()) }
 }
-const options = url => ({url, method: 'GET', responseType: 'arraybuffer'})
+const options = url => ({url, method: 'GET', responseType: 'arraybuffer', maximumResponseBytes: 71696})
 const response = () => {
   const bytes = new Uint8Array([1, 2, 3, 4])
   return {statusCode: 200, data: bytes.buffer, header: {'content-length': '4',
@@ -118,6 +118,7 @@ function fixture() {
 }
 
 async function main() {
+  await require('./terrain_input_contract')()
   await sharedTransport()
 
   // A default navigation query keeps a funded serial path even when pinned
@@ -256,7 +257,7 @@ async function main() {
     const first = absent.queries.query(0, 0)
     for (let i = 0; i < 3; ++i) {
       for (let spin = 0; spin < 50 && absent.started.length <= i; ++spin) await tick()
-      absent.started[i].resolve({statusCode: 404, data: {error: {code: 'patch_not_found'}}})
+      absent.started[i].resolve({statusCode: 404, data: new Uint8Array(Buffer.from(JSON.stringify({error: {code: 'patch_not_found'}}))).buffer})
     }
     await first
     await absent.queries.query(0, 0)
@@ -266,7 +267,7 @@ async function main() {
     const next = absent.queries.query(0, 0)
     for (let i = 3; i < 6; ++i) {
       for (let spin = 0; spin < 50 && absent.started.length <= i; ++spin) await tick()
-      absent.started[i].resolve({statusCode: 404, data: {error: {code: 'patch_not_found'}}})
+      absent.started[i].resolve({statusCode: 404, data: new Uint8Array(Buffer.from(JSON.stringify({error: {code: 'patch_not_found'}}))).buffer})
     }
     await next
     assert.strictEqual(absent.started.length, 6)

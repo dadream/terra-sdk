@@ -40,7 +40,7 @@ async function main() {
   })
   const task = request({
     url: 'https://cloudbase.invalid/terra/v1/datasets/globe/manifest',
-    responseType: 'arraybuffer'
+    responseType: 'arraybuffer', maximumResponseBytes: 71696
   })
   const response = await task.promise
   assert.strictEqual(response.statusCode, 200)
@@ -56,10 +56,12 @@ async function main() {
   global.wx.cloud.callContainer = () => new Promise((resolve, reject) => {
     rejectCall = reject
   })
-  const cancelled = request({ url: '/terra/v1/cancel' })
+  const cancelled = request({ url: '/terra/v1/cancel', maximumResponseBytes: 1024 })
+  await Promise.resolve()
   cancelled.abort()
-  await assert.rejects(cancelled.promise, /cancelled/)
+  const rejected = assert.rejects(cancelled.promise, /cancelled/)
   rejectCall(new Error('late failure'))
+  await rejected
 
   delete global.wx
   console.log('Mini Program CloudBase transport tests passed.')

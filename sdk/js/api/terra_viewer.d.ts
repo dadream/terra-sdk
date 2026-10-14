@@ -218,6 +218,24 @@ export interface CameraTerrainState {
   front: GroundDemandPoint | null
 }
 
+export interface TerrainRequestOptions {
+  url: string
+  method: 'GET'
+  responseType?: 'arraybuffer'
+  timeout: number
+  /** Maximum decoded HTTP body bytes. Enforce while receiving; Content-Length
+   * alone is insufficient. SDK verification after receipt cannot bound a
+   * custom transport's own buffers. */
+  maximumResponseBytes: number
+}
+
+export interface TerrainRequestTask {
+  /** Settle only after the physical producer exits, including after abort.
+   * The SDK separately cancels individual consumers of a shared GET. */
+  promise: Promise<{statusCode: number; data: unknown; header?: Record<string, string>}>
+  abort(): void
+}
+
 export interface ViewerCreateOptions {
   canvas: unknown
   mode: ViewerMode
@@ -261,6 +279,7 @@ export interface ViewerCreateOptions {
   maximumPartitionBytes?: number
   serviceOrigin?: string
   manifestPath?: string
+  request?(options: TerrainRequestOptions): TerrainRequestTask
   textureId?: string
   onState?(state: object): void
   onDiagnostic?(kind: string, detail: object): void

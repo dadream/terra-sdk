@@ -427,7 +427,7 @@ async function main() {
     assert.strictEqual(configuration.createWorker,
       entry === viewerModule ? TerrainWorkerClient.create : undefined)
     assert.strictEqual(configuration.request, entry === viewerModule
-      ? require('../../adapters/browser/browser_request').browserRequest : undefined)
+      ? require('../../adapters/browser/browser_request').browserRequest : require('../../adapters/miniprogram/wx_request').requestWithWx)
     assert.strictEqual(configuration.maximumTerrainMeshBytes, 12*1024*1024)
     assert.strictEqual(configuration.maximumPartitionBytes, 10*1024*1024)
     viewer.destroy()
@@ -439,6 +439,12 @@ async function main() {
       return new FakePlanarRuntime()
     }})
   custom.destroy()
+  const miniDefault = await mini.TerraViewer.create({mode: 'planar', request: null,
+    createRuntime: async options => {
+      assert.strictEqual(options.request, require('../../adapters/miniprogram/wx_request').requestWithWx)
+      return new FakePlanarRuntime()
+    }})
+  miniDefault.destroy()
   await testResidentQueries()
   testProjectionHelpers()
   testPoisRouteAndSurface()

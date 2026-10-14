@@ -1066,6 +1066,9 @@
     const {state, framebuffer} = snapshot
     const memory = state.resourceMemory, resources = state.renderer
     const accounted = state.terrain.bytes + state.terrain.reservedBytes +
+      // The rendering input workspace reports both active loans and free
+      // serial credit; neither is part of the encoded record cache.
+      state.terrain.input.reservedBytes +
       // Active loans plus unused protected credit are disjoint, including
       // a retiring old-source query while the replacement owns a new reserve.
       state.terrainQueries.ownedBytes + state.terrainQueries.progressAvailableBytes +

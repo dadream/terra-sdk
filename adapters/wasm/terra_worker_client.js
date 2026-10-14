@@ -1,4 +1,5 @@
 const common = require('../../sdk/js/core/terra_globe_common')
+const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {MeshCopyPlan} = require('../../sdk/js/resources/mesh_coordinates')
@@ -164,7 +165,12 @@ class TerrainWorkerClient {
   setGlobeTarget(longitudeDegrees, latitudeDegrees) { this.target = { longitudeDegrees, latitudeDegrees }; this.notifyView() }
   setPlanarTarget(x, y) { this.target = { x, y }; this.notifyView() }
   setPlanarLevel(level) { this.command('setPlanarLevel', level) }
-  submitRecord(kind, key, bytes) { return this.call('submitRecord', kind, key, bytes) }
+  recordBytes(kind, bytes) {
+    bytes = terrainRecordBytes(this.manifest, kind, bytes)
+    // Structured clone includes the backing buffer, not only the visible view.
+    return bytes.byteOffset || bytes.byteLength !== bytes.buffer.byteLength ? bytes.slice() : bytes
+  }
+  submitRecord(kind, key, bytes) { return this.call('submitRecord', kind, key, this.recordBytes(kind, bytes)) }
   noDataRecord(key) { return this.call('noDataRecord', key) }
   failRecord(kind, key) { this.command('failRecord', kind, key) }
   retryRecord(kind, key) { this.command('retryRecord', kind, key) }
@@ -172,7 +178,7 @@ class TerrainWorkerClient {
   sampleTerrain(u, v) { return this.call('sampleTerrain', u, v) }
   beginHeightQuery(options) { return this.call('beginHeightQuery', options) }
   stepHeightQuery(id, maximumWork) { return this.call('stepHeightQuery', id, maximumWork) }
-  submitHeightQueryRecord(id, kind, key, bytes) { return this.call('submitHeightQueryRecord', id, kind, key, bytes) }
+  submitHeightQueryRecord(id, kind, key, bytes) { return this.call('submitHeightQueryRecord', id, kind, key, this.recordBytes(kind, bytes)) }
   heightQueryUnavailable(id, kind, key, failed) { return this.call('heightQueryUnavailable', id, kind, key, failed) }
   endHeightQuery(id) { return this.call('endHeightQuery', id) }
   getHeightQueryRegion(id, maximumValues) { return this.call('getHeightQueryRegion', id, maximumValues) }
