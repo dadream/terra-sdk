@@ -2511,6 +2511,23 @@ std::uint32_t terra_imagery_reference_work_bytes(const terra_context* context, s
       session->controller.reference_work_bytes(), UINT32_MAX)) : UINT32_MAX;
 }
 
+terra_status terra_reclaim_imagery_references(terra_context* context, std::uint32_t needed,
+    std::uint32_t maximum_visits, std::uint32_t restart,
+    std::uint32_t* released_bytes, std::uint32_t* pending) {
+  if (!context || !needed || !maximum_visits || maximum_visits > 64U || restart > 1U || !released_bytes || !pending)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery reference reclamation");
+  std::size_t released = 0U, visits = 0U;
+  bool more = false;
+  for (auto& session : context->imagery_sessions) if (session && session->controller.reference_allocated_bytes()) {
+    const auto progress = session->controller.reclaim_references(
+        needed > released ? needed - released : 0U, maximum_visits - visits, restart != 0U);
+    released += progress.released_bytes; visits += progress.visited; more = more || progress.pending;
+  }
+  *released_bytes = static_cast<std::uint32_t>(std::min<std::size_t>(released, UINT32_MAX));
+  *pending = more ? 1U : 0U;
+  return succeed(context);
+}
+
 terra_status terra_open_imagery(terra_context* context, std::uint32_t* session_id) {
   if (!context || !session_id) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery session output");
   if (!context->manifest_loaded) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery requires a manifest");

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 37U
+#define TERRA_C_API_VERSION 38U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -643,6 +643,15 @@ uint32_t terra_imagery_input_payload_bytes(const terra_context* context);
  * work bytes, obtain credit, then continue. Other tree metadata is separate. */
 uint32_t terra_imagery_reference_payload_bytes(const terra_context* context);
 uint32_t terra_imagery_reference_work_bytes(const terra_context* context, uint32_t session_id);
+/* Reclaim consumed/stale index caches, never current or queued child inputs.
+ * At most 64 reference/node visits per call across all sessions. Restart begins
+ * a new scan; intervening planning also restarts it safely. Pending means that
+ * another slice may reclaim more. Released is an actual destruction receipt.
+ * Expanded parents reuse measured children. Terminal leaves cannot refine under
+ * this revision's budget; a new revision replaces input before reading indices.
+ * Output identity, regional error and spatial selection are unchanged. */
+terra_status terra_reclaim_imagery_references(terra_context* context, uint32_t needed_bytes,
+    uint32_t maximum_visits, uint32_t restart, uint32_t* released_bytes, uint32_t* pending);
 /* One displayed cut and one speculative candidate may plan independently.
  * Sessions own persistent trees, input normalization, admission history and
  * output. They share coordinate rules, not mutable planner state. Open requires

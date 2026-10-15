@@ -22,6 +22,7 @@ class TerrainWorkerClient {
     this.lastMemoryBytes = 0
     this.viewRevision = 0
     this.nativeRevision = 0
+    this.imageryReferenceRevision = 0
     this.measurementReceiver = new MeasurementReceiver()
     this.generation = nextGeneration++
     worker.onmessage = event => this.receive(event.data)
@@ -77,11 +78,13 @@ class TerrainWorkerClient {
         !Number.isSafeInteger(message.recordBytes) || message.recordBytes < 0 ||
         !Number.isSafeInteger(message.heightBytes) || message.heightBytes < 0 ||
         !Number.isSafeInteger(message.imageryBytes) || message.imageryBytes < 0 ||
+        !Number.isSafeInteger(message.imageryReferenceRevision) || message.imageryReferenceRevision < this.imageryReferenceRevision ||
         !Number.isSafeInteger(message.imageryReferenceBytes) || message.imageryReferenceBytes < 0 ||
         !Number.isSafeInteger(message.imageryInputBytes) || message.imageryInputBytes < 0) {
       this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
     }
     this.nativeRevision = message.nativeRevision
+    this.imageryReferenceRevision = message.imageryReferenceRevision
     if (this.nativeBudget) {
       try { this.nativeBudget.observe(message.nativeBytes) }
       catch (error) { this.crash(error); return }
@@ -227,6 +230,12 @@ class TerrainWorkerClient {
   }
   memoryBytes() { return this.lastMemoryBytes }
   imageryPayloadBytes() { return this.nativeImageryBytes || 0 }
+  reclaimImageryReferences(needed) {
+    return require('../../sdk/js/resources/imagery_reference_reclamation').reclaimImageryReferences(this, needed,
+      (bytes, restart) => this.send({type:'trim-imagery-references', needed:bytes, restart}),
+      () => new Promise(resolve => setTimeout(resolve, 0)))
+  }
+
   imageryReferencePayloadBytes() { return this.nativeImageryReferenceBytes || 0 }
 
   imageryInputPayloadBytes() { return this.nativeImageryInputBytes || 0 }
@@ -389,7 +398,11 @@ class TerrainWorkerClient {
     if (!this.imageryReferenceBudget || this.imageryReferenceBudget.ledger !== ledger) {
       common.invariant(!this.imageryReferenceBudget || !this.imageryReferenceBudget.credits.size,
         'Imagery reference ledger cannot change during production')
-      const next = new NativePayloadBudget(ledger, 'imagery-reference-native', this.imageryReferencePayloadBytes())
+      const next = new NativePayloadBudget(ledger, 'imagery-reference-native', this.imageryReferencePayloadBytes(), {
+        revision: () => this.imageryReferenceRevision,
+        trim: needed => this.reclaimImageryReferences(needed),
+        failed: error => { if (!this.destroyed && this.options.onError) this.options.onError(error) }
+      })
       if (this.imageryReferenceBudget) this.imageryReferenceBudget.close()
       this.imageryReferenceBudget = next
     }

@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v36', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v37', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./height_credit_contract')(oracle, manifest, false)
     await require('./height_credit_contract')(client, manifest, true)
@@ -144,6 +144,13 @@ async function main() {
     assert(client.imageryPayloadBytes() > 0, 'Real Worker omitted native imagery residency')
     assert.strictEqual(client.imageryReferenceBudget.actual, client.imageryReferencePayloadBytes())
     assert.strictEqual(client.imageryReferenceBudget.credits.size, 0)
+    const referenceBytes = client.imageryReferencePayloadBytes()
+    assert(referenceBytes > 0, 'Worker reclamation fixture has no index cache')
+    const referenceReleased = await client.reclaimImageryReferences(referenceBytes)
+    assert(referenceReleased > 0 && referenceReleased <= referenceBytes)
+    assert.strictEqual(client.imageryReferenceBudget.actual,referenceBytes - referenceReleased)
+    assert.deepStrictEqual((await planFrame(packet.frame.sequence, imagery)).imageryPlan.draws,
+      initialPlan.imageryPlan.draws, 'Worker reclamation changed a published imagery cut')
     assert(client.imageryInputBudget.actual > 0 && !client.imageryInputBudget.credits.size,
       'Real Worker did not settle funded input ownership')
     assert(initialPlan.measurementHistory && initialPlan.measurementHistory.views <= 3)

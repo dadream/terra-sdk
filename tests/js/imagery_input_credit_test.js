@@ -23,11 +23,14 @@ module.exports = async function () {
     let client, grant, finishTermination, granted = 0, cancelled = 0
     const receive = (id, value, bytes, progress = false) => client.receive({id, value, progress,
       nativeRevision:0,nativeBytes:0,recordBytes:0,heightBytes:0,
-      imageryBytes:bytes+50,imageryReferenceBytes:reference ? bytes : 0, imageryInputBytes:reference ? 0 : bytes})
+      imageryBytes:bytes+50,imageryReferenceRevision:0, imageryReferenceBytes:reference ? bytes : 0, imageryInputBytes:reference ? 0 : bytes})
     const worker = {
       terminate: () => outcome === 'terminate' ? new Promise(resolve => {finishTermination=resolve}) : undefined,
       postMessage(message) {
         if (message.type === 'cancel-imagery') {++cancelled;return}
+        if (message.type === 'trim-imagery-references') {
+          queueMicrotask(() => receive(message.id,{releasedBytes:0,pending:false},100)); return
+        }
         assert.strictEqual(message.type,'imagery')
         if (!message[grantKey]) {
           queueMicrotask(() => receive(message.id,{pending:true,[workKey]:{id:1,bytes:400}},100))
@@ -77,6 +80,22 @@ module.exports = async function () {
     }
     assert.strictEqual(ledger.bytes,0)
   }
+  const {reclaimImageryReferences} = require('../../sdk/js/resources/imagery_reference_reclamation')
+  const producer = {imageryReferenceRevision:3}
+  let slices = 0, yields = 0
+  assert.strictEqual(await reclaimImageryReferences(producer,30,async (needed,restart) => {
+    assert.strictEqual(restart,slices === 0)
+    ++slices
+    return {releasedBytes:10,pending:true}
+  },async () => {++yields}),30)
+  assert.strictEqual(slices,3); assert.strictEqual(yields,2)
+  slices = 0
+  assert.strictEqual(await reclaimImageryReferences(producer,30,async () => {
+    ++slices; ++producer.imageryReferenceRevision
+    return {releasedBytes:5,pending:true}
+  },async () => {throw new Error('A changed planning epoch restarted reclamation indefinitely')}),5)
+  assert.strictEqual(slices,1)
+  assert.strictEqual(producer.imageryReferenceReclamation.interrupted,1)
   const {TerraGlobeRuntime} = require('../../adapters/wasm/terra_globe_runtime')
   const runtime = Object.create(TerraGlobeRuntime.prototype), ledger = new ResourceLedger(1000)
   let attempts = 0, scheduled = 0

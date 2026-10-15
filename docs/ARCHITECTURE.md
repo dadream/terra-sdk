@@ -1,5 +1,31 @@
 # Terra SDK Architecture
 
+## Consumed imagery index caches (ABI38 / Worker37)
+
+Region-index storage now participates in shared-ledger reclamation. Only stale
+indices or indices no longer needed by the current planning revision may retire.
+Parents whose children are measured reuse those children. Terminal leaves cannot
+refine under the revision's fixed error/level budget, including restore
+hysteresis. Every unmeasured refinement frontier remains pinned, whether active
+or queued. A new input revision replaces its references before using them.
+
+Reclamation preserves topology, surface membership, error estimates and the
+published cut. It does not reconstruct indices or add repeated refinement work.
+A separate cursor visits at most 64 nodes/references per native slice, without
+allocating replacement caches. Planning mutations invalidate that cursor before
+changing its map; empty admission notifications do not rewind it.
+
+Both direct Wasm and Worker ledgers register this native owner. Worker trim
+messages use the control lane and return actual released bytes and ownership.
+An eligibility revision suppresses unchanged no-op scans; planning changes end
+an ongoing scan instead of restarting it indefinitely. Insufficient reclaimable
+space remains a real capacity refusal, not permission to evict pending inputs.
+
+This does not budget all native or JavaScript metadata. Full successor geometry/
+imagery admission and industrial latency remain open. Allocator work itself is
+not preemptible; visit limits are not a universal wall-clock bound. Package
+512 KiB remains advisory and runtime limits are unchanged.
+
 ## Native imagery reference ownership (ABI37 / Worker36)
 
 Child-node region-index vectors now acquire shared resource credit before

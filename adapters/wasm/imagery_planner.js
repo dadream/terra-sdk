@@ -29,7 +29,12 @@ class ImageryPlanner {
   call(name, ...args) {
     this.assertOpen()
     try { requireStatus(this.abi.module.call(name, this.abi.context, this.id, ...args), name) }
-    finally { this.abi.observeImageryInput() }
+    finally {
+      if (['terra_step_imagery', 'terra_commit_imagery_input', 'terra_reset_imagery',
+        'terra_close_imagery'].includes(name) || name === 'terra_accept_imagery' && args[1] > 0)
+        ++this.abi.imageryReferenceRevision
+      this.abi.observeImageryInput()
+    }
   }
 
   cancelTasks() { for (const task of Array.from(this.tasks)) task.cancel() }
@@ -312,7 +317,7 @@ class ImageryPlanner {
         view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
         view.setFloat64(offset + 24, 0, true)
       })
-      requireStatus(this.abi.module.call('terra_accept_imagery', this.abi.context, this.id, pointer, tiles.length, epoch), 'terra_accept_imagery')
+      this.call('terra_accept_imagery', pointer, tiles.length, epoch)
     } finally { if (pointer) this.abi.free(pointer) }
   }
 

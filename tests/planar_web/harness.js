@@ -135,7 +135,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 37,
+    check('wasm_abi', module.exports.terra_abi_version() === 38,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,

@@ -1,5 +1,24 @@
 # Terra WebAssembly SDK v1
 
+## Reclaimable imagery indices (ABI38 / Worker37)
+
+`terra_reclaim_imagery_references(context, needed_bytes, maximum_visits, restart,
+released_bytes, pending)` scans across both sessions, with a maximum of 64
+reference/node visits per call. It frees only stale or consumed index caches;
+active and queued refinement inputs remain pinned. Returned released bytes describe actual
+destruction. Pending permits another slice; intervening planning safely resets
+the scan. Measured children remain reusable; reclamation does not repeat pending work.
+
+Worker37 adds a control-lane `trim-imagery-references` message and mandatory
+monotonic `imageryReferenceRevision` ownership replies. Reclamation does not
+advance that revision; planning and nonempty admission updates do. Empty
+admission notifications preserve the scan cursor and revision. The shared ledger can
+therefore suppress unchanged no-op scans and retry after new eligibility.
+Runtime `imageryReferenceReclamation` reports scans, slices, released bytes and
+passes interrupted by planning changes. Existing index production grants still
+apply after eviction. Native C/C++ callers explicitly invoke reclamation;
+attached Web/Worker ledgers request it on pressure.
+
 ## Region-index production grants (ABI 37 / Worker 36)
 
 `terra_step_imagery` takes `maximum_reference_work_bytes` before its completion

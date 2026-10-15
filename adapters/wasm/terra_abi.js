@@ -83,6 +83,7 @@ function readDraw(view, offset) {
 class TerraAbi {
   constructor(module) {
     this.nativeRevision = 0
+    this.imageryReferenceRevision = 0
     this.imageryPlanners = new Set()
     invariant(module && module.exports, 'Terra Wasm module is required')
     this.module = module
@@ -178,6 +179,22 @@ class TerraAbi {
     return this.context ? this.module.call('terra_imagery_reference_payload_bytes', this.context) >>> 0 : 0
   }
 
+  reclaimImageryReferenceSlice(needed, restart) {
+    const pointer = this.alloc(8)
+    try {
+      requireStatus(this.module.call('terra_reclaim_imagery_references', this.context,
+        needed, 64, restart ? 1 : 0, pointer, pointer + 4), 'terra_reclaim_imagery_references')
+      const view = this.module.refreshMemory().dataView
+      return {releasedBytes:view.getUint32(pointer,true), pending:view.getUint32(pointer + 4,true) !== 0}
+    } finally { this.free(pointer); this.observeImageryInput() }
+  }
+
+  reclaimImageryReferences(needed) {
+    return require('../../sdk/js/resources/imagery_reference_reclamation').reclaimImageryReferences(this, needed,
+      (bytes, restart) => this.reclaimImageryReferenceSlice(bytes, restart),
+      () => new Promise(resolve => setTimeout(resolve, 0)))
+  }
+
   beginImageryReferences(bytes) {
     const budget = this.imageryReferenceBudget, preferred = Math.max(bytes, 65536)
     if (!budget) return {bytes:preferred, release() {}}
@@ -205,7 +222,7 @@ class TerraAbi {
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
-    const functions = ['terra_imagery_reference_payload_bytes', 'terra_imagery_reference_work_bytes', 'terra_stage_imagery_input', 'terra_append_imagery_surface', 'terra_append_imagery_regions', 'terra_append_imagery_hull', 'terra_commit_imagery_input', 'terra_cancel_imagery_input', 'terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_imagery_input_payload_bytes', 'terra_imagery_input_work_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
+    const functions = ['terra_reclaim_imagery_references', 'terra_imagery_reference_payload_bytes', 'terra_imagery_reference_work_bytes', 'terra_stage_imagery_input', 'terra_append_imagery_surface', 'terra_append_imagery_regions', 'terra_append_imagery_hull', 'terra_commit_imagery_input', 'terra_cancel_imagery_input', 'terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_imagery_input_payload_bytes', 'terra_imagery_input_work_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
       'terra_step_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
@@ -231,7 +248,10 @@ class TerraAbi {
     if (!this.imageryReferenceBudget || this.imageryReferenceBudget.ledger !== ledger) {
       invariant(!this.imageryReferenceBudget || !this.imageryReferenceBudget.credits.size,
         'Imagery reference ledger cannot change during production')
-      const next = new NativePayloadBudget(ledger, 'imagery-reference-native', this.imageryReferencePayloadBytes())
+      const next = new NativePayloadBudget(ledger, 'imagery-reference-native', this.imageryReferencePayloadBytes(), {
+        revision: () => this.imageryReferenceRevision,
+        trim: needed => this.reclaimImageryReferences(needed)
+      })
       if (this.imageryReferenceBudget) this.imageryReferenceBudget.close()
       this.imageryReferenceBudget = next
     }

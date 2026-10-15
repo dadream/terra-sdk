@@ -152,6 +152,11 @@ class TerrainWorkerHost {
       this.abi.discardTerrainWork(); this.pendingTerrain = null; this.terrainEpoch.clear()
       return true
     }
+    if (message.type === 'trim-imagery-references') {
+      common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0 &&
+        typeof message.restart === 'boolean', 'Imagery reference trim requires a byte deficit')
+      return this.abi.reclaimImageryReferenceSlice(message.needed, message.restart)
+    }
     if (message.type === 'trim-heights') {
       common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0,
         'Height cache trim requires a byte deficit')
@@ -804,6 +809,7 @@ function install(scope, options) {
   const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
   const heightBytes = () => host.abi && !host.destroyed ? host.abi.heightPayloadBytes() : 0
   const imageryBytes = () => host.abi && !host.destroyed ? host.abi.imageryPayloadBytes() : 0
+  const imageryReferenceRevision = () => host.abi ? host.abi.imageryReferenceRevision || 0 : 0
   const imageryReferenceBytes = () => host.abi && !host.destroyed ? host.abi.imageryReferencePayloadBytes() : 0
   const imageryInputBytes = () => host.abi && !host.destroyed ? host.abi.imageryInputPayloadBytes() : 0
   const recordBytes = () => host.abi && !host.destroyed ? host.abi.recordPayloadBytes() : 0
@@ -817,7 +823,7 @@ function install(scope, options) {
         host.clearPlanning()
         measurementSender.clear()
         scope.postMessage({type: 'native-ownership', measurementReset: true,
-          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes()})
+          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision()})
         return
       }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
@@ -850,7 +856,7 @@ function install(scope, options) {
         ? measurementSender.prepare(value.measurements, host.frames.resources.keys()) : null
       if (transmission) value = Object.assign({}, value, {measurements: transmission.packet})
       scope.postMessage({ id: message.id, value, progress, measurementReset,
-        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes() }, transferList(value))
+        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision() }, transferList(value))
       if (transmission) transmission.commit()
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
@@ -860,9 +866,9 @@ function install(scope, options) {
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
-        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes() }
+        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision() }
         : { id: message.id, measurementReset, error: common.redactSensitiveText(error.message || String(error)),
-          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes() })
+          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision() })
     }
   }
   const drainControls = async () => {
@@ -934,7 +940,7 @@ function install(scope, options) {
       host.observeView(message)
       return
     }
-    const control = ['retain', 'present', 'discard', 'discard-plan', 'terrain-cancel', 'trim-heights'].includes(message.type) ||
+    const control = ['retain', 'present', 'discard', 'discard-plan', 'terrain-cancel', 'trim-heights', 'trim-imagery-references'].includes(message.type) ||
       message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere',
         'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery'].includes(message.method)
     ;(control ? controls : work).push(message)

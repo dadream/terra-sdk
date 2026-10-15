@@ -190,6 +190,9 @@ struct imagery_controller::implementation {
   };
   memory_map<memory_string, node> nodes;
   memory_map<memory_string, node>::iterator retiring_references;
+  memory_map<memory_string, node>::iterator reclaiming_node;
+  std::size_t reclaiming_reference = 0U;
+  bool reclaiming = false;
   memory_set<memory_string> previous_splits;
   std::uint64_t revision = 0U;
   std::vector<imagery_surface> surfaces;
@@ -361,6 +364,37 @@ struct imagery_controller::implementation {
     return result;
   }
 
+  imagery_reclaim_progress reclaim_references(std::size_t needed, std::size_t visits, bool restart) {
+    imagery_reclaim_progress result;
+    if (!needed) return result;
+    if (restart || !reclaiming) {
+      reclaiming_node = nodes.begin(); reclaiming_reference = 0U; reclaiming = true;
+    }
+    while (reclaiming_node != nodes.end() && result.visited < visits && result.released_bytes < needed) {
+      ++result.visited;
+      auto& value = reclaiming_node->second;
+      // Unmeasured children still depend on these indices, even when another
+      // parent currently owns the child cursor. Evicting that frontier makes
+      // memory pressure repeatedly reconstruct its own pending work. Expanded
+      // parents reuse their children; terminal leaves cannot be enqueued under
+      // this revision's fixed error/level budget (including restore hysteresis).
+      const bool frontier = value.revision == revision && value.children_revision != revision &&
+          value.tile.level < static_cast<int>(budget.maximum_level) &&
+          value.error > budget.requested_pixel_error * 0.8;
+      if (frontier || (child_work && child_work->parent == &value) || reclaiming_reference == value.refs.size()) {
+        ++reclaiming_node; reclaiming_reference = 0U;
+        continue;
+      }
+      auto& ref = value.refs[reclaiming_reference++];
+      if (!ref.regions.capacity()) continue;
+      result.released_bytes += ref.regions.capacity() * sizeof(std::size_t);
+      decltype(ref.regions) empty;
+      ref.regions.swap(empty);
+    }
+    result.pending = reclaiming_node != nodes.end();
+    return result;
+  }
+
   // One priority credit visits at most 64 hull edges, region references or
   // bookkeeping boundaries. A dense near-horizon parent cannot monopolize a
   // continuation. The published cut keeps its parent until all four children
@@ -438,6 +472,7 @@ struct imagery_controller::implementation {
 
   bool begin(std::vector<imagery_surface> input,
              const imagery_budget& limits) {
+    reclaiming = false;
     exchange.reset();
     child_work.reset();
     reference_needed = 0U;
@@ -642,6 +677,7 @@ struct imagery_controller::implementation {
   }
 
   bool accept_cut(const std::vector<imagery::node_key>& tiles, std::uint64_t epoch) {
+    if (!tiles.empty()) reclaiming = false;
     if (epoch != admission_revision) {
       admission_revision = epoch;
       partition_blocked.clear();
@@ -684,6 +720,7 @@ struct imagery_controller::implementation {
 
   imagery_cut step(std::size_t maximum_changes, std::size_t maximum_priorities,
                    double maximum_milliseconds, std::size_t maximum_reference_work_bytes) {
+    reclaiming = false;
     reference_allowance = maximum_reference_work_bytes;
     reference_needed = 0U;
     imagery_cut result = quality;
@@ -868,6 +905,11 @@ std::size_t imagery_controller::allocated_bytes() const { return memory_->bytes;
 std::size_t imagery_controller::input_allocated_bytes() const { return implementation_->input_charge.bytes(); }
 std::size_t imagery_controller::reference_allocated_bytes() const { return memory_->references; }
 std::size_t imagery_controller::reference_work_bytes() const { return implementation_->reference_needed; }
+imagery_reclaim_progress imagery_controller::reclaim_references(std::size_t needed,
+    std::size_t maximum_visits, bool restart) {
+  imagery_memory::scope scope(memory_);
+  return implementation_->reclaim_references(needed, maximum_visits, restart);
+}
 std::size_t imagery_controller::peak_allocated_bytes() const { return memory_->peak; }
 bool imagery_controller::begin(std::vector<imagery_surface> surfaces,
                                 const imagery_budget& budget) {

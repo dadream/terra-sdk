@@ -79,6 +79,11 @@ struct imagery_cut {
 
 // Terrain fragments contribute measurements to one spatial imagery cut.
 // Persistent nodes and split history are independent of terrain topology.
+struct imagery_reclaim_progress {
+  std::size_t released_bytes = 0U, visited = 0U;
+  bool pending = false;
+};
+
 class imagery_controller {
  public:
   imagery_controller();
@@ -97,6 +102,11 @@ class imagery_controller {
   // stays at its unconsumed region. Other metadata is not bounded by this grant.
   std::size_t reference_allocated_bytes() const;
   std::size_t reference_work_bytes() const;
+  // Consumed/stale indices can retire without reconstructing pending work.
+  // Current and queued child inputs stay pinned. Visits bound both
+  // empty-node scans and individual reference releases; no new cache is made.
+  imagery_reclaim_progress reclaim_references(std::size_t needed_bytes,
+      std::size_t maximum_visits, bool restart);
   std::size_t peak_allocated_bytes() const;
   // Own the measurement snapshot. Callers retaining their input pass an lvalue;
   // adapters with a converted snapshot transfer it without another region copy.

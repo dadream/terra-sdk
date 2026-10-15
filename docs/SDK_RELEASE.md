@@ -1,5 +1,21 @@
 # Terra SDK Release Guide
 
+## Reclaimable imagery cache (ABI38 / Worker37, 2026-10-15)
+
+Reference-index storage can now satisfy shared-ledger pressure without dropping
+display output, topology or measurement input. Bounded reclamation preserves
+active and queued refinement inputs. Only stale or consumed indices retire;
+measured children are reused without repeating planning work. Direct Wasm and
+Worker settle actual destruction receipts before reusing memory. An independent eligibility revision suppresses
+unchanged no-op scans, and a planning change ends an ongoing scan.
+
+The new C reclamation API and Worker control message require ABI38/Worker37;
+in-repository consumers are updated together. This is an ownership and progress
+change, not a claim that full metadata budgets, successor joint admission or
+industrial latency are complete. CPU/GPU budgets and quality/deadlines are
+unchanged; 512 KiB is advisory. Evidence is recorded in
+`viewer_verify_output/imagery_reference_reclaim_20261015/`; deploy local port 18766 only.
+
 ## Funded imagery references (ABI37 / Worker36, 2026-10-15)
 
 `terra_step_imagery` now requires a reference-work grant. Query the next

@@ -231,6 +231,76 @@ void verify_reference_credit() {
   require(held && !held->empty(), "reset invalidated immutable display output");
 }
 
+void verify_reference_reclamation() {
+  for (bool projective : {false, true}) {
+    auto input = surface(5U);
+    input.regions.clear();
+    for (unsigned row = 0; row < 8U; ++row) for (unsigned col = 0; col < 8U; ++col) {
+      terra::frame::imagery_region region;
+      region.uv = terra::core::bounds2d({{col / 8.0, row / 8.0}}, {{(col + 1U) / 8.0, (row + 1U) / 8.0}});
+      region.pixels_per_uv = 2048.0 + 64.0 * col;
+      if (projective) {
+        region.projection = {{0.0, 512.0, 0.0, 0.0, 0.0, 512.0, 0.02, 0.5, 0.25}};
+        region.triangle = {{{{col / 8.0, row / 8.0}}, {{(col + 1U) / 8.0, row / 8.0}},
+          {{col / 8.0, (row + 1U) / 8.0}}}};
+      }
+      input.regions.push_back(region);
+    }
+    terra::frame::imagery_budget budget;
+    budget.maximum_level = 4U; budget.maximum_texture_count = 256U;
+    terra::frame::imagery_controller oracle, controller;
+    require(oracle.begin({input}, budget), "oracle input rejected");
+    terra::frame::imagery_cut expected;
+    std::size_t expected_work = 0U;
+    do {
+      expected = oracle.update_step(1U, 1U, 0.0);
+      expected_work += expected.priority_update_count;
+    } while (!expected.decisions_complete);
+    require(controller.begin({input}, budget), "reclaimable input rejected");
+    terra::frame::imagery_cut cut;
+    std::size_t released = 0U, trims = 0U, actual_work = 0U;
+    for (unsigned round = 0; ; ++round) {
+      require(round < 8192U, "reclaimed references did not resume to completion");
+      cut = controller.update_step(1U, 1U, 0.0);
+      require(cut.priority_update_count <= 1U, "reclamation escaped its work allowance");
+      actual_work += cut.priority_update_count;
+      if (round % 17U == 9U || cut.decisions_complete) {
+        bool restart = true;
+        for (;;) {
+          const auto before = controller.reference_allocated_bytes();
+          const auto progress = controller.reclaim_references(std::size_t(-1), 3U, restart);
+          restart = false; ++trims;
+          require(progress.visited <= 3U && before - controller.reference_allocated_bytes() == progress.released_bytes,
+              "reference trim violated its work or release receipt");
+          released += progress.released_bytes;
+          if (!progress.pending) break;
+        }
+      }
+      if (cut.decisions_complete) break;
+    }
+    require(released && trims > 4U && controller.reference_allocated_bytes() < oracle.reference_allocated_bytes(),
+        "consumed reference caches were not reclaimable");
+    require(actual_work == expected_work, "reclamation repeated pending refinement work");
+    require(tiles(cut) == tiles(expected) && cut.maximum_pixel_error == expected.maximum_pixel_error &&
+        cut.selected_texture_count == expected.selected_texture_count && cut.draws->size() == expected.draws->size(),
+        "reclaiming reference caches changed spatial selection or quality");
+    for (std::size_t i = 0; i < cut.draws->size(); ++i)
+      require((*cut.draws)[i].pixel_error == (*expected.draws)[i].pixel_error,
+          "reclamation changed a selected regional error");
+    const auto snapshot = cut.draws;
+    require(controller.update_step(1U, 1U, 0.0).draws == snapshot, "reclamation republished the same cut");
+    // Admission notifications do not alter index eligibility. Interleaving
+    // them with a no-op scan must not repeatedly rewind its cursor.
+    for (unsigned round = 0; ; ++round) {
+      require(round < 4096U, "empty admission notifications restarted reclamation forever");
+      require(controller.accept_cut({}, 100U + round), "empty admission rejected");
+      const auto progress = controller.reclaim_references(1U, 3U, round == 0U);
+      require(progress.released_bytes == 0U, "reclaimed index cache grew during notification");
+      if (!progress.pending) break;
+    }
+  }
+}
+
 void verify_initialization_replacement() {
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
@@ -706,6 +776,7 @@ int main() {
   verify_output_lifetime();
   verify_memory_ownership();
   verify_reference_credit();
+  verify_reference_reclamation();
   verify_initialization_replacement();
   verify_initialization_boundaries();
   verify_child_measurement_slices();
