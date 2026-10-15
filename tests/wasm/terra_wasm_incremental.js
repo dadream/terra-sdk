@@ -17,6 +17,7 @@ async function main() {
   await require('./terrain_wait_contract')(fs.readFileSync(wasmPath))
   await require('./terrain_capacity_recovery_contract')(module)
   await require('./prepared_snapshot_contract')(module)
+  await require('./prepared_navigation_contract')(module)
   const abi = new TerraAbi(module)
   await require('./height_query_contract')(abi)
   const root = fs.readFileSync(path.join(__dirname,

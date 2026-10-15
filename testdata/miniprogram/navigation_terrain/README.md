@@ -1,5 +1,12 @@
 # Keyed navigation terrain fixture
 
+The prepared-candidate supplement adds four real successful responses (4,475
+bytes) for cold selection of the oblique view before any mesh publication. All
+earlier bytes are preserved. `capture.json` records the keys, hashes and bounded
+request limits. The Wasm contract compares projected measurements and the imagery
+cut before/after mesh production, including input-credit refusal and cancellation;
+it does not claim that production joint admission or rendering latency is solved.
+
 This is a bounded, offline capture of the existing `globe` terrain service,
 used by the Web SDK's Beijing/Paris flight, Beijing oblique orbit and local
 roaming scenarios. It is test input, not SDK package content or a deployment
