@@ -53,10 +53,10 @@ void verify_snapshot_ownership() {
       peak_bytes = before;
       require(controller.begin(std::move(input), budget), "owned snapshot was rejected");
       additional_peak = peak_bytes - before;
-      // The adapter already owns the large converted region array. Beginning
-      // its epoch may allocate indices/metadata, not a second measurement copy.
-      require(additional_peak < region_count * sizeof(terra::frame::imagery_region) / 4U,
-              "begin duplicated the transferred measurement snapshot");
+      // Beginning an owned snapshot must not allocate a per-region index
+      // array either. This fixed allowance is independent of its region count.
+      require(additional_peak <= 4096U,
+              "begin allocated region-sized work outside the continuation budget");
       if (!cancel) {
         auto cut = controller.update_step(1U, 1U, 0.0);
         require(cut.complete && cut.rebuilding && !cut.decisions_complete && cut.draws->empty(),
@@ -216,6 +216,62 @@ void verify_initialization_replacement() {
           "normalization published a base cut outside the physical resource budget");
   require(controller.plan({replacement}, budget).complete,
           "a rejected initialization poisoned the next valid snapshot");
+}
+
+void verify_initialization_boundaries() {
+  terra::frame::imagery_controller controller;
+  terra::frame::imagery_budget budget;
+  budget.maximum_level = 0U;
+  const auto held = controller.plan({surface(17U)}, budget);
+  unsigned bindings = 0U;
+  budget.resource_key = [&](const terra::imagery::node_key&, double) {
+    ++bindings;
+    return std::string("root");
+  };
+  auto empty = surface(0U); empty.regions.clear();
+  std::vector<terra::frame::imagery_surface> input(1024U, empty);
+  input.push_back(surface(23U));
+  require(controller.begin(std::move(input), budget), "empty surface sequence was rejected");
+  const auto paused = controller.update_step(1U, 0U, 0.0);
+  require(paused.rebuilding && paused.draws->empty() && bindings == 0U,
+          "zero credits performed root initialization");
+  for (unsigned i = 0U; i < 16U; ++i) {
+    const auto cut = controller.update_step(1U, 1U, 0.0);
+    require(cut.rebuilding && cut.draws->empty() && cut.priority_update_count == 1U && bindings == 0U,
+            "empty surfaces escaped the 64-boundary initialization allowance");
+  }
+  const auto complete = controller.update_step(1U, 2U, 0.0);
+  require(complete.decisions_complete && complete.draws->size() == 1U &&
+              complete.draws->front().draw_index == 23U && bindings == 1U,
+          "bounded surface grouping failed to finish or bound the root twice");
+
+  // Late invalid data must fail without exposing partial roots. Native callers
+  // receive this failure from update_step; plan still completes validation.
+  for (unsigned invalid = 0U; invalid < 3U; ++invalid) {
+    auto large = surface(29U);
+    large.regions.resize(129U, large.regions.front());
+    auto& last = large.regions.back();
+    if (invalid == 0U) last.pixels_per_uv = std::numeric_limits<double>::quiet_NaN();
+    else if (invalid == 1U) last.pixels_per_uv = -1.0;
+    else last.uv.maximum[1] = std::numeric_limits<double>::infinity();
+    bindings = 0U;
+    require(controller.begin({large}, budget), "begin scanned individual input regions");
+    for (unsigned i = 0U; i < 2U; ++i) {
+      const auto cut = controller.update_step(1U, 1U, 0.0);
+      require(cut.rebuilding && cut.draws->empty() && bindings == 0U,
+              "initialization read beyond its region allowance");
+    }
+    require(!controller.update_step(1U, 1U, 0.0).complete && bindings == 0U,
+            "invalid region published or bound a partial root");
+    require(!controller.plan({large}, budget).complete,
+            "synchronous planning accepted an invalid region");
+    require(controller.plan({surface(31U)}, budget).decisions_complete,
+            "failed initialization prevented subsequent planning");
+  }
+  require(held.draws->size() == 1U && held.draws->front().draw_index == 17U,
+          "initialization replacement mutated a retained display cut");
+  require(controller.plan({}, budget).decisions_complete,
+          "empty input did not complete initialization");
 }
 
 void verify_child_measurement_slices() {
@@ -607,6 +663,7 @@ int main() {
   verify_output_lifetime();
   verify_memory_ownership();
   verify_initialization_replacement();
+  verify_initialization_boundaries();
   verify_child_measurement_slices();
   verify_projective_snapshot();
   verify_target_priority(false);

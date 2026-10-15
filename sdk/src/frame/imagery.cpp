@@ -142,7 +142,12 @@ struct imagery_controller::implementation {
   imagery_memory::charge input_charge;
   struct reference {
     std::size_t surface = 0U;
+    // Roots cover the whole immutable input range. Only filtered child
+    // references need an explicit list of region indices.
+    std::size_t full_range = 0U;
     memory_vector<std::size_t> regions;
+    std::size_t size() const { return full_range ? full_range : regions.size(); }
+    std::size_t at(std::size_t index) const { return full_range ? index : regions[index]; }
   };
   struct root_input {
     imagery::node_key tile;
@@ -210,8 +215,10 @@ struct imagery_controller::implementation {
   memory_set<memory_string> measured_splits;
   std::size_t measured_draws = 0U;
   memory_map<memory_string, root_input> initializing_roots;
-  memory_map<memory_string, root_input>::iterator initializing_root;
-  std::size_t initializing_reference = 0U;
+  memory_set<memory_string> initializing_resources;
+  bool initializing = false;
+  root_input* initializing_input = nullptr;
+  std::size_t initializing_surface = 0U;
   std::size_t initializing_region = 0U;
   std::uint64_t admission_revision = 0U;
   memory_map<memory_string, double> partition_blocked;
@@ -398,8 +405,8 @@ struct imagery_controller::implementation {
         if (outside_hull_edge(surface.hull, work.cell, work.edge++)) {
           ++work.source; work.source_started = false;
         }
-      } else if (work.region < source_ref.regions.size()) {
-        const auto index = source_ref.regions[work.region++];
+      } else if (work.region < source_ref.size()) {
+        const auto index = source_ref.at(work.region++);
         const auto& region = surface.regions[index];
         if (!intersects(region.uv, work.cell)) continue;
         const double measured = region_error(region, work.cell);
@@ -436,73 +443,79 @@ struct imagery_controller::implementation {
     refining.clear(); restoring.clear(); coarsening.clear();
     measuring_cut = true;
     roots.clear(); measuring.clear(); measured_leaves.clear(); measured_splits.clear(); measured_draws = 0U;
-    initializing_roots.clear(); initializing_reference = initializing_region = 0U;
+    initializing_roots.clear(); initializing_resources.clear();
+    initializing = false; initializing_input = nullptr;
+    initializing_surface = initializing_region = 0U;
     minimum_draws = 0U;
     this->surfaces = std::move(input); this->budget = limits;
     std::size_t input_bytes = this->surfaces.capacity() * sizeof(imagery_surface);
     for (const auto& surface : this->surfaces) input_bytes +=
       surface.regions.capacity() * sizeof(imagery_region) + surface.hull.capacity() * sizeof(core::vector2d);
     input_charge.resize(input_bytes);
-    for (std::size_t i = 0U; i < surfaces.size(); ++i) {
-      auto& surface = this->surfaces[i];
+    for (const auto& surface : surfaces) {
       if (!surface.source.is_valid() || surface.source.level > 27) return false;
-      const int divisor = 1 << surface.source.level;
-      const imagery::node_key root(0,
-          surface.source.row / divisor, surface.source.column / divisor);
-      reference ref;
-      ref.surface = i;
-      for (std::size_t r = 0U; r < surface.regions.size(); ++r) {
-        auto& region = surface.regions[r];
-        if (std::isnan(region.pixels_per_uv) || region.pixels_per_uv < 0.0 ||
-            !std::isfinite(region.uv.minimum[0]) || !std::isfinite(region.uv.minimum[1]) ||
-            !std::isfinite(region.uv.maximum[0]) || !std::isfinite(region.uv.maximum[1])) return false;
-        ref.regions.push_back(r);
-      }
-      if (ref.regions.empty()) continue;
-      auto& entry = initializing_roots[tile_key(root)];
-      entry.tile = root;
-      entry.refs.push_back(std::move(ref));
-      ++minimum_draws;
+      if (!surface.regions.empty()) ++minimum_draws;
     }
     if (minimum_draws > budget.maximum_draw_count) return false;
-    initializing_root = initializing_roots.begin();
+    initializing = !surfaces.empty();
     quality = result;
     valid = true;
     return true;
   }
 
-  // Whole-region projective normalization belongs to the bounded work loop,
-  // just like tree priorities. One credit handles at most 64 input regions.
+  // Grouping, validation, normalization and root binding all belong to the
+  // bounded work loop. One credit handles at most 64 regions or boundaries,
+  // including empty surfaces. Roots reference their implicit full input range.
   // No partial root set is published while this input snapshot is incomplete.
   void initialize_regions() {
-    std::size_t remaining = 64U;
-    while (remaining && initializing_root != initializing_roots.end()) {
-      auto& root = initializing_root->second;
-      auto& ref = root.refs[initializing_reference];
-      auto& surface = surfaces[ref.surface];
-      auto& region = surface.regions[ref.regions[initializing_region]];
+    for (std::size_t remaining = 64U; remaining; --remaining) {
+      if (initializing_surface == surfaces.size()) {
+        if (initializing_roots.empty()) {
+          initializing = false;
+          valid = !binding_failed && initializing_resources.size() <= budget.maximum_texture_count;
+          initializing_resources.clear();
+          return;
+        }
+        auto it = initializing_roots.begin();
+        auto& root = it->second;
+        node& value = measure(root.tile, std::move(root.refs), root.error);
+        value.parent = nullptr;
+        roots.push_back(&value); measuring.push_back(&value);
+        initializing_resources.insert(value.resource);
+        initializing_roots.erase(it);
+        continue;
+      }
+      auto& surface = surfaces[initializing_surface];
+      if (!initializing_input) {
+        if (surface.regions.empty()) { ++initializing_surface; continue; }
+        const int divisor = 1 << surface.source.level;
+        const imagery::node_key root(0,
+            surface.source.row / divisor, surface.source.column / divisor);
+        auto& entry = initializing_roots[tile_key(root)];
+        entry.tile = root;
+        reference ref;
+        ref.surface = initializing_surface; ref.full_range = surface.regions.size();
+        entry.refs.push_back(std::move(ref));
+        initializing_input = &entry;
+        continue;
+      }
+      auto& root = *initializing_input;
+      auto& region = surface.regions[initializing_region];
+      if (std::isnan(region.pixels_per_uv) || region.pixels_per_uv < 0.0 ||
+          !std::isfinite(region.uv.minimum[0]) || !std::isfinite(region.uv.minimum[1]) ||
+          !std::isfinite(region.uv.maximum[0]) || !std::isfinite(region.uv.maximum[1])) {
+        valid = initializing = false;
+        return;
+      }
       region.pixels_per_uv = imagery_region_error(region, region.uv);
       const auto cell = cell_bounds(surface.source, root.tile);
       const double divisor = budget.tile_size * std::ldexp(1.0, -surface.source.level);
       root.error = std::max(root.error, region_error(region, cell) / divisor);
-      --remaining;
-      if (++initializing_region == ref.regions.size()) {
+      if (++initializing_region == surface.regions.size()) {
         initializing_region = 0U;
-        if (++initializing_reference == root.refs.size()) {
-          initializing_reference = 0U;
-          node& value = measure(root.tile, std::move(root.refs), root.error);
-          value.parent = nullptr;
-          roots.push_back(&value);
-          measuring.push_back(&value);
-          ++initializing_root;
-        }
+        initializing_input = nullptr;
+        ++initializing_surface;
       }
-    }
-    if (initializing_root == initializing_roots.end()) {
-      initializing_roots.clear();
-      memory_set<memory_string> root_resources;
-      for (const auto* root : roots) root_resources.insert(root->resource);
-      valid = !binding_failed && root_resources.size() <= budget.maximum_texture_count;
     }
   }
 
@@ -660,12 +673,12 @@ struct imagery_controller::implementation {
     const double started = milliseconds();
     std::size_t changes = 0U, priorities = 0U;
     const auto time_left = [&]() { return maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds; };
-    while (!initializing_roots.empty() && priorities < maximum_priorities && time_left()) {
+    while (initializing && priorities < maximum_priorities && time_left()) {
       initialize_regions();
       ++priorities;
     }
     if (!valid) return imagery_cut();
-    if (!initializing_roots.empty()) {
+    if (initializing) {
       read_output(result, output_kind::empty);
       result.complete = true;
       result.rebuilding = true;

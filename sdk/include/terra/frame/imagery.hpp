@@ -94,11 +94,15 @@ class imagery_controller {
   std::size_t peak_allocated_bytes() const;
   // Own the measurement snapshot. Callers retaining their input pass an lvalue;
   // adapters with a converted snapshot transfer it without another region copy.
-  // Projective normalization and child measurement run in update_step. One
-  // priority credit visits at most 64 regions/hull edges; child preparation
+  // Root grouping, region validation/normalization and child measurement run
+  // in update_step. One priority credit visits at most 64 regions/hull edges
+  // or bookkeeping boundaries (including empty surfaces); child preparation
   // keeps the parent cut until its complete split is measured and admitted.
-  // The source-resource base budget is verified after normalization;
-  // failure returns an incomplete cut. Retain prior demand while rebuilding.
+  // begin validates surface metadata and budgets, not individual regions.
+  // Invalid regions or an excessive source-resource base budget return an
+  // incomplete cut from update_step. Retain prior demand while rebuilding.
+  // Input accounting, container lifetimes and callbacks are not preemptible;
+  // the work allowance is not a hard wall-clock deadline for the whole call.
   bool begin(std::vector<imagery_surface> surfaces,
              const imagery_budget& budget);
   imagery_cut update_step(std::size_t maximum_changes,
