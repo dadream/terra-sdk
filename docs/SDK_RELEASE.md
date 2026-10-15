@@ -1,5 +1,25 @@
 # Terra SDK Release Guide
 
+## Funded imagery references (ABI37 / Worker36, 2026-10-15)
+
+`terra_step_imagery` now requires a reference-work grant. Query the next
+allocation with `terra_imagery_reference_work_bytes` and observe the disjoint
+index-capacity subset with `terra_imagery_reference_payload_bytes`. A zero or
+insufficient grant preserves the cursor and complete cut. Direct Wasm and
+Worker integration fund new capacity before allocation, including overlap with
+the old vector buffer. Unused grants retire on actual receipts; live tree
+indices survive task cancellation and remain charged until released.
+
+Obsolete per-view indices retire using spare continuation priority credits, even when the
+topology cache is below its pruning threshold. Topology history remains reusable.
+The preferred64KiB batch falls back to the exact minimum; no budget or deadline
+is increased. Runtime diagnostics expose `imageryReferences`. Full tree/queue,
+output/JS metadata budgeting and successor joint admission remain open.
+Native synchronous C/C++ planning is caller-managed; budgeted integrations use
+begin/step. Earlier entries below describe their historical ABI versions.
+
+Evidence: `viewer_verify_output/imagery_reference_credit_20261015/`.
+
 ## Funded imagery input (ABI36 / Worker35, 2026-10-15)
 
 Native begin/plan requires a new-input production grant. The allocation-free quote

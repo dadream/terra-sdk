@@ -145,7 +145,7 @@ struct imagery_controller::implementation {
     // Roots cover the whole immutable input range. Only filtered child
     // references need an explicit list of region indices.
     std::size_t full_range = 0U;
-    memory_vector<std::size_t> regions;
+    std::vector<std::size_t, imagery_memory::allocator<std::size_t, true>> regions;
     std::size_t size() const { return full_range ? full_range : regions.size(); }
     std::size_t at(std::size_t index) const { return full_range ? index : regions[index]; }
   };
@@ -189,6 +189,7 @@ struct imagery_controller::implementation {
     bool admitted = false;
   };
   memory_map<memory_string, node> nodes;
+  memory_map<memory_string, node>::iterator retiring_references;
   memory_set<memory_string> previous_splits;
   std::uint64_t revision = 0U;
   std::vector<imagery_surface> surfaces;
@@ -204,6 +205,7 @@ struct imagery_controller::implementation {
   priority_queue coarsening;
   std::shared_ptr<exchange_plan> exchange;
   std::shared_ptr<child_measurement> child_work;
+  std::size_t reference_allowance = 0U, reference_needed = 0U;
   memory_set<memory_string> splits;
   std::size_t draws = 0U;
   std::size_t minimum_draws = 0U;
@@ -406,14 +408,26 @@ struct imagery_controller::implementation {
           ++work.source; work.source_started = false;
         }
       } else if (work.region < source_ref.size()) {
-        const auto index = source_ref.at(work.region++);
+        const auto index = source_ref.at(work.region);
         const auto& region = surface.regions[index];
-        if (!intersects(region.uv, work.cell)) continue;
+        if (!intersects(region.uv, work.cell)) { ++work.region; continue; }
         const double measured = region_error(region, work.cell);
         if (measured > 0.0) {
+          if (work.ref.regions.size() == work.ref.regions.capacity()) {
+            const auto capacity = std::min(source_ref.size(),
+                std::max<std::size_t>(64U, 2U * work.ref.regions.capacity()));
+            const auto bytes = capacity * sizeof(std::size_t);
+            // reserve holds both buffers until the move completes. Fund the
+            // whole new capacity, not only its net growth. Keep the cursor at
+            // this region on refusal; no half-written reference is published.
+            if (bytes > reference_allowance) { reference_needed = bytes; return false; }
+            reference_allowance -= bytes;
+            work.ref.regions.reserve(capacity);
+          }
           work.ref.regions.push_back(index);
           work.error = std::max(work.error, measured / work.divisor);
         }
+        ++work.region;
       } else {
         if (!work.ref.regions.empty()) work.refs.push_back(std::move(work.ref));
         ++work.source; work.source_started = false;
@@ -426,6 +440,7 @@ struct imagery_controller::implementation {
              const imagery_budget& limits) {
     exchange.reset();
     child_work.reset();
+    reference_needed = 0U;
     valid = false;
     binding_failed = false;
     output_type = output_kind::none;
@@ -457,6 +472,7 @@ struct imagery_controller::implementation {
       if (!surface.regions.empty()) ++minimum_draws;
     }
     if (minimum_draws > budget.maximum_draw_count) return false;
+    retiring_references = nodes.begin();
     initializing = !surfaces.empty();
     quality = result;
     valid = true;
@@ -667,12 +683,15 @@ struct imagery_controller::implementation {
   }
 
   imagery_cut step(std::size_t maximum_changes, std::size_t maximum_priorities,
-                   double maximum_milliseconds) {
+                   double maximum_milliseconds, std::size_t maximum_reference_work_bytes) {
+    reference_allowance = maximum_reference_work_bytes;
+    reference_needed = 0U;
     imagery_cut result = quality;
     if (!valid) return imagery_cut();
     const double started = milliseconds();
     std::size_t changes = 0U, priorities = 0U;
-    const auto time_left = [&]() { return maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds; };
+    const auto time_left = [&]() { return !reference_needed &&
+      (maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds); };
     while (initializing && priorities < maximum_priorities && time_left()) {
       initialize_regions();
       ++priorities;
@@ -739,7 +758,7 @@ struct imagery_controller::implementation {
     }
     while (!measuring_cut && (exchange || !restoring.empty() || !refining.empty()) && changes < maximum_changes &&
            priorities < maximum_priorities &&
-           (maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds)) {
+           time_left()) {
       if (exchange) {
         if (!exchange->admitted) { price_exchange(); ++priorities; continue; }
         if (exchange->committed < exchange->donors.size()) {
@@ -809,6 +828,18 @@ struct imagery_controller::implementation {
     result.feasible_pixel_error = std::max(result.requested_pixel_error, result.maximum_pixel_error);
     result.complete = true;
     if (result.decisions_complete) previous_splits = splits;
+    // Retire stale per-view indices using spare priority credits, including
+    // after an allocation stop. A valid coarse parent must publish without
+    // first visiting its obsolete fine subtree. Keep topology history, and
+    // never release indices already remeasured for this revision.
+    while (retiring_references != nodes.end() && priorities < maximum_priorities &&
+        (maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds)) {
+      ++priorities;
+      for (std::size_t count = 0U; count < 64U && retiring_references != nodes.end(); ++count) {
+        if (retiring_references->second.revision != revision) retiring_references->second.refs.clear();
+        ++retiring_references;
+      }
+    }
     while (result.decisions_complete && nodes.size() > 4096U && priorities < maximum_priorities && time_left()) {
       auto it = nodes.upper_bound(prune_position);
       if (it == nodes.end()) { prune_position.clear(); break; }
@@ -835,6 +866,8 @@ void imagery_controller::clear() {
 }
 std::size_t imagery_controller::allocated_bytes() const { return memory_->bytes; }
 std::size_t imagery_controller::input_allocated_bytes() const { return implementation_->input_charge.bytes(); }
+std::size_t imagery_controller::reference_allocated_bytes() const { return memory_->references; }
+std::size_t imagery_controller::reference_work_bytes() const { return implementation_->reference_needed; }
 std::size_t imagery_controller::peak_allocated_bytes() const { return memory_->peak; }
 bool imagery_controller::begin(std::vector<imagery_surface> surfaces,
                                 const imagery_budget& budget) {
@@ -842,9 +875,9 @@ bool imagery_controller::begin(std::vector<imagery_surface> surfaces,
   return implementation_->begin(std::move(surfaces), budget);
 }
 imagery_cut imagery_controller::update_step(std::size_t maximum_changes,
-    std::size_t maximum_priorities, double maximum_milliseconds) {
+    std::size_t maximum_priorities, double maximum_milliseconds, std::size_t maximum_reference_work_bytes) {
   imagery_memory::scope scope(memory_);
-  return implementation_->step(maximum_changes, maximum_priorities, maximum_milliseconds);
+  return implementation_->step(maximum_changes, maximum_priorities, maximum_milliseconds, maximum_reference_work_bytes);
 }
 bool imagery_controller::accept_cut(const std::vector<imagery::node_key>& tiles,
                                     std::uint64_t admission_revision) {

@@ -2498,6 +2498,19 @@ static terra_imagery_session* find_imagery_session(terra_context* context, std::
   return const_cast<terra_imagery_session*>(read_imagery_session(static_cast<const terra_context*>(context), id));
 }
 
+std::uint32_t terra_imagery_reference_payload_bytes(const terra_context* context) {
+  std::size_t bytes = 0U;
+  if (context) for (const auto& session : context->imagery_sessions) if (session)
+    bytes += session->controller.reference_allocated_bytes();
+  return static_cast<std::uint32_t>(std::min<std::size_t>(bytes, UINT32_MAX));
+}
+
+std::uint32_t terra_imagery_reference_work_bytes(const terra_context* context, std::uint32_t id) {
+  const auto* session = read_imagery_session(context, id);
+  return session ? static_cast<std::uint32_t>(std::min<std::size_t>(
+      session->controller.reference_work_bytes(), UINT32_MAX)) : UINT32_MAX;
+}
+
 terra_status terra_open_imagery(terra_context* context, std::uint32_t* session_id) {
   if (!context || !session_id) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery session output");
   if (!context->manifest_loaded) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery requires a manifest");
@@ -2906,7 +2919,8 @@ terra_status terra_begin_imagery(terra_context* context, std::uint32_t session_i
 }
 
 terra_status terra_step_imagery(terra_context* context, std::uint32_t session_id, uint32_t maximum_changes,
-    uint32_t maximum_priorities, double maximum_milliseconds, uint32_t* complete) {
+    uint32_t maximum_priorities, double maximum_milliseconds,
+    uint32_t maximum_reference_work_bytes, uint32_t* complete) {
   if (!context || !complete || maximum_changes == 0U || maximum_priorities == 0U ||
       !std::isfinite(maximum_milliseconds) || maximum_milliseconds < 0.0) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery continuation budget");
@@ -2914,7 +2928,8 @@ terra_status terra_step_imagery(terra_context* context, std::uint32_t session_id
   auto* session = find_imagery_session(context, session_id);
   if (!session) return fail(context, TERRA_STATUS_INVALID_STATE, "stale imagery session");
   TERRA_C_API_TRY {
-    const auto cut = session->controller.update_step(maximum_changes, maximum_priorities, maximum_milliseconds);
+    const auto cut = session->controller.update_step(maximum_changes, maximum_priorities,
+        maximum_milliseconds, maximum_reference_work_bytes);
     if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery initialization or continuation is invalid");
     if (!publish_imagery(context, *session, cut))
       return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "imagery draw revision exhausted");

@@ -63,7 +63,7 @@ async function verifyHeightTermination() {
   client.setResourceLedger(ledger)
   const task = client.requestTerrain({type: 'advance'})
   const rejected = assert.rejects(task, /destroyed/)
-  client.receive({id: posted.id, nativeRevision: 0, nativeBytes: 0, recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryInputBytes: 0,
+  client.receive({id: posted.id, nativeRevision: 0, nativeBytes: 0, recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryReferenceBytes: 0, imageryInputBytes: 0,
     value: {heightPending: true, heightWorkBytes: 40, workId: 1}})
   for (let i = 0; i < 8 && posted.type !== 'terrain-continue'; ++i) await Promise.resolve()
   assert.strictEqual(posted.type, 'terrain-continue')
@@ -139,7 +139,7 @@ async function main() {
   const owned = new ResourceLedger(100)
   const remote = new TerrainWorkerClient({terminate() {}, postMessage(message) {
     receive = () => remote.receive({id: message.id, nativeRevision: 1, nativeBytes: 0,
-      recordBytes: 20, heightBytes: 0, imageryBytes: 0, imageryInputBytes: 0, error: 'decode failed'})
+      recordBytes: 20, heightBytes: 0, imageryBytes: 0, imageryReferenceBytes: 0, imageryInputBytes: 0, error: 'decode failed'})
   }})
   remote.setResourceLedger(owned)
   const failure = remote.produceRecord(40, 'submitRecord', [])

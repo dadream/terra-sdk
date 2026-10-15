@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v35', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v36', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./height_credit_contract')(oracle, manifest, false)
     await require('./height_credit_contract')(client, manifest, true)
@@ -142,6 +142,8 @@ async function main() {
     assert.strictEqual(packet.imageryPlan, undefined, 'Terrain publication waited for an imagery cut')
     const initialPlan = await planFrame(packet.frame.sequence, imagery)
     assert(client.imageryPayloadBytes() > 0, 'Real Worker omitted native imagery residency')
+    assert.strictEqual(client.imageryReferenceBudget.actual, client.imageryReferencePayloadBytes())
+    assert.strictEqual(client.imageryReferenceBudget.credits.size, 0)
     assert(client.imageryInputBudget.actual > 0 && !client.imageryInputBudget.credits.size,
       'Real Worker did not settle funded input ownership')
     assert(initialPlan.measurementHistory && initialPlan.measurementHistory.views <= 3)

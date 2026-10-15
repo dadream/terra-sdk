@@ -1,5 +1,34 @@
 # Terra SDK Architecture
 
+## Native imagery reference ownership (ABI37 / Worker36)
+
+Child-node region-index vectors now acquire shared resource credit before
+allocation. Each native step accepts a gross allocation allowance; a shortage
+retains the exact region cursor and reports the next allocation size. Growing a
+vector prices the complete new buffer while the old one is still alive. The
+published cut remains a complete parent/leaf cut. No exception-based allocator
+or Wasm trap is used to implement normal capacity pressure.
+
+Direct Wasm and Worker planning use the same incremental path, including the
+synchronous JavaScript facade. `imagery-reference-native` accounts for actual
+index capacity independently from converted input; both are subsets of total
+native imagery residency. Worker grants are task-specific and settle only on
+the producer's receipt. A preferred 64KiB batch uses immediately available
+capacity; an exact minimum grant still progresses when that batch cannot fit.
+The native synchronous C/C++ convenience planners remain caller-managed; use
+begin/step with explicit grants for budget-controlled native integration.
+
+Input packing completes and releases scratch before tree allocation. Cancelling
+a continuation does not refund indices retained by its native tree. Input
+replacement retires obsolete per-view indices using spare continuation priority credits, preserving topology history and immutable output snapshots. Closing or
+resetting a session reports its actual release independently of other sessions.
+Runtime `imageryReferences` reports resident/credited bytes and pending waits.
+
+Tree nodes, queues, output and JS metadata are still separate; this is not a
+complete metadata limit or successor geometry/imagery joint admission. Existing
+capacity recovery also handles index shortages without changing the screen
+error target, total resource limit or convergence deadlines.
+
 ## Own the imagery continuation before terrain grows (2026-10-15)
 
 The current-camera terrain gate now requires both feasibility and committed

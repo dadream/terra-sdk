@@ -41,6 +41,13 @@ class NativePayloadBudget {
     return credit
   }
 
+  beginPreferred(bytes, preferred, refusal = null) {
+    // A preferred batch uses only immediately available room. It must not
+    // evict extra resources or reject a minimum allocation that would fit.
+    return preferred > bytes && (!this.ledger.maximumBytes || this.ledger.bytes + preferred <= this.ledger.maximumBytes)
+      ? this.begin(preferred, false, refusal) : this.begin(bytes, false, refusal)
+  }
+
   execute(credit, produce) {
     try {
       if (!this.resident || this.retiring || !this.credits.has(credit))
@@ -55,10 +62,10 @@ class NativePayloadBudget {
   // A terrain producer cannot wait indefinitely while it owns the selection
   // needed for coarsening. Await one real reclamation attempt, then report
   // capacity refusal so the caller can discard its cursor and recover.
-  async tryRun(bytes, produce) {
+  async tryRun(bytes, produce, preferred = bytes) {
     const refusal = {}
-    let credit = this.begin(bytes, false, refusal)
-    if (!credit) { await this.ledger.reclamation.pending; credit = this.begin(bytes, false, refusal) }
+    let credit = this.beginPreferred(bytes, preferred, refusal)
+    if (!credit) { await this.ledger.reclamation.pending; credit = this.beginPreferred(bytes, preferred, refusal) }
     if (!credit) throw Object.assign(new Error('Native payload capacity is occupied'),
       {status: 9, capacityShortfallBytes: refusal.shortfallBytes})
     return this.execute(credit, produce)

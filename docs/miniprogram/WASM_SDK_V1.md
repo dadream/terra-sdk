@@ -1,5 +1,27 @@
 # Terra WebAssembly SDK v1
 
+## Region-index production grants (ABI 37 / Worker 36)
+
+`terra_step_imagery` takes `maximum_reference_work_bytes` before its completion
+pointer. A zero grant advances work that needs no new index capacity. When an
+allocation cannot fit, `terra_imagery_reference_work_bytes(context, session)`
+returns its full new-buffer size; the old buffer remains owned until reserve
+completes. `terra_imagery_reference_payload_bytes(context)` reports actual index
+capacity across both sessions, as a subset of total native imagery bytes.
+Invalid session quotes return UINT32_MAX.
+
+Wasm obtains credit before each allocation-bearing step. Worker36 adds
+`referenceWork`/`referenceGrant` and mandatory `imageryReferenceBytes` receipts.
+Only the matching task may use a grant; cancellation intent does not release
+live tree indices. Continuations retire obsolete indices with spare priority credits.
+The shared ledger owner is `imagery-reference-native`; input and reference
+owners are disjoint. The preferred64KiB batch is optional: the exact quoted
+minimum remains sufficient to progress.
+
+This contract covers region-index vectors, not all tree/queue/output metadata,
+Wasm heap capacity or JS objects. Synchronous native C/C++ convenience planning
+is caller-managed; use begin/step for explicit reference-budget control.
+
 ## Imagery input production grants (ABI 36 / Worker 35)
 
 `terra_imagery_input_work_bytes(surface_count, region_count, hull_point_count)`

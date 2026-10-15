@@ -15,7 +15,7 @@ namespace imagery_memory {
 // An allocation keeps its original account across a move, reset or snapshot
 // retirement. Only these explicit allocators participate; no global new hook.
 struct account {
-  std::size_t bytes = 0U, peak = 0U;
+  std::size_t bytes = 0U, peak = 0U, references = 0U;
   void acquire(std::size_t size) { bytes += size; peak = std::max(peak, bytes); }
   void release(std::size_t size) { assert(bytes >= size); bytes -= size; }
 };
@@ -39,8 +39,9 @@ class scope {
   std::shared_ptr<account> previous_;
 };
 
-template<class T> struct allocator {
+template<class T, bool Reference = false> struct allocator {
   using value_type = T;
+  template<class U> struct rebind { using other = allocator<U, Reference>; };
   using propagate_on_container_move_assignment = std::true_type;
   using propagate_on_container_copy_assignment = std::true_type;
   using propagate_on_container_swap = std::true_type;
@@ -50,18 +51,24 @@ template<class T> struct allocator {
   // even on a container move so its next allocation keeps the same owner.
   allocator(const allocator&) = default;
   allocator& operator=(const allocator&) = default;
-  template<class U> allocator(const allocator<U>& other) : owner(other.owner) {}
+  template<class U> allocator(const allocator<U, Reference>& other) : owner(other.owner) {}
   T* allocate(std::size_t count) {
     T* result = std::allocator<T>().allocate(count);
-    if (owner) owner->acquire(count * sizeof(T));
+    if (owner) {
+      owner->acquire(count * sizeof(T));
+      if (Reference) owner->references += count * sizeof(T);
+    }
     return result;
   }
   void deallocate(T* pointer, std::size_t count) {
     std::allocator<T>().deallocate(pointer, count);
-    if (owner) owner->release(count * sizeof(T));
+    if (owner) {
+      owner->release(count * sizeof(T));
+      if (Reference) { assert(owner->references >= count * sizeof(T)); owner->references -= count * sizeof(T); }
+    }
   }
-  template<class U> bool operator==(const allocator<U>& other) const { return owner == other.owner; }
-  template<class U> bool operator!=(const allocator<U>& other) const { return !(*this == other); }
+  template<class U> bool operator==(const allocator<U, Reference>& other) const { return owner == other.owner; }
+  template<class U> bool operator!=(const allocator<U, Reference>& other) const { return !(*this == other); }
 };
 
 // Public input/output arrays use ordinary std::vector. Their exact capacity

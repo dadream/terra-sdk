@@ -258,7 +258,7 @@ void verify_imagery_readback(terra_context* context) {
   many.front().pixels_per_uv = 4096.0;
   many.clear();
   std::uint32_t complete = 1U;
-  require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
+  require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, UINT32_MAX, &complete), TERRA_STATUS_OK,
                  "continue imagery normalization");
   terra_imagery_quality_v4 quality{};
   quality.struct_size = sizeof(quality);
@@ -285,13 +285,13 @@ void verify_imagery_readback(terra_context* context) {
   require_status(terra_reset_imagery(context, stale), TERRA_STATUS_INVALID_STATE, "reject stale session reset");
   require_status(terra_close_imagery(context, stale), TERRA_STATUS_INVALID_STATE, "reject stale session close");
   std::uint32_t unchanged = 99U;
-  require_status(terra_step_imagery(context, stale, 1U, 1U, 0.0, &unchanged),
+  require_status(terra_step_imagery(context, stale, 1U, 1U, 0.0, UINT32_MAX, &unchanged),
       TERRA_STATUS_INVALID_STATE, "reject stale session continuation");
   require(unchanged == 99U, "stale session wrote completion");
   require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read preserved session");
   require(std::memcmp(&held, &quality, sizeof(held)) == 0, "candidate work changed displayed session output");
   for (unsigned round = 0U; !complete && round < 1024U; ++round) {
-    require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, &complete), TERRA_STATUS_OK,
+    require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, UINT32_MAX, &complete), TERRA_STATUS_OK,
                    "finish imagery normalization");
     require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read continued identity");
     if (!quality.draw_count) require(quality.draw_revision == held.draw_revision,

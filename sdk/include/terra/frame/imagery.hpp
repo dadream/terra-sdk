@@ -91,6 +91,12 @@ class imagery_controller {
   // opaque resource-key callback.
   std::size_t allocated_bytes() const;
   std::size_t input_allocated_bytes() const;
+  // Region-index capacity is a subset of allocated_bytes(). A step's grant
+  // covers gross new allocations, including transient old/new overlap. On a
+  // shortage reference_work_bytes() quotes the next allocation and the cursor
+  // stays at its unconsumed region. Other metadata is not bounded by this grant.
+  std::size_t reference_allocated_bytes() const;
+  std::size_t reference_work_bytes() const;
   std::size_t peak_allocated_bytes() const;
   // Own the measurement snapshot. Callers retaining their input pass an lvalue;
   // adapters with a converted snapshot transfer it without another region copy.
@@ -107,7 +113,8 @@ class imagery_controller {
              const imagery_budget& budget);
   imagery_cut update_step(std::size_t maximum_changes,
                           std::size_t maximum_priorities,
-                          double maximum_milliseconds);
+                          double maximum_milliseconds,
+                          std::size_t maximum_reference_work_bytes = std::size_t(-1));
   bool accept_cut(const std::vector<imagery::node_key>& tiles,
                   std::uint64_t admission_revision);
   imagery_cut plan(std::vector<imagery_surface> surfaces,

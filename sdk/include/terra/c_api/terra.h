@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 36U
+#define TERRA_C_API_VERSION 37U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -636,6 +636,13 @@ uint32_t terra_imagery_payload_bytes(const terra_context* context);
 uint32_t terra_imagery_input_work_bytes(uint32_t surface_count, uint32_t region_count,
     uint32_t hull_point_count);
 uint32_t terra_imagery_input_payload_bytes(const terra_context* context);
+/* Filtered region indices are a separate subset of total imagery residency.
+ * Work quotes describe the next allocation, including overlap with its old
+ * buffer. A zero grant can advance without allocating new indices. On a
+ * shortage step preserves its cursor and publishes only a complete cut; query
+ * work bytes, obtain credit, then continue. Other tree metadata is separate. */
+uint32_t terra_imagery_reference_payload_bytes(const terra_context* context);
+uint32_t terra_imagery_reference_work_bytes(const terra_context* context, uint32_t session_id);
 /* One displayed cut and one speculative candidate may plan independently.
  * Sessions own persistent trees, input normalization, admission history and
  * output. They share coordinate rules, not mutable planner state. Open requires
@@ -687,7 +694,8 @@ terra_status terra_begin_imagery(terra_context* context, uint32_t session_id,
     const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count,
     uint32_t maximum_input_work_bytes);
 terra_status terra_step_imagery(terra_context* context, uint32_t session_id, uint32_t maximum_changes,
-    uint32_t maximum_priorities, double maximum_milliseconds, uint32_t* complete);
+    uint32_t maximum_priorities, double maximum_milliseconds,
+    uint32_t maximum_reference_work_bytes, uint32_t* complete);
 terra_status terra_get_imagery_draws(const terra_context* context, uint32_t session_id,
     terra_imagery_draw_v3* draws, size_t capacity, size_t* count);
 terra_status terra_get_imagery_quality(const terra_context* context, uint32_t session_id,

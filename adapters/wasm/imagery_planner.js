@@ -80,7 +80,7 @@ class ImageryPlanner {
     const signature = JSON.stringify(descriptor)
     if (value.continuation) {
       invariant(this.input && signature === this.signature, 'Imagery continuation has no matching input')
-      return this.continuePlan(this.input.draws, this.input.options)
+      return yield* this.continuePlan(this.input.draws, {...this.input.options, ...value})
     }
     const adapter = new ImageryAdapter(descriptor)
     const surfaces = []
@@ -177,23 +177,13 @@ class ImageryPlanner {
         }
         if (value.incremental && (i + 1) % 64 === 0) yield
       }
-      this.call('terra_commit_imagery_input', value.incremental ? 1 : 0)
+      this.call('terra_commit_imagery_input', 1)
       staged = false
       this.signature = signature
       this.adapter = adapter
       this.output = null
       this.sourceDrawCount = surfaces.length
       this.input = {draws: draws.slice(), options: value}
-      if (value.incremental) {
-        const done = alloc(4)
-        let rounds = 0
-        do {
-          requireStatus(this.abi.module.call('terra_step_imagery', this.abi.context, this.id, 16, 64, 4, done), 'terra_step_imagery')
-          if (this.abi.module.refreshMemory().dataView.getUint32(done, true) || ++rounds >= (value.maximumRounds || Infinity)) break
-          yield
-        } while (true)
-      }
-      return this.readPlan(draws, value)
     } finally {
       if (staged && !this.closed && this.abi.context)
         this.abi.module.call('terra_cancel_imagery_input', this.abi.context, this.id)
@@ -203,12 +193,35 @@ class ImageryPlanner {
       this.abi.observeImageryInput()
       credit.release()
     }
+    return yield* this.continuePlan(draws, value)
   }
 
-  continuePlan(draws, options) {
+  *continuePlan(draws, options) {
     const pointer = this.abi.alloc(4)
     try {
-      requireStatus(this.abi.module.call('terra_step_imagery', this.abi.context, this.id, 16, 64, 4, pointer), 'terra_step_imagery')
+      let rounds = 0
+      for (;;) {
+        const needed = this.abi.module.call('terra_imagery_reference_work_bytes', this.abi.context, this.id) >>> 0
+        invariant(needed !== 0xffffffff, 'Invalid imagery reference quote')
+        let credit
+        if (needed) {
+          if (options.referenceWorkspace) {
+            const workspace = options.referenceWorkspace()
+            while (!(credit = workspace.reserve(needed))) yield
+            credit.bytes = workspace.granted
+          } else credit = this.abi.beginImageryReferences(needed)
+        }
+        try {
+          this.call('terra_step_imagery', 16, 64, options.incremental ? 4 : 0,
+            credit ? credit.bytes : 0, pointer)
+        } finally { if (credit) credit.release() }
+        const done = this.abi.module.refreshMemory().dataView.getUint32(pointer, true)
+        const waiting = this.abi.module.call('terra_imagery_reference_work_bytes', this.abi.context, this.id) >>> 0
+        // A quota stop is a resumable allocation boundary, not a completed
+        // planning round. Keep this task until the grant has been consumed.
+        if (done || options.incremental && !waiting && ++rounds >= (options.maximumRounds || Infinity)) break
+        if (options.incremental) yield
+      }
       return this.readPlan(draws, options)
     } finally { this.abi.free(pointer) }
   }

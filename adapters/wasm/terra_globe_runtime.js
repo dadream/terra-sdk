@@ -2434,6 +2434,7 @@ class TerraGlobeRuntime {
       workerMeasurementTransport: this.abi && this.abi.measurementReceiver ? this.abi.measurementReceiver.stats() : null,
       nativeImageryBytes: this.abi && typeof this.abi.imageryPayloadBytes === 'function' ? this.abi.imageryPayloadBytes() : 0,
       imageryInput: this.abi && this.abi.imageryInputBudget ? this.abi.imageryInputBudget.stats() : null,
+      imageryReferences: this.abi && this.abi.imageryReferenceBudget ? this.abi.imageryReferenceBudget.stats() : null,
       imageryInputCapacity: Boolean(this.imageryCapacityWait),
       wasmMemoryBytes: this.abi && typeof this.abi.memoryBytes === 'function' ? this.abi.memoryBytes() : 0 }
     const now = monotonicNow()

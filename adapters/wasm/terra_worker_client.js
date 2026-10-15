@@ -77,6 +77,7 @@ class TerrainWorkerClient {
         !Number.isSafeInteger(message.recordBytes) || message.recordBytes < 0 ||
         !Number.isSafeInteger(message.heightBytes) || message.heightBytes < 0 ||
         !Number.isSafeInteger(message.imageryBytes) || message.imageryBytes < 0 ||
+        !Number.isSafeInteger(message.imageryReferenceBytes) || message.imageryReferenceBytes < 0 ||
         !Number.isSafeInteger(message.imageryInputBytes) || message.imageryInputBytes < 0) {
       this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
     }
@@ -100,6 +101,11 @@ class TerrainWorkerClient {
       try { this.imageryInputBudget.observe(message.imageryInputBytes) }
       catch (error) { this.crash(error); return }
     }
+    if (this.imageryReferenceBudget) {
+      try { this.imageryReferenceBudget.observe(message.imageryReferenceBytes) }
+      catch (error) { this.crash(error); return }
+    }
+    this.nativeImageryReferenceBytes = message.imageryReferenceBytes
     this.nativeImageryInputBytes = message.imageryInputBytes
     if (message.nativeBytes !== undefined) this.nativeBytes = message.nativeBytes
     if (message.measurementReset) this.measurementReceiver.clear()
@@ -221,6 +227,8 @@ class TerrainWorkerClient {
   }
   memoryBytes() { return this.lastMemoryBytes }
   imageryPayloadBytes() { return this.nativeImageryBytes || 0 }
+  imageryReferencePayloadBytes() { return this.nativeImageryReferenceBytes || 0 }
+
   imageryInputPayloadBytes() { return this.nativeImageryInputBytes || 0 }
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
   retainMeshes(sequence, draws) { return this.send({ type: 'retain', sequence, draws }) }
@@ -271,13 +279,15 @@ class TerrainWorkerClient {
       snapshot: this.getCameraSnapshot() }
     try {
       let result = await this.send(message, [], onProgress)
-      while (result && result.inputWork) {
-        common.invariant(this.imageryInputBudget, 'Imagery input requires a shared ledger')
-        const quote = result.inputWork
+      while (result && (result.inputWork || result.referenceWork)) {
+        const reference = !!result.referenceWork, quote = reference ? result.referenceWork : result.inputWork
+        const budget = reference ? this.imageryReferenceBudget : this.imageryInputBudget
+        common.invariant(budget, 'Imagery production requires a shared ledger')
         common.invariant(Number.isSafeInteger(quote.id) && quote.id > 0 &&
-          Number.isSafeInteger(quote.bytes) && quote.bytes > 0, 'Invalid imagery input quote')
-        result = await this.imageryInputBudget.tryRun(quote.bytes, bytes =>
-          this.send({...message, stream:true, inputGrant:{id:quote.id, bytes}}, [], onProgress))
+          Number.isSafeInteger(quote.bytes) && quote.bytes > 0, 'Invalid imagery work quote')
+        result = await budget.tryRun(quote.bytes, bytes =>
+          this.send({...message, stream:true, [reference ? 'referenceGrant' : 'inputGrant']:{id:quote.id, bytes}}, [], onProgress),
+          reference ? Math.max(quote.bytes, 65536) : quote.bytes)
       }
       return result
     } catch (error) {
@@ -376,6 +386,13 @@ class TerrainWorkerClient {
   }
 
   setResourceLedger(ledger) {
+    if (!this.imageryReferenceBudget || this.imageryReferenceBudget.ledger !== ledger) {
+      common.invariant(!this.imageryReferenceBudget || !this.imageryReferenceBudget.credits.size,
+        'Imagery reference ledger cannot change during production')
+      const next = new NativePayloadBudget(ledger, 'imagery-reference-native', this.imageryReferencePayloadBytes())
+      if (this.imageryReferenceBudget) this.imageryReferenceBudget.close()
+      this.imageryReferenceBudget = next
+    }
     if (!this.imageryInputBudget || this.imageryInputBudget.ledger !== ledger) {
       common.invariant(!this.imageryInputBudget || !this.imageryInputBudget.credits.size,
         'Imagery input ledger cannot change during production')
@@ -426,6 +443,7 @@ class TerrainWorkerClient {
 
   closeNativeBudget() {
     this.measurementReceiver.clear()
+    if (this.imageryReferenceBudget) this.imageryReferenceBudget.close()
     if (this.nativeBudget) this.nativeBudget.close()
     if (this.recordBudget) this.recordBudget.close()
     if (this.heightBudget) this.heightBudget.close()
@@ -433,12 +451,13 @@ class TerrainWorkerClient {
   }
 
   terminateProducer(error) {
+    if (this.imageryReferenceBudget) this.imageryReferenceBudget.retire()
     if (this.nativeBudget) this.nativeBudget.retire()
     if (this.recordBudget) this.recordBudget.retire()
     if (this.heightBudget) this.heightBudget.retire()
     if (this.imageryInputBudget) this.imageryInputBudget.retire()
     const terminated = this.worker.terminate()
-    const completed = () => { this.nativeImageryBytes = this.nativeImageryInputBytes = 0; this.closeNativeBudget(); this.fail(error) }
+    const completed = () => { this.nativeImageryBytes = this.nativeImageryInputBytes = this.nativeImageryReferenceBytes = 0; this.closeNativeBudget(); this.fail(error) }
     // Browser termination is synchronous; Node/platform adapters can return
     // an explicit termination receipt. Rejected RPCs do not refund producers.
     if (terminated && typeof terminated.then === 'function') {

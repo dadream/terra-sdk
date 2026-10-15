@@ -1,7 +1,8 @@
 const {invariant} = require('../core/terra_globe_common')
 
-// One packing/conversion transaction. A producer advertises its exact input
-// quote before allocating; only its matching receipt can retire the grant.
+// One native imagery allocation transaction (packing or reference growth).
+// The producer advertises its minimum before allocating; only its matching
+// receipt can retire the grant. Reference growth may accept a larger batch.
 class ImageryInputWorkspace {
   constructor(id) { this.id = id; this.bytes = 0; this.granted = 0; this.finished = false; this.active = false }
   reserve(bytes) {

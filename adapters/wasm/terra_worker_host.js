@@ -213,6 +213,10 @@ class TerrainWorkerHost {
       }
     }
     if (message.type === 'imagery') {
+      if (message.referenceGrant && !message.referenceGranted) {
+        if (!this.imageryReferenceWorkspace || !this.imageryReferenceWorkspace.grant(message.referenceGrant)) return {superseded:true}
+        message.referenceGranted = true
+      }
       if (message.inputGrant && !message.inputGranted) {
         if (!this.imageryInputWorkspace || !this.imageryInputWorkspace.grant(message.inputGrant)) return {superseded:true}
         message.inputGranted = true
@@ -630,13 +634,18 @@ class TerrainWorkerHost {
         if (!this.imageryTask) {
           this.nextImageryInputId = (this.nextImageryInputId || 0) + 1
           this.imageryInputWorkspace = new ImageryInputWorkspace(this.nextImageryInputId)
+          this.imageryReferenceWorkspace = null
           this.imageryTask = {signature: admission,
             task: abi.createImageryTask(sourceDraws, measure,
               Object.assign({}, imagery, {maximumRounds: 1, continuation: same, detached: true, yieldWork,
-                inputWorkspace:this.imageryInputWorkspace}))}
+                inputWorkspace:this.imageryInputWorkspace, referenceWorkspace:() => {
+                  this.nextImageryInputId = (this.nextImageryInputId || 0) + 1
+                  return this.imageryReferenceWorkspace = new ImageryInputWorkspace(this.nextImageryInputId)
+                }}))}
         }
         const next = await this.imageryTask.task.step()
-        if (!next.done) return {pending: true, inputWork:this.imageryInputWorkspace.quote()}
+        if (!next.done) return {pending: true, inputWork:this.imageryInputWorkspace.quote(),
+          referenceWork:this.imageryReferenceWorkspace && this.imageryReferenceWorkspace.quote()}
         plan = next.value
         this.imageryTask = null
       }
@@ -743,18 +752,18 @@ class TerrainWorkerHost {
   }
 
   cancelImageryInputGrant(id) {
-    const workspace = this.imageryInputWorkspace
-    if (!workspace || workspace.id !== id || workspace.finished) return
+    const workspace = [this.imageryInputWorkspace, this.imageryReferenceWorkspace].find(value => value && value.id === id)
+    if (!workspace || workspace.finished) return
     if (this.imageryTask) this.imageryTask.task.cancel()
     this.imageryTask = null
-    this.imageryInputWorkspace = null
+    this.imageryInputWorkspace = this.imageryReferenceWorkspace = null
   }
 
   clearPlanning() {
     this.clearImageryJob()
     if (this.imageryTask) this.imageryTask.task.cancel()
     this.imageryTask = null
-    this.imageryInputWorkspace = null
+    this.imageryInputWorkspace = this.imageryReferenceWorkspace = null
     if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
     if (this.measurementJob && this.measurementJob.boundsWork) this.measurementJob.boundsWork.return()
     if (this.partitionFit) this.partitionFit.work.return()
@@ -795,6 +804,7 @@ function install(scope, options) {
   const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
   const heightBytes = () => host.abi && !host.destroyed ? host.abi.heightPayloadBytes() : 0
   const imageryBytes = () => host.abi && !host.destroyed ? host.abi.imageryPayloadBytes() : 0
+  const imageryReferenceBytes = () => host.abi && !host.destroyed ? host.abi.imageryReferencePayloadBytes() : 0
   const imageryInputBytes = () => host.abi && !host.destroyed ? host.abi.imageryInputPayloadBytes() : 0
   const recordBytes = () => host.abi && !host.destroyed ? host.abi.recordPayloadBytes() : 0
   const streams = new Map(), partitions = new Map()
@@ -807,7 +817,7 @@ function install(scope, options) {
         host.clearPlanning()
         measurementSender.clear()
         scope.postMessage({type: 'native-ownership', measurementReset: true,
-          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes()})
+          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes()})
         return
       }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
@@ -822,14 +832,16 @@ function install(scope, options) {
       if (message.cancelled) {
         if (partitionWork(message.type)) host.cancelPartition(message.id)
         else if (!message.rebase) host.clearPlanning()
-        else if (message.inputGrant) host.cancelImageryInputGrant(message.inputGrant.id)
+        else if (message.inputGrant || message.referenceGrant) host.cancelImageryInputGrant((message.inputGrant || message.referenceGrant).id)
         value = {superseded: true}
       }
       const inputReceipt = message.inputGrant && (!host.imageryInputWorkspace ||
         host.imageryInputWorkspace.id !== message.inputGrant.id || host.imageryInputWorkspace.finished)
-      if (inputReceipt && value) value.inputReceipt = true
+      const referenceReceipt = message.referenceGrant && (!host.imageryReferenceWorkspace ||
+        host.imageryReferenceWorkspace.id !== message.referenceGrant.id || host.imageryReferenceWorkspace.finished)
+      if ((inputReceipt || referenceReceipt) && value) value.inputReceipt = true
       const progress = Boolean(!message.cancelled && value &&
-        !value.inputWork && !inputReceipt &&
+        !value.inputWork && !value.referenceWork && !inputReceipt && !referenceReceipt &&
         (partitionWork(message.type) || message.type === 'materialize' ? value.pending
           : message.stream && (value.pending || value.continuation)))
       // The consumer still receives the complete supporting snapshot. Unchanged
@@ -838,7 +850,7 @@ function install(scope, options) {
         ? measurementSender.prepare(value.measurements, host.frames.resources.keys()) : null
       if (transmission) value = Object.assign({}, value, {measurements: transmission.packet})
       scope.postMessage({ id: message.id, value, progress, measurementReset,
-        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes() }, transferList(value))
+        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes() }, transferList(value))
       if (transmission) transmission.commit()
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
@@ -848,9 +860,9 @@ function install(scope, options) {
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
-        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes() }
+        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes() }
         : { id: message.id, measurementReset, error: common.redactSensitiveText(error.message || String(error)),
-          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes() })
+          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes() })
     }
   }
   const drainControls = async () => {

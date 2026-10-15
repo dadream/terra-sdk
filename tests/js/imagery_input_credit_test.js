@@ -15,19 +15,22 @@ module.exports = async function () {
   lease.release()
   assert(workspace.finished && !workspace.grant({id:1,bytes:400}))
 
-  for (const outcome of ['complete','cancel','terminate','refuse','stale']) {
+  for (const reference of [false,true]) for (const outcome of ['complete','cancel','terminate','refuse','stale']) {
     const ledger = new ResourceLedger(1000)
+    const grantKey = reference ? 'referenceGrant' : 'inputGrant'
+    const workKey = reference ? 'referenceWork' : 'inputWork'
+    const budgetKey = reference ? 'imageryReferenceBudget' : 'imageryInputBudget'
     let client, grant, finishTermination, granted = 0, cancelled = 0
     const receive = (id, value, bytes, progress = false) => client.receive({id, value, progress,
       nativeRevision:0,nativeBytes:0,recordBytes:0,heightBytes:0,
-      imageryBytes:bytes+50,imageryInputBytes:bytes})
+      imageryBytes:bytes+50,imageryReferenceBytes:reference ? bytes : 0, imageryInputBytes:reference ? 0 : bytes})
     const worker = {
       terminate: () => outcome === 'terminate' ? new Promise(resolve => {finishTermination=resolve}) : undefined,
       postMessage(message) {
         if (message.type === 'cancel-imagery') {++cancelled;return}
         assert.strictEqual(message.type,'imagery')
-        if (!message.inputGrant) {
-          queueMicrotask(() => receive(message.id,{pending:true,inputWork:{id:1,bytes:400}},100))
+        if (!message[grantKey]) {
+          queueMicrotask(() => receive(message.id,{pending:true,[workKey]:{id:1,bytes:400}},100))
           return
         }
         ++granted; grant = message
@@ -38,7 +41,7 @@ module.exports = async function () {
     }
     client = new TerrainWorkerClient(worker)
     client.getCameraSnapshot = () => ({})
-    client.nativeImageryInputBytes = 100
+    client[reference ? 'nativeImageryReferenceBytes' : 'nativeImageryInputBytes'] = 100
     client.setResourceLedger(ledger)
     const pressure = outcome === 'refuse' ? ledger.reserve('pressure',600) : null
     const operation = client.planImagery(1,{})
@@ -52,7 +55,7 @@ module.exports = async function () {
         for (let i=0;i<10 && !grant;++i) await Promise.resolve()
         await Promise.resolve()
         assert(grant && ledger.bytes===500)
-        assert.strictEqual(client.imageryInputBudget.actual,380)
+        assert.strictEqual(client[budgetKey].actual,380)
         if (outcome === 'terminate') {
           const rejected = assert.rejects(operation,/destroyed/)
           const termination = client.destroy()
@@ -65,7 +68,7 @@ module.exports = async function () {
             outcome==='complete' ? 260 : 100)
           await operation
           assert.strictEqual(ledger.bytes,outcome==='complete' ? 260 : 100)
-          assert.strictEqual(client.imageryInputBudget.credits.size,0)
+          assert.strictEqual(client[budgetKey].credits.size,0)
         }
       }
     } finally {

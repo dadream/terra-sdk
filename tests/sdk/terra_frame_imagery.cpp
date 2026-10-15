@@ -188,6 +188,49 @@ void verify_memory_ownership() {
   require(live_bytes == 0U, "imagery accounts escaped destruction");
 }
 
+void verify_reference_credit() {
+  terra::frame::imagery_controller controller, oracle;
+  terra::frame::imagery_budget budget;
+  budget.maximum_level = 2U; budget.maximum_texture_count = 16U;
+  auto input = surface(1U);
+  input.regions.resize(2048U, input.regions.front());
+  const auto expected = oracle.plan({input}, budget);
+  require(controller.begin({input}, budget), "reference input rejected");
+  terra::frame::imagery_cut cut;
+  for (unsigned i = 0; !controller.reference_work_bytes(); ++i) {
+    require(i < 256U, "reference work quote never appeared");
+    cut = controller.update_step(1U, 1U, 0.0, 0U);
+  }
+  require(controller.reference_allocated_bytes() == 0U, "unfunded reference was allocated");
+  const auto first = controller.reference_work_bytes();
+  const auto held = cut.draws;
+  for (unsigned i = 0; i < 3U; ++i) {
+    cut = controller.update_step(16U, 64U, 0.0, first - 1U);
+    require(controller.reference_work_bytes() == first && controller.reference_allocated_bytes() == 0U &&
+        cut.draws == held && !cut.decisions_complete, "refusal consumed the cursor or changed its cut");
+  }
+  unsigned grants = 0U;
+  for (unsigned i = 0; !cut.decisions_complete; ++i) {
+    require(i < 4096U, "funded reference continuation failed to converge");
+    const auto grant = controller.reference_work_bytes(), before = controller.reference_allocated_bytes();
+    if (grant) ++grants;
+    cut = controller.update_step(1U, 8U, 0.0, grant);
+    require(controller.reference_allocated_bytes() <= before + grant, "reference exceeded its allocation grant");
+  }
+  require(grants > 8U && cut.draws->size() == expected.draws->size(), "reference grants lost topology");
+  for (std::size_t i = 0; i < cut.draws->size(); ++i) {
+    const auto& a = (*cut.draws)[i]; const auto& b = (*expected.draws)[i];
+    require(a.tile.level == b.tile.level && a.tile.row == b.tile.row &&
+        a.tile.column == b.tile.column && a.pixel_error == b.pixel_error, "reference waits changed texture selection");
+  }
+  require(controller.reference_allocated_bytes() > 0U && oracle.reference_allocated_bytes() > 0U,
+      "reference residency was not recorded");
+  controller.clear();
+  require(controller.reference_allocated_bytes() == 0U && controller.reference_work_bytes() == 0U,
+      "reference reset retained its buffers or pending quote");
+  require(held && !held->empty(), "reset invalidated immutable display output");
+}
+
 void verify_initialization_replacement() {
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
@@ -662,6 +705,7 @@ int main() {
   verify_snapshot_ownership();
   verify_output_lifetime();
   verify_memory_ownership();
+  verify_reference_credit();
   verify_initialization_replacement();
   verify_initialization_boundaries();
   verify_child_measurement_slices();
