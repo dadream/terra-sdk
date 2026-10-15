@@ -1,0 +1,91 @@
+#ifndef TERRA_FRAME_IMAGERY_MEMORY_HPP
+#define TERRA_FRAME_IMAGERY_MEMORY_HPP
+
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <memory>
+#include <type_traits>
+
+namespace terra {
+namespace frame {
+namespace imagery_memory {
+
+// Requested allocation bytes, not allocator overhead or process/Wasm capacity.
+// An allocation keeps its original account across a move, reset or snapshot
+// retirement. Only these explicit allocators participate; no global new hook.
+struct account {
+  std::size_t bytes = 0U, peak = 0U;
+  void acquire(std::size_t size) { bytes += size; peak = std::max(peak, bytes); }
+  void release(std::size_t size) { assert(bytes >= size); bytes -= size; }
+};
+
+inline std::shared_ptr<account>& current_account() {
+  static thread_local std::shared_ptr<account> value;
+  return value;
+}
+
+// Synchronous native entry points nest safely, including source callbacks
+// which enter a different controller. Continuations retain no active scope.
+class scope {
+ public:
+  explicit scope(std::shared_ptr<account> owner) : previous_(current_account()) {
+    current_account() = std::move(owner);
+  }
+  ~scope() { current_account() = std::move(previous_); }
+  scope(const scope&) = delete;
+  scope& operator=(const scope&) = delete;
+ private:
+  std::shared_ptr<account> previous_;
+};
+
+template<class T> struct allocator {
+  using value_type = T;
+  using propagate_on_container_move_assignment = std::true_type;
+  using propagate_on_container_copy_assignment = std::true_type;
+  using propagate_on_container_swap = std::true_type;
+  std::shared_ptr<account> owner;
+  allocator() : owner(current_account()) {}
+  // A moved-from work vector is reused for the next child. Copy the binding
+  // even on a container move so its next allocation keeps the same owner.
+  allocator(const allocator&) = default;
+  allocator& operator=(const allocator&) = default;
+  template<class U> allocator(const allocator<U>& other) : owner(other.owner) {}
+  T* allocate(std::size_t count) {
+    T* result = std::allocator<T>().allocate(count);
+    if (owner) owner->acquire(count * sizeof(T));
+    return result;
+  }
+  void deallocate(T* pointer, std::size_t count) {
+    std::allocator<T>().deallocate(pointer, count);
+    if (owner) owner->release(count * sizeof(T));
+  }
+  template<class U> bool operator==(const allocator<U>& other) const { return owner == other.owner; }
+  template<class U> bool operator!=(const allocator<U>& other) const { return !(*this == other); }
+};
+
+// Public input/output arrays use ordinary std::vector. Their exact capacity
+// joins the owner when transferred, and stays charged until actual destruction.
+class charge {
+ public:
+  explicit charge(std::size_t bytes = 0U) : owner_(current_account()) { resize(bytes); }
+  ~charge() { resize(0U); }
+  charge(const charge&) = delete;
+  charge& operator=(const charge&) = delete;
+  void resize(std::size_t bytes) {
+    if (owner_) {
+      if (bytes > bytes_) owner_->acquire(bytes - bytes_);
+      else owner_->release(bytes_ - bytes);
+    }
+    bytes_ = bytes;
+  }
+ private:
+  std::shared_ptr<account> owner_;
+  std::size_t bytes_ = 0U;
+};
+
+}  // namespace imagery_memory
+}  // namespace frame
+}  // namespace terra
+
+#endif

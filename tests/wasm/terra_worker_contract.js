@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v33', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v34', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./height_credit_contract')(oracle, manifest, false)
     await require('./height_credit_contract')(client, manifest, true)
@@ -63,6 +63,7 @@ async function main() {
     await verifyGroups(client, true, frames.ledger, true)
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
+    assert.strictEqual(client.imageryPayloadBytes(), 0, 'Manifest replacement retained native imagery ownership')
     client.setViewport(1280, 720, Math.PI / 6)
     oracle.setViewport(1280, 720, Math.PI / 6)
     const views = [
@@ -140,6 +141,7 @@ async function main() {
     assert(packet.frame.decisionsComplete && packet.frame.coverageComplete)
     assert.strictEqual(packet.imageryPlan, undefined, 'Terrain publication waited for an imagery cut')
     const initialPlan = await planFrame(packet.frame.sequence, imagery)
+    assert(client.imageryPayloadBytes() > 0, 'Real Worker omitted native imagery residency')
     assert(initialPlan.measurementHistory && initialPlan.measurementHistory.views <= 3)
     assert(initialPlan.measurementHistory.numericPayloadBytes <= initialPlan.measurementHistory.maximumNumericPayloadBytes)
     assert.deepStrictEqual(client.measurementHistory, initialPlan.measurementHistory)
@@ -233,6 +235,7 @@ async function main() {
       texture: Object.assign({}, manifest.texture, { kind: 'planar-single', maximum_level: 0,
         level_zero_columns: 1, bounds: [[0, 0], [1000, 2000]] }) })
     await client.loadManifest(planar)
+    assert.strictEqual(client.imageryPayloadBytes(), 0, 'Worker manifest reset kept imagery ownership')
     oracle.loadManifest(planar)
     const view = { distance: 3500, tiltRadians: -0.7, yawRadians: 1.3, x: 300, y: 1200 }
     client.setCamera(view); client.setPlanarTarget(view.x, view.y)

@@ -775,6 +775,7 @@ function install(scope, options) {
   const nativeBytes = () => host.abi && !host.destroyed ? host.abi.meshPayloadBytes() : 0
   const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
   const heightBytes = () => host.abi && !host.destroyed ? host.abi.heightPayloadBytes() : 0
+  const imageryBytes = () => host.abi && !host.destroyed ? host.abi.imageryPayloadBytes() : 0
   const recordBytes = () => host.abi && !host.destroyed ? host.abi.recordPayloadBytes() : 0
   const streams = new Map(), partitions = new Map()
   const respond = async message => {
@@ -786,7 +787,7 @@ function install(scope, options) {
         host.clearPlanning()
         measurementSender.clear()
         scope.postMessage({type: 'native-ownership', measurementReset: true,
-          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes()})
+          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes()})
         return
       }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
@@ -812,7 +813,7 @@ function install(scope, options) {
         ? measurementSender.prepare(value.measurements, host.frames.resources.keys()) : null
       if (transmission) value = Object.assign({}, value, {measurements: transmission.packet})
       scope.postMessage({ id: message.id, value, progress, measurementReset,
-        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes() }, transferList(value))
+        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes() }, transferList(value))
       if (transmission) transmission.commit()
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
@@ -822,9 +823,9 @@ function install(scope, options) {
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
-        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes() }
+        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes() }
         : { id: message.id, measurementReset, error: common.redactSensitiveText(error.message || String(error)),
-          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes() })
+          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes() })
     }
   }
   const drainControls = async () => {

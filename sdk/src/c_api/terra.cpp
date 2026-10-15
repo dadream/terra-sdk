@@ -2451,6 +2451,15 @@ size_t terra_sizeof_imagery_hull_point_v3(void) { return sizeof(terra_imagery_hu
 size_t terra_sizeof_imagery_draw_v3(void) { return sizeof(terra_imagery_draw_v3); }
 size_t terra_sizeof_imagery_quality_v4(void) { return sizeof(terra_imagery_quality_v4); }
 
+std::uint32_t terra_imagery_payload_bytes(const terra_context* context) {
+  std::size_t bytes = 0U;
+  if (context) for (const auto& session : context->imagery_sessions) if (session) {
+    bytes += sizeof(terra_imagery_session) + session->controller.allocated_bytes() +
+      session->draws.capacity() * sizeof(terra_imagery_draw_v3);
+  }
+  return static_cast<std::uint32_t>(std::min<std::size_t>(bytes, UINT32_MAX));
+}
+
 static const terra_imagery_session* read_imagery_session(const terra_context* context, std::uint32_t id) {
   if (context && id) for (const auto& session : context->imagery_sessions)
     if (session && session->id == id) return session.get();

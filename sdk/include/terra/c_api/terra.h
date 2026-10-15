@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 34U
+#define TERRA_C_API_VERSION 35U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -622,6 +622,11 @@ size_t terra_sizeof_imagery_region_v3(void);
 size_t terra_sizeof_imagery_hull_point_v3(void);
 size_t terra_sizeof_imagery_draw_v3(void);
 size_t terra_sizeof_imagery_quality_v4(void);
+/* All live session trees, measurements, queues and published output capacities.
+ * Owned allocation payload only: excludes allocator/account bookkeeping,
+ * caller packing buffers, opaque callback captures and JS/Worker copies. This is observation,
+ * not a production grant or a process/Wasm-memory limit. */
+uint32_t terra_imagery_payload_bytes(const terra_context* context);
 /* One displayed cut and one speculative candidate may plan independently.
  * Sessions own persistent trees, input normalization, admission history and
  * output. They share coordinate rules, not mutable planner state. Open requires

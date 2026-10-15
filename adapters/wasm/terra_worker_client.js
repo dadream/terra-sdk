@@ -75,7 +75,8 @@ class TerrainWorkerClient {
     // cancellation can also end the last native loan without another request.
     if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision ||
         !Number.isSafeInteger(message.recordBytes) || message.recordBytes < 0 ||
-        !Number.isSafeInteger(message.heightBytes) || message.heightBytes < 0) {
+        !Number.isSafeInteger(message.heightBytes) || message.heightBytes < 0 ||
+        !Number.isSafeInteger(message.imageryBytes) || message.imageryBytes < 0) {
       this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
     }
     this.nativeRevision = message.nativeRevision
@@ -93,6 +94,7 @@ class TerrainWorkerClient {
       catch (error) { this.crash(error); return }
     }
     this.nativeHeightBytes = message.heightBytes
+    this.nativeImageryBytes = message.imageryBytes
     if (message.nativeBytes !== undefined) this.nativeBytes = message.nativeBytes
     if (message.measurementReset) this.measurementReceiver.clear()
     if (message.value && message.value.measurements) {
@@ -212,6 +214,7 @@ class TerrainWorkerClient {
     return cameraSnapshot(this.manifest, Object.assign({}, this.camera, this.target), this.viewport)
   }
   memoryBytes() { return this.lastMemoryBytes }
+  imageryPayloadBytes() { return this.nativeImageryBytes || 0 }
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
   retainMeshes(sequence, draws) { return this.send({ type: 'retain', sequence, draws }) }
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
@@ -402,7 +405,7 @@ class TerrainWorkerClient {
     if (this.recordBudget) this.recordBudget.retire()
     if (this.heightBudget) this.heightBudget.retire()
     const terminated = this.worker.terminate()
-    const completed = () => { this.closeNativeBudget(); this.fail(error) }
+    const completed = () => { this.nativeImageryBytes = 0; this.closeNativeBudget(); this.fail(error) }
     // Browser termination is synchronous; Node/platform adapters can return
     // an explicit termination receipt. Rejected RPCs do not refund producers.
     if (terminated && typeof terminated.then === 'function') {

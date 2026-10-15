@@ -52,11 +52,11 @@ module.exports = async function verifyPartitionBatch() {
       })
       const done = task.promise.then(value => {terminal = true; return value}, error => {terminal = true; return error})
       const id = sent[0].id
-      client.receive({id, recordBytes: 0, heightBytes: 0, nativeRevision: 0, nativeBytes: 0, progress: true, value: {rows: []}})
+      client.receive({id, recordBytes: 0, heightBytes: 0, imageryBytes: 0, nativeRevision: 0, nativeBytes: 0, progress: true, value: {rows: []}})
       assert.deepStrictEqual(sent.map(m => m.type), ['mesh-partition-plan', 'cancel-partition'])
       await Promise.resolve()
       assert(!terminal && client.pending.has(id), 'Consumer refunded an unacknowledged producer')
-      client.receive({id, recordBytes: 0, heightBytes: 0, nativeRevision: 0, nativeBytes: 0, value: {superseded: true}})
+      client.receive({id, recordBytes: 0, heightBytes: 0, imageryBytes: 0, nativeRevision: 0, nativeBytes: 0, value: {superseded: true}})
       const result = await done
       if (throws) assert.match(result.message, /consumer rejected costs/)
       else assert.strictEqual(result, null)

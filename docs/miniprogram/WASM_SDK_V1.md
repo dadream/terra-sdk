@@ -1,5 +1,28 @@
 # Terra WebAssembly SDK v1
 
+## Native imagery ownership observation (ABI 35 / Worker 34)
+
+`terra_imagery_payload_bytes(context)` reports the requested allocation bytes
+owned by all live imagery sessions. It includes session state, transferred input
+capacity, tree/queue/work containers, immutable native outputs and the C draw
+conversion capacity. Allocations retain their original owner through moves,
+reset and retained snapshots. Reading the counter does not scan the tree or
+allocate memory. It is not Wasm linear-memory capacity or total process memory.
+Allocator overhead, fixed account bootstrap blocks, opaque callback captures,
+external packing scratch and JS metadata/copies are excluded.
+
+`TerraAbi.imageryPayloadBytes()` reads the counter. Worker 34 reports
+`imageryBytes` on progress, completion, cancellation and error replies; the client
+accepts valid ownership even for a retired RPC. It clears the counter only after
+actual producer termination or a native release receipt. Runtime performance
+snapshots expose `nativeImageryBytes` separately from the resource ledger.
+ABI 35 and Worker 34 reject older contracts; quality_v4 remains 56 bytes.
+
+This is ownership telemetry, not a memory grant or an enforced workspace limit.
+Preallocation grants, remaining metadata ownership, successor imagery pricing
+and joint geometry/image admission still need implementation. No runtime budget,
+precision target or deadline is raised. Package size 512 KiB remains advisory.
+
 ## Immutable imagery output (ABI 34)
 
 `terra_imagery_quality_v4` replaces v3. Its 56-byte layout retains the first

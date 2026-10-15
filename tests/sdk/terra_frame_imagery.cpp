@@ -117,6 +117,77 @@ void verify_output_lifetime() {
           "output snapshot borrowed the destroyed controller");
 }
 
+void verify_memory_ownership() {
+  using namespace test_allocations;
+  live_bytes = peak_bytes = allocations = largest_allocation = 0U;
+  measuring = true;
+  {
+    terra::frame::imagery_controller a, b;
+    const auto base_a = a.allocated_bytes(), base_b = b.allocated_bytes();
+    // Account control blocks are fixed bootstrap overhead; every owned input,
+    // map/vector/string capacity and snapshot below must match real new/delete.
+    const auto bootstrap = live_bytes - base_a - base_b;
+    unsigned observation = 0U;
+    const auto check = [&]() {
+      ++observation;
+      if (live_bytes != a.allocated_bytes() + b.allocated_bytes() + bootstrap)
+        std::fprintf(stderr, "imagery memory observation=%u actual=%zu a=%zu b=%zu bootstrap=%zu\n",
+          observation, live_bytes, a.allocated_bytes(), b.allocated_bytes(), bootstrap);
+      require(live_bytes == a.allocated_bytes() + b.allocated_bytes() + bootstrap,
+              "imagery allocation ownership disagrees with real new/delete");
+    };
+    terra::frame::imagery_budget budget;
+    budget.maximum_level = 2U; budget.maximum_texture_count = 16U;
+    {
+      auto input = surface(1U);
+      input.regions.resize(2048U, input.regions.front());
+      std::vector<terra::frame::imagery_surface> values;
+      values.push_back(std::move(input));
+      require(a.begin(std::move(values), budget), "accounted input failed");
+    }
+    check();
+    auto other = b.plan({surface(2U)}, budget);
+    check();
+    const auto independent = b.allocated_bytes();
+    terra::frame::imagery_cut held;
+    for (unsigned i = 0U; i < 4096U; ++i) {
+      auto cut = a.update_step(1U, 1U, 0.0);
+      if (!cut.rebuilding && !held.draws) held = cut;
+      check();
+      require(b.allocated_bytes() == independent, "interleaving charged another imagery owner");
+      if (cut.decisions_complete) break;
+      require(i != 4095U, "accounted work did not complete");
+    }
+    check();
+    require(a.peak_allocated_bytes() >= a.allocated_bytes(), "allocation peak is below residency");
+    require(a.accept_cut({terra::imagery::node_key(0, 0, 0)}, 1U), "accounted collapse failed");
+    check();
+    a.clear();
+    require(a.allocated_bytes() > base_a, "clear refunded a retained immutable output");
+    check();
+    held.draws.reset();
+    require(a.allocated_bytes() == base_a, "released output retained its old tree ownership");
+    check();
+    b.clear(); other.draws.reset();
+    require(b.allocated_bytes() == base_b, "reset retained child or exchange work");
+    check();
+    // A source callback may enter another controller on the same thread. Its
+    // scope must restore the first owner before later nodes/strings allocate.
+    budget.maximum_level = 0U;
+    budget.resource_key = [&](const terra::imagery::node_key&, double) {
+      terra::frame::imagery_budget other_budget; other_budget.maximum_level = 0U;
+      b.plan({surface(9U)}, other_budget);
+      return std::string(128U, '\0');
+    };
+    require(a.plan({surface(7U)}, budget).complete, "resource identity was truncated at a zero byte");
+    check();
+    std::fprintf(stderr, "imagery owned bytes=%zu other=%zu bootstrap=%zu peak=%zu\n",
+      a.allocated_bytes(), b.allocated_bytes(), bootstrap, a.peak_allocated_bytes());
+  }
+  measuring = false;
+  require(live_bytes == 0U, "imagery accounts escaped destruction");
+}
+
 void verify_initialization_replacement() {
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
@@ -534,6 +605,7 @@ void verify_projective_snapshot() {
 int main() {
   verify_snapshot_ownership();
   verify_output_lifetime();
+  verify_memory_ownership();
   verify_initialization_replacement();
   verify_child_measurement_slices();
   verify_projective_snapshot();

@@ -161,6 +161,10 @@ class TerraAbi {
 
   resetImagery() { if (this.primaryImagery && !this.primaryImagery.closed) this.primaryImagery.reset() }
 
+  imageryPayloadBytes() {
+    return this.context ? this.module.call('terra_imagery_payload_bytes', this.context) >>> 0 : 0
+  }
+
   readIncrementalLayout() {
     const sizes = {
       budget: ['terra_sizeof_update_budget_v2', 40],
@@ -170,7 +174,7 @@ class TerraAbi {
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
-    const functions = ['terra_open_imagery', 'terra_close_imagery', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
+    const functions = ['terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
       'terra_step_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',

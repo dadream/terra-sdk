@@ -2408,6 +2408,7 @@ class TerraGlobeRuntime {
       workerMeasurementHistory: this.abi && this.abi.measurementHistory || null,
       workerImageryPlanning: this.abi && this.abi.imageryPlanning || null,
       workerMeasurementTransport: this.abi && this.abi.measurementReceiver ? this.abi.measurementReceiver.stats() : null,
+      nativeImageryBytes: this.abi && typeof this.abi.imageryPayloadBytes === 'function' ? this.abi.imageryPayloadBytes() : 0,
       wasmMemoryBytes: this.abi && typeof this.abi.memoryBytes === 'function' ? this.abi.memoryBytes() : 0 }
     const now = monotonicNow()
     for (const [name, series] of Object.entries(this.performanceStats)) result[name] = series.snapshot(now, exact)

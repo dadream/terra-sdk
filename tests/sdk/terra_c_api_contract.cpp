@@ -173,10 +173,13 @@ void verify_height_ownership_readback(terra_context* context) {
 }
 
 void verify_imagery_readback(terra_context* context) {
+  require(terra_imagery_payload_bytes(context) == 0U, "unopened imagery owns payload");
   std::uint32_t session = 0U, candidate = 0U, refused = 99U;
   require_status(terra_open_imagery(context, &session), TERRA_STATUS_OK, "open displayed imagery session");
   require_status(terra_open_imagery(context, &candidate), TERRA_STATUS_OK, "open candidate imagery session");
   require(session && candidate && session != candidate, "imagery sessions alias");
+  const auto empty_session_bytes = terra_imagery_payload_bytes(context);
+  require(empty_session_bytes > 0U, "empty session state was not accounted");
   require_status(terra_open_imagery(context, &refused), TERRA_STATUS_RESOURCE_LIMIT, "bound concurrent planners");
   require(refused == 99U, "refused session wrote output");
   terra_imagery_options_v4 options{};
@@ -191,6 +194,14 @@ void verify_imagery_readback(terra_context* context) {
   region.maximum_u = region.maximum_v = 1.0; region.pixels_per_uv = 16384.0;
   require_status(terra_plan_imagery(context, session, &options, &surface, 1U, &region, 1U, nullptr, 0U),
                  TERRA_STATUS_OK, "plan large imagery readback fixture");
+  require(terra_imagery_payload_bytes(context) > empty_session_bytes, "imagery tree/output capacity is unowned");
+  test_allocations::allocations = 0U;
+  test_allocations::measuring = true;
+  const auto bytes = terra_imagery_payload_bytes(context);
+  const auto repeated_bytes = terra_imagery_payload_bytes(context);
+  test_allocations::measuring = false;
+  require(bytes == repeated_bytes && !test_allocations::allocations,
+          "imagery ownership readback rescanned or allocated containers");
   verify_readback<terra_imagery_draw_v3>(context,
       [&](const terra_context* owner, terra_imagery_draw_v3* out, std::size_t capacity, std::size_t* count) {
         return terra_get_imagery_draws(owner, session, out, capacity, count);
@@ -254,6 +265,7 @@ void verify_imagery_readback(terra_context* context) {
   require(quality.draw_revision > completed_revision, "reset reused a published output revision");
   require_status(terra_close_imagery(context, candidate), TERRA_STATUS_OK, "close candidate session");
   require_status(terra_close_imagery(context, session), TERRA_STATUS_OK, "close displayed session");
+  require(terra_imagery_payload_bytes(context) == 0U, "closed imagery sessions retained allocation ownership");
 }
 
 }  // namespace

@@ -1,5 +1,42 @@
 # Terra SDK Release Guide
 
+## Native imagery ownership observation (ABI35 / Worker34, 2026-10-15)
+
+The native planner now attributes input capacity, persistent tree/queue/work
+containers and retained immutable outputs to their actual owner. Its C counter
+also includes live session state and converted draw capacity. Reads are constant
+time across the two bounded sessions. Explicit container allocators participate;
+there is no global allocation hook. Moved-from reusable work containers preserve
+their owner, and resetting a controller does not refund externally held output.
+
+Wasm exposes `imageryPayloadBytes()`; Worker34 carries residency through all
+replies, including late cancellation receipts. Actual asynchronous termination
+ends ownership. Runtime snapshots expose `nativeImageryBytes` separately from
+the resource ledger. ABI35 rejects older contracts; quality_v4 remains56 bytes.
+
+These are requested allocation bytes, excluding allocator overhead, fixed account
+bootstrap, opaque callback captures, external packing scratch and JS copies.
+Telemetry does not enforce a byte grant. Candidate pricing is still disabled
+pending complete workspace ownership and joint admission. Existing CPU/GPU
+budgets, precision and deadlines are unchanged;512KiB is advisory. Evidence:
+`viewer_verify_output/imagery_memory_20261015/`; deploy only to local18766.
+
+Final CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/minified contracts, full release, Web282/282 and planar26/26 pass with
+zero compiler warnings. Web replay157.101s reaches1.25px at all six imagery
+endpoints with zero sampled blanks/missing regions. Normal/fault oblique settled
+native imagery holds5,543,768/4,267,004B. These are endpoint resident observations,
+not peaks, total memory or already funded ledger ownership.
+
+Normal/fault oblique preparation13.375/20.725s and settlement6.065/8.022s show
+mixed changes against prior21.209/14.587s and5.555/8.947s. Terrain error
+0.006643/0.010311 remains above0.001860. Industrial latency and joint admission
+remain open. Core813,594B is advisory; Wasm349,438B SHA-256 is
+`7215ba81d165dfdc47f5c5ffb07d3d37e32938324a57fd49599143ae3df2d468`.
+Initial allocation-observer failure exposed a moved-from allocator losing its
+owner; evidence is preserved. Reusable allocators now retain ownership. Resource
+keys also preserve embedded zero bytes when changing private string allocators.
+
 ## Immutable imagery output snapshots (ABI34, 2026-10-15)
 
 Native continuation shares immutable draw content until the cut or input changes.

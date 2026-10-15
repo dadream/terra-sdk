@@ -86,6 +86,11 @@ class imagery_controller {
   imagery_controller(const imagery_controller&) = delete;
   imagery_controller& operator=(const imagery_controller&) = delete;
   void clear();
+  // Owned allocation payload (including retained output snapshots), excluding
+  // allocator bookkeeping, the fixed account control block and the caller's
+  // opaque resource-key callback.
+  std::size_t allocated_bytes() const;
+  std::size_t peak_allocated_bytes() const;
   // Own the measurement snapshot. Callers retaining their input pass an lvalue;
   // adapters with a converted snapshot transfer it without another region copy.
   // Projective normalization and child measurement run in update_step. One
@@ -104,6 +109,8 @@ class imagery_controller {
                    const imagery_budget& budget);
 
  private:
+  struct memory;
+  std::shared_ptr<memory> memory_;
   struct implementation;
   std::unique_ptr<implementation> implementation_;
 };
