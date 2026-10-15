@@ -19,6 +19,7 @@ async function main() {
     await require('./imagery_reference_credit_contract')(abi.module,abi.manifest)
     await require('./imagery_reference_reclaim_contract')(abi.module,abi.manifest)
     await require('./imagery_output_credit_contract')(abi.module,abi.manifest)
+    require('./imagery_credit_turn_contract')(abi.module,abi.manifest)
     await require('./imagery_input_contract')(abi,descriptor)
     await require('./imagery_output_contract')(abi,descriptor)
     await require('./measurement_refinement_contract')(abi,descriptor)

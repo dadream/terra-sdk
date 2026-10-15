@@ -2,6 +2,11 @@
 
 ## Funded imagery output (ABI39 / Worker38, 2026-10-15)
 
+A subsequent scheduling fix returns input/reference/output allocation quotes
+immediately instead of re-polling a cursor whose grant must come from the caller.
+The C ABI and Worker message schema remain unchanged. Evidence is under
+`viewer_verify_output/imagery_credit_turn_20261015/`.
+
 `terra_step_imagery` accepts output work credit, quoted by
 `terra_imagery_output_work_bytes`; ownership is reported by
 `terra_imagery_output_payload_bytes`. `terra_get_imagery_draws` now takes a first

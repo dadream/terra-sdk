@@ -2,6 +2,13 @@
 
 ## Funded immutable imagery output (ABI39 / Worker38)
 
+Input, reference and output grants are explicit external dependencies. Their
+iterators yield `TASK_WAIT`, ending the cooperative slice immediately. The host
+batch, streaming RPC and client dispatcher share the allocation-kind predicate,
+so a missing grant cannot consume eight local rounds before returning its quote.
+Ordinary CPU yields retain their original operation/time bounds; grant receipts,
+retained output and cancellation ownership are unchanged.
+
 Native draw snapshots now acquire allocation credit before publication, including
 overlap with retained output. A shortage pauses topology and priority work until
 the pending snapshot can publish. Output-only work preserves independent pending

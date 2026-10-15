@@ -1,6 +1,6 @@
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
 const {invariant} = require('../../sdk/js/core/terra_globe_common')
-const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
+const {CooperativeTask, TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
 const {textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const wasmLoader = require('./terra_wasm')
 const {requireStatus} = require('./abi_status')
@@ -110,7 +110,7 @@ class ImageryPlanner {
     invariant(nativeBytes !== 0xffffffff && Number.isSafeInteger(workBytes), 'Invalid imagery input quote')
     let credit
     if (value.inputWorkspace) {
-      while (!(credit = value.inputWorkspace.reserve(workBytes))) yield
+      while (!(credit = value.inputWorkspace.reserve(workBytes))) yield TASK_WAIT
     } else credit = this.abi.beginImageryInput(workBytes)
     const pointers = []
     let staged = false
@@ -214,7 +214,7 @@ class ImageryPlanner {
         if (needed && !outputNeeded) {
           if (options.referenceWorkspace) {
             const workspace = options.referenceWorkspace()
-            while (!(credit = workspace.reserve(needed))) yield
+            while (!(credit = workspace.reserve(needed))) yield TASK_WAIT
             credit.bytes = workspace.granted
           } else credit = this.abi.beginImageryReferences(needed)
         }
@@ -247,7 +247,7 @@ class ImageryPlanner {
     if (!options.outputWorkspace) return this.abi.beginImageryOutput(bytes)
     const workspace = options.outputWorkspace()
     let credit
-    while (!(credit = workspace.reserve(bytes))) yield
+    while (!(credit = workspace.reserve(bytes))) yield TASK_WAIT
     credit.bytes = workspace.granted
     return credit
   }

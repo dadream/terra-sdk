@@ -1,5 +1,12 @@
 const {invariant} = require('../core/terra_globe_common')
 
+// Share the dependency boundary between host batching, RPC streaming and the
+// client grant dispatcher. Every allocation kind must stop local advancement.
+function imageryWorkKind(value) {
+  return !value ? null : value.outputWork ? 'output' : value.referenceWork ? 'reference' :
+    value.inputWork ? 'input' : null
+}
+
 // One native imagery allocation transaction (input, reference growth or output).
 // The producer advertises its minimum before allocating; only its matching
 // receipt can retire the grant. Reference growth may accept a larger batch.
@@ -24,4 +31,4 @@ class ImageryInputWorkspace {
   quote() { return this.bytes && !this.granted && !this.finished ? {id:this.id, bytes:this.bytes} : null }
 }
 
-module.exports = {ImageryInputWorkspace}
+module.exports = {ImageryInputWorkspace, imageryWorkKind}

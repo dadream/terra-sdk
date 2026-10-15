@@ -70,6 +70,7 @@ async function main() {
   await require('./imagery_rebuild_demand_test')()
   await require('./imagery_priced_demand_test')()
   await require('./imagery_input_scheduling_test')()
+  await require('./imagery_credit_turn_test')()
   await require('./mesh_production_scheduling_test')()
   await require('./mesh_preparation_scheduling_test')()
   // These scheduling fixtures deliberately need exact, resumable work. An

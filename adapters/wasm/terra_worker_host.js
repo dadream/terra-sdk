@@ -5,7 +5,7 @@ const loader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {PartitionFitCache} = require('../../sdk/js/terrain/partition_fit_cache')
-const {ImageryInputWorkspace} = require('../../sdk/js/resources/imagery_input_workspace')
+const {ImageryInputWorkspace, imageryWorkKind} = require('../../sdk/js/resources/imagery_input_workspace')
 const { surfaceIds, selectReplacementGroups } = require('../../sdk/js/terrain/surface_replacement')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { holdMeshes, ownMeshWork } = require('../../sdk/js/resources/mesh_ownership')
@@ -327,7 +327,9 @@ class TerrainWorkerHost {
         do {
           plan = await this.planImagery(job.result, job.message)
           if (plan.imageryPlan && plan.imageryPlan.quality.planningComplete === false) plan.continuation = true
-          if (plan.inputWork || plan.imageryPlan && !job.published || !(plan.pending || plan.continuation) ||
+          // A remote grant can arrive only after this RPC returns. Preserve the
+          // cursor and send its quote instead of spending the batch on waits.
+          if (imageryWorkKind(plan) || plan.imageryPlan && !job.published || !(plan.pending || plan.continuation) ||
               ++round >= 8 || Date.now() - started >= 32 || !this.yieldWork ||
               this.latestViewRevision > message.viewRevision) break
         } while (await this.yieldWork() !== false)
@@ -860,7 +862,7 @@ function install(scope, options) {
         host.imageryOutputWorkspace.id !== message.outputGrant.id || host.imageryOutputWorkspace.finished)
       if ((inputReceipt || referenceReceipt || outputReceipt) && value) value.inputReceipt = true
       const progress = Boolean(!message.cancelled && value &&
-        !value.inputWork && !value.referenceWork && !value.outputWork && !inputReceipt && !referenceReceipt && !outputReceipt &&
+        !imageryWorkKind(value) && !inputReceipt && !referenceReceipt && !outputReceipt &&
         (partitionWork(message.type) || message.type === 'materialize' ? value.pending
           : message.stream && (value.pending || value.continuation)))
       // The consumer still receives the complete supporting snapshot. Unchanged

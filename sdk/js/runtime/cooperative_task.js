@@ -1,5 +1,10 @@
 // Resumable CPU work owns its iterator until completion/cancellation. A slice
 // returns to its scheduler; yielding to the host alone is not task fairness.
+// This checkpoint needs an external dependency, unlike an ordinary CPU yield.
+// End the slice immediately so the scheduler can return a quote or await a
+// receipt; another iterator step in this same turn cannot satisfy it.
+const TASK_WAIT = Symbol('task dependency')
+
 class CooperativeTask {
   constructor(iterator, maximumSteps = 8) {
     this.maximumSteps = maximumSteps
@@ -16,6 +21,8 @@ class CooperativeTask {
       do {
         result = this.iterator.next()
         ++steps
+        if (!result.done && result.value === TASK_WAIT)
+          return {done: false, value: this.value, waiting: true}
       } while (!result.done && steps < this.maximumSteps && Date.now() - started < 4)
       if (result.done) {
         this.done = true
@@ -46,4 +53,4 @@ class CooperativeTask {
   }
 }
 
-module.exports = { CooperativeTask }
+module.exports = { CooperativeTask, TASK_WAIT }

@@ -1,4 +1,5 @@
 const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
+const {imageryWorkKind} = require('../../sdk/js/resources/imagery_input_workspace')
 const {runHeightWork} = require('../../sdk/js/terrain/height_work')
 const common = require('../../sdk/js/core/terra_globe_common')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
@@ -295,8 +296,8 @@ class TerrainWorkerClient {
       snapshot: this.getCameraSnapshot() }
     try {
       let result = await this.send(message, [], onProgress)
-      while (result && (result.inputWork || result.referenceWork || result.outputWork)) {
-        const kind = result.outputWork ? 'output' : result.referenceWork ? 'reference' : 'input'
+      while (imageryWorkKind(result)) {
+        const kind = imageryWorkKind(result)
         const quote = result[kind + 'Work']
         const budget = kind === 'output' ? this.imageryOutputBudget :
           kind === 'reference' ? this.imageryReferenceBudget : this.imageryInputBudget

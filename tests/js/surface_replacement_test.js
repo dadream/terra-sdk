@@ -89,7 +89,7 @@ assert.strictEqual(bindReplacementPlan(proof, newCut, oldCut), null)
 
 // Native calls are short bounded units: spend up to the same 4ms slice instead
 // of paying one clamped browser timer after every eight units.
-const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
+const {CooperativeTask, TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
 const originalClock = Date.now
 try {
   let steps = 0, ticks = 0
@@ -99,4 +99,21 @@ try {
   steps = 0; Date.now = () => ticks++
   const timed = new CooperativeTask((function* () {for (;;) {++steps; yield}})(), 64)
   timed.step(); assert.strictEqual(steps, 4, 'Native slice ignored its time bound'); timed.cancel()
+  Date.now = () => 0
+  let ready = false, released = 0, resumed = 0
+  const dependent = new CooperativeTask((function* () {
+    try { while (!ready) { ++resumed; yield TASK_WAIT }; return 42 }
+    finally { ++released }
+  })(), 64)
+  assert(dependent.step().waiting && resumed === 1 && released === 0)
+  ready = true
+  assert.deepStrictEqual(dependent.step(), {done:true, value:42})
+  assert.strictEqual(released, 1)
+  const cancelled = new CooperativeTask((function* () {
+    try { yield TASK_WAIT; assert.fail('Cancelled dependency resumed') }
+    finally { ++released }
+  })())
+  assert(cancelled.step().waiting)
+  cancelled.cancel(); cancelled.cancel()
+  assert.strictEqual(released, 2, 'Waiting cancellation skipped or repeated the release')
 } finally {Date.now = originalClock}
