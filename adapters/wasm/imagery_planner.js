@@ -206,33 +206,57 @@ class ImageryPlanner {
     try {
       let rounds = 0
       for (;;) {
+        const outputNeeded = this.abi.module.call('terra_imagery_output_work_bytes', this.abi.context, this.id) >>> 0
+        invariant(outputNeeded !== 0xffffffff, 'Invalid imagery output quote')
         const needed = this.abi.module.call('terra_imagery_reference_work_bytes', this.abi.context, this.id) >>> 0
         invariant(needed !== 0xffffffff, 'Invalid imagery reference quote')
         let credit
-        if (needed) {
+        if (needed && !outputNeeded) {
           if (options.referenceWorkspace) {
             const workspace = options.referenceWorkspace()
             while (!(credit = workspace.reserve(needed))) yield
             credit.bytes = workspace.granted
           } else credit = this.abi.beginImageryReferences(needed)
         }
+        let outputCredit
         try {
+          if (outputNeeded) outputCredit = yield* this.outputCredit(outputNeeded, options)
           this.call('terra_step_imagery', 16, 64, options.incremental ? 4 : 0,
-            credit ? credit.bytes : 0, pointer)
-        } finally { if (credit) credit.release() }
+            credit ? credit.bytes : 0, outputCredit ? outputCredit.bytes : 0, pointer)
+        } finally { if (credit) credit.release(); if (outputCredit) outputCredit.release() }
         const done = this.abi.module.refreshMemory().dataView.getUint32(pointer, true)
-        const waiting = this.abi.module.call('terra_imagery_reference_work_bytes', this.abi.context, this.id) >>> 0
+        const waiting = (this.abi.module.call('terra_imagery_reference_work_bytes', this.abi.context, this.id) >>> 0) ||
+          (this.abi.module.call('terra_imagery_output_work_bytes', this.abi.context, this.id) >>> 0)
         // A quota stop is a resumable allocation boundary, not a completed
         // planning round. Keep this task until the grant has been consumed.
         if (done || options.incremental && !waiting && ++rounds >= (options.maximumRounds || Infinity)) break
         if (options.incremental) yield
       }
-      return this.readPlan(draws, options)
+      return yield* this.readPlanSteps(draws, options)
     } finally { this.abi.free(pointer) }
   }
 
   readPlan(draws, value) {
+    const work = this.readPlanSteps(draws, {...value, incremental:false})
+    let result = work.next()
+    while (!result.done) result = work.next()
+    return result.value
+  }
+
+  *outputCredit(bytes, options) {
+    if (!options.outputWorkspace) return this.abi.beginImageryOutput(bytes)
+    const workspace = options.outputWorkspace()
+    let credit
+    while (!(credit = workspace.reserve(bytes))) yield
+    credit.bytes = workspace.granted
+    return credit
+  }
+
+  *readPlanSteps(draws, value) {
+    // Fixed ABI control scalars remain administrative scratch. Bulk range
+    // storage needs a production grant only when the immutable output changes.
     const qualityPointer = this.abi.alloc(56)
+    let rangePointer = 0, bytes = 0, credit
     try {
       let view = this.abi.module.refreshMemory().dataView
       view.setUint32(qualityPointer, 56, true)
@@ -246,28 +270,44 @@ class ImageryPlanner {
       const flags = view.getUint32(qualityPointer + 44, true)
       const revision = `${view.getUint32(qualityPointer + 52, true)}:${view.getUint32(qualityPointer + 48, true)}`
       if (!this.output || this.output.revision !== revision || this.output.requested !== requested) {
-        const buffer = this.abi.copyVector('terra_get_imagery_draws', 32, [this.id])
-        const output = new DataView(buffer), result = []
+        if (drawCount) {
+          bytes = 8 + Math.min(drawCount, 256) * 32
+          credit = yield* this.outputCredit(bytes, value)
+          rangePointer = this.abi.alloc(bytes)
+          this.abi.imageryOutputPackingBytes = (this.abi.imageryOutputPackingBytes || 0) + bytes
+          this.abi.observeImageryInput()
+        }
+        const result = []
         const selectedLevels = []
-        for (let offset = 0; offset < buffer.byteLength; offset += 32) {
-          const source = draws[output.getUint32(offset + 4, true)]
-          invariant(source, 'Core imagery returned an invalid draw index')
-          const node = { level: output.getUint32(offset + 8, true), root: output.getInt32(offset + 12, true),
-            row: output.getInt32(offset + 16, true), column: output.getInt32(offset + 20, true) }
-          const nodeError = output.getFloat64(offset + 24, true)
-          const coarseRoot = node.level === 0 && this.adapter.levelOffset > 0 &&
-            this.adapter.source.maximum_level >= this.adapter.levelOffset &&
-            nodeError * Math.pow(2, this.adapter.levelOffset) <= (value.targetPixelError || 1.25)
-          const binding = this.adapter.bind(node, coarseRoot ? 0 : undefined)
-          const tile = binding.resource
-          const t = textureCellTransform(source.texture, tile)
-          const error = nodeError * this.adapter.tileSize / binding.effectivePixels
-          selectedLevels.push(tile.level)
-          result.push(Object.assign({}, source, { texture: tile, textureNode: node, binding, sourceTexture: source.texture,
-            imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
-            imageryClipCell: tile.level > source.texture.level, imageryCoverageDraw: false,
-            imageryPixelError: error, imageryPriority: error, imageryDesiredLevel: tile.level,
-            imageryCapacityCoarsened: !!(flags & 19) && error > requested }))
+        for (let first = 0; first < drawCount; first += 256) {
+          const count = Math.min(256, drawCount - first), countPointer = rangePointer
+          const drawPointer = rangePointer + 8
+          requireStatus(this.abi.module.call('terra_get_imagery_draws', this.abi.context, this.id,
+            first, drawPointer, count, countPointer), 'terra_get_imagery_draws')
+          const output = this.abi.module.refreshMemory().dataView
+          invariant(output.getUint32(countPointer, true) === count, 'Imagery output snapshot range changed')
+          for (let row = 0; row < count; ++row) {
+            const offset = drawPointer + row * 32
+            const source = draws[output.getUint32(offset + 4, true)]
+            invariant(source, 'Core imagery returned an invalid draw index')
+            const node = { level: output.getUint32(offset + 8, true), root: output.getInt32(offset + 12, true),
+              row: output.getInt32(offset + 16, true), column: output.getInt32(offset + 20, true) }
+            const nodeError = output.getFloat64(offset + 24, true)
+            const coarseRoot = node.level === 0 && this.adapter.levelOffset > 0 &&
+              this.adapter.source.maximum_level >= this.adapter.levelOffset &&
+              nodeError * Math.pow(2, this.adapter.levelOffset) <= (value.targetPixelError || 1.25)
+            const binding = this.adapter.bind(node, coarseRoot ? 0 : undefined)
+            const tile = binding.resource
+            const t = textureCellTransform(source.texture, tile)
+            const error = nodeError * this.adapter.tileSize / binding.effectivePixels
+            selectedLevels.push(tile.level)
+            result.push(Object.assign({}, source, { texture: tile, textureNode: node, binding, sourceTexture: source.texture,
+              imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX, imageryCellOffsetY: t.offsetY,
+              imageryClipCell: tile.level > source.texture.level, imageryCoverageDraw: false,
+              imageryPixelError: error, imageryPriority: error, imageryDesiredLevel: tile.level,
+              imageryCapacityCoarsened: !!(flags & 19) && error > requested }))
+          }
+          if (value.incremental) yield
         }
         const textureCount = new Set(result.map(draw => `${draw.texture.level}/${draw.texture.row}/${draw.texture.column}`)).size
         this.output = {revision, draws: result, requested, capacity: !!(flags & 19), metrics: {
@@ -301,7 +341,13 @@ class ImageryPlanner {
         meetsTarget: metrics.measuredMaxPixelError <= requested * 1.001, spatialCut: true, planner: 'terra-core',
         cachedNodeCount
       } }
-    } finally { this.abi.free(qualityPointer) }
+    } finally {
+      this.abi.free(qualityPointer)
+      if (rangePointer) {
+        this.abi.free(rangePointer); this.abi.imageryOutputPackingBytes -= bytes
+      }
+      this.abi.observeImageryInput(); if (credit) credit.release()
+    }
   }
 
   accept(plan, epoch) {

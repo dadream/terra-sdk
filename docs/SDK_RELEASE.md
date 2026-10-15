@@ -1,5 +1,22 @@
 # Terra SDK Release Guide
 
+## Funded imagery output (ABI39 / Worker38, 2026-10-15)
+
+`terra_step_imagery` accepts output work credit, quoted by
+`terra_imagery_output_work_bytes`; ownership is reported by
+`terra_imagery_output_payload_bytes`. `terra_get_imagery_draws` now takes a first
+row and a capacity of at most 256. It converts directly from the immutable
+snapshot without retaining another native array. All in-repository consumers
+move together to ABI39 and Worker38; there is no compatibility path.
+
+Shared-ledger grants cover new snapshots and bounded Wasm range scratch. A
+shortage preserves published output and stops further topology work. Cancellation
+releases scratch, while retained native output remains charged. Full metadata
+budgets, successor joint admission and industrial latency remain open. Quality,
+runtime limits and deadlines are unchanged; 512 KiB is advisory.
+Evidence: `viewer_verify_output/imagery_output_credit_20261015/`. Deploy locally
+on port 18766 only.
+
 ## Reclaimable imagery cache (ABI38 / Worker37, 2026-10-15)
 
 Reference-index storage can now satisfy shared-ledger pressure without dropping

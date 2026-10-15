@@ -15,15 +15,16 @@ module.exports = async function () {
   lease.release()
   assert(workspace.finished && !workspace.grant({id:1,bytes:400}))
 
-  for (const reference of [false,true]) for (const outcome of ['complete','cancel','terminate','refuse','stale']) {
+  for (const kind of ['input','reference','output']) for (const outcome of ['complete','cancel','terminate','refuse','stale']) {
     const ledger = new ResourceLedger(1000)
-    const grantKey = reference ? 'referenceGrant' : 'inputGrant'
-    const workKey = reference ? 'referenceWork' : 'inputWork'
-    const budgetKey = reference ? 'imageryReferenceBudget' : 'imageryInputBudget'
+    const grantKey = kind + 'Grant'
+    const workKey = kind + 'Work'
+    const label = kind[0].toUpperCase() + kind.slice(1), budgetKey = 'imagery' + label + 'Budget'
     let client, grant, finishTermination, granted = 0, cancelled = 0
     const receive = (id, value, bytes, progress = false) => client.receive({id, value, progress,
       nativeRevision:0,nativeBytes:0,recordBytes:0,heightBytes:0,
-      imageryBytes:bytes+50,imageryReferenceRevision:0, imageryReferenceBytes:reference ? bytes : 0, imageryInputBytes:reference ? 0 : bytes})
+      imageryBytes:bytes+50,imageryOutputBytes:kind === 'output' ? bytes : 0, imageryReferenceRevision:0,
+      imageryReferenceBytes:kind === 'reference' ? bytes : 0, imageryInputBytes:kind === 'input' ? bytes : 0})
     const worker = {
       terminate: () => outcome === 'terminate' ? new Promise(resolve => {finishTermination=resolve}) : undefined,
       postMessage(message) {
@@ -44,7 +45,7 @@ module.exports = async function () {
     }
     client = new TerrainWorkerClient(worker)
     client.getCameraSnapshot = () => ({})
-    client[reference ? 'nativeImageryReferenceBytes' : 'nativeImageryInputBytes'] = 100
+    client['nativeImagery' + label + 'Bytes'] = 100
     client.setResourceLedger(ledger)
     const pressure = outcome === 'refuse' ? ledger.reserve('pressure',600) : null
     const operation = client.planImagery(1,{})
@@ -149,7 +150,7 @@ module.exports = async function () {
       'An obsolete input refusal reduced or parked its successor')
     assert.strictEqual(scheduled,before+1,'A superseded refusal did not resume current planning')
   }
-  console.log('Imagery input quotes, streaming grants, pressure refusal, cancellation and termination receipts passed')
+  console.log('Imagery input/reference/output quotes, streaming grants, pressure refusal, cancellation and termination receipts passed')
 }
 
 if (require.main === module) module.exports().catch(error=>{console.error(error);process.exitCode=1})

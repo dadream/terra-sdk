@@ -24,6 +24,7 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
   try {
     do {
       result=await host.planImagery(packet,message)
+      if(result.outputWork) host.imageryOutputWorkspace.grant(result.outputWork)
       if(result.inputWork) host.imageryInputWorkspace.grant(result.inputWork)
       if(result.referenceWork) host.imageryReferenceWorkspace.grant({...result.referenceWork,bytes:Math.max(65536,result.referenceWork.bytes)})
       assert(++rounds<128,'Precision refinement failed to converge')
@@ -73,9 +74,10 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
       let value
       for (let round=0;round<128;++round) {
         value=await bounded.planImagery(packet,{...message,imagery:{...options,maximumTextures:64}})
+        if(value.outputWork) bounded.imageryOutputWorkspace.grant(value.outputWork)
         if(value.inputWork) bounded.imageryInputWorkspace.grant(value.inputWork)
         if(value.referenceWork) bounded.imageryReferenceWorkspace.grant({...value.referenceWork,bytes:Math.max(65536,value.referenceWork.bytes)})
-        if(value.imageryPlan && !value.pending && !value.continuation) break
+        if(value.imageryPlan && value.imageryPlan.quality.planningComplete !== false && !value.pending && !value.continuation) break
       }
       assert(value.imageryPlan && value.imageryPlan.quality.meetsTarget && !value.continuation)
       assert(bounded.imageryMeasurements.get(1).conservative,

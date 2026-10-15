@@ -1,5 +1,21 @@
 # Terra WebAssembly SDK v1
 
+## Imagery output ownership (ABI39 / Worker38, 2026-10-15)
+
+The current Wasm/Worker contract adds output allocation quotes and actual output
+ownership receipts. Native immutable snapshots and the bounded decoding scratch
+buffer acquire shared-ledger credit before allocation. The replaced draw getter
+converts at most 256 rows per call, using no complete intermediate ABI array.
+Unchanged snapshots reuse JavaScript output; cancellation returns scratch credit
+only, and reset/termination return resident credit on actual release.
+
+`imageryOutput` reports this owner independently from `imageryInput` and
+`imageryReferences`; all are subsets of total native imagery residency. Tree,
+queue and JavaScript metadata are not yet fully budgeted. This is a prerequisite
+for successor geometry/imagery joint admission, not its completion. Package
+512 KiB remains advisory. Evidence lives under
+`viewer_verify_output/imagery_output_credit_20261015/`.
+
 ## Reclaimable imagery indices (ABI38 / Worker37)
 
 `terra_reclaim_imagery_references(context, needed_bytes, maximum_visits, restart,

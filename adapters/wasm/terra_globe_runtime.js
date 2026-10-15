@@ -2435,6 +2435,7 @@ class TerraGlobeRuntime {
       nativeImageryBytes: this.abi && typeof this.abi.imageryPayloadBytes === 'function' ? this.abi.imageryPayloadBytes() : 0,
       imageryInput: this.abi && this.abi.imageryInputBudget ? this.abi.imageryInputBudget.stats() : null,
       imageryReferences: this.abi && this.abi.imageryReferenceBudget ? this.abi.imageryReferenceBudget.stats() : null,
+      imageryOutput: this.abi && this.abi.imageryOutputBudget ? this.abi.imageryOutputBudget.stats() : null,
       imageryReferenceReclamation: this.abi && this.abi.imageryReferenceReclamation || null,
       imageryInputCapacity: Boolean(this.imageryCapacityWait),
       wasmMemoryBytes: this.abi && typeof this.abi.memoryBytes === 'function' ? this.abi.memoryBytes() : 0 }

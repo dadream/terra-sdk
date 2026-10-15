@@ -209,12 +209,14 @@ struct imagery_controller::implementation {
   std::shared_ptr<exchange_plan> exchange;
   std::shared_ptr<child_measurement> child_work;
   std::size_t reference_allowance = 0U, reference_needed = 0U;
+  std::size_t output_allowance = 0U, output_needed = 0U;
   memory_set<memory_string> splits;
   std::size_t draws = 0U;
   std::size_t minimum_draws = 0U;
   bool valid = false;
   bool measuring_cut = false;
   memory_vector<node*> roots;
+  std::size_t root_resource_count = 0U;
   memory_vector<node*> measuring;
   memory_map<memory_string, node*> measured_leaves;
   memory_set<memory_string> measured_splits;
@@ -232,55 +234,63 @@ struct imagery_controller::implementation {
   output_kind output_type = output_kind::none;
   std::uint64_t leaf_revision = 0U, output_leaf_revision = 0U;
   std::shared_ptr<const std::vector<imagery_draw>> output;
-  memory_vector<node*> output_nodes;
   double output_error = 0.0;
   std::size_t output_textures = 0U;
   bool output_level_limited = false;
 
   struct draw_snapshot {
-    imagery_memory::charge payload;
+    imagery_memory::charge payload{0U, true};
     std::vector<imagery_draw> values;
   };
 
-  void read_output(imagery_cut& result, output_kind kind) {
+  template<class Visitor> void visit_output(output_kind kind, Visitor visit) const {
+    if (kind == output_kind::roots) for (const auto* value : roots) visit(*value);
+    else if (kind == output_kind::leaves) for (const auto& leaf : leaves) visit(*leaf.second);
+  }
+
+  bool read_output(imagery_cut& result, output_kind kind) {
     if (output_type != kind || (kind == output_kind::leaves && output_leaf_revision != leaf_revision)) {
-      memory_vector<node*> visible;
-      if (kind == output_kind::roots) visible = roots;
-      else if (kind == output_kind::leaves) {
-        visible.reserve(leaves.size());
-        for (const auto& leaf : leaves) visible.push_back(leaf.second);
+      std::size_t count = 0U;
+      visit_output(kind, [&](const node& value) { count += value.refs.size(); });
+      const auto bytes = count * sizeof(imagery_draw);
+      if (bytes > output_allowance) {
+        output_needed = bytes;
+        result.draws = output;
+        result.output_pending = true;
+        result.decisions_complete = false;
+        return false;
       }
       auto snapshot = std::allocate_shared<draw_snapshot>(imagery_memory::allocator<draw_snapshot>());
       auto* next = &snapshot->values;
-      std::size_t count = 0U;
-      for (const auto* value : visible) count += value->refs.size();
       next->reserve(count);
       snapshot->payload.resize(next->capacity() * sizeof(imagery_draw));
+      output_allowance -= bytes;
       double error = 0.0;
       bool level_limited = false;
-      memory_set<memory_string> selected;
-      for (const auto* value : visible) {
-        error = std::max(error, value->error);
-        level_limited = level_limited || (value->error > budget.requested_pixel_error &&
-          std::isfinite(value->error) && value->tile.level >= static_cast<int>(budget.maximum_level));
-        selected.insert(value->resource);
-        for (const auto& ref : value->refs) {
+      visit_output(kind, [&](const node& value) {
+        error = std::max(error, value.error);
+        level_limited = level_limited || (value.error > budget.requested_pixel_error &&
+          std::isfinite(value.error) && value.tile.level >= static_cast<int>(budget.maximum_level));
+        for (const auto& ref : value.refs) {
           imagery_draw draw;
           draw.draw_index = surfaces[ref.surface].draw_index;
-          draw.tile = value->tile;
-          draw.pixel_error = value->error;
+          draw.tile = value.tile;
+          draw.pixel_error = value.error;
           next->push_back(draw);
         }
-      }
+      });
       // Commit identity and summaries together, only after allocation succeeds.
-      output = std::shared_ptr<const std::vector<imagery_draw>>(snapshot, next); output_nodes = std::move(visible);
-      output_error = error; output_textures = selected.size(); output_level_limited = level_limited;
+      output = std::shared_ptr<const std::vector<imagery_draw>>(snapshot, next);
+      output_error = error;
+      output_textures = kind == output_kind::roots ? root_resource_count : kind == output_kind::leaves ? resources.size() : 0U;
+      output_level_limited = level_limited;
       output_type = kind; output_leaf_revision = leaf_revision;
     }
     result.draws = output;
     result.maximum_pixel_error = output_error;
     result.selected_texture_count = output_textures;
     result.limited_by_level = output_level_limited;
+    return true;
   }
 
   // The owned measurement snapshot stores the error over each complete region.
@@ -476,10 +486,11 @@ struct imagery_controller::implementation {
     exchange.reset();
     child_work.reset();
     reference_needed = 0U;
+    output_needed = 0U;
     valid = false;
     binding_failed = false;
     output_type = output_kind::none;
-    output.reset(); output_nodes.clear();
+    output.reset();
     const auto& surfaces = this->surfaces;
     const auto& budget = limits;
     imagery_cut result;
@@ -492,7 +503,8 @@ struct imagery_controller::implementation {
     valid = false;
     refining.clear(); restoring.clear(); coarsening.clear();
     measuring_cut = true;
-    roots.clear(); measuring.clear(); measured_leaves.clear(); measured_splits.clear(); measured_draws = 0U;
+    roots.clear(); root_resource_count = 0U;
+    measuring.clear(); measured_leaves.clear(); measured_splits.clear(); measured_draws = 0U;
     initializing_roots.clear(); initializing_resources.clear();
     initializing = false; initializing_input = nullptr;
     initializing_surface = initializing_region = 0U;
@@ -524,6 +536,7 @@ struct imagery_controller::implementation {
         if (initializing_roots.empty()) {
           initializing = false;
           valid = !binding_failed && initializing_resources.size() <= budget.maximum_texture_count;
+          root_resource_count = initializing_resources.size();
           initializing_resources.clear();
           return;
         }
@@ -719,15 +732,21 @@ struct imagery_controller::implementation {
   }
 
   imagery_cut step(std::size_t maximum_changes, std::size_t maximum_priorities,
-                   double maximum_milliseconds, std::size_t maximum_reference_work_bytes) {
+                   double maximum_milliseconds, std::size_t maximum_reference_work_bytes,
+                   std::size_t maximum_output_work_bytes) {
     reclaiming = false;
+    const bool publication_waiting = output_needed != 0U;
+    output_allowance = maximum_output_work_bytes;
+    output_needed = 0U;
     reference_allowance = maximum_reference_work_bytes;
-    reference_needed = 0U;
+    // Publishing a funded snapshot does not consume or invalidate a pending
+    // index allocation. Its quote must survive this independent receipt.
+    if (!publication_waiting) reference_needed = 0U;
     imagery_cut result = quality;
     if (!valid) return imagery_cut();
     const double started = milliseconds();
     std::size_t changes = 0U, priorities = 0U;
-    const auto time_left = [&]() { return !reference_needed &&
+    const auto time_left = [&]() { return !publication_waiting && !reference_needed &&
       (maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds); };
     while (initializing && priorities < maximum_priorities && time_left()) {
       initialize_regions();
@@ -838,11 +857,14 @@ struct imagery_controller::implementation {
     result.change_count = changes;
     result.priority_update_count = priorities;
     result.pending_refinement_count = restoring.size() + refining.size();
-    read_output(result, rebuilding ? output_kind::roots : output_kind::leaves);
+    if (!read_output(result, rebuilding ? output_kind::roots : output_kind::leaves)) {
+      result.complete = true;
+      return result;
+    }
     // Progress changes independently of output identity. Only a completed cut
     // needs the refusal diagnostics; continuation never rescans every draw.
-    if (result.decisions_complete) for (auto* current : output_nodes) {
-      const node& value = *current;
+    if (result.decisions_complete) for (const auto& current : leaves) {
+      const node& value = *current.second;
       if (value.error > budget.requested_pixel_error && std::isfinite(value.error)) {
         if (value.tile.level < static_cast<int>(budget.maximum_level)) {
           // Diagnostics must never launch a synchronous child scan. A queue
@@ -905,6 +927,8 @@ std::size_t imagery_controller::allocated_bytes() const { return memory_->bytes;
 std::size_t imagery_controller::input_allocated_bytes() const { return implementation_->input_charge.bytes(); }
 std::size_t imagery_controller::reference_allocated_bytes() const { return memory_->references; }
 std::size_t imagery_controller::reference_work_bytes() const { return implementation_->reference_needed; }
+std::size_t imagery_controller::output_allocated_bytes() const { return memory_->outputs; }
+std::size_t imagery_controller::output_work_bytes() const { return implementation_->output_needed; }
 imagery_reclaim_progress imagery_controller::reclaim_references(std::size_t needed,
     std::size_t maximum_visits, bool restart) {
   imagery_memory::scope scope(memory_);
@@ -917,9 +941,11 @@ bool imagery_controller::begin(std::vector<imagery_surface> surfaces,
   return implementation_->begin(std::move(surfaces), budget);
 }
 imagery_cut imagery_controller::update_step(std::size_t maximum_changes,
-    std::size_t maximum_priorities, double maximum_milliseconds, std::size_t maximum_reference_work_bytes) {
+    std::size_t maximum_priorities, double maximum_milliseconds, std::size_t maximum_reference_work_bytes,
+    std::size_t maximum_output_work_bytes) {
   imagery_memory::scope scope(memory_);
-  return implementation_->step(maximum_changes, maximum_priorities, maximum_milliseconds, maximum_reference_work_bytes);
+  return implementation_->step(maximum_changes, maximum_priorities, maximum_milliseconds,
+      maximum_reference_work_bytes, maximum_output_work_bytes);
 }
 bool imagery_controller::accept_cut(const std::vector<imagery::node_key>& tiles,
                                     std::uint64_t admission_revision) {

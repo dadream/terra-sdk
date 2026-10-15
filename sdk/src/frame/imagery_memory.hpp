@@ -15,7 +15,7 @@ namespace imagery_memory {
 // An allocation keeps its original account across a move, reset or snapshot
 // retirement. Only these explicit allocators participate; no global new hook.
 struct account {
-  std::size_t bytes = 0U, peak = 0U, references = 0U;
+  std::size_t bytes = 0U, peak = 0U, references = 0U, outputs = 0U;
   void acquire(std::size_t size) { bytes += size; peak = std::max(peak, bytes); }
   void release(std::size_t size) { assert(bytes >= size); bytes -= size; }
 };
@@ -75,7 +75,8 @@ template<class T, bool Reference = false> struct allocator {
 // joins the owner when transferred, and stays charged until actual destruction.
 class charge {
  public:
-  explicit charge(std::size_t bytes = 0U) : owner_(current_account()) { resize(bytes); }
+  explicit charge(std::size_t bytes = 0U, bool output = false)
+      : owner_(current_account()), output_(output) { resize(bytes); }
   ~charge() { resize(0U); }
   charge(const charge&) = delete;
   charge& operator=(const charge&) = delete;
@@ -84,11 +85,16 @@ class charge {
     if (owner_) {
       if (bytes > bytes_) owner_->acquire(bytes - bytes_);
       else owner_->release(bytes_ - bytes);
+      if (output_) {
+        if (bytes > bytes_) owner_->outputs += bytes - bytes_;
+        else { assert(owner_->outputs >= bytes_ - bytes); owner_->outputs -= bytes_ - bytes; }
+      }
     }
     bytes_ = bytes;
   }
  private:
   std::shared_ptr<account> owner_;
+  bool output_ = false;
   std::size_t bytes_ = 0U;
 };
 

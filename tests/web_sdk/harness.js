@@ -249,7 +249,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 38,
+    check('wasm_abi', module.exports.terra_abi_version() === 39,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -1075,6 +1075,7 @@
       state.terrain.heights.creditedBytes +
       state.performance.imageryInput.creditedBytes +
       state.performance.imageryReferences.creditedBytes +
+      state.performance.imageryOutput.creditedBytes +
       // Active loans plus unused protected credit are disjoint, including
       // a retiring old-source query while the replacement owns a new reserve.
       state.terrainQueries.ownedBytes + state.terrainQueries.progressAvailableBytes +
@@ -1098,6 +1099,7 @@
     check(`${name}_memory_ownership`, memory.bytes === accounted + meshBytes &&
       state.performance.imageryInput.residentBytes <= state.performance.imageryInput.creditedBytes &&
       state.performance.imageryReferences.residentBytes <= state.performance.imageryReferences.creditedBytes &&
+      state.performance.imageryOutput.residentBytes <= state.performance.imageryOutput.creditedBytes &&
       memory.bytes === memory.reservedBytes + memory.residentBytes + memory.retiredBytes &&
       memory.bytes <= memory.maximumBytes,
       `${memory.bytes}/${memory.maximumBytes} managed payload bytes; owners sum to ${accounted + meshBytes}`)

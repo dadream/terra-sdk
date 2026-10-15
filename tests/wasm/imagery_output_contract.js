@@ -8,16 +8,14 @@ module.exports = async function verifyImageryOutput(abi, descriptor) {
   const measurement = {visible:true, pixelsPerUv:1024, bounds:uv,
     regions:Array.from({length:8192}, () => ({uv, pixelsPerUv:1024}))}
   const options = {descriptor, detached:true, maximumTextures:1, maximumDraws:512, maximumRounds:1}
-  const copy = abi.copyVector, call = abi.module.call
+  const call = abi.module.call
   let reads = 0, reused = 0, rounds = 0, firstParent, previous, priorRevision
-  abi.copyVector = function(name, ...args) {
+  abi.module.call = function(name, ...args) {
     if (name === 'terra_get_imagery_draws') {
       ++reads
-      this.module.exports.memory.grow(1)
+      this.exports.memory.grow(1)
+      assert(args[4] <= 256, 'Output readback exceeded its bounded range')
     }
-    return copy.call(this, name, ...args)
-  }
-  abi.module.call = function(name, ...args) {
     // Deterministic work allowance exercises partial measurements without
     // relying on machine speed. Production continuation limits stay unchanged.
     if (name === 'terra_step_imagery') { args[3] = 1; args[4] = 0 }
@@ -58,5 +56,5 @@ module.exports = async function verifyImageryOutput(abi, descriptor) {
     assert(replaced.draws.every(row => row.marker === changed.marker), 'New input reused stale draw bindings')
     assert.strictEqual(JSON.stringify(firstParent), held, 'New input mutated a retained output')
     console.log(`Immutable imagery output: ${rounds} continuations, ${reads} readbacks including resets, ${reused} reused snapshots`)
-  } finally { abi.copyVector = copy; abi.module.call = call; abi.resetImagery() }
+  } finally { abi.module.call = call; abi.resetImagery() }
 }

@@ -28,7 +28,7 @@ module.exports = async function (module, manifest) {
     const complete = abi.planImagery([draw], () => measurement, options)
     const resident = abi.imageryInputPayloadBytes()
     assert(resident > 8192 * 168)
-    assert.strictEqual(ledger.bytes,initial + resident)
+    assert.strictEqual(ledger.bytes,initial + resident + abi.imageryOutputPayloadBytes())
     // The old cut and one replacement fit; a second full packed copy does not.
     ledger.setLimit(initial + 2 * resident + 64 * 1024)
     task = abi.createImageryTask([draw], () => measurement, {...options,resetHistory:true})
@@ -37,10 +37,10 @@ module.exports = async function (module, manifest) {
     assert.deepStrictEqual(abi.getImageryPlanner().readPlan([draw],options),complete,
       'Uncommitted conversion/reset changed the displayed cut')
     task.cancel()
-    assert.strictEqual(ledger.bytes,initial + resident)
+    assert.strictEqual(ledger.bytes,initial + resident + abi.imageryOutputPayloadBytes())
     const replacement = abi.planImagery([draw], () => measurement, options)
     assert.deepStrictEqual(replacement.draws,complete.draws)
-    assert.strictEqual(ledger.bytes,initial + resident)
+    assert.strictEqual(ledger.bytes,initial + resident + abi.imageryOutputPayloadBytes())
     ledger.setLimit(ledger.bytes)
     task = abi.createImageryTask([draw], () => measurement, options)
     assert.throws(() => task.step(), e => e.status === 9)

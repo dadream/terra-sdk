@@ -202,10 +202,28 @@ void verify_imagery_readback(terra_context* context) {
   test_allocations::measuring = false;
   require(bytes == repeated_bytes && !test_allocations::allocations,
           "imagery ownership readback rescanned or allocated containers");
-  verify_readback<terra_imagery_draw_v3>(context,
-      [&](const terra_context* owner, terra_imagery_draw_v3* out, std::size_t capacity, std::size_t* count) {
-        return terra_get_imagery_draws(owner, session, out, capacity, count);
-      });
+  std::size_t output_count = 0U;
+  require_status(terra_get_imagery_draws(context, session, 0U, nullptr, 0U, &output_count),
+      TERRA_STATUS_OK, "size immutable imagery snapshot");
+  require(output_count > 256U, "imagery range fixture is too small");
+  std::vector<terra_imagery_draw_v3> expected(output_count), actual(output_count);
+  for (unsigned pass = 0U; pass < 2U; ++pass) {
+    auto& values = pass ? actual : expected;
+    test_allocations::allocations = 0U;
+    test_allocations::measuring = true;
+    for (std::size_t first = 0U; first < output_count; first += 256U) {
+      std::size_t count = 0U;
+      require_status(terra_get_imagery_draws(context, session, first, values.data() + first,
+          std::min<std::size_t>(256U, output_count - first), &count), TERRA_STATUS_OK, "read imagery range");
+      require(count == std::min<std::size_t>(256U, output_count - first), "imagery range length changed");
+    }
+    test_allocations::measuring = false;
+    require(test_allocations::allocations == 0U, "imagery range conversion allocated a duplicate array");
+  }
+  require(std::memcmp(expected.data(), actual.data(), output_count * sizeof(expected[0])) == 0,
+      "immutable imagery range readback changed");
+  require_status(terra_get_imagery_draws(context, session, 0U, actual.data(), 257U, &output_count),
+      TERRA_STATUS_INVALID_ARGUMENT, "bound imagery readback work");
   region.pixels_per_uv = 64.0;
   std::vector<terra_imagery_region_v3> many(16384U, region);
   surface.region_count = many.size();
@@ -258,13 +276,13 @@ void verify_imagery_readback(terra_context* context) {
   many.front().pixels_per_uv = 4096.0;
   many.clear();
   std::uint32_t complete = 1U;
-  require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, UINT32_MAX, &complete), TERRA_STATUS_OK,
+  require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, UINT32_MAX, UINT32_MAX, &complete), TERRA_STATUS_OK,
                  "continue imagery normalization");
   terra_imagery_quality_v4 quality{};
   quality.struct_size = sizeof(quality);
   require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read pending imagery quality");
   std::size_t count = 1U;
-  require_status(terra_get_imagery_draws(context, session, nullptr, 0U, &count), TERRA_STATUS_OK, "read pending imagery draws");
+  require_status(terra_get_imagery_draws(context, session, 0U, nullptr, 0U, &count), TERRA_STATUS_OK, "read pending imagery draws");
   require(!complete && (quality.limit_flags & 96U) == 96U && count == 0U,
           "C ABI exposed an incomplete input as usable image demand");
   // A candidate may initialize, accept, reset and close while the displayed
@@ -285,13 +303,13 @@ void verify_imagery_readback(terra_context* context) {
   require_status(terra_reset_imagery(context, stale), TERRA_STATUS_INVALID_STATE, "reject stale session reset");
   require_status(terra_close_imagery(context, stale), TERRA_STATUS_INVALID_STATE, "reject stale session close");
   std::uint32_t unchanged = 99U;
-  require_status(terra_step_imagery(context, stale, 1U, 1U, 0.0, UINT32_MAX, &unchanged),
+  require_status(terra_step_imagery(context, stale, 1U, 1U, 0.0, UINT32_MAX, UINT32_MAX, &unchanged),
       TERRA_STATUS_INVALID_STATE, "reject stale session continuation");
   require(unchanged == 99U, "stale session wrote completion");
   require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read preserved session");
   require(std::memcmp(&held, &quality, sizeof(held)) == 0, "candidate work changed displayed session output");
   for (unsigned round = 0U; !complete && round < 1024U; ++round) {
-    require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, UINT32_MAX, &complete), TERRA_STATUS_OK,
+    require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, UINT32_MAX, UINT32_MAX, &complete), TERRA_STATUS_OK,
                    "finish imagery normalization");
     require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read continued identity");
     if (!quality.draw_count) require(quality.draw_revision == held.draw_revision,

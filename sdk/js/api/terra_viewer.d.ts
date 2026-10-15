@@ -364,6 +364,10 @@ export interface PerformanceSnapshot {
     nativeImageryBytes: number
     /** Funded input/packing subset; do not add it to nativeImageryBytes again. */
     imageryInput: null | { residentBytes: number; creditedBytes: number; waiting: number }
+    /** Funded index subset; independent from input and output. */
+    imageryReferences: null | { residentBytes: number; creditedBytes: number; waiting: number }
+    /** Funded immutable draws/range scratch; a subset of nativeImageryBytes. */
+    imageryOutput: null | { residentBytes: number; creditedBytes: number; waiting: number }
     imageryInputCapacity: boolean
     /** Worker planning observation; age includes cooperative scheduling waits. */
     workerImageryPlanning: null | {

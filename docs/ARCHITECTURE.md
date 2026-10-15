@@ -1,5 +1,29 @@
 # Terra SDK Architecture
 
+## Funded immutable imagery output (ABI39 / Worker38)
+
+Native draw snapshots now acquire allocation credit before publication, including
+overlap with retained output. A shortage pauses topology and priority work until
+the pending snapshot can publish. Output-only work preserves independent pending
+index quotes. Ownership follows the final snapshot release, including reset.
+
+The C API no longer retains a second converted draw array. Its range API converts
+at most 256 rows directly into caller storage. Wasm decoding uses a funded scratch
+buffer of at most 8,200 bytes and refreshes views after each call; cooperative
+cancellation releases scratch without refunding live snapshots. Unchanged output
+reuses the decoded result. Worker grants and ownership receipts include the new
+output owner, with cancellation and termination using actual release receipts.
+
+`imagery-output-native` and runtime `imageryOutput` include immutable native draw
+payload and Wasm range scratch. They are disjoint from input and reference owners
+and are subsets of total imagery residency. The fixed 56-byte ABI control block,
+shared ownership control, remaining tree/queue and JavaScript object metadata are
+not all funded. Native synchronous convenience planning remains caller-managed;
+use begin/step with explicit grants for budgeted integration. This closes output
+payload production, not full metadata or successor terrain/imagery joint admission.
+Native snapshot construction and allocation remain synchronous; the range limit
+bounds conversion work, not every native call to a fixed millisecond deadline.
+
 ## Consumed imagery index caches (ABI38 / Worker37)
 
 Region-index storage now participates in shared-ledger reclamation. Only stale

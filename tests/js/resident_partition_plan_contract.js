@@ -49,7 +49,7 @@ module.exports = async function () {
       assert.strictEqual(sent.length, 1)
       assert.strictEqual(sent[0].type, 'partition-group-plan')
       assert.strictEqual(sent[0].rows.length, 2)
-      const id = sent[0].id, reply = value => client.receive({id, recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision:0, nativeBytes:0, ...value})
+      const id = sent[0].id, reply = value => client.receive({id, recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision:0, nativeBytes:0, ...value})
       reply({progress:true, value:{rows:[{resourceId:1, prices:expected}]}})
       let done = false
       const receipt = task.promise.then(value => { done = true; return value })

@@ -60,6 +60,9 @@ struct imagery_cut {
   // measured, budget-valid cut, or a pending coarsen/refine exchange.
   // Keep the consumer's existing demand until rebuilding is false.
   bool rebuilding = false;
+  // No new snapshot has been published: retain the previous output and fund
+  // output_work_bytes() before resuming. Topology waits at this boundary.
+  bool output_pending = false;
   std::size_t change_count = 0U;
   std::size_t priority_update_count = 0U;
   std::size_t pending_refinement_count = 0U;
@@ -102,6 +105,8 @@ class imagery_controller {
   // stays at its unconsumed region. Other metadata is not bounded by this grant.
   std::size_t reference_allocated_bytes() const;
   std::size_t reference_work_bytes() const;
+  std::size_t output_allocated_bytes() const;
+  std::size_t output_work_bytes() const;
   // Consumed/stale indices can retire without reconstructing pending work.
   // Current and queued child inputs stay pinned. Visits bound both
   // empty-node scans and individual reference releases; no new cache is made.
@@ -124,7 +129,8 @@ class imagery_controller {
   imagery_cut update_step(std::size_t maximum_changes,
                           std::size_t maximum_priorities,
                           double maximum_milliseconds,
-                          std::size_t maximum_reference_work_bytes = std::size_t(-1));
+                          std::size_t maximum_reference_work_bytes = std::size_t(-1),
+                          std::size_t maximum_output_work_bytes = std::size_t(-1));
   bool accept_cut(const std::vector<imagery::node_key>& tiles,
                   std::uint64_t admission_revision);
   imagery_cut plan(std::vector<imagery_surface> surfaces,

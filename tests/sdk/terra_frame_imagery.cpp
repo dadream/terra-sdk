@@ -231,6 +231,53 @@ void verify_reference_credit() {
   require(held && !held->empty(), "reset invalidated immutable display output");
 }
 
+void verify_output_credit() {
+  auto input = surface(8U);
+  terra::frame::imagery_budget budget;
+  budget.maximum_level = 4U; budget.maximum_texture_count = 128U;
+  terra::frame::imagery_controller controller, oracle;
+  const auto expected = oracle.plan({input}, budget);
+  require(controller.begin({input}, budget), "funded output input rejected");
+  terra::frame::imagery_cut cut;
+  std::shared_ptr<const std::vector<terra::frame::imagery_draw>> retained;
+  std::size_t refusals = 0U;
+  for (unsigned round = 0U; ; ++round) {
+    require(round < 8192U, "funded output failed to converge");
+    cut = controller.update_step(1U, 1U, 0.0, std::size_t(-1), 0U);
+    if (cut.output_pending) {
+      ++refusals;
+      const auto needed = controller.output_work_bytes(), before = controller.output_allocated_bytes();
+      require(needed > 0U, "output refusal omitted its allocation quote");
+      const auto pending = controller.update_step(1U, 1U, 0.0, std::size_t(-1), needed - 1U);
+      require(pending.output_pending && controller.output_work_bytes() == needed &&
+          controller.output_allocated_bytes() == before && pending.change_count == 0U &&
+          pending.priority_update_count == 0U, "output refusal allocated or advanced past publication");
+      cut = controller.update_step(1U, 1U, 0.0, std::size_t(-1), needed);
+      require(!cut.output_pending && controller.output_work_bytes() == 0U &&
+          controller.output_allocated_bytes() <= before + needed,
+          "exact output credit did not fund the immutable snapshot");
+      if (!retained && cut.draws && !cut.draws->empty()) retained = cut.draws;
+    }
+    if (cut.decisions_complete) break;
+  }
+  require(refusals > 1U && tiles(cut) == tiles(expected) &&
+      cut.maximum_pixel_error == expected.maximum_pixel_error, "output admission changed imagery selection");
+  require(retained && !retained->empty(), "output fixture retained no publication");
+  const auto retained_bytes = retained->capacity() * sizeof(terra::frame::imagery_draw);
+  cut.draws.reset(); controller.clear();
+  require(controller.output_allocated_bytes() == retained_bytes,
+      "reset refunded a retained immutable output snapshot");
+  retained.reset();
+  require(controller.output_allocated_bytes() == 0U, "released output snapshot retained credit");
+  require(controller.begin({input}, budget), "interleaved output input rejected");
+  cut = controller.update_step(16U, 128U, 0.0, 4U * sizeof(std::size_t), 0U);
+  const auto reference_quote = controller.reference_work_bytes(), output_quote = controller.output_work_bytes();
+  require(cut.output_pending && reference_quote && output_quote, "fixture lost independent allocation stops");
+  cut = controller.update_step(16U, 128U, 0.0, 0U, output_quote);
+  require(!cut.output_pending && controller.reference_work_bytes() == reference_quote,
+      "output publication lost an unconsumed index allocation quote");
+}
+
 void verify_reference_reclamation() {
   for (bool projective : {false, true}) {
     auto input = surface(5U);
@@ -776,6 +823,7 @@ int main() {
   verify_output_lifetime();
   verify_memory_ownership();
   verify_reference_credit();
+  verify_output_credit();
   verify_reference_reclamation();
   verify_initialization_replacement();
   verify_initialization_boundaries();

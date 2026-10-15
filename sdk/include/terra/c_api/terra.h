@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 38U
+#define TERRA_C_API_VERSION 39U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -643,6 +643,11 @@ uint32_t terra_imagery_input_payload_bytes(const terra_context* context);
  * work bytes, obtain credit, then continue. Other tree metadata is separate. */
 uint32_t terra_imagery_reference_payload_bytes(const terra_context* context);
 uint32_t terra_imagery_reference_work_bytes(const terra_context* context, uint32_t session_id);
+/* Immutable draw payload is charged until its last snapshot owner releases it.
+ * A pending output quote includes the new snapshot while the old one survives.
+ * Other tree/queue metadata is separate. */
+uint32_t terra_imagery_output_payload_bytes(const terra_context* context);
+uint32_t terra_imagery_output_work_bytes(const terra_context* context, uint32_t session_id);
 /* Reclaim consumed/stale index caches, never current or queued child inputs.
  * At most 64 reference/node visits per call across all sessions. Restart begins
  * a new scan; intervening planning also restarts it safely. Pending means that
@@ -704,9 +709,12 @@ terra_status terra_begin_imagery(terra_context* context, uint32_t session_id,
     uint32_t maximum_input_work_bytes);
 terra_status terra_step_imagery(terra_context* context, uint32_t session_id, uint32_t maximum_changes,
     uint32_t maximum_priorities, double maximum_milliseconds,
-    uint32_t maximum_reference_work_bytes, uint32_t* complete);
+    uint32_t maximum_reference_work_bytes, uint32_t maximum_output_work_bytes, uint32_t* complete);
+/* Convert a bounded snapshot range directly into caller-owned storage, without
+ * retaining another native draw array. Capacity zero reports remaining rows;
+ * otherwise writes min(capacity, remaining), with at most 256 rows per call. */
 terra_status terra_get_imagery_draws(const terra_context* context, uint32_t session_id,
-    terra_imagery_draw_v3* draws, size_t capacity, size_t* count);
+    size_t first, terra_imagery_draw_v3* draws, size_t capacity, size_t* count);
 terra_status terra_get_imagery_quality(const terra_context* context, uint32_t session_id,
     terra_imagery_quality_v4* quality);
 /* Empty draws update the resource epoch and resume previously denied demand.
