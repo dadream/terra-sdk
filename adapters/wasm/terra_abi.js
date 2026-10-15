@@ -239,7 +239,7 @@ class TerraAbi {
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
     const functions = ['terra_imagery_output_payload_bytes', 'terra_imagery_output_work_bytes', 'terra_reclaim_imagery_references', 'terra_imagery_reference_payload_bytes', 'terra_imagery_reference_work_bytes', 'terra_stage_imagery_input', 'terra_append_imagery_surface', 'terra_append_imagery_regions', 'terra_append_imagery_hull', 'terra_commit_imagery_input', 'terra_cancel_imagery_input', 'terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_imagery_input_payload_bytes', 'terra_imagery_input_work_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
-      'terra_step_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
+      'terra_step_mesh_frame', 'terra_commit_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
       'terra_get_mesh_texture_view', 'terra_acquire_mesh_resource', 'terra_release_mesh_resource',
@@ -630,6 +630,7 @@ class TerraAbi {
     try {
       const updateState = this.readUpdateState(pointer + 264, false)
       nativePlan.maximumBytes = updateState.maximumMeshBytes
+      this.meshSelection = nativePlan
       return {nativePlan, frame: this.readFrame(pointer + 40), updateState,
         draws: this.getMeshResources(nativePlan.id)}
     } catch (error) { this.discardMeshPlan(nativePlan); throw error }
@@ -715,9 +716,18 @@ class TerraAbi {
     return new CooperativeTask(this.meshProductionSteps(packet, maximumBytes), 64)
   }
 
+  commitMeshFrame(packet) {
+    const plan = packet.nativePlan
+    invariant(plan && plan === this.meshSelection && plan.produced, 'Mesh publication is not prepared')
+    requireStatus(this.nativeCall('terra_commit_mesh_frame', this.context, plan.id), 'terra_commit_mesh_frame')
+    packet.nativePlan = null
+    this.meshSelection = null
+    packet.updateState = this.getUpdateState()
+  }
+
   *meshProductionSteps(packet, maximumBytes) {
     const plan = packet.nativePlan
-    invariant(plan && Number.isInteger(plan.additionalBytes) && plan.additionalBytes <= 0xffffffff,
+    invariant(plan && plan === this.meshSelection && Number.isInteger(plan.additionalBytes) && plan.additionalBytes <= 0xffffffff,
       'Native mesh production credit is invalid')
     const credit = this.nativeBudget && this.nativeBudget.credit
     if (this.nativeBudget) invariant(credit && credit.bytes >= plan.additionalBytes,
@@ -736,8 +746,7 @@ class TerraAbi {
         }
         complete = Boolean(this.module.refreshMemory().dataView.getUint32(pointer, true))
         if (complete) {
-          packet.nativePlan = null
-          packet.updateState = this.getUpdateState()
+          plan.produced = true
           return packet
         }
         yield

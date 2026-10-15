@@ -1,5 +1,37 @@
 # Terra SDK Architecture
 
+## Staged mesh publication (ABI40 / Worker39)
+
+Native mesh production no longer commits the frame when its last fragment is
+generated. `terra_step_mesh_frame` reports completion while retaining the private
+prepared cut; `terra_commit_mesh_frame` explicitly publishes it exactly once.
+Before commit, frame reads and presentation receipts still refer to the previous
+publication. Generated arrays can be borrowed for evaluation, and discarding the
+candidate preserves both the old publication and outstanding immutable loans.
+Credits follow actual allocation ownership, including retained cache entries.
+
+An existing boundary proof permits reselection after generation completes. The
+new selection is repriced, its production cursor is reset, and generated members
+are reused. Partial generation remains immutable. The Wasm adapter rejects a
+superseded selection at production/commit, even though selections belong to the
+same native plan. Synchronous C update functions explicitly commit internally;
+prepare/step consumers now require the commit call. All repository clients move
+together; there is no old ABI compatibility path.
+
+Direct Wasm commits after host copies and adoption validation. Worker commits
+after cooperative derived-model preparation, transfer-array construction and
+adoption validation. Thus copy failure and cancellation during model preparation
+no longer consume the native publication in advance. GPU presentation remains a
+separate receipt; this is not a cross-thread delivery or GPU completion guarantee.
+
+This is a prerequisite for successor terrain/imagery admission, not its completion.
+Production still reserves the inherited imagery footprint and evaluates target
+imagery after publication. Candidate measurement/planning, joint reservations and
+reuse of the accepted plan must be connected to this staging boundary. Full
+metadata budgets and industrial navigation latency also remain open. Package
+512 KiB is advisory; runtime budgets, precision and deadlines are unchanged.
+Evidence: `viewer_verify_output/mesh_publication_20261015/`.
+
 ## Funded immutable imagery output (ABI39 / Worker38)
 
 Input, reference and output grants are explicit external dependencies. Their

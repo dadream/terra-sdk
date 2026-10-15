@@ -63,7 +63,10 @@ class MeshFrames {
         const produced = await task.run()
         invariant(this.productionTask === task && produced, 'Mesh production was cancelled')
       } finally { if (this.productionTask === task) this.productionTask = null; task.cancel() }
-      const result = copies.read(abi, Object.assign({}, packet, {outputs}))
+      const result = copies.read(abi, Object.assign({}, packet, {outputs}), candidate => {
+        abi.commitMeshFrame(candidate)
+        packet.nativePlan = null
+      })
       outputs = null // The candidate now owns every unclaimed destination.
       return result
     } catch (error) {
@@ -272,7 +275,7 @@ class MeshFrames {
     this.prune()
   }
 
-  adopt(packet) {
+  adopt(packet, publish = () => {}) {
     invariant(!this.candidate, 'A mesh frame is awaiting presentation')
     if (packet.outputs && !packet.outputs.valid())
       throw Object.assign(new Error('Mesh destination changed during production'), {status: 9})
@@ -302,6 +305,7 @@ class MeshFrames {
     // Validation and copying must finish before any owner changes. A failed
     // read/transfer cannot replace displayed content or retain partial additions.
     const candidate = Object.assign({}, packet, {resources, indices, meshIdentity: surfaceIds(packet.draws).join(',')})
+    publish(candidate)
     additions.forEach((resource, id) => this.resources.set(id, resource))
     this.copiedBytes += packet.copiedBytes || 0
     this.indices = indices

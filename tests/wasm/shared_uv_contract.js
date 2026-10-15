@@ -21,7 +21,7 @@ module.exports = function verifySharedUv(module) {
   const publish = (threshold = 1) => {
     const packet = abi.prepareMeshFrame(threshold, budget)
     const before = abi.meshPayloadBytes(), credit = packet.nativePlan.additionalBytes
-    abi.materializeMeshFrame(packet)
+    abi.materializeMeshFrame(packet); abi.commitMeshFrame(packet)
     assert(abi.meshPayloadBytes() <= before + credit, 'Native UV production exceeded its funded bytes')
     abi.presentFrame(packet.frame.sequence)
     return Array.from(new Map(packet.draws.map(draw => [draw.resourceId, draw])).values())

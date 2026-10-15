@@ -65,7 +65,7 @@ class MeshCopyPlan {
       this.leases.set(key, credit.split(draw.vertexCount * 8, 'reserved', 'mesh-uv-host'))
   }
 
-  read(abi, packet) {
+  read(abi, packet, publish = () => {}) {
     return this.adopt(Object.assign({}, packet, {
       indices: this.frames.indices || abi.getIndices(),
       textureAdditions: Array.from(this.missingTextures.values(), draw => ({
@@ -73,10 +73,10 @@ class MeshCopyPlan {
         textureUv: abi.copyMeshUv(draw)})),
       additions: Array.from(this.meshes.values(), draw => ({resourceId: draw.resourceId,
         textureResourceId: draw.textureResourceId, positions: abi.copyMeshPositions(draw)}))
-    }))
+    }), () => {}, publish)
   }
 
-  adopt(packet, prepare = () => {}) {
+  adopt(packet, prepare = () => {}, publish = () => {}) {
     invariant(this.allocated && !this.committed && this.pool === this.frames.textureResources,
       'Mesh copy owner was invalidated')
     invariant(Array.isArray(packet.textureAdditions) && packet.textureAdditions.length === this.missingTextures.size &&
@@ -107,7 +107,7 @@ class MeshCopyPlan {
       this.owned.push(resource)
       prepare(resource, draw)
     }
-    const result = this.frames.adopt(Object.assign({}, packet, {copiedBytes: this.bytes}))
+    const result = this.frames.adopt(Object.assign({}, packet, {copiedBytes: this.bytes}), publish)
     this.committed = true
     return result
   }

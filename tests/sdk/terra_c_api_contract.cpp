@@ -923,6 +923,8 @@ int main(int argc, char** argv) {
     require(refused.mesh_bytes == 0U && refused.sequence + 1U == prepared_sequence,
             "refused production allocated or published a mesh");
     require(production_complete == 99U, "failed production changed the completion output");
+    require_status(terra_commit_mesh_frame(coverage_context, plan.plan_id),
+        TERRA_STATUS_INVALID_STATE, "unproduced candidate cannot publish");
     std::size_t ready = 0U, turns = 0U;
     do {
       require_status(terra_step_mesh_frame(coverage_context, plan.plan_id,
@@ -936,6 +938,8 @@ int main(int argc, char** argv) {
       require(++turns <= planned.size() && terra_mesh_payload_bytes(coverage_context) <= expected_native_bytes,
               "bounded mesh generation failed to advance or exceeded its credit");
       if (!production_complete) {
+        require_status(terra_commit_mesh_frame(coverage_context, plan.plan_id),
+            TERRA_STATUS_INVALID_STATE, "partial production cannot publish");
         terra_frame_v1 held{}; held.struct_size = sizeof(held);
         require_status(terra_get_frame(coverage_context, &held), TERRA_STATUS_OK, "read held candidate");
         require(held.sequence + 1U == prepared_sequence, "partial generation published the new candidate");
@@ -959,6 +963,13 @@ int main(int argc, char** argv) {
     }
     require(native_uv.size() == unique_uv.size() && terra_mesh_payload_bytes(coverage_context) == expected_native_bytes,
             "materialization did not share and charge each native UV allocation exactly once");
+    terra_frame_v1 staged_frame{}; staged_frame.struct_size = sizeof(staged_frame);
+    require_status(terra_get_frame(coverage_context, &staged_frame), TERRA_STATUS_OK, "read unpublished candidate");
+    require(staged_frame.sequence + 1U == prepared_sequence, "completed production published without acceptance");
+    require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, sample_id,
+        0U, 1U, sentinel), TERRA_STATUS_OK, "completed candidate remains inspectable");
+    require_status(terra_commit_mesh_frame(coverage_context, plan.plan_id), TERRA_STATUS_OK, "accept prepared candidate");
+    require_status(terra_commit_mesh_frame(coverage_context, plan.plan_id), TERRA_STATUS_INVALID_STATE, "reject duplicate acceptance");
     require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, planned.front().resource_id,
         0U, 1U, sentinel), TERRA_STATUS_INVALID_STATE, "reject consumed UV plan");
     require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, sample_id,

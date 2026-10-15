@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 39U
+#define TERRA_C_API_VERSION 40U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -472,17 +472,27 @@ terra_status terra_get_prepared_mesh_positions(const terra_context* context,
     uint32_t vertex_count, float* output);
 /* Continue an admitted immutable candidate: at most 64 descriptors scanned and
  * one CBDAM fragment generated per call. The fragment dimension is at most 256;
- * allocation, admission and final publication are not wall-clock deadlines.
+ * allocation and admission are not wall-clock deadlines.
  * The first call requires credit for every new native payload byte, in addition
  * to the plan's resident limit. Repeat the same credit until complete=1 or
  * discard; capacity denial before admission leaves the plan retryable.
- * Group selection/boundary planning are frozen once generation starts. Camera,
+ * Group selection is frozen until generation completes; boundary planning must
+ * precede generation. Camera,
  * record and background model changes preserve the prepared height snapshot.
- * Until complete=1 the published frame/sequence/receipt remain unchanged.
+ * Even at complete=1 the published frame/sequence/receipt remain unchanged.
+ * Generated resources may be borrowed for candidate evaluation. Commit publishes
+ * the selected cut; discard keeps the previous publication. After complete=1,
+ * an existing boundary proof also permits another complete group selection;
+ * use its fresh cost description and finish generation again before commit.
  * Failure/cancellation can retain completed cache allocations; query actual
  * native ownership before refunding credit. Error leaves complete untouched. */
 terra_status terra_step_mesh_frame(terra_context* context, uint32_t plan_id,
     uint32_t maximum_new_bytes, uint32_t* complete);
+/* Publish only a fully generated current selection. Consumes the plan exactly
+ * once; rejects incomplete, discarded and already committed plans. No payload
+ * generation or copying occurs here. Synchronous update APIs perform this
+ * commit internally; prepare/step owners must call it explicitly. */
+terra_status terra_commit_mesh_frame(terra_context* context, uint32_t plan_id);
 terra_status terra_discard_mesh_plan(terra_context* context, uint32_t plan_id);
 /* Unique live position/UV allocation bytes, including cached, prepared and
  * presented owners. Available before the first publication. Not Wasm heap size. */

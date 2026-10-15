@@ -1408,6 +1408,17 @@ terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit,
     break;
   }
   if (plan.production_cursor < plan.output.frame_surfaces.size()) return TERRA_STATUS_OK;
+  // Generation owns a private candidate. Consumers may borrow its immutable
+  // payload and price derived work before accepting the publication.
+  complete = true;
+  return TERRA_STATUS_OK;
+}
+
+terra_status commit_mesh_plan(terra_context& context) {
+  auto& plan = *context.prepared_mesh;
+  if (!plan.production_started || plan.replacement ||
+      plan.production_cursor != plan.output.frame_surfaces.size())
+    return fail(&context, TERRA_STATUS_INVALID_STATE, "mesh production is incomplete");
   context.output = std::move(plan.output);
   context.patches = std::move(plan.patches);
   context.frame = plan.description.frame;
@@ -1423,7 +1434,6 @@ terra_status materialize_mesh_plan(terra_context& context, std::uint32_t credit,
   prune_texture_registry(context);
   for (auto it = context.live_surfaces.begin(); it != context.live_surfaces.end();)
     if (it->second.expired()) it = context.live_surfaces.erase(it); else ++it;
-  complete = true;
   return TERRA_STATUS_OK;
 }
 
@@ -2428,6 +2438,8 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
         const auto status = materialize_mesh_plan(*context, UINT32_MAX, complete);
         if (status != TERRA_STATUS_OK) { context->prepared_mesh.reset(); return status; }
       }
+      const auto status = commit_mesh_plan(*context);
+      if (status != TERRA_STATUS_OK) return status;
     }
     context->height_active_coarsening = work->budget.coarsening_only;
     context->height_active_cut = std::move(work->cut);
@@ -3085,6 +3097,15 @@ terra_status terra_discard_mesh_plan(terra_context* context, std::uint32_t plan_
   return succeed(context);
 }
 
+terra_status terra_commit_mesh_frame(terra_context* context, std::uint32_t plan_id) {
+  if (!context || !context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh plan");
+  TERRA_C_API_TRY {
+    const auto status = commit_mesh_plan(*context);
+    return status == TERRA_STATUS_OK ? succeed(context) : status;
+  } TERRA_C_API_CATCH(context, "mesh plan publication failed")
+}
+
 size_t terra_sizeof_replacement_member_v1(void) { return sizeof(terra_replacement_member_v1); }
 
 std::uint32_t terra_mesh_payload_bytes(const terra_context* context) {
@@ -3370,7 +3391,9 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
     const std::uint32_t* groups, std::size_t count, terra_mesh_plan_v1* description) {
   if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh group plan");
   auto& plan = *context->prepared_mesh;
-  if (!valid_input(description) || !count || !groups || plan.production_started || plan.replacement || plan.replacement_members.empty() ||
+  if (!valid_input(description) || !count || !groups ||
+      (plan.production_started && plan.production_cursor != plan.output.frame_surfaces.size()) ||
+      plan.replacement || plan.replacement_members.empty() ||
       !plan.description.frame.coverage_complete || plan.description.frame.omitted_draw_count)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh group selection");
   const auto& members = plan.replacement_members;
@@ -3434,6 +3457,12 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
     frame.expected_draw_count = frame.draw_count - frame.coverage_draw_count;
     if (pending) frame.decisions_complete = 0U;
     plan.output = std::move(output);
+    // A fully generated but unpublished cut may be replaced by another safe
+    // group selection. Reprice new allocations and require production again;
+    // already generated immutable resources remain reusable and accounted.
+    plan.production_started = false;
+    plan.production_cursor = 0U;
+    plan.production_credit = 0U;
     plan.description.frame = frame;
     plan.description.state.pending_mesh_group_count = pending;
     describe_mesh_costs(*context, plan);

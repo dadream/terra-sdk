@@ -15,7 +15,7 @@ module.exports = async function verifyTerrainCapacityRecovery(module) {
  abi.setViewport(1280,879,Math.PI/4);abi.setGlobeTarget(116.5623,40.74863);abi.setCamera({distance:510240,tiltRadians:-Math.PI/6,yawRadians:14.5*Math.PI/180})
  let packet
  for(let round=0;round<400;round++){
-  packet=abi.prepareMeshFrame(.0007616807124577463,budget);abi.materializeMeshFrame(packet);abi.presentFrame(packet.frame.sequence);receive()
+  packet=abi.prepareMeshFrame(.0007616807124577463,budget);abi.materializeMeshFrame(packet); abi.commitMeshFrame(packet);abi.presentFrame(packet.frame.sequence);receive()
   if(round>80&&packet.frame.decisionsComplete)break
  }
  assert(payloadBytes(packet.draws) <= budget.meshBudgetBytes, 'Initial cut exceeded its physical mesh budget')
@@ -43,7 +43,7 @@ module.exports = async function verifyTerrainCapacityRecovery(module) {
  const result={frozen:frozen[frozen.length-1],rows,after:{draws:p.draws.length,new:p.draws.filter(d=>!old.has(d.resourceId)).length,nodes:p.updateState.topologyNodeCount,additional:p.nativePlan.additionalBytes,groups:proof.groups.map(g=>({before:g.before.length,after:g.after.length}))}}
  assert(rows.length > 1 && rows.length < 100 && !rows[rows.length-1].exhausted)
  assert(payloadBytes(p.draws) <= budget.meshBudgetBytes && result.after.additional < result.frozen.additional)
- abi.materializeMeshFrame(p);abi.presentFrame(p.frame.sequence)
+ abi.materializeMeshFrame(p); abi.commitMeshFrame(p);abi.presentFrame(p.frame.sequence)
  let resumed = false
  for(let turn=0;turn<30;turn++) {
   const state=abi.advanceTerrain(.0007616807124577463,budget);receive()

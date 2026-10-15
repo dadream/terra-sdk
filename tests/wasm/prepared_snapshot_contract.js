@@ -47,6 +47,7 @@ module.exports = async function verifyPreparedSnapshot(module) {
     assert.strictEqual(held.meshPayloadBytes(), originalBytes, 'Prepared pricing allocated native mesh payload')
     const before = held.getUpdateState().heightBytes
     immediate.materializeMeshFrame(plans[1])
+    immediate.commitMeshFrame(plans[1])
     const expected = plans[1].draws.map(draw => immediate.copyMeshResource(draw))
     preparedSurface.verify(immediate, plans[1], sampledSurface)
     const measured = preparedSurface.measurements(immediate, plans[1], null, true)
@@ -78,6 +79,7 @@ module.exports = async function verifyPreparedSnapshot(module) {
     assert(proof.groups.length > 0, 'Snapshot boundary work lost its input')
     const heldHeightBytes = held.getUpdateState().heightBytes
     held.materializeMeshFrame(plans[0])
+    held.commitMeshFrame(plans[0])
     preparedSurface.verify(held, plans[0], sampledSurface)
     assert(held.getUpdateState().heightBytes < heldHeightBytes,
       'Fixture did not exercise/release snapshot-only copy-on-write height storage')

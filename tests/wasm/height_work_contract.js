@@ -62,7 +62,7 @@ module.exports = function verifyHeightWork(module) {
       assert.deepStrictEqual(actual.frame, expected.frame, 'Height slices changed the selected snapshot')
       assert.deepStrictEqual(actual.updateState, expected.updateState, 'Height slices spent additional topology work')
       assert.deepStrictEqual(actual.draws, expected.draws)
-      batch.materializeMeshFrame(expected); sliced.materializeMeshFrame(actual)
+      batch.materializeMeshFrame(expected); batch.commitMeshFrame(expected); sliced.materializeMeshFrame(actual); sliced.commitMeshFrame(actual)
       actual.draws.forEach((draw, i) => assert.deepStrictEqual(sliced.copyMeshResource(draw),
         batch.copyMeshResource(expected.draws[i]), 'Height slicing changed output arrays'))
       batch.presentFrame(expected.frame.sequence); sliced.presentFrame(actual.frame.sequence)
@@ -81,7 +81,7 @@ module.exports = function verifyHeightWork(module) {
       abi.submitRecord(first.kind, first.key, records[first.kind])
     }
     const arrivalExpected = arrivalOracle.prepareMeshFrame(0.005, budget)
-    arrivalOracle.materializeMeshFrame(arrivalExpected)
+    arrivalOracle.materializeMeshFrame(arrivalExpected); arrivalOracle.commitMeshFrame(arrivalExpected)
     const firstOutput = arrivalExpected.draws.map(draw => arrivalOracle.copyMeshResource(draw))
     assert.strictEqual(module.call('terra_set_height_work_limit', arriving.context, 0, 1), 0)
     assert.throws(() => arriving.prepareMeshFrame(0.005, budget), e => e.status === 10)
@@ -96,7 +96,7 @@ module.exports = function verifyHeightWork(module) {
       try { arrivalPlan = arriving.prepareMeshFrame(0.005, budget) }
       catch (error) { assert.strictEqual(error.status, 10, error.message) }
     }
-    arriving.materializeMeshFrame(arrivalPlan)
+    arriving.materializeMeshFrame(arrivalPlan); arriving.commitMeshFrame(arrivalPlan)
     assert.strictEqual(arrivalPlan.draws.length, firstOutput.length)
     arrivalPlan.draws.forEach((draw, i) => assert.deepStrictEqual(arriving.copyMeshResource(draw), firstOutput[i],
       'Late records changed a frozen height input or output'))

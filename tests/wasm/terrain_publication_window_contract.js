@@ -16,7 +16,7 @@ async function run(mod, window) {
   const receive = () => abi.getRequests().forEach(r=>abi.submitRecord(r.kind,r.key,r.kind===1?root:detail))
   let packet, rounds=0
   for(;rounds<400;++rounds) {
-   packet=abi.prepareMeshFrame(0.00125,budget);abi.materializeMeshFrame(packet);abi.presentFrame(packet.frame.sequence);receive()
+   packet=abi.prepareMeshFrame(0.00125,budget);abi.materializeMeshFrame(packet); abi.commitMeshFrame(packet);abi.presentFrame(packet.frame.sequence);receive()
    if(packet.draws.length>=180)break
   }
   assert(rounds<400,'fixture failed to refine')
@@ -43,11 +43,11 @@ async function run(mod, window) {
    if (window === 'calls') assert(states.every(state => state.topologyNodeCount === nodes), 'Deferred topology kept growing')
    assert(changes <= 32, 'Background work exceeded the cumulative publication allowance')
    assert.strictEqual(states[states.length - 1].pendingPriorityUpdateCount, 0)
-   abi.materializeMeshFrame(target); abi.presentFrame(target.frame.sequence)
+   abi.materializeMeshFrame(target); abi.commitMeshFrame(target); abi.presentFrame(target.frame.sequence)
    let changed = false
    for (let i = 0; i < 20; ++i) {
     const resumed = abi.prepareMeshFrame(0.00125,budget)
-    abi.materializeMeshFrame(resumed); abi.presentFrame(resumed.frame.sequence); receive()
+    abi.materializeMeshFrame(resumed); abi.commitMeshFrame(resumed); abi.presentFrame(resumed.frame.sequence); receive()
     changed = changed || resumed.updateState.modelRevision > target.updateState.modelRevision
    }
    assert(changed, 'Publishing the deferred cut failed to resume refinement')

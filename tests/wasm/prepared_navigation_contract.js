@@ -117,7 +117,7 @@ module.exports = async function verifyPreparedNavigation(module) {
     assert.strictEqual(ledger.bytes, resident)
     assert.deepStrictEqual(display.readPlan([first], options), shown)
 
-    abi.materializeMeshFrame(packet)
+    abi.materializeMeshFrame(packet); abi.commitMeshFrame(packet)
     preparedSurface.verify(abi, {draws}, samples)
     for (const draw of draws) assert.deepStrictEqual(measure(draw, abi.copyMeshResource(draw)),
       measured.get(draw.resourceId), 'Publication changed the forecast measurement')

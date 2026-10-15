@@ -1,5 +1,25 @@
 # Terra SDK Release Guide
 
+## Explicit mesh acceptance (ABI40 / Worker39, 2026-10-15)
+
+`terra_step_mesh_frame` now completes generation without publishing. Call
+`terra_commit_mesh_frame` after accepting the produced candidate, or discard it
+while retaining the old frame. Incomplete, discarded and consumed plans cannot
+commit. A completed candidate can reselect safe boundary groups, reuse generated
+resources and repeat admission with the new quote before acceptance.
+
+The Wasm `materializeMeshFrame` and `createMeshTask` methods only produce;
+`commitMeshFrame` publishes. Direct and Worker runtime paths commit after their
+copy/model preparation and validation. Update C consumers, Wasm, Worker and host
+together. The synchronous C update entry points still produce and commit in one
+call. There is no ABI39 compatibility wrapper.
+
+This closes premature native publication during preparation failure; successor
+imagery forecasting and joint admission remain unfinished. Runtime limits and
+quality/deadlines are unchanged. The 512 KiB package reference is advisory.
+Evidence: `viewer_verify_output/mesh_publication_20261015/`. Deploy to local
+port 18766 only; do not update server49.
+
 ## Funded imagery output (ABI39 / Worker38, 2026-10-15)
 
 A subsequent scheduling fix returns input/reference/output allocation quotes

@@ -2,6 +2,8 @@ const assert = require('assert')
 const fs = require('fs'), path = require('path')
 const {TerraAbi} = require('../../adapters/wasm/terra_abi')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+const {createMeshTransferTask} = require('../../adapters/wasm/mesh_transfer_preparation')
 
 module.exports = async function verifyMeshProduction(module) {
   assert.strictEqual(module.exports.terra_materialize_mesh_frame, undefined, 'Obsolete monolithic export remains')
@@ -22,10 +24,10 @@ module.exports = async function verifyMeshProduction(module) {
   const reference = new TerraAbi(module)
   try {
     const packet = prepare(reference)
-    reference.materializeMeshFrame(packet)
+    reference.materializeMeshFrame(packet); reference.commitMeshFrame(packet)
     expected = packet.draws.map(draw => reference.copyMeshResource(draw))
   } finally { reference.destroy() }
-  for (const cancelAfter of [1, 7, Infinity]) {
+  for (const cancelAfter of [1, 7, 'ready', Infinity]) {
     const abi = new TerraAbi(module), ledger = new ResourceLedger(4 * 1024 * 1024)
     let task, native
     try {
@@ -81,10 +83,29 @@ module.exports = async function verifyMeshProduction(module) {
         assert(rounds < 128, 'Production did not finish')
       } while (!result.done)
       if (result.done) {
-        assert(rounds > 1 && result.value === packet && !packet.nativePlan)
-        assert.strictEqual(abi.getFrame().sequence, packet.frame.sequence)
+        assert(rounds > 1 && result.value === packet && packet.nativePlan === plan && plan.produced)
+        assert.deepStrictEqual(abi.getFrame(), frame, 'Completed generation published before acceptance')
         packet.draws.forEach((draw, i) => assert.deepStrictEqual(abi.copyMeshResource(draw), expected[i],
           'Interleaved work or memory growth changed the immutable output'))
+        if (cancelAfter === 'ready') {
+          const borrowed = abi.borrowMeshResource(packet.draws[0])
+          const positions = borrowed.positions.slice()
+          abi.discardMeshPlan(plan)
+          native.finish()
+          abi.trimMeshCache(0)
+          assert.deepStrictEqual(abi.getFrame(), frame, 'Rejecting a complete candidate changed the old publication')
+          assert.deepStrictEqual(borrowed.positions, positions, 'Candidate retirement invalidated its analysis loan')
+          assert(abi.meshPayloadBytes() > 0, 'Borrowed unpublished payload was refunded early')
+          assert.throws(() => abi.commitMeshFrame(packet), error => error.status === 2)
+          borrowed.ownership.retire()
+          abi.trimMeshCache(0)
+          assert.strictEqual(abi.meshPayloadBytes(), 0, 'Released candidate payload could not retire')
+        } else {
+          abi.commitMeshFrame(packet)
+          assert.strictEqual(packet.nativePlan, null)
+          assert.strictEqual(abi.getFrame().sequence, packet.frame.sequence)
+          assert.throws(() => abi.commitMeshFrame(packet), /not prepared/)
+        }
         native.finish()
         assert.strictEqual(ledger.bytes, abi.meshPayloadBytes() + abi.recordBudget.actual + abi.heightBudget.actual)
       }
@@ -95,5 +116,40 @@ module.exports = async function verifyMeshProduction(module) {
     }
     assert.strictEqual(ledger.bytes, 0, 'Destroyed production leaked native credit')
   }
-  console.log('One-fragment production, atomic publication, interleaved model work, cancellation and cache receipts passed')
+  // A host-copy failure occurs after native generation. It must leave both
+  // the previously published frame and the host's accepted surface intact.
+  const failed = new TerraAbi(module), ledger = new ResourceLedger(4 * 1024 * 1024)
+  const frames = new MeshFrames(ledger)
+  try {
+    const unused = prepare(failed), previous = failed.getFrame()
+    failed.discardMeshPlan(unused.nativePlan)
+    failed.copyMeshPositions = () => { throw new Error('injected host copy failure') }
+    await assert.rejects(frames.read(failed, 1, budget), /injected host copy failure/)
+    assert.deepStrictEqual(failed.getFrame(), previous, 'Host copy failure published native terrain')
+    assert.strictEqual(frames.candidate, null)
+    failed.trimMeshCache(0)
+    assert.strictEqual(failed.meshPayloadBytes(), 0, 'Failed copy retained candidate mesh ownership')
+  } finally {frames.clear(); failed.destroy()}
+  assert.strictEqual(ledger.bytes, 0)
+
+  // The real Worker producer can also be cancelled during derived-model work,
+  // after CPU generation. Native publication must not precede this boundary.
+  const workerAbi = new TerraAbi(module), workerFrames = new MeshFrames()
+  let transfer
+  try {
+    const packet = prepare(workerAbi), previous = workerAbi.getFrame()
+    workerAbi.materializeMeshFrame(packet)
+    transfer = createMeshTransferTask(workerAbi, workerFrames, packet,
+      {residentIds:[], generation:1, needsIndices:true}, [])
+    transfer.maximumSteps = 1
+    assert(!transfer.step().done, 'Worker cancellation did not exercise derived-model preparation')
+    assert.deepStrictEqual(workerAbi.getFrame(), previous)
+    transfer.cancel()
+    workerAbi.discardMeshPlan(packet.nativePlan)
+    assert.deepStrictEqual(workerAbi.getFrame(), previous, 'Worker preparation cancellation published terrain')
+    assert.strictEqual(workerFrames.candidate, null)
+    workerAbi.trimMeshCache(0)
+    assert.strictEqual(workerAbi.meshPayloadBytes(), 0, 'Cancelled Worker preparation leaked a native loan')
+  } finally {if (transfer) transfer.cancel(); workerFrames.clear(); workerAbi.destroy()}
+  console.log('Bounded production, explicit publication, staged rejection/loans and host/Worker failure receipts passed')
 }

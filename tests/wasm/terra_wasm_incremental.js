@@ -83,7 +83,7 @@ async function main() {
         assert.strictEqual(module.call('terra_get_prepared_mesh_uv', abi.context, cancelled.id,
           replacement.draws[0].resourceId, 0, 0, 0), 2)
         const prices = await preparedUv.plan(abi, replacement)
-        abi.materializeMeshFrame(replacement)
+        abi.materializeMeshFrame(replacement); abi.commitMeshFrame(replacement)
         await preparedUv.verify(abi, replacement, sampled, prices)
         assert.strictEqual(replacement.nativePlan, null)
         assert(abi.getUpdateState().meshBytes > beforeMeshBytes)
@@ -199,7 +199,7 @@ async function main() {
         assert.strictEqual(replay.getUpdateState().meshBytes, nativeBytes,
           'Boundary planning generated a full target mesh')
       }
-      replay.materializeMeshFrame(packet)
+      replay.materializeMeshFrame(packet); replay.commitMeshFrame(packet)
       const requests = replay.getRequests()
       if (receive) requests.forEach(r => replay.submitRecord(r.kind, r.key, r.kind === REQUEST_ROOT ? root : detail))
       if (f.coverageComplete && replacementChecks < 12) {

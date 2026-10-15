@@ -40,13 +40,18 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
       }
       yield
     }
-    const result = frames.adopt(Object.assign({}, packet, {indices, additions: loans, copiedBytes: 0}))
-    adopted = true
-    return {frame: Object.assign({}, result.frame, {
-      projectionView: result.frame.projectionView.slice(), cameraPosition: result.frame.cameraPosition.slice()}),
-    draws: result.draws, updateState: result.updateState, replacementPlan: result.replacementPlan,
+    const transfer = {frame: Object.assign({}, packet.frame, {
+      projectionView: packet.frame.projectionView.slice(), cameraPosition: packet.frame.cameraPosition.slice()}),
+    draws: packet.draws, replacementPlan: packet.replacementPlan,
     selectionViewRevision: message.viewRevision, requests: abi.getRequests(), additions, textureAdditions,
-    indices: message.needsIndices ? result.indices.slice() : null, memoryBytes: abi.memoryBytes()}
+    indices: message.needsIndices ? indices.slice() : null, memoryBytes: abi.memoryBytes()}
+    // Preparation may yield or fail after native generation has completed.
+    // Keep the old native publication until every transfer/model is ready.
+    const result = frames.adopt(Object.assign({}, packet, {indices, additions: loans, copiedBytes: 0}),
+      candidate => { abi.commitMeshFrame(candidate); packet.nativePlan = null })
+    adopted = true
+    transfer.updateState = result.updateState
+    return transfer
   } finally {
     if (!adopted) loans.forEach(resource => resource.ownership.retire())
     holds.forEach(release => release())

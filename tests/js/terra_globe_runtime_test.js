@@ -1118,7 +1118,7 @@ async function testHandoffPlanLifetime() {
 }
 
 async function testResourceContract() {
-  for (const name of ['prepareMeshFrame', 'createMeshTask', 'discardMeshPlan',
+  for (const name of ['prepareMeshFrame', 'createMeshTask', 'commitMeshFrame', 'discardMeshPlan',
     'getUpdateState', 'getMeshResources', 'copyMeshPositions', 'copyMeshUv',
     'advanceTerrain', 'retainMeshes', 'presentFrame']) {
     const abi = new FakeAbi()

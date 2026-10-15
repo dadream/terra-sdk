@@ -192,7 +192,29 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
               mixed.nativePlan.id, id, 0, 0, 0), 1, 'Position read accepted an unselected target resource')
           }
         }
-        abi.discardMeshPlan(packet.nativePlan)
+        // A rejected fully produced target can select another safe boundary
+        // group without advancing publication or rebuilding the whole model.
+        const allGroups = proof.groups.map((_, i) => i)
+        let staged = abi.selectMeshGroups(packet.nativePlan, allGroups)
+        const generate = value => {
+          const credit = frames.ledger.reserve('mesh-native', value.nativePlan.additionalBytes)
+          assert(credit, 'Staged group fixture lacks native credit')
+          abi.nativeBudget.begin(credit)
+          try { abi.materializeMeshFrame(value) } finally { abi.nativeBudget.finish() }
+          assert.strictEqual(abi.getFrame().sequence, sequence, 'Staged group changed publication')
+        }
+        generate(staged)
+        const previous = staged
+        staged = abi.selectMeshGroups(staged.nativePlan, [0])
+        assert.strictEqual(staged.nativePlan.additionalBytes, 0, 'Generated group was not reused')
+        assert.throws(() => abi.commitMeshFrame(previous), /not prepared/, 'A superseded selection remained publishable')
+        assert.strictEqual(abi.module.call('terra_commit_mesh_frame', abi.context, staged.nativePlan.id), 2,
+          'Group reselection reused the old production completion')
+        generate(staged)
+        const stagedCopies = new Map(staged.draws.map(draw => [draw.resourceId, abi.copyMeshResource(draw)]))
+        for (const [id, mesh] of targetSurface) if (stagedCopies.has(id))
+          preparedSurface.same(mesh.positions, stagedCopies.get(id).positions, 'Reselection altered generated heights')
+        abi.discardMeshPlan(staged.nativePlan)
         assert.throws(()=>abi.selectMeshGroups(packet.nativePlan,[0]),e=>e.status===2)
       }
       if (worker && !shared && flat) {
