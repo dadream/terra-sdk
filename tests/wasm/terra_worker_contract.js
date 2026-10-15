@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v34', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v35', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./height_credit_contract')(oracle, manifest, false)
     await require('./height_credit_contract')(client, manifest, true)
@@ -142,6 +142,8 @@ async function main() {
     assert.strictEqual(packet.imageryPlan, undefined, 'Terrain publication waited for an imagery cut')
     const initialPlan = await planFrame(packet.frame.sequence, imagery)
     assert(client.imageryPayloadBytes() > 0, 'Real Worker omitted native imagery residency')
+    assert(client.imageryInputBudget.actual > 0 && !client.imageryInputBudget.credits.size,
+      'Real Worker did not settle funded input ownership')
     assert(initialPlan.measurementHistory && initialPlan.measurementHistory.views <= 3)
     assert(initialPlan.measurementHistory.numericPayloadBytes <= initialPlan.measurementHistory.maximumNumericPayloadBytes)
     assert.deepStrictEqual(client.measurementHistory, initialPlan.measurementHistory)
@@ -236,6 +238,7 @@ async function main() {
         level_zero_columns: 1, bounds: [[0, 0], [1000, 2000]] }) })
     await client.loadManifest(planar)
     assert.strictEqual(client.imageryPayloadBytes(), 0, 'Worker manifest reset kept imagery ownership')
+    assert.strictEqual(client.imageryInputBudget.actual, 0, 'Manifest reset retained funded imagery input')
     oracle.loadManifest(planar)
     const view = { distance: 3500, tiltRadians: -0.7, yawRadians: 1.3, x: 300, y: 1200 }
     client.setCamera(view); client.setPlanarTarget(view.x, view.y)

@@ -13,10 +13,10 @@ SHA-256. Kind 1 is a root and kind 2 a detail. The dataset uses patch dimension
 64, cylindrical bounds `[-180,-90]..[180,90]`, radius 6,378,000 metres and height
 scale 1/64 metre. Do not reinterpret residuals as absolute elevations.
 
-The capture has 1,826 entries: eight roots, 1,525 successful details and 293
+The capture has 1,828 entries: eight roots, 1,525 successful details and 295
 detail 404 bodies with the actual `error.code=patch_not_found` envelope.
-Payload size is 2,373,142 bytes; SHA-256 is
-`5eaaa00f87e459e3a6ac2b93da35bd746a62eaa6a34b316ae4d5199a7afa437a`.
+Payload size is 2,373,294 bytes; SHA-256 is
+`8437a9ce52dda3c5e32a1a67e88a19f9e6e6475d8f286740805824f858a8a252`.
 Confirmed absence follows the SDK's inherited-height/zero-residual contract.
 An uncaptured key is **not** confirmed absence and must fail the test.
 
@@ -39,6 +39,11 @@ The working-set pricing supplement preserved every existing response and added
 one confirmed absence exposed by the existing oblique browser orbit. Its exact
 key, response hash and bounded single-request capture are recorded in
 `capture.json`; no unknown-key fallback was added.
+
+The input-credit supplement preserved all previous bytes and added two actual
+confirmed-absence responses exposed by the same oblique orbit under shared input
+admission. Each was fetched once with a ten-second deadline; keys, status, byte
+counts and hashes are in `capture.json`. Unknown-key rejection is unchanged.
 
 The harness loads the complete local payload before navigation, validates exact
 key lookup and preserves status/body. Unknown requests are reported even when

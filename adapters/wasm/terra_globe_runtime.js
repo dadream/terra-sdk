@@ -304,6 +304,8 @@ class TerraGlobeRuntime {
       this.retryMeshCapacity()
       this.retryTerrainDemand()
       this.retryTerrainPrecision()
+      if (this.imageryCapacityWait && this.imageryCapacityWait.availability !== this.resourceLedger.availabilityRevision)
+        this.scheduleImageryContinuation()
     })
     this.recordCache = new ResourceCache({
       ledger: this.resourceLedger, owner: 'record-cache',
@@ -1490,6 +1492,10 @@ class TerraGlobeRuntime {
 
   async refreshImagery() {
     if (this.destroyed || this.paused || this.workerRecovering || this.abi && this.abi.destroyed) return
+    const waiting = this.imageryCapacityWait
+    if (waiting && waiting.availability === this.resourceLedger.availabilityRevision &&
+        waiting.camera === this.cameraRevision && waiting.source === (this.imageryRevision || 0)) return
+    this.imageryCapacityWait = null
     if (!this.abi || !this.abi.isWorker || !this.renderer.setImageryPlan) {
       this.cameraSignature = ''
       this.scheduleRefresh()
@@ -1555,6 +1561,21 @@ class TerraGlobeRuntime {
       applyResult(result, false)
     } catch (error) {
       if (!this.destroyed && !this.workerRecovering) {
+        if (error.status === 9) {
+          if (revision !== this.cameraRevision || source !== (this.imageryRevision || 0) ||
+              surface !== (this.meshFrames.candidate || this.meshFrames.presented) ||
+              planningSignature !== signature(this.renderer.imageryPlanningOptions())) {
+            this.scheduleImageryContinuation()
+            return
+          }
+          this.imageryCapacityWait = {availability:error.capacityRevision === undefined
+            ? this.resourceLedger.availabilityRevision : error.capacityRevision, camera:revision, source}
+          const recovering = this.recoverSharedCapacity({kind:'imagery-input',
+            sequence:surface.frame.sequence, keys:['imagery-input'], shortfallBytes:error.capacityShortfallBytes})
+          this.diagnostic('imagery_input_capacity', {bytes:this.abi.imageryInputPayloadBytes(),
+            shortfallBytes:error.capacityShortfallBytes, recovering})
+          return
+        }
         this.diagnostic('imagery_refresh_failed', { message: error.message })
         if (!this.abi.destroyed) this.scheduleImageryContinuation()
       }
@@ -1870,7 +1891,10 @@ class TerraGlobeRuntime {
   recoverSharedCapacity(pressure) {
     if (this.destroyed || this.paused || this.meshRecovery || !this.terrainCapacity) return false
     const demand = this.renderer.terrainRefinementDemand()
-    if (demand && demand.refinable) {
+    // Input production precedes measurement refinement. Waiting for that same
+    // unfunded planner would strand both terrain and imagery. Its real byte
+    // deficit must enter the existing coarsening/publication recovery path.
+    if (pressure.kind !== 'imagery-input' && demand && demand.refinable) {
       this.renderer.refineImageryDemand()
       // The producer still owns this refusal. If measurement keeps the same
       // footprint, its completion must be able to request actual recovery.
@@ -2409,6 +2433,8 @@ class TerraGlobeRuntime {
       workerImageryPlanning: this.abi && this.abi.imageryPlanning || null,
       workerMeasurementTransport: this.abi && this.abi.measurementReceiver ? this.abi.measurementReceiver.stats() : null,
       nativeImageryBytes: this.abi && typeof this.abi.imageryPayloadBytes === 'function' ? this.abi.imageryPayloadBytes() : 0,
+      imageryInput: this.abi && this.abi.imageryInputBudget ? this.abi.imageryInputBudget.stats() : null,
+      imageryInputCapacity: Boolean(this.imageryCapacityWait),
       wasmMemoryBytes: this.abi && typeof this.abi.memoryBytes === 'function' ? this.abi.memoryBytes() : 0 }
     const now = monotonicNow()
     for (const [name, series] of Object.entries(this.performanceStats)) result[name] = series.snapshot(now, exact)

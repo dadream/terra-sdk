@@ -28,7 +28,8 @@ class ImageryPlanner {
 
   call(name, ...args) {
     this.assertOpen()
-    requireStatus(this.abi.module.call(name, this.abi.context, this.id, ...args), name)
+    try { requireStatus(this.abi.module.call(name, this.abi.context, this.id, ...args), name) }
+    finally { this.abi.observeImageryInput() }
   }
 
   cancelTasks() { for (const task of Array.from(this.tasks)) task.cancel() }
@@ -81,12 +82,7 @@ class ImageryPlanner {
       invariant(this.input && signature === this.signature, 'Imagery continuation has no matching input')
       return this.continuePlan(this.input.draws, this.input.options)
     }
-    this.input = this.output = null
-    this.adapter = new ImageryAdapter(descriptor)
-    if (this.signature !== signature || value.resetHistory) {
-      this.call('terra_reset_imagery')
-      this.signature = signature
-    }
+    const adapter = new ImageryAdapter(descriptor)
     const surfaces = []
     let regionCount = 0, hullCount = 0
     for (let index = 0; index < draws.length; ++index) {
@@ -95,23 +91,38 @@ class ImageryPlanner {
       if (m.visible) {
         const regions = m.regions || [{ uv: m.bounds, pixelsPerUv: m.pixelsPerUv }]
         const hull = m.hull || []
-        surfaces.push({draw, index, regions, hull, firstRegion: regionCount, firstHull: hullCount})
+        surfaces.push({draw, index, regions, hull})
         regionCount += regions.length; hullCount += hull.length
       }
       if (value.incremental && (index + 1) % 64 === 0) yield
     }
+    invariant(surfaces.length <= 65536 && regionCount <= 1048576 && hullCount <= 393216,
+      'Imagery input exceeds the native shape limits')
+    const nativeBytes = this.abi.module.call('terra_imagery_input_work_bytes', surfaces.length, regionCount, hullCount) >>> 0
+    const surfaceBytes = surfaces.length ? 48 : 0
+    const regionBytes = Math.min(regionCount, 256) * 168, hullBytes = Math.min(hullCount, 256) * 16
+    const workBytes = nativeBytes + 52 + surfaceBytes + regionBytes + hullBytes
+    invariant(nativeBytes !== 0xffffffff && Number.isSafeInteger(workBytes), 'Invalid imagery input quote')
+    let credit
+    if (value.inputWorkspace) {
+      while (!(credit = value.inputWorkspace.reserve(workBytes))) yield
+    } else credit = this.abi.beginImageryInput(workBytes)
     const pointers = []
+    let staged = false
     const alloc = bytes => {
       if (!bytes) return 0
-      const pointer = this.abi.alloc(bytes); pointers.push(pointer); return pointer
+      const pointer = this.abi.alloc(bytes); pointers.push({pointer, bytes})
+      this.abi.imageryPackingBytes = (this.abi.imageryPackingBytes || 0) + bytes
+      this.abi.observeImageryInput()
+      return pointer
     }
     try {
-      const optionPointer = alloc(48), surfacePointer = alloc(surfaces.length * 48)
-      const regionPointer = alloc(regionCount * 168), hullPointer = alloc(hullCount * 16)
+      const optionPointer = alloc(48), surfacePointer = alloc(surfaceBytes)
+      const regionPointer = alloc(regionBytes), hullPointer = alloc(hullBytes)
       let view = this.abi.module.refreshMemory().dataView
       view.setUint32(optionPointer, 48, true); view.setUint32(optionPointer + 4, wasmLoader.TERRA_ABI_VERSION, true)
-      view.setUint32(optionPointer + 8, this.adapter.tileSize, true)
-      view.setUint32(optionPointer + 12, this.adapter.maximumDepth, true)
+      view.setUint32(optionPointer + 8, adapter.tileSize, true)
+      view.setUint32(optionPointer + 12, adapter.maximumDepth, true)
       view.setFloat64(optionPointer + 16, value.targetPixelError || 1.25, true)
       view.setUint32(optionPointer + 24, value.maximumTextures || 214, true)
       view.setUint32(optionPointer + 28, draws.length +
@@ -120,43 +131,57 @@ class ImageryPlanner {
       view.setUint32(optionPointer + 36, descriptor.level_zero_rows, true)
       view.setUint32(optionPointer + 40, descriptor.maximum_level, true)
       view.setUint32(optionPointer + 44, 0, true)
+      staged = true
+      this.call('terra_stage_imagery_input', optionPointer, surfaces.length, regionCount, hullCount,
+        nativeBytes, this.signature !== signature || value.resetHistory ? 1 : 0)
+      let copied = 0
       for (let i = 0; i < surfaces.length; ++i) {
-        const surface = surfaces[i]
-        const offset = surfacePointer + i * 48, tile = surface.draw.textureNode
+        const surface = surfaces[i], tile = surface.draw.textureNode, offset = surfacePointer
+        view = this.abi.module.refreshMemory().dataView
         view.setUint32(offset, 48, true); view.setUint32(offset + 4, surface.index, true)
         view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.root, true)
         view.setInt32(offset + 16, tile.row, true); view.setInt32(offset + 20, tile.column, true)
-        view.setUint32(offset + 24, surface.firstRegion, true); view.setUint32(offset + 28, surface.regions.length, true)
-        view.setUint32(offset + 32, surface.firstHull, true); view.setUint32(offset + 36, surface.hull.length, true)
+        view.setUint32(offset + 24, 0, true); view.setUint32(offset + 28, surface.regions.length, true)
+        view.setUint32(offset + 32, 0, true); view.setUint32(offset + 36, surface.hull.length, true)
         view.setUint32(offset + 40, value.detached ? 0 : surface.draw.resourceId || 0, true); view.setUint32(offset + 44, 0, true)
-        if (value.incremental && (i + 1) % 64 === 0) { yield; view = this.abi.module.refreshMemory().dataView }
-      }
-      let written = 0
-      for (const surface of surfaces) for (const region of surface.regions) {
-        const offset = regionPointer + written * 168, uv = region.uv
-        view.setFloat64(offset, uv.minimumU, true); view.setFloat64(offset + 8, uv.minimumV, true)
-        view.setFloat64(offset + 16, uv.maximumU, true); view.setFloat64(offset + 24, uv.maximumV, true)
-        view.setFloat64(offset + 32, region.pixelsPerUv, true)
-        for (let j = 0; j < 9; ++j) view.setFloat64(offset + 40 + j * 8, region.projection ? region.projection[j] : 0, true)
-        for (let j = 0; j < 3; ++j) {
-          view.setFloat64(offset + 112 + j * 16, region.triangle ? region.triangle[j][0] : 0, true)
-          view.setFloat64(offset + 120 + j * 16, region.triangle ? region.triangle[j][1] : 0, true)
+        this.call('terra_append_imagery_surface', surfacePointer)
+        for (let first = 0; first < surface.regions.length; first += 256) {
+          const count = Math.min(256, surface.regions.length - first)
+          view = this.abi.module.refreshMemory().dataView
+          for (let j = 0; j < count; ++j) {
+            const region = surface.regions[first + j], uv = region.uv, offset = regionPointer + j * 168
+            view.setFloat64(offset, uv.minimumU, true); view.setFloat64(offset + 8, uv.minimumV, true)
+            view.setFloat64(offset + 16, uv.maximumU, true); view.setFloat64(offset + 24, uv.maximumV, true)
+            view.setFloat64(offset + 32, region.pixelsPerUv, true)
+            for (let k = 0; k < 9; ++k) view.setFloat64(offset + 40 + k * 8, region.projection ? region.projection[k] : 0, true)
+            for (let k = 0; k < 3; ++k) {
+              view.setFloat64(offset + 112 + k * 16, region.triangle ? region.triangle[k][0] : 0, true)
+              view.setFloat64(offset + 120 + k * 16, region.triangle ? region.triangle[k][1] : 0, true)
+            }
+            view.setFloat64(offset + 160, region.numeratorBound === undefined ? -1 : region.numeratorBound, true)
+          }
+          this.call('terra_append_imagery_regions', regionPointer, count)
+          copied += count
+          if (value.incremental && copied >= 256) { copied = 0; yield }
         }
-        view.setFloat64(offset + 160, region.numeratorBound === undefined ? -1 : region.numeratorBound, true)
-        ++written
-        if (value.incremental && written % 256 === 0) { yield; view = this.abi.module.refreshMemory().dataView }
+        for (let first = 0; first < surface.hull.length; first += 256) {
+          const count = Math.min(256, surface.hull.length - first)
+          view = this.abi.module.refreshMemory().dataView
+          for (let j = 0; j < count; ++j) {
+            const point = surface.hull[first + j], offset = hullPointer + j * 16
+            view.setFloat64(offset, point[0], true); view.setFloat64(offset + 8, point[1], true)
+          }
+          this.call('terra_append_imagery_hull', hullPointer, count)
+          copied += count
+          if (value.incremental && copied >= 256) { copied = 0; yield }
+        }
+        if (value.incremental && (i + 1) % 64 === 0) yield
       }
-      written = 0
-      for (const surface of surfaces) for (const point of surface.hull) {
-        view.setFloat64(hullPointer + written * 16, point[0], true)
-        view.setFloat64(hullPointer + written * 16 + 8, point[1], true)
-        ++written
-        if (value.incremental && written % 256 === 0) { yield; view = this.abi.module.refreshMemory().dataView }
-      }
-      const method = value.incremental ? 'terra_begin_imagery' : 'terra_plan_imagery'
-      requireStatus(this.abi.module.call(method, this.abi.context, this.id, optionPointer,
-        surfacePointer, surfaces.length, regionPointer, regionCount, hullPointer, hullCount),
-      method)
+      this.call('terra_commit_imagery_input', value.incremental ? 1 : 0)
+      staged = false
+      this.signature = signature
+      this.adapter = adapter
+      this.output = null
       this.sourceDrawCount = surfaces.length
       this.input = {draws: draws.slice(), options: value}
       if (value.incremental) {
@@ -169,7 +194,15 @@ class ImageryPlanner {
         } while (true)
       }
       return this.readPlan(draws, value)
-    } finally { pointers.forEach(pointer => this.abi.free(pointer)) }
+    } finally {
+      if (staged && !this.closed && this.abi.context)
+        this.abi.module.call('terra_cancel_imagery_input', this.abi.context, this.id)
+      for (const {pointer, bytes} of pointers) {
+        this.abi.free(pointer); this.abi.imageryPackingBytes -= bytes
+      }
+      this.abi.observeImageryInput()
+      credit.release()
+    }
   }
 
   continuePlan(draws, options) {

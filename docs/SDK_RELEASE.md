@@ -1,5 +1,67 @@
 # Terra SDK Release Guide
 
+## Funded imagery input (ABI36 / Worker35, 2026-10-15)
+
+Native begin/plan requires a new-input production grant. The allocation-free quote
+counts per-surface region/hull copies, including repeated ranges, and rejects
+overflow or insufficient credit before conversion or planner mutation. Existing
+inputs remain owned until replacement. Input residency is a subset of total
+imagery residency, not an additional charge for the same arrays.
+
+Wasm reserves conversion arrays plus packing scratch through the shared ledger.
+Worker35 advertises the quote before allocation and consumes only a matching
+task grant. Packing continuations retain credit even for nonstreaming callers;
+actual completion/cancellation settles it. Rebase cancellation retires unfinished
+packing without discarding completed measurements. Stale grants cannot fund new
+tasks; asynchronous termination retains ownership until the producer has exited.
+Unchanged capacity refusal waits for resource/view/source change instead of polling.
+
+The ledger owner is `imagery-input-native`; diagnostics expose `imageryInput` and
+`imageryInputCapacity`. Tree/queue/output allocations, callbacks and JS metadata
+remain separate work. Full metadata
+budgeting, successor joint admission and industrial latency acceptance remain
+open. Budgets, precision and deadlines are unchanged;512KiB is advisory.
+Evidence: `viewer_verify_output/imagery_input_credit_20261015/`; deploy local18766.
+
+An oblique replay exposed a circular wait: input credit was refused while terrain
+waited for the same planner's measurement. Actual input byte shortfalls now enter
+the existing CBDAM coarsening/publication recovery directly. They cannot first
+await refinement of the unfunded measurement. Ordinary image pressure retains
+that refinement preference. Old display ownership, receipt-based release and
+same-view capacity hysteresis remain unchanged; no budget or timeout is raised.
+
+Recovery alone passed the282 Web assertions but regressed fault-oblique terrain
+error to0.366201; that intermediate build was not deployed. Input conversion now
+stages native arrays in batches of at most256 regions/hull points, with less than
+64KiB of reusable Wasm packing scratch. A complete commit replaces the old input;
+cancellation and deferred history reset preserve its published cut. Pending
+arrays remain charged. Sync and staged entry points share conversion rules.
+Tree-reference initialization at commit is still synchronous. Bounded conversion
+is not a claim of a hard time bound for every planner operation.
+
+Final CMake16/16, native SDK31/31, desktop baseline, real Wasm/Worker,
+source/minified contracts, full release, Web282/282 and planar26/26 pass with
+zero compiler warnings. A real Wasm replacement fits old+new input plus64KiB
+scratch; cancellation and uncommitted reset retain the prior cut. All six settled
+input owners have equal credited/resident bytes and zero waiting. Normal/fault
+oblique input is2,686,960/2,789,360B, a subset of total native imagery
+4,846,128/4,986,928B, not additional residency or a process peak.
+
+The159.773s replay reaches1.25px at all six imagery endpoints with zero sampled
+blanks/missing regions. Normal/fault oblique preparation is13.126/20.691s and
+settlement5.643/10.732s. Terrain error0.009020/0.006320 exceeds0.001860; changes
+against prior0.006643/0.010311 and6.065/8.022s settlement are mixed. This does
+not establish a speedup or industrial acceptance. Core823,288B is advisory;
+Wasm355,738B SHA-256 is
+`3d2a627afbc450cd5972eac8f156ad6acd0179a3ffbf520d9b316be1e775adf9`.
+
+Two actual404 responses were captured once from the existing49 service and
+appended to the offline fixture; all prior bytes and unknown-key rejection are
+preserved. Ownership-harness, snapshot-completeness, input-capacity and intermediate
+terrain-quality failures remain in the evidence directory. Late refusals from
+obsolete views/sources/models/options cannot shrink the successor's terrain
+capacity. Full metadata budgeting, successor joint admission and P0–P4 remain open.
+
 ## Native imagery ownership observation (ABI35 / Worker34, 2026-10-15)
 
 The native planner now attributes input capacity, persistent tree/queue/work

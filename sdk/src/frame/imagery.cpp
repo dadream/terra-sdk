@@ -821,6 +821,7 @@ void imagery_controller::clear() {
   implementation_.reset(new implementation());
 }
 std::size_t imagery_controller::allocated_bytes() const { return memory_->bytes; }
+std::size_t imagery_controller::input_allocated_bytes() const { return implementation_->input_charge.bytes(); }
 std::size_t imagery_controller::peak_allocated_bytes() const { return memory_->peak; }
 bool imagery_controller::begin(std::vector<imagery_surface> surfaces,
                                 const imagery_budget& budget) {

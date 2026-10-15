@@ -192,7 +192,7 @@ void verify_imagery_readback(terra_context* context) {
   surface.struct_size = sizeof(surface); surface.region_count = 1U;
   terra_imagery_region_v3 region{};
   region.maximum_u = region.maximum_v = 1.0; region.pixels_per_uv = 16384.0;
-  require_status(terra_plan_imagery(context, session, &options, &surface, 1U, &region, 1U, nullptr, 0U),
+  require_status(terra_plan_imagery(context, session, &options, &surface, 1U, &region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 0U)),
                  TERRA_STATUS_OK, "plan large imagery readback fixture");
   require(terra_imagery_payload_bytes(context) > empty_session_bytes, "imagery tree/output capacity is unowned");
   test_allocations::allocations = 0U;
@@ -209,8 +209,52 @@ void verify_imagery_readback(terra_context* context) {
   region.pixels_per_uv = 64.0;
   std::vector<terra_imagery_region_v3> many(16384U, region);
   surface.region_count = many.size();
-  require_status(terra_begin_imagery(context, session, &options, &surface, 1U,
-      many.data(), many.size(), nullptr, 0U), TERRA_STATUS_OK, "stage imagery input");
+  const auto prior_input = terra_imagery_input_payload_bytes(context);
+  const auto input_quote = terra_imagery_input_work_bytes(1U, many.size(), 0U);
+  terra_imagery_quality_v4 retained{}; retained.struct_size = sizeof(retained);
+  require_status(terra_get_imagery_quality(context, session, &retained), TERRA_STATUS_OK, "retain input refusal output");
+  test_allocations::largest_allocation = 0U;
+  test_allocations::measuring = true;
+  const auto refused_input = terra_begin_imagery(context, session, &options, &surface, 1U,
+      many.data(), many.size(), nullptr, 0U, input_quote - 1U);
+  test_allocations::measuring = false;
+  require_status(refused_input, TERRA_STATUS_RESOURCE_LIMIT, "refuse underfunded imagery input");
+  require(test_allocations::largest_allocation < 1024U && terra_imagery_input_payload_bytes(context) == prior_input,
+          "input refusal allocated conversion arrays or changed ownership");
+  terra_imagery_quality_v4 after_refusal{}; after_refusal.struct_size = sizeof(after_refusal);
+  require_status(terra_get_imagery_quality(context, session, &after_refusal), TERRA_STATUS_OK, "read retained refusal output");
+  require(retained.draw_revision == after_refusal.draw_revision, "input refusal changed published cut");
+  const terra_imagery_surface_v3 repeated[] = {surface, surface};
+  require_status(terra_begin_imagery(context, session, &options, repeated, 2U,
+      many.data(), many.size(), nullptr, 0U, terra_imagery_input_work_bytes(2U, many.size(), 0U)),
+      TERRA_STATUS_RESOURCE_LIMIT, "price repeated input ranges independently");
+  require(terra_imagery_input_work_bytes(UINT32_MAX, UINT32_MAX, UINT32_MAX) == UINT32_MAX,
+          "input quote wrapped integer capacity");
+  require_status(terra_stage_imagery_input(context, session, &options, 1U, many.size(), 0U, input_quote - 1U, 1U),
+      TERRA_STATUS_RESOURCE_LIMIT, "reject underfunded input stage before history reset");
+  require(terra_imagery_input_payload_bytes(context) == prior_input, "stage refusal changed residency");
+  for (bool cancel : {true, false}) {
+    require_status(terra_stage_imagery_input(context, session, &options, 1U, many.size(), 0U, input_quote, 0U),
+        TERRA_STATUS_OK, "stage bounded imagery conversion");
+    require_status(terra_append_imagery_surface(context, session, &surface), TERRA_STATUS_OK, "append declared surface");
+    require(terra_imagery_input_payload_bytes(context) == prior_input + input_quote,
+        "staged arrays did not retain old/new ownership");
+    require_status(terra_commit_imagery_input(context, session, 1U), TERRA_STATUS_INVALID_STATE, "reject incomplete stage");
+    require_status(terra_append_imagery_regions(context, session, many.data(), 257U),
+        TERRA_STATUS_INVALID_ARGUMENT, "reject unbounded conversion batch");
+    const std::size_t copied = cancel ? 256U : many.size();
+    for (std::size_t first = 0U; first < copied; first += 256U)
+      require_status(terra_append_imagery_regions(context, session, many.data() + first, 256U),
+          TERRA_STATUS_OK, "convert bounded region batch");
+    require_status(terra_get_imagery_quality(context, session, &after_refusal), TERRA_STATUS_OK, "read old cut during staging");
+    require(after_refusal.draw_revision == retained.draw_revision, "partial input replaced the old cut");
+    if (cancel) {
+      require_status(terra_cancel_imagery_input(context, session), TERRA_STATUS_OK, "cancel converted input");
+      require(terra_imagery_input_payload_bytes(context) == prior_input, "cancelled stage retained input arrays");
+      require_status(terra_append_imagery_regions(context, session, many.data(), 1U),
+          TERRA_STATUS_INVALID_STATE, "reject cancelled input continuation");
+    } else require_status(terra_commit_imagery_input(context, session, 1U), TERRA_STATUS_OK, "commit converted input once");
+  }
   many.front().pixels_per_uv = 4096.0;
   many.clear();
   std::uint32_t complete = 1U;
@@ -230,7 +274,7 @@ void verify_imagery_readback(terra_context* context) {
           "immutable imagery output has no ABI identity");
   auto next_surface = surface; next_surface.region_count = 1U;
   auto next_region = region; next_region.pixels_per_uv = 512.0;
-  require_status(terra_plan_imagery(context, candidate, &options, &next_surface, 1U, &next_region, 1U, nullptr, 0U),
+  require_status(terra_plan_imagery(context, candidate, &options, &next_surface, 1U, &next_region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 0U)),
       TERRA_STATUS_OK, "plan isolated candidate");
   require_status(terra_accept_imagery(context, candidate, nullptr, 0U, 42U), TERRA_STATUS_OK, "accept isolated candidate");
   require_status(terra_reset_imagery(context, candidate), TERRA_STATUS_OK, "reset isolated candidate");
@@ -259,13 +303,14 @@ void verify_imagery_readback(terra_context* context) {
   require(quality.draw_revision > held.draw_revision, "new cut retained the empty output revision");
   const auto completed_revision = quality.draw_revision;
   require_status(terra_reset_imagery(context, session), TERRA_STATUS_OK, "reset output identity");
-  require_status(terra_plan_imagery(context, session, &options, &next_surface, 1U, &region, 1U, nullptr, 0U),
+  require_status(terra_plan_imagery(context, session, &options, &next_surface, 1U, &region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 0U)),
       TERRA_STATUS_OK, "replace reset output");
   require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read reset identity");
   require(quality.draw_revision > completed_revision, "reset reused a published output revision");
   require_status(terra_close_imagery(context, candidate), TERRA_STATUS_OK, "close candidate session");
   require_status(terra_close_imagery(context, session), TERRA_STATUS_OK, "close displayed session");
   require(terra_imagery_payload_bytes(context) == 0U, "closed imagery sessions retained allocation ownership");
+  require(terra_imagery_input_payload_bytes(context) == 0U, "closed imagery retained input credit");
 }
 
 }  // namespace

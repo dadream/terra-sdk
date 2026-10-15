@@ -2610,5 +2610,42 @@
       "payloadBytes": 1048576
     },
     "responseSha256": "cad5899a7a044a39e5cf7db9086534531626f0135026bf520d281c8792a2d27b"
+  },
+  "inputCreditSupplement": {
+    "capturedAt": "2026-10-15T00:34:25.029988+00:00",
+    "reason": "Shared imagery input admission exposes two additional keys on the existing oblique orbit.",
+    "newResponses": 2,
+    "confirmedAbsent": 2,
+    "priorSha256": "5eaaa00f87e459e3a6ac2b93da35bd746a62eaa6a34b316ae4d5199a7afa437a",
+    "priorBytesPreserved": 2373142,
+    "captureLimits": {
+      "newRequests": 2,
+      "timeoutSeconds": 10,
+      "payloadBytesPerResponse": 1048576
+    },
+    "records": [
+      {
+        "key": [
+          2,
+          -134217728,
+          121405440,
+          -55132160
+        ],
+        "status": 404,
+        "bytes": 76,
+        "sha256": "cad5899a7a044a39e5cf7db9086534531626f0135026bf520d281c8792a2d27b"
+      },
+      {
+        "key": [
+          2,
+          -134217728,
+          121470976,
+          -55115776
+        ],
+        "status": 404,
+        "bytes": 76,
+        "sha256": "cad5899a7a044a39e5cf7db9086534531626f0135026bf520d281c8792a2d27b"
+      }
+    ]
   }
 }

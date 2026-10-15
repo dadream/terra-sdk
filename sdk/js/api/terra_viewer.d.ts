@@ -360,13 +360,18 @@ export interface PerformanceSnapshot {
   runtime: {
     frameCoordinator: FrameStatistics
     wasmMemoryBytes: number
+    /** Native planner payload and live Wasm packing; not all of this is budgeted. */
+    nativeImageryBytes: number
+    /** Funded input/packing subset; do not add it to nativeImageryBytes again. */
+    imageryInput: null | { residentBytes: number; creditedBytes: number; waiting: number }
+    imageryInputCapacity: boolean
     /** Worker planning observation; age includes cooperative scheduling waits. */
     workerImageryPlanning: null | {
       viewRevision: number
       modelRevision: number
       ageMs: number
       settledRebases: number
-      stage: 'coverage' | 'measurement' | 'partition-budget' | 'planning' | 'complete'
+      stage: 'coverage' | 'measurement' | 'input' | 'partition-budget' | 'planning' | 'complete'
     }
     fullUpdate: TimingStatistics
     modelAdvance: TimingStatistics

@@ -162,7 +162,24 @@ class TerraAbi {
   resetImagery() { if (this.primaryImagery && !this.primaryImagery.closed) this.primaryImagery.reset() }
 
   imageryPayloadBytes() {
-    return this.context ? this.module.call('terra_imagery_payload_bytes', this.context) >>> 0 : 0
+    return this.context ? (this.module.call('terra_imagery_payload_bytes', this.context) >>> 0) + (this.imageryPackingBytes || 0) : 0
+  }
+
+  imageryInputPayloadBytes() {
+    return this.context ? (this.module.call('terra_imagery_input_payload_bytes', this.context) >>> 0) + (this.imageryPackingBytes || 0) : 0
+  }
+
+  observeImageryInput() {
+    if (this.imageryInputBudget) this.imageryInputBudget.observe(this.imageryInputPayloadBytes())
+  }
+
+  beginImageryInput(bytes) {
+    const budget = this.imageryInputBudget
+    if (!budget) return {release() {}}
+    const credit = budget.begin(bytes)
+    if (!credit) throw Object.assign(new Error('Imagery input capacity is occupied'),
+      {status:9, capacityRevision:budget.ledger.availabilityRevision})
+    return {release: () => { this.observeImageryInput(); budget.finish(credit) }}
   }
 
   readIncrementalLayout() {
@@ -174,7 +191,7 @@ class TerraAbi {
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
-    const functions = ['terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
+    const functions = ['terra_stage_imagery_input', 'terra_append_imagery_surface', 'terra_append_imagery_regions', 'terra_append_imagery_hull', 'terra_commit_imagery_input', 'terra_cancel_imagery_input', 'terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_imagery_input_payload_bytes', 'terra_imagery_input_work_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
       'terra_step_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
@@ -197,6 +214,13 @@ class TerraAbi {
   }
 
   setResourceLedger(ledger) {
+    if (!this.imageryInputBudget || this.imageryInputBudget.ledger !== ledger) {
+      invariant(!this.imageryInputBudget || !this.imageryInputBudget.credits.size,
+        'Imagery input ledger cannot change during production')
+      const next = new NativePayloadBudget(ledger, 'imagery-input-native', this.imageryInputPayloadBytes())
+      if (this.imageryInputBudget) this.imageryInputBudget.close()
+      this.imageryInputBudget = next
+    }
     if (this.nativeBudget && this.nativeBudget.ledger !== ledger) {
       invariant(!this.nativeBudget.actual && !this.nativeBudget.credit,
         'Native mesh ledger cannot change while occupied')
@@ -311,6 +335,7 @@ class TerraAbi {
         if (this.nativeBudget) this.nativeBudget.observe(this.meshPayloadBytes())
         if (this.recordBudget) this.recordBudget.observe(this.recordPayloadBytes())
         if (this.heightBudget) this.heightBudget.observe(this.heightPayloadBytes())
+        this.observeImageryInput()
       } catch (error) { this.destroy(); throw error }
     }
   }
@@ -1124,6 +1149,7 @@ class TerraAbi {
       if (this.nativeBudget) this.nativeBudget.close()
       if (this.recordBudget) this.recordBudget.close()
       if (this.heightBudget) this.heightBudget.close()
+      if (this.imageryInputBudget) this.imageryInputBudget.close()
     }
   }
 }

@@ -57,6 +57,20 @@ module.exports = async function () {
     host.clearPlanning()
     assert.strictEqual(released, 3, 'Cancellation retained an input task between Worker replies')
     assert.strictEqual(host.imageryTask, null)
+    const workspace = new (require('../../sdk/js/resources/imagery_input_workspace').ImageryInputWorkspace)(99)
+    workspace.reserve(100); workspace.grant({id:99,bytes:100})
+    const credit = workspace.reserve(100), measured = new Map()
+    const retainedJob = {releaseMeshes() {throw new Error('Input cancellation retired the measured snapshot')}}
+    host.imageryJob = retainedJob; host.imageryMeasurements = measured
+    host.imageryInputWorkspace = workspace
+    host.imageryTask = {task:{cancel() {credit.release()}}}
+    host.cancelImageryInputGrant(98)
+    assert(workspace.active)
+    host.cancelImageryInputGrant(99)
+    assert(workspace.finished && host.imageryTask === null && host.imageryInputWorkspace === null)
+    assert.strictEqual(host.imageryJob,retainedJob)
+    assert.strictEqual(host.imageryMeasurements,measured)
+    host.imageryJob = null
   } finally {host.clearPlanning(); Date.now = clock; surface.surfaceMeasurements = measure}
   console.log('Persistent input slices, admission replacement and cancellation ownership passed')
 }

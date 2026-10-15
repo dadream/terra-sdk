@@ -72,6 +72,7 @@ class charge {
   ~charge() { resize(0U); }
   charge(const charge&) = delete;
   charge& operator=(const charge&) = delete;
+  std::size_t bytes() const { return bytes_; }
   void resize(std::size_t bytes) {
     if (owner_) {
       if (bytes > bytes_) owner_->acquire(bytes - bytes_);

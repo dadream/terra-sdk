@@ -90,6 +90,7 @@ class imagery_controller {
   // allocator bookkeeping, the fixed account control block and the caller's
   // opaque resource-key callback.
   std::size_t allocated_bytes() const;
+  std::size_t input_allocated_bytes() const;
   std::size_t peak_allocated_bytes() const;
   // Own the measurement snapshot. Callers retaining their input pass an lvalue;
   // adapters with a converted snapshot transfer it without another region copy.

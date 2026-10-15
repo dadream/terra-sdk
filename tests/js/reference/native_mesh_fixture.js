@@ -12,7 +12,7 @@ module.exports = {
       return packet
     })())
   },
-  recordBytes: 0, heightBytes: 0, imageryBytes: 0, nativeRevision: 0,
+  recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryInputBytes: 0, nativeRevision: 0,
   meshDraw(draw) { return Object.assign({textureResourceId: 4294967296 + draw.resourceId}, draw) },
   copyMeshPositions(draw) { return this.copyMeshResource(draw).positions },
   copyMeshUv(draw) { return this.copyMeshResource(draw).textureUv },
@@ -32,6 +32,7 @@ module.exports = {
   recordPayloadBytes() { return 0 },
   heightPayloadBytes() { return 0 },
   imageryPayloadBytes() { return 0 },
+  imageryInputPayloadBytes() { return 0 },
   reclaimHeights() { return 0 },
   discardTerrainWork() {},
   heightSlice(bytes, produce) { return produce() },

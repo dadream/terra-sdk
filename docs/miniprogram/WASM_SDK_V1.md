@@ -1,5 +1,50 @@
 # Terra WebAssembly SDK v1
 
+## Imagery input production grants (ABI 36 / Worker 35)
+
+`terra_imagery_input_work_bytes(surface_count, region_count, hull_point_count)`
+quotes native converted input capacity without allocating. Counts are the sum of
+each surface's copied ranges, including duplication; UINT32_MAX is an
+unrepresentable quote. `terra_plan_imagery` and `terra_begin_imagery` require
+`maximum_input_work_bytes` as their last argument. This is additional production
+credit while the previous input remains live. Insufficient credit returns
+RESOURCE_LIMIT before conversion or mutation. The input payload counter reports
+current arrays across both sessions; trees, queues and outputs are separate.
+
+The Wasm planner reserves that quote plus its C packing buffers through the
+attached shared ledger before allocation. Scratch survives cooperative yields and
+is freed on cancellation/failure. Replacing/resetting/closing input reports actual
+residency; it is not refunded merely because a task is no longer desired. Native
+callers and unattached low-level ABI instances supply their own resource policy.
+
+Worker35 introduces task-specific input quotes and grants. A grant RPC continues
+until its packing transaction finishes, even when the caller does not request
+streaming. Progress, cancellation, errors and late replies carry
+`imageryInputBytes`; those receipts include live Wasm packing scratch. Stale grants
+are refused, and producer termination is the final release receipt. Runtime
+`imageryInputCapacity` waits on resource, camera or source changes after refusal.
+An actual input deficit also triggers existing CBDAM coarsening/publication
+recovery. It must not await refinement of the measurement that needs this input;
+old display ownership survives until a complete replacement is submitted.
+The input ledger excludes tree/queue/output/JS metadata, so it is not a complete
+planner memory limit. ABI36 rejects older contracts; quality_v4 is unchanged.
+
+`terra_stage_imagery_input` declares the full shape/grant without replacing the
+old cut. Append each surface and batches of up to256 regions/hull points, then
+commit only when every declared element is present. The session owns all staged
+arrays; its input counter includes them. Cancel discards staging only; history
+reset occurs at commit. Wasm uses this path with reusable scratch below64KiB,
+avoiding a second full packed copy alongside the converted input. Both native
+entry styles share validation and conversion. Commit's tree-reference setup
+remains synchronous; only conversion batches are bounded here.
+
+Verification includes actual Wasm replacement with room for old+new input and
+only64KiB of packing scratch, partial-input cancellation, delayed history reset,
+stale grants/refusals and producer termination. Final native/desktop/distribution
+gates, Web282/282 and planar26/26 pass with zero compiler warnings. All six
+imagery endpoints reach1.25px without sampled blanks or missing regions; oblique
+terrain target/latency and full planner metadata budgeting remain unfinished.
+
 ## Native imagery ownership observation (ABI 35 / Worker 34)
 
 `terra_imagery_payload_bytes(context)` reports the requested allocation bytes

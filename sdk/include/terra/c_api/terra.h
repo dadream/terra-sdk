@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 35U
+#define TERRA_C_API_VERSION 36U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -627,6 +627,15 @@ size_t terra_sizeof_imagery_quality_v4(void);
  * caller packing buffers, opaque callback captures and JS/Worker copies. This is observation,
  * not a production grant or a process/Wasm-memory limit. */
 uint32_t terra_imagery_payload_bytes(const terra_context* context);
+/* Input arrays are a subset of total imagery residency. Quote the sum of
+ * per-surface region/hull counts, including repeated source ranges. UINT32_MAX
+ * means the quote is not representable. A begin/plan grant covers new input
+ * production in addition to still-live old input; caller packing is separate.
+ * Refusal happens before conversion or any planner mutation. Tree/queue/output
+ * allocations are separate and are not bounded by this input grant. */
+uint32_t terra_imagery_input_work_bytes(uint32_t surface_count, uint32_t region_count,
+    uint32_t hull_point_count);
+uint32_t terra_imagery_input_payload_bytes(const terra_context* context);
 /* One displayed cut and one speculative candidate may plan independently.
  * Sessions own persistent trees, input normalization, admission history and
  * output. They share coordinate rules, not mutable planner state. Open requires
@@ -637,11 +646,32 @@ uint32_t terra_imagery_payload_bytes(const terra_context* context);
 #define TERRA_IMAGERY_SESSION_LIMIT 2U
 terra_status terra_open_imagery(terra_context* context, uint32_t* session_id);
 terra_status terra_close_imagery(terra_context* context, uint32_t session_id);
+/* Stage converted input with a bounded caller scratch buffer. One stage per
+ * session; append one surface then its regions/hull before the next surface.
+ * Surface range offsets must be zero and total counts must match the quote.
+ * Each region/hull batch is at most 256 entries. Old input/output remain usable
+ * until commit; cancellation frees only staging. Counts and production credit
+ * are validated before allocation. reset_history is applied only at commit.
+ * begin_only=1 starts bounded planning; 0 also completes synchronous planning.
+ * Input residency includes staging; tree initialization at commit is separate. */
+terra_status terra_stage_imagery_input(terra_context* context, uint32_t session_id,
+    const terra_imagery_options_v4* options, uint32_t surface_count,
+    uint32_t region_count, uint32_t hull_point_count, uint32_t maximum_input_work_bytes,
+    uint32_t reset_history);
+terra_status terra_append_imagery_surface(terra_context* context, uint32_t session_id,
+    const terra_imagery_surface_v3* surface);
+terra_status terra_append_imagery_regions(terra_context* context, uint32_t session_id,
+    const terra_imagery_region_v3* regions, uint32_t count);
+terra_status terra_append_imagery_hull(terra_context* context, uint32_t session_id,
+    const terra_imagery_hull_point_v3* points, uint32_t count);
+terra_status terra_commit_imagery_input(terra_context* context, uint32_t session_id, uint32_t begin_only);
+terra_status terra_cancel_imagery_input(terra_context* context, uint32_t session_id);
 terra_status terra_plan_imagery(terra_context* context, uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
     const terra_imagery_region_v3* regions, size_t region_count,
-    const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count);
+    const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count,
+    uint32_t maximum_input_work_bytes);
 /* Copy input once, then normalize projections and continue tree priorities
  * under a bounded budget (at most 64 input regions per priority credit).
  * Quality bit 64 marks rebuilding: initialization may return no draws, and
@@ -654,7 +684,8 @@ terra_status terra_begin_imagery(terra_context* context, uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
     const terra_imagery_region_v3* regions, size_t region_count,
-    const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count);
+    const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count,
+    uint32_t maximum_input_work_bytes);
 terra_status terra_step_imagery(terra_context* context, uint32_t session_id, uint32_t maximum_changes,
     uint32_t maximum_priorities, double maximum_milliseconds, uint32_t* complete);
 terra_status terra_get_imagery_draws(const terra_context* context, uint32_t session_id,
