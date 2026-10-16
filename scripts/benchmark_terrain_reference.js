@@ -7,15 +7,44 @@ const {maximumEncodedRecordBytes, isMissingTerrainRecord} = require('../sdk/js/t
 const root = path.resolve(__dirname, '..')
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
+function posesFromReport(report) {
+  if (!report.configuration || report.configuration.datasetId !== 'globe') throw new Error('Globe configuration required')
+  let poses
+  if (report.schema === 'terra.vertical-scale-benchmark.v1') {
+    poses = report.samples.map(sample => {
+      const observed = report.steps.find(row => row.id === sample.id && row.direction === 'down')
+      return {...sample, view:{schema:'terra.view-state.v2',mode:'globe',target:report.target,
+        rangeMeters:sample.rangeMeters,headingDegrees:0,tiltDegrees:0},
+        terrainThreshold:observed && observed.final.metrics.terrainThreshold}
+    })
+  } else if (report.schema === 'terra.demand-poses.v1') {
+    poses = report.poses.map(pose => ({...pose,rangeMeters:pose.view.rangeMeters}))
+  } else throw new Error('Vertical-scale report or terra.demand-poses.v1 required')
+  const seen=new Set()
+  for (const pose of poses) {
+    const v=pose.view,t=v.target
+    if (!pose.id || seen.has(pose.id) || v.schema!=='terra.view-state.v2' || v.mode!=='globe' ||
+        ![v.rangeMeters,v.headingDegrees,v.tiltDegrees,t.longitudeDegrees,t.latitudeDegrees,t.heightMeters,
+          pose.terrainThreshold].every(Number.isFinite) || v.rangeMeters<=0 || pose.terrainThreshold<=0 ||
+        Math.abs(t.longitudeDegrees)>180 || Math.abs(t.latitudeDegrees)>90 || v.tiltDegrees<0 || v.tiltDegrees>=90)
+      throw new Error('Invalid reference pose: '+pose.id)
+    seen.add(pose.id)
+  }
+  return poses
+}
+
 async function main() {
   if (process.argv.includes('--help')) {
-    console.log(`Usage: node scripts/benchmark_terrain_reference.js --report <vertical-scale/report.json> --output <new-directory>
+    console.log(`Usage: node scripts/benchmark_terrain_reference.js --report <report.json> --output <new-directory>
   --upstream <origin>  Optional terrain data origin; omitted = captured fixture only.
   --sample <id>       Optional single sample (global, level-1, ...).
   --records <path>    Reuse verified supplemental records from an earlier run.
   --binary <path>     Default workspace_old/build/cmake/sdk/tests/terra_sdk_terrain_reference.
   --surfaces         Capture exact visible meshes and projection for offline imagery demand measurement.
 Build the terra_sdk_terrain_reference CMake target first.
+Input is a vertical-scale report or terra.demand-poses.v1 with configuration and
+poses:[{id,view:terra.view-state.v2,terrainThreshold}]. Explicit poses retain tilt,
+heading and target height; the vertical-scale benchmark remains fixed nadir.
 Each pose starts a fresh native CBDAM controller. Real records and height reconstruction
 are used; absent detail inherits coarser heights exactly as in the SDK. An uncaptured
 record is a failure, never treated as no-data. Encoded records are cached between poses.
@@ -35,8 +64,7 @@ All requests are bounded and the native process is stopped on failure/interrupti
   }
   if (!options.report || !options.output) throw new Error('--report and --output are required')
   const baseline = JSON.parse(fs.readFileSync(options.report)), config = baseline.configuration
-  if (baseline.schema !== 'terra.vertical-scale-benchmark.v1' || config.datasetId !== 'globe')
-    throw new Error('A globe vertical-scale report is required')
+  const poses = posesFromReport(baseline)
   const output = path.resolve(options.output)
   if (fs.existsSync(output) && fs.readdirSync(output).length) throw new Error('Output must be new or empty')
   fs.mkdirSync(path.join(output, 'records'), {recursive:true})
@@ -121,17 +149,14 @@ All requests are bounded and the native process is stopped on failure/interrupti
       supplementalRecordsSha256:options.records ? hash(fs.readFileSync(options.records)) : null,
       sourcePolicy:upstream ? 'Captured fixture plus live missing records; metadata and one live root checked, no atomic server dataset version available'
         : 'Captured fixtures only; missing records fail'}
-    const samples = baseline.samples.filter(sample => !options.sample || sample.id === options.sample)
+    const samples = poses.filter(sample => !options.sample || sample.id === options.sample)
     if (!samples.length) throw new Error('Unknown sample')
     for (const sample of samples) {
       lifetime.signal.throwIfAborted()
-      const target = baseline.target
-      const observed = baseline.steps.find(row => row.id === sample.id && row.direction === 'down')
-      const threshold = observed && observed.final.metrics.terrainThreshold
-      if (!Number.isFinite(threshold) || threshold <= 0) throw new Error('Missing observed LOD threshold')
+      const target = sample.view.target, threshold = sample.terrainThreshold
       const args = [config.radiusMeters,dimension,heightScale,config.viewport.physicalWidth,config.viewport.physicalHeight,
         config.fovRadians,target.longitudeDegrees,target.latitudeDegrees,target.heightMeters,sample.rangeMeters,
-        threshold].map(String)
+        threshold,sample.view.headingDegrees,sample.view.tiltDegrees].map(String)
       const surfaceFile = path.join(output, 'surface-' + report.samples.length + '.bin')
       if (options.surfaces) args.push(surfaceFile)
       child = spawn(binary,args,{stdio:['pipe','pipe','pipe']})
@@ -177,7 +202,7 @@ All requests are bounded and the native process is stopped on failure/interrupti
             throw new Error('Incomplete visible surface capture')
           Object.assign(result.surfaceSnapshot, {file:surfaceFile, sha256:hash(bytes)})
         }
-        const comparisons = baseline.steps.filter(row => row.id === sample.id).map(row => ({direction:row.direction,
+        const comparisons = (baseline.steps || []).filter(row => row.id === sample.id).map(row => ({direction:row.direction,
           status:row.status,actualWorkingMeshBytes:row.final.metrics.workingMeshBytes,
           actualMeshes:row.final.metrics.terrainMeshes,actualError:row.final.metrics.terrainError,
           referenceMeshBytes:result.meshBytesWithRoots,
@@ -205,4 +230,5 @@ All requests are bounded and the native process is stopped on failure/interrupti
     save(); console.log('Reference report: '+path.join(output,'report.json'))
   }
 }
-main().catch(error => {console.error(error);process.exitCode=1})
+if (require.main === module) main().catch(error => {console.error(error);process.exitCode=1})
+module.exports = {posesFromReport}

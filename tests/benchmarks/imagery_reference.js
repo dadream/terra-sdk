@@ -7,6 +7,7 @@ const fs = require('fs'), path = require('path'), crypto = require('crypto'), as
 const {performance} = require('perf_hooks')
 const loader = require('../../adapters/wasm/terra_wasm')
 const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {TerraGlobeRuntime} = require('../../adapters/wasm/terra_globe_runtime')
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
 const {globalCoverageTextureTiles} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {textureKeyString} = require('../../sdk/js/core/terra_globe_common')
@@ -20,7 +21,7 @@ const unique = values => [...new Set(values)].sort()
 async function measure(input) {
   const {configuration:config, sample, terrain, wasm} = input
   const modules = moduleGraph(path.resolve(__dirname,'../..'), {
-    surface:'sdk/js/terrain/terra_surface_plan.js', abi:'adapters/wasm/terra_abi.js',
+    surface:'sdk/js/terrain/terra_surface_plan.js', runtime:'adapters/wasm/terra_globe_runtime.js',
     textures:'adapters/webgl/texture_store.js', matrix:'sdk/js/math/matrix.js'})
   const javascriptSha256 = hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b))
     .map(([name,value])=>[name,hash(value.source)])))
@@ -67,6 +68,15 @@ async function measure(input) {
     abi.loadManifest({formatVersion:1, patchDimension:terrain.patchDimension, transform:'cylindrical',
       heightScale:terrain.heightScale, minimumU:-180, minimumV:-90, maximumU:180, maximumV:90,
       radius:config.radiusMeters, texture:config.source})
+    assert(sample.view && sample.view.schema==='terra.view-state.v2', 'Capture needs an explicit reference pose; regenerate terrain surfaces')
+    const camera={camera:{}}
+    TerraGlobeRuntime.prototype.assignView.call(camera,sample.view)
+    abi.setViewport(viewport.width,viewport.height,config.fovRadians)
+    abi.setGlobeTarget(camera.camera.longitudeDegrees,camera.camera.latitudeDegrees)
+    abi.setCamera(camera.camera)
+    const expected=abi.getCameraSnapshot().projectionView
+    assert(capture.projectionView.every((v,i)=>Math.abs(v-expected[i])<=2e-9*Math.max(1,Math.abs(v),Math.abs(expected[i]))),
+      'Captured projection differs from the SDK public view')
     const at = performance.now()
     const plan = abi.planImagery(draws, draw => measurements.get(draw.resourceId), {
       descriptor:config.source, targetPixelError:config.imageryPixelError,
@@ -92,10 +102,10 @@ async function measure(input) {
     const partitionBytes = {sourceUv:0, clippedUv:0}
     const started = performance.now()
     for (const [id, cells] of groups) for (const mode of ['sourceUv','clippedUv']) {
-      const work = surface.partitionPlanSteps(models.get(id), [...cells.values()].map(cell => ({...cell,
-        sourceUv:mode === 'sourceUv' && cell.scale <= 2 ** 19 / config.source.tile_size})), false)
+      const work = surface.createPartitionPlanTask(models.get(id), [...cells.values()].map(cell => ({...cell,
+        sourceUv:mode === 'sourceUv' && cell.scale <= 2 ** 19 / config.source.tile_size})))
       let step
-      do { step = work.next() } while (!step.done)
+      do { step = work.step() } while (!step.done)
       partitionBytes[mode] += step.value.reduce((sum,row) => sum + row.bytes,0)
     }
     timing.partitionPricingMs = performance.now() - started
@@ -106,7 +116,7 @@ async function measure(input) {
       internalNodes:internal, sourceImages:images, imagesWithRoots:physical,
       imageBytes, targetImageBytes:images.length*imageBytes, imageBytesWithRoots:physical.length*imageBytes,
       partitionPayloadBytes:partitionBytes, timing, wasmSha256:hash(wasmBytes), javascriptSha256,
-      surfaceSha256:capture.sha256, wasmHeapBytes:abi.module.memoryBytes(),
+      surfaceSha256:capture.sha256, cameraVerified:true, wasmHeapBytes:abi.module.memoryBytes(),
       limits:{maximumTextures:65536,maximumDraws:65536},
       scope:'Fixed exact terrain, fully tightened production measurements and fresh native imagery tree; same algorithm, not an independent oracle',
       memoryScope:'RGBA/mipmap payload plus physical roots; UV partition payload per one CPU/GPU copy. Excludes image decode, drivers, other owners and old/new transition overlap',

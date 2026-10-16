@@ -283,20 +283,26 @@ void result(const terra::frame::lod_cut& cut, const data_source& data, double ra
 
 int main(int argc, char** argv) {
   try {
-    require(argc == 12 || argc == 13, "expected radius dimension height-scale width height fov longitude latitude target-height range lod-threshold [surface-file]");
+    require(argc == 14 || argc == 15, "expected radius dimension height-scale width height fov longitude latitude target-height range lod-threshold heading-degrees tilt-degrees [surface-file]");
     const double radius = std::stod(argv[1]), scale = std::stod(argv[3]);
     const auto dimension = static_cast<std::uint32_t>(std::stoul(argv[2]));
     const int width = std::stoi(argv[4]), height = std::stoi(argv[5]);
     const float fov = std::stof(argv[6]);
     const double range = std::stod(argv[10]);
     const float threshold = std::stof(argv[11]);
+    const double heading = std::stod(argv[12]), tilt = std::stod(argv[13]);
     require(dimension > 0U && dimension <= 256U && scale > 0.0 && width > 0 && height > 0 &&
         radius > 0.0 && range > 0.0 && std::isfinite(range) &&
-        threshold > 0.0F && std::isfinite(threshold), "invalid reference configuration");
+        threshold > 0.0F && std::isfinite(threshold) && std::isfinite(heading) &&
+        std::isfinite(tilt) && tilt >= 0.0 && tilt < 90.0, "invalid reference configuration");
     terra::frame::globe_camera camera(static_cast<float>(radius), width, height, fov);
     require(camera.is_valid() && camera.set_target_degrees(std::stod(argv[7]), std::stod(argv[8])) &&
         camera.set_target_height(std::stod(argv[9])), "invalid reference camera");
-    camera.set_distance(range); camera.set_tilt_radians(0.0);
+    camera.set_distance(range);
+    // Public orbit tilt is positive towards the horizon; native camera pitch
+    // uses the opposite sign (TerraGlobeRuntime::assignView).
+    camera.set_tilt_radians(-tilt * std::acos(-1.0) / 180.0);
+    camera.rotate_yaw_radians(heading * std::acos(-1.0) / 180.0);
     const auto snapshot = camera.snapshot();
     require(std::abs(camera.distance() - range) <= range * 1e-8, "reference camera range constrained");
     terra::frame::cylindrical_lod_controller model;
@@ -316,7 +322,7 @@ int main(int argc, char** argv) {
       if (cut.converged && !changed) {
         std::cout << std::setprecision(17);
         result(cut, data, radius, threshold, step, lod_ms, maximum_step_ms, data_ms, elapsed(started),
-               snapshot, argc == 13 ? argv[12] : "");
+               snapshot, argc == 15 ? argv[14] : "");
         return 0;
       }
     }

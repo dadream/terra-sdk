@@ -105,6 +105,11 @@ internal imagery scales, then returns through exactly the same poses while
 retaining caches. It records coverage/precision latency, resource bytes and
 spatial membership, distinguishing capacity limits, source limits, diagnostic
 inconsistency and timeouts. Scale labels do not force a uniform tile level.
+Presented images outside the source's declared levels fail the measurement;
+synthetic images must not hide unsupported requests. Unequal endpoint sets
+require investigation: CBDAM has coarsening hysteresis, so counts alone do not
+prove incorrect selection. Compare spatial membership, error and capacity with
+the fresh reference, rather than treating cached resource counts as demand.
 
 After building the SDK, use the local manual service and a Chromium executable:
 
@@ -129,6 +134,16 @@ deduplicated source images, RGBA/mipmap bytes including roots, and UV partition
 payload for both source-UV and clipped-UV rendering. It does not fetch images.
 Neither reference is an independent correctness oracle, a minimal-cut proof, a
 transition-peak bound or a browser/GPU latency measurement.
+
+For an oblique or rotated reference, the terrain command also accepts a JSON
+input with `schema: "terra.demand-poses.v1"`, the same `configuration`, and
+`poses: [{id, view, terrainThreshold}]`. Each `view` is a complete public
+`terra.view-state.v2` globe pose, including target height, range, heading and
+tilt. Keep the numerical terrain threshold and viewport from the measured run;
+do not derive an oblique reference by changing only its range. The imagery
+command verifies the captured projection against that public pose through the
+Wasm camera before accepting the result. Regenerate older surface captures
+without an explicit pose. The vertical benchmark itself remains fixed nadir.
 
 Omit `--upstream` for offline terrain replay; supply `--records` with a previous
 reference's `records.json` when the committed fixture lacks required records.

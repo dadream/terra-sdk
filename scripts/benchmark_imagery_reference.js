@@ -56,7 +56,7 @@ reported separately from achieving the requested precision.`)
           startupError?.message || value?.error || stderr || 'Imagery reference failed: '+JSON.stringify(exit))
       if (!value) throw new Error('Imagery reference produced no result')
       if (!value.cleanup.nativeContextDestroyed) throw new Error('Native imagery context remains')
-      report.samples.push({id:sample.id,level:sample.level,rangeMeters:sample.rangeMeters,...value,
+      report.samples.push({id:sample.id,level:sample.level,rangeMeters:sample.rangeMeters,view:sample.view,...value,
         fitsConfiguredTextureBytes:value.imageBytesWithRoots<=input.configuration.initialBudgets.textureCacheBytes})
       save();console.log(sample.id,'target='+value.targetMet,'images='+value.sourceImages.length,
         'imageMiB='+(value.imageBytesWithRoots/1048576).toFixed(2),'planMs='+value.timing.planningMs.toFixed(2))

@@ -45,9 +45,12 @@
       const node = draw.textureNode; return [node.level, node.root, node.row, node.column].join('/')
     }
     const sourceKey = tile => [tile.level, tile.matrix, tile.row, tile.column].join('/')
+    const presentedImages = [...renderer.presentedTextures.values()]
+    if (presentedImages.some(tile => !Number.isInteger(tile.level) || tile.level < 0 || tile.level > source.maximum_level))
+      throw new Error('Presented imagery exceeds the declared source levels')
     const sets = {terrain:unique(terrain.map(terrainKey)), imagery:unique(imagery.map(nodeKey)),
       targetImages:unique(imagery.map(draw => sourceKey(draw.texture))),
-      presentedImages:unique([...renderer.presentedTextures.values()].map(sourceKey))}
+      presentedImages:unique(presentedImages.map(sourceKey))}
     const textures = state.renderer.textures, memory = state.resourceMemory, resource = state.resources || {}
     const metrics = {terrainNodes:resource.topologyNodeCount, terrainMeshes:sets.terrain.length,
       imageryNodes:sets.imagery.length, targetImages:sets.targetImages.length, presentedImages:sets.presentedImages.length,
@@ -70,10 +73,11 @@
     const safeState = {view:state.view, frame:state.frame, resources:resource,
       terrain:pick(state.terrain, ['active','queued','failedRequestCount']),
       terrainSelection:state.terrainSelection,
-      performance:{frameCoordinator:state.performance.frameCoordinator},
+      performance:pick(state.performance, ['frameCoordinator','workerImageryPlanning',
+        'workerMeasurementHistory','nativeImageryBytes']),
       renderer:{quality:state.renderer.quality, draws:state.renderer.draws,
         textures:pick(textures, ['active','queued','failed','blockedByFailure','state','targetMissing','stagedTiles','frontierTiles']),
-        transition:pick(state.renderer.transition, ['gpuSubmission','handoff','partitions'])},
+        transition:pick(state.renderer.transition, ['gpuSubmission','handoff','partitions','meshPreparation'])},
       error:state.error, contextLost:state.contextLost, paused:state.paused}
     return {configuration, sets, metrics, state:safeState}
   }

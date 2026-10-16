@@ -1,5 +1,6 @@
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path')
 const {spawnSync} = require('child_process')
+const {posesFromReport} = require('../../scripts/benchmark_terrain_reference')
 
 const root = path.resolve(__dirname, '../..')
 const directory = fs.mkdtempSync(path.join(os.tmpdir(),'terra-reference-contract-'))
@@ -40,5 +41,21 @@ try {
   assert.strictEqual(runs[0].surfaceSnapshot.sha256,runs[1].surfaceSnapshot.sha256)
   for (const name of ['nodes','visibleMeshes','meshBytesWithRoots','achievedError','steps'])
     assert.strictEqual(runs[0][name],runs[1][name],name+' changed for the same cold pose')
+  const view={schema:'terra.view-state.v2',mode:'globe',target:report.target,
+    rangeMeters:sample.rangeMeters,headingDegrees:180,tiltDegrees:0}
+  const explicit={schema:'terra.demand-poses.v1',configuration:report.configuration,
+    poses:[{id:'rotated',view,terrainThreshold:report.steps[0].final.metrics.terrainThreshold}]}
+  assert.deepStrictEqual(posesFromReport(explicit)[0].view,view)
+  assert.throws(()=>posesFromReport({...explicit,poses:explicit.poses.concat(explicit.poses)}),/Invalid reference pose/)
+  assert.throws(()=>posesFromReport({...explicit,poses:[{...explicit.poses[0],view:{...view,tiltDegrees:90}}]}),/Invalid reference pose/)
+  fs.writeFileSync(input,JSON.stringify(explicit))
+  const output=path.join(directory,'rotated')
+  const result=spawnSync(process.execPath,[path.join(root,'scripts/benchmark_terrain_reference.js'),
+    '--report',input,'--output',output,'--surfaces'],{cwd:root,encoding:'utf8',timeout:15000})
+  assert.strictEqual(result.status,0,result.stderr+'\n'+result.stdout)
+  const rotated=JSON.parse(fs.readFileSync(path.join(output,'report.json'))).samples[0]
+  assert.deepStrictEqual(rotated.view,view)
+  assert.notDeepStrictEqual(rotated.surfaceSnapshot.projectionView,runs[0].surfaceSnapshot.projectionView,
+    'Explicit heading was silently treated as nadir north')
   console.log('Terrain reference: real captured records, repeated cold target, physical mesh bytes and process cleanup passed')
 } finally { fs.rmSync(directory,{recursive:true,force:true}) }
