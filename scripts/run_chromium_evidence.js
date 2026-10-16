@@ -212,8 +212,16 @@ async function main() {
   const timeoutMilliseconds = Number(options.timeout || 120) * 1000
   const width = Number(options.width || 1280)
   const height = Number(options.height || 1000)
-  const port = await availablePort()
-  const log = fs.openSync(logOutput, 'w')
+  let port, log
+  try {
+    port = await availablePort()
+    log = fs.openSync(logOutput, 'w')
+  } catch (error) {
+    // These failures happen before a browser exists, but the caller already
+    // owns a temporary profile. Keep startup failure cleanup complete too.
+    await removeBrowserProfile(profile)
+    throw error
+  }
   const child = spawn(browser, [
     '--headless=new',
     '--no-sandbox',
@@ -263,13 +271,19 @@ async function main() {
       if (!loaded) throw new Error('Evidence page did not finish loading before driver injection')
       await expressionValue(connection, fs.readFileSync(options['driver-file'], 'utf8'))
     }
-    let status = ''
+    let status = '', lastProgressAt = 0
     while (Date.now() < deadline) {
       try {
         status = await expressionValue(connection,
           options['driver-file']
             ? "document.documentElement ? (document.documentElement.dataset.terraEvidenceStatus || '') : ''"
             : "document.documentElement ? (document.documentElement.dataset.terraStatus || '') : ''")
+        if (options['progress-output'] && options['progress-element'] && Date.now() - lastProgressAt >= 1000) {
+          const progress = await expressionValue(connection,
+            '(document.getElementById(' + JSON.stringify(options['progress-element']) + ') || {}).textContent || ""')
+          if (progress) fs.writeFileSync(options['progress-output'], progress, 'utf8')
+          lastProgressAt = Date.now()
+        }
       } catch (error) {
         if (!/execution context/i.test(error.message || String(error))) {
           throw error
