@@ -97,6 +97,48 @@ cmake --build build --target terra_sdk_cmake_smoke --parallel
 ctest --test-dir build --output-on-failure
 ```
 
+## Fixed-view Capacity Benchmark
+
+The vertical-scale benchmark holds longitude, latitude, target ground height,
+heading, tilt, viewport and error thresholds fixed. It descends through nominal
+internal imagery scales, then returns through exactly the same poses while
+retaining caches. It records coverage/precision latency, resource bytes and
+spatial membership, distinguishing capacity limits, source limits, diagnostic
+inconsistency and timeouts. Scale labels do not force a uniform tile level.
+
+After building the SDK, use the local manual service and a Chromium executable:
+
+```bash
+node scripts/benchmark_vertical_scale.js --browser /path/to/chromium \
+  --output viewer_verify_output/capacity_live
+node scripts/benchmark_terrain_reference.js \
+  --report viewer_verify_output/capacity_live/report.json \
+  --output viewer_verify_output/capacity_terrain --surfaces \
+  --upstream http://127.0.0.1:18766
+node scripts/benchmark_imagery_reference.js \
+  --report viewer_verify_output/capacity_terrain/report.json \
+  --output viewer_verify_output/capacity_imagery
+```
+
+The terrain reference starts a fresh native CBDAM controller per pose, uses real
+decoded heights, and excludes production cache/transition quotas. `--surfaces`
+captures the exact visible meshes, UV anchors and projection. The imagery
+reference consumes those captures offline through production visibility/error
+measurement, the Wasm imagery tree and source adapter. It reports internal nodes,
+deduplicated source images, RGBA/mipmap bytes including roots, and UV partition
+payload for both source-UV and clipped-UV rendering. It does not fetch images.
+Neither reference is an independent correctness oracle, a minimal-cut proof, a
+transition-peak bound or a browser/GPU latency measurement.
+
+Omit `--upstream` for offline terrain replay; supply `--records` with a previous
+reference's `records.json` when the committed fixture lacks required records.
+Missing uncaptured data fails rather than becoming flat terrain. Live capture
+checks metadata and one root against the fixture, but the service does not offer
+an atomic dataset version. Reference safety ceilings do not prove precision;
+source-level exhaustion is explicitly reported. Both commands have bounded
+child lifetimes and verify cleanup. Output directories must be new or empty.
+Contracts run in `verify_baseline.sh` after the corresponding native/Wasm builds.
+
 ## SDK Status
 
 The repository provides a platform-neutral C++14 SDK, a versioned C ABI, a

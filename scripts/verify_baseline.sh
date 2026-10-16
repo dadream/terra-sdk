@@ -76,9 +76,13 @@ if should_run "${RUN_MINIPROGRAM_NATIVE_GOLDEN}"; then
 fi
 if should_run "${RUN_MINIPROGRAM_SDK}"; then
   run_step bash scripts/verify_miniprogram_sdk.sh
+  run_step node tests/benchmarks/terrain_reference_test.js
 fi
 if should_run "${RUN_MINIPROGRAM_WASM}"; then
   run_step bash scripts/verify_miniprogram_wasm.sh
+  if should_run "${RUN_MINIPROGRAM_SDK}"; then
+    run_step node tests/benchmarks/imagery_reference_test.js
+  fi
 fi
 if should_run "${RUN_ARTIFACT_CHECK}"; then
   run_step bash scripts/check_cmake_artifacts.sh
