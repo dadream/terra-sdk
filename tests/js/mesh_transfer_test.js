@@ -14,7 +14,7 @@ async function main() {
   const ledger = new ResourceLedger(124), frames = new MeshFrames(ledger)
   const gpu = new ResourceCache({ledger, owner: 'geometry-gpu'})
   const channel = new MessageChannel()
-  let productions = 0
+  let productions = 0, commits = 0, failPayload = false
   let boundaries = 0, boundaryRuns = 0
   let copies = 0, sequence = 0, ids = [1], failCopy = 0, failTransfer = false
   const native = new Map()
@@ -34,6 +34,7 @@ async function main() {
       ids.forEach(id => { if (!native.has(id)) native.set(id, {holds:0}) })
       ++this.nativeRevision
     },
+    commitMeshFrame(packet) {++commits;packet.nativePlan=null},
     discardMeshPlan() { for (const [id,r] of native) if (!r.holds) native.delete(id); ++this.nativeRevision },
     meshPayloadBytes() { return native.size*60 },
     borrowMeshResource(draw) {
@@ -65,6 +66,9 @@ async function main() {
   const scope = {postMessage(message, transfer) {
     if (failTransfer && message.value && message.value.additions) {
       failTransfer = false; throw new Error('injected post failure')
+    }
+    if (failPayload && message.value && message.value.additions) {
+      failPayload=false;message.value.additions[0].positions=new Float32Array(0)
     }
     channel.port2.postMessage(message, transfer)
   }}
@@ -141,6 +145,11 @@ async function main() {
     await assert.rejects(read, /injected post failure/)
     assert.strictEqual(ledger.bytes, 120, 'Failed transfer leaked remote credit')
     assert.strictEqual(gpu.reservedBytes, 0, 'Failed transfer leaked future GPU destinations')
+    const committedBeforeInvalid = commits
+    failPayload=true
+    await assert.rejects(read,/Mesh transfer differs/)
+    assert.strictEqual(commits,committedBeforeInvalid,'Malformed consumer arrays were committed in the Worker')
+    assert.strictEqual(ledger.bytes,120,'Malformed consumer arrays leaked their private credit')
     frames.reserveOutputs = null
     ledger.setLimit(360)
     await read(); await present()

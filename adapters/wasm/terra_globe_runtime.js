@@ -6,6 +6,7 @@ const {TerrainDemand} = require('../../sdk/js/terrain/terrain_demand')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
+const {LocalTerrainExecution} = require('./local_terrain_execution')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const {
@@ -398,6 +399,9 @@ class TerraGlobeRuntime {
     this.workerEnabled = Boolean(this.options.abi ? this.options.abi.isWorker :
       this.options.workerUrl && this.options.createWorker &&
       (this.options.workerFactory || typeof Worker !== 'undefined'))
+    // The explicit fake-ABI test seam may omit imagery entirely. Production
+    // runtimes always prepare imagery outside the renderer in bounded jobs.
+    this.scheduledImagery = this.workerEnabled || !this.options.abi || Boolean(this.options.abi.imageryLayout)
     const rawManifest = this.options.manifest || await this.fetchManifest()
     this.manifest = this.validateRuntimeManifest(rawManifest)
     const viewport = this.options.viewport || { width: 1, height: 1, devicePixelRatio: 1 }
@@ -459,6 +463,8 @@ class TerraGlobeRuntime {
           if (cancelled) return null
           task = this.abi.isWorker ? this.abi.createMeshPartitionPlanTask(planId, rows, bytes, onRows) :
             createPreparedPartitionBatch(this.abi, planId, rows, this.meshFrames.indices, bytes, row => {
+              const prepared = this.localExecution && this.localExecution.preparedModel(planId, row.draw.resourceId)
+              if (prepared) return prepared
               const entry = this.renderer.geometry.entries.get(row.geometryKey), geometry = entry && entry.value
               if (!geometry || !geometry.model) return null
               const release = this.renderer.geometry.retain(row.geometryKey)
@@ -479,7 +485,7 @@ class TerraGlobeRuntime {
       geometryCacheBytes: this.budget.geometryCacheBytes,
       partitionCacheBytes: this.budget.partitionCacheBytes,
       managedResources: true,
-      workerPlanning: this.workerEnabled,
+      scheduledImagery: this.scheduledImagery,
       fetchTextures: this.options.fetchTextures,
       createTextureStore: this.options.createTextureStore,
       createTerrainVisibility: this.options.createTerrainVisibility,
@@ -544,6 +550,13 @@ class TerraGlobeRuntime {
     this.configureAbi()
     this.applyAtmosphere()
     this.camera = this.createInitialCamera()
+    if (!this.abi.isWorker && this.scheduledImagery) {
+      this.localExecution = new LocalTerrainExecution(this.abi, this.meshFrames, this.manifest, () => {
+        const camera = Object.assign({}, this.camera)
+        const viewport = {width:this.budget.physicalWidth, height:this.budget.physicalHeight, fovRadians:this.fovRadians}
+        return {revision:this.cameraRevision, camera, viewport, snapshot:cameraSnapshot(this.manifest, camera, viewport)}
+      }, this.options.createTaskTurn && this.options.createTaskTurn())
+    }
     this.refresh()
   }
 
@@ -1397,6 +1410,7 @@ class TerraGlobeRuntime {
   applyNativeCamera() {
     this.synchronizeCameraRevision()
     this.applyAbiCamera(this.camera)
+    if (this.localExecution) this.localExecution.observeView()
   }
 
   applyAbiCamera(camera, viewport) {
@@ -1421,7 +1435,7 @@ class TerraGlobeRuntime {
       if (this.presentedFrame) this.presentedFrame = Object.assign({}, this.presentedFrame, snapshot)
       this.renderer.setCameraFrame(snapshot)
       this.cameraPreviewDirty = true
-      if (this.abi.isWorker) this.scheduleImageryContinuation()
+      if (this.scheduledImagery) this.scheduleImageryContinuation()
       recordTiming(this.performanceStats.cameraPreview,
         monotonicNow() - startedAt)
       this.lastError = ''
@@ -1499,7 +1513,8 @@ class TerraGlobeRuntime {
     if (waiting && waiting.availability === this.resourceLedger.availabilityRevision &&
         waiting.camera === this.cameraRevision && waiting.source === (this.imageryRevision || 0)) return
     this.imageryCapacityWait = null
-    if (!this.abi || !this.abi.isWorker || !this.renderer.setImageryPlan) {
+    const execution = this.abi && (this.abi.isWorker ? this.abi : this.localExecution)
+    if (!execution || !this.renderer.setImageryPlan) {
       this.cameraSignature = ''
       this.scheduleRefresh()
       return
@@ -1522,9 +1537,9 @@ class TerraGlobeRuntime {
           planningSignature !== signature(currentOptions)) {
         // Source and capacity changes need a fresh plan. A partition eviction
         // alone can reuse this snapshot; GPU admission still checks its bytes.
-        if (streaming && this.abi.cancelImagery) {
+        if (streaming && execution.cancelImagery) {
           this.imageryRefreshPending = true
-          this.abi.cancelImagery(options, currentOptions)
+          execution.cancelImagery(options, currentOptions)
         } else this.scheduleImageryContinuation()
         return
       }
@@ -1532,7 +1547,7 @@ class TerraGlobeRuntime {
       const currentSurface = this.meshFrames.candidate || this.meshFrames.presented
       if (!currentSurface) return
       const currentCamera = result.viewRevision === undefined ? revision === this.cameraRevision :
-        result.viewRevision === this.abi.viewRevision
+        result.viewRevision === (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)
       const nativePlan = result.imageryPlan, quality = nativePlan.quality
       // Coarse snapshots can span terrain publications. The renderer validates
       // every current immutable resource before calling that plan complete.
@@ -1561,7 +1576,7 @@ class TerraGlobeRuntime {
       this.scheduleRender()
     }
     try {
-      this.imageryRefreshRequest = this.abi.planImagery(surface.frame.sequence, options, value => applyResult(value, true))
+      this.imageryRefreshRequest = execution.planImagery(surface.frame.sequence, options, value => applyResult(value, true))
       const result = await this.imageryRefreshRequest
       applyResult(result, false)
     } catch (error) {
@@ -1671,10 +1686,11 @@ class TerraGlobeRuntime {
       // priorities or completed heights and reported zero topology mutations.
       if (held || this.terrainChanges > 0 || this.pendingTerrainTarget()) updateBudget.maximumChangeCount = 0
       try {
+        this.candidateEvaluating = true
+        const execution = this.abi.isWorker ? this.abi : this.localExecution
+        if (this.imageryRefreshing && execution) execution.suspendImagery()
+        if (this.imageryRefreshRequest) await this.imageryRefreshRequest.catch(() => {})
         if (this.abi.isWorker) {
-          this.candidateEvaluating = true
-          if (this.imageryRefreshing) this.abi.suspendImagery()
-          if (this.imageryRefreshRequest) await this.imageryRefreshRequest.catch(() => {})
           const packet = await this.abi.step(this.budget.lodThreshold,
             updateBudget, this.meshFrames,
             this.renderMode !== 'height' && this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
@@ -1690,7 +1706,10 @@ class TerraGlobeRuntime {
             viewRevision: revision, threshold: this.budget.lodThreshold})
           try {
             this.applyAbiCamera(selection.camera, selection.viewport)
-            meshFrame = await this.meshFrames.read(this.abi, selection.threshold, updateBudget)
+            meshFrame = this.localExecution
+              ? await this.localExecution.step(selection.threshold, updateBudget, Object.assign({}, selection,
+                {imagery:this.renderMode !== 'height' && this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions()}))
+              : await this.meshFrames.read(this.abi, selection.threshold, updateBudget)
             meshFrame.selectionViewRevision = selection.viewRevision
           } finally {
             if (!this.destroyed) this.applyAbiCamera(this.camera, viewport)
@@ -1706,7 +1725,8 @@ class TerraGlobeRuntime {
         return
       }
       const frame = meshFrame.frame
-      if (meshFrame.imageryPlan && meshFrame.imageryViewRevision !== this.abi.viewRevision) {
+      if (meshFrame.imageryPlan && meshFrame.imageryViewRevision !==
+          (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision)) {
         meshFrame.imageryPlan.quality = Object.assign({}, meshFrame.imageryPlan.quality,
           {cameraCurrent:false, planningComplete:false})
         meshFrame.measurements = []
@@ -1742,7 +1762,7 @@ class TerraGlobeRuntime {
       }
       this.lastFrame = Object.assign({}, frame, presentation.camera)
       if (draws.length === 0) this.presentMeshFrame(frame.sequence)
-      if (this.abi.isWorker && this.renderer.setImageryPlan) this.imageryRefreshPending = true
+      if (this.scheduledImagery && this.renderer.setImageryPlan) this.imageryRefreshPending = true
       recordTiming(this.performanceStats.rendererSetFrame,
         monotonicNow() - phaseStartedAt)
       this.cameraPreviewDirty = meshFrame.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : revision)
@@ -2483,9 +2503,10 @@ class TerraGlobeRuntime {
   }
 
   performanceSnapshot(exact = false) {
+    const execution = this.abi && (this.abi.isWorker ? this.abi : this.localExecution)
     const result = { frameCoordinator: this.frameClock.snapshot(exact),
-      workerMeasurementHistory: this.abi && this.abi.measurementHistory || null,
-      workerImageryPlanning: this.abi && this.abi.imageryPlanning || null,
+      workerMeasurementHistory: execution && execution.measurementHistory || null,
+      workerImageryPlanning: execution && execution.imageryPlanning || null,
       workerMeasurementTransport: this.abi && this.abi.measurementReceiver ? this.abi.measurementReceiver.stats() : null,
       nativeImageryBytes: this.abi && typeof this.abi.imageryPayloadBytes === 'function' ? this.abi.imageryPayloadBytes() : 0,
       imageryInput: this.abi && this.abi.imageryInputBudget ? this.abi.imageryInputBudget.stats() : null,
@@ -2526,6 +2547,7 @@ class TerraGlobeRuntime {
     this.heightQueries.cancelAll()
     this.frameClock.setPaused(true)
     if (this.abi && this.abi.cancelImagery) this.abi.cancelImagery()
+    if (this.localExecution) this.localExecution.cancelImagery()
     this.refreshPending = true
     this.scheduler.pause()
     this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
@@ -2578,6 +2600,7 @@ class TerraGlobeRuntime {
     this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
     this.terrainRetryTimers.clear()
     this.recordCache.clear()
+    if (this.localExecution) this.localExecution.destroy()
     this.meshReceipts.clear()
     this.meshFrames.clear()
     this.renderedSurface = null

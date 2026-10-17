@@ -63,6 +63,8 @@ async function main() {
     await verifyGroups(client, true, frames.ledger, true)
     await require('./candidate_imagery_contract')(client, manifest, fs.readFileSync(path.join(__dirname,
       '../../testdata/miniprogram/golden/globe_root_0_record.bin')))
+    await require('./local_candidate_imagery_contract')(oracle, manifest, fs.readFileSync(path.join(__dirname,
+      '../../testdata/miniprogram/golden/globe_root_0_record.bin')))
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
     assert.strictEqual(client.imageryPayloadBytes(), 0, 'Manifest replacement retained native imagery ownership')

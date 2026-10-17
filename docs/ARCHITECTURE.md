@@ -1,10 +1,39 @@
 # Terra SDK Architecture
 
-The ABI43/Worker40 integration passes the full native/desktop baseline and SDK
-release gates, including 294 default-capacity Web checks on Intel Vulkan. This
-verifies the current engineering increment. Direct-Wasm candidate imagery
-admission parity, constrained transition guarantees and industrial oblique
-latency remain open; see `SDK_PRODUCTIZATION_PLAN.md` for measured scope.
+ABI43/Worker40 now share the candidate transaction between Direct-Wasm and
+Worker execution. Validation status, constrained transition guarantees and
+remaining industrial oblique latency are recorded in `SDK_PRODUCTIZATION_PLAN.md`.
+
+## Shared candidate transaction and local host turns
+
+`adapters/wasm/mesh_candidate_production.js` owns production admission, boundary
+proofs, private imagery forecasts, nested complete-group reselection and commit.
+`LocalTerrainExecution` supplies direct ABI operations; `TerrainWorkerClient`
+supplies RPC operations. Local execution borrows private native models for UV
+pricing, then adopts the credited host arrays. Neither adapter commits before
+consumer arrays, models and membership have validated. Rejected candidates
+release their private work while the displayed cut remains owned.
+
+Both runtime paths use `ImageryPreparation` for projection, native imagery
+planning, UV fitting and continuation after publication. Renderer callbacks no
+longer perform synchronous projection for the production Direct-Wasm runtime.
+The explicit headless fake-ABI tests can still omit imagery capabilities.
+Mini Program loading and execution require no Worker, MessageChannel or DOM.
+
+Local execution amortizes small iterator checkpoints within the existing 4ms
+cooperative host window. That deadline spans successive candidate forecasts as
+well as mesh preparation. Once consumed, a real host task yields to input and
+rendering. The browser entry supplies a MessageChannel task, closing both ports
+on delivery or cancellation; the shared runtime's fallback uses timers without
+browser dependencies. Cancellation resolves waiting tasks in either adapter. This
+avoids paying the browser's timer floor for every cheap native planning round.
+It changes neither topology allowances nor image/terrain errors or capacities.
+Planning diagnostics include stage, cumulative slice work and local host wait.
+
+Real-Wasm contracts cover refusal, invalid transfer before commit, prepared UV
+reuse, scale changes, progressive coverage and destruction ownership. Browser
+navigation exercises Worker faults, Direct-Wasm faults and Direct-Wasm without
+injected faults, each retaining the original phase deadlines and precision tests.
 
 ## Imagery footprints exclude disjoint and duplicate coverage
 
@@ -168,9 +197,8 @@ camera did not change in the final interaction event.
 Worker planning uses its existing bounded projection continuations and immutable
 measurement reuse. An admitted candidate may still publish complete conservative
 coverage before refinement finishes; it must not claim final planning readiness.
-The direct renderer uses the same stationary refinement policy. Its synchronous
-projection path is not made cooperative by this change and remains part of the
-Direct-Wasm scheduling work. A stationary plan with refinable measurements is
+Direct-Wasm now uses the same bounded preparation engine and stationary
+refinement policy. A stationary plan with refinable measurements is
 reported as `measurementPending`, not ready, settled or resource-stable. Vertical
 capacity classification waits for that work as well.
 
@@ -648,8 +676,8 @@ its eventual receipt cannot recreate the cancelled reservation. Existing proofs
 skip the stage. Late joint refusal therefore reuses a funded proof instead of
 requesting another whole-cut workspace after materialization has occupied memory.
 
-This path currently covers the Worker Web runtime. Direct Wasm candidate imagery
-integration, full metadata accounting and industrial
+The shared candidate controller now also covers the Direct-Wasm runtime.
+Full metadata accounting, constrained-transition guarantees and industrial
 navigation latency remain open. The 512 KiB package reference is advisory and does
 not alter runtime limits or quality targets. Evidence and validation status are in
 `SDK_PRODUCTIZATION_PLAN.md` and `viewer_verify_output/candidate_admission_20261015/`.

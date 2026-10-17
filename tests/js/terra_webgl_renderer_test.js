@@ -412,7 +412,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       let clock = 0
       renderer.presentation.duration = 200
       renderer.options.textureClock = () => clock
-      renderer.options.workerPlanning = true
+      renderer.options.scheduledImagery = true
       const oldSurface = renderer.displaySurface
       const imageStart = canvas.images.length
       const nextTarget = Object.assign({}, target, {resourceId: 52})
@@ -468,7 +468,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       return
     }
     assert(renderer.stats().quality.resolvedLevelMinimum > 0)
-    renderer.options.workerPlanning = true
+    renderer.options.scheduledImagery = true
     const preciseDraws = renderer.renderDraws.slice()
     renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
       planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
@@ -727,7 +727,7 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     const fine = Array.from(renderer.presentedTextures.keys())
     const oldKey = target.geometryKey
     if (!workLimited) renderer.geometry.maximumBytes = renderer.options.geometryCacheBytes = renderer.geometry.bytes
-    renderer.options.workerPlanning = true
+    renderer.options.scheduledImagery = true
     const replacement = Object.assign({}, target, {resourceId: 52})
     const raised = Object.assign({}, resource, {positions: resource.positions.map((v, i) => i % 3 === 2 ? 0.25 : v)})
     renderer.setMeshFrame(Object.assign(frame(), {sequence: 2, coverageComplete: true}),
@@ -966,7 +966,7 @@ async function testSameCameraDemandContinuity() {
     urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
     textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
       maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
-    terrainBoundImagery: false, workerPlanning: true, textureRequestGraceMs: 0,
+    terrainBoundImagery: false, scheduledImagery: true, textureRequestGraceMs: 0,
     maximumTextureRequests: 64, maximumTextureRetries: 0
   })
   try {
@@ -1058,7 +1058,7 @@ async function testMovingCameraDemandOwnership() {
     urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
     textureDescriptor: {kind:'global-geodetic', matrix_level_offset:1, maximum_level:8, minimum_level:0, bounds:[[-180,-90],[180,90]],
       level_zero_columns:2, level_zero_rows:1, tile_size:256},
-    terrainBoundImagery:false, workerPlanning:true, textureRequestGraceMs:0,
+    terrainBoundImagery:false, scheduledImagery:true, textureRequestGraceMs:0,
     maximumTextureRequests:64, maximumTextureRetries:0
   })
   try {
@@ -1171,7 +1171,7 @@ async function testPanPartitionCoverage() {
     part.allocation.release()
     for (const buffer of [part.positionBuffer, part.uvBuffer, part.indexBuffer]) canvas.gl.deleteBuffer(buffer)
     geometry.partitionDraws = [displayed[0]]
-    renderer.options.workerPlanning = true
+    renderer.options.scheduledImagery = true
     renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
       planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
       [{resourceId: 51, visible: true, pixelsPerUv: 1024, centerDistance: 0}])

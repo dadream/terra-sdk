@@ -364,7 +364,7 @@ class TerraWebGlRenderer {
       this.current.workerMeasurements = new Map()
       this.current.measurementCameraVersion = -1
     }
-    if (this.current && this.options.workerPlanning) {
+    if (this.current && this.options.scheduledImagery) {
       const draws = this.current.draws.filter(draw => !(draw.flags & DRAW_FLAG_COVERAGE))
         .map(draw => this.rootImageryDraw(draw))
       this.current.imageryPlan = { draws, levels: new Map(), quality: {
@@ -420,10 +420,10 @@ class TerraWebGlRenderer {
     const geometry = this.geometryForDraw(draw)
     const fromWorker = this.current && this.current.workerMeasurements &&
       this.current.workerMeasurements.get(draw.resourceId)
-    const preview = this.options.workerPlanning && !this.terrainBoundImagery
+    const preview = this.options.scheduledImagery && !this.terrainBoundImagery
       ? !this.current || this.current.measurementCameraVersion !== this.cameraVersion
       : this.plannedCameraVersion !== this.cameraVersion
-    const measured = preview || this.options.workerPlanning && !this.terrainBoundImagery && !fromWorker
+    const measured = preview || this.options.scheduledImagery && !this.terrainBoundImagery && !fromWorker
       ? this.terrainBoundImagery ? {pixelsPerUv:Infinity,visible:true,centerDistance:0} :
         surfacePlan.previewSurface(geometry && geometry.model, draw.origin, this.projectionContext) :
       fromWorker ? Object.assign({}, fromWorker) : geometry && geometry.model && this.projectionContext
@@ -926,7 +926,7 @@ class TerraWebGlRenderer {
       refine.forEach(draw=>this.measureDraw(draw,true))
       corePlan=this.options.planImagery(targetDraws,draw=>this.measureDraw(draw),this.imageryPlanningOptions())
     }
-    const provisional = this.options.workerPlanning && !this.terrainBoundImagery && !this.current.imageryPlan ? {
+    const provisional = this.options.scheduledImagery && !this.terrainBoundImagery && !this.current.imageryPlan ? {
       draws: targetDraws.map(draw => this.rootImageryDraw(draw)),
       levels: new Map(), quality: { targetPixelError: this.options.imageryPixelError || 1.25,
         measuredMaxPixelError: Infinity, desiredDrawCount: targetDraws.length,
@@ -1377,7 +1377,7 @@ class TerraWebGlRenderer {
     const measurementsCurrent = this.current.measurementCameraVersion === this.cameraVersion
     const merged = mergeImageryDemand(targets, previous, plan,
       this.current.workerMeasurements || new Map(), measurements, {
-        sameView, measurementsCurrent, workerPlanning: this.options.workerPlanning,
+        sameView, measurementsCurrent, scheduledImagery: this.options.scheduledImagery,
         tileSize: (this.options.textureDescriptor || {}).tile_size || 256,
         hidden: id => Boolean(this.visibility && this.visibility.hidden(id)),
         rootDraw: draw => this.rootImageryDraw(draw)

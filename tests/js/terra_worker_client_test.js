@@ -68,10 +68,10 @@ async function main() {
   }})
   try {
     await assert.rejects(receiver.step(1, {}, new MeshFrames()))
-    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'materialize', 'commit-mesh', 'discard-plan', 'discard'])
+    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'materialize', 'discard-plan', 'discard'],
+      'Failed consumer preparation committed the native candidate')
     assert.strictEqual(failedMessages[2].planId, 9)
-    assert.strictEqual(failedMessages[3].planId, 9)
-    assert.strictEqual(failedMessages[4].sequence, 7, 'Failed adoption left the producer candidate held')
+    assert.strictEqual(failedMessages[3].sequence, 7, 'Failed preparation left the producer candidate held')
     assert.strictEqual(receiver.pending.size, 0)
   } finally { receiver.destroy() }
   // After complete destinations are refused, boundary scratch is admitted

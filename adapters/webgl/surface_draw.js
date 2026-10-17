@@ -38,7 +38,7 @@ function drawSurface(renderer, force = true) {
     : surface.current.draws.filter((draw) =>
       (draw.flags & DRAW_FLAG_COVERAGE) === 0)
   const previewCoverage = surface.useGeometryCoverage || targetTerrainDraws.coveragePending ||
-    renderer.options.workerPlanning && !renderer.terrainBoundImagery &&
+    renderer.options.scheduledImagery && !renderer.terrainBoundImagery &&
       (!current.imageryPlan || current.imageryPlan.quality.planningComplete === false) ||
     !renderer.currentSelectionReady() || (!surface.useGeometryCoverage &&
     (renderer.plannedCameraVersion !== renderer.cameraVersion || surface.current !== current))

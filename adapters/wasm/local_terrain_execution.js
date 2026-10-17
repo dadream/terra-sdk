@@ -1,0 +1,188 @@
+const {invariant} = require('../../sdk/js/core/terra_globe_common')
+const {surfaceIds, selectReplacementGroups} = require('../../sdk/js/terrain/surface_replacement')
+const {ImageryPreparation} = require('./imagery_preparation')
+const {produceMeshCandidate} = require('./mesh_candidate_production')
+const {createMeshTransferTask} = require('./mesh_transfer_preparation')
+const {CooperativeTurn} = require('../../sdk/js/runtime/cooperative_turn')
+
+// In-process Wasm execution, including Mini Program environments without
+// Worker/MessageChannel. Uses the same candidate transaction as the Worker.
+class LocalTerrainExecution {
+  constructor(abi, frames, manifest, view, turn = new CooperativeTurn()) {
+    this.abi = abi
+    this.frames = frames
+    this.view = view
+    this.turn = turn
+    this.preparation = new ImageryPreparation({abi, manifest, yieldWork:async () => {
+      // Resolved promises alone never give the UI a turn. Match the Worker's
+      // bounded slice boundary without requiring Worker or MessageChannel.
+      await this.turn.wait()
+      if (this.destroyed || this.planningRevision !== this.cancelRevision)
+        throw Object.assign(new Error('Local imagery preparation was cancelled'), {superseded:true})
+    }})
+    this.tasks = new Set()
+    this.cancelRevision = 0
+    this.destroyed = false
+  }
+
+  observeView() { this.preparation.observeView(this.view()) }
+
+  preparedModel(planId, resourceId) {
+    const surface = this.prepared && this.prepared.surface
+    if (!surface || !surface.nativePlan || surface.nativePlan.id !== planId) return null
+    const resource = surface.resources.get(resourceId)
+    return resource && resource.model ? {model:resource.model, release:resource.ownership.hold()} : null
+  }
+
+  async runTask(task) {
+    this.tasks.add(task)
+    try {
+      const result = await task.run(() => this.turn.wait())
+      if (this.destroyed && result && result.release) result.release()
+      invariant(!this.destroyed && result, 'Local terrain preparation was cancelled')
+      return result
+    } finally { this.tasks.delete(task); task.cancel() }
+  }
+
+  async step(threshold, budget, selection) {
+    const abi = this.abi, frames = this.frames, execution = this
+    const imagery = selection.imagery
+    let packet, beforeIds, proof
+    const describe = value => Object.assign({}, value, {sequence:value.frame.sequence,
+      modelRevision:value.updateState.modelRevision, selectionViewRevision:selection.viewRevision,
+      requests:abi.getRequests()})
+    const nativeBudget = abi.setResourceLedger(frames.ledger)
+    try {
+      return await produceMeshCandidate({
+        generation:0, nativeBudget,
+        get destroyed() {return execution.destroyed},
+        describe:async () => {
+          packet = await frames.describe(abi, threshold, budget)
+          beforeIds = frames.presented ? surfaceIds(frames.presented.draws) : []
+          packet.boundaryBytes = packet.replacementPlan && packet.replacementPlan.atomic
+            ? abi.replacementWorkBytes(packet.nativePlan, beforeIds) : 0
+          return describe(packet)
+        },
+        reserveNativeWork:(...args) => frames.reserveNativeWork(...args),
+        replacement:async (planId, bytes) => {
+          invariant(packet.nativePlan.id === planId, 'Stale local boundary plan')
+          proof = await this.runTask(abi.createReplacementTask(packet.nativePlan, beforeIds, bytes))
+          packet.replacementPlan = proof
+          return proof
+        },
+        select:async (planId, groups) => {
+          invariant(packet.nativePlan.id === planId, 'Stale local group selection')
+          if (!proof) proof = packet.replacementPlan
+          if (this.prepared) {
+            const chosen = new Set(groups), surface = this.prepared.surface
+            invariant(proof.groups.every((group, i) => (chosen.has(i) ? group.after : group.before)
+              .every(id => surface.resources.has(id) || frames.resources.has(id))),
+            'Late selection requires an unprepared mesh')
+          }
+          packet = abi.selectMeshGroups(packet.nativePlan, groups)
+          packet.replacementPlan = selectReplacementGroups(proof, groups)
+          if (this.prepared) {
+            invariant(packet.nativePlan.additionalBytes === 0, 'Late selection requires new native allocation')
+            nativeBudget.begin(frames.ledger.reserve('mesh-native', 0))
+            try { await this.runTask(abi.createMeshTask(packet, 0)) }
+            finally { nativeBudget.finish() }
+            this.prepared.reselect(packet)
+          }
+          return describe(packet)
+        },
+        materialize:async (selected, residentTextureIds) => {
+          // Admission selected a packet carrying the same native plan. Keep
+          // that complete cut for later boundary/refusal work.
+          packet = selected
+          await this.runTask(abi.createMeshTask(packet))
+          this.prepared = await this.runTask(createMeshTransferTask(abi, frames, packet,
+            {residentIds:Array.from(frames.resources.keys()), needsIndices:!frames.indices,
+              generation:0, viewRevision:selection.viewRevision}, residentTextureIds))
+          return this.prepared.transfer
+        },
+        forecast:(sequence, options, planId) => this.planImagery(sequence, options, null, planId),
+        commit:planId => {
+          invariant(this.prepared && this.prepared.surface.nativePlan.id === planId, 'Stale local acceptance')
+          const updateState = this.prepared.commit()
+          this.preparation.publishImageryCandidate(planId)
+          this.prepared = null
+          return {updateState}
+        },
+        discardPlan:planId => {
+          this.preparation.discardImageryCandidate(planId)
+          if (this.prepared) this.prepared.release()
+          this.prepared = null
+          abi.discardMeshPlan(packet && packet.nativePlan)
+        },
+        discardFrame:sequence => frames.discard(sequence),
+        memory:() => {}
+      }, frames, imagery)
+    } catch (error) {
+      if (packet && packet.nativePlan) {
+        this.preparation.discardImageryCandidate(packet.nativePlan.id)
+        if (this.prepared) this.prepared.release()
+        this.prepared = null
+        abi.discardMeshPlan(packet.nativePlan)
+      }
+      if (error.status === 9) error.capacityRevision = frames.ledger.availabilityRevision
+      throw error
+    }
+  }
+
+  async planImagery(sequence, imagery, onProgress, planId) {
+    invariant(!this.planning, 'Local imagery preparation is already running')
+    if (this.destroyed) return {superseded:true}
+    this.observeView()
+    const view = this.view(), revision = this.cancelRevision
+    const surface = planId ? this.prepared && this.prepared.surface : this.frames.candidate || this.frames.presented
+    this.planning = true
+    this.planningRevision = revision
+    try {
+      // A candidate can request many cheap planning batches back-to-back.
+      // Carry the same host deadline across those calls as well as their slices.
+      await this.turn.wait()
+      if (this.destroyed || revision !== this.cancelRevision) return {superseded:true}
+      const result = await this.preparation.prepareImagery(surface,
+        Object.assign({}, view, {sequence, imagery, planId, viewRevision:view.revision}))
+      this.measurementHistory = result.measurementHistory
+      this.imageryPlanning = {
+        viewRevision:result.viewRevision, modelRevision:result.modelRevision,
+        ageMs:result.cameraPlanAgeMs, settledRebases:result.settledRebases,
+        stage:result.progress ? result.progress.stage :
+          result.imageryPlan && result.imageryPlan.quality.planningComplete ? 'complete' : 'planning',
+        index:result.progress && result.progress.index,
+        measured:result.progress && result.progress.measured,
+        work:result.preparationWork, yieldCount:this.turn.count, yieldMs:this.turn.waitMs
+      }
+      return this.destroyed || revision !== this.cancelRevision ? {superseded:true} : result
+    } catch (error) {
+      if (error.superseded) return {superseded:true}
+      throw error
+    } finally {
+      this.planning = false
+      if (revision !== this.cancelRevision) this.preparation.clearPlanning()
+    }
+  }
+
+  // A local call returns at its next bounded slice. Keeping the projection
+  // job lets the next candidate adopt compatible immutable measurements.
+  suspendImagery() {}
+
+  cancelImagery() {
+    ++this.cancelRevision
+    if (!this.planning) this.preparation.clearPlanning()
+  }
+
+  destroy() {
+    this.destroyed = true
+    ++this.cancelRevision
+    this.turn.close()
+    for (const task of this.tasks) task.cancel()
+    this.preparation.clearPlanning()
+    this.preparation.measurementHistory.clear()
+    if (this.prepared) this.prepared.release()
+    this.prepared = null
+  }
+}
+
+module.exports = {LocalTerrainExecution}

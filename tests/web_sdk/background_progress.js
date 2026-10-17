@@ -42,7 +42,7 @@ window.verifyBackgroundProgress = async function (sdk) {
   }
   let result
   try {
-    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', workerPlanning: true,
+    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', scheduledImagery: true,
       terrainBoundImagery: false, textureTransitionMs: 0, maximumTextureEntries: 16,
       textureCacheBytes: 16 * 611668, uploadBudgetBytes: 350000,
       maximumResourceBytes: 32*1024*1024 + 16*611668,

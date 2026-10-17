@@ -293,7 +293,7 @@ class MeshFrames {
     this.prune()
   }
 
-  adopt(packet, publish = () => {}) {
+  prepare(packet) {
     invariant(!this.candidate, 'A mesh frame is awaiting presentation')
     if (packet.outputs && !packet.outputs.valid())
       throw Object.assign(new Error('Mesh destination changed during production'), {status: 9})
@@ -323,13 +323,22 @@ class MeshFrames {
     // Validation and copying must finish before any owner changes. A failed
     // read/transfer cannot replace displayed content or retain partial additions.
     const candidate = Object.assign({}, packet, {resources, indices, meshIdentity: surfaceIds(packet.draws).join(',')})
+    return candidate
+  }
+
+  publish(candidate, publish = () => {}) {
+    invariant(!this.candidate, 'A mesh frame is awaiting presentation')
+    if (candidate.outputs && !candidate.outputs.valid())
+      throw Object.assign(new Error('Mesh destination changed during publication'), {status:9})
     publish(candidate)
-    additions.forEach((resource, id) => this.resources.set(id, resource))
-    this.copiedBytes += packet.copiedBytes || 0
-    this.indices = indices
+    candidate.additions.forEach(resource => this.resources.set(resource.resourceId, resource))
+    this.copiedBytes += candidate.copiedBytes || 0
+    this.indices = candidate.indices
     this.candidate = candidate
     return this.candidate
   }
+
+  adopt(packet, publish = () => {}) { return this.publish(this.prepare(packet), publish) }
 
   discard(sequence) {
     if (!this.candidate || this.candidate.frame.sequence !== sequence) return false

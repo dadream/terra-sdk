@@ -307,7 +307,7 @@ class TerrainVisibility {
 }
 
 function createTerrainVisibility(renderer) {
-  if (!renderer.options.workerPlanning || !renderer.asyncGpu ||
+  if (!renderer.options.scheduledImagery || !renderer.asyncGpu ||
       typeof renderer.gl.createQuery !== 'function') return null
   try {
     const observer = new TerrainVisibility(renderer)

@@ -77,7 +77,7 @@ module.exports = function verifyMeasurementReuse(refine = refineMeasurements) {
   const target = {resourceId: 1, geometryKey: 'hidden', texture: {level: 0}}
   const merged = mergeImageryDemand([target], null, {draws: [], quality: {planningComplete: true}},
     new Map(), [{...refined, resourceId: 1}], {sameView: true, measurementsCurrent: true,
-      workerPlanning: true, hidden: () => false, rootDraw: draw => draw})
+      scheduledImagery: true, hidden: () => false, rootDraw: draw => draw})
   assert.strictEqual(merged.plan.quality.planningComplete, true,
     'A fully rejected mesh kept completed image planning alive')
 }

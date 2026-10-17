@@ -30,14 +30,16 @@ function outcome(report) {
   return 'capacity-limited'
 }
 
-async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
-  const network = new window.TerraNetworkReplay.NetworkReplay()
+async function verify({sdk, wasm, manifest, catalogue, payload, check, execution='worker', faults=true}) {
+  const network = new window.TerraNetworkReplay.NetworkReplay(faults ? {} : {rule:(kind,key) => ({
+    latencyMs:key.includes('network-teardown') ? 200 : 0,chunkDelayMs:0,chunkBytes:65536,fail:false})})
   const terrain = window.TerraNavigationTerrain.create(catalogue, payload, sdk.common.fnv1a64)
   const report = {schema: 'terra.network-navigation.v1',
-    scope: 'keyed terrain; synthetic PNG through fetch/stream/decode/upload; software GL',
-    profile: {latencyMs: [40,250], chunkBytes: 4096, chunkDelayMs: 20,
+    scope: 'keyed terrain; synthetic PNG through fetch/stream/decode/upload; renderer recorded by enclosing report',
+    profile: faults ? {latencyMs: [40,250], chunkBytes: 4096, chunkDelayMs: 20,
       failures: 'first root attempt; first imagery attempt when key hash modulo 13 is zero',
-      timing: 'faults keyed by path and attempt; motion workload remains display-clock dependent'}, scenarios: []}
+      timing: 'faults keyed by path and attempt; motion workload remains display-clock dependent'} :
+      {latencyMs:0,chunkBytes:65536,chunkDelayMs:0,failures:'none',teardownProbeLatencyMs:200}, scenarios: []}
   const canvas = document.createElement('canvas'); canvas.width=640;canvas.height=360
   canvas.requestAnimationFrame = callback => requestAnimationFrame(callback)
   // Generate once, before the measured trajectory. Actual PNG bytes then pass
@@ -62,13 +64,17 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
     viewer=await sdk.viewer.TerraViewer.create({mode:'globe',canvas,
       dataset:Object.assign({},manifest,{dataset_id:'globe-network-snapshot'}),
       serviceOrigin:'https://terrain.example',terraModule:wasm.module,
-      wasmUrl:'generated/terra_sdk.wasm',workerUrl:'generated/terra_worker.js',
+      wasmUrl:'generated/terra_sdk.wasm',workerUrl:execution==='worker' ? 'generated/terra_worker.js' : undefined,
       request: options=>network.terrain(terrain.request,options),
       fetchTextures:(url,options)=>network.imagery(url,options,bytes),
       maximumTerrainRequests:4,maximumTerrainRetries:2,terrainRetryDelayMs:100,
       maximumTextureRetries:2,textureRetryDelayMs:100,
       viewport:{width:640,height:360,devicePixelRatio:1},
       initialTarget:{longitudeDegrees:116.4074,latitudeDegrees:39.9042}})
+    const runtime=viewer.runtime
+    report.execution=execution;report.faults=faults
+    check('navigation_execution',execution==='worker' ? runtime.abi.isWorker :
+      !runtime.abi.isWorker && Boolean(runtime.localExecution),execution)
     const source=id=>sdk.viewer.createTmsImagerySource({id,
       url:'https://network-fixture.invalid/'+id+'/{z}/{x}/{y}.png',texture:{maximum_level:17}})
     viewer.imagery.setSource(source('network-a'))
@@ -80,7 +86,8 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
         result=error.report
       }
       result.networkOutcome=outcome(result)
-      result.comparison.environment='offline keyed faults; streamed synthetic PNG'
+      result.comparison.environment=faults ? 'offline keyed faults; streamed synthetic PNG' :
+        'offline keyed terrain; streamed synthetic PNG without injected faults'
       report.scenarios.push(result)
       check('network_'+name+'_coverage',!result.blankSamples&&!result.missingSamples,
         JSON.stringify({blank:result.blankSamples,missing:result.missingSamples,samples:result.samples.length}))
@@ -122,9 +129,10 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
     }
     report.beforeDestroy=viewer.getState()
     report.traffic=network.snapshot()
-    check('network_faults_exercised',report.traffic.terrain503>=8&&report.traffic.terrainRetrySuccess>=8&&
+    if (faults) check('network_faults_exercised',report.traffic.terrain503>=8&&report.traffic.terrainRetrySuccess>=8&&
       report.traffic.imagery503>0&&report.traffic.imageryRetrySuccess>0&&
       report.traffic.reordered>0&&report.traffic.bodyChunks>0&&report.traffic.bodyBytes>0,JSON.stringify(report.traffic))
+    else check('network_without_faults',report.traffic.transient503===0&&report.traffic.bodyBytes>0,JSON.stringify(report.traffic))
     terrain.assertComplete()
     check('network_snapshot_complete',true,JSON.stringify(terrain.stats()))
     viewer.imagery.setSource(source('network-teardown'))
@@ -132,6 +140,9 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
     const before=network.snapshot().cancelled
     viewer.destroy();viewer=null
     await waitFor(()=>network.snapshot().active===0,'SDK teardown left network requests alive')
+    await waitFor(()=>!runtime.refreshing&&!runtime.imageryRefreshing&&runtime.resourceLedger.bytes===0,
+      'SDK teardown retained candidate or imagery ownership')
+    report.releasedResourceBytes=runtime.resourceLedger.bytes
     check('network_destroy_cancels',network.snapshot().cancelled>before,JSON.stringify(network.snapshot()))
     report.afterDestroy=network.snapshot()
     report.passed=true

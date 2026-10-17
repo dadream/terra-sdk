@@ -2,6 +2,7 @@ const {hiddenResources} = require('../../sdk/js/terrain/visibility_evidence')
 const {projectedViewChange} = require('./imagery_view_change')
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
 const common = require('../../sdk/js/core/terra_globe_common')
+const {monotonicNow} = require('../../sdk/js/diagnostics/timing')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {PartitionFitCache} = require('../../sdk/js/terrain/partition_fit_cache')
 const {ImageryInputWorkspace, imageryWorkKind} = require('../../sdk/js/resources/imagery_input_workspace')
@@ -59,6 +60,7 @@ class ImageryPreparation {
     this.measurementHistory = new SurfaceMeasurementCache()
     this.publishedMeasurements = new Map()
     this.partitionFitCache = new PartitionFitCache()
+    this.workStats = {slices:0, cpuMs:0, stages:{}}
   }
 
   observeView(message) {
@@ -191,7 +193,13 @@ class ImageryPreparation {
       // Publish the first usable demand immediately; controls and queued work
       // can interrupt every slice, without a render/RPC round trip per slice.
       do {
+        const sliceAt = monotonicNow()
+        const stage = this.measurementJob ? 'measurement' : this.partitionFit ? 'partition' : 'native'
         plan = await this.planImagery(job.result, job.message)
+        const duration = monotonicNow() - sliceAt
+        ++this.workStats.slices
+        this.workStats.cpuMs += duration
+        this.workStats.stages[stage] = (this.workStats.stages[stage] || 0) + duration
         if (plan.imageryPlan && plan.imageryPlan.quality.planningComplete === false) plan.continuation = true
         // A remote grant can arrive only after this RPC returns. Preserve the
         // cursor and send its quote instead of spending the batch on waits.
@@ -206,11 +214,12 @@ class ImageryPreparation {
       return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
         measurementHistory: this.measurementHistory.stats(),
         cameraPlanAgeMs: Date.now() - job.started,
+        preparationWork:{...this.workStats, stages:{...this.workStats.stages}},
         settledRebases: this.imagerySettledRebases || 0,
         modelRevision: job.result.updateState.modelRevision, meshIdentity: job.result.meshIdentity}, plan, plan.pending ? {
         progress: m ? {stage: bounds ? 'coverage' : 'measurement',
           index: bounds ? m.boundsIndex : m.index, measured: m.measured.size}
-          : {stage: this.imageryTask ? 'input' : 'partition-budget'}
+          : {stage: this.imageryTask ? 'input' : this.partitionFit ? 'partition-budget' : 'refinement'}
       } : null)
     } catch (error) { this.clearPlanning(); throw error }
   }

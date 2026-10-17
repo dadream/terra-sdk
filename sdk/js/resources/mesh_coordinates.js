@@ -77,7 +77,7 @@ class MeshCopyPlan {
   }
 
   reselect(packet, selected) {
-    invariant(this.allocated && !this.committed && !this.closed,
+    invariant(this.allocated && !this.prepared && !this.committed && !this.closed,
       'Mesh copy selection is no longer private')
     const meshes = new Map(this.frames.missing(selected.draws).map(draw => [draw.resourceId, draw]))
     invariant(Array.from(meshes.keys()).every(id => this.meshes.has(id)),
@@ -101,8 +101,8 @@ class MeshCopyPlan {
       textureAdditions:packet.textureAdditions.filter(texture => this.missingTextures.has(textureResourceKey(texture)))})
   }
 
-  adopt(packet, prepare = () => {}, publish = () => {}) {
-    invariant(this.allocated && !this.committed && this.pool === this.frames.textureResources,
+  prepare(packet, prepare = () => {}) {
+    invariant(this.allocated && !this.prepared && !this.closed && !this.committed && this.pool === this.frames.textureResources,
       'Mesh copy owner was invalidated')
     invariant(Array.isArray(packet.textureAdditions) && packet.textureAdditions.length === this.missingTextures.size &&
       packet.additions.length === this.meshes.size, 'Mesh transfer allocation count differs from credit')
@@ -132,9 +132,21 @@ class MeshCopyPlan {
       this.owned.push(resource)
       prepare(resource, draw)
     }
-    const result = this.frames.adopt(Object.assign({}, packet, {copiedBytes: this.bytes}), publish)
+    this.prepared = this.frames.prepare(Object.assign({}, packet, {copiedBytes: this.bytes}))
+    return this.prepared
+  }
+
+  commit(publish = () => {}) {
+    invariant(this.prepared && !this.closed && !this.committed && this.pool === this.frames.textureResources,
+      'Mesh copy owner was invalidated')
+    const result = this.frames.publish(this.prepared, publish)
     this.committed = true
     return result
+  }
+
+  adopt(packet, prepare = () => {}, publish = () => {}) {
+    this.prepare(packet, prepare)
+    return this.commit(publish)
   }
 
   release() {

@@ -59,7 +59,7 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
   const planned = new Set(incoming.keys()), draws = Array.from(incoming.values()).flat()
   targets.forEach(draw => { if (!planned.has(draw.geometryKey)) draws.push(options.rootDraw(draw)) })
   const complete = current && plan.quality.planningComplete !== false && !retainedIds.size &&
-    targets.every(draw => options.workerPlanning
+    targets.every(draw => options.scheduledImagery
       ? measured.has(draw.resourceId) && (planned.has(draw.geometryKey) || hidden(draw.resourceId))
       : planned.has(draw.geometryKey) || measured.has(draw.resourceId))
   return {plan: Object.assign({}, plan, {draws, quality: Object.assign({}, plan.quality, {

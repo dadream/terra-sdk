@@ -41,7 +41,7 @@ window.verifyEncodedResidency = async function (sdk) {
   }
   try {
     require(lose, 'Context loss extension unavailable')
-    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, workerPlanning: true,
+    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, scheduledImagery: true,
       createTextureStore: sdk.testTextures.createTextureStore,
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true, prefetchTextureAncestors: false,
       textureCacheBytes: 4*1024*1024, maximumTextureEntries: 16,
@@ -140,7 +140,7 @@ async function verifyReplacementImageryGroup(sdk, blob) {
   }
   const tiles = Array.from({length: 4}, (_,i) => ({level: 1, matrix: 1, row: i >> 1, column: i & 1}))
   try {
-    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, workerPlanning: true,
+    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, scheduledImagery: true,
       createTextureStore: sdk.testTextures.createTextureStore,
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true,
       textureCacheBytes: budget, maximumTextureEntries: 32, maximumTextureRequests: 4,
@@ -222,7 +222,7 @@ async function verifyImageResidency(sdk, blob) {
     return [...bottom,...top]
   }
   try {
-    renderer=new sdk.webgl.TerraWebGlRenderer(canvas,{gl,mode:'height',managedResources:true,workerPlanning:true,
+    renderer=new sdk.webgl.TerraWebGlRenderer(canvas,{gl,mode:'height',managedResources:true,scheduledImagery:true,
       createTextureStore:sdk.testTextures.createTextureStore,fetchTextures:false,
       textureDescriptor:{kind:'global-geodetic',tile_size:256},prefetchTextureAncestors:false,
       textureCacheBytes:budget,maximumResourceBytes:32*1024*1024+budget,urlForTile:()=>url})

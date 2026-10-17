@@ -16,11 +16,19 @@ assert(!Array.from(moduleGraph(root, browserExports).keys()).some(file => file.s
 const miniGraph = moduleGraph(root, miniprogramEntries)
 assert(!Array.from(miniGraph.keys()).some(file => file.startsWith('adapters/browser/') ||
   /terra_worker_|worker_protocol/.test(file)), 'Mini Program includes browser Worker code')
-assert(!miniGraph.has('adapters/webgl/terrain_visibility.js') &&
-  !miniGraph.has('sdk/js/terrain/visibility_evidence.js'), 'Browser depth feedback leaked into the Mini Program graph')
+assert(!miniGraph.has('adapters/webgl/terrain_visibility.js'),
+  'Browser depth collection leaked into the Mini Program graph')
 assert(miniGraph.has('adapters/wasm/terra_abi.js'), 'Mini Program lost direct Wasm execution')
-assert(!miniGraph.has('adapters/wasm/imagery_view_change.js') && worker.has('adapters/wasm/imagery_view_change.js'),
-  'Worker view-rebase policy leaked into the direct runtime')
+for (const name of ['adapters/wasm/imagery_preparation.js','adapters/wasm/imagery_view_change.js',
+  'sdk/js/terrain/visibility_evidence.js']) {
+  assert(miniGraph.has(name) && worker.has(name), 'Execution adapters lost shared imagery policy: ' + name)
+}
+assert(miniGraph.has('adapters/wasm/local_terrain_execution.js') &&
+  miniGraph.has('adapters/wasm/mesh_candidate_production.js'), 'Mini Program lost candidate admission')
+const miniScope = {}
+vm.runInNewContext(browserBundle(root, miniprogramEntries), {self:miniScope})
+assert.strictEqual(typeof miniScope.TerraWebSdk.viewer.TerraViewer.create, 'function',
+  'Mini Program module loading requires browser/Worker globals')
 assert(moduleGraph(root, browserExports).has('adapters/wasm/terra_worker_client.js'),
   'Browser entry lost Worker execution and recovery')
 assert(moduleGraph(root, browserExports).has('adapters/browser/encoded_texture_store.js'),

@@ -9,7 +9,7 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
   global.performance = {now: () => clock}
   const gl = new AsyncGl(), jobs = [], prices = []
   if (sourceUv) {gl.getShaderPrecisionFormat = () => ({precision:23});gl.texStorage2D = () => {}}
-  const renderer = new Renderer(new FakeCanvas(gl), {mode: 'height', workerPlanning: true,
+  const renderer = new Renderer(new FakeCanvas(gl), {mode: 'height', scheduledImagery: true,
     textureTransitionMs: 0, urlForTile: () => 'unused', uploadBudgetObjects: 3,
     createPartitionPlanTask(id, cells, geometry) {
       const work = surface.createPartitionPlanTask(geometry.model, cells)

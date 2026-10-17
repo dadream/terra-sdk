@@ -4,9 +4,7 @@ const {runHeightWork} = require('../../sdk/js/terrain/height_work')
 const common = require('../../sdk/js/core/terra_globe_common')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
-const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
-const {MeshCopyPlan} = require('../../sdk/js/resources/mesh_coordinates')
-const {changedReplacementGroups} = require('../../sdk/js/terrain/surface_replacement')
+const {produceMeshCandidate} = require('./mesh_candidate_production')
 const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const {MeasurementReceiver} = require('./measurement_transport')
@@ -134,7 +132,10 @@ class TerrainWorkerClient {
         viewRevision: message.value.viewRevision, modelRevision: message.value.modelRevision,
         ageMs: message.value.cameraPlanAgeMs, settledRebases: message.value.settledRebases,
         stage: message.value.progress ? message.value.progress.stage :
-          message.value.imageryPlan && message.value.imageryPlan.quality.planningComplete ? 'complete' : 'planning'
+          message.value.imageryPlan && message.value.imageryPlan.quality.planningComplete ? 'complete' : 'planning',
+        index:message.value.progress && message.value.progress.index,
+        measured:message.value.progress && message.value.progress.measured,
+        work:message.value.preparationWork
       }
     }
     clearTimeout(pending.timer)
@@ -341,176 +342,24 @@ class TerrainWorkerClient {
 
   async step(threshold, budget, frames, imagery) {
     this.setResourceLedger(frames.ledger)
-    let selected = await this.requestTerrain({ type: 'step', threshold, budget, viewRevision: this.viewRevision,
-      camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
-      generation: this.generation,
-      residentIds: Array.from(frames.resources.keys()), needsIndices: !frames.indices, imagery })
-    if (selected.superseded) return selected
-    if (frames.onPreparation) frames.onPreparation(selected)
-    const target = selected
-    let selectedGroups
-    let native = selected.nativePlan
-    const forecastRequired = frames.evaluateCandidate && imagery && !imagery.terrainBound
-    const previous = frames.presented
-    const unchangedSurface = forecastRequired && previous && previous.updateState &&
-      previous.updateState.workerGeneration === this.generation &&
-      previous.frame.coverageComplete && target.frame.coverageComplete &&
-      !target.frame.omittedDrawCount && previous.draws.length === selected.draws.length &&
-      selected.draws.every((draw, i) => ['resourceId', 'textureResourceId', 'flags', 'firstIndex', 'indexCount']
-        .every(key => draw[key] === previous.draws[i][key]))
-    // A metadata-only selection creates no new surface to map. Keep the owned
-    // display footprint and let ordinary imagery planning follow the camera;
-    // waiting for another private forecast would postpone the changed model
-    // already progressing behind this identical cut. Output admission below
-    // still protects existing geometry/UV and any actual destination work.
-    const candidateImagery = forecastRequired && !unchangedSurface
-    let boundaryBytes = candidateImagery && frames.presented &&
-      frames.presented.frame.coverageComplete !== false && target.frame.coverageComplete &&
-      !target.frame.omittedDrawCount && target.replacementPlan && target.replacementPlan.atomic
-      ? target.boundaryBytes : 0
-    const refine = async stageCredit => {
-      let scratch
-      try {
-        const calculate = credit => this.send({type: 'replacement', planId: native.id, maximumBytes: credit.bytes})
-        if (stageCredit) {
-          const proof = await calculate(stageCredit)
-          boundaryBytes = 0
-          return proof
-        }
-        const refusal = {}
-        scratch = await this.reserveNativeWork('terrain-boundary-work', selected.boundaryBytes,
-          () => frames.ledger.reserve('terrain-boundary-work', selected.boundaryBytes, [], [], [], refusal))
-        if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
-          {status: 9, requests: selected.requests, modelRevision: selected.modelRevision,
-            capacityShortfallBytes: refusal.shortfallBytes, capacityRevision: frames.ledger.availabilityRevision})
-        const proof = await calculate(scratch)
-        boundaryBytes = 0
-        return proof
-      } finally { if (scratch) scratch.release() }
-    }
-    selected.draws.forEach(draw => { draw.workerGeneration = this.generation })
-    const boundaryStage = {
-      get bytes() { return boundaryBytes },
-      async run(credit) {
-        target.replacementPlan = await refine(credit)
-        common.invariant(target.replacementPlan && !target.replacementPlan.atomic,
-          'Candidate production requires a complete boundary proof')
-      }
-    }
-    let reservation, outputs, copies
-    try {
-      const admitted = await frames.admitProduction(selected, value => {
-        value.draws.forEach(draw => { draw.workerGeneration = this.generation })
-        const next = new MeshCopyPlan(frames, value.draws)
-        if (copies) copies.release()
-        copies = next
-        return copies.bytes
-      }, (bytes, acquire) => this.reserveNativeWork('mesh-transfer', bytes, acquire),
-      groups => {
-        selectedGroups = groups
-        return this.send({type: 'select-groups', planId: native.id, groups})
-      }, refine, boundaryStage)
-      selected = admitted.packet; reservation = admitted.credit; outputs = admitted.outputs; native = selected.nativePlan
-    }
-    catch (error) {
-      if (copies) copies.release()
-      if (!this.destroyed) await this.send({type: 'discard-plan', planId: native.id})
-      if (error.status === 9) { error.requests = selected.requests; error.modelRevision = selected.modelRevision;
-        error.capacityRevision = frames.ledger.availabilityRevision }
-      throw error
-    }
-    let result
-    let failure
-    const shrinkPreparedSelection = async () => {
-      if (!frames.presented || frames.presented.frame.coverageComplete === false ||
-          !target.frame.coverageComplete || target.frame.omittedDrawCount || !target.replacementPlan) return false
-      if (target.replacementPlan.atomic) target.replacementPlan = await refine()
-      common.invariant(target.replacementPlan && !target.replacementPlan.atomic,
-        'Late selection requires a native boundary proof')
-      const allowed = selectedGroups && new Set(selectedGroups)
-      const groups = changedReplacementGroups(target.replacementPlan, frames.presented.draws, target.draws)
-        .filter(item => !allowed || allowed.has(item.index))
-      if (groups.length <= 1) return false
-      // Nested subsets retain complete native seam groups and only discard
-      // already produced members. No trial recreates an array released above.
-      selectedGroups = groups.slice(0, Math.floor(groups.length / 2)).map(item => item.index).sort((a,b) => a-b)
-      const next = await this.send({type:'select-groups', planId:native.id, groups:selectedGroups})
-      next.draws.forEach(draw => {draw.workerGeneration = this.generation})
-      result = copies.reselect(result, next)
-      selected = next; native = next.nativePlan
-      return true
-    }
-    try {
-      if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
-      this.nativeBudget.begin(reservation.split(native.additionalBytes, 'reserved', 'mesh-native'))
-      copies.allocate(reservation)
-      result = await this.send({type: 'materialize', sequence: selected.sequence, planId: native.id,
-        maximumNativeBytes: native.additionalBytes, residentTextureIds: copies.residentTextureIds})
-      this.nativeBudget.finish()
-      // Inherited display images and their complete new-mesh UV footprint can
-      // already be owned by the initial output transaction. That coverage
-      // receipt allows geometry handoff; it makes no current-view SSE claim.
-      // Missing images/destinations still require the private forecast below.
-      const residentCoverage = outputs && outputs.hasResidentCoverage && outputs.hasResidentCoverage()
-      if (candidateImagery && !residentCoverage) {
-        if (outputs) { outputs.release(); outputs = null }
-        if (frames.beginForecast) frames.beginForecast()
-        for (;;) {
-          try {
-            let forecast
-            do {
-              forecast = await this.planImagery(selected.sequence, imagery, () => {}, native.id)
-              if (forecast.superseded) throw Object.assign(new Error('Candidate forecast was superseded'), {superseded:true})
-            } while (!forecast.candidateReady)
-            common.invariant(forecast.imageryPlan && forecast.imageryPlan.quality.coverageGuaranteed &&
-              !forecast.imageryPlan.quality.rebuilding,
-            'Candidate imagery has no complete admitted cut')
-            const members = new Set(selected.draws.map(draw => draw.resourceId))
-            common.invariant(forecast.imageryPlan.draws.every(draw => members.has(draw.resourceId)),
-              'Candidate imagery references another terrain selection')
-            result.imageryPlan = forecast.imageryPlan
-            result.measurements = forecast.measurements
-            result.imageryViewRevision = forecast.viewRevision
-            outputs = await frames.evaluateCandidate(Object.assign({}, selected, result, {nativePlan: native}), forecast)
-            if (!outputs) throw Object.assign(new Error('Candidate imagery capacity is occupied'),
-              {status:9, requests:selected.requests, modelRevision:selected.modelRevision})
-            break
-          } catch (error) {
-            if (error.status !== 9 || !await shrinkPreparedSelection()) throw error
-          }
-        }
-      }
-      if (outputs && !outputs.valid()) throw Object.assign(new Error('Candidate outputs were invalidated'), {status:9})
-      const accepted = await this.send({type:'commit-mesh', planId:native.id})
-      result.updateState = accepted.updateState
-      const indices = result.indices || frames.indices
-      this.lastMemoryBytes = result.memoryBytes
-      result.updateState.workerGeneration = this.generation
-      const frame = copies.adopt(Object.assign({}, result, {outputs}), (resource, draw) => {
-        resource.model = surfacePlan.attachSurface(resource.model, resource.positions,
-          resource.textureUv, indices, draw.firstIndex, draw.indexCount)
-      })
-      outputs = null
-      return frame
-    } catch (error) {
-      failure = error
-      if (error.status === 9) {
-        error.requests = selected.requests
-        error.modelRevision = selected.modelRevision
-        error.capacitySelectedBytes = require('../../sdk/js/resources/mesh_coordinates').meshCutBytes(selected.draws)
-      }
-      if (!this.destroyed) {
-        await this.send({type: 'discard-plan', planId: native.id})
-        await this.discardFrame(selected.sequence)
-      }
-      throw error
-    } finally {
-      this.nativeBudget.finish()
-      reservation.release()
-      if (outputs) outputs.release()
-      copies.release()
-      if (failure && failure.status === 9) failure.capacityRevision = frames.ledger.availabilityRevision
-    }
+    const client = this
+    return produceMeshCandidate({
+      generation:this.generation, nativeBudget:this.nativeBudget,
+      get destroyed() {return client.destroyed},
+      describe:() => this.requestTerrain({type:'step', threshold, budget, viewRevision:this.viewRevision,
+        camera:Object.assign({},this.camera,this.target), viewport:this.viewport, generation:this.generation,
+        residentIds:Array.from(frames.resources.keys()), needsIndices:!frames.indices, imagery}),
+      reserveNativeWork:(...args) => this.reserveNativeWork(...args),
+      replacement:(planId, maximumBytes) => this.send({type:'replacement',planId,maximumBytes}),
+      select:(planId, groups) => this.send({type:'select-groups',planId,groups}),
+      materialize:(packet, residentTextureIds) => this.send({type:'materialize',sequence:packet.sequence,
+        planId:packet.nativePlan.id,maximumNativeBytes:packet.nativePlan.additionalBytes,residentTextureIds}),
+      forecast:(sequence, options, planId) => this.planImagery(sequence,options,()=>{},planId),
+      commit:planId => this.send({type:'commit-mesh',planId}),
+      discardPlan:planId => this.send({type:'discard-plan',planId}),
+      discardFrame:sequence => this.discardFrame(sequence),
+      memory:bytes => {this.lastMemoryBytes=bytes}
+    }, frames, imagery)
   }
 
   setResourceLedger(ledger) {

@@ -75,6 +75,14 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
         })
         selected = next
         surface = Object.assign({}, next, {indices, resources:nextResources, meshIdentity:surfaceIds(next.draws).join(',')})
+      }, commit() {
+        // Local execution adopts the credited host copies. Its temporary
+        // native loans remain private, then retire after publication; an
+        // unfinished imagery job can still own those immutable loans.
+        invariant(!closed, 'Mesh preparation was retired')
+        abi.commitMeshFrame(selected)
+        release()
+        return selected.updateState
       }, accept() {
       if (closed) throw new Error('Mesh preparation was retired')
       const result = frames.adopt(Object.assign({}, selected, {indices, additions: Array.from(loans.values()), copiedBytes: 0}),

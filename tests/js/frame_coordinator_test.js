@@ -20,6 +20,8 @@ function host() {
 }
 
 async function main() {
+  await require('./cooperative_turn_contract')()
+  await require('./browser_task_turn_contract')()
   testIndependentWork()
   const series = new TimingSeries(4)
   for (const time of [1, 2, 3, 100, 5, 6]) series.record(time)

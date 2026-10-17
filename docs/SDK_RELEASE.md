@@ -4,14 +4,26 @@ The 2026-10-17 ABI43/Worker40 integration passes `verify_baseline.sh` (all 19
 steps) and `verify_sdk_release.sh`, with no compiler warnings. The release Web
 report contains 294 passing checks and identifies the actual Intel Vulkan
 renderer. Native/SDK packages, independent consumers and the product site are
-verified. This remains a development release: Direct-Wasm candidate admission
-parity, oblique interaction latency and device acceptance are still open.
+verified. This describes the preceding integrated increment; current candidate
+parity validation is recorded below and in `SDK_PRODUCTIZATION_PLAN.md`.
+Oblique interaction latency and device acceptance are still open.
 The workstation service on port18766 serves the same browser/Worker/Wasm bytes
 as the verified product site. A bounded live Tianditu/terrain roam met both
 endpoint errors and released its viewer, Worker and tracked resources. Server49
 was used only as the existing data upstream; no remote deployment was performed.
 
 ## Shared imagery preparation (2026-10-17)
+
+The runtime integration now uses `mesh_candidate_production.js` for both local
+ABI calls and Worker RPCs. Direct-Wasm prepares a private surface, forecasts
+imagery, admits joint outputs and continues the accepted job after publication.
+Host copies and membership validate before native commit. Local cooperative
+turns amortize cheap checkpoints within 4ms. Browser tasks use MessageChannel
+and close both ports on delivery/cancellation; the core retains a timer fallback.
+The release Web gate now additionally runs actual Direct-Wasm flight/oblique/roam
+with and without injected network faults, requiring the same endpoint precision,
+original phase deadlines and zero owned resources after destruction.
+Current full-gate status is tracked in the productization plan.
 
 `adapters/wasm/imagery_preparation.js` now owns the bounded projection,
 native imagery planning, UV fitting and candidate job lifetime previously
@@ -24,9 +36,9 @@ The ABI43 and Worker40 contracts, error targets and capacities are unchanged.
 A real-Wasm local contract verifies refusal under insufficient credit, release
 of refused work, complete coverage before final precision, continuation after
 publication and zero remaining owned credit after destruction. This tests the
-shared engine, not full Direct-Wasm runtime admission. Direct-Wasm still needs
-private prepared-surface ownership, joint candidate acceptance and displayed
-continuation wired into its runtime; its existing immediate mesh commit remains.
+shared engine. The newer runtime integration above adds private prepared-surface
+ownership, joint candidate acceptance and displayed continuation, with real
+runtime navigation tests instead of relying on that module contract alone.
 
 The full19-step baseline and SDK release gate pass; the release reused that
 completed native build via `SDK_RELEASE_SKIP_BUILD=1`. Compilation has no

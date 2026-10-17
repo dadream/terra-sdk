@@ -29,7 +29,7 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
       requests.push({url,finish:()=>{if(this.onload)this.onload()}})
     }})
   const Store = imageSource ? ImageTextureStore : EncodedTextureStore
-  renderer = new Renderer(canvas, {mode: 'height', workerPlanning: true, managedResources: true,
+  renderer = new Renderer(canvas, {mode: 'height', scheduledImagery: true, managedResources: true,
     textureTransitionMs: 0, textureDescriptor: descriptor, maximumTextureRequests: 1,
     urlForTile: tile => key(tile), createTextureStore: (r, options) => new Store(r, options),
     fetchTextures: url => {

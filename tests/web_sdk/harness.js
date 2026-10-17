@@ -25,6 +25,7 @@
   const navigationFailures = []
   let navigationTerrain = null
   let networkNavigation = null
+  let localNavigation = null, localNavigationNoFaults = null
   const captures = []
   const imageryTrace = []
   const memoryReplay = {warmupLaps: 1, viewsPerLap: 8, samples: []}
@@ -428,7 +429,7 @@
       [{resourceId: 1, visible: true, pixelsPerUv: coarsening ? 1 : 1024, centerDistance: 0}])
     let now = 0
     renderer.options.textureClock = () => now
-    renderer.options.workerPlanning = true
+    renderer.options.scheduledImagery = true
     select([coarse], true)
     const first = await sample()
     now = 100
@@ -941,7 +942,7 @@
       part.allocation.release()
       for (const buffer of [part.positionBuffer, part.uvBuffer, part.indexBuffer]) renderer.gl.deleteBuffer(buffer)
       geometry.partitionDraws = [old[0]]
-      renderer.options.workerPlanning = true
+      renderer.options.scheduledImagery = true
       renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
         planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
         [{resourceId: 1, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
@@ -1193,6 +1194,8 @@
     report.navigationTerrain = navigationTerrain && navigationTerrain.stats()
     report.navigationFailures = navigationFailures
     report.networkNavigation = networkNavigation
+    report.localNavigation = localNavigation
+    report.localNavigationNoFaults = localNavigationNoFaults
     if (!report.passed && runtime && runtime.renderer) {
       const r = runtime.renderer
       report.pendingWork = { refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
@@ -1232,9 +1235,11 @@
       'WebAssembly global is available')
     installBrowserCanvasAdapter()
     const wasm = await instantiateWasm()
-    if(location.hash==='#network') {
+    if(['#network','#network-local','#network-local-normal'].includes(location.hash)) {
       const [index,data]=await Promise.all([fetch('fixtures/navigation-terrain.json'),fetch('fixtures/navigation-terrain.bin')])
       try { networkNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,
+        execution:location.hash==='#network' ? 'worker' : 'local',
+        faults:location.hash!=='#network-local-normal',
         catalogue:await index.json(),payload:await data.arrayBuffer(),check}) }
       catch(error) {networkNavigation=error.networkReport;throw error}
       finish({schema:'terra.web-sdk.evidence.v1',passed:true,checks,captures:[]});return
@@ -1874,6 +1879,12 @@
     try { networkNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,
       payload:navigationPayload,check}) }
     catch(error) {networkNavigation=error.networkReport;throw error}
+    try {localNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,
+      payload:navigationPayload,execution:'direct',check:(name,...args)=>check('local_'+name,...args)})}
+    catch(error) {localNavigation=error.networkReport;throw error}
+    try {localNavigationNoFaults=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,
+      payload:navigationPayload,execution:'direct',faults:false,check:(name,...args)=>check('local_normal_'+name,...args)})}
+    catch(error) {localNavigationNoFaults=error.networkReport;throw error}
     finish(report)
   }
 
