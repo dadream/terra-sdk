@@ -13,6 +13,7 @@ SERVER_PID=
 BROWSER_PROFILE=
 
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/readback_test.js"
+"${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/cdp_connection_test.js"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/navigation_terrain_test.js"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/network_replay_test.js"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/js/visible_uv_replay_test.js"
@@ -141,6 +142,7 @@ if [[ "${BROWSER_BIN}" == *.exe ]]; then
     --url "http://127.0.0.1:${PORT}/" \
     --dom-output "$(wslpath -w "${OUTPUT_DIR}/browser_dom.html")" \
     --log-output "$(wslpath -w "${OUTPUT_DIR}/browser.log")" \
+    --progress-output "$(wslpath -w "${OUTPUT_DIR}/progress.txt")" --progress-element status \
     --timeout "${BROWSER_TIMEOUT_SECONDS}"
 else
   NODE_BIN=${WEB_SDK_NODE_BIN:-node}
@@ -155,6 +157,7 @@ else
     --url "http://127.0.0.1:${PORT}/" \
     --dom-output "${OUTPUT_DIR}/browser_dom.html" \
     --log-output "${OUTPUT_DIR}/browser.log" \
+    --progress-output "${OUTPUT_DIR}/progress.txt" --progress-element status \
     --timeout "${BROWSER_TIMEOUT_SECONDS}"
 fi
 BROWSER_STATUS=$?

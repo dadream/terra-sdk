@@ -63,12 +63,25 @@ async function pageWebSocket(port, targetUrl, deadline, child) {
 }
 
 class CdpConnection {
-  constructor(url) {
-    this.socket = new WebSocket(url)
+  constructor(url, Socket = WebSocket) {
+    this.Socket = Socket
+    this.socket = new Socket(url)
     this.nextId = 1
     this.pending = new Map()
+    this.opening = new Set()
+    this.failure = null
+    this.socket.onopen = () => {
+      this.opening.forEach(waiter => { clearTimeout(waiter.timer); waiter.resolve() })
+      this.opening.clear()
+    }
+    this.socket.onerror = event => this.fail(new Error('DevTools WebSocket failed' +
+      (event && (event.message || event.error && event.error.message)
+        ? ': ' + (event.message || event.error.message) : '')))
+    this.socket.onclose = event => this.fail(new Error(`DevTools WebSocket closed (${event.code}): ${event.reason || ''}`))
     this.socket.onmessage = (event) => {
-      const message = JSON.parse(String(event.data))
+      let message
+      try { message = JSON.parse(String(event.data)) }
+      catch (_) { this.fail(new Error('Invalid DevTools message')); return }
       const pending = this.pending.get(message.id)
       if (!pending) return
       this.pending.delete(message.id)
@@ -83,22 +96,20 @@ class CdpConnection {
   }
 
   ready() {
-    if (this.socket.readyState === WebSocket.OPEN) return Promise.resolve()
+    if (this.failure) return Promise.reject(this.failure)
+    if (this.socket.readyState === this.Socket.OPEN) return Promise.resolve()
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(
-        'DevTools WebSocket open timed out')), 5000)
-      this.socket.onopen = () => {
-        clearTimeout(timer)
-        resolve()
-      }
-      this.socket.onerror = () => {
-        clearTimeout(timer)
-        reject(new Error('DevTools WebSocket failed'))
-      }
+      const waiter = {resolve, reject}
+      waiter.timer = setTimeout(() => {
+        this.opening.delete(waiter)
+        reject(new Error('DevTools WebSocket open timed out'))
+      }, 5000)
+      this.opening.add(waiter)
     })
   }
 
   call(method, params, timeoutMilliseconds) {
+    if (this.failure) return Promise.reject(this.failure)
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -106,26 +117,35 @@ class CdpConnection {
         reject(new Error(`DevTools command timed out: ${method}`))
       }, timeoutMilliseconds || 5000)
       this.pending.set(id, { resolve, reject, timer })
-      this.socket.send(JSON.stringify({ id, method, params: params || {} }))
+      try { this.socket.send(JSON.stringify({ id, method, params: params || {} })) }
+      catch (error) { this.fail(error) }
     })
   }
 
-  close() {
+  fail(error) {
+    if (this.failure) return
+    this.failure = error
+    this.opening.forEach(waiter => { clearTimeout(waiter.timer); waiter.reject(error) })
+    this.opening.clear()
     this.pending.forEach((pending) => {
       clearTimeout(pending.timer)
-      pending.reject(new Error('DevTools connection closed'))
+      pending.reject(error)
     })
     this.pending.clear()
+  }
+
+  close() {
+    this.fail(new Error('DevTools connection closed'))
     this.socket.close()
   }
 }
 
-async function expressionValue(connection, expression) {
+async function expressionValue(connection, expression, phase = 'page evaluation') {
   const response = await connection.call('Runtime.evaluate', {
     expression,
     returnByValue: true,
     awaitPromise: true
-  }, 20000)
+  }, 20000).catch(error => { throw new Error(`${error.message} during ${phase}`) })
   if (response.exceptionDetails) {
     const exception = response.exceptionDetails.exception || {}
     throw new Error(exception.description || response.exceptionDetails.text || 'Page evaluation failed')
@@ -261,7 +281,7 @@ async function main() {
       while (Date.now() < deadline) {
         try {
           loaded = await expressionValue(connection,
-            "document.readyState === 'complete' && location.href.startsWith(" + JSON.stringify(targetUrl) + ")")
+            "document.readyState === 'complete' && location.href.startsWith(" + JSON.stringify(targetUrl) + ")", 'page readiness')
         } catch (error) {
           if (!/execution context/i.test(error.message || String(error))) throw error
         }
@@ -269,7 +289,7 @@ async function main() {
         await delay(100)
       }
       if (!loaded) throw new Error('Evidence page did not finish loading before driver injection')
-      await expressionValue(connection, fs.readFileSync(options['driver-file'], 'utf8'))
+      await expressionValue(connection, fs.readFileSync(options['driver-file'], 'utf8'), 'driver injection')
     }
     let status = '', lastProgressAt = 0
     while (Date.now() < deadline) {
@@ -277,10 +297,10 @@ async function main() {
         status = await expressionValue(connection,
           options['driver-file']
             ? "document.documentElement ? (document.documentElement.dataset.terraEvidenceStatus || '') : ''"
-            : "document.documentElement ? (document.documentElement.dataset.terraStatus || '') : ''")
+            : "document.documentElement ? (document.documentElement.dataset.terraStatus || '') : ''", 'evidence status')
         if (options['progress-output'] && options['progress-element'] && Date.now() - lastProgressAt >= 1000) {
           const progress = await expressionValue(connection,
-            '(document.getElementById(' + JSON.stringify(options['progress-element']) + ') || {}).textContent || ""')
+            '(document.getElementById(' + JSON.stringify(options['progress-element']) + ') || {}).textContent || ""', 'progress capture')
           if (progress) fs.writeFileSync(options['progress-output'], progress, 'utf8')
           lastProgressAt = Date.now()
         }
@@ -298,7 +318,7 @@ async function main() {
     }
     const terminal = status === 'passed' || status === 'failed'
     const dom = await expressionValue(connection,
-      "'<!DOCTYPE html>\\n' + document.documentElement.outerHTML")
+      "'<!DOCTYPE html>\\n' + document.documentElement.outerHTML", 'final DOM capture')
     fs.writeFileSync(domOutput, dom, 'utf8')
     let screenshotError = null
     if (options['screenshot-output']) {
@@ -350,7 +370,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
+module.exports = {CdpConnection, expressionValue}
+
+if (require.main === module) main().catch((error) => {
   console.error(`Browser evidence runner failed: ${error.message || error}`)
   process.exitCode = 1
 })

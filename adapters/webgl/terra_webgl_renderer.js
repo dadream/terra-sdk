@@ -25,6 +25,7 @@ const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const {patchKeyString,
   textureKeyString: tileKey, invariant} = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const {textureFootprintDensity} = require('../../sdk/js/terrain/texture_measurement')
 const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
 
@@ -441,22 +442,11 @@ class TerraWebGlRenderer {
     if (this.visibility && this.visibility.hidden(draw.resourceId)) return 0
     const m = this.measureDraw(draw)
     const source = draw.sourceTexture || draw.texture
-    const key = `${tileKey(source)}:${tileKey(draw.texture)}:${resolvedLevel}`
-    if (!m.textureErrors) m.textureErrors = new Map()
-    if (m.textureErrors.has(key)) return m.textureErrors.get(key)
-    const t = textureCellTransform(source, draw.texture)
-    const loU = -t.offsetX / t.scale, hiU = (1 - t.offsetX) / t.scale
-    const loV = -t.offsetY / t.scale, hiV = (1 - t.offsetY) / t.scale
-    const pixels = m.regions ? m.regions.reduce((maximum, region) => {
-      const b = region.uv
-      return b.maximumU > loU && b.minimumU < hiU && b.maximumV > loV && b.minimumV < hiV
-        ? Math.max(maximum, surfacePlan.regionError(region, {minimumU:loU, maximumU:hiU, minimumV:loV, maximumV:hiV})) : maximum
-    }, 0) : m.pixelsPerUv
-    const error = pixels / ((Number(this.options.textureDescriptor && this.options.textureDescriptor.tile_size) || 256) *
+    // Projection belongs to this footprint/view, not to the image resolution.
+    // Every pyramid level scales the same density by its fixed texel count.
+    return textureFootprintDensity(m, source, draw.texture) /
+      ((Number(this.options.textureDescriptor && this.options.textureDescriptor.tile_size) || 256) *
       Math.pow(2, resolvedLevel - source.level))
-    if (m.textureErrors.size >= 256) m.textureErrors.clear()
-    m.textureErrors.set(key, error)
-    return error
   }
 
   presentationDraws(draws, prepare = true) {
