@@ -39,7 +39,7 @@ function imageryCandidate(renderer, children) {
   presentation.cells = renderer.presentation.cells
   presentation.beginFrame(0)
   const draws = imageryDraws(renderer, renderer.renderDraws, view, presentation,
-    new Map(renderer.capacityHandover || []), true, imageryMembers(renderer.renderDraws, children))
+    new Map(renderer.capacityHandover || []), true, imageryMembers(renderer.renderDraws, children), renderer.imageryFootprints)
   const meshes = new Set(draws.filter(draw => draw.imageryTarget && children.has(key(draw.imageryTarget)))
     .map(draw => draw.geometryKey))
   // A mesh switches only when its complete UV footprint is ready. Include its

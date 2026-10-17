@@ -26,6 +26,7 @@ const {patchKeyString,
   textureKeyString: tileKey, invariant} = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {textureFootprintDensity} = require('../../sdk/js/terrain/texture_measurement')
+const {ImageryFootprintCache} = require('../../sdk/js/imagery/imagery_footprint_cache')
 const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
 
@@ -143,6 +144,7 @@ class TerraWebGlRenderer {
     this.resourceLedger = this.options.resourceLedger || new ResourceLedger(finiteResourceLimit(
       this.options.maximumResourceBytes === undefined ? 64 * 1024 * 1024 : this.options.maximumResourceBytes))
     this.surfaceCommands = new SurfaceCommands(this.resourceLedger)
+    this.imageryFootprints = new ImageryFootprintCache(this.resourceLedger)
     this.partitionCpuBytes = 0
     this.geometry = new GeometryCache({
       ledger: this.resourceLedger, owner: 'geometry-gpu',
@@ -405,7 +407,7 @@ class TerraWebGlRenderer {
     if (this.paused) this.cancelResourcesCallback()
     if (this.paused && this.meshOutputPlan) this.meshOutputPlan.release()
     if (this.paused && this.forecastOutputPlan) this.forecastOutputPlan.release()
-    if (this.paused) { this.surfaceCommands.clear(); this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
+    if (this.paused) { this.surfaceCommands.clear(); this.imageryFootprints.clear(); this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
     if (!this.paused) { this.requestResources(); this.requestRender() }
   }
@@ -453,7 +455,7 @@ class TerraWebGlRenderer {
     const cells = this.meshOutputPlan && this.meshOutputPlan.valid()
       ? this.meshOutputPlan.draws(draws)
       : imageryDraws(this, draws, this.textures, this.presentation,
-        this.capacityHandover || (this.capacityHandover = new Map()), prepare)
+        this.capacityHandover || (this.capacityHandover = new Map()), prepare, undefined, this.imageryFootprints)
     return prepare ? this.preparePartitions(cells) : cells
   }
 
@@ -899,6 +901,7 @@ class TerraWebGlRenderer {
     const targetDraws = sourceDraws.filter((draw) =>
       (draw.flags & DRAW_FLAG_COVERAGE) === 0)
     this.measurements.clear()
+    this.imageryFootprints.clear()
     // This pass measures the new view. Only immediate camera previews reuse
     // the displayed cut without running surface selection on the UI thread.
     this.plannedCameraVersion = this.current.imageryPlan &&
@@ -1394,6 +1397,7 @@ class TerraWebGlRenderer {
     this.partitionGeneration += 1
     this.clearPartitionWork()
     this.measurements.clear()
+    this.imageryFootprints.clear()
     this.updateGeometryPins()
   }
 
@@ -1552,6 +1556,7 @@ class TerraWebGlRenderer {
     this.partitionPublication.clear()
     this.current.selectionCurrent = false
     this.measurements.clear()
+    this.imageryFootprints.clear()
     this.current.frame = Object.assign({}, this.current.frame, {
       cameraPosition: snapshot.cameraPosition.slice(),
       projectionView: new Float64Array(snapshot.projectionView)
@@ -2080,6 +2085,7 @@ class TerraWebGlRenderer {
     this.textures.releaseDemand()
     this.cancelResourcesCallback()
     this.surfaceCommands.clear()
+    this.imageryFootprints.clear()
     if (this.visibility) this.visibility.destroy(true)
     this.visibility = null
     this.submitDraws(null)
@@ -2140,6 +2146,7 @@ class TerraWebGlRenderer {
   destroy() {
     this.cancelResourcesCallback()
     this.surfaceCommands.clear()
+    this.imageryFootprints.clear()
     if (this.visibility) this.visibility.destroy(this.contextLost)
     this.visibility = null
     this.heldCandidate = null

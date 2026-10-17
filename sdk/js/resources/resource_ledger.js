@@ -56,7 +56,23 @@ class ResourceLedger {
     return Boolean(this.planRoom(this.size(bytes), victims, keep))
   }
 
+  // Optional memo data is always immediately reclaimable, never borrowed or
+  // transferred to a producer. Changing it cannot improve admission capacity:
+  // the same bytes were already available through reclamation. Account it, but
+  // do not wake refused producers when that memo is replaced or discarded.
+  reserveDisposable(owner, bytes, reclaim) {
+    bytes = this.size(bytes)
+    if (typeof reclaim !== 'function') throw new Error('Disposable resource requires reclamation')
+    if (this.reclaiming || this.maximumBytes && this.bytes + bytes > this.maximumBytes) return null
+    const lease = this.create(owner, bytes, 'resident', true)
+    Object.defineProperties(lease, {
+      disposable: {value: true}, reclaimable: {value: () => true}, reclaim: {value: reclaim}
+    })
+    return lease
+  }
+
   planRoom(bytes, victims = [], keep = [], refusal = null) {
+    if (keep.some(lease => lease.disposable)) throw new Error('Disposable resource cannot be protected')
     if (this.reclaiming) return null
     if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes))
       return {selected: new Set(), released: new Set()}
@@ -105,7 +121,7 @@ class ResourceLedger {
     if (this.maximumBytes && projected > this.maximumBytes) {
       const candidates = Array.from(this.leases).filter(lease => !released.has(lease) &&
         !protectedLeases.has(lease) && lease.reclaimable && lease.reclaimable())
-        .sort((a, b) => a.touched - b.touched)
+        .sort((a, b) => Number(!!b.disposable) - Number(!!a.disposable) || a.touched - b.touched)
       for (const lease of candidates) {
         if (!released.has(lease)) select(lease)
         if (projected <= this.maximumBytes) break
@@ -166,30 +182,35 @@ class ResourceLedger {
     return credit
   }
 
-  create(owner, bytes, phase) {
+  create(owner, bytes, phase, disposable = false) {
     const ledger = this
     const lease = {
       owner, bytes, phase, touched: ++this.clock,
       get active() { return ledger.leases.has(lease) },
-      availabilityChanged() { if (ledger.leases.has(lease)) ledger.available() },
+      availabilityChanged() { if (!disposable && ledger.leases.has(lease)) ledger.available() },
       touch() { lease.touched = ++ledger.clock },
       mark(value) {
         if (!ledger.leases.has(lease)) return
         if (!['reserved', 'resident', 'retired'].includes(value)) throw new Error('Invalid resource phase')
+        if (disposable && value !== 'resident') throw new Error('Disposable resource cannot be protected')
         lease.phase = value; ++ledger.revision
       },
       resize(value, victims = [], keep = []) {
         value = ledger.size(value)
         if (!ledger.leases.has(lease)) return false
         const delta = value - lease.bytes
-        if (delta >= 0 && !ledger.makeRoom(delta, victims, keep.concat(lease))) return false
+        if (disposable) {
+          if (victims.length || keep.length) throw new Error('Disposable resource cannot borrow credit')
+          if (delta > 0 && (ledger.reclaiming || ledger.maximumBytes && ledger.bytes + delta > ledger.maximumBytes)) return false
+        } else if (delta >= 0 && !ledger.makeRoom(delta, victims, keep.concat(lease))) return false
         lease.bytes = value; ledger.bytes += delta
         ledger.highWaterBytes = Math.max(ledger.highWaterBytes, ledger.bytes)
         ++ledger.revision
-        if (delta < 0) ledger.available()
+        if (delta < 0 && !disposable) ledger.available()
         return true
       },
       split(value, nextPhase = lease.phase, nextOwner = lease.owner) {
+        if (disposable) throw new Error('Disposable resource cannot transfer credit')
         value = ledger.size(value)
         if (!['reserved', 'resident', 'retired'].includes(nextPhase)) throw new Error('Invalid resource phase')
         if (!ledger.leases.has(lease) || value > lease.bytes) throw new Error('Invalid resource transfer')
@@ -197,7 +218,7 @@ class ResourceLedger {
         return ledger.create(nextOwner, value, nextPhase)
       },
       merge(other) {
-        if (other === lease || !ledger.leases.has(lease) || !ledger.leases.has(other) ||
+        if (disposable || other.disposable || other === lease || !ledger.leases.has(lease) || !ledger.leases.has(other) ||
             other.owner !== lease.owner) throw new Error('Invalid resource merge')
         lease.bytes += other.bytes
         other.bytes = 0
@@ -208,7 +229,7 @@ class ResourceLedger {
         if (!ledger.leases.delete(lease)) return false
         const bytes = lease.bytes
         ledger.bytes -= bytes; lease.bytes = 0
-        if (bytes) ledger.available()
+        if (bytes && !disposable) ledger.available()
         else ++ledger.revision
         return true
       }

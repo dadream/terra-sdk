@@ -4,6 +4,7 @@ const {PartitionPublication} = require('../../adapters/webgl/partition_publicati
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
+const {ImageryFootprintCache} = require('../../sdk/js/imagery/imagery_footprint_cache')
 const {ImageryGroupAdmission} = require('../../sdk/js/imagery/imagery_group_admission')
 const {imageryMembers} = require('../../adapters/webgl/imagery_candidate')
 const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
@@ -44,7 +45,7 @@ function fixture(limit) {
     r.partitionQueue.push({geometry, cells: draws.map(r.partitionCell), generation: r.partitionGeneration})
     return draws
   }
-  const close = () => { groups.release(); r.geometry.clear(); r.textures.cache.clear(); assert.strictEqual(r.resourceLedger.bytes, 0) }
+  const close = () => { groups.release(); if (r.imageryFootprints) r.imageryFootprints.clear(); r.geometry.clear(); r.textures.cache.clear(); assert.strictEqual(r.resourceLedger.bytes, 0) }
   return {r, groups, tasks, add, close}
 }
 
@@ -294,6 +295,7 @@ async function main() {
   // Two rejected probes may borrow and release geometry without creating any
   // capacity. They must not invalidate each other's refusal and spin forever.
   const refused = fixture(1000), q = refused.r, images = q.textures
+  q.imageryFootprints = new ImageryFootprintCache(q.resourceLedger)
   Object.assign(q, {current: {draws: []}, renderDraws: [], partitionUploads: [],
     presentation: new ImageryPresentation(), presentedTextures: new Map(), presentationBridges: [],
     measureDraw: () => ({visible: true}), measureTextureDraw: () => 2,

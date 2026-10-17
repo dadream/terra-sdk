@@ -36,6 +36,7 @@ const {planImageryFrontier} = require('./reference/imagery_frontier')
 const RawRenderer = rendererModule.TerraWebGlRenderer
 require('./texture_measurement_contract')(RawRenderer)
 require('./imagery_resolution_contract')()
+require('./imagery_footprint_contract')()
 class Renderer extends RawRenderer {
   constructor(canvas, options) {
     // Existing fixtures keep their previous initial total explicitly. Changing

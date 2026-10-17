@@ -1090,6 +1090,7 @@
       resources.performance.partitionCpuBytes +
       // Independently reconcile the optional command payload with its lease.
       (runtime.renderer.surfaceCommands.values ? runtime.renderer.surfaceCommands.values.byteLength : 0) +
+      runtime.renderer.imageryFootprints.bytes +
       (resources.transition.displayTarget ? resources.transition.displayTarget.bytes : 0)
     // Boundary planning is a separately admitted native scratch transaction;
     // capture can overlap it even after the current display submission finishes.

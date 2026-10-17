@@ -121,4 +121,39 @@ function geometry(store, key, resource, bytes = 60) {
   assert.strictEqual(ledger.bytes, 0)
 }
 
-console.log('Dependency reclamation, shared borrowers, query protection and atomic refusal passed')
+// Rebuilding immediately disposable metadata changes accounted ownership, but
+// not the capacity already obtainable by reclaiming it. It must not wake a
+// refused producer, evict real payload, become protected or transfer credit.
+{
+  const ledger = new ResourceLedger(100)
+  const required = ledger.reserve('required', 40), idle = ledger.reserve('idle-image', 20)
+  idle.reclaimable = () => true; idle.reclaim = () => idle.release()
+  const version = ledger.availabilityRevision
+  let memo = ledger.reserveDisposable('memo', 30, () => memo.release())
+  assert(memo && ledger.bytes === 90)
+  const feasibility = [ledger.canReserve(60), ledger.canReserve(61)]
+  assert.deepStrictEqual(feasibility, [true, false])
+  assert.strictEqual(ledger.reserveDisposable('other-memo', 11, () => {}), null)
+  assert(idle.active, 'Optional data evicted real cached content')
+  assert.strictEqual(memo.resize(41), false)
+  assert(memo.resize(40)); assert(memo.resize(10))
+  assert.deepStrictEqual([ledger.canReserve(60), ledger.canReserve(61)], feasibility)
+  assert.strictEqual(ledger.availabilityRevision, version, 'Memo resizing woke refused producers')
+  assert.throws(() => memo.split(1), /transfer/)
+  assert.throws(() => required.merge(memo), /merge/)
+  assert.throws(() => memo.mark('reserved'), /protected/)
+  assert.throws(() => ledger.canReserve(1, [], [memo]), /protected/)
+  memo.release()
+  assert.strictEqual(ledger.availabilityRevision, version)
+  memo = ledger.reserveDisposable('memo', 30, () => memo.release())
+  const producer = ledger.reserve('producer', 30)
+  assert(producer && !memo.active && idle.active, 'Real admission did not discard optional metadata first')
+  assert.strictEqual(ledger.availabilityRevision, version)
+  assert.strictEqual(ledger.reserveDisposable('too-large', 11, () => {}), null)
+  producer.release()
+  assert(ledger.availabilityRevision > version, 'A real refund failed to wake admission')
+  required.release(); idle.release()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
+console.log('Dependency reclamation, shared borrowers, query protection, disposable metadata and atomic refusal passed')
