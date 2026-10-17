@@ -199,6 +199,57 @@ function main() {
   ], coarseStore, coarseDisplay, new Map()).filter(draw => draw.geometryKey === 'small')
   assert.strictEqual(coarseCells.length, 1, 'Distant world cells repeatedly drew the whole small mesh')
   assert(textureTileContains(coarseCells[0].texture, small), 'The retained cell does not cover this mesh')
+
+  // Many requested leaves on one mesh can all borrow the same ready ancestor.
+  // Accepted cells are already unique; do not repeat their expensive footprint
+  // tests before checking that fact, or price errors unused by a leaf decision.
+  const requests = dense.map(texture => ({geometryKey: 'shared', sourceTexture: root, texture}))
+  let hullChecks = 0, errorChecks = 0
+  const measured = {visible: true, get hull() { ++hullChecks; return [[0,0],[1,0],[1,1],[0,1]] }}
+  const duplicateRenderer = Object.assign({}, renderer, {
+    measureDraw: () => measured,
+    measureTextureDraw() { ++errorChecks; return Infinity }
+  })
+  const rootOnly = Object.assign({}, coarseStore, {
+    availableKeys: new Set([key(root)]), cache: {has: id => id === key(root)},
+    gpuReady: id => id === key(root), presentationTileFor: () => root,
+    get: () => ({resolvedTile: root})
+  })
+  const duplicateDisplay = new ImageryPresentation(); duplicateDisplay.beginFrame(0)
+  const duplicates = imageryDraws(duplicateRenderer, requests, rootOnly, duplicateDisplay, new Map())
+  assert.strictEqual(duplicates.length, 1, 'Duplicate ready fallback changed the canonical coverage')
+  assert.strictEqual(key(duplicates[0].texture), key(root))
+  assert(hullChecks <= 2, 'Already accepted fallback repeated footprint intersection per requested leaf')
+  assert.strictEqual(errorChecks, 0, 'A cell without a preserved branch priced unused texture errors')
+
+  // The optimization must still price old descendants when they exist. A new
+  // invocation uses the new camera error; no prior refinement decision sticks.
+  const retainedRenderer = Object.assign({}, duplicateRenderer, {
+    presentedTextures: new Map(children.map(tile => [key(tile), tile]))
+  })
+  const retainedStore = Object.assign({}, rootOnly, {cache: {has: () => true}})
+  for (const error of [Infinity, 0, Infinity]) {
+    errorChecks = 0
+    retainedRenderer.measureTextureDraw = () => { ++errorChecks; return error }
+    const display = new ImageryPresentation(); display.beginFrame(0)
+    const output = imageryDraws(retainedRenderer, requests, retainedStore, display, new Map())
+    assert.deepStrictEqual(output.map(draw => key(draw.texture)), (error ? children : [root]).map(key),
+      'An old descendant branch ignored the current camera error')
+    assert(errorChecks > 0 && errorChecks <= 2, 'Old branch decision was omitted or repeated per requested leaf')
+  }
+
+  // Rejected intersections must NOT mark a cell visited: another draw can
+  // still contribute it. Deduplication is local to each prospective cut, so
+  // changing readiness or the camera never reuses an earlier rejection.
+  const rejected = {geometryKey: 'shared', sourceTexture: children[3], texture: children[0], rejected: true}
+  const accepted = {geometryKey: 'shared', sourceTexture: children[0], texture: children[0]}
+  const selectedStore = Object.assign({}, textures, {presentationTileFor: () => children[0]})
+  for (const reverse of [false, true]) {
+    const display = new ImageryPresentation(); display.beginFrame(0)
+    const inputs = reverse ? [accepted, rejected] : [rejected, accepted]
+    const output = imageryDraws(renderer, inputs, selectedStore, display, new Map())
+    assert(output.length && output.every(draw => !draw.rejected), 'Rejected source suppressed a valid shared cell')
+  }
   console.log('Imagery display cut, sibling progression, reversal, UV and ownership contracts passed.')
 }
 

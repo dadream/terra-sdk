@@ -49,6 +49,14 @@ function imageryDraws(renderer, draws, textures, presentation, handover, prepare
     if (!renderer.terrainBoundImagery && renderer.measureDraw(draw).visible === false) return
     const source = draw.sourceTexture || draw.texture
     const visit = tile => {
+      const key = tileKey(tile)
+      const drawKey = `${draw.geometryKey}:${key}`
+      // Several requested leaves can resolve to the same ancestor. An already
+      // accepted cell contributes nothing twice, even if this draw would reject
+      // its footprint. Test that before repeating geometry/region intersection.
+      // Only mark after acceptance below: rejection by one draw proves nothing
+      // about another source footprint. This set belongs to this invocation.
+      if (visited.has(drawKey)) return
       if (!textureTileContains(source, tile) && !textureTileContains(tile, source)) return
       const measured = renderer.measureDraw(draw)
       const t = textureCellTransform(source, tile)
@@ -60,27 +68,28 @@ function imageryDraws(renderer, draws, textures, presentation, handover, prepare
         const b=region.uv
         return b.maximumU>loU && b.minimumU<hiU && b.maximumV>loV && b.minimumV<hiV
       })) return
-      const key = tileKey(tile)
-      const drawKey = `${draw.geometryKey}:${key}`
-      if (visited.has(drawKey)) return
       visited.add(drawKey)
-      const exact = textures.availableKeys.has(key) && textures.cache.has(key)
-      const coarseReady = currentCamera &&
-        textures.gpuReady(key) && renderer.measureTextureDraw(draw, tile.level) <= (renderer.options.imageryPixelError || 1.25)
-      const preserve = !(currentCamera && draw.imageryCapacityCoarsened && tile.level >= draw.texture.level) &&
-        renderer.measureTextureDraw(draw, tile.level) > (renderer.options.imageryPixelError || 1.25) * 0.8
-      if (branches.has(key) && (!exact || preserve) && !coarseReady && !handover.has(key)) {
-        for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
-          visit(descendantTextureTile(tile, 1, row, column))
+      // Error only decides whether to retain an old descendant branch. Most
+      // accepted cells have no such branch; pricing their requested footprint
+      // can scan many projected regions and cannot change the result here.
+      if (branches.has(key) && !handover.has(key)) {
+        const exact = textures.availableKeys.has(key) && textures.cache.has(key)
+        const coarseReady = currentCamera &&
+          textures.gpuReady(key) && renderer.measureTextureDraw(draw, tile.level) <= (renderer.options.imageryPixelError || 1.25)
+        const preserve = !(currentCamera && draw.imageryCapacityCoarsened && tile.level >= draw.texture.level) &&
+          renderer.measureTextureDraw(draw, tile.level) > (renderer.options.imageryPixelError || 1.25) * 0.8
+        if ((!exact || preserve) && !coarseReady) {
+          for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
+            visit(descendantTextureTile(tile, 1, row, column))
+          }
+          return
         }
-        return
       }
-      const transform = textureCellTransform(source, tile)
       result.push(Object.assign({}, draw, {
         texture: tile, sourceTexture: source,
-        imageryCellScale: transform.scale,
-        imageryCellOffsetX: transform.offsetX,
-        imageryCellOffsetY: transform.offsetY,
+        imageryCellScale: t.scale,
+        imageryCellOffsetX: t.offsetX,
+        imageryCellOffsetY: t.offsetY,
         imageryClipCell: tile.level > source.level
       }))
     }
