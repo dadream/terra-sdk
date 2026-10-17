@@ -25,6 +25,7 @@ async function main() {
     await require('./imagery_input_contract')(abi,descriptor)
     await require('./imagery_output_contract')(abi,descriptor)
     await require('./measurement_refinement_contract')(abi,descriptor)
+    await require('./local_imagery_preparation_contract')(abi.module,abi.manifest)
     abi.resetImagery()
     const square = [[0, 0], [1, 0], [1, 1], [0, 1]]
     const triangle = [[0, 0], [1, 0], [0, 1]]

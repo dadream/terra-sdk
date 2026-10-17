@@ -7,6 +7,8 @@
   data flow, and extraction constraints.
 - `BUILD_SYSTEM.md`: canonical Docker/CMake commands and artifact contract.
 - `BASELINE_STATUS.md`: supported build surface and baseline evidence.
+- `WORKSTATION_TEST_STORAGE.md`: data-disk test outputs, persistent workspace
+  mount, local Web service prerequisite and remaining old-copy cleanup.
 - `REPOSITORY_SCOPE.md`: repository ownership and generated path contract.
 - `RATMAN_BASE_SDK_READINESS.md`: base-module dependency audit.
 - `SDK_MINIPROGRAM_ROADMAP.md`: staged SDK and mini-program delivery plan.

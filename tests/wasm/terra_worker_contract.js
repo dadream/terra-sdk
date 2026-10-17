@@ -222,7 +222,7 @@ async function main() {
     assert.strictEqual(superseded.superseded, true, 'Obsolete camera work was not superseded')
     assert.strictEqual(frames.copiedBytes, copied, 'Imagery continuation copied unchanged terrain')
     assert.strictEqual(independent.additions, undefined, 'Imagery continuation produced a terrain candidate')
-    await assert.rejects(client.planImagery(packet.frame.sequence-1, imagery), /Stale Worker imagery/)
+    await assert.rejects(client.planImagery(packet.frame.sequence-1, imagery), /Stale imagery frame/)
     const resource = frames.resources.values().next().value
     const cells = [
       { key: 'left', sourceUv: true, bounds: { minimumU: 0, maximumU: 0.5, minimumV: 0, maximumV: 1 } },

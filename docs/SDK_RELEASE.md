@@ -11,6 +11,33 @@ as the verified product site. A bounded live Tianditu/terrain roam met both
 endpoint errors and released its viewer, Worker and tracked resources. Server49
 was used only as the existing data upstream; no remote deployment was performed.
 
+## Shared imagery preparation (2026-10-17)
+
+`adapters/wasm/imagery_preparation.js` now owns the bounded projection,
+native imagery planning, UV fitting and candidate job lifetime previously
+embedded in the Worker host. The Worker delegates to this implementation.
+Local Wasm can execute it with direct input/reference/output ledger credit;
+Worker execution retains the existing remote credit exchange. Candidate
+publication transfers the same unfinished job to the displayed surface.
+The ABI43 and Worker40 contracts, error targets and capacities are unchanged.
+
+A real-Wasm local contract verifies refusal under insufficient credit, release
+of refused work, complete coverage before final precision, continuation after
+publication and zero remaining owned credit after destruction. This tests the
+shared engine, not full Direct-Wasm runtime admission. Direct-Wasm still needs
+private prepared-surface ownership, joint candidate acceptance and displayed
+continuation wired into its runtime; its existing immediate mesh commit remains.
+
+The full19-step baseline and SDK release gate pass; the release reused that
+completed native build via `SDK_RELEASE_SKIP_BUILD=1`. Compilation has no
+warnings, and the Intel Vulkan Web report contains294 passing checks. Ordinary
+and fault-network flight/oblique/roam have zero sampled blank frames; test-owned
+requests and timers return to zero. These are functional regression results,
+not evidence of an oblique latency improvement or completion of P0–P4.
+Evidence is under `viewer_verify_output/shared_imagery_20261017/`, now on the
+data disk through the original workspace mount. Old-copy cleanup is separately
+pending as described in `WORKSTATION_TEST_STORAGE.md`.
+
 ## Reference-calibrated default capacities (2026-10-17)
 
 Viewer defaults now use a 16 MiB selected-terrain quota and a 168 MiB shared
