@@ -1,0 +1,69 @@
+# Workstation test output storage
+
+On 2026-10-17 the active worktree's test outputs were copied to
+`/mnt/1t/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output`.
+The existing `viewer_verify_output/` workspace path is a persistent bind mount
+of that directory. Existing tests and the local Web service therefore write
+to the data disk without changing their output arguments. A plain external
+symlink was not used because Docker commands that mount only this workspace
+would not have its external target available.
+
+The `/etc/fstab` bind entry depends on `/mnt/1t`. The user service
+`terra-sdk-web-local.service` checks the mount before building the site.
+Before running tests, verify:
+
+```bash
+mountpoint -q viewer_verify_output
+findmnt -T viewer_verify_output
+df -h viewer_verify_output /
+```
+
+The data volume uses NTFS with uid/gid1000 and umask022. File contents and
+modification times were copied; original POSIX modes and ownership are retained
+in the migration audit, not represented by the destination filesystem.
+New tests requiring POSIX-specific filesystem semantics need a suitable scratch
+filesystem; their reports and captures should still go to this output directory.
+
+## Verified cutover
+
+- Copied 46,601 regular files, 20,021,703,833 bytes, plus directories.
+- A full `rsync -rnc --delete` comparison reported zero content differences.
+- The source remained unchanged through verification and service shutdown.
+- A Docker container read the migrated Wasm/Chrome files and wrote a probe
+  through the original workspace path; the same probe appeared on the data disk.
+- The local service restarted on18766. Browser, Worker and Wasm asset hashes
+  were unchanged. A bounded Wasm HTTP download matched the expected hash.
+- The HTTP client and probe container exited; the manual service remains active.
+- No service or application was deployed to server49.
+
+Evidence is under
+`viewer_verify_output/workstation_storage_migration_checkpoint_20261017/`.
+It includes the original metadata, empty checksum difference log, configuration
+backups, cutover script and a checkpoint of uncommitted SDK work.
+
+## Old-copy cleanup still pending
+
+The old directory was renamed to
+`viewer_verify_output.before-migration-20261017/` before mounting the destination.
+Cleanup began only after the destination, Docker and local service passed their
+checks. At09:52, system disk available space had increased from approximately
+6.5GiB to22.7GiB. The remainder contained3,558 files /2,998,765,423 bytes.
+
+The cleanup owner (host PID2096372 at that time) was in uninterruptible sleep
+inside `unlinkat -> ext4_evict_inode -> folio_wait_bit_common`. Kernel logs also
+showed a `kswapd0` exception in `free_buffer_head` at09:29. This is an observed
+host kernel problem; the destination verification and service checks passed.
+Cleanup has not completed and must not be reported as complete.
+
+Do not launch a competing deletion while the original owner remains active.
+Rebooting the workstation requires the user's explicit approval because it
+interrupts other applications. After a restart, verify the mount, destination,
+and service, confirm that the original cleanup process is gone, then remove
+only this remaining old-copy directory and record the final disk space.
+The partial old copy is not a rollback source and must never overwrite the
+verified destination.
+
+This is a workstation storage/configuration change. SDK compilation gates are
+not applicable to the storage documentation. The affected local service was
+restarted and verified as described above; subsequent SDK code changes retain
+their ordinary build, release, commit and local deployment requirements.

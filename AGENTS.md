@@ -81,3 +81,14 @@ not a hard release constraint. Measure and report core package size; exceeding
 the reference is advisory and must not fail verification. Prefer correctness
 and maintainability over custom compression or architectural changes made only
 to meet this reference. Runtime CPU/GPU resource budgets remain independent.
+
+## Workstation Test Output Storage
+
+User instruction recorded on 2026-10-17: store `viewer_verify_output/` on the
+data disk at `/mnt/1t/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output`.
+The original workspace path is a persistent bind mount so host scripts and
+Docker workspace mounts keep using the same path. Verify `mountpoint -q
+viewer_verify_output` before output-producing tests; do not recreate the
+directory on the system disk if the mount is unavailable. The manual Web
+service on port18766 has the same mount prerequisite. See
+`docs/WORKSTATION_TEST_STORAGE.md` for verification and cleanup status.
