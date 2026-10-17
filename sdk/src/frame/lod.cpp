@@ -161,7 +161,10 @@ oriented_box make_box(const core::grid_diamond& diamond,
                       const core::coordinate_transform& transform,
                       double minimum_height = 0.0, double maximum_height = 0.0) {
   const vector3 normal = transform.up_from_uvh(uvh_from_grid(diamond.id()));
-  const vector3 center_point = xyz_from_grid(transform, diamond.id());
+  // The bound encloses the measured elevation interval. Including a sea-level
+  // center here extrudes every elevated patch down to zero, inflating both
+  // visibility and projected error even after its real heights are available.
+  const vector3 center_point = xyz_from_grid(transform, diamond.id(), minimum_height);
   const vector3 p0 = xyz_from_grid(transform, diamond.corner(0U));
   const vector3 p1 = xyz_from_grid(
       transform, valid_fragment(diamond, 0U) ? diamond.corner(1U)
@@ -649,6 +652,7 @@ struct cylindrical_lod_controller::implementation {
   std::size_t scan_remaining = 0U;
   level_map::const_iterator scan_position;
   lod_cut published_cut;
+  std::size_t published_request_frontier_count = 0U;
   bool unpublished_topology = false;
 
   bool configured() const {
@@ -685,6 +689,7 @@ struct cylindrical_lod_controller::implementation {
     scan_level = 0U;
     scan_remaining = 0U;
     published_cut = lod_cut();
+    published_request_frontier_count = 0U;
     unpublished_topology = false;
   }
 
@@ -749,8 +754,7 @@ struct cylindrical_lod_controller::implementation {
     const candidate refine_key = make_candidate(patch, evaluated_threshold);
     desired_refinements.erase(refine_key);
     ready_refinements.erase(refine_key);
-    ready_coarsenings.erase(
-        make_candidate(patch, evaluated_threshold * 0.75F));
+    ready_coarsenings.erase(make_candidate(patch, evaluated_threshold));
     reclaimable_coarsenings.erase(make_reclaim_candidate(patch));
   }
 
@@ -770,10 +774,14 @@ struct cylindrical_lod_controller::implementation {
     }
     if (!state.leaf && can_coarsen(patch.level, state)) {
       reclaimable_coarsenings.insert(make_reclaim_candidate(patch));
-      if (patch.priority < evaluated_threshold * 0.75F &&
+      // Selection has one requested error, like the desktop CBDAM cut. A
+      // parent already meeting it must not retain optional finer children
+      // forever after zooming out. Persistent queues, dependency protection
+      // and bounded publication remain responsible for incremental updates;
+      // the renderer owns the old surface until replacement is presented.
+      if (patch.priority < evaluated_threshold &&
           protected_priority({patch.level, patch.id}) == 0.0F) {
-        ready_coarsenings.insert(
-            make_candidate(patch, evaluated_threshold * 0.75F));
+        ready_coarsenings.insert(make_candidate(patch, evaluated_threshold));
       }
     }
   }
@@ -1109,6 +1117,12 @@ struct cylindrical_lod_controller::implementation {
     const auto goal = evaluated_patches.find(request);
     if (goal == evaluated_patches.end()) return false;
     const float maximum_loss = goal->second.priority * 0.75F;
+    const auto affordable_error = [&](float error) {
+      // Returning to a parent that meets the target cannot introduce a
+      // competing refinement. Keep the separate exchange hysteresis for
+      // capacity-driven swaps that lose precision.
+      return error <= evaluated_threshold || error < maximum_loss;
+    };
     auto it = reclaim_cursor_valid && reclaim_goal == request
         ? reclaimable_coarsenings.upper_bound(reclaim_after) : reclaimable_coarsenings.begin();
     while (it != reclaimable_coarsenings.end()) {
@@ -1118,9 +1132,9 @@ struct cylindrical_lod_controller::implementation {
       const auto found = evaluated_patches.find({victim.level, victim.id});
       if (found == evaluated_patches.end()) continue;
       // Heap order is increasing own error; unfinished requests can only raise
-      // that loss. Hysteresis prevents swapping similar detail back and forth.
-      if (!(found->second.priority < maximum_loss)) break;
-      if (!(protected_priority({victim.level, victim.id}) < maximum_loss)) continue;
+      // that loss. Required refinement dependencies remain protected.
+      if (!affordable_error(found->second.priority)) break;
+      if (!affordable_error(protected_priority({victim.level, victim.id}))) continue;
       if (victim.level + 1U >= active_level && victim.level + 1U <= request.first) {
         const auto child = levels[victim.level + 1U].find(path[victim.level + 1U]);
         if (child != levels[victim.level + 1U].end()) {
@@ -1537,7 +1551,9 @@ struct cylindrical_lod_controller::implementation {
       cut.node_count = node_count;
       return cut;
     };
-    if (!resources_changed && !capacity_changed && published_cut.change_count == 0U &&
+    if (!resources_changed && !capacity_changed &&
+        published_request_frontier_count == budget.maximum_request_frontier_count &&
+        published_cut.change_count == 0U &&
         !published_cut.budget_exhausted &&
         !scanning_priorities && dirty_nodes.empty()) {
       // A settled or I/O-blocked cut is stable until camera, data or admission
@@ -1639,8 +1655,8 @@ struct cylindrical_lod_controller::implementation {
     }
     published_cut = make_cut(camera, resources, indexed_resources,
                              changes == 0U, changes,
-                             std::max<std::size_t>(1U,
-                                 budget.maximum_change_count));
+                             budget.maximum_request_frontier_count);
+    published_request_frontier_count = budget.maximum_request_frontier_count;
     unpublished_topology = false;
     published_cut.priority_update_count = priority_updates;
     published_cut.requested_threshold = requested_threshold;

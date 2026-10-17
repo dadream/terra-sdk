@@ -15,7 +15,10 @@ async function publish(send, message) {
   for (let i = 0; i < 10000; ++i) {
     const result = await send({type: 'materialize', residentTextureIds: [], sequence: selected.sequence, planId: selected.nativePlan.id,
       maximumNativeBytes: selected.nativePlan.additionalBytes})
-    if (!result.pending) return result
+    if (!result.pending) {
+      result.updateState = (await send({type:'commit-mesh', planId:selected.nativePlan.id})).updateState
+      return result
+    }
   }
   throw new Error('Mesh fixture did not finish its production slices')
 }
@@ -66,11 +69,17 @@ async function main() {
   await require('./worker_turn_test')()
   await require('./partition_plan_batch_contract')()
   await require('./imagery_settlement_test')()
+  await require('./candidate_projection_continuation_test')()
+  await require('./candidate_group_reselection_test')()
+  await require('./stage_credit_test')()
   await require('./imagery_measurement_demand_test')()
   await require('./imagery_rebuild_demand_test')()
   await require('./imagery_priced_demand_test')()
   await require('./imagery_input_scheduling_test')()
+  await require('./imagery_policy_rebase_test')()
+  await require('./imagery_admission_continuation_test')()
   await require('./imagery_credit_turn_test')()
+  require('./imagery_reference_batch_test')()
   await require('./mesh_production_scheduling_test')()
   await require('./mesh_preparation_scheduling_test')()
   // These scheduling fixtures deliberately need exact, resumable work. An
@@ -159,7 +168,7 @@ async function main() {
     throw new Error('Worker fixture planning did not finish')
   }
   await assert.rejects(send({type: 'initialize', protocol: 'terra.worker.v22'}), /protocol mismatch/)
-  await send({ type: 'initialize', protocol: 'terra.worker.v39' })
+  await send({ type: 'initialize', protocol: 'terra.worker.v40' })
   // Tests inject a ready ABI; production initializes this from loadManifest.
   await send({type: 'call', recordCreditBytes: 0, method: 'loadManifest', args: [{radius: 6378000}]})
   scope.onmessage({ data: { type: 'view', revision: 1 } })
@@ -273,7 +282,7 @@ async function main() {
   await assert.rejects(handle(host, {type: 'initialize', protocol: 'terra.worker.v4'}), /protocol mismatch/)
   await assert.rejects(handle(host, {type: 'initialize', protocol: 'terra.worker.v10'}), /protocol mismatch/)
   assert.strictEqual(host.abi, null, 'Protocol mismatch allocated a native owner')
-  await handle(host, { type: 'initialize', protocol: 'terra.worker.v39' })
+  await handle(host, { type: 'initialize', protocol: 'terra.worker.v40' })
   await handle(host, {type: 'call', recordCreditBytes: 0, method: 'loadManifest', args: [{radius: 6378000}]})
   await handle(host, Object.assign({ type: 'step', threshold: 1, budget: {}, residentIds: [], imagery }, view))
   await planHost(Object.assign({type: 'imagery', sequence: 1, imagery}, view))
@@ -388,7 +397,7 @@ async function main() {
       flags: 0, firstIndex: 0, indexCount: 3, origin: [0,0,0],
       textureNode: {level: 1, root: Math.floor(i/2), row: 0, column: i}, texture: {level: 2, matrix: 2, row: 0, column: i}}))
   })})
-  await handle(streaming, {type: 'initialize', protocol: 'terra.worker.v39'})
+  await handle(streaming, {type: 'initialize', protocol: 'terra.worker.v40'})
   await handle(streaming, {type: 'call', recordCreditBytes: 0, method: 'loadManifest', args: [{radius: 6378000}]})
   await handle(streaming, Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
   const realClock = Date.now
@@ -397,7 +406,8 @@ async function main() {
     Date.now = () => ++now
     for (let i = 0; i < 30; ++i) {
       preview = await handle(streaming, Object.assign({type: 'imagery', sequence: 1,
-        imagery: Object.assign({}, imagery, {maximumTextures: 3})}, view))
+        imagery: Object.assign({}, imagery, {maximumTextures: 3,
+          descriptor: Object.assign({}, imagery.descriptor, {maximum_level: 0, tile_size: 1})})}, view))
       if (preview.imageryPlan && preview.imageryPlan.quality.measurementPending) break
     }
     assert(preview.continuation, 'Measured regions waited for the whole view before publishing demand')
@@ -405,6 +415,8 @@ async function main() {
     assert(preview.imageryPlan.draws.length > 0)
     assert(preview.imageryPlan.draws.every(draw => !draw.imageryClipCell &&
       draw.texture.level <= draw.sourceTexture.level), 'Measurement preview required new terrain partitions')
+    assert(preview.imageryPlan.draws.every(draw => draw.texture.level === 0),
+      'Measurement preview requested imagery beyond the source maximum level')
     assert(new Set(preview.imageryPlan.draws.map(draw => JSON.stringify(draw.texture))).size <= 3)
   } finally { Date.now = realClock; streaming.clearPlanning() }
   let cutRevision = 1, retiredGenerator = false, retiredModel
@@ -416,7 +428,7 @@ async function main() {
       [Object.assign(target(1),{flags:1}),target(cutRevision)],
     planImageryAsync:async draws=>({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
-  await handle(retiring, {type:'initialize', protocol:'terra.worker.v39'})
+  await handle(retiring, {type:'initialize', protocol:'terra.worker.v40'})
   await handle(retiring, {type:'call',recordCreditBytes: 0, method: 'loadManifest',args:[{radius:6378000}]})
   await handle(retiring, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   retiredModel=retiring.frames.resources.get(1).model
@@ -469,7 +481,7 @@ async function main() {
       return {draws, levels: new Set(), quality: {planningComplete: nativeContinuations.length >= 3}}
     }
   })})
-  await handle(refining, {type: 'initialize', protocol: 'terra.worker.v39'})
+  await handle(refining, {type: 'initialize', protocol: 'terra.worker.v40'})
   await handle(refining, {type: 'call', recordCreditBytes: 0, method: 'loadManifest', args: [{radius: 6378000}]})
   await handle(refining, Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
   let refined
@@ -491,7 +503,7 @@ async function main() {
     getUpdateState: () => ({modelRevision:1}),
     planImageryAsync: async draws => ({draws,levels:new Set(),quality:{planningComplete:true}})
   })})
-  await handle(zoom, {type:'initialize', protocol:'terra.worker.v39'})
+  await handle(zoom, {type:'initialize', protocol:'terra.worker.v40'})
   await handle(zoom, {type:'call',recordCreditBytes: 0, method: 'loadManifest',args:[{radius:6378000}]})
   zoom.manifest = {radius:6371000}
   await handle(zoom, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
@@ -537,7 +549,8 @@ async function main() {
     await handle(zoom, request(2,1e8,0.00001))
     assert(coarseVisits>0 && coarseVisits<50, 'The coarse fixture must have unfinished exact work')
     assert(!zoom.frames.resources.has(1))
-    assert(zoom.imageryJob.result.resources.has(1) && zoom.measurementJob.modelRevision===1,
+    assert(zoom.imageryJob.result.resources.has(1) && zoom.measurementJob.meshIdentity==='1' &&
+      zoom.imageryJob.result.updateState.modelRevision===1,
       'Coarsening chased replacement models and reset its persistent measurement batch')
     let finished
     for (let i=0;i<100;++i) {
@@ -576,11 +589,18 @@ async function main() {
       meetsTarget: !genuineLimit && (!(budgetLimit || levelLimit) || exactVisits>=2)}})
   })})
   let exactVisits = 0, budgetLimit = false, levelLimit = false, genuineLimit = false, unchanged, preciseVisits = 0
-  await handle(economical, {type:'initialize', protocol:'terra.worker.v39'})
+  await handle(economical, {type:'initialize', protocol:'terra.worker.v40'})
   await handle(economical, {type:'call',recordCreditBytes: 0, method: 'loadManifest',args:[{radius:6378000}]})
   await handle(economical, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   economical.imageryScale = 1
-  const coarseRequest = revision => Object.assign({},view,{type:'imagery',sequence:1,imagery,
+  const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+  const policy = Object.create(TerraWebGlRenderer.prototype)
+  let planningChanges = 0
+  Object.assign(policy, {mode:'texture',current:{},cameraVersion:1,interactionActive:true,
+    options:{onImageryPlanningChange:() => {++planningChanges}},
+    textures:{targetCapacity:() => 64},sourceUvScale:() => 1,requestRender(){}})
+  const coarseRequest = revision => Object.assign({},view,{type:'imagery',sequence:1,
+    imagery:{...imagery,refineBounds:policy.imageryPlanningOptions().refineBounds},
     viewRevision:revision,camera:{distance:1e8*revision},
     snapshot:{projectionView:new Float64Array([0.00001/revision,0,0,0,0,0.00001/revision,0,0,0,0,1,0,0,0,0,1]),
       cameraPosition:[0,0,1e8]}})
@@ -609,15 +629,18 @@ async function main() {
     assert.strictEqual(exactVisits,0,'SSE-safe upper bounds rescanned oversampled triangles')
     assert.strictEqual(preciseVisits,1,'An infinite near-plane bound skipped exact clipping')
     assert.strictEqual(safe.imageryPlan.quality.refinableMeasurementCount,3)
-    const economicalSafe=await finish({...coarseRequest(1),imagery:{...imagery,refineBounds:true}})
+    policy.setInteractionActive(false)
+    assert.strictEqual(planningChanges,1,'Stopping interaction did not schedule final demand measurement')
+    const economicalSafe=await finish(coarseRequest(1))
     assert(economicalSafe.imageryPlan.quality.meetsTarget && exactVisits>0,
-      'Shared pressure did not tighten an already passing imagery plan')
+      'A stationary passing cut depended on memory pressure to normalize its demand')
     assert.strictEqual(economicalSafe.imageryPlan.quality.refinableMeasurementCount,0)
     assert.strictEqual(preciseVisits,2,'Shared pressure did not tighten the remaining shallow bound exactly once')
     const tightenedVisits=exactVisits
     await finish({...coarseRequest(1),imagery:{...imagery,refineBounds:true}})
     assert.strictEqual(exactVisits,tightenedVisits,'Repeated pressure rescanned tightened measurements')
     assert.strictEqual(preciseVisits,2)
+    policy.setInteractionActive(true)
     exactVisits=0
     budgetLimit=true
     const fitted=await finish(coarseRequest(2))
@@ -650,7 +673,7 @@ async function main() {
     planImageryAsync:async draws=>({draws,levels:new Set(),
       quality:{planningComplete:++backgroundRounds>=40, meetsTarget:backgroundRounds>=40}})
   })})
-  await handle(autonomous, {type:'initialize', protocol:'terra.worker.v39'})
+  await handle(autonomous, {type:'initialize', protocol:'terra.worker.v40'})
   await handle(autonomous, {type:'call',recordCreditBytes: 0, method: 'loadManifest',args:[{radius:6378000}]})
   await handle(autonomous, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   autonomous.yieldWork=async()=>{++yields;return !queued || autonomous.imageryJob.coarsening}
@@ -730,7 +753,7 @@ async function main() {
   install(streamScope, {abi: streamAbi})
   const client = new TerrainWorkerClient(streamWorker, {})
   try {
-    await client.send({type: 'initialize', protocol: 'terra.worker.v39'})
+    await client.send({type: 'initialize', protocol: 'terra.worker.v40'})
     await client.send({type: 'call',recordCreditBytes: 0, method: 'loadManifest',args: [{radius:6378000}]})
     await publish(message => client.send(message), Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
     const request = Object.assign({type: 'imagery', sequence: 1, imagery, stream: true}, view)
@@ -783,6 +806,9 @@ async function main() {
       const rebased=await client.send(request,[],()=>client.cancelImagery(imagery,nextImagery))
       assert(rebased.superseded && projectionStarts===1 && projectionAborts===0,
         'Visibility stream cancellation discarded suspended projection work')
+      const suspended=await client.send({...request,imagery:nextImagery},[],()=>client.suspendImagery())
+      assert(suspended.superseded && projectionStarts===1 && projectionAborts===0,
+        'Candidate preparation discarded the suspended projection iterator')
       const paused=await client.send({...request,imagery:nextImagery},[],()=>client.cancelImagery())
       assert(paused.superseded && projectionStarts===1 && projectionAborts===1,
         'Pause did not release the retained projection iterator')

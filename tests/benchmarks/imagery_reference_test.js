@@ -8,7 +8,7 @@ try {
   const fov=0.5233333333333334,radius=6378000,sample={id:'global',level:null,rangeMeters:4*radius}
   const input={schema:'terra.vertical-scale-benchmark.v1',configuration:{datasetId:'globe',radiusMeters:radius,
     fovRadians:fov,viewport:{physicalWidth:960,physicalHeight:519,devicePixelRatio:1},
-    terrainPixelError:1.25,imageryPixelError:0.2,initialBudgets:{textureCacheBytes:48*1048576},
+    terrainPixelError:1.25,imageryPixelError:0.2,initialBudgets:{maximumTerrainMeshBytes:8*1048576,textureCacheBytes:48*1048576},
     source:{kind:'global-geodetic',matrix_level_offset:1,maximum_level:17,minimum_level:0,
       tile_size:256,level_zero_columns:2,level_zero_rows:1,bounds:[[-180,-90],[180,90]]}},
     target:{longitudeDegrees:116.5623,latitudeDegrees:40.74863,heightMeters:508.131826},samples:[sample],
@@ -20,11 +20,19 @@ try {
   assert.strictEqual(result.status,0,result.stderr+result.stdout)
   const terrainFile=path.join(terrainDirectory,'report.json'), terrain=JSON.parse(fs.readFileSync(terrainFile)), runs=[]
   for(let i=0;i<2;++i) {
+    // These quotas are comparison inputs only; no image storage is allocated.
+    // The 0.2px fixture intentionally demands more than the Web's 48MiB default.
+    terrain.configuration.initialBudgets.textureCacheBytes=i===0?Number.MAX_SAFE_INTEGER:1
+    fs.writeFileSync(terrainFile,JSON.stringify(terrain))
     const output=path.join(temporary,'imagery-'+i)
     result=run('benchmark_imagery_reference.js',['--report',terrainFile,'--output',output])
-    assert.strictEqual(result.status,0,result.stderr+result.stdout)
     const report=JSON.parse(fs.readFileSync(path.join(output,'report.json'))), row=report.samples[0]
+    assert.strictEqual(result.status,0,result.stderr+result.stdout+JSON.stringify({
+      error:report.error,target:report.allImageryTargetsMet,preference:row?.initialTextureShare}))
     assert(report.allImageryTargetsMet && report.cleanup.childProcessesClosed && report.networkRequests===0)
+    assert.strictEqual(report.allReferenceImagesFitInitialPreference,i===0)
+    assert.strictEqual(row.initialTextureShare.fitsReference,i===0)
+    assert.strictEqual(row.initialTextureShare.shortfallBytes,i===0?0:row.imageBytesWithRoots-1)
     assert(row.targetMet && row.cameraVerified && row.cleanup.nativeContextDestroyed && row.sourceImages.length>0)
     assert(row.quality.measuredMaxPixelError<=0.2*1.001)
     assert(row.partitionPayloadBytes.sourceUv>0 && row.partitionPayloadBytes.clippedUv>=row.partitionPayloadBytes.sourceUv,
@@ -36,6 +44,15 @@ try {
     runs.push(row)
   }
   for(const key of ['sourceImages','internalNodes','partitionPayloadBytes']) assert.deepStrictEqual(runs[0][key],runs[1][key])
+  delete terrain.configuration.initialBudgets.textureCacheBytes
+  fs.writeFileSync(terrainFile,JSON.stringify(terrain))
+  const unknown=path.join(temporary,'unknown-capacity')
+  result=run('benchmark_imagery_reference.js',['--report',terrainFile,'--output',unknown])
+  assert.strictEqual(result.status,0,result.stderr+result.stdout)
+  const unknownReport=JSON.parse(fs.readFileSync(path.join(unknown,'report.json')))
+  assert.strictEqual(unknownReport.allReferenceImagesFitInitialPreference,null)
+  assert.strictEqual(unknownReport.samples[0].initialTextureShare.fitsReference,null)
+  assert.deepStrictEqual(unknownReport.samples[0].sourceImages,runs[0].sourceImages)
   // Check the public orientation contract with both angles nonzero. Comparing
   // two native runs would preserve a shared sign error in their camera setup.
   // Coarse geometry keeps this orientation test within the checked-in roots;

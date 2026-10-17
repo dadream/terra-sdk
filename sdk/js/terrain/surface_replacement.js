@@ -30,6 +30,17 @@ function selectReplacementGroups(proof, selected) {
     group.before.map(id => ({before: [id], after: [id]})))}
 }
 
+function changedReplacementGroups(proof, beforeDraws, afterDraws) {
+  const before = new Map(beforeDraws.map(draw => [draw.resourceId, draw]))
+  const after = new Map(afterDraws.map(draw => [draw.resourceId, draw]))
+  const vertices = (ids, map) => ids.reduce((sum, id) => sum + map.get(id).vertexCount, 0)
+  return proof.groups.map((group, index) => ({group, index,
+    cost:vertices(group.after, after), oldCost:vertices(group.before, before)}))
+    .filter(({group}) => group.before.length !== group.after.length ||
+      group.after.some(id => !group.before.includes(id)))
+    .sort((a,b) => Number(b.cost < b.oldCost) - Number(a.cost < a.oldCost) || a.cost - b.cost || a.index - b.index)
+}
+
 function bindReplacementPlan(proof, before, after) {
   if (!proof || !Array.isArray(proof.groups)) return null
   const maps = [before, after].map(surface => new Map(surface.draws
@@ -50,4 +61,4 @@ function bindReplacementPlan(proof, before, after) {
   return maps.every((map, i) => map.size === seen[i].size) ? result : null
 }
 
-module.exports = {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups, bindReplacementPlan}
+module.exports = {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups, changedReplacementGroups, bindReplacementPlan}

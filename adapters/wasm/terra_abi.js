@@ -1,5 +1,5 @@
 const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
-const {runHeightWork} = require('../../sdk/js/terrain/height_work')
+const {runHeightWork, runHeightSlice} = require('../../sdk/js/terrain/height_work')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const { invariant } = require('../../sdk/js/core/terra_globe_common')
@@ -238,7 +238,7 @@ class TerraAbi {
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
       replacement: ['terra_sizeof_replacement_member_v1', 12]
     }
-    const functions = ['terra_imagery_output_payload_bytes', 'terra_imagery_output_work_bytes', 'terra_reclaim_imagery_references', 'terra_imagery_reference_payload_bytes', 'terra_imagery_reference_work_bytes', 'terra_stage_imagery_input', 'terra_append_imagery_surface', 'terra_append_imagery_regions', 'terra_append_imagery_hull', 'terra_commit_imagery_input', 'terra_cancel_imagery_input', 'terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_imagery_input_payload_bytes', 'terra_imagery_input_work_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
+    const functions = ['terra_imagery_output_payload_bytes', 'terra_imagery_output_work_bytes', 'terra_reclaim_imagery_references', 'terra_imagery_reference_payload_bytes', 'terra_imagery_reference_work_bytes', 'terra_stage_imagery_input', 'terra_append_imagery_surface', 'terra_append_retained_imagery_surface', 'terra_append_imagery_regions', 'terra_append_imagery_hull', 'terra_commit_imagery_input', 'terra_cancel_imagery_input', 'terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_imagery_input_payload_bytes', 'terra_imagery_input_work_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
       'terra_step_mesh_frame', 'terra_commit_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
       'terra_trim_mesh_cache', 'terra_select_mesh_groups', 'terra_reuse_mesh_replacement', 'terra_update_step', 'terra_advance_terrain', 'terra_get_update_state',
       'terra_get_mesh_resources', 'terra_get_mesh_position_view',
@@ -339,12 +339,17 @@ class TerraAbi {
 
   heightSlice(bytes, produce) {
     invariant(this.context, 'Native height producer is destroyed')
-    requireStatus(this.module.call('terra_set_height_work_limit', this.context, bytes, 1), 'terra_set_height_work_limit')
-    try { return produce() }
-    catch (error) {
-      if (error.status !== 10) throw error
-      return {heightPending: true, heightWorkBytes: this.module.call('terra_height_work_bytes', this.context),
-        requests: this.getRequests()}
+    try {
+      const result = runHeightSlice(bytes, credit => {
+        requireStatus(this.module.call('terra_set_height_work_limit', this.context, credit, 1), 'terra_set_height_work_limit')
+        try { return produce() }
+        catch (error) {
+          if (error.status !== 10) throw error
+          return {heightPending:true, heightWorkBytes:this.module.call('terra_height_work_bytes', this.context)}
+        }
+      }, () => this.heightPayloadBytes())
+      if (result && result.heightPending) result.requests = this.getRequests()
+      return result
     } finally {
       if (this.context) this.module.call('terra_set_height_work_limit', this.context, 0, 1)
     }
@@ -673,9 +678,14 @@ class TerraAbi {
   }
 
   replacementWorkBytes(plan, beforeIds) {
-    const bytes = this.module.call(BOUNDARY.bytes, this.context, plan.id, beforeIds.length)
-    invariant(bytes > 0, 'Boundary capacity unavailable')
-    return bytes
+    const pointer = this.alloc(Math.max(4, beforeIds.length * 4))
+    try {
+      const view = this.module.refreshMemory().dataView
+      beforeIds.forEach((id, i) => view.setUint32(pointer + i * 4, id, true))
+      const bytes = this.module.call(BOUNDARY.bytes, this.context, plan.id, pointer, beforeIds.length)
+      invariant(bytes > 0, 'Boundary capacity unavailable')
+      return bytes
+    } finally {this.free(pointer)}
   }
 
   createReplacementTask(plan, beforeIds, maximumBytes) {

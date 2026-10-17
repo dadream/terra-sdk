@@ -44,7 +44,8 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
   }
   const receipts = new MeshReceipts(frames, () => abi, error => {throw error})
   const budget = {maximumChangeCount: 32, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0}
-  const read = () => worker ? abi.step(0.005, budget, frames) : frames.read(abi, 0.005, budget)
+  let candidateImagery
+  const read = () => worker ? abi.step(0.005, budget, frames, candidateImagery) : frames.read(abi, 0.005, budget)
   const present = async packet => {
     if (gpuOutputs) {
       for (const draw of packet.draws) {
@@ -128,6 +129,50 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       assert.strictEqual(restored.draws.length, 4)
       assert.strictEqual(boundaryRuns, scansBeforeAtomic, 'An admitted refinement sampled boundaries')
       await verifyProof(restored); await present(restored)
+      if (worker && !gpuOutputs) {
+        // Refuse after materialization AND real core imagery evaluation. Flat
+        // terrain has two independent seam groups; mountain edges form one.
+        // The former can publish one group from the same transferred arrays,
+        // while the latter must retain its complete old surface.
+        candidateImagery = {descriptor:{kind:'planar-tms',matrix_level_offset:0,
+          minimum_level:0,maximum_level:0,tile_size:256,level_zero_columns:1,level_zero_rows:1,
+          bounds:[[0,0],[1025,1025]]},targetPixelError:1.25,maximumTextures:16,
+        maximumDraws:32,devicePixelRatio:1,terrainBound:false}
+        const copies = new Map()
+        let evaluations = 0
+        frames.evaluateCandidate = async (packet, forecast) => {
+          ++evaluations
+          assert.strictEqual(frames.presented,restored)
+          assert.strictEqual(frames.candidate,null)
+          assert(forecast.candidateReady && forecast.imageryPlan.quality.coverageGuaranteed)
+          assert(forecast.imageryPlan.draws.every(draw=>packet.draws.some(mesh=>mesh.resourceId===draw.resourceId)))
+          if (evaluations===1) {
+            packet.additions.forEach(resource=>copies.set(resource.resourceId,resource.positions))
+            return null
+          }
+          assert(flat && packet.draws.length===3,'Late selection split an indivisible native seam group')
+          packet.additions.forEach(resource=>assert.strictEqual(resource.positions,copies.get(resource.resourceId),
+            'Late native selection retransferred an existing mesh array'))
+          const credit=frames.ledger.reserve('fixture-joint-output',0)
+          return {credit,valid:()=>true,release:()=>credit.release()}
+        }
+        await abi.setPlanarLevel(0)
+        if (flat) {
+          const mixed = await read()
+          assert.strictEqual(mixed.updateState.pendingMeshGroups,1)
+          assert.strictEqual(mixed.frame.decisionsComplete,false)
+          await verifyProof(mixed); await present(mixed)
+        } else {
+          await assert.rejects(read,error=>error.status===9)
+          assert.strictEqual(frames.presented,restored)
+          assert.strictEqual(frames.candidate,null)
+        }
+        assert.strictEqual(evaluations,flat?2:1)
+        frames.evaluateCandidate=null;candidateImagery=undefined
+        await present(await read())
+        await abi.setPlanarLevel(1)
+        await present(await read())
+      }
       // A renderer's production window can request local progress even when
       // the entire target fits. Use the real Native boundary proof and receipts.
       frames.prepareOutputs = () => ({

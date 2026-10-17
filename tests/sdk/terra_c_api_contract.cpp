@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -117,6 +118,87 @@ terra_viewport_v1 default_viewport() {
   return viewport;
 }
 
+void verify_paused_height_frontier(const std::vector<std::uint8_t>& root_record,
+                                   const std::vector<std::uint8_t>& detail_record) {
+  std::unique_ptr<terra_context, decltype(&terra_destroy)> owner(terra_create(), terra_destroy);
+  auto* context = owner.get();
+  require(context != nullptr, "height frontier context creation failed");
+  auto manifest = globe_manifest();
+  auto viewport = default_viewport();
+  require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK, "height frontier manifest");
+  require_status(terra_set_viewport(context, &viewport), TERRA_STATUS_OK, "height frontier viewport");
+  terra_update_budget_v2 budget{};
+  budget.struct_size = sizeof(budget);
+  budget.api_version = TERRA_UPDATE_API_VERSION;
+  budget.maximum_priority_update_count = 65536U;
+  terra_update_state_v2 progress{};
+  progress.struct_size = sizeof(progress);
+  const auto advance = [&]() {
+    require_status(terra_advance_terrain(context, 0.0025F, &budget, &progress), TERRA_STATUS_OK,
+                   "advance height frontier");
+  };
+  advance();
+  std::size_t count = 0U;
+  require_status(terra_get_requests(context, nullptr, 0U, &count), TERRA_STATUS_BUFFER_TOO_SMALL,
+                 "height frontier requests");
+  std::vector<terra_request_v1> requests(count);
+  require_status(terra_get_requests(context, requests.data(), requests.size(), &count), TERRA_STATUS_OK,
+                 "read height frontier requests");
+  std::size_t roots = 0U, details = 0U;
+  for (const auto& request : requests) {
+    if (request.kind == TERRA_REQUEST_DETAIL && details != 0U) continue;
+    const auto& bytes = request.kind == TERRA_REQUEST_ROOT ? root_record : detail_record;
+    require_status(terra_submit_record(context, request.kind, &request.key, bytes.data(), bytes.size()),
+                   TERRA_STATUS_OK, "height frontier data arrival");
+    if (request.kind == TERRA_REQUEST_ROOT) ++roots; else ++details;
+  }
+  require(roots == 8U && details == 1U, "height frontier fixture lacks roots or refinement input");
+  advance();
+  const auto root_bytes = roots * 65U * 66U * sizeof(std::int32_t);
+  require(progress.topology_change_count == 0U && progress.topology_node_count == roots,
+          "paused height frontier changed topology");
+  require(terra_height_payload_bytes(context) == root_bytes,
+          "zero topology credit produced speculative child heights");
+  require_status(terra_set_height_work_limit(context, 0U, 1U), TERRA_STATUS_OK, "pause height credit");
+  advance();
+  require(progress.height_build_count == 0U && terra_height_payload_bytes(context) == root_bytes,
+          "paused height frontier kept producing payload");
+
+  // Refinement first reconstructs its dependencies; the next model slice can
+  // consume them. Pausing between those slices must make unused children
+  // reclaimable without cancelling the underlying decoded request.
+  budget.maximum_change_count = 32U;
+  require_status(terra_set_height_work_limit(context, 32U * 1024U * 1024U, UINT32_MAX),
+                 TERRA_STATUS_OK, "restore height credit");
+  advance();
+  require(progress.topology_change_count == 0U && terra_height_payload_bytes(context) > root_bytes,
+          "resuming refinement did not build its height dependencies");
+  budget.maximum_change_count = 0U;
+  advance();
+  require_status(terra_trim_height_cache(context, 0U), TERRA_STATUS_OK, "trim paused lookahead heights");
+  require(terra_height_payload_bytes(context) == root_bytes,
+          "paused refinement pinned speculative child heights");
+  advance();
+  require(progress.height_build_count == 0U && terra_height_payload_bytes(context) == root_bytes,
+          "paused refinement regenerated reclaimed speculative heights");
+  budget.maximum_change_count = 32U;
+  advance();
+  require(terra_height_payload_bytes(context) > root_bytes, "resume did not reuse retained detail input");
+  advance();
+  require(progress.topology_change_count > 0U && progress.topology_node_count > roots,
+          "height lookahead pause prevented later topology refinement");
+  const auto selected_nodes = progress.topology_node_count;
+  budget.maximum_change_count = 0U;
+  advance();
+  require_status(terra_trim_height_cache(context, 0U), TERRA_STATUS_OK, "trim with selected descendants");
+  const auto selected_bytes = terra_height_payload_bytes(context);
+  require(selected_bytes > root_bytes, "paused cache trim removed selected-surface heights");
+  advance();
+  require(progress.topology_node_count == selected_nodes && progress.height_build_count == 0U &&
+              terra_height_payload_bytes(context) == selected_bytes,
+          "paused selected surface lost its required height dependencies");
+}
+
 template <typename value_t, typename reader_t>
 void verify_readback(const terra_context* context, reader_t read,
                      terra_status null_context_status = TERRA_STATUS_INVALID_ARGUMENT) {
@@ -192,7 +274,7 @@ void verify_imagery_readback(terra_context* context) {
   surface.struct_size = sizeof(surface); surface.region_count = 1U;
   terra_imagery_region_v3 region{};
   region.maximum_u = region.maximum_v = 1.0; region.pixels_per_uv = 16384.0;
-  require_status(terra_plan_imagery(context, session, &options, &surface, 1U, &region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 0U)),
+  require_status(terra_plan_imagery(context, session, &options, &surface, 1U, &region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 1U, 0U)),
                  TERRA_STATUS_OK, "plan large imagery readback fixture");
   require(terra_imagery_payload_bytes(context) > empty_session_bytes, "imagery tree/output capacity is unowned");
   test_allocations::allocations = 0U;
@@ -228,7 +310,7 @@ void verify_imagery_readback(terra_context* context) {
   std::vector<terra_imagery_region_v3> many(16384U, region);
   surface.region_count = many.size();
   const auto prior_input = terra_imagery_input_payload_bytes(context);
-  const auto input_quote = terra_imagery_input_work_bytes(1U, many.size(), 0U);
+  const auto input_quote = terra_imagery_input_work_bytes(1U, 1U, many.size(), 0U);
   terra_imagery_quality_v4 retained{}; retained.struct_size = sizeof(retained);
   require_status(terra_get_imagery_quality(context, session, &retained), TERRA_STATUS_OK, "retain input refusal output");
   test_allocations::largest_allocation = 0U;
@@ -244,18 +326,19 @@ void verify_imagery_readback(terra_context* context) {
   require(retained.draw_revision == after_refusal.draw_revision, "input refusal changed published cut");
   const terra_imagery_surface_v3 repeated[] = {surface, surface};
   require_status(terra_begin_imagery(context, session, &options, repeated, 2U,
-      many.data(), many.size(), nullptr, 0U, terra_imagery_input_work_bytes(2U, many.size(), 0U)),
+      many.data(), many.size(), nullptr, 0U, terra_imagery_input_work_bytes(2U, 2U, many.size(), 0U)),
       TERRA_STATUS_RESOURCE_LIMIT, "price repeated input ranges independently");
-  require(terra_imagery_input_work_bytes(UINT32_MAX, UINT32_MAX, UINT32_MAX) == UINT32_MAX,
+  require(terra_imagery_input_work_bytes(UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX) == UINT32_MAX,
           "input quote wrapped integer capacity");
-  require_status(terra_stage_imagery_input(context, session, &options, 1U, many.size(), 0U, input_quote - 1U, 1U),
+  require_status(terra_stage_imagery_input(context, session, &options, 1U, 1U, many.size(), 0U, input_quote - 1U, 1U),
       TERRA_STATUS_RESOURCE_LIMIT, "reject underfunded input stage before history reset");
   require(terra_imagery_input_payload_bytes(context) == prior_input, "stage refusal changed residency");
   for (bool cancel : {true, false}) {
-    require_status(terra_stage_imagery_input(context, session, &options, 1U, many.size(), 0U, input_quote, 0U),
+    require_status(terra_stage_imagery_input(context, session, &options, 1U, 1U, many.size(), 0U, input_quote, 0U),
         TERRA_STATUS_OK, "stage bounded imagery conversion");
     require_status(terra_append_imagery_surface(context, session, &surface), TERRA_STATUS_OK, "append declared surface");
-    require(terra_imagery_input_payload_bytes(context) == prior_input + input_quote,
+    const auto staged_arrays = terra_imagery_input_work_bytes(1U, 0U, many.size(), 0U);
+    require(terra_imagery_input_payload_bytes(context) == prior_input + staged_arrays,
         "staged arrays did not retain old/new ownership");
     require_status(terra_commit_imagery_input(context, session, 1U), TERRA_STATUS_INVALID_STATE, "reject incomplete stage");
     require_status(terra_append_imagery_regions(context, session, many.data(), 257U),
@@ -292,7 +375,7 @@ void verify_imagery_readback(terra_context* context) {
           "immutable imagery output has no ABI identity");
   auto next_surface = surface; next_surface.region_count = 1U;
   auto next_region = region; next_region.pixels_per_uv = 512.0;
-  require_status(terra_plan_imagery(context, candidate, &options, &next_surface, 1U, &next_region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 0U)),
+  require_status(terra_plan_imagery(context, candidate, &options, &next_surface, 1U, &next_region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 1U, 0U)),
       TERRA_STATUS_OK, "plan isolated candidate");
   require_status(terra_accept_imagery(context, candidate, nullptr, 0U, 42U), TERRA_STATUS_OK, "accept isolated candidate");
   require_status(terra_reset_imagery(context, candidate), TERRA_STATUS_OK, "reset isolated candidate");
@@ -319,9 +402,53 @@ void verify_imagery_readback(terra_context* context) {
   require(complete && !(quality.limit_flags & 96U) && quality.maximum_pixel_error == 0.25,
           "deferred initialization borrowed changed caller input or failed to finish");
   require(quality.draw_revision > held.draw_revision, "new cut retained the empty output revision");
+  const auto retained_bytes = terra_imagery_input_payload_bytes(context);
+  const auto member_quote = terra_imagery_input_work_bytes(1U, 0U, 0U, 0U);
+  require(member_quote < 1024U && terra_imagery_input_work_bytes(1U, 2U, 0U, 0U) == UINT32_MAX,
+      "retained member quote copied payload or accepted impossible input counts");
+  for (bool cancel : {true, false}) {
+    require_status(terra_stage_imagery_input(context, session, &options, 1U, 0U, 0U, 0U, member_quote - 1U, 0U),
+        TERRA_STATUS_RESOURCE_LIMIT, "reject underfunded retained membership");
+    require_status(terra_stage_imagery_input(context, session, &options, 1U, 0U, 0U, 0U, member_quote, 0U),
+        TERRA_STATUS_OK, "stage retained membership");
+    require_status(terra_append_retained_imagery_surface(context, session, UINT32_MAX, 91U),
+        TERRA_STATUS_NOT_FOUND, "reject missing retained input");
+    require_status(terra_append_imagery_surface(context, session, &surface),
+        TERRA_STATUS_INVALID_ARGUMENT, "retention credit cannot produce new payload");
+    require_status(terra_append_retained_imagery_surface(context, session, surface.draw_index, 91U),
+        TERRA_STATUS_OK, "rebind immutable measurement to a new draw position");
+    require(terra_imagery_input_payload_bytes(context) == retained_bytes + member_quote,
+        "retention copied or double-counted numeric input");
+    if (cancel) {
+      require_status(terra_cancel_imagery_input(context, session), TERRA_STATUS_OK, "cancel input retention");
+      require(terra_imagery_input_payload_bytes(context) == retained_bytes, "retention cancellation released the active input");
+    } else {
+      require_status(terra_commit_imagery_input(context, session, 1U), TERRA_STATUS_OK, "commit retained member");
+      complete = 0U;
+      for (unsigned i = 0U; !complete && i < 4U; ++i)
+        require_status(terra_step_imagery(context, session, 1U, 1U, 0.0, UINT32_MAX, UINT32_MAX, &complete),
+            TERRA_STATUS_OK, "advance retained normalization");
+      require(complete && terra_imagery_input_payload_bytes(context) == retained_bytes,
+          "retained member repeated normalization or allocated another payload");
+      terra_imagery_draw_v3 rebound{}; std::size_t rebound_count = 0U;
+      require_status(terra_get_imagery_draws(context, session, 0U, &rebound, 1U, &rebound_count),
+          TERRA_STATUS_OK, "read rebound imagery draw");
+      require(rebound_count == 1U && rebound.draw_index == 91U, "retained input reused the old draw index");
+    }
+  }
+  const auto repeated_members = terra_imagery_input_work_bytes(65U, 0U, 0U, 0U);
+  require_status(terra_stage_imagery_input(context, session, &options, 65U, 0U, 0U, 0U, repeated_members, 0U),
+      TERRA_STATUS_OK, "stage repeated retained members");
+  for (std::uint32_t i = 0U; i < 64U; ++i)
+    require_status(terra_append_retained_imagery_surface(context, session, 91U, i),
+        TERRA_STATUS_OK, "retain within total region shape");
+  require_status(terra_append_retained_imagery_surface(context, session, 91U, 64U),
+      TERRA_STATUS_INVALID_ARGUMENT, "retained members cannot exceed total region shape");
+  require_status(terra_cancel_imagery_input(context, session), TERRA_STATUS_OK, "cancel repeated members");
+  require(terra_imagery_input_payload_bytes(context) == retained_bytes, "rejected shape retained staged membership");
   const auto completed_revision = quality.draw_revision;
   require_status(terra_reset_imagery(context, session), TERRA_STATUS_OK, "reset output identity");
-  require_status(terra_plan_imagery(context, session, &options, &next_surface, 1U, &region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 0U)),
+  require_status(terra_plan_imagery(context, session, &options, &next_surface, 1U, &region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 1U, 0U)),
       TERRA_STATUS_OK, "replace reset output");
   require_status(terra_get_imagery_quality(context, session, &quality), TERRA_STATUS_OK, "read reset identity");
   require(quality.draw_revision > completed_revision, "reset reused a published output revision");
@@ -541,6 +668,7 @@ int main(int argc, char** argv) {
 
     const std::vector<std::uint8_t> root_record = read_binary(argv[1]);
     const std::vector<std::uint8_t> detail0_record = read_binary(argv[2]);
+    verify_paused_height_frontier(root_record, detail0_record);
     verify_rejected_record(context, *root0, detail0_record);
     verify_rejected_record(context, *root0_detail, root_record);
     // A tiny valid header advertises a 1024x1024 array, while this dataset
@@ -938,6 +1066,8 @@ int main(int argc, char** argv) {
       require(++turns <= planned.size() && terra_mesh_payload_bytes(coverage_context) <= expected_native_bytes,
               "bounded mesh generation failed to advance or exceeded its credit");
       if (!production_complete) {
+        require_status(terra_begin_mesh_replacement(coverage_context, plan.plan_id, nullptr, 0U, UINT32_MAX),
+            TERRA_STATUS_INVALID_ARGUMENT, "partial production cannot begin boundary work");
         require_status(terra_commit_mesh_frame(coverage_context, plan.plan_id),
             TERRA_STATUS_INVALID_STATE, "partial production cannot publish");
         terra_frame_v1 held{}; held.struct_size = sizeof(held);
@@ -968,6 +1098,25 @@ int main(int argc, char** argv) {
     require(staged_frame.sequence + 1U == prepared_sequence, "completed production published without acceptance");
     require_status(terra_get_prepared_mesh_positions(coverage_context, plan.plan_id, sample_id,
         0U, 1U, sentinel), TERRA_STATUS_OK, "completed candidate remains inspectable");
+    const auto late_boundary_bytes = terra_mesh_replacement_work_bytes(coverage_context, plan.plan_id, nullptr, 0U);
+    require(late_boundary_bytes > 0U, "completed candidate has no boundary quote");
+    require_status(terra_begin_mesh_replacement(coverage_context, plan.plan_id, nullptr, 0U, late_boundary_bytes - 1U),
+        TERRA_STATUS_CAPACITY_PENDING, "late boundary work requires scratch credit");
+    require_status(terra_begin_mesh_replacement(coverage_context, plan.plan_id, nullptr, 0U, late_boundary_bytes),
+        TERRA_STATUS_OK, "begin boundary work on generated unpublished terrain");
+    require_status(terra_commit_mesh_frame(coverage_context, plan.plan_id),
+        TERRA_STATUS_INVALID_STATE, "active late boundary work cannot publish");
+    std::uint32_t boundary_complete = 0U;
+    std::size_t boundary_turns = 0U;
+    do {
+      require_status(terra_step_mesh_replacement(coverage_context, plan.plan_id, 512U, &boundary_complete),
+          TERRA_STATUS_OK, "continue late boundary proof");
+      require(++boundary_turns < 10000U, "late boundary work did not finish");
+    } while (!boundary_complete);
+    require_status(terra_end_mesh_replacement(coverage_context, plan.plan_id),
+        TERRA_STATUS_OK, "finish late boundary proof");
+    require(terra_mesh_payload_bytes(coverage_context) == expected_native_bytes,
+        "late boundary planning regenerated completed mesh payload");
     require_status(terra_commit_mesh_frame(coverage_context, plan.plan_id), TERRA_STATUS_OK, "accept prepared candidate");
     require_status(terra_commit_mesh_frame(coverage_context, plan.plan_id), TERRA_STATUS_INVALID_STATE, "reject duplicate acceptance");
     require_status(terra_get_prepared_mesh_uv(coverage_context, plan.plan_id, planned.front().resource_id,

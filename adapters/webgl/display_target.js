@@ -5,6 +5,7 @@ class DisplayTarget {
     this.renderer = renderer
     this.gl = renderer.gl
     this.retired = new Set()
+    this.refunds = new Map()
     const gl = this.gl
     this.samples = gl.getParameter(gl.SAMPLES)
     this.supported = gl.getParameter(gl.DEPTH_BITS) === 24 && gl.getParameter(gl.STENCIL_BITS) === 8 &&
@@ -34,6 +35,10 @@ class DisplayTarget {
       this.image = gl.getUniformLocation(this.program, 'image')
     } catch (error) { this.destroy(); throw error }
     finally { shaders.forEach(shader => gl.deleteShader(shader)) }
+    this.unregister = renderer.resourceLedger.reclamation.register({
+      revision: () => this.pending || this.current || this.retired.values().next().value || null,
+      reclaim: () => this.reclaim()
+    })
   }
 
   valid(value = this.current) {
@@ -54,7 +59,43 @@ class DisplayTarget {
       gl.deleteRenderbuffer(value.color); gl.deleteRenderbuffer(value.depth)
       gl.deleteTexture(value.texture)
     }
-    value.lease.release()
+    this.refund(value.lease)
+  }
+
+  refund(lease) {
+    const bytes = lease.bytes
+    lease.release()
+    const receipt = this.refunds.get(lease)
+    if (receipt) { this.refunds.delete(lease); receipt.resolve(bytes) }
+  }
+
+  retire() {
+    if (this.current) { const value = this.current; this.current = null; this.release(value) }
+    // Retained samples accelerate queries, but are not their visibility proof.
+    // The observer can continue from a normal draw using the default target.
+    this.renderer.surfaceCommands.clear()
+    this.renderer.requestRender()
+  }
+
+  reclaim() {
+    const values = Array.from(this.retired)
+    if (this.current) values.push(this.current)
+    if (this.pending) { this.pending.cancelled = true; values.push(this.pending) }
+    if (!values.length) return 0
+    const receipts = values.map(value => {
+      const lease = value.lease
+      if (!this.refunds.has(lease)) {
+        let resolve
+        const promise = new Promise(done => { resolve = done })
+        this.refunds.set(lease, {promise, resolve})
+      }
+      return this.refunds.get(lease).promise
+    })
+    this.retire()
+    // Existing submission receipts own both allocation cancellation and busy
+    // samples. Never refund queued storage, or introduce a private GPU fence.
+    this.renderer.requestResources()
+    return Promise.all(receipts).then(bytes => bytes.reduce((sum, value) => sum + value, 0))
   }
 
   prepare(needed) {
@@ -66,7 +107,7 @@ class DisplayTarget {
       if (this.current) { this.release(this.current); this.current = null }
       return
     }
-    if (!this.supported || this.pending || this.valid()) return
+    if (!this.supported || this.destroyed || this.pending || this.valid()) return
     const r = this.renderer, gl = this.gl, width = r.canvas.width, height = r.canvas.height
     const key = width + ':' + height
     if (this.current) { this.release(this.current); this.current = null }
@@ -76,6 +117,12 @@ class DisplayTarget {
     // The browser-owned default framebuffer is not counted as refundable credit.
     const planeBytes = width * height * 4, sampledBytes = planeBytes * Math.max(1, this.samples)
     const bytes = sampledBytes * 2 + planeBytes
+    // This optional cache must not evict required terrain/images or compete
+    // with a producer waiting for actual reclamation receipts.
+    if (r.resourceLedger.reclamation.pending) return
+    if (r.resourceLedger.maximumBytes && r.resourceLedger.bytes + bytes > r.resourceLedger.maximumBytes) {
+      this.blocked = r.resourceLedger.availabilityRevision; return
+    }
     if (r.uploadBatch && !r.uploadBatch.budget.fits(bytes, 5)) { r.requestResources(); return }
     const lease = r.resourceLedger.reserve('display-target', bytes)
     if (!lease) { this.blocked = r.resourceLedger.availabilityRevision; return }
@@ -84,7 +131,7 @@ class DisplayTarget {
     const submission = r.uploadBatch
     const cancel = () => {
       this.pending = null
-      if (!pending.allocated || r.contextLost || this.drained || submission && submission.completed) lease.release()
+      if (!pending.allocated || r.contextLost || this.drained || submission && submission.completed) this.refund(lease)
       else {
         // A failed fence is not a completion receipt. GL has deleted the batch's
         // handles, but its queued storage stays charged until the next receipt.
@@ -122,9 +169,11 @@ class DisplayTarget {
         }
       }, value => {
         this.pending = false
-        if (this.destroyed || !this.needed || !this.valid(value)) { lease.release(); return false }
+        if (this.destroyed || pending.cancelled || !this.needed || !this.valid(value)) { this.refund(lease); return false }
         lease.mark('resident')
         this.current = value
+        lease.reclaimable = () => this.current === value && !value.busy
+        lease.reclaim = () => this.retire()
         r.surfaceCommands.clear()
       }, cancel)
     } catch (error) {
@@ -198,6 +247,7 @@ class DisplayTarget {
 
   destroy(lost = false) {
     this.destroyed = true
+    if (this.unregister) { this.unregister(); this.unregister = null }
     // Explicit synchronous teardown is the only blocking drain. Normal redraw,
     // resize and queries use the renderer's existing asynchronous receipt lane.
     const values = Array.from(this.retired)

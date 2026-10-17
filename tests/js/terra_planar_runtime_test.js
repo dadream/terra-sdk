@@ -110,6 +110,8 @@ class FakeAbi {
 
 class FakeRenderer {
   reserveImageryDemand() { return true }
+  beginCandidateForecast() {}
+  admitCandidate(packet) { return this.reserveMeshOutputs(packet, 0) }
   prepareMeshOutputs() { return null }
   reserveMeshOutputs(packet, bytes) {
     const credit = this.options.resourceLedger.reserve('mesh-transfer', bytes)

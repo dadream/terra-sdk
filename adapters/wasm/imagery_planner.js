@@ -89,22 +89,29 @@ class ImageryPlanner {
     }
     const adapter = new ImageryAdapter(descriptor)
     const surfaces = []
-    let regionCount = 0, hullCount = 0
+    const previous = this.signature === signature && !value.resetHistory && this.input && this.input.members
+    let newSurfaces = 0, regionCount = 0, hullCount = 0, totalRegions = 0, totalHull = 0
     for (let index = 0; index < draws.length; ++index) {
       const draw = draws[index]
       const m = measureDraw(draw)
       if (m.visible) {
         const regions = m.regions || [{ uv: m.bounds, pixelsPerUv: m.pixelsPerUv }]
         const hull = m.hull || []
-        surfaces.push({draw, index, regions, hull})
-        regionCount += regions.length; hullCount += hull.length
+        const source = JSON.stringify(draw.textureNode)
+        // Measurements are immutable snapshots. Projection/refinement changes
+        // produce a new object; a global cut revision or reordering does not.
+        const old = previous && Number.isSafeInteger(draw.resourceId) && previous.get(draw.resourceId)
+        const retained = old && old.measurement === m && old.source === source ? old : null
+        surfaces.push({draw, index, regions, hull, source, measurement:m, retained})
+        totalRegions += regions.length; totalHull += hull.length
+        if (!retained) { ++newSurfaces; regionCount += regions.length; hullCount += hull.length }
       }
       if (value.incremental && (index + 1) % 64 === 0) yield
     }
-    invariant(surfaces.length <= 65536 && regionCount <= 1048576 && hullCount <= 393216,
+    invariant(surfaces.length <= 65536 && totalRegions <= 1048576 && totalHull <= 393216,
       'Imagery input exceeds the native shape limits')
-    const nativeBytes = this.abi.module.call('terra_imagery_input_work_bytes', surfaces.length, regionCount, hullCount) >>> 0
-    const surfaceBytes = surfaces.length ? 48 : 0
+    const nativeBytes = this.abi.module.call('terra_imagery_input_work_bytes', surfaces.length, newSurfaces, regionCount, hullCount) >>> 0
+    const surfaceBytes = newSurfaces ? 48 : 0
     const regionBytes = Math.min(regionCount, 256) * 168, hullBytes = Math.min(hullCount, 256) * 16
     const workBytes = nativeBytes + 52 + surfaceBytes + regionBytes + hullBytes
     invariant(nativeBytes !== 0xffffffff && Number.isSafeInteger(workBytes), 'Invalid imagery input quote')
@@ -137,11 +144,16 @@ class ImageryPlanner {
       view.setUint32(optionPointer + 40, descriptor.maximum_level, true)
       view.setUint32(optionPointer + 44, 0, true)
       staged = true
-      this.call('terra_stage_imagery_input', optionPointer, surfaces.length, regionCount, hullCount,
+      this.call('terra_stage_imagery_input', optionPointer, surfaces.length, newSurfaces, regionCount, hullCount,
         nativeBytes, this.signature !== signature || value.resetHistory ? 1 : 0)
       let copied = 0
       for (let i = 0; i < surfaces.length; ++i) {
         const surface = surfaces[i], tile = surface.draw.textureNode, offset = surfacePointer
+        if (surface.retained) {
+          this.call('terra_append_retained_imagery_surface', surface.retained.index, surface.index)
+          if (value.incremental && (i + 1) % 64 === 0) yield
+          continue
+        }
         view = this.abi.module.refreshMemory().dataView
         view.setUint32(offset, 48, true); view.setUint32(offset + 4, surface.index, true)
         view.setUint32(offset + 8, tile.level, true); view.setInt32(offset + 12, tile.root, true)
@@ -188,7 +200,8 @@ class ImageryPlanner {
       this.adapter = adapter
       this.output = null
       this.sourceDrawCount = surfaces.length
-      this.input = {draws: draws.slice(), options: value}
+      this.input = {draws: draws.slice(), options: value, members: new Map(surfaces.map(surface =>
+        [surface.draw.resourceId, {index:surface.index, source:surface.source, measurement:surface.measurement}]))}
     } finally {
       if (staged && !this.closed && this.abi.context)
         this.abi.module.call('terra_cancel_imagery_input', this.abi.context, this.id)
@@ -221,8 +234,7 @@ class ImageryPlanner {
         let outputCredit
         try {
           if (outputNeeded) outputCredit = yield* this.outputCredit(outputNeeded, options)
-          this.call('terra_step_imagery', 16, 64, options.incremental ? 4 : 0,
-            credit ? credit.bytes : 0, outputCredit ? outputCredit.bytes : 0, pointer)
+          this.stepPlan(pointer, options, credit, outputCredit)
         } finally { if (credit) credit.release(); if (outputCredit) outputCredit.release() }
         const done = this.abi.module.refreshMemory().dataView.getUint32(pointer, true)
         const waiting = (this.abi.module.call('terra_imagery_reference_work_bytes', this.abi.context, this.id) >>> 0) ||
@@ -234,6 +246,27 @@ class ImageryPlanner {
       }
       return yield* this.readPlanSteps(draws, options)
     } finally { this.abi.free(pointer) }
+  }
+
+  stepPlan(pointer, options, credit, outputCredit) {
+    const started = Date.now()
+    // Reuse one funded reference slice across small priority/topology steps.
+    // No yield or other planner may intervene while its retained delta is
+    // measured. Native still funds the whole new buffer during each reserve.
+    // A decrease may already refund resident ownership through observe(); it
+    // cannot replenish this grant. Debit each positive step delta separately.
+    let remaining = credit ? credit.bytes : 0
+    for (let step = 0; step < 8; ++step) {
+      const before = this.abi.imageryReferencePayloadBytes()
+      this.call('terra_step_imagery', 16, 64, options.incremental ? Math.max(1, 4 - (Date.now() - started)) : 0,
+        remaining, outputCredit ? outputCredit.bytes : 0, pointer)
+      remaining -= Math.max(0, this.abi.imageryReferencePayloadBytes() - before)
+      invariant(remaining >= 0, 'Imagery references exceeded their credit')
+      if (!credit || this.abi.module.refreshMemory().dataView.getUint32(pointer, true) ||
+          (this.abi.module.call('terra_imagery_output_work_bytes', this.abi.context, this.id) >>> 0) ||
+          (this.abi.module.call('terra_imagery_reference_work_bytes', this.abi.context, this.id) >>> 0) > remaining ||
+          options.incremental && Date.now() - started >= 4) break
+    }
   }
 
   readPlan(draws, value) {

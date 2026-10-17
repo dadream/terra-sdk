@@ -1,9 +1,8 @@
-// Future imagery destinations constrain speculative terrain growth, not the
-// quality target or an admitted publication. A complete affordable quote is
-// admitted before reopening topology; image producers consume its owned credit.
+// A current, complete image group must own its continuation before reopening
+// bounded terrain lookahead. The candidate separately prices its new geometry,
+// UV and image outputs; the full final target is not simultaneous production.
 class TerrainDemand {
-  constructor(ledger) {
-    this.ledger = ledger
+  constructor() {
     this.blocked = false
     this.reason = null
     this.pauses = this.resumptions = 0
@@ -34,7 +33,10 @@ class TerrainDemand {
     if (expected && (!demand || !(demand.sequence >= expected.sequence))) {
       if (this.reason !== 'capacity') this.reason = 'planning'
     }
-    else if (demand) this.reason = this.ledger.canReserve(demand.bytes, [], demand.keep) && (!admit || admit(demand))
+    // Admission owns the concrete group's credit. Requiring the entire future
+    // viewport as additional room would block rolling replacements even when
+    // the final target fits and old display receipts can fund subsequent groups.
+    else if (demand) this.reason = admit(demand)
       ? null : demand.refinable ? 'measurement' : 'capacity'
     else if (!expected && this.reason === 'planning') this.reason = null
     this.blocked = this.reason !== null

@@ -116,7 +116,7 @@ module.exports = async function () {
   await runtime.refreshImagery()
   assert.strictEqual(attempts,3,'A new camera could not replace a refused input')
   const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
-  runtime.terrainCapacity = new TerrainCapacity(900,100,ledger)
+  runtime.terrainCapacity = new TerrainCapacity(900,100)
   runtime.meshFrames.presented.draws = [{resourceId:1, textureResourceId:1,
     positionFloatCount:100, textureFloatCount:50}]
   runtime.renderer.terrainRefinementDemand = () => ({refinable:true})

@@ -66,6 +66,7 @@ fi
 
 if should_run "${RUN_VERTICAL_SCALE_CONTRACT}"; then
   run_step node tests/benchmarks/vertical_scale_test.js
+  run_step node tests/benchmarks/vertical_capacity_test.js
 fi
 
 if should_run "${RUN_BUILD}"; then

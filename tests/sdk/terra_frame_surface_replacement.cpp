@@ -96,7 +96,9 @@ void retained_contract() {
   // could disconnect changed neighbours; collapsing the two identical sides
   // must produce the same complete groups, including the longitude seam.
   for (const bool globe : {false, true}) for (unsigned mask = 0U; mask < 16U; ++mask) {
-    surface_replacement_plan full(8U, 6U, globe), shared(8U, 6U, globe);
+    unsigned retained_count = 0U;
+    for (unsigned i = 0U; i < 4U; ++i) if (mask & (1U<<i)) ++retained_count;
+    surface_replacement_plan full(8U, 6U, globe), shared(8U, 6U, globe, retained_count);
     std::vector<points> old, next;
     for (unsigned i = 0U; i < 4U; ++i) {
       const auto offset = globe && i%2U ? (std::int64_t(4)<<28)-4 : 0;
@@ -123,13 +125,17 @@ void retained_contract() {
   }
   surface_replacement_plan too_small(1U,6U,false);
   expect(!too_small.retain(1U,triangle(0,0,4,0,0,4)) && !too_small.valid());
+  surface_replacement_plan overclaimed(2U,6U,false,1U);
+  expect(overclaimed.add(1U,false,triangle(0,0,4,0,0,4)));
+  expect(!overclaimed.add(2U,true,triangle(0,0,4,0,0,4)) && !overclaimed.valid());
+  expect(surface_replacement_plan::payload_bound(2U,6U,2U) == std::numeric_limits<std::size_t>::max());
 
   using namespace test_allocations;
   std::size_t peaks[2]{}, work[2]{};
   for (const bool shared : {false,true}) {
     live_bytes = peak_bytes = allocations = largest_allocation = 0U; measuring = true;
     {
-      surface_replacement_plan plan(512U,192U,false);
+      surface_replacement_plan plan(512U,192U,false,shared ? 256U : 0U);
       for (std::uint32_t i = 0U; i < 256U; ++i) {
         points boundary;
         for (std::int64_t edge = 0; edge < 3; ++edge) for (std::int64_t t = 0; t < 64; ++t) {
@@ -146,6 +152,9 @@ void retained_contract() {
     }
     measuring = false; peaks[shared] = peak_bytes;
     expect(live_bytes == 0U);
+    const auto credit = surface_replacement_plan::payload_bound(512U,192U,shared ? 256U : 0U);
+    expect(peaks[shared] <= credit);
+    if (shared) expect(credit * 3U < surface_replacement_plan::payload_bound(512U,192U) * 2U);
   }
   std::fprintf(stderr,"retained boundary peak=%zu/%zu operations=%zu/%zu\n",peaks[1],peaks[0],work[1],work[0]);
   expect(peaks[1]*3U <= peaks[0]*2U && work[1]*3U <= work[0]*2U);

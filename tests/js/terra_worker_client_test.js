@@ -63,13 +63,15 @@ async function main() {
     Promise.resolve().then(() => receiver.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, id: message.id, value: message.type === 'step'
       ? {sequence: 7, draws: [], missing: [], nativePlan: {id: 9, residentBytes: 0,
         additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}} : message.type === 'materialize'
-      ? {frame: {sequence: 7}, draws: [], additions: [{resourceId: 1}], indices: new Uint16Array(3)} : true}))
+      ? {frame: {sequence: 7}, draws: [], additions: [{resourceId: 1}], indices: new Uint16Array(3)}
+      : message.type === 'commit-mesh' ? {updateState: {}} : true}))
   }})
   try {
     await assert.rejects(receiver.step(1, {}, new MeshFrames()))
-    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'materialize', 'discard-plan', 'discard'])
+    assert.deepStrictEqual(failedMessages.map(m => m.type), ['step', 'materialize', 'commit-mesh', 'discard-plan', 'discard'])
     assert.strictEqual(failedMessages[2].planId, 9)
-    assert.strictEqual(failedMessages[3].sequence, 7, 'Failed preparation left the producer candidate held')
+    assert.strictEqual(failedMessages[3].planId, 9)
+    assert.strictEqual(failedMessages[4].sequence, 7, 'Failed adoption left the producer candidate held')
     assert.strictEqual(receiver.pending.size, 0)
   } finally { receiver.destroy() }
   // After complete destinations are refused, boundary scratch is admitted
@@ -97,8 +99,9 @@ async function main() {
             missing: outcome === 'copy-capacity' ? [1] : [], boundaryBytes: 128, requests: [],
             nativePlan: {id: 1, residentBytes: 0, additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 100}}
           : message.type === 'replacement' ? {groups: []}
-          : message.type === 'materialize' ? {frame: {sequence: 1}, updateState: {}, draws: [],
-            additions: [], textureAdditions: [], indices: new Uint16Array([0,1,2])} : true}))
+          : message.type === 'materialize' ? {frame: {sequence: 1}, draws: [],
+            additions: [], textureAdditions: [], indices: new Uint16Array([0,1,2])}
+          : message.type === 'commit-mesh' ? {updateState: {}} : true}))
     }}
     workerClient = new TerrainWorkerClient(worker)
     try {
@@ -108,6 +111,7 @@ async function main() {
           error.capacityRevision === frames.ledger.availabilityRevision : undefined)
       assert.strictEqual(frames.ledger.bytes, 0, 'Finished boundary work leaked credit')
       assert.strictEqual(events.includes('materialize'), outcome === 'success')
+      assert.strictEqual(events.includes('commit-mesh'), outcome === 'success')
       assert.strictEqual(events.includes('replacement'), outcome !== 'capacity' && outcome !== 'success')
       if (outcome === 'destroy') assert(terminated)
     } finally {workerClient.destroy(); frames.clear()}

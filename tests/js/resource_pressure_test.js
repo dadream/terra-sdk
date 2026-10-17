@@ -6,6 +6,37 @@ const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {TextureStore} = require('../../adapters/webgl/texture_store')
 const tick = async () => {for(let i=0;i<12;++i)await Promise.resolve()}
 
+async function verifyUnfundedScheduledPressure() {
+  const {ProducedTextureStore} = require('../../adapters/webgl/produced_texture_store')
+  const {RequestScheduler} = require('../../sdk/js/core/terra_globe_common')
+  const ledger = new ResourceLedger(100), held = ledger.reserve('display',100)
+  const store = Object.create(ProducedTextureStore.prototype), observed = []
+  Object.assign(store,{generation:1,inputJobs:0,admissionBlocked:new Set(),
+    cache:new ResourceCache({ledger}),scheduler:new RequestScheduler(2),
+    failed:new Map(),desired:new Map([['leaf',{}]]),currentRoots:new Set(['leaf']),
+    inputBlocked:new Set(),preparationWaiting:new Set(),groupCapacityBlocked:new Set(),
+    targetDesired:new Map([['leaf',{}]]),gpuReady:()=>false,
+    renderer:{cameraVersion:1,plannedCameraVersion:1,
+      current:{frame:{sequence:1},imageryPlan:{quality:{planningComplete:true}}},
+      options:{onResourcePressure() {observed.push(store.scheduler.active.size);return true}}},
+    reserveRequest() {
+      this.capacityPressure={generation:1,camera:1,sequence:1,ownedBytes:100,shortfallBytes:20,keys:['leaf']}
+      this.scheduleTerrainPressure()
+      return null
+    },
+    requestAsset() {assert.fail('An unfunded request started network I/O')}
+  })
+  try {
+    store.schedule('leaf',{},1)
+    assert.strictEqual(store.scheduler.active.size,1)
+    await tick()
+    assert.deepStrictEqual(observed,[1],
+      'A rejected admission occupied a scheduler slot and suppressed its own capacity recovery')
+    assert.strictEqual(store.scheduler.active.size,0)
+    assert.strictEqual(ledger.bytes,100,'Recovery notification refunded the live display')
+  } finally {store.scheduler.clear();held.release()}
+}
+
 async function verifyImageryPressureFeedback() {
   const {ProducedTextureStore} = require('../../adapters/webgl/produced_texture_store')
   const ledger = new ResourceLedger(100), held = ledger.reserve('display', 100)
@@ -20,7 +51,10 @@ async function verifyImageryPressureFeedback() {
   store.capacityPressure = pressure(); store.inputJobs = 1
   store.scheduleTerrainPressure(); await tick()
   assert.strictEqual(notified.length, 0, 'A funded decoder forced terrain coarsening')
-  store.inputJobs = 0; store.renderer.cameraVersion = 2
+  store.inputJobs = 0; store.cache.reservations.set('funded',{})
+  store.scheduleTerrainPressure(); await tick()
+  assert.strictEqual(notified.length,0,'An owned image destination lost its production continuation')
+  store.cache.reservations.clear(); store.renderer.cameraVersion = 2
   store.scheduleTerrainPressure(); await tick()
   assert.strictEqual(notified.length, 0, 'An obsolete image target forced terrain coarsening')
   store.renderer.cameraVersion = 1; store.renderer.current.frame.sequence = 2
@@ -48,11 +82,111 @@ async function verifyImageryPressureFeedback() {
   store.renderer.options.onResourcePressure = () => true
   store.scheduleTerrainPressure(); await tick()
   assert.strictEqual(store.capacityPressure, null, 'Completed recovery did not consume its refusal')
+  // A display-only fence does not own image production. Repeated redraws
+  // cannot suppress a current capacity refusal indefinitely. Actual uploads,
+  // including a batch queued behind that display, still own their continuation.
+  const {SubmissionQueue} = require('../../adapters/webgl/submission_queue')
+  const {GlSubmission} = require('../../adapters/webgl/gl_allocation')
+  const gl = {SYNC_GPU_COMMANDS_COMPLETE:1,TIMEOUT_EXPIRED:2,ALREADY_SIGNALED:3,
+    fenceSync:()=>({}),flush(){},clientWaitSync:()=>2,deleteSync(){}}
+  const submissions = store.renderer.submissions = new SubmissionQueue()
+  Object.defineProperty(store.renderer,'pendingSubmission',{get:()=>submissions.pending})
+  let receipts = 0
+  const display = new GlSubmission(gl); display.hold(()=>{++receipts})
+  submissions.submit(display,true)
+  store.renderer.options.onResourcePressure = value => {notified.push(value.shortfallBytes);return true}
+  store.capacityPressure = pressure()
+  store.scheduleTerrainPressure(); await tick()
+  assert.deepStrictEqual(notified,[25,10,10], 'Display-only fences starved image capacity recovery')
+  assert.strictEqual(receipts,0,'Pressure bypassed the pending display receipt')
+  assert.strictEqual(ledger.bytes,90,'A pending display was refunded to manufacture recovery space')
+  const upload = new GlSubmission(gl); upload.hold(()=>{++receipts})
+  submissions.submit(upload)
+  store.capacityPressure = pressure()
+  store.scheduleTerrainPressure(); await tick()
+  assert.strictEqual(notified.length,3,'Recovery ignored an upload behind the display fence')
+  // Complete the display only: the remaining resource fence must also defer.
+  display.poll=()=>true
+  submissions.poll(()=>{})
+  assert.strictEqual(receipts,1)
+  store.scheduleTerrainPressure(); await tick()
+  assert.strictEqual(notified.length,3,'Recovery ignored the active resource fence')
+  upload.poll=()=>true;submissions.poll(()=>{})
+  store.scheduleTerrainPressure(); await tick()
+  assert.deepStrictEqual(notified,[25,10,10,10],'Actual upload completion did not reopen recovery')
+  assert.strictEqual(receipts,2)
+  assert.strictEqual(ledger.bytes,90)
+  // The same distinction applies to retracting an optional image share. A
+  // spent grant stays owned even after its future planning allowance shrinks.
+  const {ResourceShare} = require('../../sdk/js/resources/resource_share')
+  held.resize(70)
+  const share=store.resourceShare=new ResourceShare(ledger,'image-share',30,60)
+  assert(share.grow(20))
+  const spent=share.fund(funding=>ledger.reserve('image-destination',20,[],[],funding))
+  assert(spent && ledger.bytes===90 && share.workspace.bytes===0)
+  let changed=0
+  store.renderer.options.onImageryPlanningChange=()=>{++changed}
+  store.renderer.requestRender=()=>{}
+  store.applyShareLimit=()=>{}
+  store.targetCapacity=()=>5;store.estimatedTileBytes=10;store.requestedMaximumBytes=50
+  store.renderer.current.imageryPlan.quality.maximumTextureCount=5
+  store.admissionBlocked.add('leaf');store.scheduler.queued=new Map()
+  const drawing=new GlSubmission(gl);submissions.submit(drawing,true)
+  const producing=new GlSubmission(gl);producing.hold(()=>{})
+  submissions.submit(producing)
+  store.capacityPressure={...pressure(),ownedBytes:90,maximumBytes:50}
+  assert.strictEqual(store.resolveCapacityPressure(),false)
+  assert.strictEqual(share.extraBytes,20,'A queued upload lost its planning allowance')
+  drawing.poll=producing.poll=()=>true;submissions.poll(()=>{})
+  const redraw=new GlSubmission(gl);submissions.submit(redraw,true)
+  store.scheduler.queued.set('unfunded',{})
+  assert.strictEqual(store.resolveCapacityPressure(),true,'A redraw starved optional share retraction')
+  assert.strictEqual(changed,1)
+  assert.strictEqual(share.extraBytes,0)
+  assert.strictEqual(ledger.bytes,90,'Share retraction refunded a live image destination')
+  submissions.cancel();spent.release();share.revoke()
   held.release()
 }
 
 async function main() {
+  await verifyUnfundedScheduledPressure()
   await verifyImageryPressureFeedback()
+  // A fully admitted spatial cut can continue terrain before its final imagery
+  // refinement. Mere previews and receipts from another view/source/frame cannot.
+  {
+    const {TerrainDemand} = require('../../sdk/js/terrain/terrain_demand')
+    const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+    for (const invalidation of ['camera', 'source', 'frame']) {
+      const ledger = new ResourceLedger(2000), gate = new TerrainDemand()
+      const plan = {quality: {planningComplete:false, cameraCurrent:true}}
+      const renderer = {resourceLedger:ledger, canvas:{}, options:{}, requestResources(){}, requestRender(){},
+        mode:'texture', cameraVersion:2, plannedCameraVersion:2,
+        current:{frame:{sequence:1}, imageryPlan:plan}}
+      const store = renderer.textures = new TextureStore(renderer, {urlForTile:()=>'', maximumBytes:2000})
+      store.estimatedTileBytes=100;store.minimumWorkspaceBytes=()=>40
+      const quote = () => TerraWebGlRenderer.prototype.terrainRefinementDemand.call(renderer)
+      const reserve = demand => TerraWebGlRenderer.prototype.reserveImageryDemand.call(renderer,demand)
+      try {
+        gate.expect('view',1)
+        assert(gate.update('view',quote(),reserve), 'An unpriced preview authorized topology')
+        const candidate=store.reserveCandidateDemand([{texture:{level:2,matrix:2,row:0,column:0}}])
+        assert.strictEqual(candidate.quote(),null,'A private reservation authorized published topology')
+        TerraWebGlRenderer.prototype.acceptCandidateImagery.call(renderer, renderer.current.frame, plan,
+          {acceptImageryDemand:candidate.accept,imageryDemand:candidate.quote})
+        const admitted=quote()
+        assert(admitted && admitted.admission && admitted.requiredBytes===240)
+        assert.strictEqual(gate.update('view',admitted,reserve),false,
+          'Admitted complete coverage waited for the whole final precision job')
+        assert.strictEqual(plan.quality.planningComplete,false,'Admission forged final precision readiness')
+        if (invalidation==='camera') ++renderer.cameraVersion
+        if (invalidation==='frame') ++renderer.current.frame.sequence
+        if (invalidation==='source') store.setSource(()=>'',[])
+        assert.strictEqual(quote(),null,'An obsolete '+invalidation+' receipt authorized topology')
+        assert.strictEqual(reserve(admitted),false,'An obsolete '+invalidation+' quote acquired credit')
+      } finally {store.destroy()}
+      assert.strictEqual(ledger.bytes,0,'Admission receipt retained resources after teardown')
+    }
+  }
   {
     const {ResourceShare} = require('../../sdk/js/resources/resource_share')
     const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')

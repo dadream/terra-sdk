@@ -7,15 +7,18 @@ const {meshPartitionSource} = require('./mesh_partition_source')
 const {intersectsCell} = require('../../sdk/js/terrain/terra_surface_plan')
 const {geometryRequests} = require('./geometry_cache')
 
-// One terrain publication inherits a fixed spatial imagery cut. Later imagery
-// goals cannot enlarge its prerequisites while its meshes are being produced.
+// A terrain publication inherits a fixed display footprint. A candidate can
+// also fund its planned imagery destinations; unused UV credit survives the
+// terrain receipt until those destinations are produced or the view changes.
 class MeshOutputPlan {
   constructor(renderer, packet, geometryKey) {
     this.renderer = renderer
     this.planId = packet.nativePlan.id
     this.geometryKey = geometryKey
     this.generation = renderer.partitionGeneration
+    this.sourceGeneration = renderer.textures.generation
     this.mode = renderer.mode
+    this.forecast = packet.imageryPlan || null
     this.states = new Map()
     renderer.presentation.cells.forEach(state => {
       // A completed coarsening fade no longer needs its old child footprint.
@@ -29,23 +32,55 @@ class MeshOutputPlan {
     this.reused = new Map()
     this.inherited = new Map()
     this.borrowed = new Map()
+    this.retiringGeometry = renderer.geometry.handoff(
+      renderer.displaySurface ? renderer.displaySurface.current.draws : [], geometryKey)
     const images = new Set()
     this.states.forEach(state => {
       images.add(key(state.a)); images.add(key(state.b))
       for (let tile = parentTextureTile(state.cell); tile; tile = parentTextureTile(tile)) this.branches.add(key(tile))
     })
-    for (const draw of renderer.displaySurface.current.draws) {
+    for (const draw of renderer.displaySurface ? renderer.displaySurface.current.draws : []) {
       if (draw.flags & 1) continue
       const id = geometryKey(draw), geometry = renderer.geometry.get(id)
       if (geometry && geometry.model) this.inherited.set(id, geometry)
     }
-    this.releaseImages = Array.from(images, id => renderer.textures.cache.retain(id)).filter(Boolean)
+    this.releaseImages = []
+    this.heldImages = new Map()
+    images.forEach(id => this.holdImage(id))
   }
 
   valid() {
     const r = this.renderer
     return !this.closed && !r.destroyed && !r.contextLost && !r.paused &&
-      this.mode === r.mode && this.generation === r.partitionGeneration
+      this.mode === r.mode && this.generation === r.partitionGeneration &&
+      this.sourceGeneration === r.textures.generation
+  }
+
+  holdImage(id) {
+    const cache = this.renderer.textures.cache, entry = cache.entries.get(id)
+    if (this.heldImages.has(id)) return this.heldImages.get(id) === entry
+    const release = entry && cache.retain(id)
+    if (!release) return false
+    this.heldImages.set(id, entry); this.releaseImages.push(release)
+    return true
+  }
+
+  hasResidentCoverage(packet) {
+    const r = this.renderer, display = r.displaySurface
+    this.attempt.residentCoverage = false
+    if (!this.valid() || this.forecast || !packet.frame || !packet.frame.coverageComplete ||
+        packet.frame.omittedDrawCount || !display || r.lastSubmittedSurface !== display.current) return false
+    // The inherited footprint covers whole immutable meshes, independent of
+    // the camera. Its UV destinations are already priced/funded by admit().
+    // Pin every blend endpoint and every ready fallback before using that
+    // receipt to publish geometry without a whole-view precision forecast.
+    const images = new Set()
+    this.states.forEach(state => {images.add(key(state.a)); images.add(key(state.b))})
+    this.draws(packet.draws).forEach(draw => images.add(key(draw.imageryTarget)))
+    r.textures.coverageTiles.forEach(tile => images.add(key(tile)))
+    for (const draw of packet.draws) if (draw.flags & 1) images.add(key(r.rootImageryDraw(draw).texture))
+    return this.attempt.residentCoverage = images.size > 0 && Array.from(images).every(id =>
+      r.textures.gpuReady(id) && this.holdImage(id))
   }
 
   productionWindow() {
@@ -139,7 +174,7 @@ class MeshOutputPlan {
     return result
   }
 
-  async admit(packet, producerBytes) {
+  async admit(packet, producerBytes, stage) {
     if (!this.valid()) return null
     const r = this.renderer, rows = new Map()
     const stats = r.meshPreparationStats || (r.meshPreparationStats = {
@@ -151,13 +186,15 @@ class MeshOutputPlan {
       batches: 0, progressSlices: 0, production: this.production, state: 'checking'}
     ++stats.attempts
     this.capacityShortfallBytes = 0
-    const footprint = this.draws(packet.draws)
+    const footprint = this.draws(packet.draws).concat(packet.imageryPlan
+      ? packet.imageryPlan.draws.map(draw => Object.assign({}, draw, {geometryKey:this.geometryKey(draw)})) : [])
     current.inheritedMeshes = new Set(footprint.filter(draw => this.inherited.has(draw.geometryKey)).map(draw => draw.geometryKey)).size
     current.directCoverageCells = footprint.filter(draw => draw.imageryDirectClip).length
     for (const draw of footprint) {
       if (!draw.imageryClipCell || draw.imageryDirectClip) continue
       if (!rows.has(draw.geometryKey)) rows.set(draw.geometryKey, {draw, cells: []})
-      rows.get(draw.geometryKey).cells.push(r.partitionCell(draw))
+      const cells = rows.get(draw.geometryKey).cells, cell = r.partitionCell(draw)
+      if (!cells.some(value => value.key === cell.key)) cells.push(cell)
     }
     this.required = rows
     const requests = geometryRequests(packet.draws, this.geometryKey)
@@ -184,13 +221,20 @@ class MeshOutputPlan {
       current.knownPartitionBytes = bytes
       this.reused = reused
       if (r.partitionReservedBytes + r.partitionCpuBytes + 2 * bytes > r.partitionCapacityBytes) return false
+      const refusal = {}
       const plan = r.geometry.planBatch(requests, producerBytes + 2 * bytes + r.indices.quote(packet),
-        Array.from(reused.values(), item => item.part.allocation).filter(Boolean))
-      if (!plan) return false
+        Array.from(reused.values(), item => item.part.allocation).filter(Boolean),
+        {retiring:this.retiringGeometry, refusal})
+      if (!plan) {
+        current.refusal = refusal
+        this.capacityShortfallBytes = refusal.shortfallBytes || 0
+        return false
+      }
       // Pricing and materialization are sequential stages of the same work.
       // Fund their maximum, not their sum. Unknown UV costs are a lower bound;
       // completed prices grow the owned envelope before more pricing proceeds.
       const needed = Math.max(plan.bytes, scratchBytes)
+      current.requiredBytes = needed
       const growth = Math.max(0, needed - workspace.bytes)
       if (growth) {
         const refusal = {}
@@ -201,7 +245,7 @@ class MeshOutputPlan {
           if (r.options.onImageryPlanningChange) r.options.onImageryPlanningChange()
           credit = r.resourceLedger.reserve(workspace.owner, growth, plan.victims, plan.keep, [], refusal)
         }
-        if (!credit) { this.capacityShortfallBytes = refusal.shortfallBytes || 0; return false }
+        if (!credit) { current.refusal = refusal; this.capacityShortfallBytes = refusal.shortfallBytes || 0; return false }
         this.capacityShortfallBytes = 0
         workspace.accept(credit)
       }
@@ -222,11 +266,27 @@ class MeshOutputPlan {
         invariant(typeof r.options.meshPartitionWorkspaceBytes === 'function', 'Prepared UV workspace quote is required')
         scratchBytes = r.options.meshPartitionWorkspaceBytes(initial)
       }
+      const pricingScratchBytes = scratchBytes
+      scratchBytes = Math.max(scratchBytes, stage ? stage.bytes : 0)
       r.resourceLedger.size(scratchBytes)
       if (!fundKnown()) {
         const pending = r.resourceLedger.reclamation.pending
         if (pending) await pending
         if (!fundKnown()) return refuse()
+      }
+      if (stage && stage.bytes) {
+        // Boundary work precedes GPU destination allocation as well as CPU
+        // mesh production. Its grant shares the ENTIRE transaction peak.
+        const boundary = workspace.take(stage.bytes)
+        invariant(boundary, 'Candidate boundary workspace was not funded')
+        current.state = 'boundary'; current.boundaryBytes = boundary.bytes
+        try { await stage.run(boundary) }
+        finally { boundary.release() }
+        if (!this.valid()) return null
+        scratchBytes = pricingScratchBytes
+        if (!fundKnown()) return refuse()
+        workspace.trim(current.requiredBytes)
+        current.fundedBytes = workspace.bytes
       }
       for (;;) {
         const batch = unpriced()
@@ -320,8 +380,9 @@ class MeshOutputPlan {
     const indexBytes = r.indices.quote(packet)
     const outputs = this.preparationWorkspace.fund(0, funding => r.geometry.reserveBatch(geometryRequests(packet.draws,
       this.geometryKey), producerBytes + 2 * bytes + indexBytes, 'mesh-transfer',
-      Array.from(reused.values(), item => item.part.allocation).filter(Boolean), funding, refusal))
-    if (!outputs) { this.capacityShortfallBytes = refusal.shortfallBytes || 0; return null }
+      Array.from(reused.values(), item => item.part.allocation).filter(Boolean), funding, refusal,
+      {retiring:this.retiringGeometry}))
+    if (!outputs) { this.attempt.refusal = refusal; this.capacityShortfallBytes = refusal.shortfallBytes || 0; return null }
     r.indices.fund(outputs, indexBytes)
     this.capacityShortfallBytes = 0
     if (r.textures.resourceShare) r.textures.resourceShare.pressured = false
@@ -334,8 +395,22 @@ class MeshOutputPlan {
     const valid = outputs.valid, release = outputs.release
     outputs.valid = () => this.valid() && valid() && Array.from(reused.values()).every(item =>
       item.geometry.partitions.get(item.key) === item.part)
+    outputs.hasResidentCoverage = () => outputs.valid() && this.hasResidentCoverage(packet)
     outputs.release = () => { release(); this.release() }
+    if (this.forecast) outputs.presented = () => { release(); this.finishHandoff() }
     return outputs
+  }
+
+  finishHandoff() {
+    if (!this.valid()) { this.release(); return }
+    const r = this.renderer
+    if (r.meshOutputPlan === this) r.meshOutputPlan = null
+    if (r.forecastOutputPlan && r.forecastOutputPlan !== this) r.forecastOutputPlan.release()
+    r.forecastOutputPlan = this
+    this.retiringGeometry.clear()
+    this.releaseImages.splice(0).forEach(release => release())
+    this.heldImages.clear()
+    r.requestRender()
   }
 
   protects(id, cell) { return !this.closed && (this.reused.has(id + ':' + cell) || this.requiredKeys.has(id + ':' + cell) ||
@@ -362,13 +437,16 @@ class MeshOutputPlan {
       this.pool.release()
     }
     this.releaseImages.splice(0).forEach(release => release())
+    this.heldImages.clear()
     this.rows.clear(); this.pending.clear(); this.reused.clear(); this.requiredKeys.clear(); this.inherited.clear(); this.borrowed.clear()
+    this.retiringGeometry.clear()
     if (r.meshOutputPlan === this) {
       r.meshOutputPlan = null
       // The submitted cut can now refine beyond its frozen handoff footprint.
       // A receipt may be the last event when every desired image is resident.
       if (active) r.requestRender()
     }
+    if (r.forecastOutputPlan === this) r.forecastOutputPlan = null
   }
 }
 

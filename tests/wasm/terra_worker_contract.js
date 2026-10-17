@@ -39,7 +39,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v39', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: 'terra.worker.v40', bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./height_credit_contract')(oracle, manifest, false)
     await require('./height_credit_contract')(client, manifest, true)
@@ -61,6 +61,8 @@ async function main() {
     await verifyGroups(client, true, frames.ledger)
     await verifyGroups(oracle, false, undefined, true)
     await verifyGroups(client, true, frames.ledger, true)
+    await require('./candidate_imagery_contract')(client, manifest, fs.readFileSync(path.join(__dirname,
+      '../../testdata/miniprogram/golden/globe_root_0_record.bin')))
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
     assert.strictEqual(client.imageryPayloadBytes(), 0, 'Manifest replacement retained native imagery ownership')
@@ -283,7 +285,9 @@ async function main() {
       rendererFactory: (canvas, options) => {
         renderer = { frames: [], previews: [], capabilities: () => ({}),
           resize() {}, setBudget() {},
-          prepareMeshOutputs() { return null },
+          beginCandidateForecast() {},
+        admitCandidate(packet) { return this.reserveMeshOutputs(packet,0) },
+        prepareMeshOutputs() { return null },
           reserveMeshOutputs(packet, bytes) {
             const credit = options.resourceLedger.reserve('mesh-transfer', bytes)
             return credit && {credit, valid: () => true, release() {}}

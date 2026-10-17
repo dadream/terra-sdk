@@ -169,8 +169,9 @@ struct terra_terrain_work {
 struct terra_imagery_input {
   std::vector<terra::frame::imagery_surface> surfaces;
   terra::frame::imagery_budget budget;
-  std::size_t bytes = 0U, surface_count = 0U, regions_left = 0U, hull_left = 0U;
+  std::size_t bytes = 0U, surface_count = 0U, fresh_left = 0U, regions_left = 0U, hull_left = 0U;
   std::size_t current_regions = 0U, current_hull = 0U;
+  std::size_t total_regions = 0U, total_hull = 0U;
   bool active = false, failed = false, reset_history = false;
   bool surface_complete() const {
     return surfaces.empty() || (surfaces.back().regions.size() == current_regions &&
@@ -229,7 +230,7 @@ struct terra_context {
   height_map heights;
   std::unique_ptr<terra_terrain_work> terrain_work;
   terra::frame::lod_cut height_active_cut;
-  bool height_active_coarsening = false;
+  bool height_active_refine_leaves = true;
   std::uint32_t height_work_limit = 32U * 1024U * 1024U;
   std::uint32_t height_work_builds = UINT32_MAX;
   std::set<terra_patch_key_v1, patch_key_less> procedural_details;
@@ -512,11 +513,23 @@ std::size_t height_payload_bytes(const terra_context& context) {
   return context.height_storage.resident_bytes();
 }
 
-void prune_height_cache(terra_context& context,
-                         const terra::frame::lod_cut& cut,
-                         std::size_t incoming_bytes = 0U, bool coarsening_only = false) {
+bool refine_leaf_heights(const terra_terrain_work& work) {
+  return !work.budget.coarsening_only &&
+      (!work.incremental || work.budget.maximum_change_count != 0U);
+}
+
+bool needs_detail_heights(const terra::frame::lod_cut& cut,
+                          const terra::frame::lod_patch& request, bool refine_leaves) {
+  return refine_leaves || std::none_of(cut.patches.begin(), cut.patches.end(),
+      [&](const terra::frame::lod_patch& patch) {
+        return patch.level == request.level && patch.id == request.id;
+      });
+}
+
+std::set<terra_patch_key_v1, patch_key_less> height_dependency_keys(
+    const terra_context& context, const terra::frame::lod_cut& cut, bool refine_leaves) {
   std::set<terra_patch_key_v1, patch_key_less> active, leaves;
-  if (coarsening_only) for (const auto& patch : cut.patches) leaves.insert(to_key(patch));
+  if (!refine_leaves) for (const auto& patch : cut.patches) leaves.insert(to_key(patch));
   for (const auto& request : cut.record_requests) {
     active.insert(to_key(request.patch));
     if (request.kind != terra::frame::lod_record_kind::detail ||
@@ -535,6 +548,13 @@ void prune_height_cache(terra_context& context,
     }
   }
   for (const auto& patch : cut.patches) active.insert(to_key(patch));
+  return active;
+}
+
+void prune_height_cache(terra_context& context,
+                         const terra::frame::lod_cut& cut,
+                         std::size_t incoming_bytes = 0U, bool refine_leaves = true) {
+  const auto active = height_dependency_keys(context, cut, refine_leaves);
   std::size_t bytes = height_payload_bytes(context);
   for (const auto& height : context.heights) {
     if (active.count(height.first) != 0U) {
@@ -801,13 +821,11 @@ terra_status prepare_terrain_heights(
         request.kind == terra::frame::lod_record_kind::root
             ? TERRA_REQUEST_ROOT
             : TERRA_REQUEST_DETAIL;
-    // Recovery needs the selected surface, never speculative children of its
-    // leaves. Producing those children here consumes the room that coarsening
-    // is meant to return and can keep height/cache revisions moving forever.
-    if (kind == TERRA_REQUEST_DETAIL && work.budget.coarsening_only &&
-        std::any_of(cut.patches.begin(), cut.patches.end(), [&](const terra::frame::lod_patch& patch) {
-          return patch.level == request.patch.level && patch.id == request.patch.id;
-        })) continue;
+    // A paused topology slice still requests its bounded frontier, but only
+    // reconstructs heights needed by the selected surface. Speculative leaf
+    // children resume with refinement credit; ancestors and roots stay usable.
+    if (kind == TERRA_REQUEST_DETAIL &&
+        !needs_detail_heights(cut, request.patch, refine_leaf_heights(work))) continue;
     const auto& record = work.inputs[work.cursor];
     const bool procedural = kind == TERRA_REQUEST_DETAIL && context.procedural_details.count(key) != 0U;
     if (record == nullptr && !procedural) {
@@ -821,7 +839,7 @@ terra_status prepare_terrain_heights(
       const auto required = 2U * terra::frame::height_storage::fragment_bytes(context.manifest.patch_dimension);
       if (!admit(required)) return TERRA_STATUS_WORK_PENDING;
       if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
-        prune_height_cache(context, cut, required, work.budget.coarsening_only);
+        prune_height_cache(context, cut, required, refine_leaf_heights(work));
       const terra::codec::hierarchy_status status =
           context.height_storage.root(record->value(), root);
       if (status != terra::codec::hierarchy_status::ok) {
@@ -881,7 +899,7 @@ terra_status prepare_terrain_heights(
     const auto required = terra::frame::height_storage::refinement_bytes(parent->second.samples->value(), copied_bytes);
     if (!admit(required)) return TERRA_STATUS_WORK_PENDING;
     if (height_payload_bytes(context) + required > context.height_storage.maximum_bytes())
-      prune_height_cache(context, cut, required, work.budget.coarsening_only);
+      prune_height_cache(context, cut, required, refine_leaf_heights(work));
     terra::frame::height_storage::refinement production;
     const terra::codec::hierarchy_status status =
         context.height_storage.refine(parent->second.samples->value(),
@@ -1557,7 +1575,7 @@ void reset_runtime_state(terra_context& context) {
   ++context.height_revision;
   context.terrain_work.reset();
   context.height_active_cut = terra::frame::lod_cut();
-  context.height_active_coarsening = false;
+  context.height_active_refine_leaves = true;
   context.height_refinements.clear();
   context.height_last_used.clear();
   context.height_cache_bytes = 0U;
@@ -2126,6 +2144,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
         const auto& old = work.budget;
         return work.incremental && old.maximum_change_count == budget->maximum_change_count &&
             old.maximum_priority_update_count == budget->maximum_priority_update_count &&
+            old.maximum_request_frontier_count == budget->maximum_request_frontier_count &&
             old.maximum_elapsed_milliseconds == budget->maximum_elapsed_milliseconds &&
             old.maximum_node_count == budget->maximum_node_count &&
             old.maximum_visible_mesh_bytes == budget->maximum_visible_mesh_bytes &&
@@ -2282,24 +2301,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
         work->inputs.push_back(found == loaded_records.end() ? nullptr : found->second->samples);
       }
       if (context->incremental_updates) {
-        std::set<terra_patch_key_v1, patch_key_less> keys;
-        for (const auto& request : cut.record_requests) {
-          const auto key = to_key(request.patch);
-          keys.insert(key);
-          if (request.kind != terra::frame::lod_record_kind::detail ||
-              (!find_record(*context, TERRA_REQUEST_DETAIL, key) && !context->procedural_details.count(key))) continue;
-          const auto diamond = to_diamond(request.patch);
-          for (std::size_t f = 0U; f < 2U; ++f) {
-            if (!request.patch.has_fragment(f)) continue;
-            for (std::size_t c = 0U; c < 2U; ++c) {
-              const auto child = context->manifest.transform == TERRA_TRANSFORM_PLANAR
-                  ? diamond.planar_child_diamond(f, c) : diamond.cylindrical_child_diamond(f, c);
-              const auto id = child.id();
-              keys.insert({static_cast<std::uint32_t>(key.level + 1U), id[0], id[1], id[2]});
-            }
-          }
-        }
-        for (const auto& patch : cut.patches) keys.insert(to_key(patch));
+        const auto keys = height_dependency_keys(*context, cut, refine_leaf_heights(*work));
         const std::size_t dimension = context->manifest.patch_dimension;
         const std::size_t fragment_bytes = (dimension + 1U) * (dimension + 2U) / 2U * sizeof(std::int32_t);
         std::size_t incoming = 0U;
@@ -2308,7 +2310,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
           incoming += fragment_bytes * (found == context->heights.end() ? 2U
               : (found->second.has_fragment(0U) ? 0U : 1U) + (found->second.has_fragment(1U) ? 0U : 1U));
         }
-        prune_height_cache(*context, cut, incoming, work->budget.coarsening_only);
+        prune_height_cache(*context, cut, incoming, refine_leaf_heights(*work));
         if (context->height_cache_bytes + incoming > 32U * 1024U * 1024U) {
           return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "terrain height capacity exceeded");
         }
@@ -2353,9 +2355,9 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
       // Model advancement owns no render snapshot. All candidate arrays,
       // resource IDs and its receipt sequence remain immutable until publish.
       prune_inactive_records(*context, cut);
-      prune_height_cache(*context, cut, 0U, work->budget.coarsening_only);
+      prune_height_cache(*context, cut, 0U, refine_leaf_heights(*work));
       *progress = model_state;
-      context->height_active_coarsening = work->budget.coarsening_only;
+      context->height_active_refine_leaves = refine_leaf_heights(*work);
       context->height_active_cut = std::move(work->cut);
       return succeed(context);
     }
@@ -2376,7 +2378,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
       decisions.push_back(decision);
     }
     prune_inactive_records(*context, cut);
-    prune_height_cache(*context, cut, 0U, work->budget.coarsening_only);
+    prune_height_cache(*context, cut, 0U, refine_leaf_heights(*work));
     const terra_status render_status = build_mesh_plan(
         *context, cut, plan->output, expected_draw_count, omitted_draw_count,
         coverage_draw_count, coverage_complete);
@@ -2441,7 +2443,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
       const auto status = commit_mesh_plan(*context);
       if (status != TERRA_STATUS_OK) return status;
     }
-    context->height_active_coarsening = work->budget.coarsening_only;
+    context->height_active_refine_leaves = refine_leaf_heights(*work);
     context->height_active_cut = std::move(work->cut);
     return succeed(context);
   }
@@ -2483,11 +2485,10 @@ std::uint32_t terra_imagery_payload_bytes(const terra_context* context) {
   return static_cast<std::uint32_t>(std::min<std::size_t>(bytes, UINT32_MAX));
 }
 
-std::uint32_t terra_imagery_input_work_bytes(std::uint32_t surfaces,
+std::uint32_t terra_imagery_input_work_bytes(std::uint32_t surfaces, std::uint32_t new_surfaces,
     std::uint32_t regions, std::uint32_t hull_points) {
-  const std::uint64_t bytes = std::uint64_t(surfaces) * sizeof(terra::frame::imagery_surface) +
-    std::uint64_t(regions) * sizeof(terra::frame::imagery_region) +
-    std::uint64_t(hull_points) * sizeof(terra::core::vector2d);
+  if (new_surfaces > surfaces) return UINT32_MAX;
+  const auto bytes = terra::frame::imagery_controller::input_work_bytes(surfaces, new_surfaces, regions, hull_points);
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(bytes, UINT32_MAX));
 }
 
@@ -2756,7 +2757,7 @@ static terra_status plan_imagery_internal(terra_context* context, std::uint32_t 
     copied_regions += source.region_count; copied_hull += source.hull_point_count;
   }
   const auto input_bytes = copied_regions > UINT32_MAX || copied_hull > UINT32_MAX ? UINT32_MAX :
-    terra_imagery_input_work_bytes(static_cast<std::uint32_t>(surface_count),
+    terra_imagery_input_work_bytes(static_cast<std::uint32_t>(surface_count), static_cast<std::uint32_t>(surface_count),
       static_cast<std::uint32_t>(copied_regions), static_cast<std::uint32_t>(copied_hull));
   if (input_bytes == UINT32_MAX || input_bytes > maximum_input_work_bytes)
     return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "imagery input exceeds production credit");
@@ -2801,16 +2802,16 @@ static terra_status plan_imagery_internal(terra_context* context, std::uint32_t 
 }
 
 terra_status terra_stage_imagery_input(terra_context* context, std::uint32_t session_id,
-    const terra_imagery_options_v4* options, std::uint32_t surface_count,
+    const terra_imagery_options_v4* options, std::uint32_t surface_count, std::uint32_t new_surface_count,
     std::uint32_t region_count, std::uint32_t hull_count, std::uint32_t maximum_input_work_bytes,
     std::uint32_t reset_history) {
   if (!context || !valid_input(options) || options->api_version != TERRA_C_API_VERSION ||
-      surface_count > 65536U || region_count > 1048576U || hull_count > 393216U || reset_history > 1U ||
+      surface_count > 65536U || new_surface_count > surface_count || region_count > 1048576U || hull_count > 393216U || reset_history > 1U ||
       options->maximum_texture_count > 65536U || options->maximum_draw_count > 1048576U)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid staged imagery input");
   auto* session = find_imagery_session(context, session_id);
   if (!session || session->input.active) return fail(context, TERRA_STATUS_INVALID_STATE, "unavailable imagery input stage");
-  const auto bytes = terra_imagery_input_work_bytes(surface_count, region_count, hull_count);
+  const auto bytes = terra_imagery_input_work_bytes(surface_count, new_surface_count, region_count, hull_count);
   if (bytes == UINT32_MAX || bytes > maximum_input_work_bytes)
     return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "imagery input exceeds production credit");
   TERRA_C_API_TRY {
@@ -2821,6 +2822,8 @@ terra_status terra_stage_imagery_input(terra_context* context, std::uint32_t ses
     work = terra_imagery_input();
     work.active = work.failed = true;
     work.surface_count = surface_count; work.regions_left = region_count; work.hull_left = hull_count;
+    work.fresh_left = new_surface_count;
+    work.total_regions = region_count; work.total_hull = hull_count;
     work.reset_history = reset_history != 0U;
     work.budget = std::move(budget);
     work.surfaces.reserve(surface_count);
@@ -2837,7 +2840,7 @@ terra_status terra_append_imagery_surface(terra_context* context, std::uint32_t 
   if (!session || !session->input.active || session->input.failed)
     return fail(context, TERRA_STATUS_INVALID_STATE, "no writable imagery input stage");
   auto& work = session->input;
-  if (!work.surface_complete() || work.surfaces.size() >= work.surface_count ||
+  if (!work.surface_complete() || work.surfaces.size() >= work.surface_count || !work.fresh_left ||
       surface->first_region || surface->first_hull_point ||
       surface->region_count > work.regions_left || surface->hull_point_count > work.hull_left)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "staged imagery surface exceeds declared shape");
@@ -2853,10 +2856,35 @@ terra_status terra_append_imagery_surface(terra_context* context, std::uint32_t 
     next.hull.reserve(surface->hull_point_count);
     work.bytes += next.hull.capacity() * sizeof(terra::core::vector2d);
     work.current_regions = surface->region_count; work.current_hull = surface->hull_point_count;
+    --work.fresh_left;
     work.regions_left -= surface->region_count; work.hull_left -= surface->hull_point_count;
     work.failed = false;
     return succeed(context);
   } TERRA_C_API_CATCH(context, "imagery surface stage allocation failed")
+}
+
+terra_status terra_append_retained_imagery_surface(terra_context* context, std::uint32_t session_id,
+    std::uint32_t previous_draw_index, std::uint32_t draw_index) {
+  if (!context) return TERRA_STATUS_INVALID_ARGUMENT;
+  auto* session = find_imagery_session(context, session_id);
+  if (!session || !session->input.active || session->input.failed)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "no writable imagery input stage");
+  auto& work = session->input;
+  if (!work.surface_complete() || work.surfaces.size() + work.fresh_left >= work.surface_count)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "retained imagery member exceeds declared shape");
+  const auto retained = session->controller.retain_surface(previous_draw_index);
+  if (!retained) return fail(context, TERRA_STATUS_NOT_FOUND, "retained imagery input is unavailable or ambiguous");
+  const auto shape = terra::frame::imagery_controller::input_shape(retained);
+  if (shape.first > 1048576U - work.total_regions || shape.second > 393216U - work.total_hull)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "retained imagery input exceeds total shape");
+  TERRA_C_API_TRY {
+    terra::frame::imagery_surface value;
+    value.draw_index = draw_index; value.retained_input = retained;
+    work.surfaces.push_back(std::move(value));
+    work.total_regions += shape.first; work.total_hull += shape.second;
+    work.current_regions = work.current_hull = 0U;
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "retained imagery member allocation failed")
 }
 
 terra_status terra_append_imagery_regions(terra_context* context, std::uint32_t session_id,
@@ -2905,7 +2933,7 @@ terra_status terra_commit_imagery_input(terra_context* context, std::uint32_t se
   if (!session || !session->input.active || session->input.failed)
     return fail(context, TERRA_STATUS_INVALID_STATE, "no complete imagery input stage");
   auto& work = session->input;
-  if (work.surfaces.size() != work.surface_count || work.regions_left || work.hull_left || !work.surface_complete())
+  if (work.surfaces.size() != work.surface_count || work.fresh_left || work.regions_left || work.hull_left || !work.surface_complete())
     return fail(context, TERRA_STATUS_INVALID_STATE, "imagery input stage is incomplete");
   TERRA_C_API_TRY {
     if (work.reset_history) session->controller.clear();
@@ -3179,13 +3207,18 @@ terra_status terra_get_prepared_mesh_positions(const terra_context* context,
 }
 
 std::uint32_t terra_mesh_replacement_work_bytes(const terra_context* context, std::uint32_t id,
-                                               std::uint32_t before_count) {
-  if (!current_mesh_plan(context, id)) return 0U;
-  std::size_t count = before_count;
-  for (const auto& draw : context->prepared_mesh->output.mesh_resources)
-    if (!(draw.draw.flags & TERRA_DRAW_FLAG_COVERAGE)) ++count;
+                                               const std::uint32_t* before, std::size_t count) {
+  if (!current_mesh_plan(context, id) || (count && !before) || count > context->presented_surfaces.size()) return 0U;
+  for (std::size_t i = 0U; i < count; ++i)
+    if (!before[i] || (i && before[i - 1U] >= before[i])) return 0U;
+  std::size_t members = count, retained = 0U;
+  for (const auto& draw : context->prepared_mesh->output.mesh_resources) {
+    if (draw.draw.flags & TERRA_DRAW_FLAG_COVERAGE) continue;
+    ++members;
+    if (count && std::binary_search(before, before + count, draw.resource_id)) ++retained;
+  }
   const auto bytes = terra::frame::surface_replacement_plan::payload_bound(
-      count, 3U * context->manifest.patch_dimension);
+      members, 3U * context->manifest.patch_dimension, retained);
   return bytes <= UINT32_MAX ? static_cast<std::uint32_t>(bytes) : 0U;
 }
 
@@ -3193,16 +3226,17 @@ terra_status terra_begin_mesh_replacement(terra_context* context, std::uint32_t 
     const std::uint32_t* before, std::size_t count, std::uint32_t credit) {
   if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale boundary plan");
   auto& plan = *context->prepared_mesh;
-  if (plan.production_started || plan.replacement || !plan.target.empty() || (count && !before) || count > context->presented_surfaces.size())
+  if ((plan.production_started && plan.production_cursor != plan.output.frame_surfaces.size()) ||
+      plan.replacement || !plan.target.empty() || (count && !before) || count > context->presented_surfaces.size())
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary owners");
-  const auto bytes = terra_mesh_replacement_work_bytes(context, id, static_cast<std::uint32_t>(count));
+  for (std::size_t i = 0U; i < count; ++i)
+    if (!before[i] || (i && before[i - 1U] >= before[i]))
+      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary owners");
+  const auto bytes = terra_mesh_replacement_work_bytes(context, id, before, count);
   if (!bytes || credit < bytes) return fail(context, TERRA_STATUS_CAPACITY_PENDING, "insufficient boundary credit");
   TERRA_C_API_TRY {
     std::vector<terra_replacement_input> inputs;
     inputs.reserve(count + plan.output.frame_surfaces.size());
-    for (std::size_t i = 0U; i < count; ++i)
-      if (!before[i] || (i && before[i - 1U] >= before[i]))
-        return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid boundary owners");
     inputs.resize(count);
     if (count) for (const auto& resource : context->presented_surfaces) {
       const auto found = std::lower_bound(before, before + count, resource->id);
@@ -3210,19 +3244,20 @@ terra_status terra_begin_mesh_replacement(terra_context* context, std::uint32_t 
     }
     for (const auto& input : inputs)
       if (!input.resource) return fail(context, TERRA_STATUS_INVALID_STATE, "unowned boundary input");
-    std::size_t member_count = count;
+    std::size_t member_count = count, retained_count = 0U;
     for (std::size_t i = 0U; i < plan.output.mesh_resources.size(); ++i) {
       if (plan.output.mesh_resources[i].draw.flags & TERRA_DRAW_FLAG_COVERAGE) continue;
       ++member_count;
       const auto& resource = plan.output.frame_surfaces[i];
       const auto found = count ? std::lower_bound(before, before + count, resource->id) : before;
-      if (count && found != before + count && *found == resource->id)
+      if (count && found != before + count && *found == resource->id) {
         inputs[found - before].retained = true;
-      else inputs.push_back({resource, true});
+        ++retained_count;
+      } else inputs.push_back({resource, true});
     }
     std::unique_ptr<terra::frame::surface_replacement_plan> work(new terra::frame::surface_replacement_plan(
         member_count, 3U * context->manifest.patch_dimension,
-        context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL));
+        context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL, retained_count));
     plan.replacement_inputs = std::move(inputs);
     plan.replacement = std::move(work);
     plan.replacement_members.clear();
@@ -3494,7 +3529,7 @@ terra_status terra_trim_height_cache(terra_context* context, std::uint32_t maxim
     const auto maximum = context->height_storage.maximum_bytes();
     const auto& cut = context->terrain_work ? context->terrain_work->cut : context->height_active_cut;
     prune_height_cache(*context, cut, maximum - std::min<std::size_t>(maximum, maximum_bytes),
-        context->terrain_work ? context->terrain_work->budget.coarsening_only : context->height_active_coarsening);
+        context->terrain_work ? refine_leaf_heights(*context->terrain_work) : context->height_active_refine_leaves);
     return succeed(context);
   } TERRA_C_API_CATCH(context, "height cache reclamation failed")
 }

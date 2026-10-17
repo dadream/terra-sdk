@@ -164,10 +164,16 @@ class FakeAbi {
 }
 
 class FakeRenderer {
-  reserveImageryDemand() { return true }
+  // Fixture quotes are single complete groups. The real texture-store tests
+  // cover owned grants and rolling exchanges across multiple groups.
+  reserveImageryDemand(demand) {
+    return this.options.resourceLedger.canReserve(demand.bytes, [], demand.keep)
+  }
   terrainRefinementDemand() { return {sequence: this.frames.length ? this.frames[this.frames.length - 1].frame.sequence : 0,
     bytes: 0, keep: []} }
   candidateCanYield() { return true }
+  beginCandidateForecast() {}
+  admitCandidate(packet) { return this.reserveMeshOutputs(packet, 0) }
   prepareMeshOutputs() { return null }
   reserveMeshOutputs(packet, bytes) {
     const credit = this.options.resourceLedger.reserve('mesh-transfer', bytes)
@@ -338,14 +344,14 @@ async function testResourceBudgetOwnership() {
       recordCacheBytes: 24 * 1024 * 1024,
       viewport: {width: 640, height: 360, devicePixelRatio: 1}})
     try {
-      const limit = maximumResourceBytes === undefined ? 88 * 1024 * 1024 : maximumResourceBytes
+      const limit = maximumResourceBytes === undefined ? 168 * 1024 * 1024 : maximumResourceBytes
       assert.strictEqual(runtime.resourceLedger.maximumBytes, limit)
       assert.strictEqual(renderer.options.resourceLedger, runtime.resourceLedger)
       assert.strictEqual(renderer.options.imageryShareMaximumBytes, maximumImageryBytes || limit)
       assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
       const shares = () => [runtime.budget.geometryCacheBytes, runtime.budget.partitionCacheBytes,
         runtime.budget.textureCacheBytes]
-      const initialShares = [2 * (maximumTerrainMeshBytes || 8 * 1024 * 1024),
+      const initialShares = [2 * (maximumTerrainMeshBytes || 16 * 1024 * 1024),
         maximumPartitionBytes || 16 * 1024 * 1024, 48 * 1024 * 1024]
       assert(Object.isFrozen(runtime.resourcePolicy))
       assert.deepStrictEqual(shares(), initialShares, 'Application resource shares were ignored')
@@ -1047,6 +1053,7 @@ async function testPartialTargetTopology() {
 async function testHandoffPlanLifetime() {
   const {MeshOutputPlan} = require('../../adapters/webgl/mesh_output_plan')
   const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
+  const {GeometryCache} = require('../../adapters/webgl/geometry_cache')
   const abi = new FakeAbi(), plans = []
   const tile = {level: 0, matrix: 0, row: 0, column: 0}
   const leaf = {level: 1, matrix: 1, row: 0, column: 0}
@@ -1063,7 +1070,7 @@ async function testHandoffPlanLifetime() {
       renderer = new FakeRenderer(options)
       renderer.requestRender = () => { ++presentationWakes; options.requestRender() }
       renderer.resourceLedger = options.resourceLedger
-      renderer.geometry = new ResourceCache({ledger: options.resourceLedger, owner: 'geometry'})
+      renderer.geometry = new GeometryCache({ledger: options.resourceLedger, owner: 'geometry'})
       renderer.indices = {quote: () => 0, fund: outputs => outputs} // No GPU index producer in this lifetime fixture.
       renderer.displaySurface = {current: {draws: []}} // This lifetime fixture borrows no displayed geometry.
       const images = new ResourceCache({ledger: options.resourceLedger, owner: 'images'})
@@ -1255,74 +1262,47 @@ async function testMeshCapacityCoarsening() {
 
 async function testTerrainCapacityFeedback() {
   const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-  const ledger = new ResourceLedger(1000), occupied = ledger.reserve('other-owners', 900)
-  const capacity = new TerrainCapacity(200, 40, ledger)
+  const capacity = new TerrainCapacity(200, 40)
   assert(!capacity.refuse(undefined, 1))
   assert(capacity.refuse(90, 1, 190))
-  assert.strictEqual(capacity.select(1), 160)
-  assert.strictEqual(capacity.select(2), 160, 'A new view regained unfunded working-set capacity')
-  occupied.release()
-  assert.strictEqual(capacity.select(1), 160, 'Own refunds reopened the refused view and oscillated')
-  assert.strictEqual(capacity.select(2), 200, 'A new affordable view never regained refinement')
-  assert(capacity.refuse(1000, 2))
-  assert.strictEqual(capacity.bytes, 40, 'Capacity feedback lost mandatory root coverage')
-  assert(!capacity.refuse(1000, 2), 'Minimum capacity advertised another productive reduction')
-
-  const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-  const cachedLedger = new ResourceLedger(1000), display = cachedLedger.reserve('display', 300)
-  const cache = new ResourceCache({ledger: cachedLedger})
-  cache.set('old-view', {}, 600)
-  const protectedImage = cache.retain('old-view')
-  const cachedCapacity = new TerrainCapacity(200, 40, cachedLedger)
-  cachedCapacity.refuse(90, 1, 190)
-  assert.strictEqual(cachedCapacity.select(2), 160, 'Restoration spent a displayed image')
-  protectedImage()
-  assert.strictEqual(cachedCapacity.select(1), 160, 'Own refunds reopened the refused view')
-  assert.strictEqual(cachedCapacity.select(2), 200, 'Idle cache permanently prevented terrain precision recovery')
-  assert.strictEqual(cachedLedger.bytes, 900, 'Selection feasibility prematurely evicted a cache owner')
-  assert(cache.has('old-view'))
-  cache.clear(); display.release()
-
-  const remoteLedger = new ResourceLedger(1000), remote = remoteLedger.reserve('native', 900)
-  const remoteCapacity = new TerrainCapacity(200, 40, remoteLedger)
-  let refund
-  const unregister = remoteLedger.reclamation.register({revision: () => 1,
-    reclaim: needed => new Promise(resolve => {refund = () => {
-      remote.resize(remote.bytes - needed); resolve(needed)
-    }})})
-  remoteCapacity.refuse(90, 1, 190)
-  assert.strictEqual(remoteCapacity.select(2), 160, 'Unacknowledged native trim funded precision')
-  const receipt = remoteLedger.reclamation.pending
-  await Promise.resolve()
-  assert(refund && receipt)
-  assert.strictEqual(remoteLedger.bytes, 900)
-  refund(); await receipt
-  assert.strictEqual(remoteCapacity.select(2), 200, 'Actual native trim never restored precision')
-  unregister(); remote.release()
-
-  // An undownloaded target is future demand, not spare terrain capacity.
-  const forecastLedger = new ResourceLedger(1000), live = forecastLedger.reserve('live', 400)
-  const forecast = new TerrainCapacity(200, 40, forecastLedger)
-  forecast.refuse(90, 1, 190)
-  assert.strictEqual(forecast.select(2, true, {bytes: 150, keep: []}), 160,
-    'Restoration spent the current imagery targets unfunded destinations')
-  live.resize(250)
-  assert.strictEqual(forecast.select(2, true, {bytes: 150, keep: []}), 200,
-    'Affordable imagery and terrain demand never regained precision')
-  assert.strictEqual(forecastLedger.bytes, 250, 'A demand quote allocated output')
-  live.release()
+  assert.strictEqual(capacity.bytes, 160)
+  assert(capacity.beginRestore(1))
+  assert(capacity.restoring && capacity.bytes === 200)
+  assert(!capacity.beginRestore(1), 'The same restoration started twice')
+  assert(capacity.refuse(90, 1, 200))
+  assert.strictEqual(capacity.bytes, 130)
+  assert(!capacity.restoring)
+  assert(capacity.beginRestore(1))
+  capacity.complete(1)
+  assert(!capacity.restoring && capacity.recoveryBytes === undefined)
+  assert(capacity.refuse(90, 1, 200))
+  assert.strictEqual(capacity.bytes, 170, 'Completed recovery retained obsolete backoff')
+  capacity.updateView(2)
+  assert.strictEqual(capacity.bytes, 170, 'A new view silently changed the working quota')
+  assert(capacity.beginRestore(2))
+  assert(capacity.refuse(30, 2, 200))
+  assert.strictEqual(capacity.bytes, 160,
+    'A new view lost the finite relief quota when its restoration was refused')
+  assert(capacity.beginRestore(2))
+  capacity.updateView(3)
+  assert(!capacity.restoring && capacity.recoveryBytes === undefined,
+    'A new view inherited the previous local restoration window')
+  assert(capacity.refuse(1000, 3))
+  assert.strictEqual(capacity.bytes, 40, 'Capacity feedback lost root coverage')
+  assert(!capacity.refuse(1000, 3), 'Minimum quota advertised another useful reduction')
+  await require('./terrain_incremental_recovery_contract')()
 }
 
 async function testTerrainPrecisionWakeup() {
   const abi = new FakeAbi(); abi.getRequests = () => []
-  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  const window = {maximumChangeCount:4, maximumPriorityUpdateCount:128, maximumElapsedMs:2}
+  const {runtime, renderer} = await createRuntime({abi, terrainUpdateBudget:window,
+    canvas: {requestAnimationFrame: () => 1}})
   await settle(3)
   const capacity = runtime.terrainCapacity, preferred = capacity.bytes
   const occupied = runtime.resourceLedger.reserve('pressure', runtime.resourceLedger.maximumBytes - runtime.resourceLedger.bytes)
   try {
     capacity.refuse(90000, runtime.cameraRevision)
-    ++runtime.cameraRevision
     runtime.frameClock.work.clear(); runtime.refreshPending = false
     runtime.meshCapacityBlocked = true
     occupied.resize(occupied.bytes - 3 * preferred); await Promise.resolve()
@@ -1334,17 +1314,121 @@ async function testTerrainPrecisionWakeup() {
     occupied.release(); await Promise.resolve()
     assert.strictEqual(capacity.bytes, preferred - 30000, 'Unknown imagery demand reopened terrain precision')
     assert(!runtime.frameClock.work.has('terrain'))
+    renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence,
+      bytes: 0, keep: [], admission: {}})
+    runtime.retryTerrainPrecision()
+    assert.strictEqual(capacity.bytes, preferred - 30000,
+      'A provisional image continuation restored full terrain capacity before final demand was priced')
+    assert(!runtime.frameClock.work.has('terrain'), 'Incomplete pricing woke whole-quota recovery')
     renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence, bytes: runtime.resourceLedger.maximumBytes, keep: []})
     runtime.retryTerrainPrecision()
     assert.strictEqual(capacity.bytes, preferred - 30000, 'Pending imagery demand was treated as free space')
     renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence, bytes: 0, keep: []})
     runtime.retryTerrainPrecision()
-    assert.strictEqual(capacity.bytes, preferred, 'A real refund did not reopen an affordable new view')
+    assert.strictEqual(capacity.bytes, preferred, 'A real refund did not reopen the affordable unchanged view')
     assert(runtime.frameClock.work.has('terrain'), 'Precision recovery changed policy without waking terrain')
+    assert(capacity.restoring)
+    const restored = runtime.terrainUpdateBudget()
+    for (const key of Object.keys(window)) assert.strictEqual(restored[key], window[key],
+      'Restoration replaced the configured work window with per-node publication')
+    assert.strictEqual(runtime.terrainUpdateBudget(true).maximumChangeCount, window.maximumChangeCount,
+      'Emergency coarsening lost its configured topology window')
     runtime.frameClock.work.clear(); runtime.refreshPending = false
     runtime.resourceLedger.available(); await Promise.resolve()
     assert(!runtime.frameClock.work.has('terrain'), 'Settled preferred capacity polled terrain')
+    const surface = runtime.meshFrames.presented, draws = surface.draws
+    const selected = preferred / 2
+    surface.draws = [{resourceId:1,textureResourceId:1,positionFloatCount:(selected-4)/4,textureFloatCount:1}]
+    try {
+      assert(runtime.reduceTerrainCapacity(3,preferred))
+      assert.strictEqual(capacity.bytes,selected-1,
+        'Restoration backoff stayed above the already smaller displayed cut')
+      assert(!capacity.restoring)
+    } finally {surface.draws=draws}
   } finally {occupied.release(); runtime.destroy()}
+}
+
+async function testMinimumTerrainRestorationRefusal() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const {runtime} = await createRuntime({abi, canvas:{requestAnimationFrame:() => 1}})
+  await settle(3)
+  const capacity = runtime.terrainCapacity, ledger = runtime.resourceLedger
+  let occupied
+  try {
+    assert(capacity.refuse(capacity.preferred * 3, runtime.cameraRevision))
+    assert.strictEqual(capacity.bytes, capacity.minimum)
+    assert(capacity.beginRestore(runtime.cameraRevision))
+    occupied = ledger.reserve('minimum-recovery-pressure', ledger.maximumBytes - ledger.bytes)
+    const ownedBytes = ledger.bytes, refusal = {}
+    assert.strictEqual(ledger.reserve('imagery-input', 4096, [], [], [], refusal), null)
+    runtime.frameClock.work.clear(); runtime.refreshPending = false
+    assert(runtime.recoverSharedCapacity({kind:'imagery-input', sequence:runtime.lastFrame.sequence,
+      keys:['minimum-recovery'], shortfallBytes:refusal.shortfallBytes}),
+    'A refused restoration from minimum capacity did not reopen the relief publication path')
+    assert.strictEqual(capacity.bytes, capacity.minimum,
+      'Refused restoration kept the larger target quota instead of the owned relief floor')
+    assert(!capacity.restoring)
+    assert(runtime.meshRecovery && runtime.meshCapacityBlocked && runtime.frameClock.work.has('terrain'))
+    const budget = runtime.terrainUpdateBudget(true)
+    assert.strictEqual(budget.meshBudgetBytes, capacity.minimum)
+    assert(budget.coarseningOnly)
+    assert.strictEqual(ledger.bytes, ownedBytes, 'Recovery refunded an unacknowledged owner')
+    const reductions = capacity.reductions
+    assert(!capacity.refuse(refusal.shortfallBytes, runtime.cameraRevision),
+      'An unchanged minimum quota advertised another useful reduction')
+    assert.strictEqual(capacity.reductions, reductions)
+  } finally {if (occupied) occupied.release(); runtime.destroy()}
+}
+
+async function testJointTerrainRecoveryCompletion() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const update = abi.updateStep.bind(abi)
+  abi.updateStep = (...args) => Object.assign(update(...args), {coverageComplete:true})
+  abi.getUpdateState = () => ({modelRevision:1, topologyChangeCount:0,
+    pendingPriorityUpdateCount:0, pendingMeshGroups:0, budgetExhausted:false,
+    limitedByCapacity:false, achievedLodError:0.001, requestedLodThreshold:0.002})
+  const {runtime, renderer} = await createRuntime({abi, canvas:{requestAnimationFrame:() => 1}})
+  await settle(3)
+  const capacity = runtime.terrainCapacity, preferred = capacity.preferred
+  const stats = renderer.stats.bind(renderer)
+  let settled = false
+  renderer.stats = () => Object.assign(stats(), {quality:{settled}})
+  try {
+    assert(capacity.refuse(90000, runtime.cameraRevision))
+    const relief = capacity.bytes
+    assert(capacity.beginRestore(runtime.cameraRevision))
+    await runtime.refresh(); await runtime.meshReceipts.tail; await settle(3)
+    assert.strictEqual(runtime.presentedFrame.coverageComplete, true)
+    assert.strictEqual(capacity.recoveryBytes, relief,
+      'A terrain-only receipt forgot the relief floor while imagery was still refining')
+    assert(capacity.refuse(90000, runtime.cameraRevision, preferred))
+    assert.strictEqual(capacity.bytes, relief - 30000,
+      'Unsettled imagery restarted the same terrain relief cycle')
+    assert(capacity.beginRestore(runtime.cameraRevision))
+    settled = true
+    const view = runtime.presentedSurface.selectionViewRevision
+    runtime.presentedSurface.selectionViewRevision = view - 1
+    runtime.retryTerrainPrecision()
+    assert.strictEqual(capacity.recoveryBytes, relief - 30000,
+      'A stale displayed terrain completed recovery')
+    runtime.presentedSurface.selectionViewRevision = view
+    runtime.meshCapacityBlocked = true
+    runtime.retryTerrainPrecision()
+    assert.strictEqual(capacity.recoveryBytes, relief - 30000)
+    runtime.meshCapacityBlocked = false
+    runtime.frameClock.work.clear(); runtime.refreshPending = false
+    runtime.retryTerrainPrecision()
+    assert.strictEqual(capacity.recoveryBytes, undefined,
+      'Joint terrain/imagery settlement did not finish recovery without a camera change')
+    assert(!runtime.frameClock.work.has('terrain'), 'Recovery completion started another topology cycle')
+    assert(capacity.refuse(90000, runtime.cameraRevision, preferred))
+    assert.strictEqual(capacity.bytes, relief, 'A later pressure episode inherited an obsolete relief floor')
+    assert(capacity.beginRestore(runtime.cameraRevision))
+    runtime.renderMode = 'height'; settled = false
+    runtime.retryTerrainPrecision()
+    assert.strictEqual(capacity.recoveryBytes, undefined,
+      'Height-only presentation waited for an imagery target it does not use')
+  } finally {runtime.destroy()}
 }
 
 async function testTerrainDemandBackpressure() {
@@ -1462,6 +1546,14 @@ async function testUnpricedTerrainWindow() {
       'Completed imagery pricing kept publishing zero-change terrain windows: ' + JSON.stringify({
         budgets: budgets.map(budget => budget.maximumChangeCount), changes: runtime.terrainChanges,
         refreshing: runtime.refreshing, presenting: runtime.presentingSequence, demand: runtime.terrainDemand.stats()}))
+    await runtime.meshReceipts.tail
+    renderer.terrainRefinementDemand = () => ({sequence:runtime.lastFrame.sequence,bytes:0,keep:[]})
+    assert.strictEqual(runtime.updateTerrainDemand(),false)
+    runtime.terrainChanges = 0
+    budgets.length = 0
+    await runtime.refresh()
+    assert(budgets.length && budgets[0].maximumChangeCount !== 0,
+      'An already priced zero-change lookahead permanently spent the next topology window')
     renderer.terrainRefinementDemand = () => ({sequence: runtime.lastFrame.sequence,
       bytes: runtime.resourceLedger.maximumBytes, keep: []})
     assert.strictEqual(runtime.terrainUpdateBudget().coarseningOnly, true,
@@ -2247,7 +2339,10 @@ async function main() {
   await testCapacityReleasedDuringRecovery()
   await testHeightCapacityParking()
   await testTerrainCapacityFeedback()
+  await testMinimumTerrainRestorationRefusal()
   await testTerrainPrecisionWakeup()
+  await require('./terrain_precision_measurement_contract')({createRuntime, FakeAbi, settle})
+  await testJointTerrainRecoveryCompletion()
   await testTerrainDemandBackpressure()
   await testUnpricedTerrainWindow()
   await testUnfundedConservativeDemand()

@@ -170,6 +170,7 @@ class ResourceLedger {
     const ledger = this
     const lease = {
       owner, bytes, phase, touched: ++this.clock,
+      get active() { return ledger.leases.has(lease) },
       availabilityChanged() { if (ledger.leases.has(lease)) ledger.available() },
       touch() { lease.touched = ++ledger.clock },
       mark(value) {

@@ -42,17 +42,21 @@ class ImageryPresentation {
 
   // A coarse destination must keep the old child footprints while fading: an
   // individual child image cannot be stretched over the whole parent region.
-  cover(cell, target, visit) {
+  cover(cell, target, visit, intersects) {
+    // A mesh borrows this world cut only on its immutable footprint. Prune
+    // before descent; filtering leaves repeats unrelated fine trees per mesh.
+    if (intersects && !intersects(cell)) return
     // All meshes use one world-cell cut. A coarse fragment must split around a
     // finer ready goal and use that goal on the shared footprint.
-    for (let tile = cell; tile; tile = parentTextureTile(tile)) {
+    // Ancestors at or below the target level cannot improve that destination.
+    for (let tile = cell; tile && tile.level > target.level; tile = parentTextureTile(tile)) {
       const goal = this.goals.get(key(tile))
       if (goal && goal.level > target.level) target = goal
     }
     const descendants = this.branches.get(key(cell)) || []
     if (this.goalBranches.has(key(cell)) || descendants.some(s => !same(s.a, target) || !same(s.b, target))) {
       for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
-        this.cover(descendantTextureTile(cell, 1, row, column), target, visit)
+        this.cover(descendantTextureTile(cell, 1, row, column), target, visit, intersects)
       }
     } else visit(cell, target)
   }

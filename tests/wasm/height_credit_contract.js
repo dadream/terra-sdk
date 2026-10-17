@@ -36,8 +36,10 @@ module.exports = async function verifyHeightCredit(abi, manifest, worker) {
   assert.strictEqual(owner.actual, 8 * rootBytes)
   assert.strictEqual(owner.stats().creditedBytes, owner.actual)
   assert.strictEqual(ledger.bytes, abi.recordBudget.actual + owner.actual)
-  assert.strictEqual(quotes.length, 8, 'Root builds were not separately funded')
-  assert(quotes.every(bytes => bytes === rootBytes))
+  assert(quotes.length >= 1 && quotes.length <= 8, 'Bounded root batches made no progress')
+  assert.strictEqual(quotes[0], 8 * rootBytes, 'Available room did not fund a bounded root batch')
+  assert(quotes.every(bytes => bytes >= rootBytes && bytes <= 256 * 1024),
+    'Height continuation exceeded its bounded preferred grant')
   const trim = () => worker ? abi.send({type: 'trim-heights', needed: owner.actual}) : abi.reclaimHeights(owner.actual)
   await trim()
   assert.strictEqual(owner.actual, 8 * rootBytes, 'Trim removed the current selection inputs')

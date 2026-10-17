@@ -25,15 +25,17 @@ function rendererStats(renderer, exactTimings) {
     textureStats.missingRatio === 0 && displayingCurrent &&
     renderer.currentGeometryReady()
   const visibilityProofsPending = renderer.visibility && renderer.visibility.proofs ? renderer.visibility.proofs.pending.size : 0
+  const measurementPending = renderer.mode === 'texture' && !renderer.terrainBoundImagery &&
+    !renderer.interactionActive && qualityStats.refinableMeasurementCount > 0
   const resourceStable = !renderer.presentation.active && textureStats.targetMissing === 0 &&
     textureStats.stagedTiles === 0 && textureStats.frontierTiles === 0 &&
-    geometryWorkComplete && qualityStats.planningComplete !== false && !visibilityProofsPending
+    geometryWorkComplete && qualityStats.planningComplete !== false && !visibilityProofsPending && !measurementPending
   const requestIdle = textureStats.active === 0 && textureStats.queued === 0
   const cameraCurrent = renderer.presentedCameraVersion === renderer.cameraVersion &&
     renderer.plannedCameraVersion === renderer.cameraVersion
   const targetMet = cameraCurrent && hasResolvedError && Number.isFinite(resolvedError) &&
     resolvedError <= qualityStats.targetPixelError * 1.001
-  const ready = renderer.currentSelectionReady() && !renderer.interactionActive && !renderer.presentation.active && !visibilityProofsPending && qualityStats.planningComplete !== false &&
+  const ready = renderer.currentSelectionReady() && !renderer.interactionActive && !renderer.presentation.active && !visibilityProofsPending && !measurementPending && qualityStats.planningComplete !== false &&
     covered &&
     geometryTargetComplete &&
     renderer.currentTargetGeometryReady() &&
@@ -85,6 +87,7 @@ function rendererStats(renderer, exactTimings) {
     transitionCoverageSubmitted,
     covered,
     visibilityProofsPending,
+    measurementPending,
     resourceStable,
     requestIdle,
     quiescent: resourceStable && requestIdle && cameraCurrent && !renderer.interactionActive,
@@ -164,7 +167,11 @@ function rendererStats(renderer, exactTimings) {
           imageryPreparation: !!renderer.partitionGroups.current.future,
           imageCount: renderer.partitionGroups.current.future ? renderer.partitionGroups.current.future.size : 0,
           meshes: renderer.partitionGroups.current.rows.size,
-          remainingCells: renderer.partitionGroups.current.pending.size
+          remainingCells: renderer.partitionGroups.current.pending.size,
+          borrowedCells: renderer.partitionGroups.current.borrowedOutputs
+            ? renderer.partitionGroups.current.borrowedOutputs.size : 0,
+          missingCells: Array.from(renderer.partitionGroups.current.rows.values()).reduce((n, row) =>
+            n + row.cells.filter(cell => !row.geometry.partitions.has(cell.key)).length, 0)
         } : null
       },
       displayingPreviousFrame: Boolean(displaySurface &&

@@ -16,10 +16,12 @@ async function main() {
     assert(abi.imageryLayout, 'Core imagery exports are missing')
     await require('./imagery_session_contract')(abi.module,abi.manifest)
     await require('./imagery_input_credit_contract')(abi.module,abi.manifest)
+    require('./imagery_input_identity_contract')(abi.module,abi.manifest)
     await require('./imagery_reference_credit_contract')(abi.module,abi.manifest)
     await require('./imagery_reference_reclaim_contract')(abi.module,abi.manifest)
     await require('./imagery_output_credit_contract')(abi.module,abi.manifest)
     require('./imagery_credit_turn_contract')(abi.module,abi.manifest)
+    require('./imagery_reference_batch_contract')(abi.module,abi.manifest)
     await require('./imagery_input_contract')(abi,descriptor)
     await require('./imagery_output_contract')(abi,descriptor)
     await require('./measurement_refinement_contract')(abi,descriptor)
@@ -97,7 +99,18 @@ async function main() {
     abi.resetImagery()
     const fine = abi.planImagery([roots[0]], fineMeasure, fineOptions)
     assert(!fine.quality.rebuilding && fine.quality.planningComplete)
-    let refresh = await abi.planImageryAsync([roots[0]], fineMeasure, fineOptions)
+    // End the funded slice after one native call so this fixture observes
+    // temporary roots even when several cheap calls would fit in a batch.
+    const nativeCall = abi.module.call, clock = Date.now
+    let refresh, now = 0
+    try {
+      Date.now = () => now
+      abi.module.call = function(name, ...args) {
+        if (name === 'terra_step_imagery') now += 4
+        return nativeCall.call(this, name, ...args)
+      }
+      refresh = await abi.planImageryAsync([roots[0]], fineMeasure, fineOptions)
+    } finally { abi.module.call = nativeCall; Date.now = clock }
     assert(refresh.quality.rebuilding && !refresh.quality.planningComplete,
       'ABI did not distinguish temporary roots during persistent cut remeasurement')
     for (let round = 0; !refresh.quality.planningComplete && round < 1000; ++round) {
@@ -111,7 +124,7 @@ async function main() {
       bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}}), fineOptions)
     assert(ascent.quality.planningComplete && !ascent.quality.rebuilding && ascent.draws.length === 1,
       'A valid coarse cut was mislabeled as temporary root coverage')
-    // Every public continuation must retain the useful donor when an urgent
+    // Every public continuation must retain the above-target donor when an urgent
     // split cannot fit, including repeated input epochs. Force one actual
     // Native topology operation per call so intermediate cuts are observed.
     const call = abi.module.call
@@ -124,7 +137,7 @@ async function main() {
       const quiet = {...roots[0], key: {i: 0}}, urgent = {...roots[1], key: {i: 1}}
       const input = [quiet, urgent, {...urgent, key: {i: 2}}, {...urgent, key: {i: 3}}]
       const options = {descriptor, maximumTextures: 512, maximumDraws: 4, maximumRounds: 1}
-      const measure = draw => ({visible: true, pixelsPerUv: (draw.key.i ? 8 : 1.2) * 256,
+      const measure = draw => ({visible: true, pixelsPerUv: (draw.key.i ? 8 : 1.3) * 256,
         bounds: {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}, hull: square})
       const old = abi.planImagery([quiet], () => ({...measure(quiet), pixelsPerUv: 1.3 * 256}), options)
       assert.strictEqual(old.draws.length, 4)

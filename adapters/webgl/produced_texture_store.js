@@ -2,6 +2,14 @@ const { TextureStore, textureByteSize } = require('./texture_store')
 const { ImageryGroupAdmission } = require('../../sdk/js/imagery/imagery_group_admission')
 const { ResourceWorkspace } = require('../../sdk/js/resources/resource_workspace')
 
+function resourceSubmissionPending(renderer) {
+  const pending = renderer.pendingSubmission
+  // A draw only retains its display receipt; it cannot promise progress for
+  // an unfunded image group. An upload behind that draw still owns a real
+  // producer, and must finish before pressure is escalated or share retracted.
+  return pending && (!pending.drawn || renderer.submissions && renderer.submissions.uploading)
+}
+
 // Source adapters provide bounded inputs. Fixed-size image producers share
 // complete image/UV admission, input ownership and GPU-only recovery lifecycle.
 class ProducedTextureStore extends TextureStore {
@@ -117,12 +125,15 @@ class ProducedTextureStore extends TextureStore {
       this.terrainPressurePending = false
       const pressure = this.capacityPressure
       const quality = r.current && r.current.imageryPlan && r.current.imageryPlan.quality
-      // A live decoder, submission or mesh producer already owns a way forward.
+      // A live decoder, resource upload or mesh producer owns a way forward.
       // Escalate only a current unfunded group after real cache reclamation.
+      // Scheduler slots also include failed admission until its resolved task
+      // drains. Only input jobs/reservations prove funded image production;
+      // counting the rejecting slot here suppresses its own recovery callback.
       if (!pressure || pressure.generation !== this.generation ||
           pressure.camera !== r.cameraVersion || r.plannedCameraVersion !== r.cameraVersion ||
           this.cache.ledger.reclamation.pending || !quality || !quality.planningComplete || this.inputJobs || this.cache.reservations.size ||
-          this.scheduler.active.size || r.pendingSubmission || r.meshOutputPlan || r.heldCandidate ||
+          resourceSubmissionPending(r) || r.meshOutputPlan || r.heldCandidate ||
           r.geometryPublicationPending || r.partitionActive || r.partitionUploads && r.partitionUploads.length ||
           r.presentation && r.presentation.active ||
           !pressure.keys.some(id => this.targetDesired.has(id) && !this.gpuReady(id))) return
@@ -150,8 +161,7 @@ class ProducedTextureStore extends TextureStore {
         pressure.camera !== r.cameraVersion || r.plannedCameraVersion !== r.cameraVersion ||
         pressure.ownedBytes !== this.cache.ledger.bytes || this.cache.ledger.reclamation.pending ||
         this.inputJobs || this.cache.reservations.size || this.preparing ||
-        this.scheduler.active.size || this.scheduler.queued.size ||
-        r.pendingSubmission || r.meshOutputPlan || r.heldCandidate || r.geometryPublicationPending ||
+        resourceSubmissionPending(r) || r.meshOutputPlan || r.heldCandidate || r.geometryPublicationPending ||
         r.partitionActive || r.partitionUploads && r.partitionUploads.length ||
         r.partitionQueue && r.partitionQueue.length || r.partitionGroups && r.partitionGroups.current ||
         r.presentation && r.presentation.active || !r.options.onImageryPlanningChange ||
@@ -415,12 +425,10 @@ class ProducedTextureStore extends TextureStore {
     if (producing && !this.admissionBlocked.size) this.blockedByCapacity = false
   }
 
-  refreshProtection() {
+  protectRequests() {
     // Topology publication, a GPU receipt or changed demand can unblock the
     // single preparation lane. Merely queueing requests owns no resource.
     this.preparationWaiting.clear()
-    super.refreshProtection()
-    this.updatePipelineLimit()
     this.requestGroups.clear()
     const wanted = new Set(this.currentRoots.keys())
     // Roots keep scheduling priority without reserving all of their future
@@ -447,6 +455,11 @@ class ProducedTextureStore extends TextureStore {
     // source/view replacement even though the new group needs the same lane.
     this.retireObsoleteInputs(this.uploadKeys())
     this.releaseIdleWorkspace()
+  }
+
+  updateProtectionCapacity(protectedBytes, protectedEntries) {
+    super.updateProtectionCapacity(protectedBytes, protectedEntries)
+    this.updatePipelineLimit()
   }
 
   restoreContext() {

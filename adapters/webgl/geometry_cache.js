@@ -15,6 +15,21 @@ function geometryRequests(draws, geometryKey) {
 class GeometryCache extends ResourceCache {
   values() { return super.values().filter(value => value.kind !== 'uv') }
 
+  handoff(draws, geometryKey) {
+    return new Map(Array.from(geometryRequests(draws, geometryKey).keys(), key => [key, this.entries.get(key)])
+      .filter(([, entry]) => entry))
+  }
+
+  planBatch(requests, producerBytes, keep = [], admission = {}) {
+    // Only this complete predecessor can overlap its successor outside the
+    // steady cache limit. These bytes remain live in the shared ledger and
+    // cannot fund production or become eviction victims before presentation.
+    const retiring = new Map(Array.from(admission.retiring || []).filter(([key, entry]) =>
+      !requests.has(key) && this.entries.get(key) === entry))
+    return super.planBatch(requests, producerBytes, keep.concat(Array.from(retiring.values(), entry => entry.lease)),
+      Object.assign({}, admission, {retiring}))
+  }
+
   stats() {
     const stats = super.stats()
     const coordinateEntries = Array.from(this.entries.values()).filter(entry => entry.value.kind === 'uv').length
@@ -58,7 +73,9 @@ class GeometryCache extends ResourceCache {
     finally { held.forEach(release => release()) }
   }
 
-  makeRoom(key, bytes, entries, protectedKeys = new Set()) {
+  makeRoom(key, bytes, entries, protectedKeys = new Set(), admission = {}) {
+    const retiring = admission.retiring || new Map()
+    for (const entry of retiring.values()) { bytes -= entry.byteSize; --entries }
     const owners = new Map(), dependencies = new Map(), values = new Map()
     for (const [id, entry] of this.entries) {
       values.set(entry.lease, entry)
@@ -72,7 +89,7 @@ class GeometryCache extends ResourceCache {
         dependencies.get(parent).push(entry.lease)
       }
     }
-    const released = new Set(), victims = []
+    const released = new Set(Array.from(retiring.values(), entry => entry.lease)), victims = []
     const release = lease => {
       if (released.has(lease)) return
       released.add(lease)
@@ -91,7 +108,7 @@ class GeometryCache extends ResourceCache {
       victims.push(entry.lease)
       release(entry.lease)
     }
-    return this.within(bytes, entries, true) ? victims : false
+    return this.within(bytes, entries, true) ? victims : this.roomFailure(bytes, entries, admission.refusal)
   }
 }
 

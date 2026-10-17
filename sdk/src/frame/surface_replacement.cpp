@@ -66,7 +66,7 @@ std::int64_t gcd(std::int64_t a, std::int64_t b) {
 }
 
 struct surface_replacement_plan::implementation {
-  std::size_t maximum_surfaces, maximum_points, maximum_line_edges = 0U;
+  std::size_t maximum_surfaces, maximum_inputs, maximum_points, maximum_line_edges = 0U;
   bool global, valid = true, begun = false, complete = false;
   std::vector<node> nodes;
   edge_storage edges;
@@ -88,12 +88,13 @@ struct surface_replacement_plan::implementation {
   };
   direction_state directions[2];
 
-  implementation(std::size_t surfaces, std::size_t points, bool globe)
-      : maximum_surfaces(surfaces), maximum_points(points), global(globe) {
-    if (surface_replacement_plan::payload_bound(surfaces, points) == std::numeric_limits<std::size_t>::max()) {
-      valid = false; maximum_surfaces = maximum_points = 0U; return;
+  implementation(std::size_t surfaces, std::size_t points, bool globe, std::size_t retained)
+      : maximum_surfaces(surfaces), maximum_inputs(surfaces), maximum_points(points), global(globe) {
+    if (surface_replacement_plan::payload_bound(surfaces, points, retained) == std::numeric_limits<std::size_t>::max()) {
+      valid = false; maximum_surfaces = maximum_inputs = maximum_points = 0U; return;
     }
-    nodes.reserve(surfaces); edges.reserve(surfaces * points);
+    maximum_inputs -= retained;
+    nodes.reserve(maximum_inputs); edges.reserve(maximum_inputs * points);
     output.reserve(surfaces);
   }
   std::int64_t coordinate(const event& value) const {
@@ -210,7 +211,8 @@ struct surface_replacement_plan::implementation {
   }
 };
 
-std::size_t surface_replacement_plan::payload_bound(std::size_t surfaces, std::size_t points) {
+std::size_t surface_replacement_plan::payload_bound(std::size_t surfaces, std::size_t points,
+                                                   std::size_t retained) {
   // Includes worst-case explicit array capacity, per-line map payload/headroom,
   // output grouping and one boundary's generation/sort scratch. Allocator and
   // container bookkeeping are conservative allowances, not process RSS.
@@ -222,14 +224,15 @@ std::size_t surface_replacement_plan::payload_bound(std::size_t surfaces, std::s
   constexpr std::size_t per_edge = sizeof(edge) + 2U * sizeof(event) + sizeof(std::uint32_t) + 1U;
   constexpr std::size_t per_surface = sizeof(node) + sizeof(replacement_member) + 64U + 3U * 128U;
   const auto limit = std::numeric_limits<std::size_t>::max();
-  if (points < 3U || points > UINT32_MAX || surfaces > UINT32_MAX / points ||
+  if (retained > surfaces / 2U || points < 3U || points > UINT32_MAX || surfaces > UINT32_MAX / points ||
       points > (limit - per_surface) / per_edge || points > (limit - 4096U) / 80U ||
       surfaces > (limit - points * 80U - 4096U) / (points * per_edge + per_surface)) return limit;
-  return surfaces * (points * per_edge + per_surface) + points * 80U + 4096U;
+  return (surfaces - retained) * points * per_edge + surfaces * per_surface + points * 80U + 4096U;
 }
 
-surface_replacement_plan::surface_replacement_plan(std::size_t surfaces, std::size_t points, bool global)
-    : impl_(new implementation(surfaces, points, global)) {}
+surface_replacement_plan::surface_replacement_plan(std::size_t surfaces, std::size_t points, bool global,
+                                                   std::size_t retained)
+    : impl_(new implementation(surfaces, points, global, retained)) {}
 surface_replacement_plan::~surface_replacement_plan() = default;
 
 bool surface_replacement_plan::add(std::uint32_t id, bool after, std::vector<replacement_point> points) {
@@ -244,7 +247,8 @@ bool surface_replacement_plan::add_sides(std::uint32_t id, std::uint8_t sides,
                                        std::vector<replacement_point> points) {
   auto& state = *impl_;
   const std::size_t members = sides == 3U ? 2U : 1U;
-  if (!state.valid || state.begun || !id || members > state.maximum_surfaces - state.member_count ||
+  if (!state.valid || state.begun || !id || state.nodes.size() >= state.maximum_inputs ||
+      members > state.maximum_surfaces - state.member_count ||
       points.size() < 3U || points.size() > state.maximum_points) return state.valid = false;
   constexpr std::int64_t maximum_coordinate = std::int64_t(4) << 28;
   for (const auto& point : points) {
@@ -281,7 +285,7 @@ bool surface_replacement_plan::add_sides(std::uint32_t id, std::uint8_t sides,
     const line_key key{dx, dy, intercept};
     auto found = state.lines.find(key);
     if (found == state.lines.end()) {
-      if (state.lines.size() >= state.maximum_surfaces * 3U) return state.valid = false;
+      if (state.lines.size() >= state.maximum_inputs * 3U) return state.valid = false;
       found = state.lines.emplace(key, line_edges()).first;
     }
     const auto& lo = direction > 0 ? a : b;

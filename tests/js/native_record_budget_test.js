@@ -53,9 +53,9 @@ async function verifyReset() {
   budget.close(); assert.strictEqual(ledger.bytes, 0)
 }
 
-async function verifyHeightTermination() {
+async function verifyHeightTermination(maximumBytes = 100, expectedCredit = 40) {
   let posted, terminated
-  const ledger = new ResourceLedger(100)
+  const ledger = new ResourceLedger(maximumBytes)
   const client = new TerrainWorkerClient({
     postMessage(message) { posted = message },
     terminate() { return new Promise(resolve => {terminated = resolve}) }
@@ -67,11 +67,11 @@ async function verifyHeightTermination() {
     value: {heightPending: true, heightWorkBytes: 40, workId: 1}})
   for (let i = 0; i < 8 && posted.type !== 'terrain-continue'; ++i) await Promise.resolve()
   assert.strictEqual(posted.type, 'terrain-continue')
-  assert.strictEqual(posted.heightCreditBytes, 40)
-  assert.strictEqual(ledger.bytes, 40)
+  assert.strictEqual(posted.heightCreditBytes, expectedCredit)
+  assert.strictEqual(ledger.bytes, expectedCredit)
   const closing = client.destroy()
   await Promise.resolve()
-  assert.strictEqual(ledger.bytes, 40, 'Worker cancellation refunded an active height producer')
+  assert.strictEqual(ledger.bytes, expectedCredit, 'Worker cancellation refunded an active height producer')
   terminated(); await closing; await rejected
   assert.strictEqual(ledger.bytes, 0)
 }
@@ -79,6 +79,7 @@ async function verifyHeightTermination() {
 async function main() {
   await verifyReset()
   await verifyHeightTermination()
+  await verifyHeightTermination(1000, 320)
   const ledger = new ResourceLedger(100), budget = new NativePayloadBudget(ledger, 'terrain-record-native')
   let replyA, replyB
   const a = budget.run(40, () => new Promise(resolve => {replyA = resolve}))

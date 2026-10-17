@@ -51,6 +51,10 @@ record is a failure, never treated as no-data. Encoded records are cached betwee
 The core's fixed error, level-40 and 65536-node safety limits remain explicit. Production
 8/16 MiB mesh, record/height cache and transition quotas are excluded. This is terrain
 demand evidence, not an independent algorithm oracle or a full imagery/GPU capacity test.
+The resulting cut is compared with initialBudgets.maximumTerrainMeshBytes. Missing
+capacity is unknown, not a fit. Exit 0 requires precision and this local capacity
+check; 2 means collected but unmet/unverified; 1 means collection failed. A fit
+does not prove the global minimum, shared-memory feasibility or transition peaks.
 All requests are bounded and the native process is stopped on failure/interruption.`)
     return
   }
@@ -207,9 +211,16 @@ All requests are bounded and the native process is stopped on failure/interrupti
           actualMeshes:row.final.metrics.terrainMeshes,actualError:row.final.metrics.terrainError,
           referenceMeshBytes:result.meshBytesWithRoots,
           workingCapacityFitsReference:row.final.metrics.workingMeshBytes >= result.meshBytesWithRoots}))
-        report.samples.push({...sample,...result,comparisons}); save()
+        const configuredMeshBytes = config.initialBudgets && config.initialBudgets.maximumTerrainMeshBytes
+        const knownCapacity = Number.isSafeInteger(configuredMeshBytes) && configuredMeshBytes > 0
+        const meshCapacity = {configuredBytes:knownCapacity ? configuredMeshBytes : null,
+          referenceBytes:result.meshBytesWithRoots,
+          fitsReference:knownCapacity ? result.meshBytesWithRoots <= configuredMeshBytes : null,
+          shortfallBytes:knownCapacity ? Math.max(0,result.meshBytesWithRoots-configuredMeshBytes) : null}
+        report.samples.push({...sample,...result,meshCapacity,comparisons}); save()
         console.log(sample.id, 'target='+result.targetMet, 'meshes='+result.visibleMeshes,
-          'meshMiB='+(result.meshBytesWithRoots/1048576).toFixed(2), 'LODms='+result.lodMs.toFixed(2))
+          'meshMiB='+(result.meshBytesWithRoots/1048576).toFixed(2),
+          'configuredCapacityFits='+meshCapacity.fitsReference, 'LODms='+result.lodMs.toFixed(2))
       } finally {
         clearTimeout(timeout); lifetime.signal.removeEventListener('abort',stop)
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
@@ -217,7 +228,9 @@ All requests are bounded and the native process is stopped on failure/interrupti
       }
     }
     report.status = 'complete'; report.allTerrainTargetsMet = report.samples.every(row => row.targetMet)
-    process.exitCode = report.allTerrainTargetsMet ? 0 : 2
+    report.allReferenceCutsFitConfiguredMeshCapacity = report.samples.some(row => row.meshCapacity.fitsReference === false)
+      ? false : report.samples.some(row => row.meshCapacity.fitsReference === null) ? null : true
+    process.exitCode = report.allTerrainTargetsMet && report.allReferenceCutsFitConfiguredMeshCapacity === true ? 0 : 2
   } catch (error) {
     report.status='failed'; report.error=error.message; process.exitCode=1
   } finally {

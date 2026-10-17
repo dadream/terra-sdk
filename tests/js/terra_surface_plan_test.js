@@ -8,6 +8,7 @@ require('./surface_regions_test')()
 require('./hierarchical_measurement_test')()
 require('./surface_preparation_test')()
 require('./surface_layout_test')()
+require('./surface_derivative_bounds_test')()
 require('./partition_fit_cache_test')()
 const plan = require('../../sdk/js/terrain/terra_surface_plan')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
@@ -27,8 +28,8 @@ const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
   do {result=work.next();++steps} while(!result.done)
   const tight=result.value
   assert(fast.refinable && !tight.refinable)
-  assert(fast.pixelsPerUv/256>1.25 && tight.pixelsPerUv/256<1.25,
-    'A loose derivative bound consumed unneeded texture resolution')
+  assert(fast.pixelsPerUv/256<1.25 && tight.pixelsPerUv/256<1.25,
+    'The centred derivative interval consumed unneeded texture resolution')
   assert(Math.abs(tight.pixelsPerUv-280)<0.001,
     'Tightened bound must agree with the independent maximum slope of 1.4')
   assert.strictEqual(tight.regions.length,fast.regions.length,
@@ -178,6 +179,18 @@ const triangular = plan.prepareSurface(positions, uv, indices, 0, 3)
 assert.strictEqual(plan.intersectsCell(triangular.hull, 0.75, 0.75, 1, 1), false,
   'Empty cells outside a triangular patch must not consume texture budget')
 assert.strictEqual(plan.intersectsCell(triangular.hull, 0, 0, 0.25, 0.25), true)
+// Polygon edge normals alone are not a complete rectangle/polygon SAT.
+// A coarse cell can cross every edge's half-plane while lying wholly below
+// or beside a tiny terrain UV hull. Those cells must never draw the mesh.
+const slopingHull = [[0,0],[1,1],[0,1]]
+assert.strictEqual(plan.intersectsCell(slopingHull, -5000, -9000, 4000, -700), false,
+  'A disjoint coarse cell below the UV hull was retained')
+assert.strictEqual(plan.intersectsCell(slopingHull, 2, -10, 3, 10), false,
+  'A disjoint coarse cell beside the UV hull was retained')
+assert.strictEqual(plan.intersectsCell(slopingHull, -10, -10, 10, 0), false,
+  'An edge-only contact was treated as textured area')
+assert.strictEqual(plan.intersectsCell(slopingHull, -10, -10, 10, 1e-6), true,
+  'A thin positive-area intersection was discarded')
 const frontier=require('./reference/imagery_frontier').planImageryFrontier
 const descriptor={maximum_level:8,tile_size:256}
 const budgetDraws=[0,1].map(column=>({geometryKey:'budget-'+column,

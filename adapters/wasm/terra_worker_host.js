@@ -35,7 +35,10 @@ function measurementPreview(draws, measured, options) {
     if (!m || !m.visible) return
     let tile = draw.texture
     const delta = Math.ceil(Math.log2(m.pixelsPerUv / ((options.descriptor.tile_size || 256) * target)))
-    const level = Number.isFinite(delta) ? Math.max(0, tile.level + Math.min(0, delta)) : tile.level
+    // A terrain sampling anchor may be deeper than the physical image source.
+    // Preview requests must obey the same source limit as the final core cut.
+    const level = Math.min(options.descriptor.maximum_level,
+      Number.isFinite(delta) ? Math.max(0, tile.level + Math.min(0, delta)) : tile.level)
     while (tile.level > level) tile = parentTextureTile(tile)
     const key = common.textureKeyString(tile)
     if (!tiles.has(key) && tiles.size >= (options.maximumTextures || 214)) return
@@ -81,7 +84,9 @@ class TerrainWorkerHost {
     return {sequence: result.frame.sequence,
       modelRevision: result.updateState.modelRevision, updateState: result.updateState,
       selectionViewRevision: this.pendingMesh.message.viewRevision,
-      frame: {coverageComplete: result.frame.coverageComplete, omittedDrawCount: result.frame.omittedDrawCount},
+      frame: this.pendingMesh.prepared ? Object.assign({}, result.frame, {
+        projectionView:result.frame.projectionView.slice(), cameraPosition:result.frame.cameraPosition.slice()}) :
+        {coverageComplete: result.frame.coverageComplete, omittedDrawCount: result.frame.omittedDrawCount},
       nativePlan: result.nativePlan,
       boundaryBytes: result.boundaryBytes, replacementPlan: result.replacementPlan,
       draws: result.draws, requests: this.abi.getRequests()}
@@ -180,9 +185,29 @@ class TerrainWorkerHost {
         pending.result.replacementPlan && !pending.result.replacementPlan.atomic,
         'Stale mesh group selection')
       if (!pending.proof) pending.proof = pending.result.replacementPlan
+      if (pending.prepared) {
+        const groups = new Set(message.groups)
+        const available = id => pending.prepared.surface.resources.has(id) || this.frames.resources.has(id)
+        common.invariant(pending.proof.groups.every((group, index) =>
+          (groups.has(index) ? group.after : group.before).every(available)),
+        'Late selection requires an unprepared mesh')
+      }
       const result = this.abi.selectMeshGroups(pending.result.nativePlan, message.groups)
       result.replacementPlan = selectReplacementGroups(pending.proof, message.groups)
       pending.result = result
+      if (pending.prepared) {
+        common.invariant(result.nativePlan.additionalBytes === 0,
+          'Late selection requires new native allocation')
+        const task = pending.productionTask = this.abi.createMeshTask(result, 0)
+        try {
+          const produced = await task.run(this.yieldWork)
+          common.invariant(produced && this.pendingMesh === pending, 'Late mesh selection was cancelled')
+          pending.prepared.reselect(result)
+        } finally {
+          if (pending.productionTask === task) pending.productionTask = null
+          task.cancel()
+        }
+      }
       return this.describePendingMesh()
     }
     if (message.type === 'materialize') {
@@ -190,7 +215,7 @@ class TerrainWorkerHost {
         Number.isSafeInteger(id) && id > 0), 'Invalid resident UV identities')
       const pending = this.pendingMesh
       common.invariant(pending && pending.result.frame.sequence === message.sequence &&
-        pending.planId === message.planId,
+        pending.planId === message.planId && !pending.prepared,
         'Stale mesh transfer')
       common.invariant(!pending.result.boundaryBytes || pending.result.replacementPlan,
         'A complete-cut or boundary proof must precede mesh production')
@@ -210,12 +235,26 @@ class TerrainWorkerHost {
         const prepared = pending.transferTask.step()
         if (!prepared.done) return {pending: true}
         common.invariant(prepared.value && this.pendingMesh === pending, 'Mesh preparation was cancelled')
-        this.pendingMesh = null
-        return prepared.value
+        pending.prepared = prepared.value
+        return prepared.value.transfer
       } catch (error) {
         this.discardFailedStep()
         throw error
       }
+    }
+    if (message.type === 'commit-mesh') {
+      const pending = this.pendingMesh
+      common.invariant(pending && pending.planId === message.planId && pending.prepared,
+        'Stale mesh acceptance')
+      const updateState = pending.prepared.accept()
+      // Publication transfers the SAME immutable imagery job to the display
+      // owner. Its remaining refinement must not restart with the new RPC lane.
+      if (this.imageryJob && this.imageryJob.planId === pending.planId) {
+        this.imageryJob.planId = 0
+        this.imageryJob.message.planId = undefined
+      }
+      this.pendingMesh = null
+      return {updateState}
     }
     if (message.type === 'imagery') {
       if (message.outputGrant && !message.outputGranted) {
@@ -230,11 +269,19 @@ class TerrainWorkerHost {
         if (!this.imageryInputWorkspace || !this.imageryInputWorkspace.grant(message.inputGrant)) return {superseded:true}
         message.inputGranted = true
       }
-      const result = this.frames.candidate || this.frames.presented
-      common.invariant(result && result.frame.sequence === message.sequence, 'Stale Worker imagery frame')
+      const result = message.planId ? this.pendingMesh && this.pendingMesh.planId === message.planId &&
+        this.pendingMesh.prepared && this.pendingMesh.prepared.surface : this.frames.candidate || this.frames.presented
+      common.invariant(result && result.frame.sequence === message.sequence,
+        `Stale Worker imagery frame (requested ${message.planId || 0}/${message.sequence}, ` +
+        `prepared ${this.pendingMesh && this.pendingMesh.planId || 0}/${result && result.frame.sequence || 0})`)
       if (!this.imageryJob) this.checkView(message)
       if (this.latestView && this.latestView.snapshot) message = Object.assign({}, message,
         this.latestView, {type: 'imagery', viewRevision: this.latestView.revision})
+      if (this.imageryJob && ((this.imageryJob.planId || 0) !== (message.planId || 0) ||
+          message.planId && (this.imageryJob.result.meshIdentity !== result.meshIdentity ||
+          this.imageryJob.result.updateState.modelRevision !== result.updateState.modelRevision))) {
+        this.adoptImageryCandidate(result, message)
+      }
       const range = Math.max(0.1, Number(message.camera.distance) || 0)
       const scale = range * Math.tan((message.viewport.fovRadians || Math.PI / 3) / 2) /
         Math.max(1, message.viewport.height)
@@ -276,8 +323,17 @@ class TerrainWorkerHost {
       // Keep useful work through small movements, but do not finish a near-ground
       // snapshot after a scale jump. CPU models, partitions and native history
       // remain reusable; only the obsolete camera-dependent work is retired.
+      // A private mesh candidate already owns a bounded production window.
+      // Finish its first usable spatial cut before following another camera;
+      // otherwise repeated horizon/scale changes can restart its projection or
+      // native input forever while blocking all terrain publication. The reply
+      // retains the measured view revision, and displayed imagery resumes the
+      // latest camera after commit. Source/pixel-ratio changes still invalidate
+      // incompatible measurements and every output keeps its actual admission.
+      const producingCandidate = previous && message.planId && previous.planId === message.planId
       if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
-          previous.viewRevision !== message.viewRevision &&
+          (previous.message.imagery.devicePixelRatio || 1) !== (message.imagery.devicePixelRatio || 1) ||
+          !producingCandidate && previous.viewRevision !== message.viewRevision &&
           (settledView || (projectedChange ? projectedChange.rebase : scaleChanged || orientationChanged || footprintChanged)))) {
         if (settledView && previous.viewRevision !== message.viewRevision) {
           settlementRebased = true
@@ -286,18 +342,19 @@ class TerrainWorkerHost {
         this.clearPlanning()
       }
       if (this.imageryJob) {
-        // Visibility changes demand, not the frozen camera's projection work.
-        // Rebase the native cut through its admission signature while keeping
-        // exact refinements and suspended measurement iterators. Evidence for
-        // another mesh/view remains unknown until a matching epoch consumes it.
-        this.imageryJob.message.imagery = Object.assign({}, this.imageryJob.message.imagery,
-          {visibility: message.imagery.visibility, refineBounds: message.imagery.refineBounds})
+        // Freeze projection, not admission policy. A resumed request may carry
+        // newly granted or reduced capacity while this camera is still being
+        // measured. The native/partition signatures invalidate only those
+        // stages; shared exact measurements and suspended iterators survive.
+        // Descriptor/pixel-ratio changes invalidate projection above instead.
+        this.imageryJob.message.imagery = Object.assign({}, message.imagery)
       }
       if (!this.imageryJob) {
         this.checkView(message)
         // Finish one bounded snapshot across pointer changes and terrain
         // publications. Its immutable resources live only until this job ends.
         this.imageryJob = {
+          planId: message.planId || 0,
           result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
           releaseMeshes: holdMeshes(result.resources.values()),
           message: Object.assign({}, message, {viewRevision: undefined}),
@@ -329,7 +386,7 @@ class TerrainWorkerHost {
           if (plan.imageryPlan && plan.imageryPlan.quality.planningComplete === false) plan.continuation = true
           // A remote grant can arrive only after this RPC returns. Preserve the
           // cursor and send its quote instead of spending the batch on waits.
-          if (imageryWorkKind(plan) || plan.imageryPlan && !job.published || !(plan.pending || plan.continuation) ||
+          if (imageryWorkKind(plan) || plan.candidateReady || plan.imageryPlan && !job.published || !(plan.pending || plan.continuation) ||
               ++round >= 8 || Date.now() - started >= 32 || !this.yieldWork ||
               this.latestViewRevision > message.viewRevision) break
         } while (await this.yieldWork() !== false)
@@ -373,13 +430,14 @@ class TerrainWorkerHost {
           const draws = new Map(pending.result.draws.map(draw => [draw.resourceId, draw])), seen = new Set()
           const rows = message.rows.map(row => {
             common.invariant(draws.has(row.resourceId) && !seen.has(row.resourceId) && Array.isArray(row.cells),
-              'Invalid prepared partition batch member')
+              `Invalid prepared partition batch member (${row.resourceId}, selected=${draws.has(row.resourceId)}, duplicate=${seen.has(row.resourceId)})`)
             seen.add(row.resourceId)
             return {draw: draws.get(row.resourceId), cells: row.cells}
           })
           job = createPreparedPartitionBatch(this.abi, message.planId, rows, this.frames.indices,
             message.maximumBytes, row => {
-              const resource = this.frames.resources.get(row.draw.resourceId)
+              const resource = this.frames.resources.get(row.draw.resourceId) ||
+                pending.prepared && pending.prepared.surface.resources.get(row.draw.resourceId)
               return resource && resource.model ? {model: resource.model, release: holdMeshes([resource])} : null
             })
           job.releaseMeshes = () => {} // Each child releases its own model/scratch.
@@ -475,6 +533,45 @@ class TerrainWorkerHost {
     }
   }
 
+  adoptImageryCandidate(result, message) {
+    const job = this.imageryJob
+    const demand = value => JSON.stringify({...value,
+      visibility:undefined, refineBounds:undefined, admissionRevision:undefined})
+    if (job.viewRevision !== message.viewRevision ||
+        demand(job.message.imagery) !== demand(message.imagery)) {
+      this.clearPlanning()
+      return
+    }
+    const changed = job.result.meshIdentity !== result.meshIdentity
+    // Global topology revision is publication metadata. Only changed immutable
+    // members invalidate this view's native input and fitted imagery cut.
+    const release = holdMeshes(result.resources.values())
+    try {
+      if (changed) {
+        // A cut is not the lifetime of its immutable member measurements. Keep
+        // shared meshes and their unfinished projection/refinement iterators;
+        // invalidate only the native cut input and UV fit built from old members.
+        this.clearImageryCut()
+        const measurement = this.measurementJob
+        if (measurement) for (const [name, id] of [
+          ['work', measurement.resourceId], ['boundsWork', measurement.boundsResourceId]]) {
+          if (measurement[name] && !result.resources.has(id)) {
+            measurement[name].return(); measurement[name] = null
+          }
+        }
+        for (const values of [job.exact, job.precise]) {
+          for (const id of values.keys()) if (!result.resources.has(id)) values.delete(id)
+        }
+      }
+    } catch (error) { release(); this.clearPlanning(); throw error }
+    const previous = job.releaseMeshes
+    job.result = Object.assign({}, result, {frame:Object.assign({}, result.frame, job.message.snapshot)})
+    job.releaseMeshes = release
+    previous()
+    job.planId = message.planId || 0
+    job.message.planId = message.planId
+  }
+
   cancelPartition(id) {
     const job = this.partitionJobs.get(id)
     if (job) { job.cancel(); job.releaseMeshes() }
@@ -488,7 +585,7 @@ class TerrainWorkerHost {
   async planImagery(result, message) {
     const sliceStarted = Date.now()
     const expired = () => Date.now() - sliceStarted >= 4
-    let plan = null, measurements = []
+    let plan = null, measurements = [], admissionPending = false
     this.checkView(message)
     const yieldWork = async () => {
       if (this.yieldWork) await this.yieldWork()
@@ -496,28 +593,29 @@ class TerrainWorkerHost {
       this.checkView(message)
     }
     const { imagery, camera, viewport } = message, { frame, resources } = result
-    const modelRevision = result.updateState.modelRevision
     const meshIdentity = result.meshIdentity
     const modelFor = draw => resources.get(draw.resourceId).model
     const epoch = this.imageryJob, coarse = epoch.coarsening, abi = this.abi
-    const signature = JSON.stringify([modelRevision, meshIdentity, camera, viewport,
+    const signature = JSON.stringify([meshIdentity, camera, viewport,
       imagery && [imagery.descriptor, imagery.devicePixelRatio, imagery.maximumTextures,
         imagery.maximumDraws, imagery.targetPixelError, imagery.resetHistory, imagery.terrainBound,
         imagery.visibility, imagery.refineBounds]])
     if (imagery && !imagery.terrainBound) {
       const same = signature === this.planningSignature
       const admission = JSON.stringify([signature, imagery])
+      const workSignature = JSON.stringify([signature, {...imagery, admissionRevision:undefined}])
       const admissionChanged = admission !== this.admissionSignature
       if (same && !admissionChanged && this.lastImageryPlan && this.lastImageryPlan.quality.planningComplete !== false) {
         this.planSequence = frame.sequence
-        return { imageryPlan: this.lastImageryPlan, measurements: this.lastMeasurements }
+        return { imageryPlan: this.lastImageryPlan, measurements: this.lastMeasurements,
+          candidateReady: Boolean(epoch.planId) }
       }
       const descriptor = imagery.descriptor
       let sourceDraws = this.imagerySourceDraws, measured = this.imageryMeasurements
       const measurementSignature = JSON.stringify([camera,
         viewport, descriptor, imagery.devicePixelRatio])
       if (this.measurementJob || measurementSignature !== this.measurementSignature ||
-          modelRevision !== this.measurementMeshRevision || meshIdentity !== this.measurementMeshIdentity) {
+          meshIdentity !== this.measurementMeshIdentity) {
         if (!this.measurementJob || this.measurementJob.signature !== measurementSignature) {
           if (this.measurementJob) for (const key of ['work', 'boundsWork']) {
             if (this.measurementJob[key]) this.measurementJob[key].return()
@@ -540,10 +638,9 @@ class TerrainWorkerHost {
         for (const values of [measured, job.bounds]) {
           for (const id of values.keys()) if (!resources.has(id)) values.delete(id)
         }
-        if (!job.draws || job.modelRevision !== modelRevision || job.meshIdentity !== meshIdentity) {
+        if (!job.draws || job.meshIdentity !== meshIdentity) {
           job.index = 0
           job.boundsIndex = 0
-          job.modelRevision = modelRevision
           job.meshIdentity = meshIdentity
           const adapter = new ImageryAdapter(descriptor)
           job.draws = result.draws.filter(draw => !(draw.flags & 1)).map(draw => adapter.prepareDraw(draw))
@@ -623,23 +720,27 @@ class TerrainWorkerHost {
         }
         this.measurementJob = null
         this.imagerySourceDraws = sourceDraws
-        this.measurementMeshRevision = modelRevision
         this.measurementMeshIdentity = meshIdentity
         this.rememberMeasurements(measurementSignature, measured, resources)
       }
-      if (admissionChanged) {
+      if (this.partitionFit && this.partitionFit.signature !== workSignature) {
+        this.partitionFit.work.return(); this.partitionFit = null
+      }
+      if (this.imageryTask && this.imageryTask.signature !== workSignature) {
+        this.imageryTask.task.cancel(); this.imageryTask = null
+      }
+      // Retirement receipts can make a blocked cut affordable without changing
+      // its input or policy. Finish the funded native/UV work before reopening
+      // admission; otherwise every released partition cancels the next slice.
+      // Real policy changes cancel incompatible work above immediately.
+      if (admissionChanged && !this.imageryTask && !this.partitionFit) {
         if (abi.acceptImagery) abi.acceptImagery(null, ++this.admissionEpoch)
         this.admissionSignature = admission
       }
+      admissionPending = admission !== this.admissionSignature
       const hidden = hiddenResources(imagery.visibility, frame, result.draws, viewport)
       const invisible = {visible: false, pixelsPerUv: 0, centerDistance: 0, regions: []}
       const measure = draw => hidden.has(draw.resourceId) ? invisible : measured.get(draw.resourceId)
-      if (this.partitionFit && this.partitionFit.signature !== admission) {
-        this.partitionFit.work.return(); this.partitionFit = null
-      }
-      if (this.imageryTask && this.imageryTask.signature !== admission) {
-        this.imageryTask.task.cancel(); this.imageryTask = null
-      }
       if (this.partitionFit) plan = this.partitionFit.plan
       else {
         if (!this.imageryTask) {
@@ -647,7 +748,7 @@ class TerrainWorkerHost {
           this.imageryInputWorkspace = new ImageryInputWorkspace(this.nextImageryInputId)
           this.imageryReferenceWorkspace = null
           this.imageryOutputWorkspace = null
-          this.imageryTask = {signature: admission,
+          this.imageryTask = {signature: workSignature,
             task: abi.createImageryTask(sourceDraws, measure,
               Object.assign({}, imagery, {maximumRounds: 1, continuation: same, detached: true, yieldWork,
                 inputWorkspace:this.imageryInputWorkspace, referenceWorkspace:() => {
@@ -674,7 +775,7 @@ class TerrainWorkerHost {
         return {pending: true}
       }
       if (!this.partitionFit) {
-        this.partitionFit = { signature: admission, plan: plan,
+        this.partitionFit = { signature: workSignature, plan: plan,
           work: ownMeshWork(this.partitionFitCache.fit(plan, imagery,
             modelFor), resources.values()) }
         // A candidate is not request demand until its complete UV footprint has
@@ -695,14 +796,22 @@ class TerrainWorkerHost {
       // demand can occupy shared quota. A safe cut needs no whole-view scan.
       const refinements=surfacePlan.measurementRefinements(plan,measure,imagery.refineBounds)
       if(refinements.length) {
+        // This complete, fitted native cut already has safe coverage. A
+        // private terrain candidate may admit it now, while tighter projection
+        // measurements continue after publication. Partial measurement previews
+        // above never carry this milestone.
+        const admitted = epoch.planId ? {candidateReady:true, continuation:true,
+          imageryPlan:Object.assign({},plan,{revision:++this.imageryPlanRevision,
+            quality:Object.assign({},plan.quality,{planningComplete:false})}),
+          measurements:exportMeasurements(measured)} : null
         for(const draw of refinements) {
           if (!measured.has(draw.resourceId)) continue
           if (!measured.get(draw.resourceId).conservative) epoch.precise.set(draw.resourceId, measured.get(draw.resourceId))
           epoch.exact.add(draw.resourceId)
           measured.delete(draw.resourceId)
         }
-        this.measurementMeshRevision=this.planningSignature=null
-        return {pending:true}
+        this.measurementMeshIdentity=this.planningSignature=null
+        return admitted || {pending:true}
       }
       if (plan.quality.planningComplete !== false && abi.acceptImagery) {
         abi.acceptImagery(plan, this.admissionEpoch)
@@ -720,13 +829,14 @@ class TerrainWorkerHost {
     this.lastImageryPlan = plan
     if (plan) plan.revision = ++this.imageryPlanRevision
     this.lastMeasurements = this.imageryMeasurements ? exportMeasurements(this.imageryMeasurements) : measurements
-    if (coarse && plan && plan.quality.planningComplete === false &&
+    if (!epoch.planId && coarse && plan && plan.quality.planningComplete === false &&
         plan.quality.meetsTarget === false) return {pending: true}
     // Preview deltas are not consumer receipts: the renderer can retain an old
     // cut and its measurements instead. Publish completed demand with its full
     // supporting snapshot, including revisions of already-known resource IDs.
-    return { imageryPlan: plan, measurements: plan && plan.quality.planningComplete !== false
-      ? this.lastMeasurements : measurements }
+    return { imageryPlan: plan, candidateReady:Boolean(epoch.planId), continuation:admissionPending,
+      measurements: epoch.planId || plan && plan.quality.planningComplete !== false
+        ? this.lastMeasurements : measurements }
   }
 
   partialImagery(plan, measured) {
@@ -752,6 +862,10 @@ class TerrainWorkerHost {
     this.pendingMesh = null
     if (pending && pending.productionTask) pending.productionTask.cancel()
     if (pending && pending.transferTask) pending.transferTask.cancel()
+    if (pending && pending.prepared) {
+      if (this.imageryJob && this.imageryJob.planId === pending.planId) this.clearPlanning()
+      pending.prepared.release()
+    }
     if (pending) this.abi.discardMeshPlan(pending.result.nativePlan)
   }
 
@@ -775,21 +889,25 @@ class TerrainWorkerHost {
     this.imageryInputWorkspace = this.imageryReferenceWorkspace = this.imageryOutputWorkspace = null
   }
 
-  clearPlanning() {
-    this.clearImageryJob()
+  clearImageryCut() {
     if (this.imageryTask) this.imageryTask.task.cancel()
     this.imageryTask = null
     this.imageryInputWorkspace = this.imageryReferenceWorkspace = this.imageryOutputWorkspace = null
-    if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
-    if (this.measurementJob && this.measurementJob.boundsWork) this.measurementJob.boundsWork.return()
     if (this.partitionFit) this.partitionFit.work.return()
-    this.measurementJob = null
     this.partitionFit = null
     this.partitionFitCache.clear()
     this.planSequence = null
     this.planningSignature = null
     this.lastImageryPlan = null
     this.lastMeasurements = null
+  }
+
+  clearPlanning() {
+    this.clearImageryJob()
+    this.clearImageryCut()
+    if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
+    if (this.measurementJob && this.measurementJob.boundsWork) this.measurementJob.boundsWork.return()
+    this.measurementJob = null
     this.imagerySourceDraws = null
     this.imageryMeasurements = null
     this.measurementSignature = null
@@ -841,7 +959,7 @@ function install(scope, options) {
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
         partitions.forEach(job => { job.cancelled = true })
       }
-      if (message.stream && message.type === 'imagery') {
+      if (message.stream && message.type === 'imagery' && !message.planId) {
         const surface = host.frames.candidate || host.frames.presented
         if (surface) message.sequence = surface.frame.sequence
       }
@@ -862,13 +980,14 @@ function install(scope, options) {
         host.imageryOutputWorkspace.id !== message.outputGrant.id || host.imageryOutputWorkspace.finished)
       if ((inputReceipt || referenceReceipt || outputReceipt) && value) value.inputReceipt = true
       const progress = Boolean(!message.cancelled && value &&
-        !imageryWorkKind(value) && !inputReceipt && !referenceReceipt && !outputReceipt &&
+        !value.candidateReady && !imageryWorkKind(value) && !inputReceipt && !referenceReceipt && !outputReceipt &&
         (partitionWork(message.type) || message.type === 'materialize' ? value.pending
           : message.stream && (value.pending || value.continuation)))
       // The consumer still receives the complete supporting snapshot. Unchanged
       // immutable regions use references to successfully transmitted versions.
       const transmission = value && value.measurements
-        ? measurementSender.prepare(value.measurements, host.frames.resources.keys()) : null
+        ? measurementSender.prepare(value.measurements, new Set([...host.frames.resources.keys(),
+          ...(host.pendingMesh && host.pendingMesh.prepared ? host.pendingMesh.prepared.surface.resources.keys() : [])])) : null
       if (transmission) value = Object.assign({}, value, {measurements: transmission.packet})
       scope.postMessage({ id: message.id, value, progress, measurementReset,
         nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryOutputBytes: imageryOutputBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision() }, transferList(value))

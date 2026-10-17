@@ -300,13 +300,15 @@ also visible as `renderer.performance.partitionCpuBytes`.
 
 Set `maximumResourceBytes` in the viewer creation options to choose that shared
 managed-payload limit. It must be a positive safe integer; zero does not disable
-admission. The default is 88 MiB, or 168 MiB when the initial CSS viewport area
-exceeds 700,000 pixels. The limit is fixed at creation. Resizing, changing a cache
-share or increasing the record cache does not increase the total. Local cache
-limits remain separate; unused global capacity does not yet automatically enlarge
-the imagery planning pool. A larger viewport under the same total can therefore
-report limited quality. Applications needing a different envelope must select it
-when creating the viewer.
+admission. The default is 168 MiB for every initial viewport, with a 16 MiB
+selected-terrain limit. Fixed-error globe references exceeded the former 8 MiB
+small-viewport terrain quota; the current defaults match the verified vertical
+and oblique working profile. These are admission limits, not eager allocations
+or a guarantee that every view and device can meet the requested precision.
+The limits are fixed at creation. Resizing, changing a cache share or increasing
+the record cache does not increase the total. Imagery may obtain a larger share
+only through admission inside this envelope. Applications can select smaller
+explicit limits at creation; insufficient capacity remains limited quality.
 
 The low-level WebGL adapter consumes a caller-owned `resourceLedger` without
 changing its limit. Configure that ledger at its owner; supplying both it and

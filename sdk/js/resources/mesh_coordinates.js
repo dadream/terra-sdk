@@ -31,7 +31,7 @@ class MeshCopyPlan {
     this.meshes = new Map(frames.missing(draws).map(draw => [draw.resourceId, draw]))
     this.textures = new Map()
     this.missingTextures = new Map()
-    this.holds = []
+    this.holds = new Map()
     this.leases = new Map()
     this.owned = []
     this.producers = []
@@ -44,7 +44,7 @@ class MeshCopyPlan {
         const texture = this.pool.get(key)
         if (texture) {
           invariant(texture.textureUv.length === draw.vertexCount * 2, 'Immutable UV size changed')
-          this.holds.push(texture.ownership.hold())
+          this.holds.set(key, texture.ownership.hold())
           this.textures.set(key, texture)
         } else {
           this.missingTextures.set(key, draw)
@@ -74,6 +74,31 @@ class MeshCopyPlan {
       additions: Array.from(this.meshes.values(), draw => ({resourceId: draw.resourceId,
         textureResourceId: draw.textureResourceId, positions: abi.copyMeshPositions(draw)}))
     }), () => {}, publish)
+  }
+
+  reselect(packet, selected) {
+    invariant(this.allocated && !this.committed && !this.closed,
+      'Mesh copy selection is no longer private')
+    const meshes = new Map(this.frames.missing(selected.draws).map(draw => [draw.resourceId, draw]))
+    invariant(Array.from(meshes.keys()).every(id => this.meshes.has(id)),
+      'Late selection requires an unproduced mesh copy')
+    const textures = new Set(Array.from(meshes.values(), textureResourceKey))
+    for (const id of this.meshes.keys()) if (!meshes.has(id)) {
+      this.leases.get(id).release(); this.leases.delete(id)
+    }
+    for (const key of this.missingTextures.keys()) if (!textures.has(key)) {
+      this.leases.get(key).release(); this.leases.delete(key); this.missingTextures.delete(key)
+    }
+    for (const [key, release] of this.holds) if (!textures.has(key)) {
+      release(); this.holds.delete(key); this.textures.delete(key)
+    }
+    this.meshes = meshes
+    this.bytes = Array.from(this.leases.values()).reduce((sum, lease) => sum + lease.bytes, 0)
+    // The already transferred arrays keep their original lease and identity.
+    // Dropped members leave no live copy in the replacement packet.
+    return Object.assign({}, packet, selected, {frame:Object.assign({}, packet.frame, selected.frame),
+      additions:packet.additions.filter(resource => meshes.has(resource.resourceId)),
+      textureAdditions:packet.textureAdditions.filter(texture => this.missingTextures.has(textureResourceKey(texture)))})
   }
 
   adopt(packet, prepare = () => {}, publish = () => {}) {
@@ -117,7 +142,7 @@ class MeshCopyPlan {
     this.closed = true
     if (!this.committed) this.owned.forEach(resource => resource.ownership.retire())
     this.producers.forEach(resource => resource.ownership.retire())
-    this.holds.splice(0).forEach(release => release())
+    this.holds.forEach(release => release()); this.holds.clear()
     this.leases.forEach(lease => lease.release()); this.leases.clear()
     this.owned.length = 0; this.producers.length = 0
     this.textures.clear(); this.missingTextures.clear(); this.meshes.clear()

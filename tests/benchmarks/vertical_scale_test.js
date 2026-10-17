@@ -1,6 +1,31 @@
 const assert = require('assert')
 const bench = require('./vertical_scale')
 const {csv, decodeHtml, argumentsMap} = require('../../scripts/benchmark_vertical_scale')
+const {read:readProbe} = require('./vertical_scale_probe')
+const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ResourceShare} = require('../../sdk/js/resources/resource_share')
+
+function verifyShareProbe() {
+  const ledger=new ResourceLedger(1000), share=new ResourceShare(ledger,'imagery',100,500)
+  const runtime={manifest:{texture:{kind:'global-geodetic',level_zero_columns:2,level_zero_rows:1,maximum_level:17,tile_size:256}},
+    rangeLimits:()=>({minimum:1,maximum:1000}),renderer:{presentedTextures:new Map()}}
+  const state={budget:{physicalHeight:600,devicePixelRatio:1,textureCacheBytes:100},radiusMeters:100,
+    terrainSelection:{},resourceMemory:{},performance:{},renderer:{quality:{},textures:{},performance:{textureCapacityBytes:100},transition:{}}}
+  const viewer={runtime,getState:()=>state}
+  const sample=()=>{state.renderer.textures.resourceShare=share.stats();return readProbe(viewer)}
+  const initial=sample()
+  assert(share.grow(100))
+  const expanded=sample()
+  assert.deepStrictEqual(initial.configuration,expanded.configuration,'A live grant changed the fixed benchmark configuration')
+  assert.strictEqual(initial.metrics.textureGrantedBytes,100)
+  assert.strictEqual(expanded.metrics.textureGrantedBytes,200)
+  assert.strictEqual(expanded.metrics.textureMaximumShareBytes,500)
+  share.revoke()
+  assert.strictEqual(sample().metrics.textureGrantedBytes,100,'Probe retained revoked capacity')
+  state.renderer.textures.resourceShare=null
+  assert.strictEqual(readProbe(viewer).metrics.textureMaximumShareBytes,100,'Fixed cache limit became optional growth')
+  assert.strictEqual(ledger.bytes,0)
+}
 
 function fixture(kind = 'ready') {
   let clock = 0, changedAt = 0, view, reads = 0
@@ -34,11 +59,12 @@ function fixture(kind = 'ready') {
 }
 
 async function main() {
+  verifyShareProbe()
   const config = {radiusMeters:6378000,cssHeight:600,tileSize:256,imageryPixelError:1.25,
     fovRadians:Math.PI/4,globalRangeMeters:6378000*4,minimumRangeMeters:0.1,maximumInternalLevel:17}
   const scales = bench.scales(config)
   assert.strictEqual(scales[0].id,'global')
-  assert.strictEqual(scales.at(-1).level,17)
+  assert.strictEqual(scales[scales.length - 1].level,17)
   for (let i=2; i<scales.length; ++i) assert.strictEqual(scales[i-1].rangeMeters / scales[i].rangeMeters,2)
   assert.throws(() => bench.scales(config,18),/maximum level/)
   assert.throws(() => bench.scales({...config,minimumRangeMeters:1000}),/Finest sample/)
@@ -69,6 +95,13 @@ async function main() {
   invalid.options.read = () => {const result=read();result.state.resources.achievedLodError=4;return result}
   const invalidResult = await bench.run(invalid.viewer,invalid.options)
   assert(invalidResult.steps.every(row => row.status === 'timeout' && row.terrainTargetMs === null))
+  const measuring = fixture('capacity')
+  measuring.options.read = () => {
+    const result = measuring.read(); result.state.renderer.quality.measurementPending = true; return result
+  }
+  assert((await bench.run(measuring.viewer,measuring.options)).steps.every(row =>
+    row.status === 'timeout' && row.quality.busy.includes('imagery')),
+  'Unfinished measurement was accepted as a terminal capacity result')
   // A historical failure counter is not evidence that current imagery failed.
   const stale = fixture()
   stale.options.read = () => {

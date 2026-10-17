@@ -94,6 +94,14 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check}) {
       check('network_'+name+'_imagery_target',result.networkOutcome==='target-met',
         JSON.stringify({error:result.settlement.final.quality.resolvedMaxPixelError,
           share:result.settlement.final.textures.resourceShare}))
+      for (const phase of ['preparation', 'settlement']) {
+        const final=result[phase].final,q=final.quality,r=final.resources
+        check('network_'+name+'_'+phase+'_precision',q.ready&&q.settled&&
+          q.geometryTargetComplete&&q.targetMet&&!r.limitedByCapacity&&
+          Number.isFinite(r.achievedLodError)&&r.achievedLodError<=r.requestedLodThreshold*1.001&&
+          Number.isFinite(q.resolvedMaxPixelError)&&q.resolvedMaxPixelError<=q.targetPixelError*1.001,
+        JSON.stringify({quality:q,terrain:r}))
+      }
       if (name === 'roam') {
         const final=result.settlement.final,capacity=final.selection.capacity
         check('network_roam_terrain_precision_recovered',final.quality.geometryTargetComplete &&

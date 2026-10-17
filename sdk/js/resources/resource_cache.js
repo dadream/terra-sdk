@@ -56,15 +56,22 @@ class ResourceCache {
 
   // Select all victims before mutating the cache. Rejected admission cannot
   // evict a partial set or take memory from a submitted/pinned resource.
-  makeRoom(key, bytes, entries, protectedKeys = new Set()) {
+  makeRoom(key, bytes, entries, protectedKeys = new Set(), admission = {}) {
     const victims = []
     for (const [candidate, entry] of this.entries) {
       if (this.within(bytes, entries, true)) break
       if (candidate === key || protectedKeys.has(candidate) || entry.holds || !this.canEvict(candidate, entry.value)) continue
       victims.push(candidate); bytes -= entry.byteSize; --entries
     }
-    if (!this.within(bytes, entries, true)) return false
+    if (!this.within(bytes, entries, true)) return this.roomFailure(bytes, entries, admission.refusal)
     return victims.map(candidate => this.entries.get(candidate).lease)
+  }
+
+  roomFailure(bytes, entries, refusal) {
+    if (refusal) Object.assign(refusal, {reason:'cache-budget', owner:this.owner,
+      shortfallBytes:this.maximumBytes > 0 ? Math.max(0, bytes - this.maximumBytes) : 0,
+      shortfallEntries:!this.softEntryLimit && this.maximumEntries > 0 ? Math.max(0, entries - this.maximumEntries) : 0})
+    return false
   }
 
   changed() {
@@ -84,7 +91,7 @@ class ResourceCache {
     return this.adoptReservation(key, lease, keep)
   }
 
-  planBatch(requests, producerBytes, keep = []) {
+  planBatch(requests, producerBytes, keep = [], admission = {}) {
     this.size(producerBytes)
     const wanted = new Map(), existing = new Map(), producing = new Map()
     for (const [key, bytes] of requests) {
@@ -102,7 +109,7 @@ class ResourceCache {
     }
     const total = Array.from(wanted.values()).reduce((n, size) => n + size, 0)
     const victims = this.makeRoom(null, this.bytes + this.reservedBytes + total,
-      this.entries.size + this.retained.size + this.reservations.size + wanted.size, new Set(existing.keys()))
+      this.entries.size + this.retained.size + this.reservations.size + wanted.size, new Set(existing.keys()), admission)
     if (!victims) return null
     return {wanted, existing, producing, bytes: producerBytes + total, victims,
       keep: Array.from(existing.values(), entry => entry.lease)
@@ -120,8 +127,8 @@ class ResourceCache {
   // group. Immutable cached or already-producing destinations are borrowed
   // until the receiver pins them. Borrowing neither starts a second producer
   // nor cancels the original producer when this group is abandoned.
-  reserveBatch(requests, producerBytes, producerOwner, keep = [], funding = [], refusal = null) {
-    const plan = this.planBatch(requests, producerBytes, keep)
+  reserveBatch(requests, producerBytes, producerOwner, keep = [], funding = [], refusal = null, admission = {}) {
+    const plan = this.planBatch(requests, producerBytes, keep, Object.assign({}, admission, {refusal}))
     if (!plan) return null
     const {wanted, existing, producing} = plan
     const credit = this.ledger.reserve(producerOwner, plan.bytes, plan.victims, plan.keep, funding, refusal)

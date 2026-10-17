@@ -80,6 +80,10 @@ struct lod_resource_state {
 struct lod_update_budget {
   std::size_t maximum_change_count = 32U;
   std::size_t maximum_priority_update_count = 256U;
+  // Bound dependency discovery independently of this slice's topology credit.
+  // A paused publication must retain the inputs its next slice still needs.
+  // Zero disables speculative requests, not inputs of the selected surface.
+  std::size_t maximum_request_frontier_count = 32U;
   // Zero disables the clock limit, allowing deterministic native/Wasm tests.
   double maximum_elapsed_milliseconds = 4.0;
   // Capacity limits admission of data-ready local splits, never the requested

@@ -979,7 +979,7 @@ async function testSameCameraDemandContinuity() {
     const indices = new Uint16Array([0,2,1,3])
     const publish = (sequence, generation, targets = [target, coverage]) => {
       renderer.setMeshFrame(Object.assign(frame(), {sequence, coverageComplete: true}),
-        targets, resources, indices, {modelRevision: 1, workerGeneration: generation})
+        targets, resources, indices, {modelRevision: sequence, workerGeneration: generation})
     }
     publish(1, 1)
     renderer.render()
@@ -999,7 +999,12 @@ async function testSameCameraDemandContinuity() {
     const intact = () => requests.forEach((request, key) =>
       assert.strictEqual(renderer.textures.scheduler.active.get(key), request,
         'A same-camera terrain publication cancelled an applicable download'))
+    const retainedCut = renderer.current
     publish(2, 1)
+    assert.strictEqual(renderer.current, retainedCut,
+      'Unrelated topology revision restarted the unchanged rendered cut')
+    assert.strictEqual(renderer.current.updateState.modelRevision, 2,
+      'Immutable cut reuse retained obsolete publication metadata')
     intact()
     assert.strictEqual(renderer.current.imageryPlan.quality.planningComplete, true)
     assert(renderer.current.workerMeasurements.has(51))
@@ -1622,24 +1627,35 @@ function testStandaloneGeometryAdmission() {
 }
 
 function testDirectMeasurementRefinement() {
-  const fixture=require('./reference/measurement_fixture')()
-  const canvas=new FakeCanvas(new FakeGl()); canvas.width=canvas.height=400
-  const observed=[]
-  const renderer=new Renderer(canvas,{fetchTextures:false,urlForTile:()=>'',
-    planImagery(draws,measure) {
-      const error=measure(draws[0]).pixelsPerUv/256
-      observed.push(error)
-      return {draws:draws.map(d=>Object.assign({},d,{imageryPixelError:error})),
-        levels:new Map(),quality:{targetPixelError:1.25,meetsTarget:error<=1.25}}
-    }})
-  try {
-    const source=Object.assign(draw(0),{origin:[0,0,0],vertexCount:fixture.positions.length/3,
-      indexCount:fixture.indices.length})
-    publishFrame(renderer,frame(),[source],fixture.positions,fixture.uv,fixture.indices)
-    assert(observed.length===2 && observed[0]>1.25 && observed[1]<1.25,
-      'Direct rendering must tighten a false capacity limit before publishing its plan')
-    assert(Math.abs(observed[1]-1.09375)<0.00001)
-  } finally {renderer.destroy()}
+  const fixtures=[{...require('./reference/measurement_fixture')(), passes:1, error:1.09375}, {
+    // A hidden high-density face shares the visible face's UV domain. Even a
+    // centred derivative box needs precise facing to remove this overestimate.
+    positions:new Float32Array([-.4,-.4,0,-.3,-.4,0,-.4,-.3,0, -.4,-.4,0,.4,-.4,0,-.4,.4,0]),
+    uv:new Float32Array([0,0,.25,0,0,.25, 0,0,.25,0,0,.25]),
+    indices:new Uint16Array([0,2,1,1,3,3,3,4,5]), passes:2, error:.3125
+  }]
+  for (const fixture of fixtures) for (const interacting of [true,false]) {
+    const canvas=new FakeCanvas(new FakeGl()); canvas.width=canvas.height=400
+    const observed=[]
+    const renderer=new Renderer(canvas,{fetchTextures:false,urlForTile:()=>'',
+      planImagery(draws,measure) {
+        const error=measure(draws[0]).pixelsPerUv/256
+        observed.push(error)
+        return {draws:draws.map(d=>Object.assign({},d,{imageryPixelError:error})),
+          levels:new Map(),quality:{targetPixelError:1.25,meetsTarget:error<=1.25}}
+      }})
+    try {
+      renderer.setInteractionActive(interacting)
+      const source=Object.assign(draw(0),{origin:[0,0,0],vertexCount:fixture.positions.length/3,
+        indexCount:fixture.indices.length})
+      publishFrame(renderer,frame(),[source],fixture.positions,fixture.uv,fixture.indices)
+      assert.strictEqual(observed.length,interacting ? fixture.passes : 2,
+        'Direct rendering must normalize stationary demand while retaining fast passing motion bounds')
+      if(fixture.passes===2) assert(observed[0]>1.25)
+      assert(Math.abs(observed[observed.length - 1]-fixture.error)<0.00001)
+      if(!interacting) assert.strictEqual(renderer.pendingQualityStats.refinableMeasurementCount,0)
+    } finally {renderer.destroy()}
+  }
 }
 
 function testProjectionEnvelope() {
@@ -3117,6 +3133,13 @@ async function main() {
     activePartition: !!presentationRenderer.partitionActive
   }))
   assert.strictEqual(settledPresentation.quality.settled, true)
+  const refinable = presentationRenderer.qualityStats.refinableMeasurementCount
+  presentationRenderer.qualityStats.refinableMeasurementCount = 1
+  const measuring = presentationRenderer.stats().quality
+  assert(measuring.targetMet && measuring.measurementPending)
+  assert(!measuring.ready && !measuring.settled && !measuring.resourceStable,
+    'Passing coarse measurements were reported as normalized stationary demand')
+  presentationRenderer.qualityStats.refinableMeasurementCount = refinable
   publishFrame(presentationRenderer, Object.assign(frame(), { decisionsComplete: false, requestCount: 1 }),
     [presentationDraw], qualityPositions, qualityUv, presentationIndices)
   presentationRenderer.render()
@@ -3849,8 +3872,13 @@ async function main() {
   publishFrame(atmosphereRenderer, frame(), [draw(0)], positions,
     textureUv, indices)
   const geometryEntries = atmosphereRenderer.stats().geometry.entries
+  const geometryPreparations = atmosphereRenderer.stats().performance.geometryPrepare.count
   publishFrame(atmosphereRenderer, frame(), [draw(0)], positions,
     textureUv, indices)
+  assert.strictEqual(atmosphereRenderer.stats().performance.geometryPrepare.count, geometryPreparations,
+    'Repeated immutable geometry reran full frame preparation')
+  assert.strictEqual(atmosphereRenderer.stats().performance.imageryRebuild.count, 1,
+    'Repeated immutable geometry rebuilt imagery')
   assert.strictEqual(atmosphereRenderer.uploadQueue.length, 2)
   assert.strictEqual(atmosphereRenderer.stats().geometry.entries,
     geometryEntries)
@@ -3890,8 +3918,8 @@ async function main() {
     source: 'terra-core'
   })
   assert(atmosphereRenderer.stats().performance.render.count >= 2)
-  assert(atmosphereRenderer.stats().performance.geometryPrepare.count >= 2)
-  assert(atmosphereRenderer.stats().performance.imageryRebuild.count >= 2)
+  assert.strictEqual(atmosphereRenderer.stats().performance.geometryPrepare.count, 1)
+  assert.strictEqual(atmosphereRenderer.stats().performance.imageryRebuild.count, 1)
   atmosphereRenderer.destroy()
 
   const meshGl = new FakeGl()

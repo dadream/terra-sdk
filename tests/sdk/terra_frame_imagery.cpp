@@ -92,6 +92,104 @@ void verify_snapshot_ownership() {
           "snapshot replacement retained the previous measurement");
 }
 
+void verify_retained_inputs() {
+  using namespace terra::frame;
+  imagery_controller controller, foreign;
+  imagery_budget budget; budget.maximum_level = 0U;
+  auto a = surface(7U), b = surface(8U);
+  a.regions.assign(4096U, a.regions.front());
+  b.regions.assign(4096U, b.regions.front());
+  b.source = terra::imagery::node_key(0, 0, 1);
+  const auto old = controller.plan({a, b}, budget);
+  require(old.complete && old.decisions_complete, "retained input fixture did not settle");
+  auto first = controller.retain_surface(7U), second = controller.retain_surface(8U);
+  require(first && second && first != second && !controller.retain_surface(999U), "input identities are not independent");
+  imagery_surface next_a, next_b;
+  next_a.draw_index = 80U; next_a.retained_input = first;
+  next_b.draw_index = 70U; next_b.retained_input = second;
+  auto added = surface(9U); added.source = terra::imagery::node_key(0, 0, 2);
+  std::vector<imagery_surface> next{next_b, added, next_a};
+  test_allocations::largest_allocation = 0U; test_allocations::measuring = true;
+  const auto accepted = controller.begin(std::move(next), budget);
+  test_allocations::measuring = false;
+  require(accepted && test_allocations::largest_allocation < 4096U,
+      "retaining immutable inputs copied their region payloads");
+  imagery_cut cut;
+  std::size_t work = 0U;
+  do {
+    cut = controller.update_step(1U, 1U, 0.0);
+    work += cut.priority_update_count;
+    require(work < 10U, "retained input repeated thousands of normalized regions");
+  } while (!cut.decisions_complete);
+  std::set<std::uint32_t> indices;
+  for (const auto& draw : *cut.draws) indices.insert(draw.draw_index);
+  require(indices == std::set<std::uint32_t>{9U,70U,80U}, "input identity was confused with reordered draw positions");
+  require(controller.retain_surface(80U) == first && controller.retain_surface(70U) == second,
+      "reordered members lost immutable input identity");
+  require(old.draws->at(0).draw_index == 7U && old.draws->at(1).draw_index == 8U,
+      "retargeting mutated an old output snapshot");
+  require(!foreign.begin({next_a}, budget), "a foreign controller borrowed unaccounted input");
+  controller.clear();
+  require(controller.input_allocated_bytes() > 8192U * sizeof(imagery_region),
+      "clear refunded externally retained measurement payloads");
+  first.reset(); second.reset(); next_a.retained_input.reset(); next_b.retained_input.reset();
+  require(controller.input_allocated_bytes() == 0U, "last input owner did not release its allocation");
+}
+
+void verify_retained_cell_measurements() {
+  using namespace terra::frame;
+  imagery_controller controller, oracle;
+  imagery_budget budget;
+  budget.maximum_level = 2U; budget.maximum_texture_count = 128U;
+  auto a = surface(1U), removed = surface(2U), added = surface(3U);
+  a.regions.assign(2048U, a.regions.front());
+  removed.regions.assign(2048U, removed.regions.front());
+  removed.source = terra::imagery::node_key(0, 0, 1);
+  added.source = terra::imagery::node_key(0, 0, 2);
+  added.regions.front().pixels_per_uv = 64.0;
+  const auto old = controller.plan({a, removed}, budget);
+  require(old.complete && old.decisions_complete && old.draws->size() == 32U,
+      "cell reuse fixture did not refine both roots");
+  imagery_surface retained; retained.draw_index = 9U;
+  retained.retained_input = controller.retain_surface(1U);
+  a.draw_index = 9U;
+  // Rebinding a retained surface also permits a different tile-size budget.
+  // Its per-cell cached error must be rescaled, not reused as the old SSE.
+  budget.tile_size = 512U;
+  const auto expected = oracle.plan({added, a}, budget);
+  require(controller.begin({added, retained}, budget), "local successor rejected");
+  imagery_cut cut;
+  std::size_t priorities = 0U;
+  do {
+    cut = controller.update_step(1U, 1U, 0.0, 0U);
+    priorities += cut.priority_update_count;
+    require(!controller.reference_work_bytes(), "retained cell copied its region index allocation");
+    require(priorities < 128U, "local successor replayed dense unchanged cell measurements");
+  } while (!cut.decisions_complete);
+  const auto equal = [](const imagery_cut& actual, const imagery_cut& reference) {
+    require(actual.complete && actual.decisions_complete && actual.draws->size() == reference.draws->size(),
+        "retained cell changed cut completeness");
+    for (std::size_t i = 0U; i < actual.draws->size(); ++i) {
+      const auto& left = actual.draws->at(i); const auto& right = reference.draws->at(i);
+      require(left.draw_index == right.draw_index && left.tile.level == right.tile.level &&
+          left.tile.row == right.tile.row && left.tile.column == right.tile.column && left.pixel_error == right.pixel_error,
+          "retained cell changed draw binding, selection or exact SSE");
+    }
+  };
+  equal(cut, expected);
+  require(old.draws->front().draw_index == 1U && old.maximum_pixel_error == 4.0,
+      "cell reuse mutated a previously published cut");
+  // Evicted index arrays are only a cache miss: never reuse a remembered error
+  // as proof that a now-empty reference covers this new cut.
+  controller.reclaim_references(std::size_t(-1), 4096U, true);
+  require(controller.reference_allocated_bytes() == 0U, "terminal index cache did not retire");
+  equal(controller.plan({retained, added}, budget), oracle.plan({a, added}, budget));
+  // Replacing the measurement at the same source/draw position must invalidate
+  // old fine intersections rather than inherit their input identity.
+  a.regions.assign(1U, a.regions.front()); a.regions.front().pixels_per_uv = 64.0;
+  equal(controller.plan({a, added}, budget), oracle.plan({a, added}, budget));
+}
+
 void verify_output_lifetime() {
   terra::frame::imagery_cut held;
   {
@@ -569,6 +667,46 @@ void verify_child_measurement_slices() {
           "ancestor receipt poisoned subsequent child measurement");
 }
 
+void verify_fixed_error_return() {
+  terra::frame::imagery_budget budget;
+  budget.requested_pixel_error = 1.25;
+  budget.maximum_texture_count = 512U;
+  budget.maximum_draw_count = 1024U;
+  for (const double error : {1.1, 1.2, 1.25, 4.8}) {
+    auto target = surface(0U), near = target;
+    target.regions[0].pixels_per_uv = error * 256.0;
+    near.regions[0].pixels_per_uv = error * 512.0;
+    terra::frame::imagery_controller cold, warm;
+    const auto reference = cold.plan({target}, budget);
+    require(reference.complete && reference.decisions_complete &&
+                reference.maximum_pixel_error <= budget.requested_pixel_error,
+            "fixed-error imagery reference failed its target");
+    for (const std::size_t window : {32U, 1U}) {
+      const auto fine = warm.plan({near}, budget);
+      require(fine.selected_texture_count > reference.selected_texture_count,
+              "imagery return fixture did not visit finer detail");
+      require(warm.begin({target}, budget), "imagery return could not begin");
+      terra::frame::imagery_cut returned;
+      std::size_t rounds = 0U;
+      do {
+        returned = warm.update_step(window, window, 0.0);
+        require(returned.change_count <= window && returned.priority_update_count <= window &&
+                    ++rounds < 1024U,
+                "imagery return exceeded its work window or failed to converge");
+      } while (!returned.decisions_complete);
+      require(returned.complete && tiles(returned) == tiles(reference) &&
+                  returned.maximum_pixel_error <= budget.requested_pixel_error,
+              "zoom-out retained optional imagery despite a target-compliant parent");
+      for (unsigned idle = 0U; idle < 10U; ++idle) {
+        const auto parked = warm.update_step(window, window, 0.0);
+        require(parked.decisions_complete && parked.change_count == 0U &&
+                    tiles(parked) == tiles(reference),
+                "fixed-error imagery oscillated at a stationary view");
+      }
+    }
+  }
+}
+
 void verify_target_priority(bool constrain_draws) {
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
@@ -632,7 +770,8 @@ void verify_impossible_exchange(bool constrain_draws) {
   }
   require(controller.plan({quiet}, budget).selected_texture_count == (constrain_draws ? 4U : 2U),
           "impossible-exchange fixture did not retain detail");
-  quiet.regions[0].pixels_per_uv = 1.2 * 256.0;
+  // Keep the donor above the target: ordinary target-compliant coarsening is
+  // independently legal and would not exercise an atomic capacity exchange.
   std::vector<terra::frame::imagery_surface> input{quiet, urgent};
   if (constrain_draws) {
     // Twelve urgent draws alone exceed the total budget of eight.
@@ -672,7 +811,8 @@ void verify_nested_exchange(int cancel_after, bool shared_images) {
   quiet.regions[0].pixels_per_uv = 2.6 * 256.0;
   require(controller.plan({quiet}, budget).draws->size() == 16U,
           "nested-exchange fixture did not retain two levels");
-  quiet.regions[0].pixels_per_uv = 2.4 * 256.0;
+  // Both donor levels still need refinement; only the complete capacity
+  // exchange may replace them with their lower-precision ancestor.
   urgent.source.column = 1;
   urgent.regions[0].pixels_per_uv = 8.0 * 256.0;
   std::vector<terra::frame::imagery_surface> input{quiet};
@@ -731,7 +871,7 @@ void verify_nested_exchange(int cancel_after, bool shared_images) {
   }
 }
 
-void verify_shared_exchange() {
+void verify_shared_exchange(bool optional_donor) {
   terra::frame::imagery_controller controller;
   terra::frame::imagery_budget budget;
   budget.maximum_texture_count = 5U;
@@ -746,8 +886,11 @@ void verify_shared_exchange() {
   quiet.regions[0].pixels_per_uv = 1.3 * 256.0;
   require(controller.plan({quiet}, budget).selected_texture_count == 4U,
           "shared-exchange fixture did not retain fine images");
-  quiet.regions[0].pixels_per_uv = 1.2 * 256.0;
-  urgent.source.column = 1; urgent.regions[0].pixels_per_uv = 1.3 * 256.0;
+  // Preserve the feasible full-quality case as well as a precision-losing
+  // exchange. Only the latter must keep the donor until the exchange commits.
+  if (optional_donor) quiet.regions[0].pixels_per_uv = 1.2 * 256.0;
+  urgent.source.column = 1;
+  urgent.regions[0].pixels_per_uv = (optional_donor ? 1.3 : 2.0) * 256.0;
   fixed.source.column = 2; fixed.regions[0].pixels_per_uv = 0.5 * 256.0;
   require(controller.begin({quiet, urgent, fixed}, budget), "shared exchange was rejected");
   terra::frame::imagery_cut cut;
@@ -757,10 +900,13 @@ void verify_shared_exchange() {
     changes += cut.change_count;
     require(++rounds < 64U && cut.selected_texture_count <= 5U,
             "shared exchange exceeded its physical-image budget");
-    if (changes == 1U) require(cut.rebuilding, "shared exchange published only its donor");
+    if (!optional_donor && changes == 1U)
+      require(cut.rebuilding, "shared exchange published only its donor");
   } while (!cut.decisions_complete);
   require(changes == 2U && cut.draws->size() == 6U && cut.selected_texture_count == 5U &&
-              cut.maximum_pixel_error <= budget.requested_pixel_error,
+              (optional_donor ? cut.maximum_pixel_error <= budget.requested_pixel_error &&
+                  !cut.limited_by_texture_budget :
+                  cut.maximum_pixel_error == 1.3 && cut.limited_by_texture_budget),
           "exchange failed to retain an image shared by donor, target and another root");
 }
 
@@ -819,6 +965,8 @@ void verify_projective_snapshot() {
 }  // namespace
 
 int main() {
+  verify_retained_inputs();
+  verify_retained_cell_measurements();
   verify_snapshot_ownership();
   verify_output_lifetime();
   verify_memory_ownership();
@@ -829,11 +977,13 @@ int main() {
   verify_initialization_boundaries();
   verify_child_measurement_slices();
   verify_projective_snapshot();
+  verify_fixed_error_return();
   verify_target_priority(false);
   verify_target_priority(true);
   verify_impossible_exchange(false);
   verify_impossible_exchange(true);
-  verify_shared_exchange();
+  verify_shared_exchange(false);
+  verify_shared_exchange(true);
   for (const bool shared : {false, true}) {
     verify_nested_exchange(-1, shared);
     for (const int cancel_after : {0, 1, 4, 5}) verify_nested_exchange(cancel_after, shared);

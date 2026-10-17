@@ -27,8 +27,10 @@ function decodeHtml(text) {
 function csv(report) {
   const columns = ['direction','id','rangeMeters','status','durationMs','firstCoverageMs','terrainTargetMs','imageryTargetMs',
     'terrainNodes','terrainMeshes','imageryNodes','targetImages','presentedImages','terrainError','terrainThreshold',
-    'imageryError','imageryThreshold','workingMeshBytes','capacityReductions','managedBytes','sampledPeakBytes',
-    'lifetimeHighWaterBytes','maximumManagedBytes','textureEntries','textureBytes','wasmBytes']
+    'imageryError','imageryThreshold','refinableMeasurements','workingMeshBytes','preferredMeshBytes',
+    'capacityReductions','capacityRestorations','managedBytes','sampledPeakBytes',
+    'lifetimeHighWaterBytes','maximumManagedBytes','textureEntries','textureBytes',
+    'textureGrantedBytes','textureMaximumShareBytes','wasmBytes']
   const rows = (report.steps || []).map(row => {
     const value = {...(row.final && row.final.metrics), ...row}
     return columns.map(name => value[name] === undefined || value[name] === null ? '' : JSON.stringify(value[name])).join(',')

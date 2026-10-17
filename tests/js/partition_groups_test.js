@@ -185,6 +185,61 @@ async function main() {
   assert.strictEqual(handoff.groups.current.pending.size, 1)
   handoff.close()
 
+  // A queued image group may borrow future UV credit from a terrain forecast.
+  // Retiring that forecast must invalidate the dependency and allow repricing.
+  const forecast = fixture(1000), fv = forecast.r
+  const futureDraws = forecast.add(1, 'future')
+  fv.partitionPublication.prepare(futureDraws)
+  const futureKey = key(futureDraws[0].texture)
+  const provider = fv.forecastOutputPlan = {closed:false, has(id, cell) {
+    return !this.closed && id === 1 && cell === futureKey
+  }}
+  fv.partitionQueue[0].cells.shift()
+  forecast.groups.prepare()
+  assert.strictEqual(forecast.tasks[0].cells.length,1,'Borrowed UV credit was priced twice')
+  forecast.tasks[0].finish();await tick()
+  assert.strictEqual(forecast.groups.current.borrowedOutputs.size,1)
+  provider.closed=true
+  forecast.groups.refresh()
+  assert.strictEqual(forecast.groups.current,null,'An image group waited on a retired forecast')
+  forecast.groups.prepare()
+  assert.strictEqual(forecast.tasks[1].cells.length,2,'Retired forecast did not return its dependency to admission')
+  forecast.tasks[1].finish();await tick();forecast.close()
+
+  // A new terrain receipt can replace the forecast without changing the mesh
+  // or its UV destination. Keep admitted image work on the funded successor,
+  // including the interval after its producer has claimed the destination.
+  const transfer = fixture(1000), tr = transfer.r
+  const transferDraws = transfer.add(1, 'transfer'), cell = key(transferDraws[0].texture)
+  tr.partitionPublication.prepare(transferDraws)
+  const destination = () => ({closed:false, claimed:false,
+    credit:tr.resourceLedger.reserve('forecast-test',24),
+    has(id, requested) { return !this.closed && !this.claimed && id === 1 && requested === cell },
+    release() { this.closed = true; this.credit.release() }})
+  const before = tr.forecastOutputPlan = destination()
+  tr.partitionQueue[0].cells.shift()
+  transfer.groups.prepare(); transfer.tasks[0].finish(); await tick()
+  const admitted = transfer.groups.current, pool = admitted.pool
+  const successor = tr.meshOutputPlan = destination()
+  before.release(); tr.forecastOutputPlan = null
+  const occupied = tr.resourceLedger.bytes
+  transfer.groups.refresh()
+  assert.strictEqual(transfer.groups.current, admitted,
+    'An unchanged funded UV destination cancelled the admitted image group')
+  assert.strictEqual(admitted.pool, pool, 'Ownership transfer repriced or replaced image credit')
+  assert.strictEqual(tr.resourceLedger.bytes, occupied)
+  assert.strictEqual(transfer.tasks.length, 1, 'Ownership transfer repeated UV pricing')
+  successor.claimed = true
+  transfer.groups.refresh()
+  assert.strictEqual(transfer.groups.current, admitted,
+    'Claiming successor output invalidated its image borrower before production')
+  // Without either a live producer or a resident result, retry is necessary.
+  successor.release(); tr.meshOutputPlan = null
+  transfer.groups.refresh()
+  assert.strictEqual(transfer.groups.current, null,
+    'Unfunded output was accepted merely because its predecessor had the same cell')
+  transfer.close()
+
   // Pricing uses borrowed native/host geometry. Cancellation and cache
   // deletion cannot release that memory before the actual task receipt.
   const late = fixture(1000), l = late.r

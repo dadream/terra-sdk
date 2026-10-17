@@ -3,10 +3,10 @@ const surface=require('../../sdk/js/terrain/terra_surface_plan')
 const {TerrainWorkerHost}=require('../../adapters/wasm/terra_worker_host')
 
 module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
-  const fixture=require('../js/reference/measurement_fixture')()
+  const fixture=require('../js/reference/measurement_fixture')(true)
   const model=surface.prepareSurface(fixture.positions,fixture.uv,fixture.indices,0,fixture.indices.length)
   const frame={sequence:1,projectionView:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],cameraPosition:[0,0,0]}
-  const viewport={width:400,height:400,devicePixelRatio:1}
+  const viewport={width:320,height:320,devicePixelRatio:1}
   const draw={resourceId:1,textureNode:{level:0,root:0,row:0,column:0},
     texture:{level:1,matrix:2,row:0,column:0},origin:[0,0,0],flags:0}
   const options={descriptor,maximumTextures:1,maximumDraws:1024,targetPixelError:1.25,detached:true}

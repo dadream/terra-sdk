@@ -1,25 +1,33 @@
 const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {prepareSurfaceSteps} = require('../../sdk/js/terrain/surface_preparation')
+const {surfaceIds} = require('../../sdk/js/terrain/surface_replacement')
+const {invariant} = require('../../sdk/js/core/terra_globe_common')
 
 // Keep unfinished summaries private to this producer. Other Worker jobs can
 // continue reading the last complete surface between preparation slices.
 function* transferSteps(abi, frames, packet, message, residentTextureIds) {
   const resident = new Set(message.residentIds), residentTextures = new Set(residentTextureIds)
-  const resources = new Map(), loans = [], holds = [], additions = [], textureAdditions = []
+  const resources = new Map(), loans = new Map(), holds = new Map(), additions = [], textureAdditions = []
   const indices = frames.indices || abi.getIndices()
   const layouts = new Map()
   for (const resource of frames.resources.values()) if (resource.model && resource.model.layout)
     layouts.set(resource.textureResourceId, resource.model.layout)
-  let adopted = false
+  let transferred = false, adopted = false, closed = false
+  const release = () => {
+    if (closed) return
+    closed = true
+    if (!adopted) loans.forEach(resource => resource.ownership.retire())
+    holds.forEach(done => done()); holds.clear()
+  }
   try {
     for (const draw of packet.draws) {
       draw.workerGeneration = message.generation || 0
       draw.geometryKey = `mesh:${message.generation || 0}:${draw.resourceId}`
       if (resources.has(draw.resourceId)) continue
       const resource = frames.resources.get(draw.resourceId) || abi.borrowMeshResource(draw)
-      if (!frames.resources.has(draw.resourceId)) loans.push(resource)
-      holds.push(holdMeshes([resource]))
+      if (!frames.resources.has(draw.resourceId)) loans.set(draw.resourceId, resource)
+      holds.set(draw.resourceId, holdMeshes([resource]))
       resources.set(draw.resourceId, resource)
       if (!resource.model) {
         resource.model = yield* prepareSurfaceSteps({
@@ -45,16 +53,38 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
     draws: packet.draws, replacementPlan: packet.replacementPlan,
     selectionViewRevision: message.viewRevision, requests: abi.getRequests(), additions, textureAdditions,
     indices: message.needsIndices ? indices.slice() : null, memoryBytes: abi.memoryBytes()}
-    // Preparation may yield or fail after native generation has completed.
-    // Keep the old native publication until every transfer/model is ready.
-    const result = frames.adopt(Object.assign({}, packet, {indices, additions: loans, copiedBytes: 0}),
-      candidate => { abi.commitMeshFrame(candidate); packet.nativePlan = null })
-    adopted = true
-    transfer.updateState = result.updateState
-    return transfer
+    transfer.updateState = packet.updateState
+    let selected = packet
+    let surface = Object.assign({}, packet, {indices, resources, meshIdentity: surfaceIds(packet.draws).join(',')})
+    transferred = true
+    return {transfer, get surface() {return surface}, release,
+      reselect(next) {
+        invariant(!closed, 'Mesh preparation was retired')
+        const nextResources = new Map(next.draws.map(draw =>
+          [draw.resourceId, surface.resources.get(draw.resourceId) || frames.resources.get(draw.resourceId)]))
+        invariant(Array.from(nextResources.values()).every(resource => resource && resource.model),
+          'Late selection requires an unprepared mesh')
+        for (const [id, resource] of nextResources) if (!holds.has(id)) holds.set(id, holdMeshes([resource]))
+        for (const [id, resource] of loans) if (!nextResources.has(id)) {
+          resource.ownership.retire(); loans.delete(id)
+        }
+        for (const [id, done] of holds) if (!nextResources.has(id)) {done();holds.delete(id)}
+        next.draws.forEach(draw => {
+          draw.workerGeneration = message.generation || 0
+          draw.geometryKey = `mesh:${message.generation || 0}:${draw.resourceId}`
+        })
+        selected = next
+        surface = Object.assign({}, next, {indices, resources:nextResources, meshIdentity:surfaceIds(next.draws).join(',')})
+      }, accept() {
+      if (closed) throw new Error('Mesh preparation was retired')
+      const result = frames.adopt(Object.assign({}, selected, {indices, additions: Array.from(loans.values()), copiedBytes: 0}),
+        candidate => { abi.commitMeshFrame(candidate); selected.nativePlan = null })
+      adopted = true
+      release()
+      return result.updateState
+    }}
   } finally {
-    if (!adopted) loans.forEach(resource => resource.ownership.retire())
-    holds.forEach(release => release())
+    if (!transferred) release()
   }
 }
 

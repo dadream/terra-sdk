@@ -53,13 +53,20 @@ window.verifyDisplayTarget = async function (sdk) {
     const surface = {current: r.current}, submitted = draws.map(draw => [draw, false])
     target = new DisplayTarget(r); check(target.supported && target.samples > 0, 'Missing requested MSAA target capability')
     observer = new sdk.testVisibility.TerrainVisibility(r); observer.target = target
+    const charged = 64 * 64 * 4 * (2 * target.samples + 1)
+    ledger.setLimit(charged + 32)
+    const cached = ledger.reserve('imagery-cache', 64)
+    cached.mark('resident'); cached.reclaimable = () => true; cached.reclaim = () => cached.release()
+    target.prepare(true)
+    check(!batch && cached.active && ledger.bytes === 64,
+      'Optional depth storage evicted image data to admit itself')
+    cached.release(); ledger.setLimit(1024 * 1024)
     r.current.imageryPlan.quality.limitedByTextureBudget = false
     target.prepare(observer.needsDepth())
     check(!batch && !target.valid() && ledger.bytes === 0, 'Affordable view allocated unused display attachments')
     r.current.imageryPlan.quality.limitedByTextureBudget = true
     target.prepare(observer.needsDepth()); check(!target.valid() && ledger.bytes > 0, 'Allocation published without GPU completion')
     await complete(); check(target.valid(), 'Completed target did not publish')
-    const charged = 64 * 64 * 4 * (2 * target.samples + 1)
     check(ledger.bytes === charged, 'Display attachments were not fully priced')
     for (const gap of [-1,0,1,2,3,'overlay']) {
       observer.reset(); target.begin()
@@ -110,12 +117,58 @@ window.verifyDisplayTarget = async function (sdk) {
       check(gl.getError() === gl.NO_ERROR, 'Retained observation generated a GL error')
       check(!observer.needsDepth(), 'Completed proof kept unused depth storage')
       const proof = observer.snapshot()
+      if (gap === -1) {
+        ledger.setLimit(charged + 64)
+        const required = ledger.reserve('imagery-input', 128)
+        check(required && !target.current && observer.snapshot() === proof && proof.hidden.length === 24,
+          'Reclaiming depth discarded verified occlusion evidence')
+        required.release(); ledger.setLimit(1024 * 1024)
+      }
       target.prepare(observer.needsDepth())
       check(!target.current && ledger.bytes === 0 && observer.snapshot() === proof,
         'Releasing completed depth discarded proof or retained its attachments')
       r.current.imageryPlan.quality.limitedByTextureBudget = true
       observer.reset(); target.prepare(observer.needsDepth()); await complete()
     }
+    ledger.setLimit(charged + 64)
+    const idle = target.current
+    const image = ledger.reserve('imagery-input', 128)
+    check(image && idle.released && !target.current && ledger.bytes === 128,
+      'Idle optional depth prevented image admission')
+    target.prepare(true)
+    check(!batch && image.active, 'Optional depth displaced its waiting producer')
+    image.release(); target.prepare(true); await complete()
+    // A submitted target must yield too, but its physical bytes cannot be
+    // promised to an image until the ordinary shared GPU receipt arrives.
+    target.begin()
+    const busy = target.current
+    check(!ledger.reserve('imagery-input', 128), 'Busy target was refunded synchronously')
+    const reclaim = ledger.reclamation.pending
+    check(reclaim, 'Busy optional depth has no pressure continuation')
+    await Promise.resolve(); await Promise.resolve()
+    check(!target.current && !busy.released && ledger.bytes === charged,
+      'Pressure did not retire busy depth while preserving its charge')
+    target.prepare(true)
+    check(!batch, 'Pressure retirement immediately recreated the same target')
+    await complete(); await reclaim
+    check(busy.released && ledger.bytes === 0, 'GPU receipt did not finish depth reclamation')
+    const resumed = ledger.reserve('imagery-input', 128)
+    check(resumed, 'Image admission did not recover after the target receipt')
+    resumed.release()
+    // Pending allocation is owned by its resource batch, including when a
+    // later prepare still asks for depth. Pressure cancels publication only.
+    target.prepare(true)
+    check(batch && !target.current && ledger.bytes === charged, 'Missing pending target')
+    check(!ledger.reserve('imagery-input', 128), 'Pending target was refunded before upload completion')
+    const allocationReclaim = ledger.reclamation.pending
+    check(allocationReclaim, 'Pending target has no reclamation continuation')
+    await Promise.resolve(); await Promise.resolve()
+    target.prepare(true)
+    check(ledger.bytes === charged, 'Pending allocation lost its physical ownership')
+    await complete(); await allocationReclaim
+    check(!target.current && ledger.bytes === 0, 'Pressured allocation published or retained storage')
+    ledger.setLimit(1024 * 1024)
+    target.prepare(true); await complete()
     // Camera motion revokes demand even when the target is still borrowed by
     // a submitted pass. The same receipt, not elapsed time, releases storage.
     target.begin()
@@ -160,16 +213,28 @@ window.verifyDisplayTarget = async function (sdk) {
     batch.cancel(); batch = null
     check(failed && target.retired.size === 2 && ledger.bytes ===
       nextBytes + 96 * 64 * 4 * (2 * target.samples + 1), 'Failed fence refunded queued attachment storage')
-    await complete()
+    ledger.setLimit(ledger.bytes + 64)
+    check(!ledger.reserve('imagery-input', 128), 'Failed fence storage was counted as free capacity')
+    const failedReclaim = ledger.reclamation.pending
+    check(failedReclaim, 'Failed fence retirement has no pressure continuation')
+    await Promise.resolve(); await Promise.resolve()
+    await complete(); await failedReclaim
     check(ledger.bytes === 0 && target.retired.size === 0, 'Recovery receipt did not release failed allocations')
     canvas.width = 80; target.prepare(true); await complete()
     ++r.cameraVersion
     check(!target.reusable(surface) && !observer.snapshot(), 'Camera change reused depth proof')
-    target.begin(); observer.destroy(); observer = null
+    target.begin(); ledger.setLimit(ledger.bytes + 64)
+    check(!ledger.reserve('imagery-input', 128), 'Teardown fixture lost busy ownership')
+    const teardownReclaim = ledger.reclamation.pending
+    await Promise.resolve(); await Promise.resolve()
+    observer.destroy(); observer = null
+    await teardownReclaim
     check(ledger.bytes === 0, 'Explicit teardown retained attachment ownership')
+    check(ledger.reclamation.owners.size === 0, 'Teardown retained its reclamation provider')
     check(gl.getError() === gl.NO_ERROR, 'Target teardown generated a GL error')
     return {samples: target.samples, charged, results, batches, independentQueries: true,
       colorUnchanged: true, resizeAdmission: true, receiptRetirement: true, failedFenceRetained: true, teardownReleased: true,
+      optionalAdmission: true, idleReclaim: true, pressureReceiptRetirement: true, pendingAllocationReclaim: true,
       demandDriven: true, proofPreserved: true, cancelledAllocationReleased: true}
   } finally {
     if (batch) batch.cancel(gl.isContextLost())

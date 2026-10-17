@@ -5,7 +5,7 @@ const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 // The canonical cell footprint used by both display and production planning.
 // A prospective texture view changes readiness only; it owns no GPU resources
 // and cannot publish presentation or queue UV production.
-function imageryDraws(renderer, draws, textures, presentation, handover, prepare = true) {
+function imageryDraws(renderer, draws, textures, presentation, handover, prepare = true, members) {
   const currentCamera = renderer.plannedCameraVersion === renderer.cameraVersion
   const quality = renderer.current.imageryPlan && renderer.current.imageryPlan.quality
   const coarsening = currentCamera && quality && quality.coarsening
@@ -92,22 +92,41 @@ function imageryDraws(renderer, draws, textures, presentation, handover, prepare
   const goals = new Map(result.map(draw => [draw, renderer.presentationBridges.find(goal =>
     textureTileContains(goal, draw.texture)) || textures.get(draw.texture, false).resolvedTile]))
   presentation.setGoals(Array.from(goals.values()).filter(Boolean))
+  const footprints = new Map()
+  for (const draw of result) {
+    if (!goals.get(draw)) continue
+    if (!footprints.has(draw.geometryKey)) footprints.set(draw.geometryKey, new Set())
+    footprints.get(draw.geometryKey).add(tileKey(draw.texture))
+  }
   result.forEach(draw => {
+    // Local production uses the global goals above, including goals contributed
+    // by other meshes, but only prepares the participating mesh footprints.
+    if (members && !members.has(draw.geometryKey)) return
+    // Ready fallbacks can overlap even though requested cells form a cut.
+    // Expand each mesh's outer footprint once. Keep every goal above: cover()
+    // still splits around finer ready images and unfinished old transitions.
+    const footprint = footprints.get(draw.geometryKey)
+    for (let tile = parentTextureTile(draw.texture); tile; tile = parentTextureTile(tile))
+      if (footprint && footprint.has(tileKey(tile))) return
     const goal = goals.get(draw)
     if (!goal) { cells.push(draw); return }
     const source = draw.sourceTexture || draw.texture
+    const geometry = renderer.geometry.get(draw.geometryKey)
+    const intersects = tile => {
+      if (!geometry) return true
+      const t = textureCellTransform(source, tile)
+      return surfacePlan.intersectsCell(geometry.model.hull,
+        -t.offsetX / t.scale, -t.offsetY / t.scale,
+        (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)
+    }
     presentation.cover(draw.texture, goal, (tile, target) => {
       const t = textureCellTransform(source, tile)
-      const geometry = renderer.geometry.get(draw.geometryKey)
-      if (geometry && !surfacePlan.intersectsCell(geometry.model.hull,
-        -t.offsetX / t.scale, -t.offsetY / t.scale,
-        (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
       const bridge = renderer.presentationBridges.find(goal => textureTileContains(goal, tile))
       cells.push(Object.assign({}, draw, {texture: tile, imageryTarget: target,
         imageryHandover: Boolean(bridge),
         imageryCellScale: t.scale, imageryCellOffsetX: t.offsetX,
         imageryCellOffsetY: t.offsetY, imageryClipCell: tile.level > source.level}))
-    })
+    }, intersects)
   })
   return cells
 }

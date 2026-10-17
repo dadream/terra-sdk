@@ -56,7 +56,7 @@ async function main() {
   // reply arrives; failed materialization keeps the reported native residue.
   for (const result of ['success', 'partial-failure', 'over-credit', 'timeout']) {
     const frames = new MeshFrames(new ResourceLedger(100))
-    let client, trimReply, materializeReply, produced = 0, terminated = false
+    let client, trimReply, materializeReply, produced = 0, committed = 0, terminated = false
     const worker = {terminate() {terminated = true}, postMessage(message) {
       const reply = (value, bytes, error) => client.receive({id: message.id, value, recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: bytes, error})
       if (message.type === 'step') Promise.resolve().then(() => reply({sequence: 1, draws: [], missing: [], requests: [],
@@ -67,9 +67,13 @@ async function main() {
         assert.strictEqual(message.maximumNativeBytes, 40)
         assert.strictEqual(frames.ledger.bytes, 60)
         assert.strictEqual(frames.ledger.stats().owners['mesh-native'].reserved, 40)
-        materializeReply = () => reply({frame: {sequence: 1}, draws: [], additions: [], textureAdditions: [], updateState: {},
+        materializeReply = () => reply({frame: {sequence: 1}, draws: [], additions: [], textureAdditions: [],
           indices: new Uint16Array(3)}, result === 'over-credit' ? 61 : result === 'partial-failure' ? 35 : 60,
         result === 'partial-failure' ? 'native generation failed' : undefined)
+      } else if (message.type === 'commit-mesh') {
+        ++committed
+        assert.strictEqual(message.planId, 4)
+        Promise.resolve().then(() => reply({updateState: {}}, 60))
       } else Promise.resolve().then(() => reply(true, result === 'partial-failure' ? 35 : 60))
     }}
     client = new TerrainWorkerClient(worker, {workerTimeoutMs: 1000})
@@ -91,6 +95,8 @@ async function main() {
       pending.timeout()
     } else materializeReply()
     await checked
+    assert.strictEqual(committed, result === 'success' ? 1 : 0,
+      'Failed or unfinished production must not commit a candidate')
     if (result === 'success' || result === 'partial-failure') {
       assert.strictEqual(frames.ledger.bytes, result === 'success' ? 60 : 35)
       assert.strictEqual(frames.ledger.stats().reservedBytes, 0)

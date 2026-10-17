@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 40U
+#define TERRA_C_API_VERSION 43U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -476,13 +476,13 @@ terra_status terra_get_prepared_mesh_positions(const terra_context* context,
  * The first call requires credit for every new native payload byte, in addition
  * to the plan's resident limit. Repeat the same credit until complete=1 or
  * discard; capacity denial before admission leaves the plan retryable.
- * Group selection is frozen until generation completes; boundary planning must
- * precede generation. Camera,
+ * Group selection is frozen until generation completes; boundary planning may
+ * run before generation or after complete=1, never during partial generation. Camera,
  * record and background model changes preserve the prepared height snapshot.
  * Even at complete=1 the published frame/sequence/receipt remain unchanged.
  * Generated resources may be borrowed for candidate evaluation. Commit publishes
  * the selected cut; discard keeps the previous publication. After complete=1,
- * an existing boundary proof also permits another complete group selection;
+ * an existing or newly computed boundary proof permits another complete group selection;
  * use its fresh cost description and finish generation again before commit.
  * Failure/cancellation can retain completed cache allocations; query actual
  * native ownership before refunding credit. Error leaves complete untouched. */
@@ -504,13 +504,18 @@ terra_status terra_trim_mesh_cache(terra_context* context, uint32_t maximum_byte
 /* Native boundary planning uses only edge samples of the prepared target and
  * submitted old IDs. Obtain/credit the bounded work payload before begin. Step
  * does not generate full arrays or publish. End releases scratch on every path;
- * it preserves the metadata plan. Materialization requires ending this work.
+ * it preserves the metadata plan. Materialization and commit require ending
+ * this work. A fully generated unpublished target may begin boundary work;
+ * its immutable arrays are read directly without regenerating geometry.
  * Step samples at most min(4, maximum_operations) bounded-size patches, or
  * advances that many edge/event/comparison/output operations. Equal-coordinate
  * event groups can yield; a partial proof is never readable. This work-count
- * bound is not a wall-clock or allocator deadline for begin/end/step. */
+ * bound is not a wall-clock or allocator deadline for begin/end/step.
+ * The quote takes the same sorted immutable before_ids as begin, counts shared
+ * old/new boundary inputs once, and retains both output memberships. Invalid
+ * shape/ID ordering returns zero. The quote neither generates meshes nor allocates work. */
 uint32_t terra_mesh_replacement_work_bytes(const terra_context* context, uint32_t plan_id,
-    uint32_t before_count);
+    const uint32_t* before_ids, size_t count);
 terra_status terra_begin_mesh_replacement(terra_context* context, uint32_t plan_id,
     const uint32_t* before_ids, size_t count, uint32_t maximum_work_bytes);
 terra_status terra_step_mesh_replacement(terra_context* context, uint32_t plan_id,
@@ -637,13 +642,14 @@ size_t terra_sizeof_imagery_quality_v4(void);
  * caller packing buffers, opaque callback captures and JS/Worker copies. This is observation,
  * not a production grant or a process/Wasm-memory limit. */
 uint32_t terra_imagery_payload_bytes(const terra_context* context);
-/* Input arrays are a subset of total imagery residency. Quote the sum of
- * per-surface region/hull counts, including repeated source ranges. UINT32_MAX
+/* Input ownership and arrays are a subset of total imagery residency. Quote
+ * member storage, new ownership blocks, and the sum of new per-surface
+ * region/hull counts (including repeated source ranges). UINT32_MAX
  * means the quote is not representable. A begin/plan grant covers new input
  * production in addition to still-live old input; caller packing is separate.
  * Refusal happens before conversion or any planner mutation. Tree/queue/output
  * allocations are separate and are not bounded by this input grant. */
-uint32_t terra_imagery_input_work_bytes(uint32_t surface_count, uint32_t region_count,
+uint32_t terra_imagery_input_work_bytes(uint32_t surface_count, uint32_t new_surface_count, uint32_t region_count,
     uint32_t hull_point_count);
 uint32_t terra_imagery_input_payload_bytes(const terra_context* context);
 /* Filtered region indices are a separate subset of total imagery residency.
@@ -680,17 +686,26 @@ terra_status terra_close_imagery(terra_context* context, uint32_t session_id);
 /* Stage converted input with a bounded caller scratch buffer. One stage per
  * session; append one surface then its regions/hull before the next surface.
  * Surface range offsets must be zero and total counts must match the quote.
+ * region_count/hull_point_count price only new inputs; retained members keep
+ * their existing charge. The complete cut, including retained members, must
+ * still fit the 1,048,576-region and 393,216-hull-point shape limits.
  * Each region/hull batch is at most 256 entries. Old input/output remain usable
  * until commit; cancellation frees only staging. Counts and production credit
  * are validated before allocation. reset_history is applied only at commit.
  * begin_only=1 starts bounded planning; 0 also completes synchronous planning.
  * Input residency includes staging; tree initialization at commit is separate. */
 terra_status terra_stage_imagery_input(terra_context* context, uint32_t session_id,
-    const terra_imagery_options_v4* options, uint32_t surface_count,
+    const terra_imagery_options_v4* options, uint32_t surface_count, uint32_t new_surface_count,
     uint32_t region_count, uint32_t hull_point_count, uint32_t maximum_input_work_bytes,
     uint32_t reset_history);
 terra_status terra_append_imagery_surface(terra_context* context, uint32_t session_id,
     const terra_imagery_surface_v3* surface);
+/* Rebind an immutable input from the session's current cut. It consumes one
+ * member but no new-surface/region/hull credit. Source indices must be unique.
+ * The held input survives reset and cancellation until its last real owner
+ * retires. A missing or ambiguous index is rejected before changing staging. */
+terra_status terra_append_retained_imagery_surface(terra_context* context, uint32_t session_id,
+    uint32_t previous_draw_index, uint32_t draw_index);
 terra_status terra_append_imagery_regions(terra_context* context, uint32_t session_id,
     const terra_imagery_region_v3* regions, uint32_t count);
 terra_status terra_append_imagery_hull(terra_context* context, uint32_t session_id,

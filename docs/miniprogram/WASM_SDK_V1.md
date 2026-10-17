@@ -1,5 +1,25 @@
 # Terra WebAssembly SDK v1
 
+## Shared boundary quote (ABI43, pending integration)
+
+The current loader requires ABI43. `terra_mesh_replacement_work_bytes` now takes
+the same sorted predecessor ID array as `terra_begin_mesh_replacement`. Immutable
+meshes shared by both cuts contribute one boundary workspace and two output
+memberships. The count-only ABI is removed; rebuild Wasm and its JavaScript host
+together. The Worker message format is unchanged by this correction. This is a
+capacity-accounting change, not a change to target precision or the seam proof.
+
+## Private candidate boundary planning (ABI41 / Worker40, 2026-10-16)
+
+Native boundary work may begin before generation or after a candidate is fully
+generated and still unpublished. It remains forbidden during partial generation
+and requires its own scratch credit. Commit waits until boundary work ends.
+This supports the Worker runtime's late local-group admission without regenerating
+or retransferring surviving mesh payload. Update Wasm and host together; ABI40
+is rejected. Current candidate scheduling and release limitations are recorded in
+`../SDK_PRODUCTIZATION_PLAN.md` and `../SDK_RELEASE.md`. The 512 KiB package
+reference remains advisory; runtime resource limits and quality gates are unchanged.
+
 ## Imagery output ownership (ABI39 / Worker38, 2026-10-15)
 
 The current Wasm/Worker contract adds output allocation quotes and actual output

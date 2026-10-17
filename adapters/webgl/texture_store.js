@@ -116,12 +116,14 @@ class TextureStore {
     this.scheduler = new RequestScheduler(options.maximumConcurrent || 3)
     this.protectedKeys = new Set()
     this.demandKeys = new Set()
+    this.candidateDemands = new Set()
     this.cache = new ResourceCache({
       ledger: renderer.resourceLedger, owner: 'imagery-decoded-and-gpu',
       maximumEntries: options.maximumEntries || MAXIMUM_IMAGERY_RESOURCES,
       maximumBytes: options.maximumBytes || 32 * 1024 * 1024,
       dispose: (asset) => this.disposeAsset(asset),
-      canEvict: (key) => !this.protectedKeys.has(key) && !this.demandKeys.has(key)
+      canEvict: (key) => !this.protectedKeys.has(key) && !this.demandKeys.has(key) &&
+        !Array.from(this.candidateDemands).some(demand => demand.targets.has(key))
     })
     this.requestedMaximumBytes = this.cache.maximumBytes
     this.resourceShare = options.maximumShareBytes === undefined ? null : new ResourceShare(
@@ -197,17 +199,25 @@ class TextureStore {
   minimumWorkspaceBytes() { return 0 }
   resolveCapacityPressure() { return false }
 
-  resourceDemand() {
-    const targets = new Set([...this.currentRoots.keys(), ...this.targetDesired.keys()])
-    const keep = []
-    let missing = 0
-    for (const id of targets) {
+  resourceDemand(tiles = new Map([...this.currentRoots, ...this.targetDesired, ...(this.forecastTargets || [])])) {
+    const keep = [], targets = new Set(tiles.keys()), groups = new Map()
+    const coarsening = this.coarseningAncestors()
+    let missing = 0, roots = 0
+    for (const [id, tile] of tiles) {
       const entry = this.cache.entries.get(id), pending = this.cache.reservations.get(id)
       if (entry) keep.push(entry.lease)
       if (pending) keep.push(pending.lease)
       // Parked source failures have no runnable production demand. Retrying
       // clears this state and quotes their destinations again.
-      if (!entry && !pending && !this.failed.has(id)) ++missing
+      if (!entry && !pending && !this.failed.has(id)) {
+        ++missing
+        const parent = parentTextureTile(tile)
+        if (this.currentRoots.has(id) || this.coverageKeys.has(id) || !parent) ++roots
+        else {
+          const group = coarsening.has(id) ? 'coarsen:' + id : textureKeyString(parent)
+          groups.set(group, (groups.get(group) || 0) + 1)
+        }
+      }
     }
     // Funded images are already in the ledger, including uploads not yet
     // visible. Quote only missing destinations and their serial input lane;
@@ -215,18 +225,29 @@ class TextureStore {
     const workspace = missing ? Math.max(0, this.minimumWorkspaceBytes() -
       (this.workspace ? this.workspace.bytes : 0)) : 0
     const granted = this.resourceShare ? this.resourceShare.workspace.availableBytes : 0
-    const requiredBytes = missing * Math.ceil(this.estimatedTileBytes) + workspace
-    return {bytes: Math.max(0, requiredBytes - granted - this.demandCredit.availableBytes), requiredBytes, keep, targets}
+    // Publication must preserve the candidate's rolling admission contract.
+    // Keep the full target protected, but fund only coarse coverage plus the
+    // largest missing visible sibling group. Further groups exchange credit
+    // with actual retirements instead of reserving the whole future viewport.
+    const groupCount = Array.from(groups.values()).reduce((n, count) => Math.max(n, count), 0)
+    const count = this.directTargets ? roots + groupCount : missing
+    const requiredBytes = count * Math.ceil(this.estimatedTileBytes) + workspace
+    const targetBytes = missing * Math.ceil(this.estimatedTileBytes) + workspace
+    // Preserve the complete future target for capacity/quality diagnostics.
+    // Only one complete image group acquires continuation credit now; this
+    // forecast is not an additional allocation required to resume terrain.
+    return {bytes: Math.max(0, targetBytes - granted - this.demandCredit.availableBytes),
+      requiredBytes, targetBytes, keep, targets}
   }
 
   reserveDemand(demand) {
-    // Convert a feasible complete plan into owned continuation credit before
+    // Convert a feasible complete group into owned continuation credit before
     // unrelated terrain producers can consume it. Existing share grants move,
     // rather than count twice; actual groups consume this credit atomically.
     this.demandCredit.trim(demand.requiredBytes)
     const growth = Math.max(0, demand.requiredBytes - this.demandCredit.availableBytes)
     if (growth) {
-      const reserve = funding => this.cache.ledger.reserve('imagery-demand', growth, [], demand.keep, funding)
+      const reserve = funding => this.cache.ledger.reserve(this.demandCredit.owner, growth, [], demand.keep, funding)
       const credit = this.resourceShare ? this.resourceShare.fund(reserve) : reserve([])
       if (!credit) return false
       this.demandCredit.accept(credit)
@@ -237,6 +258,46 @@ class TextureStore {
     return true
   }
 
+  reserveCandidateDemand(draws) {
+    const tiles = new Map([...this.currentRoots, ...draws.map(draw => [textureKeyString(draw.texture), draw.texture])])
+    for (const draw of draws) {
+      let root = draw.texture, parent
+      while ((parent = parentTextureTile(root))) root = parent
+      tiles.set(textureKeyString(root), root)
+    }
+    this.coverageTiles.forEach(tile => tiles.set(textureKeyString(tile), tile))
+    const demand = this.resourceDemand(tiles), refusal = {}
+    const targets = demand.targets, continuationBytes = demand.requiredBytes
+    const workspace = new ResourceWorkspace('imagery-candidate')
+    const reserve = funding => this.cache.ledger.reserve(workspace.owner, continuationBytes, [], demand.keep, funding, refusal)
+    const credit = this.resourceShare ? this.resourceShare.fund(reserve) : reserve([])
+    if (!credit) return {shortfallBytes: refusal.shortfallBytes || 0}
+    workspace.accept(credit)
+    const generation = this.generation
+    let closed = false, accepted = false
+    const transaction = {targets, targetBytes:demand.targetBytes, continuationBytes,
+      get bytes() { return workspace.bytes },
+      valid: () => (!closed || accepted) && generation === this.generation,
+      quote: () => accepted && generation === this.generation ? this.resourceDemand(tiles) : null,
+      release: () => {
+        if (closed) return
+        closed = true; this.candidateDemands.delete(transaction); workspace.retire()
+      },
+      accept: () => {
+        invariant(transaction.valid(), 'Candidate imagery demand was invalidated')
+        if (accepted) return
+        this.demandCredit.retire()
+        this.demandCredit = workspace
+        this.forecastTargets = tiles
+        this.protectDemand(targets)
+        accepted = closed = true; this.candidateDemands.delete(transaction)
+        ++this.demandGrants
+        this.demandHighWaterBytes = Math.max(this.demandHighWaterBytes, workspace.bytes)
+      }}
+    this.candidateDemands.add(transaction)
+    return transaction
+  }
+
   protectDemand(keys) {
     if (keys.size === this.demandKeys.size && Array.from(keys).every(key => this.demandKeys.has(key))) return
     this.demandKeys = new Set(keys)
@@ -244,7 +305,7 @@ class TextureStore {
     this.cache.ledger.available()
   }
 
-  releaseDemand() { this.demandCredit.trim(); this.protectDemand(new Set()) }
+  releaseDemand() { this.forecastTargets = null; this.demandCredit.trim(); this.protectDemand(new Set()) }
 
   setPreferredBytes(bytes) {
     if (this.resourceShare) {
@@ -353,22 +414,47 @@ class TextureStore {
       }
     })
     this.pyramid.finish()
+    if (this.forecastTargets && Array.from(this.forecastTargets.keys()).every(key =>
+        this.targetDesired.has(key) || this.currentRoots.has(key))) this.forecastTargets = null
+  }
+
+  coarseningAncestors() {
+    const displayed = this.renderer.presentedTextures
+    const count = displayed ? displayed.size : 0
+    if (!this.coarseningParents || this.coarseningPresentation !== displayed || this.coarseningSize !== count) {
+      this.coarseningPresentation = displayed; this.coarseningSize = count
+      const parents = this.coarseningParents = new Set()
+      if (displayed) displayed.forEach(tile => {
+        for (let parent = parentTextureTile(tile); parent; parent = parentTextureTile(parent)) {
+          const id = textureKeyString(parent)
+          if (parents.has(id)) break // Its remaining ancestors are already indexed.
+          parents.add(id)
+        }
+      })
+    }
+    return this.coarseningParents
   }
 
   resourceGroups() {
     if (!this.directTargets) return Array.from(this.requiredChildren.entries())
-    if (this.groupRevision === this.pyramid.revision) return this.groups
+    const coarsening = this.coarseningAncestors()
+    if (this.groupRevision === this.pyramid.revision && this.groupCoarsening === coarsening) return this.groups
     // Request dependency and presentation adjacency are different relations.
     // A distant leaf can use the resident root for coverage without downloading
     // its ancestors, while at most four visible siblings are admitted together.
     const groups = new Map()
     this.requiredChildren.forEach(children => children.forEach((tile,key) => {
       const parent = parentTextureTile(tile) || tile
-      const groupKey = textureKeyString(parent)
+      // A coarse target independently replaces its displayed descendants.
+      // Coupling neighbouring coarse parents can require four free slots when
+      // one parent would already release its own fine subtree. Refinement
+      // siblings still enter together; neither path retires display ownership.
+      const groupKey = coarsening.has(key) ? 'coarsen:' + key : textureKeyString(parent)
       if (!groups.has(groupKey)) groups.set(groupKey,new Map())
       groups.get(groupKey).set(key,tile)
     }))
     this.groupRevision = this.pyramid.revision
+    this.groupCoarsening = coarsening
     this.groups = Array.from(groups.entries())
     return this.groups
   }
@@ -456,6 +542,10 @@ class TextureStore {
         }
       })
     })
+    // Complete producer-specific protection before eviction or comparing its
+    // identity. Removing and re-adding the same future children is not a new
+    // availability epoch and must not reopen a refused admission.
+    this.protectRequests()
     this.protectedKeys.forEach((key) => {
       if (this.cache.has(key)) this.cache.get(key)
     })
@@ -464,15 +554,21 @@ class TextureStore {
       const entry = this.cache.entries.get(key)
       if (entry) { protectedBytes += entry.byteSize; ++protectedEntries }
     })
-    if (protectedBytes <= this.requestedMaximumBytes &&
-        protectedEntries <= this.requestedMaximumEntries) {
-      this.cache.maximumBytes = this.requestedMaximumBytes
-      this.cache.maximumEntries = this.requestedMaximumEntries
-    }
+    this.updateProtectionCapacity(protectedBytes, protectedEntries)
     this.cache.evict()
     if (previousProtection.size !== this.protectedKeys.size ||
         Array.from(previousProtection).some(key => !this.protectedKeys.has(key))) {
       this.protectionRevision = (this.protectionRevision || 0) + 1
+    }
+  }
+
+  protectRequests() {}
+
+  updateProtectionCapacity(protectedBytes, protectedEntries) {
+    if (protectedBytes <= this.requestedMaximumBytes &&
+        protectedEntries <= this.requestedMaximumEntries) {
+      this.cache.maximumBytes = this.requestedMaximumBytes
+      this.cache.maximumEntries = this.requestedMaximumEntries
     }
   }
 
@@ -503,10 +599,12 @@ class TextureStore {
       })
       if (!complete) {
         groups.push({ parentKey, children: missing, allChildren: children,
+          coarsening: this.directTargets && parentKey.startsWith('coarsen:'),
           groupSize: children.size, level, priority, staged, inFlight })
       }
     })
     groups.sort((left, right) =>
+      Number(right.coarsening) - Number(left.coarsening) ||
       Number(right.staged + right.inFlight > 0) -
         Number(left.staged + left.inFlight > 0) ||
       right.staged - left.staged ||
@@ -946,6 +1044,7 @@ class TextureStore {
   }
 
   clear() {
+    Array.from(this.candidateDemands).forEach(demand => demand.release())
     this.releaseDemand()
     this.withdrawShare()
     const maximumConcurrent = this.scheduler.maximumConcurrent
@@ -984,6 +1083,12 @@ class TextureStore {
     this.cache.clear({retainReservations: true})
     this.admissionBlocked.clear()
     this.pyramid.clear()
+    this.coarseningPresentation = null
+    this.coarseningParents = null
+    this.coarseningSize = 0
+    this.groupCoarsening = null
+    this.groups = null
+    this.groupRevision = undefined
   }
 
   destroy() {
@@ -993,7 +1098,7 @@ class TextureStore {
   }
 
   stats() {
-    const capacity = this.cacheCapacity()
+    const capacityPlan = this.capacityPlan(), capacity = capacityPlan.capacity
     let cachedDesired = 0
     this.desired.forEach((tile, key) => {
       if (this.cache.has(key)) cachedDesired += 1
@@ -1002,7 +1107,9 @@ class TextureStore {
       this.frameUsage.missing
     let residentTarget = 0
     let cachedTarget = 0
+    let coverageTargets = 0
     this.targetDesired.forEach((tile, key) => {
+      if (this.coverageKeys.has(key)) ++coverageTargets
       if (this.cache.has(key)) residentTarget += 1
       if (this.cache.has(key) && this.availableKeys.has(key)) {
         cachedTarget += 1
@@ -1025,6 +1132,11 @@ class TextureStore {
     const scheduler = this.scheduler.stats()
     const coverageReady = this.coverageReady()
     const targetMissing = this.targetDesired.size - cachedTarget
+    // The planner allowance already excludes mandatory coverage. A coarse or
+    // hidden surface can also request that same physical root as a target;
+    // count it once, in coverage, rather than charging a detail slot again.
+    const detailTargets = this.targetDesired.size - coverageTargets
+    const requiredImages = detailTargets + this.coverageKeys.size
     const stalledByCapacity = this.blockedByCapacity &&
       scheduler.active === 0 && scheduler.queued === 0 && targetMissing > 0
     const blockedAdmission = Array.from(this.admissionBlocked).some(key => this.desired.has(key))
@@ -1055,18 +1167,18 @@ class TextureStore {
       frontierTiles: this.frontierKeys.size,
       stagedTiles: this.stagedKeys.size,
       capacity,
-      capacityPlan: this.capacityPlan(),
+      capacityPlan,
       resourceShare: this.resourceShare ? Object.assign(this.resourceShare.stats(),
         {grantsBeforeImagesReady: this.grantsBeforeImagesReady}) : null,
-      demandReservation: {bytes: this.demandCredit.bytes, grants: this.demandGrants,
+      demandReservation: {bytes: this.demandCredit.bytes + Array.from(this.candidateDemands).reduce((sum,demand)=>sum+demand.bytes,0), grants: this.demandGrants,
         highWaterBytes: this.demandHighWaterBytes, targets: this.demandKeys.size},
-      targetCapacity: this.targetCapacity(),
+      targetCapacity: capacityPlan.targets,
       transitionCapacity: this.transitionCapacity(),
       transitionGroups: this.transitionGroupParents.size,
       transitionReserved: this.transitionReserved,
       protected: this.protectedKeys.size,
-      limitedByCapacity: this.targetDesired.size > this.targetCapacity(),
-      limitedByPhysicalCapacity: this.targetDesired.size > capacity,
+      limitedByCapacity: detailTargets > capacityPlan.targets || requiredImages > capacityPlan.steadyCapacity,
+      limitedByPhysicalCapacity: requiredImages > capacity,
       blockedByCapacity: this.blockedByCapacity,
       blockedGroupCount: this.blockedGroupCount,
       blockedTileCount: this.blockedTileCount,

@@ -120,6 +120,58 @@ terra::frame::lod_cut settle(terra::frame::cylindrical_lod_controller& model,
 
 int main() {
   const double radius = 6378000.0;
+  // Pausing topology for imagery admission must not revoke its still-needed
+  // record frontier. Otherwise every zero-credit publication cancels downloads
+  // which the next refinement slice immediately requests again.
+  {
+    terra::frame::cylindrical_lod_controller waiting;
+    waiting.configure(radius, 64U, 4U, 65536U);
+    terra::frame::camera_snapshot view;
+    view.position = {{0.0, 0.0, radius * 2.0}};
+    for (auto& plane : view.clip_planes) plane = {{0.0, 0.0, 0.0, 1.0}};
+    terra::frame::lod_resource_state available;
+    for (const auto& root : terra::core::cylindrical_roots())
+      available.available_roots.push_back({0U, root.id()});
+    available.available_details.push_back(available.available_roots.front());
+    available.revision = 1U;
+    terra::frame::lod_update_budget work;
+    work.maximum_elapsed_milliseconds = 0.0;
+    const auto pending = [&available](const terra::frame::lod_cut& cut) {
+      std::set<resource_key> keys;
+      for (const auto& request : cut.record_requests) {
+        if (request.kind != terra::frame::lod_record_kind::detail) continue;
+        const resource_key key(request.patch.level, request.patch.id);
+        const bool loaded = std::any_of(available.available_details.begin(), available.available_details.end(),
+            [&key](const terra::frame::lod_detail_key& item) { return key == resource_key(item.level, item.id); });
+        if (!loaded) keys.insert(key);
+      }
+      return keys;
+    };
+    const auto selected = waiting.update_step(0.0F, view, available, work);
+    const auto requested = pending(selected);
+    require(selected.change_count > 0U && requested.size() > 1U,
+        "record frontier fixture needs changed topology and concurrent missing inputs");
+    work.maximum_change_count = 0U;
+    for (std::size_t step = 0U; step < 3U; ++step) {
+      const auto held = waiting.update_step(0.0F, view, available, work);
+      require(held.change_count == 0U && visible_keys(held) == visible_keys(selected),
+          "zero topology credit changed the displayed cut");
+      require(pending(held) == requested,
+          "zero topology credit cancelled still-needed terrain requests");
+      ++available.revision; // A cache notification must preserve the same need.
+    }
+    waiting.update_step(0.0F, view, available, work);
+    work.maximum_request_frontier_count = 0U;
+    require(pending(waiting.update_step(0.0F, view, available, work)).empty(),
+        "an explicit request frontier limit reused stale demand");
+    work.maximum_request_frontier_count = 32U;
+    require(pending(waiting.update_step(0.0F, view, available, work)) == requested,
+        "restoring request discovery did not resume the same dependency frontier");
+    auto away = view;
+    away.clip_planes[0U] = {{0.0, 0.0, 0.0, -1.0}};
+    require(pending(waiting.update_step(0.0F, away, available, work)).empty(),
+        "a changed frustum retained obsolete speculative requests");
+  }
   // Priority continuations must publish their completed topology checkpoint.
   // With one priority per slice, starting another split immediately after the
   // last dirty node used to keep the old root cut until all roots were split.
@@ -303,8 +355,8 @@ int main() {
   // A full cache must exchange low-value closures for current demand. An
   // oblique visit used to leave a 9.56px fragment at a view that a cold model
   // covered to 2.55px with the old 196-fragment budget. Keep its byte limit
-  // while charging shared UV once. Exact topology need
-  // not match: hysteresis deliberately retains useful previously refined data.
+  // while charging shared UV once. Under pressure, different dependency
+  // exchange histories may still produce different valid cuts.
   const double pi = 3.14159265358979323846;
   const float exchange_threshold = static_cast<float>(1.25 / 879.0 * 2.0 * std::tan(pi / 8.0));
   struct viewpoint { double longitude, latitude, distance, tilt; };
@@ -386,6 +438,78 @@ int main() {
     const auto returned = settle(interrupted, exchange_threshold, exchange_camera.snapshot(), interrupted_data, exchange_budget);
     require(maximum_visible_error(returned) <= maximum_visible_error(reference_cut) * 1.2F,
             "failed data permanently stranded terrain capacity after recovery");
+  }
+  // Previously refined detail must not consume capacity needed by another
+  // visible region that exceeds the target error.
+  // Both endpoints fit cold at the same budget; no cache reset or budget growth
+  // is permitted when returning from the finer view.
+  const float return_threshold = static_cast<float>(1.25 / 519.0 * 2.0 * std::tan(0.5233333333333334 / 2.0));
+  // A parent that satisfies the configured error must eventually replace its
+  // unnecessary children after a zoom out. This uses ample capacity and no
+  // terrain heights: resource pressure and data-dependent bounds cannot explain
+  // a history-dependent surplus in this fixed-view production selection.
+  for (const double distance : {7406.448180236075, 7584202.936561741}) {
+    terra::frame::globe_camera target_camera(radius, 960, 519, 0.5233333333333334);
+    require(target_camera.set_target_degrees(116.5623, 40.74863), "invalid normalization target");
+    terra::frame::lod_update_budget target_budget;
+    target_budget.maximum_elapsed_milliseconds = 0.0;
+    terra::frame::cylindrical_lod_controller cold_model, warm_model;
+    cold_model.configure(radius, 64U, 40U, 65536U);
+    warm_model.configure(radius, 64U, 40U, 65536U);
+    resources cold_data, warm_data;
+    target_camera.set_distance(distance);
+    const auto reference = settle(cold_model, return_threshold, target_camera.snapshot(), cold_data, target_budget);
+    for (std::size_t round = 0U; round < 2U; ++round) {
+      target_camera.set_distance(distance / 2.0);
+      settle(warm_model, return_threshold, target_camera.snapshot(), warm_data, target_budget);
+      target_camera.set_distance(distance);
+      target_budget.maximum_change_count = round ? 1U : 32U;
+      target_budget.maximum_priority_update_count = round ? 3U : 256U;
+      const auto returned = settle(warm_model, return_threshold, target_camera.snapshot(), warm_data, target_budget);
+      require(maximum_visible_error(returned) <= return_threshold,
+              "fixed-error coarsening lost target precision");
+      require(visible_keys(returned) == visible_keys(reference),
+              "zoom-out retained optional terrain despite a target-compliant parent");
+      for (std::size_t idle = 0U; idle < 10U; ++idle) {
+        const auto parked = warm_model.update_step(return_threshold, target_camera.snapshot(), warm_data.state, target_budget);
+        require(parked.converged && parked.change_count == 0U && !parked.budget_exhausted,
+                "fixed-error selection oscillated at a stationary camera");
+      }
+    }
+  }
+  for (const double distance : {925.8060225295094, 15168405.873123482}) {
+    terra::frame::globe_camera return_camera(radius, 960, 519, 0.5233333333333334);
+    require(return_camera.set_target_degrees(116.5623, 40.74863), "invalid return target");
+    return_camera.set_tilt_radians(0.0);
+    terra::frame::lod_update_budget return_budget;
+    return_budget.maximum_elapsed_milliseconds = 0.0;
+    return_budget.maximum_visible_mesh_bytes = 8U * 1024U * 1024U;
+    return_budget.maximum_node_count = 1819U;
+    return_budget.maximum_split_count = 976U;
+    terra::frame::cylindrical_lod_controller cold_model, warm_model;
+    cold_model.configure(radius, 64U, 40U, 65536U);
+    warm_model.configure(radius, 64U, 40U, 65536U);
+    resources cold_data, warm_data;
+    return_camera.set_distance(distance);
+    const auto cold_cut = settle(cold_model, return_threshold, return_camera.snapshot(), cold_data, return_budget);
+    require(!cold_cut.limited_by_capacity && maximum_visible_error(cold_cut) <= return_threshold,
+            "return reference does not fit its fixed capacity");
+    for (std::size_t round = 0U; round < 3U; ++round) {
+      return_budget.maximum_change_count = round == 1U ? 1U : 32U;
+      return_budget.maximum_priority_update_count = round == 1U ? 3U : 256U;
+      return_camera.set_distance(distance / 2.0);
+      settle(warm_model, return_threshold, return_camera.snapshot(), warm_data, return_budget);
+      return_camera.set_distance(distance);
+      const auto warm_cut = settle(warm_model, return_threshold, return_camera.snapshot(), warm_data, return_budget);
+      require(!warm_cut.limited_by_capacity && maximum_visible_error(warm_cut) <= return_threshold &&
+                  visible_payload_bytes(warm_cut) <= return_budget.maximum_visible_mesh_bytes,
+              "retained detail stranded an affordable precision target");
+      for (std::size_t idle = 0U; idle < 10U; ++idle) {
+        const auto parked = warm_model.update_step(return_threshold, return_camera.snapshot(), warm_data.state, return_budget);
+        require(parked.converged && parked.change_count == 0U && !parked.budget_exhausted,
+                "target-preserving capacity reclamation oscillated");
+      }
+    }
   }
   return 0;
 }

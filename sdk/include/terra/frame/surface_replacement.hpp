@@ -31,7 +31,10 @@ struct replacement_member {
 // No partial proof is exposed before completion.
 class surface_replacement_plan {
  public:
-  static std::size_t payload_bound(std::size_t surfaces, std::size_t points_per_surface);
+  // surfaces counts output memberships. retained_surfaces each contribute two
+  // memberships but only one immutable boundary to the working storage.
+  static std::size_t payload_bound(std::size_t surfaces, std::size_t points_per_surface,
+                                   std::size_t retained_surfaces = 0U);
   // Reuse a complete proof only when every displayed region is a whole before
   // or after group. Finished groups become resource identities. Invalid input
   // leaves rebased unchanged; this operation does not sample mesh boundaries.
@@ -39,7 +42,7 @@ class surface_replacement_plan {
                      const std::vector<std::uint32_t>& displayed,
                      std::vector<replacement_member>& rebased);
   surface_replacement_plan(std::size_t surfaces, std::size_t points_per_surface,
-                           bool global);
+                           bool global, std::size_t retained_surfaces = 0U);
   ~surface_replacement_plan();
   surface_replacement_plan(const surface_replacement_plan&) = delete;
   surface_replacement_plan& operator=(const surface_replacement_plan&) = delete;

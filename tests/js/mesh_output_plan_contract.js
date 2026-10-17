@@ -6,8 +6,11 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
+  await require('./terrain_coverage_admission_test')(Renderer, canvas)
+  await require('./geometry_handoff_capacity_contract')(Renderer, canvas)
   await require('./mesh_preparation_credit_contract')(Renderer, canvas)
   await require('./mesh_admission_credit_contract')(Renderer, canvas)
+  await require('./candidate_stage_peak_contract')(Renderer, canvas)
   const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), prices = []
   const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',
     geometryCacheBytes: 10000, partitionCacheBytes: 10000,
@@ -139,6 +142,37 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
       assert(!r.renderRequested, flag + ' handoff disposal scheduled drawing')
       r[flag] = false
     }
+    // A coarse terrain receipt does not retire unproduced fine UV destinations.
+    // They belong to the accepted imagery goal until production or cancellation.
+    ledger.setLimit(10000)
+    r.presentation.cells.clear()
+    const futureMesh = Object.assign({}, fresh, {resourceId:3,textureResourceId:4294967299})
+    const futureDraws = [0,1].flatMap(row=>[0,1].map(column=>Object.assign({},futureMesh,{
+      sourceTexture:tile,texture:child(tile,1,row,column),imageryClipCell:true,
+      imageryCellScale:2,imageryCellOffsetX:-column,imageryCellOffsetY:-row})))
+    const futurePacket = {draws:[futureMesh],nativePlan:{id:11},imageryPlan:{draws:futureDraws}}
+    const future = r.prepareMeshOutputs(futurePacket)
+    outputs = await future.admit(futurePacket,0)
+    assert(outputs && outputs.presented)
+    const futureGeometry={key:'mesh:3',resourceId:3,partitions:new Map()}
+    installGeometry(r,futureMesh,futureGeometry,outputs)
+    r.geometryPinnedKeys.add('mesh:3')
+    const reserved=r.partitionReservedBytes, cpu=r.partitionCpuBytes
+    outputs.presented()
+    assert.strictEqual(r.meshOutputPlan,null)
+    assert.strictEqual(r.forecastOutputPlan,future)
+    assert.strictEqual(r.partitionReservedBytes,reserved,'Terrain receipt refunded future GPU destinations')
+    assert.strictEqual(r.partitionCpuBytes,cpu,'Terrain receipt refunded future UV work')
+    const futureCells=futureDraws.map(draw=>r.partitionCell(draw))
+    r.requestPartitionSet(futureGeometry,futureCells)
+    ledger.reserve=()=>assert.fail('Accepted forecast UV was admitted a second time')
+    try {
+      for(let i=0;i<10 && futureGeometry.partitions.size<4;++i) {
+        r.pumpPartitionRequests();await settle();r.processPartitionUploads(Infinity)
+      }
+    } finally {ledger.reserve=reserve}
+    assert.strictEqual(futureGeometry.partitions.size,4)
+    outputs.release();outputs=null
   } finally {
     if (outputs) {outputs.release(); outputs.credit.release()}
     if (claimed) r.releasePartitionInput({output: claimed.output, cpuBytes: claimed.bytes})

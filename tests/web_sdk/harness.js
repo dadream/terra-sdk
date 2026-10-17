@@ -249,7 +249,7 @@
     check('wasm_fetch', response.ok, `HTTP ${response.status}`)
     const bytes = await response.arrayBuffer()
     const module = await sdk.wasm.instantiateTerraWasmBytes(bytes)
-    check('wasm_abi', module.exports.terra_abi_version() === 40,
+    check('wasm_abi', module.exports.terra_abi_version() === 43,
       `ABI ${module.exports.terra_abi_version()}`)
     return {
       module,
@@ -1152,6 +1152,8 @@
   }
 
   function publicReport(wasm, contextExtension) {
+    const gl = runtime.renderer.gl
+    const rendererInfo = gl.getExtension('WEBGL_debug_renderer_info')
     return {
       schema: 'terra.web-sdk.evidence.v1',
       passed: checks.every((entry) => entry.passed),
@@ -1159,6 +1161,8 @@
       browser: {
         userAgent: navigator.userAgent,
         webglVersion: runtime.renderer.capabilities().version,
+        renderer: gl.getParameter(rendererInfo ? rendererInfo.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
+        rendererUnmasked: Boolean(rendererInfo),
         contextRecoveryExtension: contextExtension
       },
       sdk: {
@@ -1277,15 +1281,17 @@
     const facingPixels=await window.verifySurfaceFacing(sdk,wasm.module,runtime.manifest)
     check('surface_facing_pixels',facingPixels.comparisons===5,JSON.stringify(facingPixels))
     const traceImagery = runtime.abi.planImagery
-    runtime.abi.planImagery = async function (sequence, options, onProgress) {
-      const result = await traceImagery.call(this, sequence, options, onProgress)
+    runtime.abi.planImagery = async function (...args) {
+      const [sequence, options, , planId] = args
+      const result = await traceImagery.apply(this, args)
       imageryProgress = JSON.stringify([result.viewRevision, result.modelRevision, result.progress ||
         result.imageryPlan && [result.imageryPlan.quality.selectedLevelMinimum,
           result.imageryPlan.quality.selectedLevelMaximum, result.imageryPlan.quality.planningComplete]])
       if (!result.pending || !imageryTrace.length || performance.now() - imageryTrace[imageryTrace.length - 1].time > 500) {
-        imageryTrace.push({sequence, view: result.viewRevision, currentView: this.viewRevision,
+        imageryTrace.push({sequence, planId, view: result.viewRevision, currentView: this.viewRevision,
           time: performance.now(), progress: result.progress,
-          mesh: result.modelRevision, currentMesh: runtime.renderer.current.updateState.modelRevision,
+          mesh: result.modelRevision, currentMesh: runtime.renderer.current &&
+            runtime.renderer.current.updateState && runtime.renderer.current.updateState.modelRevision,
           admission: options.admissionRevision, maximumTextures: options.maximumTextures,
           complete: result.imageryPlan && result.imageryPlan.quality.planningComplete,
           levels: result.imageryPlan && [result.imageryPlan.quality.selectedLevelMinimum,
@@ -1464,8 +1470,8 @@
       const p = settled.renderer.performance
       const warmup = cycle < viewsPerLap
       const name = warmup ? `warmup_${cycle}` : `replay_${cycle - viewsPerLap}`
-      check(`${name}_resource_policy`, runtime.budget.maximumResourceBytes === 88*1024*1024 &&
-        runtime.budget.geometryCacheBytes === 16*1024*1024 &&
+      check(`${name}_resource_policy`, runtime.budget.maximumResourceBytes === 168*1024*1024 &&
+        runtime.budget.geometryCacheBytes === 32*1024*1024 &&
         runtime.budget.partitionCacheBytes === 16*1024*1024 &&
         runtime.budget.textureCacheBytes === 48*1024*1024,
       'Public resize changes resolution without rewriting instance resource shares')
@@ -1545,7 +1551,7 @@
     let minimumRange = Infinity, maximumRange = 0, minimumClearance = Infinity
     const zoomPlanner = runtime.abi.planImagery
     let latestZoomRevision = -1, latestZoomAt = 0, coarseHints = 0, coarseDisplay = null
-    runtime.abi.planImagery = async function (sequence, options, onProgress) {
+    runtime.abi.planImagery = async function (sequence, options, onProgress, ...rest) {
       const observe = result => {
         if (result.imageryPlan && result.measurements && result.measurements.length &&
             result.viewRevision === this.viewRevision) {
@@ -1558,7 +1564,7 @@
       const result = await zoomPlanner.call(this, sequence, options, value => {
         observe(value)
         if (onProgress) onProgress(value)
-      })
+      }, ...rest)
       observe(result)
       return result
     }
@@ -1766,6 +1772,14 @@
           evidence.terrainPublicationCount > 0 && evidence.terrainMeshChangeCount > 0,
           JSON.stringify({ updates: evidence.performance.runtime.fullUpdate.count,
             publications: evidence.terrainPublicationCount, meshChanges: evidence.terrainMeshChangeCount }))
+        for (const phase of ['preparation', 'settlement']) {
+          const final = evidence[phase].final, q = final.quality, r = final.resources
+          check(`navigation_${name}_${phase}_precision`, q.ready && q.settled &&
+            q.geometryTargetComplete && q.targetMet && !r.limitedByCapacity &&
+            Number.isFinite(r.achievedLodError) && r.achievedLodError <= r.requestedLodThreshold * 1.001 &&
+            Number.isFinite(q.resolvedMaxPixelError) && q.resolvedMaxPixelError <= q.targetPixelError * 1.001,
+          JSON.stringify({quality:q, terrain:r}))
+        }
         if (name === 'roam') {
           const final = evidence.settlement.final, capacity = final.selection.capacity
           check('navigation_roam_terrain_precision_recovered', final.quality.geometryTargetComplete &&

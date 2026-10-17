@@ -144,7 +144,7 @@ async function verifyTerrainVisibility() {
   host.imageryJob={coarsening:false,exact:new Set(),precise:new Map(),releaseMeshes(){}}
   host.imageryMeasurements=raw;host.imagerySourceDraws=draws
   host.measurementSignature=JSON.stringify([camera,viewport,descriptor,undefined])
-  host.measurementMeshRevision=1;host.measurementMeshIdentity='1,2'
+  host.measurementMeshIdentity='1,2'
   host.abi={...require('./reference/imagery_task_fixture'), async planImageryAsync(source,measure) {
     assert.strictEqual(measure(source[0]).visible,false)
     assert.strictEqual(measure(source[1]).visible,true)

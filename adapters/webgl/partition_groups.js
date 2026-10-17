@@ -24,9 +24,24 @@ class PartitionGroups {
           (r.partitionPublication.meshes.get(row.geometry.key) || []).every(draw => !draw.imageryClipCell || draw.imageryDirectClip ||
             group.required.has(row.geometry.key + ':' + key(draw.texture))))) &&
       group.images.every(([id, entry]) => r.textures.cache.entries.get(id) === entry) &&
+      (!group.borrowedOutputs || Array.from(group.borrowedOutputs.values()).every(dependency =>
+        this.outputAvailable(dependency))) &&
       (!group.future || group.source === r.textures.generation &&
         this.sameFootprint(group) &&
         Array.from(group.future.keys()).every(id => r.textures.desired.has(id) && !r.textures.failed.has(id)))
+  }
+
+  outputAvailable(dependency) {
+    if (dependency.geometry.partitions.has(dependency.cell) || !dependency.plan.closed) return true
+    // Repeated terrain publications may replace a forecast on the same
+    // immutable mesh. The row/owner checks above establish geometry identity;
+    // has() proves that its successor actually funded this exact destination.
+    // Follow that owner through take(), which removes pending credit while the
+    // producer still holds it. A missing successor still requires admission.
+    const successor = this.meshFor(dependency.geometry.key, dependency.cell)
+    if (!successor) return false
+    dependency.plan = successor
+    return true
   }
 
   sameFootprint(group) {
@@ -201,17 +216,24 @@ class PartitionGroups {
 
   protects(id, cell) {
     const mesh = this.renderer.meshOutputPlan
+    const forecast = this.renderer.forecastOutputPlan
     const label = id + ':' + cell
-    return Boolean(mesh && mesh.protects(id, cell) || this.current && !this.current.closed && this.current.required.has(label) ||
+    return Boolean(mesh && mesh.protects(id, cell) || forecast && forecast.protects(id, cell) ||
+      this.current && !this.current.closed && this.current.required.has(label) ||
       Array.from(this.prepared.values()).some(group => !group.closed && group.required.has(label)))
   }
   rank(id, cell) {
-    const mesh = this.renderer.meshOutputPlan
+    const mesh = this.meshFor(id, cell)
     return mesh && mesh.has(id, cell) ? 2 : Number(Boolean(this.current && !this.current.closed && this.current.pending.has(id + ':' + cell)))
   }
 
+  meshFor(id, cell) {
+    return [this.renderer.meshOutputPlan, this.renderer.forecastOutputPlan]
+      .find(plan => plan && plan.has(id, cell))
+  }
+
   take(id, cells) {
-    const mesh = this.renderer.meshOutputPlan
+    const mesh = this.meshFor(id, cells[0].key)
     if (mesh && cells.every(cell => mesh.has(id, cell.key))) return mesh.take(id, cells)
     const group = this.current
     if (!group || !group.pool || !this.valid(group) || !cells.every(cell => group.pending.has(id + ':' + cell.key))) return null
@@ -226,11 +248,12 @@ class PartitionGroups {
   }
 
   count(id, cells, maximum, staging) {
-    const mesh = this.rank(id, cells[0].key) === 2 && this.renderer.meshOutputPlan
+    const mesh = this.meshFor(id, cells[0].key)
     const group = mesh || this.current
     let bytes = 0, objects = 0, count = 0
     while (count < maximum) {
       const cell = cells[count], size = group.pending.get(id + ':' + cell.key)
+      if (size === undefined) break
       bytes += size
       objects += size ? cell.sourceUv ? 1 : 3 : 0
       if (!mesh && bytes > group.workspace.availableBytes ||
@@ -242,8 +265,7 @@ class PartitionGroups {
 
   prepare() {
     this.refresh()
-    const mesh = this.renderer.meshOutputPlan
-    if (mesh && this.renderer.partitionQueue.some(job => job.cells.some(cell => mesh.has(job.geometry.key, cell.key)))) return true
+    if (this.renderer.partitionQueue.some(job => job.cells.some(cell => this.meshFor(job.geometry.key, cell.key)))) return true
     if (this.current) {
       if (this.current.task) return false
       if (this.current.pending.size) return true
@@ -310,13 +332,20 @@ class PartitionGroups {
 
   async price(group) {
     const r = this.renderer, keep = [], rows = []
+    group.borrowedOutputs = new Map()
     let bytes = 0
     for (const [id, row] of group.rows) {
       if (!this.valid(group)) return
       const missing = row.cells.filter(cell => {
         const part = row.geometry.partitions.get(cell.key)
         if (part && part.allocation) keep.push(part.allocation)
-        return !part && !(r.meshOutputPlan && r.meshOutputPlan.has(id, cell.key))
+        const plan = !part && this.meshFor(id, cell.key)
+        // This destination is funded by the terrain transaction. If that
+        // transaction retires before producing it, follow an already funded
+        // successor or retry admission; never wait on a vanished destination.
+        if (plan) group.borrowedOutputs.set(id + ':' + cell.key,
+          {plan, geometry: row.geometry, cell: cell.key})
+        return !part && !plan
       })
       if (!missing.length) continue
       rows.push({id, geometry: row.geometry, cells: missing})

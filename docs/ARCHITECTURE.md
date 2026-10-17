@@ -1,5 +1,659 @@
 # Terra SDK Architecture
 
+The ABI43/Worker40 integration passes the full native/desktop baseline and SDK
+release gates, including 294 default-capacity Web checks on Intel Vulkan. This
+verifies the current engineering increment. Direct-Wasm candidate imagery
+admission parity, constrained transition guarantees and industrial oblique
+latency remain open; see `SDK_PRODUCTIZATION_PLAN.md` for measured scope.
+
+## Imagery footprints exclude disjoint and duplicate coverage
+
+Ready ancestors can overlap resident child footprints on the same mesh even
+when the requested imagery cells form a cut. Display preparation now expands
+only the outer footprints of that union. It retains every global image goal,
+so finer ready images and unfinished old fades still subdivide the result.
+The rule applies per immutable mesh and is independent of request order.
+
+The convex UV hull/rectangle intersection also tests the rectangle's U and V
+axes. Testing only hull-edge normals admitted disjoint coarse rectangles beside
+triangular meshes. During zoom-out those false cells could submit the whole
+mesh with unrelated coarse texture bindings. Positive-area intersections remain
+visible; edge-only contacts contribute no textured area. Source regressions
+cover coarse/fine readiness, fades, request order, distant goals and thin valid
+intersections. No error threshold, capacity, texture topology or resource owner
+changes. The experimental removal of whole-mesh clipping was not adopted.
+
+## Ordinary terrain coarsening uses the requested error
+
+CBDAM refinement and ordinary coarsening now use the same configured error,
+as in the desktop selector. A parent already below that error can replace its
+optional finer children after zooming out; the previous 75% coarsening threshold
+could retain those children indefinitely at an unchanged camera. Persistent
+queues, dependency protection and bounded mutation/priority windows still apply.
+The renderer retains the old surface until its complete replacement is presented.
+
+Capacity-driven exchanges keep their separate 75% loss guard when exchanging
+detail that does not meet the target. Returning to a target-compliant parent is
+also admissible there. Neither policy increases the configured error or grants
+unfunded resources. Native regressions cover repeated zoom returns with ample
+capacity, one-mutation windows and stationary stability, plus the existing
+capacity-constrained exchange cases. Exact set equality in the controlled
+zero-height fixture is not proof of a unique minimum cut for real terrain;
+browser motion, joint capacity and endpoint precision remain acceptance gates.
+
+Imagery uses the same rule: ordinary merging accepts a parent whose measured
+error meets the requested target, including equality. Previously split nodes
+no longer request refinement at 80% of that target. History still orders required
+refinement, and capacity exchanges retain their separate 80% loss guard and
+complete donor/target transaction. Reference-index reclamation pins exactly the
+remaining above-target frontier. Regressions cover repeated returns, the exact
+threshold, bounded one-step continuation and stationary stability. Exchange
+fixtures use donors that still need refinement, so their atomicity checks cannot
+be satisfied by independently legal ordinary coarsening.
+
+## Terrain precision recovery uses bounded production
+
+Recovery no longer demands room for three complete preferred mesh generations
+plus the entire remaining image target before attempting a local replacement.
+After a relief surface has complete, tightened imagery pricing, the runtime
+funds its current image continuation and reopens terrain selection at the
+configured target. This policy change allocates no mesh payload and refunds no
+display owner. Restoration retains the configured topology, priority and time
+window, including the native bounded defaults. An initial one-mutation override
+serialized refinement into excessive publication rounds and has been removed;
+actual group admission remains the allocation authority. Emergency coarsening
+also retains its normal window.
+
+The existing production pipeline remains the admission authority: height
+scratch/output, native meshes, host copies, boundary work, renderer destinations,
+UV and image groups must obtain real credit before allocation. It can select
+complete replacement groups while old display ownership survives until receipt.
+There is no substituted `3 * byte-delta` estimate or uncharged speculation.
+
+A failed restoration backs off below the actual displayed footprint as well as
+the unresolved view's previous relief ceiling. Using only the larger unproduced
+target could otherwise reduce the quota by tiny amounts without changing the
+already smaller display. Joint terrain/imagery settlement ends restoration;
+a new camera clears the previous view's recovery history. Unknown or still
+refinable imagery pricing cannot reopen restoration. These changes keep ABI43,
+Worker40, configured capacities and error thresholds unchanged.
+The first restoration at a new camera captures the retained finite working
+quota before reopening the preferred target. Otherwise a subsequent refusal
+would compare against a cleared recovery ceiling and propagate `NaN` into the
+mesh budget.
+At the minimum relief floor, a refused restoration still revokes the reopened
+larger quota. The refusal compares its next quota with the currently open quota,
+not just the previous floor. Otherwise it would report no useful reduction and
+leave `restoring` active at an unfunded target. A real-ledger runtime regression
+checks that this refusal schedules relief publication without refunding any
+existing owner, and that another refusal at the unchanged minimum does not
+advertise further progress.
+
+Zero-change lookahead does not spend the next topology window. Previously its
+stored zero suppressed selection just like a positive mutation count, relying
+on an imagery-demand resumption event to clear it. An already priced surface
+has no such event and could keep publishing a coarse, budget-exhausted model.
+Positive lookahead changes, failed windows (`Infinity`), an unfinished target
+or a held candidate replacement still suppress the next selection's topology
+credit. Retiring a held renderer candidate does not authorize expanding its
+already prepared successor; that successor must first pass production admission.
+A deterministic runtime regression covers the already-priced zero-change case;
+candidate replacement/refusal, unpriced and partial-target contracts preserve
+their existing ownership and publication limits.
+
+## Vertical capacity evidence joins reference demand and production outcomes
+
+`scripts/compare_vertical_capacity.js` joins a completed vertical round trip,
+fresh-core terrain references and imagery references on their exact surfaces.
+It verifies the complete sample ladder, configurations, public views, error
+thresholds, terrain capture identity and Wasm identity before comparison. It
+rechecks final production diagnostics instead of trusting a `ready` label.
+Display membership is compared by spatial keys, not counts; a different valid
+retained cut is reported without failing precision/capacity acceptance.
+Quota-only profile changes reuse the same references; capacity checks use the
+production terrain quota and observed imagery grant, with original reference
+preferences retained in the report. The initial texture preference is advisory:
+it may grow only after a shared-ledger grant. The comparison separately reports
+that preference, the current granted share and its maximum ceiling. Missing
+observed grants remain unknown; neither a ready flag nor potential future growth
+can substitute for them. Revoked grants are no longer counted. Local payload
+fit still excludes workspace/transition reserves and is not joint feasibility.
+A focused ladder may reuse a larger reference run, provided all its poses match;
+unused reference samples are disclosed rather than counted as tested stages.
+
+The output separates configured terrain capacity, the current reduced working
+quota, texture payload capacity, production precision, and reference source
+limits. Shared final/peak observations and timings remain separate evidence.
+Neither the sum of local payloads nor a successful local comparison proves
+joint steady-state or transition capacity. These fresh references use the
+production algorithm and do not prove a unique or globally minimal cut.
+Reference imagery uses reference terrain, so differences from production image
+membership cannot alone identify an imagery scheduler defect. Browser JavaScript
+equivalence is not independently certified by the report join.
+
+Use the existing bounded benchmark first, then run the offline reference chain:
+
+```bash
+node scripts/benchmark_terrain_reference.js --report <vertical/report.json> \
+  --output <terrain-reference> --records <captured-records.json> --surfaces
+node scripts/benchmark_imagery_reference.js --report <terrain-reference/report.json> \
+  --output <imagery-reference>
+node scripts/compare_vertical_capacity.js --production <vertical/report.json> \
+  --terrain <terrain-reference/report.json> --imagery <imagery-reference/report.json> \
+  --output <capacity-comparison>
+```
+
+All output directories must be new. Terrain-reference exit 2 means collected
+with precision or its fixed terrain quota unmet/unknown. Imagery-reference exit
+2 means precision unmet; its initial texture preference comparison is advisory,
+since that command has no production grant. Completed reports remain usable
+when they meet the next command's input requirements. Exit 1 is a collection or
+evidence failure. Changing a quota does not change either reference demand.
+The comparator emits v2 `report.json` and `steps.csv`; exit 2 includes missing or
+insufficient observed imagery grants, and exit 0 means its local checks passed,
+not SDK release acceptance.
+No command in this offline chain downloads images or changes the manual service,
+and uncaptured terrain data fails instead of becoming no-data.
+
+## Stationary imagery demand finishes measurement
+
+Passing conservative screen-space bounds previously stopped measurement until
+capacity pressure requested tighter estimates. The same stationary surface could
+therefore retain different image demand depending on pressure history. The
+renderer now requests full measurement refinement after interaction stops as
+well as under pressure. While interaction is active, passing bounds retain the
+fast coverage path. Changing that policy wakes imagery planning even if the
+camera did not change in the final interaction event.
+
+Worker planning uses its existing bounded projection continuations and immutable
+measurement reuse. An admitted candidate may still publish complete conservative
+coverage before refinement finishes; it must not claim final planning readiness.
+The direct renderer uses the same stationary refinement policy. Its synchronous
+projection path is not made cooperative by this change and remains part of the
+Direct-Wasm scheduling work. A stationary plan with refinable measurements is
+reported as `measurementPending`, not ready, settled or resource-stable. Vertical
+capacity classification waits for that work as well.
+
+This closes the pressure-dependent measurement stopping rule, not all target
+normalization. Capacity-exchange hysteresis, capacity-limited cuts and
+group admission during terrain recovery remain separate contracts. No resource limit,
+error threshold, native ABI or Worker protocol changes with this policy.
+
+## Reference demand and configured terrain capacity are separate results
+
+The vertical-scale probe records the configured native terrain mesh quota as
+well as renderer geometry, texture and shared-memory limits. The fresh-core
+terrain reference computes its cut without production quotas, then reports its
+physical mesh bytes, configured quota and byte shortfall separately. Precision
+success cannot imply capacity success: an undersized or unknown quota yields
+exit status 2 while retaining the completed reference and exact surface capture.
+Changing that quota must not change the reference cut or captured surface hash.
+
+The current oblique preparation reference needs 10,201,620 mesh bytes including
+mandatory roots, above the Web default of 8,388,608. This establishes a mismatch
+for that reference, not a global optimality proof. Fully measured imagery on
+those surfaces needs 43,690,500 bytes including physical roots and fits the
+50,331,648-byte texture quota. Neither comparison accounts for all other owners
+or transition overlap. Shared-budget feasibility, pressure-independent target
+normalization and incremental recovery remain required before changing defaults
+or claiming industrial navigation acceptance.
+
+## Texture protection has one complete identity
+
+Texture protection includes displayed images, roots, transition siblings and
+the missing children of an admitted production frontier. Previously the base
+store compared its partial protection set before the produced-image store added
+those children. Refreshing an unchanged frontier therefore changed the reported
+protection revision and invalidated capacity refusals on every refresh. Eviction
+could also run before the complete producer protection was installed.
+
+`TextureStore.refreshProtection()` now assembles base and producer protection
+through `protectRequests()`, updates the capacity of the complete set, and only
+then evicts and compares identities. Produced stores still retire obsolete input
+owners and preserve future group children before insertion. A revision changes
+only when the final protected membership changes; actual ledger releases and
+other admission-context changes remain independent wake-up events.
+
+The regression uses the actual encoded store, ledger and UV admission context.
+Repeated refreshes preserve the context and prospective child protection, while
+a real demand change invalidates it. This prevents a specific false retry epoch;
+it does not establish convergence of the native planning/reclamation pipeline or
+prove that the shared capacity can restore the configured terrain precision.
+
+## Image recovery waits for funded production
+
+`RequestScheduler.active` includes a request whose admission just failed until
+its resolved task drains in a later microtask. Image pressure previously treated
+that slot as a live producer and deferred terrain relief. Callback-entry tracing
+reproduced repeated refusals with active scheduler slots but zero input jobs,
+image reservations or uploads. Between callbacks the active count returned to
+zero, which hid this starvation in ordinary frame snapshots.
+
+Produced-image pressure and optional-share retraction now wait on actual input
+jobs, owned image destinations, decoder work and resource submission receipts,
+not active/queued scheduler entries. Successful admission establishes input and
+destination ownership before starting network I/O; cancellation retains those
+owners until the producer stops. The existing current-view, measured-demand,
+terrain/UV handoff and reclamation guards remain in force. The regression uses
+the real request scheduler and image scheduling path: a denied request must
+notify recovery while its scheduler slot still exists, without starting I/O or
+refunding the displayed surface. Funded destinations and uploads still defer.
+
+## Image borrowers follow funded UV successors
+
+An image admission group can borrow an unproduced UV destination from a terrain
+forecast. A later publication of the same immutable mesh replaces that forecast.
+Previously the group treated the closed predecessor as missing output even when
+the current mesh transaction had already funded the identical destination. It
+discarded its admitted image/UV work and repeated pricing.
+
+`PartitionGroups` now resolves a retired dependency against the current mesh and
+forecast owners, after validating the unchanged geometry cache entry, partition
+map, generation and publication footprint. A successor must actually own pending
+credit for that exact mesh/cell; a matching model revision or cell name alone is
+insufficient. The borrower then follows that owner through production, when
+`take()` moves pending credit into the producer. Resident output satisfies the
+dependency directly. No live successor and no resident output still invalidate
+the group and require admission. Image demand and source identity checks remain.
+
+The focused regression fails before the repair and verifies that funded
+replacement preserves the existing group, pricing result and credit, that
+claiming the successor's output does not cancel the borrower, and that genuine
+loss of the destination still cancels it. This addresses ownership continuity;
+it does not eliminate repeated terrain publications or establish pressure-
+independent target convergence. Skipping a frame solely on `modelRevision` is
+unsafe because progress and complete presentation metadata have different
+contracts. Integrated convergence and capacity restoration remain separate gates.
+
+## Optional retained depth participates in shared reclamation
+
+The display target retains color/depth/stencil samples so visibility queries can
+continue without redrawing terrain. It is an optional cache: normal drawing can
+issue the same conservative queries against the default framebuffer. Previously
+its admission could evict terrain/image caches while its own lease could not be
+reclaimed. The last failed oblique preparation retained 8,294,400 bytes here.
+That observation identifies competing ownership, not proof of the whole stall's
+cause. A real WebGL regression independently reproduces image-cache eviction.
+
+Retained-target allocation now uses only immediately free shared capacity and
+waits for pending reclamation. An idle target exposes a synchronous victim;
+busy, retiring and unpublished targets expose an asynchronous reclamation owner.
+Pressure cancels pending publication or retires the current target. Storage stays
+charged until the existing GPU submission receipt, context loss or explicit
+teardown drain. Failed fences retain their charges for the next valid receipt.
+No private fence, polling loop, larger budget or precision change is introduced.
+
+Dropping retained samples clears the optional draw-command cache and wakes a
+normal draw. The observer's independently validated visibility evidence and
+pending queries survive; unknown geometry is still conservative. The real-GPU
+contract covers image admission, busy/pending/failed-fence reclamation, proof
+preservation, sample gaps, color equality and cleanup. Repeated normal draws may
+cost more than retained observation under pressure; integrated latency and full
+terrain/imagery convergence still require their separate acceptance checks.
+
+## Image pressure distinguishes draw receipts from uploads
+
+Produced-image pressure previously waited for every outstanding GL submission.
+A display-only batch owns no resource allocation and does not promise progress
+for an unfunded image group. Its repeatedly renewed fence could therefore defer
+terrain recovery or optional image-share retraction despite idle image producers.
+The admission guard now waits for resource batches, including an upload queued
+behind a display batch. Display receipts and their live ownership remain intact;
+the normal ledger, publication and cancellation rules still control refunds.
+
+The regression uses the real submission queue and GL submission objects. Before
+the change a pending display prevents pressure feedback; afterward it permits
+feedback without invoking the display receipt or releasing its allocation.
+Queued/active uploads continue to defer feedback until completion. Retraction of
+a spent optional share likewise changes its planning allowance without refunding
+the live image destination. This fixes a continuation classification, not the
+remaining demand-normalization or whole-terrain-quota recovery policy.
+
+## Order-independent surface derivative bounds
+
+Camera-independent surface blocks now enclose each derivative component by its
+minimum and maximum over all member triangles. Their midpoint and radius replace
+the previous first-face anchor and maximum distance from that face. The original
+scheme could charge the full slope range on top of its largest slope; identical
+triangles in a different order could therefore request different image levels.
+The radius includes both endpoints after rounding. Its six-component norm bounds
+the residual matrix's Frobenius norm, and the existing projected interval/facing
+proofs remain conservative. Construction reuses the same four numeric arrays;
+retained metadata, batching and resource quotes are unchanged.
+
+An analytic 0.6/1.4 slope fixture now gives the correct 280px/UV upper bound in a
+400px viewport without a camera-dependent triangle scan. Reversing face order
+preserves the summaries. Regression coverage checks derivative enclosure,
+perspective/near-plane clipping, globe offsets, shared layouts, facing and exact
+measurement reuse. Direct rendering still tightens an ambiguous block containing
+a hidden high-density face before accepting its precision.
+
+On identical captured surfaces and cameras, fresh native planning using only
+finite bounds (exact fallback for infinite bounds) changes the level-10 image
+demand from 111 to 56, and oblique preparation from 299 to 243. Fully tightened
+reference sets remain exactly identical at 36 and 123 images respectively.
+These are no-network demand diagnostics, not production transition or timing
+acceptance. Conservative demand still exceeds the reference; pressure-triggered
+measurement and terrain quota recovery remain separate open issues.
+
+Final packaged vertical replay has 30 ready, two terrain-capacity-limited and one
+source-limited endpoint, with no timeouts. It still retains 73 versus 97 target
+images at the same level-10 down/up pose. Full Web fails 250/252 at ordinary
+oblique preparation: fully tightened imagery meets SSE but four target images
+remain blocked by shared capacity while terrain is below target. The network
+scenario is not reached. This change is not a release acceptance; local manual
+service assets remain unchanged. See the productization plan for exact evidence.
+
+## Complete terrain publication under boundary pressure
+
+A complete successor has an atomic replacement certificate: all old members
+remain displayed until all new members can replace them together. Native seam
+comparison is required to split that certificate into independent local groups;
+it is not required to publish the full certificate.
+
+Candidate production still prefers the funded boundary stage and local groups.
+If the unproduced boundary workspace prevents admission, `MeshFrames` also prices
+the complete successor without that optional workspace. Native/host/GPU output,
+UV pricing and destinations, and old display ownership retain their real grants.
+The candidate must subsequently pass its normal imagery admission before commit.
+If that admission fails, late group selection must acquire and finish a native
+boundary proof; an unfunded proof discards the private candidate and preserves
+the old display. No partial publication is inferred from an atomic certificate.
+
+The host/client contract covers a full successor that fits while boundary work
+does not, and a later imagery refusal whose partial fallback remains unfunded.
+It checks publication order, immutable loans, copy reuse and complete cleanup.
+The renderer contract separately uses real geometry/UV admission: 60 bytes of
+old GPU ownership plus the full new destinations fit in 316 bytes, whereas the
+512-byte seam workspace does not. The resulting 228-byte allocation still owns
+the old display and rejects a competing allocation that exceeds the shared cap.
+This corrects a false prerequisite, not whole-quota recovery or the remaining
+industrial navigation acceptance. ABI43/Worker40 and error/budget policy remain
+unchanged.
+
+## Terrain recovery uses the measured image demand
+
+A complete imagery plan may meet pixel error with conservative projection
+bounds while keeping many unnecessary fine images resident. Those images need
+no download, so their producer cannot report pressure. If the terrain quota has
+already been reduced, the full restoration quote can then remain unaffordable
+without ever asking the imagery planner to tighten its bounds.
+
+On a refused restoration quote, `retryTerrainPrecision` now requests the existing
+bounded measurement refinement when the current demand is refinable. The same
+camera request is idempotent and reuses exact measurements. It changes neither
+error targets nor the shared limit and grants no terrain space. Coarser imagery
+must finish its real presentation/retirement before any recovered capacity can
+be used. Fully measured demand and provisional candidate admission retain their
+existing rules; a provisional cut cannot restore the whole preferred quota.
+
+The runtime contract uses the renderer's real refinement request/coalescing
+method and verifies that repeated pressure starts it once, keeps resident bytes
+owned, and restores terrain only after an actual refund. A fixed-camera,
+fixed-52-mesh browser diagnostic reduces 132 target images to 46 by tightening
+49 conservative measurements. Both image errors meet 1.25px; the terrain cut
+does not change. This isolates excess demand, not a full navigation acceptance.
+Cached images can remain resident afterward and become reclaimable normally.
+Whole-generation restoration pricing and integrated capacity acceptance remain
+separate requirements.
+
+## Local imagery continuation before terrain growth
+
+`TerrainDemand` gates bounded terrain lookahead on the current image group's
+actual admission, including camera/source/frame validity. It no longer asks the
+shared ledger to fit every outstanding final image before that admission. A
+complete candidate has already priced its geometry, UV and one rolling image
+group; requiring the whole future viewport again can prevent a valid exchange
+while the previous display remains owned. Final target bytes stay visible in
+the resource demand and do not become a claim that precision is ready.
+
+The image store funds complete groups and protects both the target and the
+display. A two-group regression fits the final working set inside the same
+shared limit, but cannot hold both old parents and all new children together.
+The first group proceeds; deleting its old cache key does not fund the second
+until the retained display receipt releases the actual allocation. The second
+group then finishes without overspending or forgetting the remaining target.
+Stale pricing, unknown candidate footprints and genuine group refusals still
+stop further terrain growth. Every producer continues to require owned credit.
+
+Whole-quota restoration also distinguishes provisional continuation from final
+pricing: `retryTerrainPrecision` waits when the image quote carries an admission
+receipt for an unfinished plan. A coarse intermediate footprint cannot authorize
+restoring the preferred terrain quota. The runtime regression reproduces that
+premature restoration while retaining the complete-demand recovery/wakeup cases.
+This does not replace `TerrainCapacity`'s whole-generation restoration quote
+after a real production refusal. That policy and integrated navigation/precision
+acceptance remain separate unfinished work.
+
+## Imagery projection, policy and admission lifetime
+
+The Worker retains an immutable camera/mesh snapshot across bounded imagery
+slices. Its planning policy is live: each resumed request supplies the current
+texture/draw/partition limits. Freezing those limits with the camera could return
+a completed 147-image plan to a request for an already granted 151-image budget,
+preventing further share growth. Policy changes invalidate incompatible native
+input or UV pricing, while preserving reusable projection measurements. A source
+descriptor or device-pixel-ratio change invalidates the projection itself.
+
+Partition retirement is a different event. Its admission revision announces
+that previously blocked work may be affordable; it does not change the spatial
+input or policy. Such receipts no longer cancel an unfinished native task or UV
+pricing iterator. The current funded work finishes and can publish, then one
+continuation consumes the latest admission revision, resets native partition
+refusals and reuses unchanged input. Actual capacity changes still cancel
+incompatible work immediately. No grant is returned before its existing receipt.
+
+Deterministic handler tests cover policy growth/shrink, pixel-ratio invalidation,
+continuous retirement during input and UV pricing, coalesced retry, and resource
+release. The source and compressed Worker contracts exercise the same behavior.
+This fixes task lifetime errors; integrated timing and capacity acceptance remain
+separate gates. ABI43 and Worker40 wire layouts are unchanged.
+
+## Shared boundary admission (ABI43)
+
+The replacement proof stores one boundary for an immutable mesh present on both
+sides of a terrain publication. Admission now uses that same input identity:
+`terra_mesh_replacement_work_bytes` accepts the sorted predecessor IDs rather
+than only their count. The edge/sweep envelope counts the union of old and new
+resources, while output membership and conservative metadata allowances still
+cover both sides. The producer enforces both membership and unique-input limits.
+It cannot consume the smaller grant with additional unshared inputs.
+
+Unchanged neighbours remain in the full seam comparison, including longitude
+seams. This changes neither grouping, geometric error, publication order nor the
+shared hard limit. C ABI43 replaces the count-only quote; the Wasm loader rejects
+older modules. The Worker wire protocol is unchanged. Native allocation tests
+compare measured peaks with the smaller credit and verify mixed retained/changed
+cuts against the existing full proof. A real-Wasm regression reproduces the old
+double charge and verifies both output memberships under the new quote.
+
+This corrects boundary admission only. Whole-generation terrain precision
+recovery, joint imagery capacity, and integrated navigation acceptance still
+require their own evidence; passing the boundary contracts is not release proof.
+
+## Terrain request frontier and topology credit
+
+CBDAM dependency discovery has its own bounded frontier, independent of the
+number of topology mutations allowed in one scheduling slice. The core's
+`maximum_request_frontier_count` defaults to 32 requesting refinements; required
+parent dependencies and inputs of the selected surface remain explicit. This is
+not network concurrency or permission to allocate decoded data. Existing request,
+input and shared-memory admission still govern actual production.
+
+Imagery pricing, partial mesh publication and exhausted lookahead can set
+`maximum_change_count` to zero without shrinking that frontier. The former
+coupling reduced it to one, cancelling in-flight records which the next funded
+slice requested again even with the same camera and model. A changed camera or
+dependency genuinely removes obsolete requests. An explicit request-frontier
+change invalidates the cached demand even when topology and data are unchanged.
+The C ABI retains its existing layout and uses the core's bounded default.
+
+Height reconstruction has a separate execution policy. A slice with zero
+topology credit, like a coarsening-only slice, prepares roots and ancestor inputs
+of the selected surface without producing speculative children of its leaves.
+The bounded record frontier remains requested and decoded inputs stay reusable.
+Restoring refinement credit reconstructs those children before topology consumes
+them. Height estimates, production and cache protection use the same dependency
+policy, including explicit cache trimming after the slice has ended. Immutable
+publication owners remain protected independently of the cache's selection.
+
+The height transport may batch up to eight existing single-build native calls
+under one grant, yielding after a cooperative 4 ms deadline or insufficient
+remaining credit. Each call receives only the original grant minus retained
+height growth, so its own temporary peak still passes native admission. The
+preferred grant is at most eight minimum quotes, capped at 256 KiB; larger
+indivisible quotes keep their original minimum. Preferred batching uses only
+immediately free shared capacity and otherwise falls back to the exact quote.
+No extra cache eviction or larger global limit is required to form a batch.
+The host retains all issued credit until the terminal RPC/termination receipt;
+unused room then returns. Direct Wasm and Worker use the same bounded producer.
+
+Imagery reference production likewise reuses a grant across up to eight native
+planning steps within the incremental slice's cooperative 4 ms deadline. A
+priority-count stop alone does not require another main-thread grant. Each step
+receives the remaining credit after all positive retained-byte deltas; decreases
+do not replenish it, because `observe()` may already have refunded resident
+ownership. Native vector growth still funds the whole replacement buffer at its
+temporary peak. There is no interleaving with another producer inside this slice.
+Output publication, insufficient remaining credit and the slice limit all end
+the reference grant before another allocation quote. The existing optional
+64 KiB preference, exact-minimum fallback and terminal/cancellation receipts
+remain unchanged. Direct Wasm and Worker share this adapter implementation;
+neither the selected cut nor the error thresholds change.
+
+## Terrain precision recovery within one view
+
+A production refusal can reduce the terrain working quota while the old display
+remains owned. That reduction is temporary policy, not a new error target. Once
+coarsening and its presentation receipt finish, the same unchanged view may
+restore the preferred quota if the shared ledger can fund a native/host/GPU
+generation together with current imagery demand. Idle native cache trimming
+must return its actual receipt before that capacity is available. A feasibility
+check neither allocates output nor releases displayed resources.
+
+Repeated failures in one unresolved recovery retain a decreasing relief ceiling
+even after the preferred quota is restored. The ceiling resets only for a new
+view or after current, fully presented terrain meets its error target **and**
+imagery reaches settlement (height-only rendering has no imagery requirement).
+A terrain receipt alone can arrive while imagery
+is still planning, uploading or fading and must not erase recovery history.
+Resource and display notifications observe completion without scheduling another
+topology update. The current preferred quota and physical allocation grants
+remain separate; exhausting the relief floor does not authorize overspending.
+
+## Geometry cache residency and display overlap (2026-10-16)
+
+The geometry cache's byte quota bounds its steady retained working set. A complete
+terrain handoff also names the exact resident entries of its predecessor. Entries
+absent from the successor are temporary display overlap, excluded only from that
+handoff's local steady-set check. Shared positions/UV which the successor still
+uses remain part of its working set. Unrelated held entries and reservations are
+not overlap credit; stale entry identities cannot supply it.
+
+Every predecessor allocation remains charged to `ResourceLedger` and protected
+from eviction. All new native/host/GPU outputs still require real credit before
+production. This changes the former aggregate local peak rejection; it does not
+raise the shared limit or refund the predecessor in advance. Ordinary cache
+producers receive no overlap allowance. GPU/presentation receipts release old
+display holds and normal eviction restores the steady footprint. Cancellation
+releases only new destinations, preserving the old display.
+
+`GeometryCache` owns this distinction; both prepared UV production and ordinary
+renderer mesh admission use it. `ResourceCache` returns an explicit local budget
+deficit, including its owner, instead of losing the reason before shared admission.
+The focused regression covers successful smaller replacement, cancellation,
+insufficient shared memory, an oversized successor and an unrelated live owner.
+Full runtime/release acceptance is recorded separately in the product plan.
+
+## Candidate imagery admission and continuation (ABI41 / Worker40)
+
+The Worker keeps produced terrain private until `commit-mesh`. Candidate imagery
+requests carry that native plan ID and use the existing core planner and prepared
+immutable models. A `candidateReady` receipt requires a complete spatial cut with
+UV costs fitted; neither a partial measurement preview nor rebuilding root
+coverage can authorize it. This boundary permits publication before the final
+precision calculation finishes.
+
+The renderer admits the union of inherited and candidate geometry/UV outputs plus
+image continuation credit. Image credit covers missing coarse coverage, a complete
+visible sibling group and its input lane. Further groups acquire credit after
+actual retirements; the full target remains demand rather than owned allocation.
+Unused UV credit survives the terrain presentation receipt, and dependent image
+groups must re-admit if that producer retires before providing their output.
+
+The accepted cut also supplies the published surface's bounded terrain-continuation
+quote while finer imagery measurements are running. That receipt is bound to the
+surface sequence, camera version, source generation and live UV producer. The
+runtime reprices its rolling image credit against actual ownership before another
+topology window; it does not wait again for final imagery precision. Unadmitted
+previews cannot supply this receipt. View/source/mesh changes and producer
+retirement invalidate it. Complete planning still supplies current final demand,
+and every subsequent candidate must pass its own geometry/UV/image admission.
+The quote's `bytes` retains full-target feasibility for speculative terrain growth;
+`requiredBytes` funds only a complete rolling image group. A forecast does not own
+allocations, and a funded group does not establish feasibility for the whole target.
+
+Image production distinguishes refinement from coarsening. Visible refinement
+siblings enter together; a coarse target which contains submitted fine textures
+can enter independently of neighbouring coarse targets. Coarsening requests take
+priority, but old descendants remain owned until the renderer's submission receipt.
+Both directions share the existing local peak and global resource limits.
+
+On commit, the same imagery job becomes the published surface's continuation,
+retaining measurements, cursor and immutable loans. Camera/source invalidation,
+cancellation and failure still follow actual ownership receipts. Worker validation
+precedes native commit; host transfer adoption and GPU completion remain separate
+boundaries, not a distributed atomic publication guarantee.
+
+A metadata-only terrain publication also preserves the pending imagery job when
+immutable mesh identity, camera revision and planning parameters match. Global
+CBDAM model revision does not identify the visible cut: topology outside that cut
+can change independently. Publication metadata and resource holds advance while
+input, measurement and UV continuations keep their cursors. Candidate preparation
+suspends the RPC at a task boundary; it does not
+unconditionally clear projection work. The Worker checks compatibility before
+transferring the job to a new private plan. Within the same camera and planning
+parameters, a changed terrain cut retains projection/refinement work for shared
+immutable resources. Removed members release their snapshot loans and suspended
+iterators; new members receive new measurements. Native input and UV fitting refer
+to the whole cut, so those tasks are cancelled and rebuilt for the new membership.
+Their old result cannot authorize the new candidate. Source, budget or view changes
+still invalidate this reuse. Suspended allocation grants retain their existing
+cancellation/ownership receipts rather than acquiring unaccounted lifetime.
+
+The renderer likewise reuses an unchanged immutable cut across model revisions,
+provided camera, coverage, planning parameters and payload owners still match.
+Changed coverage must retain the prior display separately, and a new CPU owner
+for the same content ID still needs its own hold while old uploads are pending.
+
+On a joint capacity refusal, the Worker path can shrink the already materialized
+candidate to complete native boundary groups. ABI41 permits computing a missing
+boundary proof after generation has finished, with its own scratch credit;
+partial generation still forbids boundary planning. The client tries nested
+subsets, preferring coarsening and smaller geometry groups, down to one group.
+Each subset is evaluated and admitted again. Surviving arrays and derived models
+are reused, discarded private loans/copy credit retire, and unselected regions
+retain their previously presented terrain. This bounded search is not an
+exhaustive optimizer: an indivisible group or an unfunded boundary workspace can
+still refuse and enter the existing capacity recovery. Fatal errors do not retry.
+
+Worker candidate admission funds the maximum of missing boundary workspace and
+the complete native/host/GPU/UV production envelope. Boundary planning precedes
+GPU destination allocation as well as mesh generation and copying; allocating
+destinations first would falsely add them to the boundary peak. The preparation
+workspace lends its reserved credit to this stage, then reuses the returned
+grant for UV pricing and production. Excess credit is released after the stage.
+An active stage keeps its credit if the parent transaction is cancelled, and
+its eventual receipt cannot recreate the cancelled reservation. Existing proofs
+skip the stage. Late joint refusal therefore reuses a funded proof instead of
+requesting another whole-cut workspace after materialization has occupied memory.
+
+This path currently covers the Worker Web runtime. Direct Wasm candidate imagery
+integration, full metadata accounting and industrial
+navigation latency remain open. The 512 KiB package reference is advisory and does
+not alter runtime limits or quality targets. Evidence and validation status are in
+`SDK_PRODUCTIZATION_PLAN.md` and `viewer_verify_output/candidate_admission_20261015/`.
+
 ## Staged mesh publication (ABI40 / Worker39)
 
 Native mesh production no longer commits the frame when its last fragment is
@@ -68,8 +722,8 @@ bounds conversion work, not every native call to a fixed millisecond deadline.
 Region-index storage now participates in shared-ledger reclamation. Only stale
 indices or indices no longer needed by the current planning revision may retire.
 Parents whose children are measured reuse those children. Terminal leaves cannot
-refine under the revision's fixed error/level budget, including restore
-hysteresis. Every unmeasured refinement frontier remains pinned, whether active
+refine under the revision's fixed error/level budget. Every unmeasured refinement
+frontier remains pinned, whether active
 or queued. A new input revision replaces its references before using them.
 
 Reclamation preserves topology, surface membership, error estimates and the
@@ -1084,6 +1738,48 @@ Preparation, GPU upload and unchanged groups do not release this barrier. This
 prevents repeated camera epochs from starving every candidate; background model
 updates retain their cumulative topology budget and explicit teardown can still
 cancel all work. It is a progress rule, not a frame-time guarantee.
+
+The private Worker imagery forecast has a corresponding pre-publication
+milestone. Once a candidate owns production, camera input cannot restart its
+projection/native input before the first complete fitted imagery cut is ready.
+Source and pixel-ratio changes still invalidate incompatible measurements;
+capacity-policy changes still reprice native and partition stages. This freezes
+the forecast snapshot, not the live camera or the final imagery precision.
+Its reply retains the measured view revision, so an old-view forecast cannot
+certify current-view SSE. After commit, displayed-view planning follows the
+latest camera using the existing large-motion rebase rules. Actual output
+admission and complete boundary-group receipts remain required. Continuous
+camera, policy-change and ownership tests cover this distinction; it does not
+prove a maximum publication latency or replace navigation acceptance.
+
+A metadata-only Worker selection skips that private imagery forecast when its
+complete coverage, ordered mesh/UV identities, draw flags and index ranges all
+match the presented cut in the same Worker generation. Normal mesh-output
+admission and frame ownership still run; the packet carries no new imagery plan
+or current-view precision claim. Displayed imagery continues to follow camera
+changes independently.
+This prevents remeasuring an unchanged surface from delaying the next actual
+topology publication.
+
+Changed geometry can also use an owned resident-coverage receipt: the admitted
+mesh output plan covers complete immutable mesh hulls, funds every required UV
+destination, and retains the uploaded imagery for all inherited blend endpoints
+and fallback roots. A complete submitted predecessor, current source generation,
+complete candidate coverage and valid output ownership are required. Only then
+can publication skip a repeated whole-view precision forecast. Missing images,
+unsubmitted coverage or incompatible resources retain the forecast route. The
+receipt proves coverage, not latest-view SSE; displayed imagery must still finish
+its independent precision planning before the viewer can report readiness.
+
+Texture capacity diagnostics deduplicate mandatory coverage against ordinary
+target draws. The target allowance already excludes reserved coverage slots;
+a root that also textures a hidden/coarse mesh consumes no second detail slot.
+Detail targets are compared with that allowance, while their union with coverage
+is compared with steady and physical limits. All target requests/readiness and
+actual allocation admission remain unchanged. This prevents a completed,
+error-compliant view from being permanently labelled limited solely because a
+reserved root occurs in the target map; genuine root/detail deficits remain
+reported. This diagnostic correction is not a scheduling-speed acceptance.
 
 ## Reusable independent height regions (2026-10-13)
 

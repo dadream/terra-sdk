@@ -49,7 +49,7 @@
     if (!current) busy.push('view')
     if ((state.terrain || {}).active || (state.terrain || {}).queued || t.active || t.queued) busy.push('requests')
     if (resource.pendingMeshGroups || resource.pendingPriorityUpdateCount || resource.budgetExhausted) busy.push('terrain')
-    if (q.planningComplete === false || q.visibilityProofsPending || q.interactionActive) busy.push('imagery')
+    if (q.planningComplete === false || q.measurementPending || q.visibilityProofsPending || q.interactionActive) busy.push('imagery')
     if (!transition.gpuSubmission || transition.gpuSubmission.pending) busy.push('gpu')
     if (!transition.handoff || transition.handoff.phase !== 'presented') busy.push('handoff')
     const partitions = transition.partitions || {}

@@ -1,7 +1,8 @@
 const { invariant } = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
-const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups} = require('./surface_replacement')
+const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups, changedReplacementGroups} = require('./surface_replacement')
 const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../resources/mesh_coordinates')
+const {runCreditStage} = require('../resources/stage_credit')
 
 // Each immutable resource owns a CPU copy or a loan from the native producer.
 // Keep the displayed cut until its replacement has actually reached the GPU.
@@ -96,14 +97,15 @@ class MeshFrames {
     return lease || Promise.resolve(this.ledger.reclamation.pending).then(acquire)
   }
 
-  async admitProduction(packet, copyBytes, reserve, select, refine) {
+  async admitProduction(packet, copyBytes, reserve, select, refine, stage) {
     let outputs
     const targetDraws = packet.draws
     const preparation = this.prepareOutputs && this.prepareOutputs(packet)
     let transferred = false, shortfall = Infinity
     try {
-      const tryReserve = async value => {
+      const tryReserve = async (value, withBoundary = true) => {
         outputs = undefined
+        const boundary = withBoundary ? stage : null
         // All CBDAM draws share one immutable strip. Price its GPU destination
         // with the first copied frame, before geometry can consume its space.
         value.indexBytes = this.indices ? 0 : value.draws.reduce((count, draw) =>
@@ -115,16 +117,28 @@ class MeshFrames {
         if (plan.residentBytes + plan.additionalBytes - plan.reclaimableBytes > plan.maximumBytes) return null
         const bytes = plan.additionalBytes + copyBytes(value)
         if (preparation) {
-          outputs = await preparation.admit(value, bytes)
+          outputs = await preparation.admit(value, bytes, boundary)
           if (!outputs && preparation.capacityShortfallBytes > 0)
             shortfall = Math.min(shortfall, preparation.capacityShortfallBytes)
           return outputs && outputs.credit
         }
+        const peak = Math.max(bytes, boundary ? boundary.bytes : 0)
         const acquire = this.reserveOutputs ? () => {
-          outputs = this.reserveOutputs(value, bytes)
+          outputs = this.reserveOutputs(value, peak)
           return outputs && outputs.credit
         } : undefined
-        return reserve(bytes, acquire)
+        const credit = await reserve(peak, acquire)
+        if (credit && boundary && boundary.bytes) {
+          try {
+            await runCreditStage(credit, 'terrain-boundary-work', boundary.bytes, boundary.run)
+            credit.split(credit.bytes - bytes).release()
+          } catch (error) {
+            credit.release()
+            if (outputs) outputs.release()
+            throw error
+          }
+        }
+        return credit
       }
       const canMix = this.presented && this.presented.frame.coverageComplete !== false &&
         packet.frame && packet.frame.coverageComplete && !packet.frame.omittedDrawCount && packet.replacementPlan
@@ -137,14 +151,7 @@ class MeshFrames {
             'Partial production requires a native boundary proof')
         }
         proof = packet.replacementPlan
-        const draws = new Map(packet.draws.map(draw => [draw.resourceId, draw]))
-        const before = new Map(this.presented.draws.map(draw => [draw.resourceId, draw]))
-        const vertices = (ids, map) => ids.reduce((n, id) => n + map.get(id).vertexCount, 0)
-        groups = proof.groups.map((group, index) => ({group, index,
-          cost: vertices(group.after, draws), oldCost: vertices(group.before, before)}))
-          .filter(({group}) => group.before.length !== group.after.length ||
-            group.after.some(id => !group.before.includes(id)))
-          .sort((a, b) => Number(b.cost < b.oldCost) - Number(a.cost < a.oldCost) || a.cost - b.cost || a.index - b.index)
+        groups = changedReplacementGroups(proof, this.presented.draws, packet.draws)
       }
       const tryGroups = async indices => {
         const mixed = await select(indices)
@@ -179,6 +186,13 @@ class MeshFrames {
         }
       }
       let credit = await tryReserve(packet)
+      // A complete successor can publish atomically without a seam-group
+      // proof. If that optional workspace cannot fit, still price the actual
+      // full production path. Its old display and every new destination stay
+      // charged. A later candidate refusal must acquire a real proof before
+      // selecting any partial group, or discard this private successor.
+      if (!credit && canMix && stage && stage.bytes && packet.replacementPlan.atomic)
+        credit = await tryReserve(packet, false)
       if (credit) { transferred = true; return {packet, credit, outputs} }
       if (canMix && !selectedBeforeFull) {
         if (!groups) await refineGroups()
@@ -238,7 +252,11 @@ class MeshFrames {
 
   present(sequence) {
     if (!this.candidate || this.candidate.frame.sequence !== sequence) return false
-    if (this.candidate.outputs) this.candidate.outputs.release()
+    if (this.candidate.outputs) {
+      const outputs = this.candidate.outputs
+      if (outputs.presented) outputs.presented()
+      else outputs.release()
+    }
     this.presented = this.candidate
     this.candidate = null
     this.prune()

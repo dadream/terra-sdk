@@ -75,7 +75,7 @@ module.exports = async function verifyPreparedNavigation(module) {
     const first = draws.find(draw => measured.get(draw.resourceId).visible)
     const shown = display.plan([first], draw => measured.get(draw.resourceId), options)
     const resident = abi.imageryInputPayloadBytes()
-    const inputBytes = module.call('terra_imagery_input_work_bytes', visible.length, regions, hull) >>> 0
+    const inputBytes = module.call('terra_imagery_input_work_bytes', visible.length, visible.length, regions, hull) >>> 0
     const scratchBytes = 52 + 48 + Math.min(regions, 256) * 168 + Math.min(hull, 256) * 16
     predictor = abi.createImageryPlanner()
     ledger.setLimit(resident + inputBytes + scratchBytes - 1)

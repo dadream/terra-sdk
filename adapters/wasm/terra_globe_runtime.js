@@ -298,7 +298,7 @@ class TerraGlobeRuntime {
     this.resourcePolicy = createResourcePolicy(this.options,
       deriveFrameBudget(this.options.viewport || {width: 1, height: 1}, {}, this.frameQuality))
     this.resourceLedger = new ResourceLedger(this.resourcePolicy.maximumResourceBytes)
-    this.terrainDemand = new TerrainDemand(this.resourceLedger)
+    this.terrainDemand = new TerrainDemand()
     this.maximumImageryBytes = this.resourcePolicy.maximumImageryBytes
     this.releaseMeshListener = this.resourceLedger.subscribe(() => {
       this.retryMeshCapacity()
@@ -373,7 +373,7 @@ class TerraGlobeRuntime {
         const result = this.renderer.render(false)
         return Boolean(result && result.submitted > 0)
       },
-      notify: () => this.publishState(),
+      notify: () => { this.completeTerrainRecovery(); this.publishState() },
       onError: error => this.diagnostic('frame_callback_failed', {
         message: redactSensitiveText(error.message || String(error)) })
     })
@@ -510,12 +510,14 @@ class TerraGlobeRuntime {
     this.renderer = rendererFactory(this.canvas, rendererOptions)
     const rendererMethods = ['capabilities', 'resize', 'setMeshFrame', 'setCameraFrame', 'render', 'advanceResources',
       'holdCandidate', 'discardCandidate', 'releaseCandidate', 'prepareMeshOutputs', 'reserveMeshOutputs',
-      'terrainRefinementDemand', 'reserveImageryDemand', 'stats', 'destroy']
+      'beginCandidateForecast', 'admitCandidate', 'terrainRefinementDemand', 'reserveImageryDemand', 'stats', 'destroy']
     rendererMethods.forEach((name) => invariant(
       this.renderer && typeof this.renderer[name] === 'function',
       `Terra renderer is missing ${name}`))
     this.meshFrames.reserveOutputs = (packet, bytes) => this.renderer.reserveMeshOutputs(packet, bytes)
     this.meshFrames.prepareOutputs = packet => this.renderer.prepareMeshOutputs(packet)
+    this.meshFrames.beginForecast = () => this.renderer.beginCandidateForecast()
+    this.meshFrames.evaluateCandidate = packet => this.renderer.admitCandidate(packet)
     this.budget = this.frameBudget(viewport, this.renderer.capabilities())
     this.applyBudget()
     this.canvas.width = this.budget.physicalWidth
@@ -1492,6 +1494,7 @@ class TerraGlobeRuntime {
 
   async refreshImagery() {
     if (this.destroyed || this.paused || this.workerRecovering || this.abi && this.abi.destroyed) return
+    if (this.candidateEvaluating) { this.imageryRefreshPending = true; return }
     const waiting = this.imageryCapacityWait
     if (waiting && waiting.availability === this.resourceLedger.availabilityRevision &&
         waiting.camera === this.cameraRevision && waiting.source === (this.imageryRevision || 0)) return
@@ -1511,6 +1514,7 @@ class TerraGlobeRuntime {
     this.imageryRefreshing = true
     this.imageryRefreshPending = false
     const applyResult = (result, streaming) => {
+      if (this.candidateEvaluating) return
       if (result.superseded) { this.imageryRefreshPending = true; return }
       if (this.destroyed || this.paused) return
       const currentOptions = this.renderer.imageryPlanningOptions()
@@ -1557,7 +1561,8 @@ class TerraGlobeRuntime {
       this.scheduleRender()
     }
     try {
-      const result = await this.abi.planImagery(surface.frame.sequence, options, value => applyResult(value, true))
+      this.imageryRefreshRequest = this.abi.planImagery(surface.frame.sequence, options, value => applyResult(value, true))
+      const result = await this.imageryRefreshRequest
       applyResult(result, false)
     } catch (error) {
       if (!this.destroyed && !this.workerRecovering) {
@@ -1581,6 +1586,7 @@ class TerraGlobeRuntime {
       }
     } finally {
       this.imageryRefreshing = false
+      this.imageryRefreshRequest = null
       if (this.imageryRefreshPending && !this.destroyed && !this.paused) this.refreshImagery()
     }
   }
@@ -1655,12 +1661,23 @@ class TerraGlobeRuntime {
       updateBudget.coarseningOnly = this.meshCapacityBlocked || updateBudget.coarseningOnly
       // Publish the bounded lookahead before advancing another topology batch.
       // A failed admission retains this window, so retry cannot enlarge it.
-      if (this.terrainChanges !== undefined || this.pendingTerrainTarget()) updateBudget.maximumChangeCount = 0
+      // Priority/height-only lookahead spent no topology credit. It can remain
+      // zero when the current imagery price never blocked, so there may be no
+      // demand-resumption event to clear it. Only real mutations (or a failed
+      // window represented by Infinity) need publication before another batch.
+      // A held candidate is already replacing a published cut: the retention
+      // receipt retires its renderer work, not the successor's topology window.
+      // Publish that successor unchanged even if its lookahead only repriced
+      // priorities or completed heights and reported zero topology mutations.
+      if (held || this.terrainChanges > 0 || this.pendingTerrainTarget()) updateBudget.maximumChangeCount = 0
       try {
         if (this.abi.isWorker) {
+          this.candidateEvaluating = true
+          if (this.imageryRefreshing) this.abi.suspendImagery()
+          if (this.imageryRefreshRequest) await this.imageryRefreshRequest.catch(() => {})
           const packet = await this.abi.step(this.budget.lodThreshold,
             updateBudget, this.meshFrames,
-            this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
+            this.renderMode !== 'height' && this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions())
           if (packet.superseded) { this.refreshPending = true; return }
           meshFrame = packet
           // Selection and presentation have separate cameras. A late immutable
@@ -1680,7 +1697,7 @@ class TerraGlobeRuntime {
           }
           if (meshFrame.selectionViewRevision !== revision) this.refreshPending = true
         }
-      } finally { background = await this.finishTerrainPreparation() }
+      } finally { this.candidateEvaluating = false; background = await this.finishTerrainPreparation() }
       if (this.destroyed) return
       if (this.paused) {
         if (this.abi.isWorker) await this.abi.discardFrame(meshFrame.frame.sequence)
@@ -1689,6 +1706,11 @@ class TerraGlobeRuntime {
         return
       }
       const frame = meshFrame.frame
+      if (meshFrame.imageryPlan && meshFrame.imageryViewRevision !== this.abi.viewRevision) {
+        meshFrame.imageryPlan.quality = Object.assign({}, meshFrame.imageryPlan.quality,
+          {cameraCurrent:false, planningComplete:false})
+        meshFrame.measurements = []
+      }
       recordTiming(this.performanceStats.lodUpdate,
         monotonicNow() - phaseStartedAt)
       phaseStartedAt = monotonicNow()
@@ -1741,6 +1763,7 @@ class TerraGlobeRuntime {
       this.publishState()
     } catch (error) {
       if (this.destroyed) return
+      if (error.superseded) { this.refreshPending = true; return }
       recordTiming(this.performanceStats.fullUpdate,
         monotonicNow() - startedAt)
       this.terrainEpoch.clear()
@@ -1791,13 +1814,38 @@ class TerraGlobeRuntime {
   }
 
   retryTerrainPrecision() {
-    if (!this.terrainCapacity || this.terrainCapacity.bytes === this.terrainCapacity.preferred ||
-        this.terrainCapacity.refusedView === this.cameraRevision || !this.renderer ||
-        !this.canRestoreTerrainPrecision()) return
+    if (!this.terrainCapacity || !this.renderer || !this.canRestoreTerrainPrecision()) return
+    if (this.terrainCapacity.bytes === this.terrainCapacity.preferred) {
+      this.completeTerrainRecovery()
+      return
+    }
     const demand = this.renderer.terrainRefinementDemand()
-    if (!demand) return
-    const before = this.terrainCapacity.bytes
-    if (this.terrainCapacity.select(this.cameraRevision, true, demand) > before) this.scheduleRefresh()
+    // Finish pricing this relief surface before reopening topology. Its image
+    // continuation owns credit before the terrain producer competes for space.
+    if (!demand || demand.admission) return
+    if (demand.refinable) { this.renderer.refineImageryDemand(); return }
+    if (!this.renderer.reserveImageryDemand(demand)) return
+    if (this.terrainCapacity.beginRestore(this.cameraRevision)) this.scheduleRefresh()
+  }
+
+  completeTerrainRecovery() {
+    const capacity = this.terrainCapacity, surface = this.presentedSurface, frame = this.presentedFrame
+    if (!capacity || capacity.recoveryView !== this.cameraRevision || capacity.bytes !== capacity.preferred ||
+        !surface || !frame || !this.renderer || !this.canRestoreTerrainPrecision()) return
+    const state = surface.updateState
+    if (surface.selectionViewRevision !== (this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision) ||
+        frame.decisionsComplete !== true || frame.coverageComplete !== true ||
+        state.pendingMeshGroups || state.pendingPriorityUpdateCount || state.budgetExhausted || state.limitedByCapacity ||
+        !Number.isFinite(state.achievedLodError) || !Number.isFinite(state.requestedLodThreshold) ||
+        state.achievedLodError > state.requestedLodThreshold) return
+    // A terrain receipt can precede its imagery's planning, upload and fade.
+    // Keep the relief history until that shared working set actually settles;
+    // otherwise later imagery pressure can repeat the same terrain recovery.
+    if (this.renderMode !== 'height') {
+      const quality = this.renderer.stats().quality
+      if (!quality || quality.settled !== true) return
+    }
+    capacity.complete(this.cameraRevision)
   }
 
   terrainDemandView() {
@@ -1875,7 +1923,8 @@ class TerraGlobeRuntime {
   }
 
   reduceTerrainCapacity(shortfall, selectedBytes) {
-    if (Number.isSafeInteger(selectedBytes) && selectedBytes > 0)
+    const restoring = this.terrainCapacity.restoring
+    if (!restoring && Number.isSafeInteger(selectedBytes) && selectedBytes > 0)
       return this.terrainCapacity.refuse(shortfall, this.cameraRevision, selectedBytes)
     const surface = this.meshFrames.presented
     const positions = new Map(), uv = new Map()
@@ -1885,7 +1934,12 @@ class TerraGlobeRuntime {
       uv.set(draw.textureResourceId, draw.textureFloatCount * 4)
     }
     const selected = [...positions.values(), ...uv.values()].reduce((n, bytes) => n + bytes, 0)
-    return this.terrainCapacity.refuse(shortfall, this.cameraRevision, selected || undefined)
+    // A refused restoration can have a larger unproduced target than the
+    // current relief cut. Back off below the latter's real cost; otherwise a
+    // tiny shortfall can repeat the same unchanged cut thousands of times.
+    const target = Number.isSafeInteger(selectedBytes) && selectedBytes > 0 ? selectedBytes : Infinity
+    return this.terrainCapacity.refuse(shortfall, this.cameraRevision,
+      selected ? Math.min(selected, target) : target === Infinity ? undefined : target)
   }
 
   recoverSharedCapacity(pressure) {
@@ -1916,7 +1970,8 @@ class TerraGlobeRuntime {
     const budget = terrainResourceBudget(dimension, this.budget, this.options.terrainUpdateBudget)
     if (!this.terrainCapacity || this.terrainCapacity.preferred !== budget.meshBudgetBytes)
       this.terrainCapacity = new TerrainCapacity(budget.meshBudgetBytes,
-        32 * (dimension + 1) * (dimension + 2) / 2 * 20, this.resourceLedger)
+        32 * (dimension + 1) * (dimension + 2) / 2 * 20)
+    this.terrainCapacity.updateView(this.cameraRevision)
     budget.meshBudgetBytes = this.terrainCapacity.bytes
     const blocked = this.updateTerrainDemand()
     budget.coarseningOnly = recover || blocked && this.terrainDemand.reason === 'capacity'

@@ -12,7 +12,11 @@ First capture terrain using benchmark_terrain_reference.js --surfaces.
 Uses exact captured meshes, production projection and the native imagery planner,
 without production cache/transition quotas. No image downloads or GPU rendering.
 Each scale has a fresh bounded process. Safety limits and data-level limits are
-reported separately from achieving the requested precision.`)
+reported separately from achieving the requested precision. Exit 0 means the
+reference meets precision; 2 means precision is unmet; 1 means collection failed.
+Initial texture preference is reported only as a comparison: actual granted
+capacity must be measured in production and joined by compare_vertical_capacity.js.
+This reference alone does not prove shared-memory or transition feasibility.`)
     return
   }
   const options = {}, allowed = new Set(['report','output','sample','wasm'])
@@ -56,12 +60,20 @@ reported separately from achieving the requested precision.`)
           startupError?.message || value?.error || stderr || 'Imagery reference failed: '+JSON.stringify(exit))
       if (!value) throw new Error('Imagery reference produced no result')
       if (!value.cleanup.nativeContextDestroyed) throw new Error('Native imagery context remains')
+      const configured = input.configuration.initialBudgets?.textureCacheBytes
+      const known = Number.isSafeInteger(configured) && configured > 0
+      const initialTextureShare = {configuredBytes:known ? configured : null, referenceBytes:value.imageBytesWithRoots,
+        fitsReference:known ? value.imageBytesWithRoots <= configured : null,
+        shortfallBytes:known ? Math.max(0,value.imageBytesWithRoots-configured) : null}
       report.samples.push({id:sample.id,level:sample.level,rangeMeters:sample.rangeMeters,view:sample.view,...value,
-        fitsConfiguredTextureBytes:value.imageBytesWithRoots<=input.configuration.initialBudgets.textureCacheBytes})
+        initialTextureShare})
       save();console.log(sample.id,'target='+value.targetMet,'images='+value.sourceImages.length,
         'imageMiB='+(value.imageBytesWithRoots/1048576).toFixed(2),'planMs='+value.timing.planningMs.toFixed(2))
     }
     report.status='complete';report.allImageryTargetsMet=report.samples.every(row=>row.targetMet)
+    report.allReferenceImagesFitInitialPreference = report.samples.some(row=>row.initialTextureShare.fitsReference===false)
+      ? false : report.samples.some(row=>row.initialTextureShare.fitsReference===null) ? null : true
+    report.capacityScope='Initial preference is not a hard capacity. Production grants and joint transition peaks are not measured by this reference.'
     process.exitCode=report.allImageryTargetsMet?0:2
   } catch(error) {report.status='failed';report.error=error.message;process.exitCode=1}
   finally {

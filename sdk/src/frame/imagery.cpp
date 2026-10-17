@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <stdexcept>
 #include <utility>
 
 #if defined(__EMSCRIPTEN__)
@@ -137,11 +138,38 @@ double imagery_region_error(const imagery_region& region, const core::bounds2d& 
   return maximum;
 }
 
+// Only the owning controller can normalize an input, in bounded slices. Public
+// handles expose no writable storage. Once normalized, all successor cuts share
+// the same numeric data and its root bound; membership/order are separate.
+class imagery_surface_input {
+ public:
+  std::shared_ptr<imagery_memory::account> owner = imagery_memory::current_account();
+  imagery_memory::charge payload{0U, false, true};
+  mutable imagery_surface data;
+  std::uint64_t identity = 0U;
+  mutable std::size_t normalized = 0U;
+  mutable double root_error = 0.0;
+  explicit imagery_surface_input(imagery_surface value) : data(std::move(value)) {
+    identity = owner->next_input_id++;
+    payload.resize(data.regions.capacity() * sizeof(imagery_region) +
+      data.hull.capacity() * sizeof(core::vector2d));
+  }
+  static constexpr std::size_t allocation_envelope() {
+    return sizeof(imagery_surface_input) + sizeof(imagery_memory::allocator<imagery_surface_input>) +
+      2U * sizeof(std::shared_ptr<void>);
+  }
+};
+
 struct imagery_controller::implementation {
   imagery_memory::charge structure_charge{sizeof(implementation)};
-  imagery_memory::charge input_charge;
+  imagery_memory::charge input_charge{0U, false, true};
+  const imagery_surface& input(std::size_t index) const { return surfaces[index].retained_input->data; }
   struct reference {
     std::size_t surface = 0U;
+    std::uint64_t input_identity = 0U;
+    // Cell error before division by tile_size. It belongs to an immutable
+    // measurement, not a draw position or a particular capacity decision.
+    double error = 0.0;
     // Roots cover the whole immutable input range. Only filtered child
     // references need an explicit list of region indices.
     std::size_t full_range = 0U;
@@ -170,6 +198,9 @@ struct imagery_controller::implementation {
     unsigned child = 0U;
     std::size_t source = 0U, region = 0U, edge = 0U;
     bool source_started = false;
+    node* cached = nullptr;
+    std::size_t cached_reference = 0U;
+    bool cache_checked = false;
     core::bounds2d cell;
     double divisor = 1.0, error = 0.0;
     reference ref;
@@ -190,12 +221,14 @@ struct imagery_controller::implementation {
   };
   memory_map<memory_string, node> nodes;
   memory_map<memory_string, node>::iterator retiring_references;
+  std::size_t retiring_reference = 0U;
   memory_map<memory_string, node>::iterator reclaiming_node;
   std::size_t reclaiming_reference = 0U;
   bool reclaiming = false;
   memory_set<memory_string> previous_splits;
   std::uint64_t revision = 0U;
   std::vector<imagery_surface> surfaces;
+  memory_set<std::uint64_t> input_identities;
   imagery_budget budget;
   imagery_cut quality;
   memory_map<memory_string, node*> leaves;
@@ -337,7 +370,10 @@ struct imagery_controller::implementation {
     refining.erase({-value.error, key});
     restoring.erase({-value.error, key});
     const bool retained = previous_splits.count(key) != 0U;
-    if (value.error <= budget.requested_pixel_error * (retained ? 0.8 : 1.0)) return;
+    // History may order required work, but cannot request optional finer
+    // imagery after a parent already meets the current target. Display
+    // retention and transitions are owned by presentation, not this cut.
+    if (value.error <= budget.requested_pixel_error) return;
     if (value.tile.level >= static_cast<int>(budget.maximum_level)) return;
     const auto blocked = partition_blocked.find(key);
     if (blocked != partition_blocked.end() && value.error <= blocked->second * 1.1) return;
@@ -387,10 +423,10 @@ struct imagery_controller::implementation {
       // parent currently owns the child cursor. Evicting that frontier makes
       // memory pressure repeatedly reconstruct its own pending work. Expanded
       // parents reuse their children; terminal leaves cannot be enqueued under
-      // this revision's fixed error/level budget (including restore hysteresis).
+      // this revision's fixed error/level budget.
       const bool frontier = value.revision == revision && value.children_revision != revision &&
           value.tile.level < static_cast<int>(budget.maximum_level) &&
-          value.error > budget.requested_pixel_error * 0.8;
+          value.error > budget.requested_pixel_error;
       if (frontier || (child_work && child_work->parent == &value) || reclaiming_reference == value.refs.size()) {
         ++reclaiming_node; reclaiming_reference = 0U;
         continue;
@@ -440,13 +476,30 @@ struct imagery_controller::implementation {
         continue;
       }
       const auto& source_ref = parent.refs[work.source];
-      const auto& surface = surfaces[source_ref.surface];
+      const auto& surface = input(source_ref.surface);
       if (!work.source_started) {
         work.ref = reference(); work.ref.surface = source_ref.surface;
+        work.ref.input_identity = source_ref.input_identity;
         work.region = work.edge = 0U;
         work.cell = cell_bounds(surface.source, tile);
-        work.divisor = budget.tile_size * std::ldexp(1.0, tile.level - surface.source.level);
+        work.divisor = std::ldexp(1.0, tile.level - surface.source.level);
+        const auto found = nodes.find(tile_key(tile));
+        work.cached = found == nodes.end() || found->second.revision == revision ? nullptr : &found->second;
+        work.cached_reference = 0U; work.cache_checked = !work.cached;
         work.source_started = true;
+      } else if (!work.cache_checked) {
+        // One lookup candidate consumes one work unit. Dense overlapping
+        // surfaces cannot turn reuse into an unbounded synchronous scan.
+        if (work.cached_reference == work.cached->refs.size()) { work.cache_checked = true; continue; }
+        auto& cached = work.cached->refs[work.cached_reference++];
+        if (cached.input_identity != source_ref.input_identity || !cached.size()) continue;
+        work.error = std::max(work.error, cached.error / budget.tile_size);
+        work.refs.push_back(std::move(cached));
+        work.refs.back().surface = source_ref.surface;
+        // A second member of the same input may be measured normally. Do not
+        // alias or charge its index array twice after this ownership transfer.
+        cached = reference();
+        ++work.source; work.source_started = false;
       } else if (surface.hull.size() >= 3U && work.edge < surface.hull.size()) {
         if (outside_hull_edge(surface.hull, work.cell, work.edge++)) {
           ++work.source; work.source_started = false;
@@ -469,7 +522,8 @@ struct imagery_controller::implementation {
             work.ref.regions.reserve(capacity);
           }
           work.ref.regions.push_back(index);
-          work.error = std::max(work.error, measured / work.divisor);
+          work.ref.error = std::max(work.ref.error, measured / work.divisor);
+          work.error = std::max(work.error, work.ref.error / budget.tile_size);
         }
         ++work.region;
       } else {
@@ -482,6 +536,26 @@ struct imagery_controller::implementation {
 
   bool begin(std::vector<imagery_surface> input,
              const imagery_budget& limits) {
+    // Validate all retained handles before moving any payload or changing the
+    // published controller. A draw position is never an input identity.
+    for (const auto& surface : input) if (surface.retained_input &&
+        (surface.retained_input->owner != imagery_memory::current_account() ||
+         !surface.regions.empty() || !surface.hull.empty())) return false;
+    const auto new_inputs = std::count_if(input.begin(), input.end(),
+      [](const imagery_surface& surface) { return !surface.retained_input; });
+    if (static_cast<std::uint64_t>(new_inputs) > std::numeric_limits<std::uint64_t>::max() -
+        imagery_memory::current_account()->next_input_id) return false;
+    for (auto& surface : input) {
+      if (!surface.retained_input) {
+        const auto index = surface.draw_index;
+        auto owned = std::allocate_shared<imagery_surface_input>(
+          imagery_memory::input_allocator<imagery_surface_input, imagery_surface_input::allocation_envelope()>(),
+          std::move(surface));
+        surface = imagery_surface(); surface.draw_index = index;
+        surface.retained_input = std::move(owned);
+      }
+      surface.source = surface.retained_input->data.source;
+    }
     reclaiming = false;
     exchange.reset();
     child_work.reset();
@@ -510,16 +584,16 @@ struct imagery_controller::implementation {
     initializing_surface = initializing_region = 0U;
     minimum_draws = 0U;
     this->surfaces = std::move(input); this->budget = limits;
-    std::size_t input_bytes = this->surfaces.capacity() * sizeof(imagery_surface);
-    for (const auto& surface : this->surfaces) input_bytes +=
-      surface.regions.capacity() * sizeof(imagery_region) + surface.hull.capacity() * sizeof(core::vector2d);
-    input_charge.resize(input_bytes);
+    input_charge.resize(this->surfaces.capacity() * sizeof(imagery_surface));
+    input_identities.clear();
     for (const auto& surface : surfaces) {
       if (!surface.source.is_valid() || surface.source.level > 27) return false;
-      if (!surface.regions.empty()) ++minimum_draws;
+      if (!surface.retained_input->data.regions.empty()) ++minimum_draws;
+      input_identities.insert(surface.retained_input->identity);
     }
     if (minimum_draws > budget.maximum_draw_count) return false;
     retiring_references = nodes.begin();
+    retiring_reference = 0U;
     initializing = !surfaces.empty();
     quality = result;
     valid = true;
@@ -549,7 +623,8 @@ struct imagery_controller::implementation {
         initializing_roots.erase(it);
         continue;
       }
-      auto& surface = surfaces[initializing_surface];
+      const auto& owned = *surfaces[initializing_surface].retained_input;
+      auto& surface = owned.data;
       if (!initializing_input) {
         if (surface.regions.empty()) { ++initializing_surface; continue; }
         const int divisor = 1 << surface.source.level;
@@ -559,7 +634,14 @@ struct imagery_controller::implementation {
         entry.tile = root;
         reference ref;
         ref.surface = initializing_surface; ref.full_range = surface.regions.size();
+        ref.input_identity = owned.identity;
         entry.refs.push_back(std::move(ref));
+        if (owned.normalized == surface.regions.size()) {
+          entry.error = std::max(entry.error, owned.root_error / budget.tile_size);
+          ++initializing_surface;
+          continue;
+        }
+        initializing_region = owned.normalized;
         initializing_input = &entry;
         continue;
       }
@@ -573,8 +655,9 @@ struct imagery_controller::implementation {
       }
       region.pixels_per_uv = imagery_region_error(region, region.uv);
       const auto cell = cell_bounds(surface.source, root.tile);
-      const double divisor = budget.tile_size * std::ldexp(1.0, -surface.source.level);
-      root.error = std::max(root.error, region_error(region, cell) / divisor);
+      owned.root_error = std::max(owned.root_error, std::ldexp(region_error(region, cell), surface.source.level));
+      root.error = std::max(root.error, owned.root_error / budget.tile_size);
+      ++owned.normalized;
       if (++initializing_region == surface.regions.size()) {
         initializing_region = 0U;
         initializing_input = nullptr;
@@ -767,7 +850,7 @@ struct imagery_controller::implementation {
       ++priorities;
       const auto key = tile_key(value.tile);
       if (value.split && std::isfinite(value.error) &&
-          value.error < budget.requested_pixel_error * 0.8) {
+          value.error <= budget.requested_pixel_error) {
         // A valid parent bound covers the whole subtree. Retire descendants
         // lazily instead of remeasuring every obsolete fine leaf before merging.
         if (changes >= maximum_changes) break;
@@ -807,7 +890,7 @@ struct imagery_controller::implementation {
     while (!measuring_cut && !exchange && !coarsening.empty() && changes < maximum_changes && time_left()) {
       node& value = nodes.at(coarsening.begin()->second);
       if (resources.size() <= budget.maximum_texture_count && draws <= budget.maximum_draw_count &&
-          value.error >= budget.requested_pixel_error * 0.8) break;
+          value.error > budget.requested_pixel_error) break;
       coarsening.erase(coarsening.begin());
       collapse(value);
       ++changes;
@@ -887,16 +970,22 @@ struct imagery_controller::implementation {
     result.feasible_pixel_error = std::max(result.requested_pixel_error, result.maximum_pixel_error);
     result.complete = true;
     if (result.decisions_complete) previous_splits = splits;
-    // Retire stale per-view indices using spare priority credits, including
+    // Retire indices of removed inputs using spare priority credits, including
     // after an allocation stop. A valid coarse parent must publish without
     // first visiting its obsolete fine subtree. Keep topology history, and
-    // never release indices already remeasured for this revision.
+    // keep reusable cells of retained measurements even before they are visited
+    // in the successor cut. Pressure reclamation can still evict this cache.
     while (retiring_references != nodes.end() && priorities < maximum_priorities &&
         (maximum_milliseconds <= 0.0 || milliseconds() - started < maximum_milliseconds)) {
       ++priorities;
       for (std::size_t count = 0U; count < 64U && retiring_references != nodes.end(); ++count) {
-        if (retiring_references->second.revision != revision) retiring_references->second.refs.clear();
-        ++retiring_references;
+        auto& value = retiring_references->second;
+        if (value.revision == revision || retiring_reference == value.refs.size()) {
+          ++retiring_references; retiring_reference = 0U;
+          continue;
+        }
+        auto& ref = value.refs[retiring_reference++];
+        if (!input_identities.count(ref.input_identity)) ref = reference();
       }
     }
     while (result.decisions_complete && nodes.size() > 4096U && priorities < maximum_priorities && time_left()) {
@@ -924,7 +1013,25 @@ void imagery_controller::clear() {
   implementation_.reset(new implementation());
 }
 std::size_t imagery_controller::allocated_bytes() const { return memory_->bytes; }
-std::size_t imagery_controller::input_allocated_bytes() const { return implementation_->input_charge.bytes(); }
+std::size_t imagery_controller::input_allocated_bytes() const { return memory_->inputs; }
+std::uint64_t imagery_controller::input_work_bytes(std::size_t members, std::size_t new_inputs,
+    std::size_t regions, std::size_t hull_points) {
+  return std::uint64_t(members) * sizeof(imagery_surface) + std::uint64_t(new_inputs) * imagery_surface_input::allocation_envelope() +
+    std::uint64_t(regions) * sizeof(imagery_region) + std::uint64_t(hull_points) * sizeof(core::vector2d);
+}
+std::shared_ptr<const imagery_surface_input> imagery_controller::retain_surface(std::uint32_t draw_index) const {
+  std::shared_ptr<const imagery_surface_input> result;
+  for (const auto& surface : implementation_->surfaces) if (surface.draw_index == draw_index) {
+    if (result) return {};
+    result = surface.retained_input;
+  }
+  return result;
+}
+std::pair<std::size_t, std::size_t> imagery_controller::input_shape(
+    const std::shared_ptr<const imagery_surface_input>& input) {
+  return input ? std::make_pair(input->data.regions.size(), input->data.hull.size()) :
+      std::make_pair(std::size_t(0), std::size_t(0));
+}
 std::size_t imagery_controller::reference_allocated_bytes() const { return memory_->references; }
 std::size_t imagery_controller::reference_work_bytes() const { return implementation_->reference_needed; }
 std::size_t imagery_controller::output_allocated_bytes() const { return memory_->outputs; }

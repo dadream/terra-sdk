@@ -29,7 +29,7 @@
       imageryPixelError:runtime.imageryPixelError,
       cssHeight:budget.physicalHeight / budget.devicePixelRatio,
       viewport:pick(budget, ['cssWidth','cssHeight','physicalWidth','physicalHeight','devicePixelRatio']),
-      initialBudgets:pick(budget, ['maximumResourceBytes','geometryCacheBytes','partitionCacheBytes','textureCacheBytes']),
+      initialBudgets:pick(budget, ['maximumResourceBytes','maximumTerrainMeshBytes','geometryCacheBytes','partitionCacheBytes','textureCacheBytes']),
       globalRangeMeters:4 * state.radiusMeters, minimumRangeMeters:limits.minimum,
       maximumRangeMeters:limits.maximum
     }
@@ -57,20 +57,28 @@
       terrainLevels:histogram(sets.terrain), imageryLevels:histogram(sets.imagery), sourceLevels:histogram(sets.targetImages),
       terrainError:resource.achievedLodError, terrainThreshold:resource.requestedLodThreshold,
       imageryError:state.renderer.quality.resolvedMaxPixelError, imageryThreshold:state.renderer.quality.targetPixelError,
+      refinableMeasurements:state.renderer.quality.refinableMeasurementCount,
       workingMeshBytes:state.terrainSelection.capacity && state.terrainSelection.capacity.workingMeshBytes,
       preferredMeshBytes:state.terrainSelection.capacity && state.terrainSelection.capacity.preferredMeshBytes,
       capacityReductions:state.terrainSelection.capacity && state.terrainSelection.capacity.reductions,
+      capacityRestorations:state.terrainSelection.capacity && state.terrainSelection.capacity.restorations,
       managedBytes:memory.bytes, maximumManagedBytes:memory.maximumBytes,
       lifetimeHighWaterBytes:memory.highWaterBytes, reservedBytes:memory.reservedBytes,
       residentBytes:memory.residentBytes, retiredBytes:memory.retiredBytes, owners:memory.owners,
       wasmBytes:state.performance.wasmMemoryBytes, nativeMeshBytes:resource.meshBytes,
       heightBytes:resource.heightBytes, decodedRecordBytes:resource.decodedRecordBytes,
       textureBytes:textures.bytes, textureEntries:textures.entries, textureCapacity:textures.capacity,
+      textureGrantedBytes:textures.resourceShare ? textures.resourceShare.grantedBytes : state.renderer.performance.textureCapacityBytes,
+      textureMaximumShareBytes:textures.resourceShare ? textures.resourceShare.maximumBytes : state.renderer.performance.textureCapacityBytes,
       partitionBytes:state.renderer.performance.partitionBytes,
       partitionCpuBytes:state.renderer.performance.partitionCpuBytes}
     // Keep only structured numeric/state diagnostics. Do not emit source URLs,
     // callback objects, tokens, raw diagnostic strings or mesh/image payloads.
     const safeState = {view:state.view, frame:state.frame, resources:resource,
+      // Published frames often use zero topology credit after background work.
+      // Preserve that work separately; its absence made active refinement look
+      // like a sequence of zero-change, budget-exhausted selection calls.
+      terrainProgress:state.terrainProgress,
       terrain:pick(state.terrain, ['active','queued','failedRequestCount']),
       terrainSelection:state.terrainSelection,
       performance:pick(state.performance, ['frameCoordinator','workerImageryPlanning',

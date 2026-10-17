@@ -330,8 +330,19 @@ class TerraWebGlRenderer {
   setInteractionActive(active) {
     const next = Boolean(active)
     if (this.interactionActive === next) return
+    const previous = this.shouldRefineImageryBounds()
     this.interactionActive = next
+    if (this.current && this.mode === 'texture' && !this.terrainBoundImagery &&
+        previous !== this.shouldRefineImageryBounds() && this.options.onImageryPlanningChange) {
+      this.options.onImageryPlanningChange()
+    }
     this.requestRender()
+  }
+
+  shouldRefineImageryBounds() {
+    // Fast bounds provide coverage while moving. A stopped view must finish
+    // the same measurement regardless of whether capacity pressure occurred.
+    return !this.interactionActive || this.refineImageryCamera === this.cameraVersion
   }
 
   setDebugOptions(options) {
@@ -392,6 +403,7 @@ class TerraWebGlRenderer {
     if (this.paused && this.visibility && this.visibility.proofs) this.visibility.proofs.clear()
     if (this.paused) this.cancelResourcesCallback()
     if (this.paused && this.meshOutputPlan) this.meshOutputPlan.release()
+    if (this.paused && this.forecastOutputPlan) this.forecastOutputPlan.release()
     if (this.paused) { this.surfaceCommands.clear(); this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
     if (!this.paused) { this.requestResources(); this.requestRender() }
@@ -634,6 +646,7 @@ class TerraWebGlRenderer {
     this.partitionPublication.clear()
     this.partitionGroups.clear()
     if (this.meshOutputPlan) this.meshOutputPlan.release()
+    if (this.forecastOutputPlan) this.forecastOutputPlan.release()
     this.cancelPartitionTask()
     this.partitionQueue.concat(this.partitionUploads).forEach(job => {
       job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
@@ -908,7 +921,7 @@ class TerraWebGlRenderer {
       this.options.planImagery(targetDraws, draw => this.measureDraw(draw), this.imageryPlanningOptions())
     while(corePlan) {
       const refine=surfacePlan.measurementRefinements(corePlan,draw=>this.measureDraw(draw),
-        this.refineImageryCamera === this.cameraVersion)
+        this.shouldRefineImageryBounds())
       if(!refine.length) break
       refine.forEach(draw=>this.measureDraw(draw,true))
       corePlan=this.options.planImagery(targetDraws,draw=>this.measureDraw(draw),this.imageryPlanningOptions())
@@ -1302,7 +1315,7 @@ class TerraWebGlRenderer {
       maximumPartitionBytes: Math.floor((this.options.partitionCacheBytes ||
         this.options.geometryCacheBytes || 16 * 1024 * 1024) / 3),
       admissionRevision: this.partitionAdmissionRevision || 0,
-      refineBounds: this.refineImageryCamera === this.cameraVersion,
+      refineBounds: this.shouldRefineImageryBounds(),
       terrainBound: this.terrainBoundImagery,
       devicePixelRatio: this.options.devicePixelRatio || 1 }
   }
@@ -1310,12 +1323,20 @@ class TerraWebGlRenderer {
   terrainRefinementDemand() {
     if (this.mode !== 'texture') return {bytes: 0, keep: []}
     const quality = this.current && this.current.imageryPlan && this.current.imageryPlan.quality
-    // A provisional or old-view cut cannot price the new view's demand.
-    if (!quality || !quality.planningComplete || quality.cameraCurrent === false ||
-        this.plannedCameraVersion !== this.cameraVersion) return null
+    const complete = quality && quality.planningComplete && quality.cameraCurrent !== false &&
+      this.plannedCameraVersion === this.cameraVersion
+    // An admitted complete spatial cut already funds a bounded continuation.
+    // Its finer measurement job need not converge before the next terrain
+    // window. A preview alone cannot supply this receipt, nor can another view,
+    // source or surface reuse it. Reprice actual ownership on every advance.
+    const admission = !complete && this.current && this.current.imageryAdmission
+    if (!complete && (!admission || admission.cameraVersion !== this.cameraVersion ||
+        admission.sequence !== this.current.frame.sequence || admission.sourceGeneration !== this.textures.generation)) return null
+    const demand = complete ? this.textures.resourceDemand() : admission.quote()
+    if (!demand) return null
     return Object.assign({sequence: this.current.frame.sequence, cameraVersion: this.cameraVersion,
       sourceGeneration: this.textures.generation,
-      refinable: quality.refinableMeasurementCount > 0}, this.textures.resourceDemand())
+      admission: admission || null, refinable: quality && quality.refinableMeasurementCount > 0}, demand)
   }
 
   refineImageryDemand() {
@@ -1328,11 +1349,24 @@ class TerraWebGlRenderer {
 
   reserveImageryDemand(demand) {
     if (this.mode !== 'texture') { this.textures.releaseDemand(); return true }
+    if (!this.current || this.current.frame.sequence !== demand.sequence ||
+        demand.cameraVersion !== this.cameraVersion || demand.sourceGeneration !== this.textures.generation) return false
+    if (demand.admission) return this.current.imageryAdmission === demand.admission &&
+      Boolean(demand.admission.quote()) && this.textures.reserveDemand(demand)
     const quality = this.current && this.current.imageryPlan && this.current.imageryPlan.quality
     if (!quality || !quality.planningComplete || quality.cameraCurrent === false ||
-        this.plannedCameraVersion !== this.cameraVersion || this.current.frame.sequence !== demand.sequence ||
-        demand.cameraVersion !== this.cameraVersion || demand.sourceGeneration !== this.textures.generation) return false
+        this.plannedCameraVersion !== this.cameraVersion) return false
     return this.textures.reserveDemand(demand)
+  }
+
+  acceptCandidateImagery(frame, plan, outputs) {
+    this.current.imageryAdmission = null
+    if (!outputs || !outputs.acceptImageryDemand) return
+    outputs.acceptImageryDemand()
+    if (plan && plan.quality.cameraCurrent !== false && outputs.imageryDemand) {
+      this.current.imageryAdmission = {sequence: frame.sequence, cameraVersion: this.cameraVersion,
+        sourceGeneration: this.textures.generation, quote: outputs.imageryDemand}
+    }
   }
 
   setImageryPlan(sequence, plan, measurements) {
@@ -1434,6 +1468,7 @@ class TerraWebGlRenderer {
   setMeshFrame(frame, draws, meshResources, indices, updateState, imageryPlan, measurements, presentation) {
     invariant(frame && Array.isArray(draws) && meshResources instanceof Map && indices,
       'Renderer mesh frame is incomplete')
+    if (this.forecastOutputPlan) this.forecastOutputPlan.release()
     this.heldCandidate = null
     this.clearReplacement()
     this.handoff.prepare(frame.sequence)
@@ -1449,14 +1484,20 @@ class TerraWebGlRenderer {
       v === previous.frame.cameraPosition[i])
     const sameWorker = previous && previous.updateState && updateState &&
       previous.updateState.workerGeneration === updateState.workerGeneration
-    const sameGeometry = sameWorker && previous.updateState.modelRevision === updateState.modelRevision &&
+    // CBDAM may update topology outside this cut. Immutable resource identity
+    // determines geometry lifetime; the latest revision remains frame metadata.
+    const sameGeometry = sameWorker &&
       previous.draws.length === draws.length &&
       previous.draws.every((draw, i) => draw.resourceId === draws[i].resourceId && draw.flags === draws[i].flags)
+    const sameOwners = sameGeometry && draws.every(draw =>
+      previous.meshResources.get(draw.resourceId) === meshResources.get(draw.resourceId))
+    const sameCoverage = previous && ['coverageComplete', 'expectedDrawCount', 'omittedDrawCount', 'coverageDrawCount']
+      .every(key => previous.frame[key] === frame[key])
     const planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))
     const retainPlan = sameWorker && previous.imageryPlan &&
       !previous.imageryPlan.quality.provisional &&
       previous.planningSignature === planningSignature
-    if (sameCamera && sameGeometry && this.plannedCameraVersion === this.cameraVersion &&
+    if (sameCamera && sameOwners && sameCoverage && this.plannedCameraVersion === this.cameraVersion &&
         previous.planningSignature === planningSignature) {
       this.enqueueGeometry(draws, outputs)
       this.updateGeometryPins()
@@ -1465,6 +1506,7 @@ class TerraWebGlRenderer {
       previous.selectionCurrent = selectionCurrent
       previous.updateState = updateState
       previous.replacementPlan = replacementPlan
+      this.acceptCandidateImagery(frame, imageryPlan, outputs)
       // Mesh identity does not imply imagery identity. A background planner can
       // finish refinement on this same cut while terrain I/O is stalled.
       const samePlan = imageryPlan === previous.imageryPlan || (imageryPlan &&
@@ -1491,6 +1533,7 @@ class TerraWebGlRenderer {
       replacementPlan, workerMeasurements: knownMeasurements,
       measurementCameraVersion: measurementsCurrent || !imageryPlan && currentMeasurementUpdates && measurements && measurements.length
         ? this.cameraVersion : -1 }
+    this.acceptCandidateImagery(frame, imageryPlan, outputs)
     let startedAt = monotonicNow()
     this.enqueueGeometry(draws, outputs)
     this.updateGeometryPins()
@@ -1511,6 +1554,7 @@ class TerraWebGlRenderer {
   }
 
   setCameraFrame(snapshot) {
+    if (this.forecastOutputPlan) this.forecastOutputPlan.release()
     invariant(this.current && snapshot && snapshot.cameraPosition &&
       snapshot.projectionView, 'Renderer camera snapshot is incomplete')
     this.textures.releaseDemand()
@@ -1785,19 +1829,51 @@ class TerraWebGlRenderer {
   renderOverlays(projectionView, cameraPosition) { return renderOverlays(this, projectionView, cameraPosition) }
 
   prepareMeshOutputs(packet) {
-    if (!this.options.createMeshPartitionPlanTask || this.mode !== 'texture' || !this.displaySurface ||
-        !this.presentation.cells.size) return null
-    const shown = new Set(this.displaySurface.current.draws.map(geometryKey))
-    if (packet.draws.every(draw => shown.has(geometryKey(draw)))) return null
+    if (!this.options.createMeshPartitionPlanTask || this.mode !== 'texture') return null
+    if (!packet.imageryPlan) {
+      if (!this.displaySurface || !this.presentation.cells.size) return null
+      const shown = new Set(this.displaySurface.current.draws.map(geometryKey))
+      if (packet.draws.every(draw => shown.has(geometryKey(draw)))) return null
+    }
     if (this.meshOutputPlan) this.meshOutputPlan.release()
     return this.meshOutputPlan = new MeshOutputPlan(this, packet, geometryKey)
+  }
+
+  beginCandidateForecast() { this.textures.releaseDemand() }
+
+  async admitCandidate(packet) {
+    const imagery = this.textures.reserveCandidateDemand(packet.imageryPlan.draws)
+    if (!imagery.valid) throw Object.assign(new Error('Candidate image destinations are not funded'),
+      {status:9, capacityShortfallBytes:imagery.shortfallBytes})
+    let plan, outputs
+    try {
+      plan = this.prepareMeshOutputs(packet)
+      invariant(plan, 'Candidate UV admission is unavailable')
+      outputs = await plan.admit(packet, 0)
+      if (!outputs || !imagery.valid()) throw Object.assign(new Error('Candidate UV destinations are not funded'),
+        {status:9, capacityShortfallBytes:plan.capacityShortfallBytes})
+      const release = outputs.release
+      const valid = outputs.valid
+      outputs.valid = () => valid() && imagery.valid()
+      outputs.release = () => { imagery.release(); release() }
+      outputs.acceptImageryDemand = imagery.accept
+      outputs.imageryDemand = () => plan.closed ? null : imagery.quote()
+      return outputs
+    } catch (error) {
+      imagery.release()
+      if (outputs) outputs.release()
+      else if (plan) plan.release()
+      throw error
+    }
   }
 
   reserveMeshOutputs(packet, producerBytes) {
     if (this.destroyed || this.paused || this.contextLost) return null
     const generation = this.partitionGeneration
     const indexBytes = this.indices.quote(packet)
-    const outputs = this.geometry.reserveBatch(geometryRequests(packet.draws, geometryKey), producerBytes + indexBytes, 'mesh-transfer')
+    const retiring = this.geometry.handoff(this.displaySurface ? this.displaySurface.current.draws : [], geometryKey)
+    const outputs = this.geometry.reserveBatch(geometryRequests(packet.draws, geometryKey), producerBytes + indexBytes,
+      'mesh-transfer', [], [], null, {retiring})
     if (!outputs) return null
     this.indices.fund(outputs, indexBytes)
     const valid = outputs.valid

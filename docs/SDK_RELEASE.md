@@ -1,5 +1,122 @@
 # Terra SDK Release Guide
 
+The 2026-10-17 ABI43/Worker40 integration passes `verify_baseline.sh` (all 19
+steps) and `verify_sdk_release.sh`, with no compiler warnings. The release Web
+report contains 294 passing checks and identifies the actual Intel Vulkan
+renderer. Native/SDK packages, independent consumers and the product site are
+verified. This remains a development release: Direct-Wasm candidate admission
+parity, oblique interaction latency and device acceptance are still open.
+The workstation service on port18766 serves the same browser/Worker/Wasm bytes
+as the verified product site. A bounded live Tianditu/terrain roam met both
+endpoint errors and released its viewer, Worker and tracked resources. Server49
+was used only as the existing data upstream; no remote deployment was performed.
+
+## Reference-calibrated default capacities (2026-10-17)
+
+Viewer defaults now use a 16 MiB selected-terrain quota and a 168 MiB shared
+managed-payload envelope for every initial viewport. Fixed-error references for
+the vertical and oblique fixtures require more than the former 8 MiB small-view
+terrain quota. The new defaults match the working profile already exercised by
+those trajectories; they are allocation limits, not eager reservations or a
+guarantee of target precision for arbitrary terrain, views or devices.
+
+Explicit application limits and limited-quality reporting remain supported.
+Resize cannot increase an instance's limits. Initial imagery and partition
+preferences retain their existing viewport policy, and imagery growth still
+requires a grant inside the fixed shared envelope. Historical default values in
+the dated entries below describe those earlier increments.
+
+## Shared boundary admission (ABI43)
+
+Current source/packages require ABI43; the boundary workspace quote now accepts
+immutable predecessor IDs and does not charge retained edge storage twice.
+Native/Wasm and browser assets must be rebuilt together. The Worker wire format
+is unchanged. Boundary regression coverage alone does not clear the integrated
+navigation, full baseline, release, or local deployment gates. See the current
+evidence in `SDK_PRODUCTIZATION_PLAN.md` before treating this as a release.
+
+## Candidate imagery continuation (ABI41 / Worker40, 2026-10-16)
+
+Worker mesh production now retains a private candidate until explicit
+`commit-mesh`. The existing core imagery planner can evaluate that candidate by
+plan ID. `candidateReady` means a complete native spatial cut has finished UV
+cost fitting; it is not a claim that target precision has converged. Measurement
+previews and rebuilding roots cannot authorize candidate publication. The host
+jointly admits geometry/UV destinations and image continuation credit before
+committing. The accepted plan and its measurements are used directly.
+
+A pending refinement job transfers from private candidate ownership to the
+published surface without restarting. Its immutable model loans survive that
+transfer. Unspent UV destination credit also survives the coarse-coverage
+terrain receipt; camera/source changes and retirement release it. Image groups
+which borrowed that credit invalidate their dependency when its producer retires.
+
+Image admission funds coarse coverage plus a complete visible sibling group and
+the input lane. Later groups acquire credit as old resources actually retire.
+It does not charge all final new images concurrently with the old viewport or
+pretend that unfunded final demand already owns memory. The final precision goal
+and the CPU/GPU limits are unchanged. A transferred image workspace retains its
+owner when growing, so later reservations can merge and release correctly.
+Candidate and published demand use the same group quote: publication cannot
+silently replace rolling credit with a reservation for every missing final image.
+The full target cost remains separately observable as `targetBytes`.
+
+This candidate imagery path currently serves the Worker Web runtime. Direct
+Wasm still uses the prior explicit mesh-production/commit boundary; equivalent
+candidate imagery admission and full metadata accounting remain open. Upgrade
+Wasm, Worker and host together; ABI40 and protocol39 are rejected. Package size
+above512KiB remains advisory. This is an engineering
+increment, not completion of the P0–P4 industrial acceptance criteria.
+
+Published terrain can use an accepted complete-cut receipt while finer imagery
+measurements continue. The receipt is bound to the mesh sequence, camera, source
+and live UV producer; previews or stale receipts cannot authorize another topology
+window. Every successor still needs its own joint admission.
+
+Feasibility and allocation use different prices: the complete target's unfunded
+working set constrains speculative terrain growth, while a complete image group
+acquires actual continuation credit. Funding one group cannot authorize growth
+which would consume the rest of the target's required space. A terrain pause does
+not revoke already funded image work.
+
+Coarsening images are admitted per target parent, independently of neighbouring
+parents; refining siblings still enter together. Submitted descendants remain
+protected until their replacement receipt. Sequence-only terrain publications
+with the same immutable cut, view and planning parameters now transfer the
+unfinished imagery job instead of restarting it. RPC suspension preserves compatible
+projection work. A changed cut under the same camera and demand retains the shared
+immutable members' measurements and refinement iterators, releases removed members,
+and measures new members. Native cut input and UV fitting are rebuilt and admitted
+for that new membership; old-cut results are not reused as acceptance proof.
+Global model revision alone changes publication metadata, not projection/native
+input identity. Repeated same-cut publications retain unfinished input and report
+the newest model revision. Renderer reuse also checks coverage and payload owners;
+it cannot erase old-display protection or an outstanding upload's resource hold.
+
+ABI41 also permits funded native boundary planning on a fully generated private
+candidate. If joint admission fails, the Worker path tries smaller nested sets of
+complete boundary groups. It reuses surviving transferred arrays and prepared
+models, prices each new cut, and commits only after acceptance. Unselected areas
+keep their presented geometry. Partial generation remains frozen; indivisible
+groups and unfunded boundary scratch can still refuse. This is bounded local
+progress, not exhaustive group selection or proof of industrial latency.
+
+The Worker funds missing boundary work before allocating GPU destinations or
+generating mesh arrays. The preparation workspace covers the maximum of boundary
+scratch and the entire native/host/GPU/UV production envelope. Charging GPU
+destinations alongside the scratch would overstate the sequential peak. Boundary
+completion returns the grant for UV pricing/production and releases excess credit.
+Cancellation keeps active stage ownership until its receipt. Thus a later joint
+refusal need not compete for fresh boundary scratch while retaining all new copies.
+
+Intermediate evidence is retained under
+`viewer_verify_output/candidate_admission_20261015/`. The earlier
+`web_demand_handoff` and `web_admitted_cut` runs both failed the original30-second
+fault-network oblique preparation limit. They exposed the duplicate final-planning
+wait and the missing full-target feasibility price. Deterministic contracts cover
+those corrections; final release/deployment status is recorded in the productization
+plan and checkpoint. These intermediate failures are not release acceptance.
+
 ## Explicit mesh acceptance (ABI40 / Worker39, 2026-10-15)
 
 `terra_step_mesh_frame` now completes generation without publishing. Call

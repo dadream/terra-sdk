@@ -40,8 +40,10 @@ function* surfaceBlockSteps(source, bounds, dimension, selectedFaces, layout) {
         maximum: [-Infinity, -Infinity, -Infinity],
         winding: shared ? shared.winding : Math.sign(det),
         faces: shared ? shared.faces : [],
+        // During construction these four arrays hold component minima/maxima.
+        // Finalize them as interval centres/radii before publishing the block.
         du: [ux, uy, uz], dv: [vx, vy, vz], deviation: 0,
-        duRadius: [0, 0, 0], dvRadius: [0, 0, 0],
+        duRadius: [ux, uy, uz], dvRadius: [vx, vy, vz],
         uv: shared ? shared.uv : { minimumU: Infinity, minimumV: Infinity, maximumU: -Infinity, maximumV: -Infinity } }
       blocks[key] = block
     }
@@ -49,12 +51,12 @@ function* surfaceBlockSteps(source, bounds, dimension, selectedFaces, layout) {
       block.faces.push(f)
       if(block.winding!==Math.sign(det)) block.winding=0
     }
-    const dx = ux - block.du[0], dy = uy - block.du[1], dz = uz - block.du[2]
-    const ex = vx - block.dv[0], ey = vy - block.dv[1], ez = vz - block.dv[2]
-    ;[dx, dy, dz].forEach((v, i) => { block.duRadius[i] = Math.max(block.duRadius[i], Math.abs(v)) })
-    ;[ex, ey, ez].forEach((v, i) => { block.dvRadius[i] = Math.max(block.dvRadius[i], Math.abs(v)) })
-    block.deviation = Math.max(block.deviation,
-      Math.sqrt(dx * dx + dy * dy + dz * dz + ex * ex + ey * ey + ez * ez))
+    ;[ux, uy, uz].forEach((v, i) => {
+      block.du[i] = Math.min(block.du[i], v); block.duRadius[i] = Math.max(block.duRadius[i], v)
+    })
+    ;[vx, vy, vz].forEach((v, i) => {
+      block.dv[i] = Math.min(block.dv[i], v); block.dvRadius[i] = Math.max(block.dvRadius[i], v)
+    })
     block.minimum[0] = Math.min(block.minimum[0], x0, x1, x2)
     block.minimum[1] = Math.min(block.minimum[1], y0, y1, y2)
     block.minimum[2] = Math.min(block.minimum[2], z0, z1, z2)
@@ -68,7 +70,22 @@ function* surfaceBlockSteps(source, bounds, dimension, selectedFaces, layout) {
       block.uv.maximumV = Math.max(block.uv.maximumV, v0, v1, v2)
     }
   }
-  return blocks.filter(Boolean)
+  return blocks.filter(Boolean).map(block => {
+    // A first-face anchor plus a symmetric deviation charges the complete
+    // slope range again when the anchor is already its maximum. Midpoints
+    // enclose the same triangles without depending on their iteration order.
+    // The radius uses both endpoints to preserve enclosure after rounding.
+    for (const [centre, radius] of [[block.du, block.duRadius], [block.dv, block.dvRadius]]) {
+      for (let i=0;i<3;++i) {
+        const low=centre[i], high=radius[i], middle=low+(high-low)/2
+        centre[i]=middle; radius[i]=Math.max(high-middle,middle-low)
+      }
+    }
+    // Every residual matrix lies in this component box, hence its Frobenius
+    // norm is bounded by the radius norm. No extra retained metadata is needed.
+    block.deviation = Math.hypot(...block.duRadius, ...block.dvRadius)
+    return block
+  })
 }
 
 function surfaceBlocks(positions, uv, faces, bounds) {

@@ -82,14 +82,20 @@ function visibleBox(block,origin,context) {
 }
 function intersectsCell(hull, minimumU, minimumV, maximumU, maximumV) {
   if (!hull || hull.length < 3) return true
+  let loU = Infinity, loV = Infinity, hiU = -Infinity, hiV = -Infinity
   for (let i = 0; i < hull.length; ++i) {
     const a = hull[i], b = hull[(i + 1) % hull.length]
+    loU = Math.min(loU, a[0]); hiU = Math.max(hiU, a[0])
+    loV = Math.min(loV, a[1]); hiV = Math.max(hiV, a[1])
     const dx = b[0] - a[0], dy = b[1] - a[1]
     const u = dy > 0 ? minimumU : maximumU
     const v = dx > 0 ? maximumV : minimumV
     if (dx * (v - a[1]) - dy * (u - a[0]) <= 0) return false
   }
-  return true
+  // SAT also needs the rectangle's edge normals. Without these axes, a large
+  // cell beside a triangular hull can pass every hull edge and draw the whole
+  // mesh despite having no UV overlap. Boundary-only contact has no area.
+  return hiU > minimumU && loU < maximumU && hiV > minimumV && loV < maximumV
 }
 
 const measurementTrees = new WeakMap()
