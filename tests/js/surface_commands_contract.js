@@ -62,6 +62,15 @@ module.exports = function () {
   cache.retain(r,plan)
   command.oldBinding = {texture:{},scale:0.25,offsetX:0.5,offsetY:0.75}
   assert(cache.matches(r,plan), 'Completed blend retained inactive sampler inputs')
+  // A display-only blend changes commands without freeing any new admission
+  // capacity: the old optional snapshot was already immediately reclaimable.
+  for (let i=0;i<20;++i) {
+    command.alpha=(i+1)/20
+    cache.retain(r,plan)
+    assert(cache.matches(r,plan), 'A changing blend lost its exact command snapshot')
+  }
+  assert.strictEqual(ledger.availabilityRevision,revision,
+    'Display-only updates woke capacity-blocked imagery producers')
   assert.strictEqual(ledger.bytes,cache.values.byteLength)
   const bytes=ledger.bytes
   cache.clear();ledger.setLimit(bytes-1)
@@ -78,9 +87,10 @@ module.exports = function () {
   const admitted=ledger.reserve('terrain',bytes)
   assert(admitted && !cache.values,'Real work could not reclaim the optional snapshot')
   admitted.release();cache.clear();assert.strictEqual(ledger.bytes,0)
-  const reserve=ledger.reserve
-  ledger.reserve=function(...args){const lease=reserve.apply(this,args);lease.mark=()=>{throw Error('Injected optional storage failure')};return lease}
+  const visit=cache.visit
+  let visits=0
+  cache.visit=function(...args){if (++visits===2) throw Error('Injected optional storage failure');return visit.apply(this,args)}
   cache.retain(r,plan)
   assert(!cache.values && !cache.lease && ledger.bytes===0,'Optional storage failure leaked credit or stopped publication')
-  ledger.reserve=reserve
+  cache.visit=visit
 }

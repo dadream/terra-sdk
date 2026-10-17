@@ -582,14 +582,20 @@ class TextureStore {
     this.resourceGroups().forEach(([parentKey, children]) => {
       if (!this.directTargets && !this.availableKeys.has(parentKey) && !this.failed.has(parentKey)) return
       let complete = children.size > 0
+      for (const key of children.keys()) {
+        if (!this.failed.has(key) && (!this.availableKeys.has(key) ||
+            this.requiresResident(key) && !this.cache.has(key))) { complete = false; break }
+      }
+      // Completed groups remain in the coverage/protection model, but are not
+      // request work. Do not measure their screen-space priorities. Recheck
+      // readiness each pass so retirement and retry reopen the exact group.
+      if (complete) return
       const missing = new Map()
       let priority = Number.NEGATIVE_INFINITY
       let level = Number.POSITIVE_INFINITY
       let staged = 0
       let inFlight = 0
       children.forEach((tile, key) => {
-        complete = complete && (this.failed.has(key) || this.availableKeys.has(key) &&
-          (!this.requiresResident(key) || this.cache.has(key)))
         priority = Math.max(priority, this.pyramid.refinementPriority(tile, resolution.fallback(tile).level))
         level = Math.min(level, tile.level)
         if (this.cache.has(key) && !this.availableKeys.has(key)) staged += 1
@@ -602,11 +608,9 @@ class TextureStore {
           missing.set(key, tile)
         }
       })
-      if (!complete) {
-        groups.push({ parentKey, children: missing, allChildren: children,
-          coarsening: this.directTargets && parentKey.startsWith('coarsen:'),
-          groupSize: children.size, level, priority, staged, inFlight })
-      }
+      groups.push({ parentKey, children: missing, allChildren: children,
+        coarsening: this.directTargets && parentKey.startsWith('coarsen:'),
+        groupSize: children.size, level, priority, staged, inFlight })
     })
     groups.sort((left, right) =>
       Number(right.coarsening) - Number(left.coarsening) ||

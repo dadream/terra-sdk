@@ -273,10 +273,13 @@ class ResourceCache {
           this.bytes -= entry.byteSize
           this.dispose(entry.value)
           entry.lease.release()
+        } else if (entry.lease.reclaimable()) {
+          // The last reader only adds capacity if the live entry can now be
+          // evicted. Display/demand pins may still protect it. Treating such
+          // a loan return as a refund repeatedly restarts refused producers.
+          this.ledger.available()
         }
-        // Releasing the last live upload also changes eviction eligibility.
         this.changed()
-        this.ledger.available()
       }
     }
   }

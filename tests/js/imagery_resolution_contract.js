@@ -49,6 +49,41 @@ module.exports = function verifyImageryResolution() {
   resident.delete(key(fine))
   assert.strictEqual(rank(), expected.find(([id]) => id === key(fine))[1])
 
+  // Finished demand contributes coverage/protection, never request ranking.
+  // Retiring one image reopens only its complete replacement group, including
+  // its resident siblings when calculating that group's priority.
+  const priority=store.pyramid.refinementPriority
+  let priced=0
+  store.pyramid.refinementPriority=function(...args){++priced;return priority.apply(this,args)}
+  leaves.forEach(tile=>{resident.set(key(tile),{texture:{}});store.availableKeys.add(key(tile))})
+  reads=0
+  assert.deepStrictEqual(store.frontierGroups(),[])
+  assert.strictEqual(priced,0,'Completed groups still ran screen-space priority calculations')
+  assert.strictEqual(reads,0,'Completed groups still queried their usable predecessors')
+  const retired=leaves[0],retiredKey=key(retired)
+  resident.delete(retiredKey)
+  let reopened=store.frontierGroups()
+  assert.strictEqual(priced,4,'Retirement priced unrelated completed groups')
+  assert.strictEqual(reopened.length,1)
+  assert.strictEqual(reopened[0].parentKey,key(parentTextureTile(retired)))
+  assert.deepStrictEqual(Array.from(reopened[0].children.keys()),[retiredKey])
+  const reopenedPriority=Math.max(...Array.from(reopened[0].allChildren.values(), tile=>
+    priority.call(store.pyramid,tile,store.presentationTileFor(tile).level)))
+  assert.strictEqual(reopened[0].priority,reopenedPriority)
+  priced=0;store.failed.add(retiredKey)
+  assert.deepStrictEqual(store.frontierGroups(),[])
+  assert.strictEqual(priced,0,'Terminal failure kept a finished group in the request frontier')
+  store.failed.delete(retiredKey)
+  assert.strictEqual(store.frontierGroups().length,1,'Retry did not reopen an unfinished group')
+  resident.set(retiredKey,{texture:{}})
+  priced=0;resident.delete(key(root))
+  reopened=store.frontierGroups()
+  assert.strictEqual(reopened.length,1)
+  assert.strictEqual(reopened[0].parentKey,null,'Missing root lost its separate coverage request')
+  assert.strictEqual(priced,0)
+  resident.set(key(root),{texture:{}})
+  store.pyramid.refinementPriority=priority
+
   const {ImageryResolution} = require('../../sdk/js/imagery/imagery_resolution')
   let probes = 0
   const ready = new Set([key(root),key(fine)])

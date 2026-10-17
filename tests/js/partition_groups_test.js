@@ -322,6 +322,15 @@ async function main() {
       'A failed borrowed-only probe restarted another rejected group')
   }
   assert.strictEqual(refused.groups.pricing.groups, 2)
+  // An unrelated reader can finish while a rejected candidate is parked. A
+  // mesh still pinned by the display has gained no eviction eligibility; that
+  // release must not reopen all rejected image groups.
+  q.geometry.canEvict = id => !q.geometryPinnedKeys.has(id)
+  const stillDisplayed = q.geometry.retain(0)
+  stillDisplayed()
+  for (const group of children) assert.strictEqual(
+    refused.groups.prepareImagery(group, () => false), 'blocked',
+    'Releasing a reader of a still-displayed mesh restarted refused image work')
   // A real limit/eligibility change must still allow a fresh attempt.
   q.resourceLedger.setLimit(2000)
   assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting')

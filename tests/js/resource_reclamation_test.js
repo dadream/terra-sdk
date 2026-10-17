@@ -121,6 +121,32 @@ function geometry(store, key, resource, bytes = 60) {
   assert.strictEqual(ledger.bytes, 0)
 }
 
+// A temporary reader of a still-pinned entry does not increase reclaimable
+// capacity. Retired storage and newly evictable live entries still wake work.
+{
+  const ledger = new ResourceLedger(100), pins = new Set(['display'])
+  const store = new ResourceCache({ledger, canEvict: key => !pins.has(key)})
+  store.set('display', {}, 10); store.set('idle', {}, 10)
+  const a = store.retain('display'), b = store.retain('display')
+  const before = ledger.availabilityRevision
+  a(); b()
+  assert.strictEqual(ledger.availabilityRevision, before, 'A displayed resource advertised false capacity')
+  const idle = store.retain('idle')
+  idle()
+  assert(ledger.availabilityRevision > before, 'A newly evictable resource did not wake admission')
+  const retired = store.retain('display')
+  store.delete('display')
+  const pending = ledger.availabilityRevision
+  retired()
+  assert.strictEqual(ledger.availabilityRevision, pending + 1, 'Retirement did not issue one real refund')
+  store.set('zero', {}, 0)
+  const zero = store.retain('zero'), zeroVersion = ledger.availabilityRevision
+  zero()
+  assert(ledger.availabilityRevision > zeroVersion, 'Zero-byte owners lost their dependency eligibility notification')
+  store.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
 // Rebuilding immediately disposable metadata changes accounted ownership, but
 // not the capacity already obtainable by reclaiming it. It must not wake a
 // refused producer, evict real payload, become protected or transfer credit.

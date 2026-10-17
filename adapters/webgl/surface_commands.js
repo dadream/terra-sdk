@@ -56,16 +56,13 @@ class SurfaceCommands {
     const bytes = count * Float64Array.BYTES_PER_ELEMENT
     // An optional display cache must never evict a terrain/image asset to fit.
     if (this.ledger.maximumBytes && this.ledger.bytes + bytes > this.ledger.maximumBytes) return
-    const lease = this.ledger.reserve('display-commands', bytes)
+    const lease = this.ledger.reserveDisposable('display-commands', bytes, () => this.clear())
     if (!lease) return
     try {
       this.values = new Float64Array(count)
       let index = 0
       this.visit(renderer, plan, value => { this.values[index++] = value })
       this.lease = lease
-      lease.mark('resident')
-      lease.reclaimable = () => true
-      lease.reclaim = () => this.clear()
     } catch (_) { this.values = null; this.lease = null; lease.release() }
   }
 
