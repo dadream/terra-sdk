@@ -10,6 +10,7 @@ const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const {ResourceShare} = require('../../sdk/js/resources/resource_share')
 const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
 const { availableImageryCut } = require('../../sdk/js/imagery/imagery_availability')
+const {ImageryResolution} = require('../../sdk/js/imagery/imagery_resolution')
 const { ImageryPyramid } = require('../../sdk/js/imagery/terra_imagery_pyramid')
 const {imageryCapacity, MAXIMUM_IMAGERY_RESOURCES} = require('../../sdk/js/imagery/imagery_capacity')
 const { textureTileContains, parentTextureTile, ancestorTextureTiles, ancestorUvTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
@@ -574,6 +575,10 @@ class TextureStore {
 
   frontierGroups() {
     const groups = []
+    // This pass is read-only. A fresh resolver per pass sees upload/retirement
+    // immediately without rescanning shared ancestor paths for every leaf.
+    const resolution = new ImageryResolution(id =>
+      (this.availableKeys.has(id) || this.renderer.presentedTextures.has(id)) && this.gpuReady(id))
     this.resourceGroups().forEach(([parentKey, children]) => {
       if (!this.directTargets && !this.availableKeys.has(parentKey) && !this.failed.has(parentKey)) return
       let complete = children.size > 0
@@ -585,7 +590,7 @@ class TextureStore {
       children.forEach((tile, key) => {
         complete = complete && (this.failed.has(key) || this.availableKeys.has(key) &&
           (!this.requiresResident(key) || this.cache.has(key)))
-        priority = Math.max(priority, this.refinementPriority(tile))
+        priority = Math.max(priority, this.pyramid.refinementPriority(tile, resolution.fallback(tile).level))
         level = Math.min(level, tile.level)
         if (this.cache.has(key) && !this.availableKeys.has(key)) staged += 1
         if (this.scheduler.active.has(key) || this.cache.reservations.has(key)) {

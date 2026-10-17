@@ -1,8 +1,9 @@
 const {imageryDraws} = require('./imagery_draws')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {parentTextureTile, textureTileContains} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {textureTileContains} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
 const {availableImageryCut} = require('../../sdk/js/imagery/imagery_availability')
+const {ImageryResolution} = require('../../sdk/js/imagery/imagery_resolution')
 
 function imageryMembers(draws, children) {
   const members = new Set()
@@ -25,24 +26,14 @@ function imageryCandidate(renderer, children) {
   const ready = id => children.has(id) || store.gpuReady(id)
   const availableKeys = availableImageryCut(store.currentRoots, store.resourceGroups(), store.availableKeys, {
     ready, failed: id => store.failed.has(id), required: id => store.requiresResident(id), direct: store.directTargets})
-  const resolve = tile => {
-    for (let parent = tile; parent; parent = parentTextureTile(parent)) {
-      const id = key(parent)
-      if (ready(id) && (availableKeys.has(id) || renderer.presentedTextures.has(id))) return parent
-    }
-    return null
-  }
+  const resolution = new ImageryResolution(id =>
+    (availableKeys.has(id) || renderer.presentedTextures.has(id)) && ready(id))
   const view = {
     targetDesired: store.targetDesired, admissionBlocked: store.admissionBlocked,
     blockedByCapacity: store.blockedByCapacity, availableKeys,
     cache: {has: id => children.has(id) || store.cache.has(id)}, gpuReady: ready,
-    get: tile => ({resolvedTile: resolve(tile)}),
-    presentationTileFor(tile) {
-      const resolved = resolve(tile)
-      if (resolved) return resolved
-      for (let parent = parentTextureTile(tile); parent; parent = parentTextureTile(tile)) tile = parent
-      return tile
-    }
+    get: tile => ({resolvedTile: resolution.resolve(tile)}),
+    presentationTileFor: tile => resolution.fallback(tile)
   }
   const presentation = new ImageryPresentation(renderer.presentation.duration)
   presentation.cells = renderer.presentation.cells
