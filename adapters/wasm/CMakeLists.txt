@@ -23,6 +23,7 @@ add_executable(terra_sdk_wasm
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/codec/cbdam_hierarchy.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/camera.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/imagery.cpp"
+    "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/region_compaction.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/frame_packet.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/lod.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/mesh.cpp"

@@ -96,6 +96,20 @@ set +e
     "${WASM_IMAGE}" \
     node tests/wasm/terra_wasm_incremental.js workspace_old/build/wasm/terra_sdk.wasm
 
+  # Exercise the actual persistent C++ work on Wasm32 via private test exports.
+  # This executable stays in the data-disk test mount, outside SDK packages.
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" bash -lc '
+      set -euo pipefail
+      emcmake cmake -S tests/wasm/region_compaction \
+        -B viewer_verify_output/native_region_compaction_contract/build -DCMAKE_BUILD_TYPE=Release
+      cmake --build viewer_verify_output/native_region_compaction_contract/build \
+        --parallel "'"${BUILD_JOBS}"'"
+      node tests/wasm/region_compaction_contract.js \
+        viewer_verify_output/native_region_compaction_contract/build/region_compaction_contract.wasm \
+        testdata/miniprogram/golden/region_compaction_v1.bin
+    '
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \

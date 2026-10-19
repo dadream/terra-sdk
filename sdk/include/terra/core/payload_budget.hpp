@@ -22,6 +22,7 @@ class payload_budget {
     ~credit();
     std::size_t bytes() const { return bytes_; }
     bool attached() const { return bool(owner_); }
+    bool is_work_credit() const { return bool(owner_) && !resident_; }
     bool belongs_to(const payload_budget& budget) const;
     void clear();
     void shrink(std::size_t bytes);

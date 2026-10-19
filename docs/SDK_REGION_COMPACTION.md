@@ -1,5 +1,10 @@
 # Cooperative imagery region compaction
 
+This page records the accepted JS runtime component. The subsequent production
+C++ primitive is described in [Native region work](SDK_NATIVE_REGION_WORK.md);
+it has not yet replaced this runtime path. The later teardown work advances the
+current Worker protocol to41 without changing these compaction rules.
+
 This increment replaces the temporary work in `sdk/js/terrain/surface_regions`
 with `region_compaction`. CBDAM, the eight-root imagery tree, TMS/WMTS adapters,
 projection formulas, texel targets and presentation/admission rules are retained.

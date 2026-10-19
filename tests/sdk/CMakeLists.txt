@@ -297,10 +297,20 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME terra_sdk_frame_imagery COMMAND "$<TARGET_FILE:terra_sdk_frame_imagery>")
 
+add_executable(terra_sdk_frame_region_compaction terra_frame_region_compaction.cpp observed_allocations.cpp)
+target_link_libraries(terra_sdk_frame_region_compaction PRIVATE Terra::frame)
+target_compile_features(terra_sdk_frame_region_compaction PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_frame_region_compaction PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_frame_region_compaction COMMAND "$<TARGET_FILE:terra_sdk_frame_region_compaction>"
+    "${CMAKE_SOURCE_DIR}/testdata/miniprogram/golden/region_compaction_v1.bin")
+
 add_custom_target(terra_sdk_frame_tests
     DEPENDS
         terra_sdk_frame_camera_golden
         terra_sdk_frame_imagery
+        terra_sdk_frame_region_compaction
         terra_sdk_imagery_model
         terra_sdk_frame_lod_golden
         terra_sdk_frame_lod_controller
