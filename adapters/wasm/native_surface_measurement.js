@@ -22,7 +22,9 @@ function* fund(abi,workspace,bytes,produce) {
     finally {if(!credit&&!abi.destroyed)stage.finished=true}
   }
   else credit=abi.beginImageryInput(bytes)
-  try{return produce()}finally{abi.observeImageryInput();credit.release()}
+  const cleanup=new Cleanup();let value
+  try{value=produce()}catch(error){cleanup.capture(error)}
+  cleanup.run(()=>abi.observeImageryInput());cleanup.run(()=>credit.release());cleanup.finish();return value
 }
 function owner(abi,id,closeName) {
   const context=abi.context

@@ -4,6 +4,7 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
 
 async function main() {
+  require('./imagery_input_batch_test')()
   await require('./imagery_input_credit_test')()
   await require('./measurement_delivery_test')()
   const ledger = new (require('../../sdk/js/resources/resource_ledger').ResourceLedger)(100)

@@ -365,12 +365,15 @@ class TerrainWorkerClient {
         common.invariant(budget, 'Imagery production requires a shared ledger')
         common.invariant(Number.isSafeInteger(quote.id) && quote.id > 0 &&
           Number.isSafeInteger(quote.bytes) && quote.bytes > 0, 'Invalid imagery work quote')
+        common.invariant(quote.preferredBytes===undefined||kind==='input'&&
+          Number.isSafeInteger(quote.preferredBytes)&&quote.preferredBytes>=quote.bytes,
+        'Invalid preferred imagery input quote')
         const previous=result
         try {
           result = await budget.tryRun(quote.bytes, bytes =>
             operation.interrupted?{superseded:true}:
               this.send({...message, stream:true, [kind + 'Grant']:{id:quote.id, bytes}}, [], onProgress),
-            kind === 'reference' ? Math.max(quote.bytes, 65536) : quote.bytes)
+            kind === 'reference' ? Math.max(quote.bytes, 65536) : quote.preferredBytes||quote.bytes)
         }finally{releaseMeasurements(previous.measurements)}
       }
       if(operation.interrupted){releaseMeasurements(result&&result.measurements);return {superseded:true}}

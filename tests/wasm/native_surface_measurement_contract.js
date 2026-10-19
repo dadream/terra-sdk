@@ -52,6 +52,8 @@ module.exports=async function verifyNativeSurfaceMeasurements(module) {
     assert(fixtures.length>=2)
     require('./native_measurement_production_contract')(abi,ledger,fixtures[0],
       surface.projectionContext(packet.frame,{width:640,height:360},invertMatrix4(packet.frame.projectionView)),plan)
+    await require('./native_input_batch_contract')(abi,ledger,fixtures[0],
+      surface.projectionContext(packet.frame,{width:640,height:360},invertMatrix4(packet.frame.projectionView)),plan)
     for(const fixture of fixtures.slice(0,2)) {
       const native=await abi.createNativeSurfaceModelTask(fixture.draw,{planId:plan,maximumOperations:31,maximumMilliseconds:0}).run()
       models.push(native)

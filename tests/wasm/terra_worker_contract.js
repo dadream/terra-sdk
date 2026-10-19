@@ -122,6 +122,9 @@ async function main() {
     const planFrame = async (sequence, options) => {
       for (let round = 0; round < 2048; ++round) {
         const result = await client.planImagery(sequence, options)
+        const credits=result.preparationWork&&result.preparationWork.measurementCredits
+        if(credits)assert(credits.activeAllocations===0&&credits.heldGrantBytes===0&&credits.spentGrantBytes===0,
+          'Worker returned reusable allocation permission across the RPC boundary')
         if (!result.pending && !result.continuation) {
           if(result.measurements)snapshots.add(result.measurements)
           return result
@@ -160,6 +163,8 @@ async function main() {
     assert(packet.frame.decisionsComplete && packet.frame.coverageComplete)
     assert.strictEqual(packet.imageryPlan, undefined, 'Terrain publication waited for an imagery cut')
     const initialPlan = await planFrame(packet.frame.sequence, imagery)
+    assert(initialPlan.preparationWork.measurementCredits.allocations>0,
+      'Real Worker did not exercise native input batching')
     assert(client.imageryPayloadBytes() > 0, 'Real Worker omitted native imagery residency')
     assert.strictEqual(client.imageryReferenceBudget.actual, client.imageryReferencePayloadBytes())
     assert.strictEqual(client.imageryReferenceBudget.credits.size, 0)

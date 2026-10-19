@@ -6,6 +6,7 @@ const {monotonicNow} = require('../../sdk/js/diagnostics/timing')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {PartitionFitCache} = require('../../sdk/js/terrain/partition_fit_cache')
 const {ImageryInputWorkspace, imageryWorkKind} = require('../../sdk/js/resources/imagery_input_workspace')
+const {ImageryInputBatch}=require('../../sdk/js/resources/imagery_input_batch')
 const {holdMeshes, ownMeshWork} = require('../../sdk/js/resources/mesh_ownership')
 const {SurfaceMeasurementCache} = require('../../sdk/js/terrain/surface_measurement_cache')
 const {NativeMeasurementProduction}=require('./native_measurement_production')
@@ -70,12 +71,16 @@ class ImageryPreparation {
 
   initializeProduction() {
     if(this.measurementProduction)this.measurementProduction.destroy()
+    if(this.measurementBatch)this.measurementBatch.close()
     this.measurementInputWorkspace=null
-    this.measurementProduction=this.abi?this.measurementFactory(this.abi,this.remoteCredit?()=>{
+    this.measurementBatch=this.abi&&this.remoteCredit?new ImageryInputBatch(()=>{
       this.measurementInputWorkspace=new ImageryInputWorkspace(this.nextImageryInputId=(this.nextImageryInputId||0)+1)
       return this.measurementInputWorkspace
-    }:undefined):null
+    }):null
+    this.measurementProduction=this.abi?this.measurementFactory(this.abi,this.measurementBatch?()=>this.measurementBatch.stage():undefined):null
   }
+
+  finishMeasurementGrant(){if(this.measurementBatch)this.measurementBatch.finishGranted()}
 
   *heldMeasurements() {
     for(const values of [this.imageryMeasurements,this.measurementJob&&this.measurementJob.bounds,
@@ -682,6 +687,7 @@ class ImageryPreparation {
       cleanup.run(()=>this.clearImageryCut())
       if(measurement&&measurement.work)cleanup.run(()=>measurement.work.return())
       if(measurement&&measurement.boundsWork)cleanup.run(()=>measurement.boundsWork.return())
+      if(this.measurementBatch)cleanup.run(()=>this.measurementBatch.close())
       this.measurementInputWorkspace=null
       cleanup.run(()=>this.publishedMeasurements.clear())
       if(this.measurementProduction)cleanup.run(()=>this.measurementProduction.settle(this.heldMeasurements()))

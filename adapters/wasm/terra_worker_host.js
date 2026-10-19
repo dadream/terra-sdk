@@ -471,6 +471,11 @@ function install(scope, options) {
           host.cancelImageryInputGrant((message.inputGrant || message.referenceGrant || message.outputGrant).id)
         value = {superseded: true}
       }
+      // Permission belongs to this host call, never to a future request. All
+      // funded allocations returned before these receipts are serialized.
+      host.finishMeasurementGrant()
+      if(value&&value.preparationWork&&host.measurementBatch)
+        value.preparationWork.measurementCredits=host.measurementBatch.stats()
       const inputReceipt = message.inputGrant && host.inputReceipted(message.inputGrant.id)
       const referenceReceipt = message.referenceGrant && (!host.imageryReferenceWorkspace ||
         host.imageryReferenceWorkspace.id !== message.referenceGrant.id || host.imageryReferenceWorkspace.finished)
@@ -495,6 +500,7 @@ function install(scope, options) {
       if(host.abi&&host.abi.destroyed){fatal(error);return}
       const cleanup=new Cleanup()
       cleanup.capture(error)
+      cleanup.run(()=>host.finishMeasurementGrant())
       if (partitionWork(message.type)) cleanup.run(()=>host.cancelPartition(message.id))
       if (['step', 'replacement', 'materialize'].includes(message.type) && !previousCandidate) cleanup.run(()=>host.discardFailedStep())
       if(host.abi&&host.abi.destroyed){fatal(error);return}
