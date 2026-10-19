@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 namespace terra {
 namespace frame {
@@ -18,6 +17,18 @@ struct measurement_region {
   imagery_region value;
   std::uint32_t flags = 0U; // projection=1, triangle=2, numerator_bound=4
   std::uint32_t domain = UINT32_MAX;
+};
+
+// Immutable semantic rows, independent of their allocator/container. A supplied
+// owner is retained; without one the caller must outlive the compaction task.
+// In either case rows cannot change while the view is in use.
+struct measurement_region_view {
+  std::shared_ptr<const void> owner;
+  const measurement_region* rows = nullptr;
+  std::size_t count = 0U;
+  bool valid() const { return !count || rows; }
+  std::size_t size() const { return count; }
+  const measurement_region& operator[](std::size_t index) const { return rows[index]; }
 };
 
 enum class region_compaction_status {
@@ -33,15 +44,14 @@ struct region_compaction_progress {
 };
 
 // One persistent producer. The caller owns/charges the immutable input; this
-// reader keeps its shared owner until cancellation/destruction. One admitted
+// reader keeps any supplied shared owner until cancellation/destruction. One admitted
 // buffer holds all variable work, including the private state and descriptors.
 // There is no global cache and no full-sized materialized output allocation.
 // The task and its shared budget belong to one executor; step/read/cancel must
 // not run concurrently. Returned rows are independent caller-owned copies.
 class region_compaction_work {
  public:
-  using input_type = std::vector<measurement_region>;
-  region_compaction_work(std::shared_ptr<const input_type> input,
+  region_compaction_work(measurement_region_view input,
                          core::payload_budget budget);
   ~region_compaction_work();
   region_compaction_work(const region_compaction_work&) = delete;
@@ -73,7 +83,7 @@ class region_compaction_work {
  private:
   struct state;
   struct state_deleter { void operator()(state*) const; };
-  std::shared_ptr<const input_type> input_;
+  measurement_region_view input_;
   core::payload_budget budget_;
   core::payload_budget::credit credit_;
   std::unique_ptr<state, state_deleter> state_;

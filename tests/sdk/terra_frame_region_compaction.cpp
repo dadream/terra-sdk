@@ -10,10 +10,13 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace terra::frame;
 using terra::core::payload_budget;
+using region_list=std::vector<measurement_region>;
+measurement_region_view view(std::shared_ptr<const region_list> input){return {input,input->data(),input->size()};}
 constexpr double infinity=std::numeric_limits<double>::infinity();
 void require(bool condition,const char* message){if(!condition)throw std::runtime_error(message);}
 std::uint32_t u32(std::istream& stream) {
@@ -33,7 +36,7 @@ measurement_region read_region(std::istream& stream) {
   for(auto& p:r.triangle)for(double& v:p)v=number(stream);
   r.numerator_bound=number(stream);return row;
 }
-struct fixture {std::string name;region_compaction_work::input_type input,expected;};
+struct fixture {std::string name;region_list input,expected;};
 std::vector<fixture> fixtures(const char* file) {
   std::ifstream stream(file,std::ios::binary);char magic[8]{};stream.read(magic,8);
   require(std::memcmp(magic,"TERRARC1",8U)==0,"Invalid oracle format");
@@ -80,7 +83,7 @@ void finish_observation() {
   require(test_allocations::live_bytes==0U&&refund_order,"Credit refunded before actual work disposal");
 }
 void verify(const fixture& c,std::size_t quantum) {
-  auto input=std::make_shared<const region_compaction_work::input_type>(c.input);
+  auto input=std::make_shared<const region_list>(c.input);
   const auto projected=std::count_if(input->begin(),input->end(),[](const measurement_region& r){return bool(r.flags&1U);});
   const auto quote=region_compaction_work::work_bytes(input->size(),projected);
   payload_budget budget(quote+64U);auto resident=budget.resident_credit();payload_budget::credit old;
@@ -89,7 +92,7 @@ void verify(const fixture& c,std::size_t quantum) {
   std::array<measurement_region,256> window;window[0].domain=42U;
   reset_observation(budget);
   {
-    region_compaction_work task(input,budget);
+    region_compaction_work task(view(input),budget);
     require(!task.admit(),"Task allocated before validating its input");
     require(task.step(0U).operations==0U,"Zero work budget did work");
     std::size_t copied=99U;require(!task.read(0U,window.data(),1U,copied)&&copied==0U&&window[0].domain==42U,"Pending output escaped");
@@ -127,11 +130,11 @@ void verify(const fixture& c,std::size_t quantum) {
 void verify_failures(const fixture& c) {
   const auto quote=region_compaction_work::work_bytes(c.input.size(),c.input.size());
   for(std::size_t stop:{0U,1U,17U,100U,1000U,10000U,100000U}) {
-    auto input=std::make_shared<region_compaction_work::input_type>(c.input);
-    std::weak_ptr<const region_compaction_work::input_type> source=input;
+    auto input=std::make_shared<region_list>(c.input);
+    std::weak_ptr<const region_list> source=input;
     payload_budget budget(quote);reset_observation(budget);
     {
-      region_compaction_work task(input,budget);input.reset();
+      region_compaction_work task(view(input),budget);input.reset();
       require(!source.expired(),"Task did not retain input owner");
       std::uint64_t operations=0U;
       while(operations<stop) {
@@ -144,39 +147,38 @@ void verify_failures(const fixture& c) {
     }
     finish_observation();
   }
-  auto input=std::make_shared<region_compaction_work::input_type>(c.input);
+  auto input=std::make_shared<region_list>(c.input);
   payload_budget budget(quote);
   {
-    region_compaction_work task(input,budget);
+    region_compaction_work task(view(input),budget);
     const auto p=task.step(1000000U,1e-9);require(p.operations>0U&&p.operations<=64U,"Elapsed budget failed to stop validation");
     while(task.step(4096U).status==region_compaction_status::validating){}
     test_allocations::fail_next=true;require(!task.admit(),"Injected allocation failure accepted");
     require(task.step(1U).status==region_compaction_status::allocation_failed&&budget.work_bytes()==0U,"Failed allocation retained credit");
   }
   for(unsigned fault=0U;fault<5U;++fault) {
-    auto invalid=std::make_shared<region_compaction_work::input_type>(c.input);
+    auto invalid=std::make_shared<region_list>(c.input);
     if(fault==0U)(*invalid)[0].value.pixels_per_uv=std::numeric_limits<double>::quiet_NaN();
     if(fault==1U)(*invalid)[0].value.projection[0]=infinity;
     if(fault==2U)(*invalid)[0].flags=1U;
     if(fault==3U)(*invalid)[0].value.uv.minimum[0]=infinity;
     if(fault==4U)(*invalid)[0].flags=8U;
-    region_compaction_work task(invalid,budget);
+    region_compaction_work task(view(invalid),budget);
     require(task.step(1000000U).status==region_compaction_status::invalid_input&&!task.admit(),"Invalid input was admitted");
   }
   {
-    region_compaction_work task(input,budget);
-    while(task.step(4096U).status==region_compaction_status::validating){}
-    input->push_back(input->front());require(!task.admit()&&task.step(1U).status==region_compaction_status::invalid_input,"Changed input shape was admitted");
+    region_compaction_work task({input,nullptr,input->size()},budget);
+    require(task.step(1U).status==region_compaction_status::invalid_input&&!task.admit(),"Invalid immutable view was admitted");
   }
   require(region_compaction_work::work_bytes(2U,3U)==std::numeric_limits<std::size_t>::max()&&
     region_compaction_work::work_bytes(1048577U,1U)==std::numeric_limits<std::size_t>::max(),"Invalid shape was quoted");
 }
 void verify_interleaving(const fixture& a,const fixture& b) {
-  auto first=std::make_shared<const region_compaction_work::input_type>(a.input),second=std::make_shared<const region_compaction_work::input_type>(b.input);
+  auto first=std::make_shared<const region_list>(a.input),second=std::make_shared<const region_list>(b.input);
   const auto qa=region_compaction_work::work_bytes(first->size(),first->size()),qb=region_compaction_work::work_bytes(second->size(),second->size());
   payload_budget budget(qa+qb);reset_observation(budget);
   {
-    region_compaction_work left(first,budget),right(second,budget);
+    region_compaction_work left(view(first),budget),right(view(second),budget);
     auto run=[](region_compaction_work& work,std::size_t n) {
       auto p=work.step(n);if(p.status==region_compaction_status::waiting_for_capacity){require(work.admit(),"Peer prevented exact admission");p=work.step(n);}
       require(p.total_operations<10000000U,"Interleaved work did not converge");return p;
@@ -195,14 +197,14 @@ void verify_interleaving(const fixture& a,const fixture& b) {
   finish_observation();
 }
 void verify_precredited_input(const fixture& c) {
-  auto input=std::make_shared<const region_compaction_work::input_type>(c.input);
+  auto input=std::make_shared<const region_list>(c.input);
   const auto quote=region_compaction_work::work_bytes(input->size(),input->size());
   payload_budget budget(quote*2U),foreign_budget(quote);
   payload_budget::credit authorized,foreign,oversize,temporary;
   auto resident=budget.resident_credit();
   require(foreign_budget.reserve(quote,foreign)&&budget.reserve(quote,temporary),"Cannot fund grant fixture");
   budget.adopt(temporary,resident,quote);
-  region_compaction_work task(input,budget);
+  region_compaction_work task(view(input),budget);
   while(task.step(4096U).status==region_compaction_status::validating){}
   require(!task.admit(foreign)&&foreign.bytes()==quote,"Foreign work credit was consumed");
   require(!task.admit(resident)&&resident.bytes()==quote,"Resident credit was consumed as work");
@@ -214,7 +216,7 @@ void verify_precredited_input(const fixture& c) {
   require(test_allocations::allocations==1U&&budget.work_bytes()==quote,"Transferred grant lost exact accounting");
   task.cancel();require(budget.work_bytes()==0U,"Transferred credit leaked");finish_observation();
   // An allocation failure cannot silently consume the producer's reservation.
-  region_compaction_work failed(input,budget);
+  region_compaction_work failed(view(input),budget);
   while(failed.step(4096U).status==region_compaction_status::validating){}
   require(budget.reserve(quote,authorized),"Cannot reserve failed grant");test_allocations::fail_next=true;
   require(!failed.admit(authorized)&&authorized.bytes()==quote&&failed.allocated_bytes()==0U,"Failed allocation consumed upstream credit");

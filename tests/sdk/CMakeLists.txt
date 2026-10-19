@@ -382,3 +382,13 @@ endif()
 add_test(NAME terra_sdk_frame_lod_elevation COMMAND "$<TARGET_FILE:terra_sdk_frame_lod_elevation>")
 add_dependencies(terra_sdk_frame_tests terra_sdk_frame_lod_elevation)
 add_dependencies(terra_sdk_frame_tests terra_sdk_terrain_reference)
+
+add_executable(terra_sdk_frame_surface_projection terra_frame_surface_projection.cpp observed_allocations.cpp)
+target_link_libraries(terra_sdk_frame_surface_projection PRIVATE Terra::frame)
+target_compile_features(terra_sdk_frame_surface_projection PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_frame_surface_projection PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_frame_surface_projection COMMAND "$<TARGET_FILE:terra_sdk_frame_surface_projection>"
+    "${CMAKE_SOURCE_DIR}/testdata/miniprogram/golden/surface_projection_v1.bin")
+add_dependencies(terra_sdk_frame_tests terra_sdk_frame_surface_projection)

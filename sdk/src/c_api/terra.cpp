@@ -1,4 +1,5 @@
 #include <terra/c_api/terra.h>
+#include "mesh_source.hpp"
 
 #include <terra/codec/cbdam_height.hpp>
 #include <terra/codec/cbdam_hierarchy.hpp>
@@ -3964,3 +3965,36 @@ void* terra_alloc(std::size_t size) { return std::malloc(size); }
 void terra_free(void* memory) { std::free(memory); }
 
 }  // extern "C"
+
+namespace terra {
+namespace c_api_detail {
+bool borrow_surface_source(const terra_context* context, std::uint32_t plan_id,
+    std::uint32_t resource_id, frame::surface_source& output) {
+  if (!context || !context->manifest_loaded || !resource_id) return false;
+  std::shared_ptr<terra_mesh_resource> resource;
+  std::shared_ptr<const frame::height_storage::block> heights;
+  if (plan_id) {
+    if (!context->prepared_mesh || context->prepared_mesh->description.plan_id != plan_id) return false;
+    const auto& plan = *context->prepared_mesh;
+    for (const auto& value : plan.output.frame_surfaces) if (value->id == resource_id) {resource = value; break;}
+    if (!resource) return false;
+    const auto found = plan.height_inputs.find(to_key(resource->mesh.patch));
+    if (found != plan.height_inputs.end()) heights = found->second;
+  } else {
+    const auto found = context->mesh_registry.find(resource_id);
+    if (found == context->mesh_registry.end()) return false;
+    resource = found->second.lock();
+    if (!resource || resource->mesh.positions_xyz.empty()) return false;
+  }
+  const auto& m = context->manifest;
+  frame::surface_source_parameters parameters;
+  parameters.dimension = m.patch_dimension; parameters.height_scale = m.height_scale_factor;
+  parameters.radius = m.radius; parameters.cylindrical = m.transform == TERRA_TRANSFORM_CYLINDRICAL;
+  parameters.bounds = core::bounds2d({{m.minimum_u,m.minimum_v}},{{m.maximum_u,m.maximum_v}});
+  frame::surface_source source(std::shared_ptr<const frame::patch_surface_mesh>(resource,&resource->mesh),
+      resource->texture_uv, heights, parameters);
+  if (!source.valid()) return false;
+  output = std::move(source); return true;
+}
+} // namespace c_api_detail
+} // namespace terra

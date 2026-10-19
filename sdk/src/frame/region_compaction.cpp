@@ -136,8 +136,8 @@ struct region_compaction_work::state {
     width=1U,left=0U,a=0U,b=0U,out=0U,middle=0U,merge_end=0U;
 
   state(std::uint32_t total,std::uint32_t projected):memory(this,sizeof(state),total,projected){mask=memory.slots-1U;}
-  const imagery_region& at(const input_type& input,std::uint32_t value)const{return input[memory.source[value]].value;}
-  const core::vector2d& point(const input_type& input,std::uint32_t code)const{return at(input,code/3U).triangle[code%3U];}
+  const imagery_region& at(const measurement_region_view& input,std::uint32_t value)const{return input[memory.source[value]].value;}
+  const core::vector2d& point(const measurement_region_view& input,std::uint32_t code)const{return at(input,code/3U).triangle[code%3U];}
   void emit_source(std::uint32_t source) {
     if(outputs>=memory.output_capacity){current=phase::error;return;}
     store(memory.output+outputs++,descriptor{source,{0U,0U,0U},0.0});
@@ -153,12 +153,12 @@ struct region_compaction_work::state {
     start_merge();current=count>1U?phase::sort:next;
   }
   void start_merge(){a=left;b=middle=std::min(sort_count,left+width);out=left;merge_end=std::min(sort_count,left+width*2U);}
-  double ordering(const input_type& input,std::uint32_t x,std::uint32_t y)const {
+  double ordering(const measurement_region_view& input,std::uint32_t x,std::uint32_t y)const {
     if(compare!=comparison::points){const auto axis=compare==comparison::u?3U:4U;return memory.moments[x*5U+axis]-memory.moments[y*5U+axis];}
     const auto& p=point(input,x);const auto& q=point(input,y);const double dx=p[0]-q[0];
     return dx==0.0||std::isnan(dx)?p[1]-q[1]:dx;
   }
-  void one(const input_type& input) {
+  void one(const measurement_region_view& input) {
     switch(current) {
     case phase::initialize:
       if(index<memory.slots){store(memory.generation+index++,0U);return;}
@@ -296,10 +296,10 @@ struct region_compaction_work::state {
   }
 };
 
-region_compaction_work::region_compaction_work(std::shared_ptr<const input_type> input,core::payload_budget budget)
+region_compaction_work::region_compaction_work(measurement_region_view input,core::payload_budget budget)
     :input_(std::move(input)),budget_(std::move(budget)) {
-  if(!input_||input_->size()>maximum_regions)status_=region_compaction_status::invalid_input;
-  else input_count_=input_->size();
+  if(!input_.valid()||input_.size()>maximum_regions)status_=region_compaction_status::invalid_input;
+  else input_count_=input_.size();
 }
 region_compaction_work::~region_compaction_work(){cancel();}
 void region_compaction_work::state_deleter::operator()(state* p)const{if(p){p->~state();::operator delete(p);}}
@@ -314,17 +314,16 @@ region_compaction_progress region_compaction_work::progress(std::size_t operatio
   return p;
 }
 region_compaction_progress region_compaction_work::step(std::size_t maximum_operations,double milliseconds) {
-  if(input_&&input_->size()!=input_count_)status_=region_compaction_status::invalid_input;
   if(!std::isfinite(milliseconds)||milliseconds<0.0)return progress(0U);
   if(!maximum_operations||(status_!=region_compaction_status::validating&&status_!=region_compaction_status::running))return progress(0U);
   const double started=milliseconds>0.0?monotonic_milliseconds():0.0;std::size_t operations=0U;
   while(operations<maximum_operations) {
     if(status_==region_compaction_status::validating) {
       if(validated_==input_count_){status_=projective_count_?region_compaction_status::waiting_for_capacity:region_compaction_status::complete;break;}
-      if(!valid((*input_)[validated_])){status_=region_compaction_status::invalid_input;++operations;break;}
-      if((*input_)[validated_++].flags&1U)++projective_count_;
+      if(!valid((input_)[validated_])){status_=region_compaction_status::invalid_input;++operations;break;}
+      if((input_)[validated_++].flags&1U)++projective_count_;
     }else if(status_==region_compaction_status::running) {
-      state_->one(*input_);
+      state_->one(input_);
       if(state_->current==state::phase::done)status_=region_compaction_status::complete;
       if(state_->current==state::phase::error)status_=region_compaction_status::internal_error;
     }else break;
@@ -335,14 +334,12 @@ region_compaction_progress region_compaction_work::step(std::size_t maximum_oper
 }
 bool region_compaction_work::admit() {
   if(status_!=region_compaction_status::waiting_for_capacity)return false;
-  if(input_->size()!=input_count_){status_=region_compaction_status::invalid_input;return false;}
   core::payload_budget::credit authorized;
   if(!budget_.reserve(work_bytes(input_count_,projective_count_),authorized))return false;
   return admit(authorized);
 }
 bool region_compaction_work::admit(core::payload_budget::credit& authorized) {
   if(status_!=region_compaction_status::waiting_for_capacity)return false;
-  if(input_->size()!=input_count_){status_=region_compaction_status::invalid_input;return false;}
   const auto bytes=work_bytes(input_count_,projective_count_);
   if(!authorized.is_work_credit()||!authorized.belongs_to(budget_)||authorized.bytes()!=bytes)return false;
   void* allocation=::operator new(bytes,std::nothrow);
@@ -354,15 +351,15 @@ bool region_compaction_work::admit(core::payload_budget::credit& authorized) {
 std::size_t region_compaction_work::allocated_bytes()const{return credit_.bytes();}
 bool region_compaction_work::read(std::size_t first,measurement_region* output,std::size_t capacity,std::size_t& count)const {
   count=0U;
-  if(status_!=region_compaction_status::complete||input_->size()!=input_count_||capacity>256U||(capacity&&!output))return false;
+  if(status_!=region_compaction_status::complete||capacity>256U||(capacity&&!output))return false;
   const auto size=state_?std::size_t(state_->outputs):input_count_;
   if(first>size)return false;
   count=std::min(capacity,size-first);
   for(std::size_t i=0U;i<count;++i) {
-    if(!state_){output[i]=(*input_)[first+i];continue;}
+    if(!state_){output[i]=(input_)[first+i];continue;}
     const auto& d=state_->memory.output[first+i];
-    if(d.source!=none){output[i]=(*input_)[d.source];continue;}
-    const auto& a=state_->point(*input_,d.points[0]);const auto& b=state_->point(*input_,d.points[1]);const auto& c=state_->point(*input_,d.points[2]);
+    if(d.source!=none){output[i]=(input_)[d.source];continue;}
+    const auto& a=state_->point(input_,d.points[0]);const auto& b=state_->point(input_,d.points[1]);const auto& c=state_->point(input_,d.points[2]);
     auto& r=output[i];r=measurement_region();r.flags=3U;
     r.value.uv.minimum={{minimum(minimum(a[0],b[0]),c[0]),minimum(minimum(a[1],b[1]),c[1])}};
     r.value.uv.maximum={{maximum(maximum(a[0],b[0]),c[0]),maximum(maximum(a[1],b[1]),c[1])}};
@@ -372,7 +369,7 @@ bool region_compaction_work::read(std::size_t first,measurement_region* output,s
   return true;
 }
 void region_compaction_work::cancel() {
-  status_=region_compaction_status::cancelled;state_.reset();credit_.clear();input_.reset();
+  status_=region_compaction_status::cancelled;state_.reset();credit_.clear();input_=measurement_region_view();
 }
 
 } // namespace frame

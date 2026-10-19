@@ -110,6 +110,20 @@ set +e
         testdata/miniprogram/golden/region_compaction_v1.bin
     '
 
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" bash -lc '
+      set -euo pipefail
+      node tests/js/generate_surface_projection_golden.js testdata/miniprogram/golden/surface_projection_v1.bin --check
+      emcmake cmake -S tests/wasm/surface_projection \
+        -B viewer_verify_output/native_surface_projection_contract/build -DCMAKE_BUILD_TYPE=Release
+      cmake --build viewer_verify_output/native_surface_projection_contract/build \
+        --parallel "'"${BUILD_JOBS}"'"
+      node tests/wasm/surface_projection_contract.js \
+        viewer_verify_output/native_surface_projection_contract/build/surface_projection_contract.wasm \
+        testdata/miniprogram/golden/surface_projection_v1.bin \
+        viewer_verify_output/native_surface_projection_contract/report.json
+    '
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \

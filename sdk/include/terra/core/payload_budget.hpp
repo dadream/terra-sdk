@@ -36,6 +36,9 @@ class payload_budget {
   explicit payload_budget(std::size_t maximum_bytes);
   credit resident_credit() const;
   bool reserve(std::size_t bytes, credit& output);
+  // Transfer part of one authorized work grant without refunding/re-reserving.
+  // Refusal leaves both credits unchanged. No allocation or counter change.
+  bool split_work(credit& source, std::size_t bytes, credit& output);
   void adopt(credit& source, credit& destination, std::size_t bytes);
   std::size_t resident_bytes() const;
   std::size_t work_bytes() const;

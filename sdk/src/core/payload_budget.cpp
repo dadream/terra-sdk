@@ -44,6 +44,14 @@ bool payload_budget::reserve(std::size_t value, credit& output) {
   state_->work += value; state_->peak = std::max(state_->peak, occupied + value);
   return true;
 }
+bool payload_budget::split_work(credit& source, std::size_t bytes, credit& output) {
+  if (!source.is_work_credit() || !source.belongs_to(*this) ||
+      output.attached() || bytes > source.bytes_) return false;
+  output.owner_ = source.owner_; output.bytes_ = bytes; output.resident_ = false;
+  source.bytes_ -= bytes;
+  if (!source.bytes_) source.owner_.reset();
+  return true;
+}
 void payload_budget::adopt(credit& source, credit& destination, std::size_t value) {
   assert(source.belongs_to(*this) && !source.resident_ && source.bytes_ >= value);
   assert(destination.belongs_to(*this) && destination.resident_);

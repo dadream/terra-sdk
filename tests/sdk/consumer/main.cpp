@@ -11,6 +11,7 @@
 #include <terra/frame/height_demand.hpp>
 #include <terra/frame/height_session.hpp>
 #include <terra/frame/region_compaction.hpp>
+#include <terra/frame/surface_projection.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -85,13 +86,14 @@ int main() {
          session.state() == terra::frame::height_session_state::working) session.step(32U);
   const bool session_matches = session.state() == terra::frame::height_session_state::waiting &&
       !session.requests().empty() && session.payload_bytes() == 0U;
-  auto measurement=std::make_shared<terra::frame::region_compaction_work::input_type>();
-  terra::frame::region_compaction_work compact(measurement,terra::core::payload_budget(1024U));
+  terra::frame::region_compaction_work compact({},terra::core::payload_budget(1024U));
+  terra::frame::surface_projection_work projection({}, {}, {},terra::core::payload_budget(1024U));
+  const bool projection_matches=projection.step(0U).status==terra::frame::surface_projection_status::invalid_input;
   const bool compaction_matches=compact.step(16U).status==terra::frame::region_compaction_status::complete&&compact.allocated_bytes()==0U;
   return transform_matches && topology_matches && metadata_matches &&
                  texture_selection_matches && camera_matches && codec_matches &&
                  lod_matches && packet_matches && mesh_matches &&
-                 c_api_matches && demand_matches && session_matches && compaction_matches
+                 c_api_matches && demand_matches && session_matches && compaction_matches && projection_matches
              ? 0
              : 1;
 }

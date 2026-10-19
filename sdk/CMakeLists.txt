@@ -57,6 +57,9 @@ add_library(terra_frame STATIC
     src/frame/camera.cpp
     src/frame/imagery.cpp
     src/frame/region_compaction.cpp
+    src/frame/triangle_projection.cpp
+    src/frame/surface_source.cpp
+    src/frame/surface_projection.cpp
     src/frame/frame_packet.cpp
     src/frame/lod.cpp
     src/frame/mesh.cpp
@@ -70,6 +73,9 @@ add_library(terra_frame STATIC
     include/terra/frame/camera.hpp
     include/terra/frame/imagery.hpp
     include/terra/frame/region_compaction.hpp
+    include/terra/frame/triangle_projection.hpp
+    include/terra/frame/surface_source.hpp
+    include/terra/frame/surface_projection.hpp
     include/terra/frame/frame_packet.hpp
     include/terra/frame/lod.hpp
     include/terra/frame/mesh.hpp
@@ -100,6 +106,7 @@ endif()
 
 add_library(terra_c_api STATIC
     src/c_api/terra.cpp
+    src/c_api/mesh_source.hpp
     include/terra/c_api/terra.h)
 add_library(Terra::c_api ALIAS terra_c_api)
 

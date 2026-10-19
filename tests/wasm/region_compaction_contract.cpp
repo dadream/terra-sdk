@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <vector>
 
 namespace {
 using terra::frame::measurement_region;
@@ -11,12 +12,12 @@ struct wire_row {std::uint32_t flags,domain;double values[21];};
 static_assert(sizeof(wire_row)==176U,"Unexpected test wire layout");
 std::uint32_t handles=0U;
 struct fixture {
-  std::shared_ptr<region_compaction_work::input_type> input;
+  std::shared_ptr<std::vector<measurement_region>> input;
   terra::core::payload_budget budget;
   terra::core::payload_budget::credit blocker;
   region_compaction_work work;
   fixture(const unsigned char* rows,std::uint32_t count,std::uint32_t limit,std::uint32_t blocked)
-      :input(std::make_shared<region_compaction_work::input_type>(count)),budget(limit),work(input,budget) {
+      :input(std::make_shared<std::vector<measurement_region>>(count)),budget(limit),work({input,input->data(),input->size()},budget) {
     for(std::uint32_t i=0U;i<count;++i) {
       wire_row wire;std::memcpy(&wire,rows+i*sizeof(wire),sizeof(wire));
       auto& row=(*input)[i];auto& r=row.value;row.flags=wire.flags;row.domain=wire.domain;const auto* v=wire.values;
