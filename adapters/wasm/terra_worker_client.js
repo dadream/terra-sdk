@@ -72,6 +72,9 @@ class TerrainWorkerClient {
 
   receive(message) {
     if (this.destroyed) return
+    // A failed native owner cannot provide a trustworthy zero-byte receipt.
+    // Terminate the complete Worker and wait for its real termination instead.
+    if(message.type==='fatal') {this.crash(new Error(message.error||'Terrain Worker native owner failed'));return}
     // Ownership reports remain authoritative after RPC cancellation. Idle
     // cancellation can also end the last native loan without another request.
     if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision ||
@@ -446,14 +449,26 @@ class TerrainWorkerClient {
     if (this.recordBudget) this.recordBudget.retire()
     if (this.heightBudget) this.heightBudget.retire()
     if (this.imageryInputBudget) this.imageryInputBudget.retire()
-    const terminated = this.worker.terminate()
-    const completed = () => { this.nativeImageryBytes = this.nativeImageryInputBytes = this.nativeImageryReferenceBytes = this.nativeImageryOutputBytes = 0; this.closeNativeBudget(); this.fail(error) }
+    let terminated
+    try {terminated=this.worker.terminate()}
+    catch(failure){this.fail(error);this.termination=Promise.reject(failure)}
+    const completed = () => {
+      this.nativeImageryBytes = this.nativeImageryInputBytes = this.nativeImageryReferenceBytes = this.nativeImageryOutputBytes = 0
+      try {this.closeNativeBudget()}finally{this.fail(error)}
+    }
     // Browser termination is synchronous; Node/platform adapters can return
     // an explicit termination receipt. Rejected RPCs do not refund producers.
-    if (terminated && typeof terminated.then === 'function') {
-      this.termination = terminated.then(completed)
-      this.termination.catch(error => { if (this.options.onError) this.options.onError(error) })
-    } else completed()
+    if(!this.termination) {
+      if (terminated && typeof terminated.then === 'function')
+        this.termination = terminated.then(completed,failure=>{this.fail(error);throw failure})
+      else completed()
+    }
+    if(this.termination)this.termination.catch(failure=>{
+      // A failed receipt rejects callers but retains producer credit. An app's
+      // reporting callback must not introduce another unhandled rejection.
+      try {if(this.options.onError)this.options.onError(failure)}
+      catch(reportError){this.terminationReportError=reportError}
+    })
     return this.termination
   }
 

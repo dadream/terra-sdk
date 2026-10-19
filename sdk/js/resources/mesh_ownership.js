@@ -1,5 +1,6 @@
 // Each physical allocation has one lease. Dependencies keep their own lease;
 // retiring a producer cannot refund data still borrowed by frames or GPU work.
+const {Cleanup,cleanupAfterError}=require('../runtime/cleanup')
 function ownPayload(resource, lease, bytes, dispose = () => {}) {
   if (!lease || lease.bytes !== bytes) {
     if (lease) lease.release()
@@ -55,8 +56,14 @@ function holdMeshes(resources) {
     for (const resource of resources) {
       if (resource && resource.ownership) releases.push(resource.ownership.hold())
     }
-  } catch (error) { releases.forEach(release => release()); throw error }
-  const release = () => { releases.splice(0).forEach(done => done()) }
+  } catch (error) {cleanupAfterError(error,()=>{
+    const cleanup=new Cleanup()
+    releases.forEach(release=>cleanup.run(release));cleanup.finish()
+  })}
+  const release = () => {
+    const cleanup=new Cleanup()
+    releases.splice(0).forEach(done=>cleanup.run(done));cleanup.finish()
+  }
   release.ownedBy = owner => releases.forEach(done => done.ownedBy(owner))
   return release
 }
@@ -66,9 +73,13 @@ function ownMeshWork(work, resources) {
   return {
     next() {
       try { const result = work.next(); if (result.done) release(); return result }
-      catch (error) { release(); throw error }
+      catch (error) {cleanupAfterError(error,release)}
     },
-    return() { try { return work.return() } finally { release() } }
+    return() {
+      const cleanup=new Cleanup()
+      const result=cleanup.run(()=>work.return())
+      cleanup.run(release);cleanup.finish();return result
+    }
   }
 }
 

@@ -13,6 +13,7 @@ const {createMeshTransferTask} = require('./mesh_transfer_preparation')
 const { WorkerTurn } = require('./worker_turn')
 const {createPreparedPartitionBatch} = require('./prepared_partitions')
 const {residentPartitionPlan} = require('./resident_partition_plan')
+const {Cleanup} = require('../../sdk/js/runtime/cleanup')
 
 function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-partition-plan', 'partition-group-plan'].includes(type) }
 
@@ -311,15 +312,19 @@ class TerrainWorkerHost extends ImageryPreparation {
       return this.abi[message.method](...message.args)
     }
     if (message.type === 'destroy') {
-      this.abi.discardTerrainWork(); this.pendingTerrain = null
-      this.discardPendingMesh()
-      this.clearPartitions()
-      this.terrainEpoch.clear()
-      this.frames.clear()
-      this.clearPlanning()
-      this.measurementHistory.clear()
-      this.abi.destroy()
       this.destroyed = true
+      this.pendingTerrain = null
+      const cleanup=new Cleanup()
+      cleanup.run(()=>this.abi.discardTerrainWork())
+      cleanup.run(()=>this.discardPendingMesh())
+      cleanup.run(()=>this.clearPartitions())
+      cleanup.run(()=>this.terrainEpoch.clear())
+      cleanup.run(()=>this.frames.clear())
+      cleanup.run(()=>this.clearPlanning())
+      cleanup.run(()=>this.measurementHistory.clear())
+      if(this.compactionScratch)cleanup.run(()=>this.compactionScratch.destroy())
+      cleanup.run(()=>this.abi.destroy())
+      cleanup.finish()
       return true
     }
     throw new Error('Unsupported terrain Worker message')
@@ -327,24 +332,31 @@ class TerrainWorkerHost extends ImageryPreparation {
 
   cancelPartition(id) {
     const job = this.partitionJobs.get(id)
-    if (job) { job.cancel(); job.releaseMeshes() }
     this.partitionJobs.delete(id)
+    if (job) {
+      const cleanup=new Cleanup()
+      cleanup.run(()=>job.cancel());cleanup.run(()=>job.releaseMeshes());cleanup.finish()
+    }
   }
 
   clearPartitions() {
-    for (const id of this.partitionJobs.keys()) this.cancelPartition(id)
+    const cleanup=new Cleanup()
+    for (const id of Array.from(this.partitionJobs.keys())) cleanup.run(()=>this.cancelPartition(id))
+    cleanup.finish()
   }
 
   discardPendingMesh() {
     const pending = this.pendingMesh
     this.pendingMesh = null
-    if (pending && pending.productionTask) pending.productionTask.cancel()
-    if (pending && pending.transferTask) pending.transferTask.cancel()
+    const cleanup=new Cleanup()
+    if (pending && pending.productionTask) cleanup.run(()=>pending.productionTask.cancel())
+    if (pending && pending.transferTask) cleanup.run(()=>pending.transferTask.cancel())
     if (pending && pending.prepared) {
-      this.discardImageryCandidate(pending.planId)
-      pending.prepared.release()
+      cleanup.run(()=>this.discardImageryCandidate(pending.planId))
+      cleanup.run(()=>pending.prepared.release())
     }
-    if (pending) this.abi.discardMeshPlan(pending.result.nativePlan)
+    if (pending) cleanup.run(()=>this.abi.discardMeshPlan(pending.result.nativePlan))
+    cleanup.finish()
   }
 
   discardFailedStep() {
@@ -386,6 +398,15 @@ function install(scope, options) {
   const imageryInputBytes = () => host.abi && !host.destroyed ? host.abi.imageryInputPayloadBytes() : 0
   const recordBytes = () => host.abi && !host.destroyed ? host.abi.recordPayloadBytes() : 0
   const streams = new Map(), partitions = new Map()
+  let failed=false
+  const fatal=error=>{
+    if(failed)return
+    failed=true
+    work.length=controls.length=0
+    streams.clear();partitions.clear();measurementSender.clear();turn.close()
+    scope.onmessage=()=>{}
+    scope.postMessage({type:'fatal',error:common.redactSensitiveText(error&&error.message||String(error))})
+  }
   const respond = async message => {
     const previousCandidate = host.frames.candidate
     const measurementReset = message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest'
@@ -437,8 +458,12 @@ function install(scope, options) {
       if (progress) work.push(message)
       else { streams.delete(message.id); partitions.delete(message.id) }
     } catch (error) {
-      if (partitionWork(message.type)) host.cancelPartition(message.id)
-      if (['step', 'replacement', 'materialize'].includes(message.type) && !previousCandidate) host.discardFailedStep()
+      if(host.abi&&host.abi.destroyed){fatal(error);return}
+      const cleanup=new Cleanup()
+      cleanup.capture(error)
+      if (partitionWork(message.type)) cleanup.run(()=>host.cancelPartition(message.id))
+      if (['step', 'replacement', 'materialize'].includes(message.type) && !previousCandidate) cleanup.run(()=>host.discardFailedStep())
+      if(host.abi&&host.abi.destroyed){fatal(error);return}
       streams.delete(message.id)
       partitions.delete(message.id)
       scope.postMessage(error.superseded
@@ -488,6 +513,7 @@ function install(scope, options) {
     } finally { running = false; turn.close() }
   }
   scope.onmessage = event => {
+    if(failed)return
     const message = event.data
     if (message.type === 'cancel-imagery') {
       if (message.all) {

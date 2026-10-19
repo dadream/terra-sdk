@@ -1,5 +1,17 @@
 # Terra SDK Release Guide
 
+Current source requires C ABI43 and Worker protocol41. Browser and Worker assets
+must be rebuilt together. Worker41 adds a fatal control notification without an
+ownership receipt: after a failed native teardown, the client terminates the
+whole Worker and waits for its termination receipt before refunding producer
+credit. Failed termination rejects pending requests but retains that credit.
+Direct Wasm closes an uncertain ABI and retains credit; it has no independent
+thread termination receipt. Normal capacity refusal and quality targets retain
+their existing behavior. Source and compressed-package gates exercise callback
+failures, real native buffers and actual Worker termination. Current integration
+results and remaining industrial acceptance are in `SDK_PRODUCTIZATION_PLAN.md`;
+the dated entries below retain their historical protocol and test counts.
+
 The 2026-10-17 ABI43/Worker40 integration passes `verify_baseline.sh` (all 19
 steps) and `verify_sdk_release.sh`, with no compiler warnings. The release Web
 report contains 294 passing checks and identifies the actual Intel Vulkan

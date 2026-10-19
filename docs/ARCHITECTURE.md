@@ -1,8 +1,16 @@
 # Terra SDK Architecture
 
-ABI43/Worker40 now share the candidate transaction between Direct-Wasm and
+ABI43/Worker41 now share the candidate transaction between Direct-Wasm and
 Worker execution. Validation status, constrained transition guarantees and
 remaining industrial oblique latency are recorded in `SDK_PRODUCTIZATION_PLAN.md`.
+
+Runtime cleanup drains independent owners before reporting the first failure.
+ABI producer budgets retire before cancellation; independently allocated ABI
+buffers and the native context must both confirm disposal before refund.
+An uncertain native free/delete poisons the ABI and is never retried. Worker41
+uses a fatal control packet without a byte receipt; the client refunds only
+after actual platform termination. A failed termination retains producer credit.
+See `SDK_TEARDOWN_OWNERSHIP.md` for Direct behavior, tests and remaining scope.
 
 ## Shared candidate transaction and local host turns
 

@@ -11,6 +11,7 @@ const {SurfaceMeasurementCache} = require('../../sdk/js/terrain/surface_measurem
 const {refineMeasurements} = require('./measurement_refinement')
 const {parentTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
+const {Cleanup} = require('../../sdk/js/runtime/cleanup')
 
 function exportMeasurements(measured) {
   return Array.from(measured, ([resourceId, m]) => ({resourceId,
@@ -583,9 +584,11 @@ class ImageryPreparation {
   }
 
   clearImageryJob() {
-    if (this.imageryJob) this.imageryJob.releaseMeshes()
+    const cleanup=new Cleanup(),job=this.imageryJob
     this.imageryJob = null
-    if (this.compactionScratch) this.compactionScratch.close()
+    if(job)cleanup.run(()=>job.releaseMeshes())
+    if (this.compactionScratch) cleanup.run(()=>this.compactionScratch.close())
+    cleanup.finish()
   }
 
   cancelImageryInputGrant(id) {
@@ -597,28 +600,36 @@ class ImageryPreparation {
   }
 
   clearImageryCut() {
-    if (this.imageryTask) this.imageryTask.task.cancel()
+    const cleanup=new Cleanup(),task=this.imageryTask,fit=this.partitionFit
     this.imageryTask = null
     this.imageryInputWorkspace = this.imageryReferenceWorkspace = this.imageryOutputWorkspace = null
-    if (this.partitionFit) this.partitionFit.work.return()
     this.partitionFit = null
-    this.partitionFitCache.clear()
     this.planSequence = null
     this.planningSignature = null
     this.lastImageryPlan = null
     this.lastMeasurements = null
+    if(task)cleanup.run(()=>task.task.cancel())
+    if(fit)cleanup.run(()=>fit.work.return())
+    cleanup.run(()=>this.partitionFitCache.clear())
+    cleanup.finish()
   }
 
   clearPlanning() {
-    this.clearImageryJob()
-    this.clearImageryCut()
-    if (this.measurementJob && this.measurementJob.work) this.measurementJob.work.return()
-    if (this.measurementJob && this.measurementJob.boundsWork) this.measurementJob.boundsWork.return()
+    if(this.clearingPlanning)return
+    this.clearingPlanning=true
+    const cleanup=new Cleanup(),measurement=this.measurementJob
     this.measurementJob = null
     this.imagerySourceDraws = null
     this.imageryMeasurements = null
     this.measurementSignature = null
-    this.publishedMeasurements.clear()
+    try {
+      cleanup.run(()=>this.clearImageryJob())
+      cleanup.run(()=>this.clearImageryCut())
+      if(measurement&&measurement.work)cleanup.run(()=>measurement.work.return())
+      if(measurement&&measurement.boundsWork)cleanup.run(()=>measurement.boundsWork.return())
+      cleanup.run(()=>this.publishedMeasurements.clear())
+      cleanup.finish()
+    }finally{this.clearingPlanning=false}
   }
 }
 

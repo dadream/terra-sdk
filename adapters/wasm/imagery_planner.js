@@ -4,12 +4,14 @@ const {CooperativeTask, TASK_WAIT} = require('../../sdk/js/runtime/cooperative_t
 const {textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const wasmLoader = require('./terra_wasm')
 const {requireStatus} = require('./abi_status')
+const {Cleanup} = require('../../sdk/js/runtime/cleanup')
 
 // One owner for a persistent native tree, its source mapping and input snapshot.
 // Distinct owners can interleave steps; a newer task cancels only this owner's
 // previous packing/continuation. No terrain or image payload is duplicated here.
 class ImageryPlanner {
   constructor(abi) {
+    invariant(abi.context&&!abi.destroyed,'Imagery planner is closed')
     this.abi = abi
     this.tasks = new Set()
     this.closed = false
@@ -37,14 +39,18 @@ class ImageryPlanner {
     }
   }
 
-  cancelTasks() { for (const task of Array.from(this.tasks)) task.cancel() }
+  cancelTasks() {
+    const cleanup=new Cleanup(),tasks=Array.from(this.tasks)
+    this.tasks.clear()
+    for(const task of tasks)cleanup.run(()=>task.cancel())
+    cleanup.finish()
+  }
 
   invalidate() {
     if (this.closed) return
     this.closed = true
-    this.cancelTasks()
-    this.input = this.adapter = this.output = null
-    this.abi.imageryPlanners.delete(this)
+    try {this.cancelTasks()}
+    finally {this.input = this.adapter = this.output = null;this.abi.imageryPlanners.delete(this)}
   }
 
   destroy() {
@@ -123,9 +129,7 @@ class ImageryPlanner {
     let staged = false
     const alloc = bytes => {
       if (!bytes) return 0
-      const pointer = this.abi.alloc(bytes); pointers.push({pointer, bytes})
-      this.abi.imageryPackingBytes = (this.abi.imageryPackingBytes || 0) + bytes
-      this.abi.observeImageryInput()
+      const pointer = this.abi.alloc(bytes,'imagery-input'); pointers.push({pointer, bytes})
       return pointer
     }
     try {
@@ -206,7 +210,7 @@ class ImageryPlanner {
       if (staged && !this.closed && this.abi.context)
         this.abi.module.call('terra_cancel_imagery_input', this.abi.context, this.id)
       for (const {pointer, bytes} of pointers) {
-        this.abi.free(pointer); this.abi.imageryPackingBytes -= bytes
+        this.abi.free(pointer)
       }
       this.abi.observeImageryInput()
       credit.release()
@@ -310,9 +314,7 @@ class ImageryPlanner {
         if (drawCount) {
           bytes = 8 + Math.min(drawCount, 256) * 32
           credit = yield* this.outputCredit(bytes, value)
-          rangePointer = this.abi.alloc(bytes)
-          this.abi.imageryOutputPackingBytes = (this.abi.imageryOutputPackingBytes || 0) + bytes
-          this.abi.observeImageryInput()
+          rangePointer = this.abi.alloc(bytes,'imagery-output')
         }
         const result = []
         const selectedLevels = []
@@ -381,7 +383,7 @@ class ImageryPlanner {
     } finally {
       this.abi.free(qualityPointer)
       if (rangePointer) {
-        this.abi.free(rangePointer); this.abi.imageryOutputPackingBytes -= bytes
+        this.abi.free(rangePointer)
       }
       this.abi.observeImageryInput(); if (credit) credit.release()
     }

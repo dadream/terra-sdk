@@ -4,6 +4,7 @@
 // End the slice immediately so the scheduler can return a quote or await a
 // receipt; another iterator step in this same turn cannot satisfy it.
 const TASK_WAIT = Symbol('task dependency')
+const {Cleanup,cleanupAfterError}=require('./cleanup')
 
 class CooperativeTask {
   constructor(iterator, maximumSteps = 8) {
@@ -30,7 +31,7 @@ class CooperativeTask {
         this.iterator = null
       }
       return {done: this.done, value: this.value}
-    } catch (error) { this.cancel(); throw error }
+    } catch (error) {cleanupAfterError(error,()=>this.cancel())}
   }
 
   cancel() {
@@ -42,6 +43,7 @@ class CooperativeTask {
   }
 
   async run(yieldWork) {
+    const cleanup=new Cleanup()
     try {
       for (;;) {
         const result = this.step()
@@ -49,7 +51,8 @@ class CooperativeTask {
         if (yieldWork) await yieldWork()
         else await new Promise(resolve => setTimeout(resolve, 0))
       }
-    } finally { if (!this.done) this.cancel() }
+    } catch(error){cleanup.capture(error)}
+    finally {if(!this.done)cleanup.run(()=>this.cancel());cleanup.finish()}
   }
 }
 

@@ -22,6 +22,8 @@
 - `SDK_PRODUCTIZATION_PLAN.md`: current architecture upgrade for flight,
   hiking and roaming, desktop comparison, ownership/module boundaries and
   P0–P4 acceptance; the original lightweight V1 plan is retained as history.
+- `SDK_TEARDOWN_OWNERSHIP.md`: exception-safe disposal, independent ABI buffers,
+  uncertain native receipts and Worker termination before producer refunds.
 - `miniprogram/WASM_SDK_V1.md`: C ABI, Emscripten package, memory, and parity contract.
 - `miniprogram/SDK_PRODUCT_API.md`: TerraViewer V1 API, lifecycle, POI,
   route, surface status, interaction, and application UI boundary.

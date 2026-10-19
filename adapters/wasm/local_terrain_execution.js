@@ -4,6 +4,7 @@ const {ImageryPreparation} = require('./imagery_preparation')
 const {produceMeshCandidate} = require('./mesh_candidate_production')
 const {createMeshTransferTask} = require('./mesh_transfer_preparation')
 const {CooperativeTurn} = require('../../sdk/js/runtime/cooperative_turn')
+const {Cleanup}=require('../../sdk/js/runtime/cleanup')
 
 // In-process Wasm execution, including Mini Program environments without
 // Worker/MessageChannel. Uses the same candidate transaction as the Worker.
@@ -174,15 +175,19 @@ class LocalTerrainExecution {
   }
 
   destroy() {
+    const cleanup=new Cleanup()
     this.destroyed = true
     ++this.cancelRevision
-    this.turn.close()
-    for (const task of this.tasks) task.cancel()
-    this.preparation.clearPlanning()
-    this.preparation.measurementHistory.clear()
-    if (this.preparation.compactionScratch) this.preparation.compactionScratch.destroy()
-    if (this.prepared) this.prepared.release()
+    cleanup.run(()=>this.turn.close())
+    const tasks=Array.from(this.tasks),prepared=this.prepared
+    this.tasks.clear()
     this.prepared = null
+    for (const task of tasks) cleanup.run(()=>task.cancel())
+    cleanup.run(()=>this.preparation.clearPlanning())
+    cleanup.run(()=>this.preparation.measurementHistory.clear())
+    if (this.preparation.compactionScratch) cleanup.run(()=>this.preparation.compactionScratch.destroy())
+    if(prepared)cleanup.run(()=>prepared.release())
+    cleanup.finish()
   }
 }
 

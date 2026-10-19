@@ -11,6 +11,7 @@ const {createPreparedSurfaceTask} = require('./prepared_surface')
 const {ImageryPlanner} = require('./imagery_planner')
 const {statusError, requireStatus} = require('./abi_status')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
+const {Cleanup,cleanupAfterError} = require('../../sdk/js/runtime/cleanup')
 const BOUNDARY = {
   bytes: 'terra_mesh_replacement_work_bytes', begin: 'terra_begin_mesh_replacement',
   step: 'terra_step_mesh_replacement', get: 'terra_get_mesh_replacement', end: 'terra_end_mesh_replacement'
@@ -86,6 +87,7 @@ class TerraAbi {
     this.imageryReferenceRevision = 0
     this.imageryPlanners = new Set()
     this.imageryScratchOwners = new Set()
+    this.nativeAllocations = new Map()
     invariant(module && module.exports, 'Terra Wasm module is required')
     this.module = module
     this.exports = module.exports
@@ -125,8 +127,30 @@ class TerraAbi {
     return layout
   }
 
-  alloc(size) {
-    return this.module.alloc(size)
+  assertLiveOwner() {
+    if(this.destroyed)
+      throw Object.assign(new Error('Terra ABI is destroyed'),{name:'AbortError'})
+  }
+
+  failNative(error) {
+    if(this.destroying)throw error
+    cleanupAfterError(error,()=>this.destroy())
+  }
+
+  alloc(size,channel) {
+    this.assertLiveOwner()
+    invariant(Number.isInteger(size)&&size>0&&size<0x100000000,'Invalid Terra allocation size')
+    let pointer
+    try {pointer=this.module.alloc(size)}catch(error) {
+      if(error&&error.status===9)throw error
+      this.allocationFailed=true;this.allocationFailure=error
+      this.failNative(error)
+    }
+    this.nativeAllocations.set(pointer,{bytes:size,channel})
+    if(channel==='imagery-input')this.imageryPackingBytes=(this.imageryPackingBytes||0)+size
+    if(channel==='imagery-output')this.imageryOutputPackingBytes=(this.imageryOutputPackingBytes||0)+size
+    if(channel)this.observeImageryInput()
+    return pointer
   }
 
   readImageryLayout() {
@@ -145,8 +169,10 @@ class TerraAbi {
   }
 
   invalidateImageryPlanners() {
-    for (const planner of Array.from(this.imageryPlanners)) planner.invalidate()
+    const cleanup=new Cleanup()
+    for (const planner of Array.from(this.imageryPlanners)) cleanup.run(()=>planner.invalidate())
     this.primaryImagery = null
+    cleanup.finish()
   }
 
   planImagery(draws, measureDraw, options) { return this.getImageryPlanner().plan(draws, measureDraw, options) }
@@ -178,9 +204,14 @@ class TerraAbi {
   }
 
   observeImageryInput() {
-    if (this.imageryInputBudget) this.imageryInputBudget.observe(this.imageryInputPayloadBytes())
-    if (this.imageryReferenceBudget) this.imageryReferenceBudget.observe(this.imageryReferencePayloadBytes())
-    if (this.imageryOutputBudget) this.imageryOutputBudget.observe(this.imageryOutputPayloadBytes())
+    // No new production can start during teardown. Keep its credits until the
+    // context and every independently allocated ABI buffer have been released.
+    if(this.destroying||this.destroyed)return
+    try {
+      if (this.imageryInputBudget) this.imageryInputBudget.observe(this.imageryInputPayloadBytes())
+      if (this.imageryReferenceBudget) this.imageryReferenceBudget.observe(this.imageryReferencePayloadBytes())
+      if (this.imageryOutputBudget) this.imageryOutputBudget.observe(this.imageryOutputPayloadBytes())
+    }catch(error){this.failNative(error)}
   }
 
   imageryOutputPayloadBytes() {
@@ -263,10 +294,26 @@ class TerraAbi {
   }
 
   free(pointer) {
-    this.module.free(pointer)
+    if(!pointer)return
+    const allocation=this.nativeAllocations.get(pointer)
+    if(!allocation) {
+      invariant(this.destroyed,'Terra allocation is not owned by this ABI')
+      return // A cancelled iterator can finish after teardown freed its buffer.
+    }
+    if(allocation.failed)this.failNative(allocation.error)
+    try {this.module.free(pointer)}catch(error) {
+      // The allocator may have freed before throwing. Never attempt this
+      // uncertain pointer twice; a Worker must terminate its whole producer.
+      allocation.failed=true;allocation.error=error
+      this.failNative(error)
+    }
+    this.nativeAllocations.delete(pointer)
+    if(allocation.channel==='imagery-input')this.imageryPackingBytes-=allocation.bytes
+    if(allocation.channel==='imagery-output')this.imageryOutputPackingBytes-=allocation.bytes
   }
 
   setResourceLedger(ledger) {
+    this.assertLiveOwner()
     if (!this.imageryOutputBudget || this.imageryOutputBudget.ledger !== ledger) {
       invariant(!this.imageryOutputBudget || !this.imageryOutputBudget.credits.size,
         'Imagery output ledger cannot change during production')
@@ -401,17 +448,23 @@ class TerraAbi {
   }
 
   nativeCall(name, ...args) {
+    if(!this.destroying)this.assertLiveOwner()
+    let failed=false,original
     try { return this.module.call(name, ...args) }
+    catch(error){failed=true;original=error;throw error}
     finally {
       // nativeCall wraps mesh allocation/ownership mutations. Trimming is a
       // response to pressure, not a reason to repeat an unchanged no-op scan.
       if (!['terra_trim_mesh_cache', 'terra_trim_record_cache', 'terra_trim_height_cache'].includes(name)) ++this.nativeRevision
-      try {
+      if(!this.destroying&&!this.destroyed)try {
         if (this.nativeBudget) this.nativeBudget.observe(this.meshPayloadBytes())
         if (this.recordBudget) this.recordBudget.observe(this.recordPayloadBytes())
         if (this.heightBudget) this.heightBudget.observe(this.heightPayloadBytes())
         this.observeImageryInput()
-      } catch (error) { this.destroy(); throw error }
+      } catch (error) {
+        if(failed)cleanupAfterError(original,()=>this.failNative(error))
+        this.failNative(error)
+      }
     }
   }
 
@@ -1230,19 +1283,36 @@ class TerraAbi {
   }
 
   destroy() {
-    this.invalidateImageryPlanners()
-    for (const owner of Array.from(this.imageryScratchOwners)) owner.destroy()
-    this.activeHeightWork = null
-    if (this.context) {
-      this.module.call('terra_destroy', this.context)
-      this.context = 0
-      if (this.nativeBudget) this.nativeBudget.close()
-      if (this.recordBudget) this.recordBudget.close()
-      if (this.heightBudget) this.heightBudget.close()
-      if (this.imageryInputBudget) this.imageryInputBudget.close()
-      if (this.imageryReferenceBudget) this.imageryReferenceBudget.close()
-      if (this.imageryOutputBudget) this.imageryOutputBudget.close()
-    }
+    if(this.destroying||this.teardownComplete)return
+    this.destroyed=true;this.destroying=true
+    const cleanup=new Cleanup(),budgets=[this.nativeBudget,this.recordBudget,this.heightBudget,
+      this.imageryInputBudget,this.imageryReferenceBudget,this.imageryOutputBudget].filter(Boolean)
+    try {
+      for(const budget of budgets)cleanup.run(()=>budget.retire())
+      cleanup.run(()=>this.invalidateImageryPlanners())
+      for(const owner of Array.from(this.imageryScratchOwners))cleanup.run(()=>owner.destroy())
+      this.activeHeightWork=null
+      for(const pointer of Array.from(this.nativeAllocations.keys()))cleanup.run(()=>this.free(pointer))
+      if(this.context) {
+        try {this.module.call('terra_destroy',this.context)}
+        catch(error){this.nativeTerminationFailed=true;this.nativeTerminationError=error}
+        finally {this.context=0} // Invalidates borrowed views even after a trap.
+      }
+      if(this.nativeTerminationFailed||this.allocationFailed||this.nativeAllocations.size) {
+        // A context delete cannot confirm a separately allocated buffer whose
+        // free trapped. Retain all producer credit until external termination;
+        // repeated destroy must not retry a possibly completed native delete.
+        const failure=this.nativeTerminationFailed?this.nativeTerminationError:
+          this.allocationFailed?this.allocationFailure:this.nativeAllocations.values().next().value.error
+        cleanupAfterError(failure,()=>cleanup.finish())
+      }
+      let budgetsClosed=true
+      for(const budget of budgets)cleanup.run(()=>{
+        try {budget.close()}catch(error){budgetsClosed=false;throw error}
+      })
+      this.teardownComplete=budgetsClosed
+      cleanup.finish()
+    }finally{this.destroying=false}
   }
 }
 

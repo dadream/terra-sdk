@@ -1,18 +1,19 @@
 const {invariant}=require('../../sdk/js/core/terra_globe_common')
+const {Cleanup}=require('../../sdk/js/runtime/cleanup')
 
 // One synchronous producer scratch owner. The input grant/receipt lane covers
 // its exact ArrayBuffer payload as well as native input packing. No buffer is
 // transferred, cached after completion, or lent to two measurement iterators.
 class ImageryScratch {
   constructor(abi,onDestroy) {
-    invariant(abi.context,'Imagery scratch owner is closed')
+    invariant(abi.context&&!abi.destroyed,'Imagery scratch owner is closed')
     this.abi=abi;this.onDestroy=onDestroy
     this.allocations=0;this.peakBytes=0;this.requiredBytes=0
     abi.imageryScratchOwners.add(this)
   }
 
   request(bytes) {
-    invariant(!this.closed&&this.abi.context&&Number.isSafeInteger(bytes)&&bytes>0&&
+    invariant(!this.closed&&!this.abi.destroyed&&this.abi.context&&Number.isSafeInteger(bytes)&&bytes>0&&
       (!this.requiredBytes||this.requiredBytes===bytes),'Invalid imagery scratch request')
     this.requiredBytes=bytes
     if(!this.buffer)return null
@@ -23,7 +24,7 @@ class ImageryScratch {
   }
 
   allocate(workspace) {
-    invariant(!this.closed&&this.abi.context&&this.requiredBytes>0,'Imagery scratch owner is closed')
+    invariant(!this.closed&&!this.abi.destroyed&&this.abi.context&&this.requiredBytes>0,'Imagery scratch owner is closed')
     if(this.buffer)return true
     const credit=workspace?workspace.reserve(this.requiredBytes):this.abi.beginImageryInput(this.requiredBytes)
     if(!credit)return false
@@ -48,8 +49,11 @@ class ImageryScratch {
   destroy() {
     if(this.closed)return
     this.closed=true
-    try {if(this.onDestroy)this.onDestroy()}
-    finally {this.close();this.onDestroy=null;this.abi.imageryScratchOwners.delete(this)}
+    const cleanup=new Cleanup()
+    if(this.onDestroy)cleanup.run(()=>this.onDestroy())
+    cleanup.run(()=>this.close())
+    this.onDestroy=null;this.abi.imageryScratchOwners.delete(this)
+    cleanup.finish()
   }
 }
 module.exports={ImageryScratch}

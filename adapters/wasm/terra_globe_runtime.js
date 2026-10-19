@@ -7,6 +7,7 @@ const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
 const {LocalTerrainExecution} = require('./local_terrain_execution')
+const {Cleanup,cleanupAfterError} = require('../../sdk/js/runtime/cleanup')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
 const {
@@ -391,7 +392,7 @@ class TerraGlobeRuntime {
   static async create(options) {
     const runtime = new TerraGlobeRuntime(options)
     try { await runtime.initialize(); return runtime }
-    catch (error) { runtime.destroy(); throw error }
+    catch (error) {cleanupAfterError(error,()=>runtime.destroy())}
   }
 
   async initialize() {
@@ -2582,36 +2583,27 @@ class TerraGlobeRuntime {
   }
 
   destroy() {
-    clearTimeout(this.imageryContinuationTimer)
-    this.imageryContinuationTimer = null
-    this.cancelAnimation()
-    this.cancelCameraRefresh()
-    this.cancelInteractionRefresh()
-    this.cancelTerrainRefresh()
+    if(this.destroyingRuntime)return
+    this.destroyingRuntime=true
     this.destroyed = true
-    this.walkController.cancel()
-    this.groundDemands.destroy()
-    this.heightQueries.destroy()
-    this.terrainTransport.destroy()
-    this.releaseMeshListener()
-    this.frameClock.destroy()
-    this.scheduler.clear()
-    if (this.terrainInputs) this.terrainInputs.destroy()
-    this.terrainRetryTimers.forEach(timer => clearTimeout(timer))
-    this.terrainRetryTimers.clear()
-    this.recordCache.clear()
-    if (this.localExecution) this.localExecution.destroy()
-    this.meshReceipts.clear()
-    this.meshFrames.clear()
-    this.renderedSurface = null
-    this.terrainEpoch.clear()
-    this.meshRecovery = null
-    if (this.renderer) {
-      this.renderer.destroy()
-    }
-    if (this.abi) {
-      this.abi.destroy()
-    }
+    const cleanup=new Cleanup()
+    try {
+      clearTimeout(this.imageryContinuationTimer);this.imageryContinuationTimer=null
+      for(const action of [()=>this.cancelAnimation(),()=>this.cancelCameraRefresh(),
+        ()=>this.cancelInteractionRefresh(),()=>this.cancelTerrainRefresh(),()=>this.walkController.cancel(),
+        ()=>this.groundDemands.destroy(),()=>this.heightQueries.destroy(),()=>this.terrainTransport.destroy(),
+        ()=>this.releaseMeshListener(),()=>this.frameClock.destroy(),()=>this.scheduler.clear()])cleanup.run(action)
+      if(this.terrainInputs)cleanup.run(()=>this.terrainInputs.destroy())
+      this.terrainRetryTimers.forEach(timer=>clearTimeout(timer));this.terrainRetryTimers.clear()
+      cleanup.run(()=>this.recordCache.clear())
+      if(this.localExecution)cleanup.run(()=>this.localExecution.destroy())
+      cleanup.run(()=>this.meshReceipts.clear());cleanup.run(()=>this.meshFrames.clear())
+      this.renderedSurface=null
+      cleanup.run(()=>this.terrainEpoch.clear());this.meshRecovery=null
+      if(this.renderer)cleanup.run(()=>this.renderer.destroy())
+      if(this.abi)cleanup.run(()=>this.abi.destroy())
+      cleanup.finish()
+    }finally{this.destroyingRuntime=false}
   }
 }
 
@@ -2632,7 +2624,7 @@ class TerraPlanarRuntime extends TerraGlobeRuntime {
   static async create(options) {
     const runtime = new TerraPlanarRuntime(options)
     try { await runtime.initialize(); return runtime }
-    catch (error) { runtime.destroy(); throw error }
+    catch (error) {cleanupAfterError(error,()=>runtime.destroy())}
   }
 
   validateRuntimeManifest(rawManifest) {

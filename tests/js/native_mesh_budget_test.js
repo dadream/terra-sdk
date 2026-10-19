@@ -42,6 +42,7 @@ async function main() {
   direct.nativeRevision = 0
   direct.imageryPlanners = new Set()
   direct.imageryScratchOwners = new Set()
+  direct.nativeAllocations = new Map()
   direct.nativeBudget = new NativeMeshBudget(ledger)
   direct.nativeBudget.begin(ledger.reserve('mesh-native', 10))
   let destroyed = false

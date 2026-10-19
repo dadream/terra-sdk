@@ -1,3 +1,4 @@
+const {WORKER_PROTOCOL}=require('../../adapters/wasm/worker_protocol')
 const partitionSurface = require('../js/reference/partition_surface')
 const assert = require('assert')
 const fs = require('fs')
@@ -39,7 +40,7 @@ async function main() {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
     client.wasmBytes = bytes.slice(0)
-    await client.send({ type: 'initialize', protocol: 'terra.worker.v40', bytes }, [bytes])
+    await client.send({ type: 'initialize', protocol: WORKER_PROTOCOL, bytes }, [bytes])
     assert.strictEqual(bytes.byteLength, 0, 'Initialization must transfer ownership')
     await require('./height_credit_contract')(oracle, manifest, false)
     await require('./height_credit_contract')(client, manifest, true)

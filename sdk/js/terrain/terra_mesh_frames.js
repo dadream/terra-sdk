@@ -1,5 +1,6 @@
 const { invariant } = require('../core/terra_globe_common')
 const {ResourceLedger} = require('../resources/resource_ledger')
+const {Cleanup}=require('../runtime/cleanup')
 const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups, changedReplacementGroups} = require('./surface_replacement')
 const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../resources/mesh_coordinates')
 const {runCreditStage} = require('../resources/stage_credit')
@@ -342,13 +343,15 @@ class MeshFrames {
 
   discard(sequence) {
     if (!this.candidate || this.candidate.frame.sequence !== sequence) return false
-    if (this.candidate.outputs) this.candidate.outputs.release()
+    const cleanup=new Cleanup(),candidate=this.candidate
     this.candidate = null
-    this.prune()
+    if(candidate.outputs)cleanup.run(()=>candidate.outputs.release())
+    cleanup.run(()=>this.prune());cleanup.finish()
     return true
   }
 
   prune() {
+    const cleanup=new Cleanup()
     const keep = new Set()
     ;[this.candidate, this.presented].forEach(frame => {
       if (frame) frame.draws.forEach(draw => keep.add(draw.resourceId))
@@ -356,18 +359,17 @@ class MeshFrames {
     this.resources.forEach((resource, id) => {
       if (!keep.has(id)) {
         this.resources.delete(id)
-        resource.ownership.retire()
+        cleanup.run(()=>resource.ownership.retire())
       }
     })
+    cleanup.finish()
   }
 
   clear() {
-    if (this.productionTask) this.productionTask.cancel()
+    const cleanup=new Cleanup(),production=this.productionTask,replacement=this.replacementTask,
+      frames=[this.candidate,this.presented],resources=Array.from(this.resources.values())
     this.productionTask = null
-    if (this.replacementTask) this.replacementTask.cancel()
     this.replacementTask = null
-    for (const frame of [this.candidate, this.presented]) if (frame && frame.outputs) frame.outputs.release()
-    this.resources.forEach(resource => resource.ownership.retire())
     this.resources.clear()
     // Retired GPU/jobs can still own the old pool. New terrain generations must
     // not acquire a same-numbered UV identity from that source.
@@ -375,6 +377,11 @@ class MeshFrames {
     this.indices = null
     this.candidate = null
     this.presented = null
+    if(production)cleanup.run(()=>production.cancel())
+    if(replacement)cleanup.run(()=>replacement.cancel())
+    for(const frame of frames)if(frame&&frame.outputs)cleanup.run(()=>frame.outputs.release())
+    for(const resource of resources)cleanup.run(()=>resource.ownership.retire())
+    cleanup.finish()
   }
 }
 
