@@ -93,8 +93,8 @@ template<class T, std::size_t Maximum> struct input_allocator : allocator<T> {
     return result;
   }
   void deallocate(T* pointer, std::size_t count) {
-    if (this->owner) { assert(this->owner->inputs >= count * sizeof(T)); this->owner->inputs -= count * sizeof(T); }
     allocator<T>::deallocate(pointer, count);
+    if (this->owner) { assert(this->owner->inputs >= count * sizeof(T)); this->owner->inputs -= count * sizeof(T); }
   }
 };
 
@@ -107,6 +107,13 @@ class charge {
   ~charge() { resize(0U); }
   charge(const charge&) = delete;
   charge& operator=(const charge&) = delete;
+  charge(charge&& other) noexcept :owner_(std::move(other.owner_)),output_(other.output_),input_(other.input_),bytes_(other.bytes_) {
+    other.bytes_=0U;
+  }
+  charge& operator=(charge&& other) noexcept {
+    if(this!=&other){resize(0U);owner_=std::move(other.owner_);output_=other.output_;input_=other.input_;bytes_=other.bytes_;other.bytes_=0U;}
+    return *this;
+  }
   std::size_t bytes() const { return bytes_; }
   void resize(std::size_t bytes) {
     if (owner_) {

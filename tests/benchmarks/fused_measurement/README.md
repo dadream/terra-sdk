@@ -3,6 +3,9 @@
 This is an offline feasibility experiment, excluded from the SDK package.
 It does not implement a production measurement task or replace the manual site.
 See [the implementation plan](../../../docs/SDK_FUSED_MEASUREMENT_PLAN.md).
+The executable now links the SDK's official triangle projection kernel; the old
+test-local projection files are retained as historical prototype sources and
+are not compiled. Frozen JS and numeric contracts remain the independent oracle.
 
 Run from the active Linux worktree with Docker and the existing Wasm image:
 

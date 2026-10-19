@@ -751,7 +751,8 @@ async function main() {
       if (message.value && message.value.measurements) {
         ++measurementPackets
         lastMeasurementBytes = message.value.measurements.data.byteLength
-        assert(message.value.measurements.data instanceof Float64Array)
+        assert(message.value.measurements.data instanceof Uint8Array)
+        assert.strictEqual(lastMeasurementBytes % 176,0,'Installed Worker sent a partial canonical row')
         assert(transfer.includes(message.value.measurements.data.buffer), 'Installed Worker cloned its region buffer')
       }
       streamWorker.onmessage({data: message})

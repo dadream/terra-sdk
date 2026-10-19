@@ -33,7 +33,7 @@ module.exports = function verifyInputIdentity(module, manifest) {
       d.textureNode.level, d.imageryPixelError])
     const old = plan([a, b]), resident = abi.imageryInputPayloadBytes()
     const stableOld = signature(old)
-    assert(resident > 8192 * 168)
+    assert(resident > 8192 * 176)
     // Only the new row and member table fit beside the old input. A full
     // converted copy of the successor would require over another MiB.
     ledger.setLimit(ledger.bytes + 64 * 1024)

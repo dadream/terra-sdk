@@ -62,7 +62,7 @@ module.exports = async function verifyImagerySessions(module, manifest) {
     assert(overlapped && rows.every(row => row.rounds > 1),
       'Fixture did not overlap input/native continuations: ' + JSON.stringify({overlapped, rounds:rows.map(row => row.rounds)}))
     const bothOwners = abi.imageryPayloadBytes()
-    assert(bothOwners > emptyOwners + (regionsA + regionsB) * 168, 'Owned imagery measurement inputs were not reported')
+    assert(bothOwners > emptyOwners + (regionsA + regionsB) * 176, 'Owned imagery measurement inputs were not reported')
     rows.forEach((row,i) => assert.deepStrictEqual(row.result,expected[i], 'Interleaving changed a session cut or source binding'))
     assert.strictEqual(active.size, 0)
     assert.strictEqual(display.tasks.size + candidate.tasks.size, 0)

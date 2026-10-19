@@ -56,17 +56,17 @@ int main() {
           "fragment escaped its fixed anchor");
     }
   }
-  frame::imagery_region region;
-  region.pixels_per_uv = 600000;
-  region.projection = {{-500,1000,0, -500,0,0, 1,0,1000}};
-  region.triangle = {{{{0,0}},{{1,0}},{{1,1}}}};
+  frame::measurement_region region;region.flags=3U;
+  region.value.pixels_per_uv = 600000;
+  region.value.projection = {{-500,1000,0, -500,0,0, 1,0,1000}};
+  region.value.triangle = {{{{0,0}},{{1,0}},{{1,1}}}};
   const double far_error = frame::imagery_region_error(region, {{{0.5,0.09375}},{{0.5078125,0.1015625}}});
   require(far_error > 50 && far_error < 80, "near-plane error leaked into a distant texture node");
   const double near_error = frame::imagery_region_error(region, {{{0.5,0}},{{0.501,0.001}}});
   require(near_error > 100000, "node-local projection concealed real near-ground demand");
-  region.uv = {{{0,0}},{{1,1}}};
-  region.projection = {{0,0,0,0,0,0,1,0,1000}};
-  region.numerator_bound = 710000;
+  region.value.uv = {{{0,0}},{{1,1}}};
+  region.value.projection = {{0,0,0,0,0,0,1,0,1000}};
+  region.flags|=4U;region.value.numerator_bound = 710000;
   const double envelope_far = frame::imagery_region_error(region, {{{0.5,0.09375}},{{0.5078125,0.1015625}}});
   require(envelope_far >= far_error && envelope_far < 80, "compact envelope lost local depth or underestimates demand");
   require(frame::imagery_region_error(region, {{{0.5,0}},{{0.501,0.001}}}) >= near_error,

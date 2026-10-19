@@ -14,6 +14,7 @@
 #include <terra/frame/height_storage.hpp>
 #include <terra/frame/record_storage.hpp>
 #include <terra/frame/imagery.hpp>
+#include <terra/frame/imagery_input.hpp>
 #include <terra/frame/lod.hpp>
 #include <terra/frame/mesh.hpp>
 #include <terra/frame/surface_mesh.hpp>
@@ -168,16 +169,9 @@ struct terra_terrain_work {
 };
 
 struct terra_imagery_input {
-  std::vector<terra::frame::imagery_surface> surfaces;
+  terra::frame::imagery_input_work storage;
   terra::frame::imagery_budget budget;
-  std::size_t bytes = 0U, surface_count = 0U, fresh_left = 0U, regions_left = 0U, hull_left = 0U;
-  std::size_t current_regions = 0U, current_hull = 0U;
-  std::size_t total_regions = 0U, total_hull = 0U;
-  bool active = false, failed = false, reset_history = false;
-  bool surface_complete() const {
-    return surfaces.empty() || (surfaces.back().regions.size() == current_regions &&
-      surfaces.back().hull.size() == current_hull);
-  }
+  bool reset_history = false;
 };
 
 struct terra_imagery_session {
@@ -2473,7 +2467,7 @@ size_t terra_sizeof_frame_receipt_v2(void) {
 
 size_t terra_sizeof_imagery_options_v4(void) { return sizeof(terra_imagery_options_v4); }
 size_t terra_sizeof_imagery_surface_v3(void) { return sizeof(terra_imagery_surface_v3); }
-size_t terra_sizeof_imagery_region_v3(void) { return sizeof(terra_imagery_region_v3); }
+size_t terra_sizeof_imagery_region_v4(void) { return sizeof(terra_imagery_region_v4); }
 size_t terra_sizeof_imagery_hull_point_v3(void) { return sizeof(terra_imagery_hull_point_v3); }
 size_t terra_sizeof_imagery_draw_v3(void) { return sizeof(terra_imagery_draw_v3); }
 size_t terra_sizeof_imagery_quality_v4(void) { return sizeof(terra_imagery_quality_v4); }
@@ -2481,7 +2475,7 @@ size_t terra_sizeof_imagery_quality_v4(void) { return sizeof(terra_imagery_quali
 std::uint32_t terra_imagery_payload_bytes(const terra_context* context) {
   std::size_t bytes = 0U;
   if (context) for (const auto& session : context->imagery_sessions) if (session) {
-    bytes += sizeof(terra_imagery_session) + session->controller.allocated_bytes() + session->input.bytes;
+    bytes += sizeof(terra_imagery_session) + session->controller.allocated_bytes();
   }
   return static_cast<std::uint32_t>(std::min<std::size_t>(bytes, UINT32_MAX));
 }
@@ -2489,14 +2483,14 @@ std::uint32_t terra_imagery_payload_bytes(const terra_context* context) {
 std::uint32_t terra_imagery_input_work_bytes(std::uint32_t surfaces, std::uint32_t new_surfaces,
     std::uint32_t regions, std::uint32_t hull_points) {
   if (new_surfaces > surfaces) return UINT32_MAX;
-  const auto bytes = terra::frame::imagery_controller::input_work_bytes(surfaces, new_surfaces, regions, hull_points);
+  const auto bytes = terra::frame::imagery_input_work::work_bytes(surfaces, new_surfaces, regions, hull_points);
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(bytes, UINT32_MAX));
 }
 
 std::uint32_t terra_imagery_input_payload_bytes(const terra_context* context) {
   std::size_t bytes = 0U;
   if (context) for (const auto& session : context->imagery_sessions) if (session)
-    bytes += session->controller.input_allocated_bytes() + session->input.bytes;
+    bytes += session->controller.input_allocated_bytes();
   return static_cast<std::uint32_t>(std::min<std::size_t>(bytes, UINT32_MAX));
 }
 
@@ -2669,26 +2663,16 @@ static terra_status imagery_budget_from_input(terra_context* context,
 }
 
 static terra_status convert_imagery_region(terra_context* context,
-    const terra_imagery_region_v3& source, terra::frame::imagery_region& region) {
-  if (std::isnan(source.pixels_per_uv) || source.pixels_per_uv < 0.0 ||
-      !std::isfinite(source.minimum_u) || !std::isfinite(source.minimum_v) ||
-      !std::isfinite(source.maximum_u) || !std::isfinite(source.maximum_v))
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery region");
+    const terra_imagery_region_v4& source, terra::frame::measurement_region& row) {
+  row=terra::frame::measurement_region();row.flags=source.flags;row.domain=source.domain;
+  auto& region=row.value;
   region.uv = terra::core::bounds2d(terra::core::vector2d{{source.minimum_u, source.minimum_v}},
                                   terra::core::vector2d{{source.maximum_u, source.maximum_v}});
   region.pixels_per_uv = source.pixels_per_uv;
-  region.numerator_bound = source.numerator_bound;
-  if (!std::isfinite(region.numerator_bound) || region.numerator_bound < -1.0) {
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery envelope");
-  }
-  for (int j = 0; j < 9; ++j) {
-    if (!std::isfinite(source.projection[j])) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid projective imagery region");
-    region.projection[j] = source.projection[j];
-  }
-  for (int j = 0; j < 3; ++j) {
-    if (!std::isfinite(source.triangle_uv[j*2]) || !std::isfinite(source.triangle_uv[j*2+1])) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid region triangle");
-    region.triangle[j] = {{source.triangle_uv[j*2], source.triangle_uv[j*2+1]}};
-  }
+  if(row.flags&4U)region.numerator_bound=source.numerator_bound;
+  if(row.flags&1U)std::copy_n(source.projection,9U,region.projection.begin());
+  if(row.flags&2U)for(unsigned j=0U;j<3U;++j)region.triangle[j]={{source.triangle_uv[j*2U],source.triangle_uv[j*2U+1U]}};
+  if(!terra::frame::valid_measurement_region(row))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery region");
   return TERRA_STATUS_OK;
 }
 
@@ -2716,15 +2700,12 @@ static terra_status convert_imagery_surface(terra_context* context,
 }
 
 static terra_status apply_imagery_input(terra_context* context, terra_imagery_session& session,
-    std::vector<terra::frame::imagery_surface> input,
+    terra::frame::imagery_input_work input,
     const terra::frame::imagery_budget& budget, bool begin_only) {
-  if (begin_only) {
-    if (!session.controller.begin(std::move(input), budget)) {
-      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery cut cannot satisfy its base budget");
-    }
-    return succeed(context);
-  }
-  const auto cut = session.controller.plan(std::move(input), budget);
+  if (!session.controller.commit_input(std::move(input), budget))
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery cut cannot satisfy its base budget");
+  if(begin_only)return succeed(context);
+  const auto cut=session.controller.update_step(std::numeric_limits<std::size_t>::max(),std::numeric_limits<std::size_t>::max(),0.0);
   if (!cut.complete) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery cut cannot satisfy its base budget");
   if (!publish_imagery(session, cut))
     return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "imagery draw revision exhausted");
@@ -2734,7 +2715,7 @@ static terra_status apply_imagery_input(terra_context* context, terra_imagery_se
 static terra_status plan_imagery_internal(terra_context* context, std::uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
-    const terra_imagery_region_v3* regions, std::size_t region_count,
+    const terra_imagery_region_v4* regions, std::size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count,
     std::uint32_t maximum_input_work_bytes, bool begin_only) {
   if (context == nullptr || !valid_input(options) || options->api_version != TERRA_C_API_VERSION ||
@@ -2746,7 +2727,7 @@ static terra_status plan_imagery_internal(terra_context* context, std::uint32_t 
   }
   auto* session = find_imagery_session(context, session_id);
   if (!session) return fail(context, TERRA_STATUS_INVALID_STATE, "stale imagery session");
-  if (session->input.active) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery input already staged");
+  if (session->input.storage.active()) return fail(context, TERRA_STATUS_INVALID_STATE, "imagery input already staged");
   std::uint64_t copied_regions = 0U, copied_hull = 0U;
   for (std::size_t i = 0U; i < surface_count; ++i) {
     const auto& source = surfaces[i];
@@ -2766,182 +2747,119 @@ static terra_status plan_imagery_internal(terra_context* context, std::uint32_t 
     terra::frame::imagery_budget budget;
     const auto budget_status = imagery_budget_from_input(context, options, budget);
     if (budget_status != TERRA_STATUS_OK) return budget_status;
-    std::vector<terra::frame::imagery_surface> input;
-    input.reserve(surface_count);
-    for (std::size_t i = 0U; i < surface_count; ++i) {
-      const auto& source = surfaces[i];
-      if (!valid_input(&source) || source.source.level > 27U ||
-          source.source.root < 0 || source.source.root > 7 ||
-          source.source.row < 0 || source.source.column < 0 ||
-          source.first_region > region_count || source.region_count > region_count - source.first_region ||
-          source.first_hull_point > hull_point_count ||
-          source.hull_point_count > hull_point_count - source.first_hull_point) {
-        return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery surface range");
+    terra::frame::imagery_input_work input;
+    if(!session->controller.stage_input(input,surface_count,surface_count,copied_regions,copied_hull,maximum_input_work_bytes))
+      return fail(context,TERRA_STATUS_RESOURCE_LIMIT,"imagery input allocation failed");
+    for(std::size_t i=0U;i<surface_count;++i) {
+      const auto& source=surfaces[i];terra::frame::imagery_surface description;
+      const auto status=convert_imagery_surface(context,source,description);
+      if(status!=TERRA_STATUS_OK)return status;
+      if(!input.append_surface(description.draw_index,description.source,source.region_count,source.hull_point_count))
+        return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery surface shape");
+      for(std::size_t r=source.first_region;r<source.first_region+source.region_count;++r) {
+        terra::frame::measurement_region row;const auto converted=convert_imagery_region(context,regions[r],row);
+        if(converted!=TERRA_STATUS_OK)return converted;
+        if(!input.append_region(row))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery region");
       }
-      terra::frame::imagery_surface value;
-      const auto surface_status = convert_imagery_surface(context, source, value);
-      if (surface_status != TERRA_STATUS_OK) return surface_status;
-      value.regions.reserve(source.region_count);
-      value.hull.reserve(source.hull_point_count);
-      for (std::size_t r = source.first_region; r < source.first_region + source.region_count; ++r) {
-        terra::frame::imagery_region region;
-        const auto status = convert_imagery_region(context, regions[r], region);
-        if (status != TERRA_STATUS_OK) return status;
-        value.regions.push_back(region);
-      }
-      for (std::size_t h = source.first_hull_point; h < source.first_hull_point + source.hull_point_count; ++h) {
-        if (!std::isfinite(hull_points[h].u) || !std::isfinite(hull_points[h].v)) {
-          return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery hull point");
-        }
-        value.hull.push_back(terra::core::vector2d{{hull_points[h].u, hull_points[h].v}});
-      }
-      input.push_back(std::move(value));
+      for(std::size_t h=source.first_hull_point;h<source.first_hull_point+source.hull_point_count;++h)
+        if(!input.append_hull({{hull_points[h].u,hull_points[h].v}}))
+          return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery hull point");
     }
     return apply_imagery_input(context, *session, std::move(input), budget, begin_only);
   }
   TERRA_C_API_CATCH(context, "unexpected imagery planning error")
 }
 
-terra_status terra_stage_imagery_input(terra_context* context, std::uint32_t session_id,
-    const terra_imagery_options_v4* options, std::uint32_t surface_count, std::uint32_t new_surface_count,
-    std::uint32_t region_count, std::uint32_t hull_count, std::uint32_t maximum_input_work_bytes,
+terra_status terra_stage_imagery_input(terra_context* context,std::uint32_t session_id,
+    const terra_imagery_options_v4* options,std::uint32_t surface_count,std::uint32_t new_surface_count,
+    std::uint32_t region_count,std::uint32_t hull_count,std::uint32_t maximum_input_work_bytes,
     std::uint32_t reset_history) {
-  if (!context || !valid_input(options) || options->api_version != TERRA_C_API_VERSION ||
-      surface_count > 65536U || new_surface_count > surface_count || region_count > 1048576U || hull_count > 393216U || reset_history > 1U ||
-      options->maximum_texture_count > 65536U || options->maximum_draw_count > 1048576U)
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid staged imagery input");
-  auto* session = find_imagery_session(context, session_id);
-  if (!session || session->input.active) return fail(context, TERRA_STATUS_INVALID_STATE, "unavailable imagery input stage");
-  const auto bytes = terra_imagery_input_work_bytes(surface_count, new_surface_count, region_count, hull_count);
-  if (bytes == UINT32_MAX || bytes > maximum_input_work_bytes)
-    return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "imagery input exceeds production credit");
+  if(!context||!valid_input(options)||options->api_version!=TERRA_C_API_VERSION||
+      surface_count>65536U||new_surface_count>surface_count||region_count>1048576U||hull_count>393216U||reset_history>1U||
+      options->maximum_texture_count>65536U||options->maximum_draw_count>1048576U)
+    return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid staged imagery input");
+  auto* session=find_imagery_session(context,session_id);
+  if(!session||session->input.storage.active())return fail(context,TERRA_STATUS_INVALID_STATE,"unavailable imagery input stage");
+  const auto bytes=terra_imagery_input_work_bytes(surface_count,new_surface_count,region_count,hull_count);
+  if(bytes==UINT32_MAX||bytes>maximum_input_work_bytes)return fail(context,TERRA_STATUS_RESOURCE_LIMIT,"imagery input exceeds production credit");
   TERRA_C_API_TRY {
-    terra::frame::imagery_budget budget;
-    const auto status = imagery_budget_from_input(context, options, budget);
-    if (status != TERRA_STATUS_OK) return status;
-    auto& work = session->input;
-    work = terra_imagery_input();
-    work.active = work.failed = true;
-    work.surface_count = surface_count; work.regions_left = region_count; work.hull_left = hull_count;
-    work.fresh_left = new_surface_count;
-    work.total_regions = region_count; work.total_hull = hull_count;
-    work.reset_history = reset_history != 0U;
-    work.budget = std::move(budget);
-    work.surfaces.reserve(surface_count);
-    work.bytes = work.surfaces.capacity() * sizeof(terra::frame::imagery_surface);
-    work.failed = false;
+    terra::frame::imagery_budget budget;const auto status=imagery_budget_from_input(context,options,budget);
+    if(status!=TERRA_STATUS_OK)return status;
+    if(!session->controller.stage_input(session->input.storage,surface_count,new_surface_count,region_count,hull_count,maximum_input_work_bytes))
+      return fail(context,TERRA_STATUS_RESOURCE_LIMIT,"imagery input allocation failed");
+    session->input.budget=std::move(budget);session->input.reset_history=reset_history!=0U;
     return succeed(context);
-  } TERRA_C_API_CATCH(context, "imagery input stage allocation failed")
+  } TERRA_C_API_CATCH(context,"imagery input stage allocation failed")
 }
 
-terra_status terra_append_imagery_surface(terra_context* context, std::uint32_t session_id,
-    const terra_imagery_surface_v3* surface) {
-  if (!context || !valid_input(surface)) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid staged imagery surface");
-  auto* session = find_imagery_session(context, session_id);
-  if (!session || !session->input.active || session->input.failed)
-    return fail(context, TERRA_STATUS_INVALID_STATE, "no writable imagery input stage");
-  auto& work = session->input;
-  if (!work.surface_complete() || work.surfaces.size() >= work.surface_count || !work.fresh_left ||
-      surface->first_region || surface->first_hull_point ||
-      surface->region_count > work.regions_left || surface->hull_point_count > work.hull_left)
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "staged imagery surface exceeds declared shape");
+terra_status terra_append_imagery_surface(terra_context* context,std::uint32_t session_id,const terra_imagery_surface_v3* surface) {
+  if(!context||!valid_input(surface))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid staged imagery surface");
+  auto* session=find_imagery_session(context,session_id);
+  if(!session||!session->input.storage.active()||session->input.storage.failed())return fail(context,TERRA_STATUS_INVALID_STATE,"no writable imagery input stage");
+  if(surface->first_region||surface->first_hull_point)return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"staged imagery surface exceeds declared shape");
   TERRA_C_API_TRY {
-    terra::frame::imagery_surface value;
-    const auto status = convert_imagery_surface(context, *surface, value);
-    if (status != TERRA_STATUS_OK) return status;
-    work.failed = true;
-    work.surfaces.push_back(std::move(value));
-    auto& next = work.surfaces.back();
-    next.regions.reserve(surface->region_count);
-    work.bytes += next.regions.capacity() * sizeof(terra::frame::imagery_region);
-    next.hull.reserve(surface->hull_point_count);
-    work.bytes += next.hull.capacity() * sizeof(terra::core::vector2d);
-    work.current_regions = surface->region_count; work.current_hull = surface->hull_point_count;
-    --work.fresh_left;
-    work.regions_left -= surface->region_count; work.hull_left -= surface->hull_point_count;
-    work.failed = false;
+    terra::frame::imagery_surface value;const auto status=convert_imagery_surface(context,*surface,value);
+    if(status!=TERRA_STATUS_OK)return status;
+    if(!session->input.storage.append_surface(value.draw_index,value.source,surface->region_count,surface->hull_point_count))
+      return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"staged imagery surface exceeds declared shape");
     return succeed(context);
-  } TERRA_C_API_CATCH(context, "imagery surface stage allocation failed")
+  } TERRA_C_API_CATCH(context,"imagery surface stage allocation failed")
 }
 
-terra_status terra_append_retained_imagery_surface(terra_context* context, std::uint32_t session_id,
-    std::uint32_t previous_draw_index, std::uint32_t draw_index) {
-  if (!context) return TERRA_STATUS_INVALID_ARGUMENT;
-  auto* session = find_imagery_session(context, session_id);
-  if (!session || !session->input.active || session->input.failed)
-    return fail(context, TERRA_STATUS_INVALID_STATE, "no writable imagery input stage");
-  auto& work = session->input;
-  if (!work.surface_complete() || work.surfaces.size() + work.fresh_left >= work.surface_count)
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "retained imagery member exceeds declared shape");
-  const auto retained = session->controller.retain_surface(previous_draw_index);
-  if (!retained) return fail(context, TERRA_STATUS_NOT_FOUND, "retained imagery input is unavailable or ambiguous");
-  const auto shape = terra::frame::imagery_controller::input_shape(retained);
-  if (shape.first > 1048576U - work.total_regions || shape.second > 393216U - work.total_hull)
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "retained imagery input exceeds total shape");
+terra_status terra_append_retained_imagery_surface(terra_context* context,std::uint32_t session_id,
+    std::uint32_t previous_draw_index,std::uint32_t draw_index) {
+  if(!context)return TERRA_STATUS_INVALID_ARGUMENT;
+  auto* session=find_imagery_session(context,session_id);
+  if(!session||!session->input.storage.active()||session->input.storage.failed())return fail(context,TERRA_STATUS_INVALID_STATE,"no writable imagery input stage");
+  const auto retained=session->controller.retain_surface(previous_draw_index);
+  if(!retained)return fail(context,TERRA_STATUS_NOT_FOUND,"retained imagery input is unavailable or ambiguous");
   TERRA_C_API_TRY {
-    terra::frame::imagery_surface value;
-    value.draw_index = draw_index; value.retained_input = retained;
-    work.surfaces.push_back(std::move(value));
-    work.total_regions += shape.first; work.total_hull += shape.second;
-    work.current_regions = work.current_hull = 0U;
+    if(!session->input.storage.append_retained(retained,draw_index))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"retained imagery member exceeds declared shape");
     return succeed(context);
-  } TERRA_C_API_CATCH(context, "retained imagery member allocation failed")
+  } TERRA_C_API_CATCH(context,"retained imagery member allocation failed")
 }
 
-terra_status terra_append_imagery_regions(terra_context* context, std::uint32_t session_id,
-    const terra_imagery_region_v3* regions, std::uint32_t count) {
-  if (!context || (count && !regions) || count > 256U)
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery region batch");
-  auto* session = find_imagery_session(context, session_id);
-  if (!session || !session->input.active || session->input.failed || session->input.surfaces.empty())
-    return fail(context, TERRA_STATUS_INVALID_STATE, "no writable imagery surface");
-  auto& work = session->input; auto& target = work.surfaces.back().regions;
-  if (count > work.current_regions - target.size())
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery region batch exceeds declared shape");
-  for (std::uint32_t i = 0U; i < count; ++i) {
-    terra::frame::imagery_region value;
-    const auto status = convert_imagery_region(context, regions[i], value);
-    if (status != TERRA_STATUS_OK) { work.failed = true; return status; }
-    target.push_back(value);
+terra_status terra_append_imagery_regions(terra_context* context,std::uint32_t session_id,
+    const terra_imagery_region_v4* regions,std::uint32_t count) {
+  if(!context||(count&&!regions)||count>256U)return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery region batch");
+  auto* session=find_imagery_session(context,session_id);
+  if(!session||!session->input.storage.active()||session->input.storage.failed()||!session->input.storage.has_member())
+    return fail(context,TERRA_STATUS_INVALID_STATE,"no writable imagery surface");
+  auto& work=session->input.storage;
+  if(count>work.remaining_regions())return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"imagery region batch exceeds declared shape");
+  for(std::uint32_t i=0U;i<count;++i) {
+    terra::frame::measurement_region row;const auto status=convert_imagery_region(context,regions[i],row);
+    if(status!=TERRA_STATUS_OK){work.invalidate();return status;}
+    if(!work.append_region(row))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery region");
   }
   return succeed(context);
 }
 
-terra_status terra_append_imagery_hull(terra_context* context, std::uint32_t session_id,
-    const terra_imagery_hull_point_v3* points, std::uint32_t count) {
-  if (!context || (count && !points) || count > 256U)
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery hull batch");
-  auto* session = find_imagery_session(context, session_id);
-  if (!session || !session->input.active || session->input.failed || session->input.surfaces.empty())
-    return fail(context, TERRA_STATUS_INVALID_STATE, "no writable imagery surface");
-  auto& work = session->input; auto& target = work.surfaces.back().hull;
-  if (count > work.current_hull - target.size())
-    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "imagery hull batch exceeds declared shape");
-  for (std::uint32_t i = 0U; i < count; ++i) {
-    if (!std::isfinite(points[i].u) || !std::isfinite(points[i].v)) {
-      work.failed = true;
-      return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery hull point");
-    }
-    target.push_back(terra::core::vector2d{{points[i].u, points[i].v}});
-  }
+terra_status terra_append_imagery_hull(terra_context* context,std::uint32_t session_id,
+    const terra_imagery_hull_point_v3* points,std::uint32_t count) {
+  if(!context||(count&&!points)||count>256U)return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery hull batch");
+  auto* session=find_imagery_session(context,session_id);
+  if(!session||!session->input.storage.active()||session->input.storage.failed()||!session->input.storage.has_member())
+    return fail(context,TERRA_STATUS_INVALID_STATE,"no writable imagery surface");
+  auto& work=session->input.storage;
+  if(count>work.remaining_hull())return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"imagery hull batch exceeds declared shape");
+  for(std::uint32_t i=0U;i<count;++i)if(!work.append_hull({{points[i].u,points[i].v}}))
+    return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery hull point");
   return succeed(context);
 }
 
-terra_status terra_commit_imagery_input(terra_context* context, std::uint32_t session_id,
-    std::uint32_t begin_only) {
-  if (!context || begin_only > 1U) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid imagery input commit");
-  auto* session = find_imagery_session(context, session_id);
-  if (!session || !session->input.active || session->input.failed)
-    return fail(context, TERRA_STATUS_INVALID_STATE, "no complete imagery input stage");
-  auto& work = session->input;
-  if (work.surfaces.size() != work.surface_count || work.fresh_left || work.regions_left || work.hull_left || !work.surface_complete())
-    return fail(context, TERRA_STATUS_INVALID_STATE, "imagery input stage is incomplete");
+terra_status terra_commit_imagery_input(terra_context* context,std::uint32_t session_id,std::uint32_t begin_only) {
+  if(!context||begin_only>1U)return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid imagery input commit");
+  auto* session=find_imagery_session(context,session_id);
+  if(!session||!session->input.storage.active()||session->input.storage.failed())return fail(context,TERRA_STATUS_INVALID_STATE,"no complete imagery input stage");
+  if(!session->input.storage.complete())return fail(context,TERRA_STATUS_INVALID_STATE,"imagery input stage is incomplete");
   TERRA_C_API_TRY {
-    if (work.reset_history) session->controller.clear();
-    auto input = std::move(work.surfaces); auto budget = std::move(work.budget);
-    work = terra_imagery_input();
-    return apply_imagery_input(context, *session, std::move(input), budget, begin_only != 0U);
-  } TERRA_C_API_CATCH(context, "imagery input commit failed")
+    const bool reset=session->input.reset_history;
+    auto input=std::move(session->input.storage);auto budget=std::move(session->input.budget);
+    session->input=terra_imagery_input();
+    if(reset)session->controller.clear();
+    return apply_imagery_input(context,*session,std::move(input),budget,begin_only!=0U);
+  } TERRA_C_API_CATCH(context,"imagery input commit failed")
 }
 
 terra_status terra_cancel_imagery_input(terra_context* context, std::uint32_t session_id) {
@@ -2955,7 +2873,7 @@ terra_status terra_cancel_imagery_input(terra_context* context, std::uint32_t se
 terra_status terra_plan_imagery(terra_context* context, std::uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
-    const terra_imagery_region_v3* regions, std::size_t region_count,
+    const terra_imagery_region_v4* regions, std::size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count,
     std::uint32_t maximum_input_work_bytes) {
   return plan_imagery_internal(context, session_id, options, surfaces, surface_count,
@@ -2965,7 +2883,7 @@ terra_status terra_plan_imagery(terra_context* context, std::uint32_t session_id
 terra_status terra_begin_imagery(terra_context* context, std::uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, std::size_t surface_count,
-    const terra_imagery_region_v3* regions, std::size_t region_count,
+    const terra_imagery_region_v4* regions, std::size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, std::size_t hull_point_count,
     std::uint32_t maximum_input_work_bytes) {
   return plan_imagery_internal(context, session_id, options, surfaces, surface_count,

@@ -13,6 +13,7 @@
 #include <terra/frame/region_compaction.hpp>
 #include <terra/frame/surface_projection.hpp>
 #include <terra/frame/surface_model.hpp>
+#include <terra/frame/imagery_input.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -95,10 +96,16 @@ int main() {
     measurement.step(0U).status==terra::frame::surface_projection_status::invalid_input;
   const bool projection_matches=projection.step(0U).status==terra::frame::surface_projection_status::invalid_input;
   const bool compaction_matches=compact.step(16U).status==terra::frame::region_compaction_status::complete&&compact.allocated_bytes()==0U;
+  terra::frame::imagery_controller imagery;
+  terra::frame::imagery_input_work canonical;
+  const bool input_matches=terra::frame::imagery_input_work::work_bytes(0U,0U,0U,0U)==0U&&
+    imagery.stage_input(canonical,0U,0U,0U,0U,0U)&&canonical.complete()&&
+    imagery.commit_input(std::move(canonical),terra::frame::imagery_budget())&&
+    terra_sizeof_imagery_region_v4()==176U;
   return transform_matches && topology_matches && metadata_matches &&
                  texture_selection_matches && camera_matches && codec_matches &&
                  lod_matches && packet_matches && mesh_matches &&
-                 c_api_matches && demand_matches && session_matches && compaction_matches && projection_matches && model_matches
+                 c_api_matches && demand_matches && session_matches && compaction_matches && projection_matches && model_matches && input_matches
              ? 0
              : 1;
 }

@@ -6,7 +6,7 @@ project(TerraFusedMeasurementExperiment LANGUAGES C CXX)
 get_filename_component(TERRA_SDK_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 add_subdirectory("${TERRA_SDK_SOURCE_ROOT}/adapters/wasm" sdk-wasm)
 target_sources(terra_sdk_wasm PRIVATE
-    triangle_projection.cpp compact_regions.cpp experiment.cpp)
+    compact_regions.cpp experiment.cpp)
 get_target_property(experiment_link_options terra_sdk_wasm LINK_OPTIONS)
 set(experiment_expanded_options)
 foreach(option IN LISTS experiment_link_options)

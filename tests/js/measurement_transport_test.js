@@ -7,17 +7,24 @@ const {regionError} = require('../../sdk/js/terrain/terra_surface_plan')
 module.exports = async function verifyMeasurementTransport() {
   const uv = {minimumU: 0, minimumV: -0, maximumU: 1, maximumV: 1}
   const projected = {uv, pixelsPerUv: Infinity, projection: [0,8,0,0,0,4,1,0.5,0.25],
-    triangle: [[0,0],[1,0],[0,1]]}
+    triangle: [[0,0],[1,0],[0,1]],domain:335}
   const bounded = {uv, pixelsPerUv: 100, projection: [0,8,0,0,0,4,1,0.5,0.25], numeratorBound: 9}
   const source = [
     {resourceId: 17, pixelsPerUv: Infinity, visible: true, centerDistance: 0,
       bounds: uv, hull: [[0,0],[1,0],[0,1]],
-      regions: [projected, bounded, {uv, pixelsPerUv: -0}]},
+      regions: [projected, bounded, {uv, pixelsPerUv: -0,domain:0}]},
     {resourceId: 23, pixelsPerUv: 0, visible: false, centerDistance: Infinity, regions: []},
     {resourceId: 42, pixelsPerUv: 100, visible: true, regions: undefined}
   ]
   const packet = packMeasurements(source)
-  assert(packet.data instanceof Float64Array)
+  assert(packet.data instanceof Uint8Array)
+  assert.strictEqual(packet.data.byteLength,3*176)
+  const row = new DataView(packet.data.buffer)
+  assert.strictEqual(row.getUint32(168,true),3)
+  assert.strictEqual(row.getUint32(172,true),335)
+  assert(Object.is(row.getFloat64(8,true),-0))
+  assert.strictEqual(row.getUint32(176+172,true),0xffffffff)
+  assert.throws(()=>unpackMeasurements({...packet,data:new Float64Array(66)}),/Invalid measurement transport/)
   assert.deepStrictEqual(unpackMeasurements(packet), source)
   const {port1, port2} = new MessageChannel()
   try {
@@ -46,11 +53,16 @@ module.exports = async function verifyMeasurementTransport() {
   invalid.entries[0].regions[1] = 100
   assert.throws(() => unpackMeasurements(invalid), /span/)
   const badFlags = packMeasurements(source)
-  badFlags.data[0] = 8
+  badFlags.data[168] = 8
   assert.throws(() => unpackMeasurements(badFlags), /flags/)
   const extra = packMeasurements(source)
   extra.entries = []
   assert.throws(() => unpackMeasurements(extra), /Unclaimed/)
+  const hidden=packMeasurements(source)
+  const backing=new Uint8Array(hidden.data.byteLength+176)
+  backing.set(hidden.data,176);hidden.data=backing.subarray(176)
+  assert.throws(()=>unpackMeasurements(hidden),/Invalid measurement transport/)
+  assert.throws(()=>packMeasurements([{...source[0],regions:[{...projected,domain:-1}]}]),/Invalid measurement domain/)
 
   const sender = new MeasurementSender(), receiver = new MeasurementReceiver()
   const retained = source.map(value => value.resourceId)

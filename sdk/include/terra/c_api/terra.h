@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 43U
+#define TERRA_C_API_VERSION 44U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -316,7 +316,7 @@ typedef struct terra_imagery_surface_v3 {
   uint32_t reserved;
 } terra_imagery_surface_v3;
 
-typedef struct terra_imagery_region_v3 {
+typedef struct terra_imagery_region_v4 {
   double minimum_u;
   double minimum_v;
   double maximum_u;
@@ -324,8 +324,10 @@ typedef struct terra_imagery_region_v3 {
   double pixels_per_uv;
   double projection[9];
   double triangle_uv[6];
-  double numerator_bound; /* -1: triangle; >=0: compact depth envelope. */
-} terra_imagery_region_v3;
+  double numerator_bound; /* When flags&4: -1 triangle, >=0 depth envelope. */
+  uint32_t flags; /* projection=1, triangle=2, numerator_bound=4. */
+  uint32_t domain; /* Local measurement provenance, UINT32_MAX when absent. */
+} terra_imagery_region_v4;
 
 typedef struct terra_imagery_hull_point_v3 { double u; double v; } terra_imagery_hull_point_v3;
 
@@ -633,7 +635,7 @@ terra_status terra_retain_meshes(terra_context* context,
                                  const uint32_t* resource_ids, size_t count);
 size_t terra_sizeof_imagery_options_v4(void);
 size_t terra_sizeof_imagery_surface_v3(void);
-size_t terra_sizeof_imagery_region_v3(void);
+size_t terra_sizeof_imagery_region_v4(void);
 size_t terra_sizeof_imagery_hull_point_v3(void);
 size_t terra_sizeof_imagery_draw_v3(void);
 size_t terra_sizeof_imagery_quality_v4(void);
@@ -709,7 +711,7 @@ terra_status terra_append_imagery_surface(terra_context* context, uint32_t sessi
 terra_status terra_append_retained_imagery_surface(terra_context* context, uint32_t session_id,
     uint32_t previous_draw_index, uint32_t draw_index);
 terra_status terra_append_imagery_regions(terra_context* context, uint32_t session_id,
-    const terra_imagery_region_v3* regions, uint32_t count);
+    const terra_imagery_region_v4* regions, uint32_t count);
 terra_status terra_append_imagery_hull(terra_context* context, uint32_t session_id,
     const terra_imagery_hull_point_v3* points, uint32_t count);
 terra_status terra_commit_imagery_input(terra_context* context, uint32_t session_id, uint32_t begin_only);
@@ -717,7 +719,7 @@ terra_status terra_cancel_imagery_input(terra_context* context, uint32_t session
 terra_status terra_plan_imagery(terra_context* context, uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
-    const terra_imagery_region_v3* regions, size_t region_count,
+    const terra_imagery_region_v4* regions, size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count,
     uint32_t maximum_input_work_bytes);
 /* Copy input once, then normalize projections and continue tree priorities
@@ -731,7 +733,7 @@ terra_status terra_plan_imagery(terra_context* context, uint32_t session_id,
 terra_status terra_begin_imagery(terra_context* context, uint32_t session_id,
     const terra_imagery_options_v4* options,
     const terra_imagery_surface_v3* surfaces, size_t surface_count,
-    const terra_imagery_region_v3* regions, size_t region_count,
+    const terra_imagery_region_v4* regions, size_t region_count,
     const terra_imagery_hull_point_v3* hull_points, size_t hull_point_count,
     uint32_t maximum_input_work_bytes);
 terra_status terra_step_imagery(terra_context* context, uint32_t session_id, uint32_t maximum_changes,

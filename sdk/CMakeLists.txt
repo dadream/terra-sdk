@@ -77,6 +77,7 @@ add_library(terra_frame STATIC
     src/frame/record_storage.cpp
     include/terra/frame/camera.hpp
     include/terra/frame/imagery.hpp
+    include/terra/frame/imagery_input.hpp
     include/terra/frame/region_compaction.hpp
     include/terra/frame/triangle_projection.hpp
     include/terra/frame/surface_source.hpp
@@ -166,6 +167,7 @@ install(FILES
     "${CMAKE_SOURCE_DIR}/README.md"
     "${CMAKE_SOURCE_DIR}/NOTICE"
     "${CMAKE_SOURCE_DIR}/docs/SDK_RELEASE.md"
+    "${CMAKE_SOURCE_DIR}/docs/SDK_CANONICAL_IMAGERY_INPUT.md"
     "${CMAKE_SOURCE_DIR}/docs/miniprogram/WASM_SDK_V1.md"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/TerraSdk"
     COMPONENT TerraSdk)

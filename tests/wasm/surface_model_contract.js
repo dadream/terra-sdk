@@ -146,10 +146,11 @@ async function main() {
         }
       }
       const scalarDomains=e.regions.filter(r=>reference.provenance.has(r)).map(r=>reference.provenance.get(r))
+      assert.strictEqual(call('input',task),1,'Same-side canonical input, short grant, normalization and loan release')
       if(subdivisions)++subdivisionCases
       if(!tight&&!boundsOnly&&scalarDomains.length)++coarseCases
       if(domains.length)++selectiveCases
-      records.push({resource:f.draw.resourceId,camera:camera.label,tight,boundsOnly,domains,quantum,subdivisions,operations:p[2],rawCount:p[4],outputCount:p[5],peakActualBytes:peakActual,peakAuthorizedBytes:peakAuthorized})
+      records.push({resource:f.draw.resourceId,camera:camera.label,tight,boundsOnly,domains,quantum,subdivisions,operations:p[2],rawCount:p[4],outputCount:p[5],peakActualBytes:peakActual,peakAuthorizedBytes:peakAuthorized,canonicalInputVerified:true})
       call('measure_cancel',task);assert.strictEqual(measureStep(task,1)[0],6);assert.strictEqual(measureStep(task,1)[8],0)
       return scalarDomains
     }

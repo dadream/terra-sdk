@@ -2,6 +2,7 @@ const assert = require('assert')
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
 
 module.exports = async function verifyImageryInput(abi, descriptor) {
+  assert.strictEqual(abi.module.call('terra_sizeof_imagery_region_v4'),176)
   const draw = new ImageryAdapter(descriptor).prepareDraw({
     textureNode: {level: 0, root: 0, row: 0, column: 0}})
   const uv = {minimumU: 0, minimumV: 0, maximumU: 1, maximumV: 1}
@@ -59,6 +60,16 @@ module.exports = async function verifyImageryInput(abi, descriptor) {
     abi.resetImagery()
     const synchronous = abi.planImagery([draw], () => measurement, options)
     assert.deepStrictEqual(staged, synchronous, 'Input slicing or Wasm growth changed the complete native cut')
+    const zero = {uv,pixelsPerUv:128,projection:Array(9).fill(0),triangle:[[0,0],[1,0],[0,1]],domain:0}
+    const explicit = abi.planImagery([draw],()=>({...measurement,regions:[zero]}),options)
+    assert(explicit.draws.length && explicit.draws.some(d=>d.imageryPixelError===Infinity),
+      'Explicit zero-W projection was treated as an absent projection')
+    const absent = abi.planImagery([draw],()=>({...measurement,regions:[{uv,pixelsPerUv:128,domain:335}]}),options)
+    assert(absent.draws.length && absent.draws.every(d=>Number.isFinite(d.imageryPixelError)),
+      'Absent projection inherited stale projection fields')
+    assert.throws(()=>abi.planImagery([draw],()=>({...measurement,regions:[{...zero,domain:-1}]}),options),
+      /Invalid measurement domain/)
+    assert.strictEqual(live.size,0,'Invalid provenance retained packing scratch')
     regions[10000] = {...regions[10000], pixelsPerUv: NaN}
     await assert.rejects(run(), /Terra status 1/)
     assert.strictEqual(live.size, 0, 'Rejected native input retained packing allocations')

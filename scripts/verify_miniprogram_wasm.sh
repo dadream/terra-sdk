@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 SDK_VERSION=$(sed -n 's/^project(TerraSdk VERSION \([^ ]*\).*/\1/p' "${ROOT_DIR}/CMakeLists.txt")
+SDK_C_ABI_VERSION=$(sed -n 's/^#define TERRA_C_API_VERSION \([0-9][0-9]*\)U$/\1/p' \
+  "${ROOT_DIR}/sdk/include/terra/c_api/terra.h")
+test -n "${SDK_C_ABI_VERSION}"
 NATIVE_IMAGE=${TERRA_SDK_DOCKER_IMAGE:-qt-dev-env}
 WASM_IMAGE=${TERRA_SDK_WASM_IMAGE:-terra-sdk-wasm:emscripten-3.1.5}
 BUILD_JOBS=${TERRA_SDK_BUILD_JOBS:-4}
@@ -379,6 +382,7 @@ cp "${ROOT_DIR}/docs/miniprogram/WASM_SDK_V1.md" \
 cp "${ROOT_DIR}/docs/miniprogram/SDK_PRODUCT_API.md" \
   "${PACKAGE_DIR}/docs/SDK_PRODUCT_API.md"
 cp "${ROOT_DIR}/docs/SDK_RELEASE.md" "${PACKAGE_DIR}/docs/SDK_RELEASE.md"
+cp "${ROOT_DIR}/docs/SDK_CANONICAL_IMAGERY_INPUT.md" "${PACKAGE_DIR}/docs/SDK_CANONICAL_IMAGERY_INPUT.md"
 cp "${ROOT_DIR}/apps/miniprogram/README.md" \
   "${PACKAGE_DIR}/docs/MINIPROGRAM_APP.md"
 cp "${ROOT_DIR}/LICENSE" "${PACKAGE_DIR}/licenses/LICENSE"
@@ -429,7 +433,7 @@ cat > "${PACKAGE_DIR}/release_manifest.json" <<JSON
 {
   "schema": "terra.sdk-package.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 43,
+  "c_abi_version": ${SDK_C_ABI_VERSION},
   "wasm_size": ${wasm_size},
   "core_size": ${core_size},
   "worker_size": $(stat -c %s "${PACKAGE_DIR}/terra_worker.js"),

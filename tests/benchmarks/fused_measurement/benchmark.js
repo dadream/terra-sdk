@@ -33,15 +33,22 @@ function numbers(region) {
     region.numeratorBound===undefined?-1:region.numeratorBound]
 }
 function writeRegions(module,pointer,regions) {
-  const out=new Float64Array(module.refreshMemory().bytes.buffer,pointer,regions.length*21)
-  regions.forEach((region,i)=>out.set(numbers(region),i*21))
+  const out=module.refreshMemory().dataView
+  regions.forEach((region,i)=>{
+    numbers(region).forEach((value,j)=>out.setFloat64(pointer+i*176+j*8,value,true))
+    out.setUint32(pointer+i*176+168,Number(Boolean(region.projection))|Number(Boolean(region.triangle))<<1|Number(region.numeratorBound!==undefined)<<2,true)
+    out.setUint32(pointer+i*176+172,region.domain===undefined?0xffffffff:region.domain,true)
+  })
 }
 function readRegions(module,pointer,count) {
-  const view=new Float64Array(module.refreshMemory().bytes.buffer,pointer,count*21)
+  const view=module.refreshMemory().dataView
   return Array.from({length:count},(_,i)=>{
-    const a=Array.from(view.subarray(i*21,(i+1)*21))
-    return {uv:{minimumU:a[0],minimumV:a[1],maximumU:a[2],maximumV:a[3]},pixelsPerUv:a[4],
-      projection:a.slice(5,14),triangle:[a.slice(14,16),a.slice(16,18),a.slice(18,20)],numeratorBound:a[20]}
+    const offset=pointer+i*176,a=Array.from({length:21},(_,j)=>view.getFloat64(offset+j*8,true)),flags=view.getUint32(offset+168,true)
+    const row={uv:{minimumU:a[0],minimumV:a[1],maximumU:a[2],maximumV:a[3]},pixelsPerUv:a[4]}
+    if(flags&1)row.projection=a.slice(5,14)
+    if(flags&2)row.triangle=[a.slice(14,16),a.slice(16,18),a.slice(18,20)]
+    if(flags&4)row.numeratorBound=a[20]
+    return row
   })
 }
 function readCompact(module,input,count,workspace,outputCount) {
@@ -136,7 +143,7 @@ async function main() {
     compactionInputs.push({mode:'tiny-area-hull-expansion',duplicate:false,input:slivers})
     for(const {mode,duplicate,input} of compactionInputs) {
       const expected=drain(frozenCompaction(input))
-      const raw=abi.alloc(input.length*168),quote=module.call('bench_region_bytes',input.length)>>>0,work=abi.alloc(quote)
+      const raw=abi.alloc(input.length*176),quote=module.call('bench_region_bytes',input.length)>>>0,work=abi.alloc(quote)
       try {
         writeRegions(module,raw,input)
         assert.strictEqual(module.call('bench_compact',raw,input.length,work,quote-1)>>>0,0xffffffff)
@@ -167,12 +174,12 @@ async function main() {
       let view=module.refreshMemory().dataView
       ;[...context.matrix,...input.origin,context.sx,context.sy].forEach((v,i)=>view.setFloat64(settings+i*8,v,true))
       view.setUint32(settings+168,1,true);view.setUint32(settings+172,cull?1:0,true)
-      ;[[0,48],[4,43],[8,256],[12,adapter.maximumDepth],[24,policyOptions.maximumTextures],[28,policyOptions.maximumDraws+1],
+      ;[[0,48],[4,loader.TERRA_ABI_VERSION],[8,256],[12,adapter.maximumDepth],[24,policyOptions.maximumTextures],[28,policyOptions.maximumDraws+1],
         [32,2],[36,1],[40,policyOptions.descriptor.maximum_level],[44,0]].forEach(([offset,v])=>view.setUint32(optionPointer+offset,v,true))
       view.setFloat64(optionPointer+16,1.25,true)
       const faceCount=input.faces.length/3,rawCount=module.call('bench_count',settings,positions,uv,faces,faceCount)>>>0
       assert(rawCount>0&&rawCount!==0xffffffff)
-      const raw=abi.alloc(rawCount*168),workBytes=module.call('bench_region_bytes',rawCount)>>>0,work=abi.alloc(workBytes)
+      const raw=abi.alloc(rawCount*176),workBytes=module.call('bench_region_bytes',rawCount)>>>0,work=abi.alloc(workBytes)
       const draw=adapter.prepareDraw({resourceId:0,textureNode:{level:0,root:0,row:0,column:0}})
       const js=()=>{
         const start=performance.now(),rawRegions=projectSelected(input,context,cull),projected=performance.now()
@@ -189,7 +196,7 @@ async function main() {
         // timed path. Geometry is pre-owned equally by the two routes.
         const start=performance.now(),count=module.call('bench_count',settings,positions,uv,faces,faceCount)>>>0,counted=performance.now()
         assert.strictEqual(count,rawCount)
-        const rawPointer=abi.alloc(count*168),workspace=abi.alloc(workBytes),planner=abi.createImageryPlanner()
+        const rawPointer=abi.alloc(count*176),workspace=abi.alloc(workBytes),planner=abi.createImageryPlanner()
         try {
           const allocated=performance.now(),compacted=module.call('bench_project',settings,positions,uv,faces,faceCount,rawPointer,count,workspace,workBytes)>>>0,projected=performance.now()
           assert(compacted!==0xffffffff)
@@ -201,7 +208,7 @@ async function main() {
           const result=drain(planner.readPlanSteps([draw],policyOptions))
           const metric=new Uint32Array(module.refreshMemory().bytes.buffer,metrics,2)
           return {result,rawCount:count,compacted,steps:metric[0],nativePeakBytes:metric[1],nativeCredit,
-            temporaryPayloadBytes:count*168+workBytes,phases:{countMs:counted-start,allocationMs:allocated-counted,
+            temporaryPayloadBytes:count*176+workBytes,phases:{countMs:counted-start,allocationMs:allocated-counted,
               projectionCompactionMs:projected-allocated,inputPlanMs:planned-projected,readbackMs:performance.now()-planned}}
         }finally{planner.destroy();abi.free(workspace);abi.free(rawPointer)}
       }

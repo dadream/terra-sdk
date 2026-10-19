@@ -1,5 +1,5 @@
 #include "compact_regions.hpp"
-#include "triangle_projection.hpp"
+#include <terra/frame/triangle_projection.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -11,7 +11,7 @@ struct projection_parameters {
   double matrix[16],origin[3],scale_x,scale_y;
   std::uint32_t clip,cull;
 };
-static_assert(sizeof(terra_bench::region)==168U,"Unexpected imagery wire layout");
+static_assert(sizeof(terra_bench::region)==176U,"Unexpected imagery wire layout");
 static_assert(sizeof(projection_parameters)==176U,"Unexpected experiment layout");
 terra::frame::triangle_projection_context parameters(const projection_parameters& input) {
   terra::frame::triangle_projection_context result;
@@ -72,7 +72,7 @@ std::uint32_t bench_project(const projection_parameters* settings,const float* p
       const auto& a=value.polygon[0];const auto& b=value.polygon[j];const auto& c=value.polygon[j+1U];
       out.minimum_u=std::min({a[0],b[0],c[0]});out.maximum_u=std::max({a[0],b[0],c[0]});
       out.minimum_v=std::min({a[1],b[1],c[1]});out.maximum_v=std::max({a[1],b[1],c[1]});
-      out.pixels_per_uv=value.pixels_per_uv;out.numerator_bound=-1.0;
+      out.pixels_per_uv=value.pixels_per_uv;out.numerator_bound=-1.0;out.flags=3U;out.domain=UINT32_MAX;
       std::copy_n(value.projection.begin(),9U,out.projection);
       std::copy_n(a.begin(),2U,out.triangle_uv);std::copy_n(b.begin(),2U,out.triangle_uv+2U);std::copy_n(c.begin(),2U,out.triangle_uv+4U);
     }
@@ -83,7 +83,7 @@ std::uint32_t bench_project(const projection_parameters* settings,const float* p
 }
 
 terra_status bench_stage(terra_context* context,std::uint32_t session,
-    const terra_imagery_region_v3* input,std::uint32_t input_count,void* buffer,std::uint32_t count,
+    const terra_imagery_region_v4* input,std::uint32_t input_count,void* buffer,std::uint32_t count,
     const terra_imagery_options_v4* options,std::uint32_t credit,std::uint32_t* metrics) {
   auto status=terra_stage_imagery_input(context,session,options,1U,1U,count,0U,credit,1U);
   if(status!=TERRA_STATUS_OK)return status;

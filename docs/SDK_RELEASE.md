@@ -1,7 +1,13 @@
 # Terra SDK Release Guide
 
-Current source requires C ABI43 and Worker protocol41. Browser and Worker assets
-must be rebuilt together. Worker41 adds a fatal control notification without an
+Current source requires C ABI44 and Worker protocol42. Browser and Worker assets
+must be rebuilt together. Region v4 keeps explicit presence and provenance in a
+176-byte mixed numeric layout. All C input entry points use the canonical input
+transaction; direct native measurement can fill the same final owner. Worker42
+transfers the corresponding byte schema. See
+[canonical imagery input](SDK_CANONICAL_IMAGERY_INPUT.md) for ownership and the
+remaining packed-mirror/runtime work. This increment does not claim lower scene
+latency. Worker41 introduced a fatal control notification without an
 ownership receipt: after a failed native teardown, the client terminates the
 whole Worker and waits for its termination receipt before refunding producer
 credit. Failed termination rejects pending requests but retains that credit.

@@ -12,6 +12,8 @@ PACKAGE_ROOT=$(realpath -m "${ROOT_DIR}/workspace_old/package")
 SDK_VERSION=$(sed -n \
   's/^project(TerraSdk VERSION \([^ ]*\).*/\1/p' \
   "${ROOT_DIR}/CMakeLists.txt")
+SDK_C_ABI_VERSION=$(sed -n 's/^#define TERRA_C_API_VERSION \([0-9][0-9]*\)U$/\1/p' \
+  "${ROOT_DIR}/sdk/include/terra/c_api/terra.h")
 
 case "${RELEASE_DIR}" in
   "${PACKAGE_ROOT}"/*) ;;
@@ -21,8 +23,8 @@ case "${RELEASE_DIR}" in
     ;;
 esac
 
-if [ -z "${SDK_VERSION}" ]; then
-  echo "Unable to read Terra SDK version from CMakeLists.txt." >&2
+if [ -z "${SDK_VERSION}" ] || [ -z "${SDK_C_ABI_VERSION}" ]; then
+  echo "Unable to read Terra SDK or C ABI version from source." >&2
   exit 2
 fi
 if [ ! -f "${BUILD_DIR}/cmake_install.cmake" ]; then
@@ -49,6 +51,7 @@ docker run --rm \
   -v "${ROOT_DIR}/workspace_old:/wksp" \
   -e BUILD_JOBS="${BUILD_JOBS}" \
   -e SDK_VERSION="${SDK_VERSION}" \
+  -e SDK_C_ABI_VERSION="${SDK_C_ABI_VERSION}" \
   -e RELEASE_DIR="${RELEASE_CONTAINER_DIR}" \
   -e NATIVE_NAME="${NATIVE_NAME}" \
   -e MINIPROGRAM_NAME="${MINIPROGRAM_NAME}" \
@@ -106,7 +109,7 @@ docker run --rm \
 {
   "schema": "terra.sdk-package.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 43,
+  "c_abi_version": ${SDK_C_ABI_VERSION},
   "kind": "native",
   "desktop_dependencies_included": false,
   "terrain_data_included": false
@@ -150,7 +153,7 @@ JSON
 {
   "schema": "terra.sdk-release.v1",
   "sdk_version": "${SDK_VERSION}",
-  "c_abi_version": 43,
+  "c_abi_version": ${SDK_C_ABI_VERSION},
   "native_archive": "${NATIVE_ARCHIVE}",
   "native_sha256": "${native_sha}",
   "miniprogram_archive": "${MINIPROGRAM_ARCHIVE}",

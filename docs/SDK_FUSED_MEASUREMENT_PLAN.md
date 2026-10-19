@@ -1,5 +1,10 @@
 # 地形测量与影像输入的同侧生产方案
 
+2026-10-20：规范区域类型、最终输入构建事务及原生直接写入已实现，现有C API
+已统一接入该事务。C ABI44/Worker42保留显式字段及域码，见
+[规范影像输入](SDK_CANONICAL_IMAGERY_INPUT.md)。独立计费的紧凑宿主镜像、完整
+身份/Worker生产回执和Web测量生产切换仍未完成；本方案的整体退出条件继续保留。
+
 2026-10-19：固定输入实验支持继续实现这一边界。原生区域压缩及已选精确面的
 CBDAM读取、计数、生成和压缩工作单元已放入`Terra::frame`，分别见
 [区域压缩任务](SDK_NATIVE_REGION_WORK.md)及[精确面生产](SDK_NATIVE_SURFACE_PROJECTION.md)。

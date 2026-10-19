@@ -1,4 +1,6 @@
 #include <terra/frame/imagery.hpp>
+#include <terra/frame/imagery_input.hpp>
+#include <terra/frame/surface_projection.hpp>
 #include "imagery_memory.hpp"
 
 #include <algorithm>
@@ -6,6 +8,7 @@
 #include <chrono>
 #include <limits>
 #include <map>
+#include <new>
 #include <set>
 #include <string>
 #include <stdexcept>
@@ -67,10 +70,21 @@ double milliseconds() {
 
 }  // namespace
 
-double imagery_region_error(const imagery_region& region, const core::bounds2d& cell) {
+bool valid_measurement_region(const measurement_region& row) {
+  if(row.flags>7U)return false;
+  const auto& r=row.value;
+  if(std::isnan(r.pixels_per_uv)||r.pixels_per_uv<0.0)return false;
+  for(unsigned i=0U;i<2U;++i)if(!std::isfinite(r.uv.minimum[i])||!std::isfinite(r.uv.maximum[i])||r.uv.minimum[i]>r.uv.maximum[i])return false;
+  if(row.flags&1U)for(double v:r.projection)if(!std::isfinite(v))return false;
+  if(row.flags&2U)for(const auto& p:r.triangle)for(double v:p)if(!std::isfinite(v))return false;
+  if((row.flags&1U)&&!(row.flags&2U)&&(!(row.flags&4U)||!(r.numerator_bound>=0.0)))return false;
+  return !(row.flags&4U)||(std::isfinite(r.numerator_bound)&&r.numerator_bound>=-1.0);
+}
+double imagery_region_error(const measurement_region& row, const core::bounds2d& cell) {
+  const auto& region=row.value;
   const auto& c = region.projection;
-  if (c[6] == 0.0 && c[7] == 0.0 && c[8] == 0.0) return region.pixels_per_uv;
-  if (region.numerator_bound >= 0.0) {
+  if (!(row.flags&1U)) return region.pixels_per_uv;
+  if ((row.flags&4U) && region.numerator_bound >= 0.0) {
     double minimum_w = c[6];
     for (int axis = 0; axis < 2; ++axis) {
       const double lo = std::max(cell.minimum[axis], region.uv.minimum[axis]);
@@ -151,7 +165,7 @@ class imagery_surface_input {
   mutable double root_error = 0.0;
   explicit imagery_surface_input(imagery_surface value) : data(std::move(value)) {
     identity = owner->next_input_id++;
-    payload.resize(data.regions.capacity() * sizeof(imagery_region) +
+    payload.resize(data.regions.capacity() * sizeof(measurement_region) +
       data.hull.capacity() * sizeof(core::vector2d));
   }
   static constexpr std::size_t allocation_envelope() {
@@ -159,6 +173,108 @@ class imagery_surface_input {
       2U * sizeof(std::shared_ptr<void>);
   }
 };
+
+struct imagery_input_work::state {
+  std::shared_ptr<imagery_memory::account> owner=imagery_memory::current_account();
+  imagery_memory::charge members_charge{0U,false,true};
+  std::vector<imagery_surface> members;
+  std::shared_ptr<imagery_surface_input> current;
+  std::size_t count=0U,fresh_left=0U,regions_left=0U,hull_left=0U;
+  std::size_t current_regions=0U,current_hull=0U,total_regions=0U,total_hull=0U,new_bytes=0U;
+  bool failed=false;
+  bool surface_complete()const{return !current||
+    (current->data.regions.size()==current_regions&&current->data.hull.size()==current_hull);}
+};
+void imagery_input_work::state_deleter::operator()(state* value)const {
+  if(!value)return;
+  auto owner=value->owner;value->~state();::operator delete(value);
+  owner->release(sizeof(state));owner->inputs-=sizeof(state);
+}
+imagery_input_work::imagery_input_work()=default;
+imagery_input_work::~imagery_input_work()=default;
+imagery_input_work::imagery_input_work(imagery_input_work&& other)noexcept
+    :state_(std::move(other.state_)),empty_(other.empty_){other.empty_=false;}
+imagery_input_work& imagery_input_work::operator=(imagery_input_work&& other)noexcept {
+  if(this!=&other){state_=std::move(other.state_);empty_=other.empty_;other.empty_=false;}return *this;
+}
+std::uint64_t imagery_input_work::work_bytes(std::size_t members,std::size_t fresh,
+    std::size_t regions,std::size_t hull) {
+  if(members>65536U||fresh>members||regions>1048576U||hull>393216U||(!fresh&&(regions||hull)))
+    return std::numeric_limits<std::uint64_t>::max();
+  return members?sizeof(state)+imagery_controller::input_work_bytes(members,fresh,regions,hull):0U;
+}
+bool imagery_input_work::active()const{return empty_||bool(state_);}
+bool imagery_input_work::has_member()const{return state_&&!state_->members.empty();}
+bool imagery_input_work::failed()const{return state_&&state_->failed;}
+bool imagery_input_work::complete()const {
+  return empty_||(state_&&!state_->failed&&state_->members.size()==state_->count&&
+    !state_->fresh_left&&!state_->regions_left&&!state_->hull_left&&state_->surface_complete());
+}
+std::size_t imagery_input_work::allocated_bytes()const {
+  return state_?sizeof(state)+state_->members.capacity()*sizeof(imagery_surface)+state_->new_bytes:0U;
+}
+std::size_t imagery_input_work::remaining_regions()const {
+  return state_&&state_->current?state_->current_regions-state_->current->data.regions.size():0U;
+}
+std::size_t imagery_input_work::remaining_hull()const {
+  return state_&&state_->current?state_->current_hull-state_->current->data.hull.size():0U;
+}
+bool imagery_input_work::append_surface(std::uint32_t index,const imagery::node_key& source,
+    std::size_t regions,std::size_t hull) {
+  if(!state_||state_->failed||!state_->surface_complete()||state_->members.size()>=state_->count||
+      !state_->fresh_left||regions>state_->regions_left||hull>state_->hull_left||
+      !source.is_valid()||source.level>27||state_->owner->next_input_id==std::numeric_limits<std::uint64_t>::max())return false;
+  auto& s=*state_;imagery_memory::scope scope(s.owner);
+  imagery_surface description;description.draw_index=index;description.source=source;
+  const auto before=s.owner->inputs;
+  auto current=std::allocate_shared<imagery_surface_input>(
+    imagery_memory::input_allocator<imagery_surface_input,imagery_surface_input::allocation_envelope()>(),std::move(description));
+  current->data.regions.reserve(regions);
+  current->payload.resize(current->data.regions.capacity()*sizeof(measurement_region));
+  current->data.hull.reserve(hull);
+  current->payload.resize(current->data.regions.capacity()*sizeof(measurement_region)+
+    current->data.hull.capacity()*sizeof(core::vector2d));
+  imagery_surface member;member.draw_index=index;member.source=source;member.retained_input=current;
+  s.members.push_back(std::move(member));s.current=std::move(current);
+  s.new_bytes+=s.owner->inputs-before;s.current_regions=regions;s.current_hull=hull;
+  --s.fresh_left;s.regions_left-=regions;s.hull_left-=hull;return true;
+}
+bool imagery_input_work::append_retained(std::shared_ptr<const imagery_surface_input> input,std::uint32_t index) {
+  if(!state_||state_->failed||!input||input->owner!=state_->owner||!state_->surface_complete()||
+      state_->members.size()+state_->fresh_left>=state_->count||
+      input->data.regions.size()>1048576U-state_->total_regions||input->data.hull.size()>393216U-state_->total_hull)return false;
+  imagery_surface member;member.draw_index=index;member.source=input->data.source;member.retained_input=std::move(input);
+  state_->total_regions+=member.retained_input->data.regions.size();state_->total_hull+=member.retained_input->data.hull.size();
+  state_->members.push_back(std::move(member));state_->current.reset();state_->current_regions=state_->current_hull=0U;return true;
+}
+bool imagery_input_work::append_region(const measurement_region& region) {
+  if(!state_||state_->failed||!remaining_regions())return false;
+  if(!valid_measurement_region(region)){state_->failed=true;return false;}
+  state_->current->data.regions.push_back(region);return true;
+}
+bool imagery_input_work::append_hull(const core::vector2d& point) {
+  if(!state_||state_->failed||!remaining_hull())return false;
+  if(!std::isfinite(point[0])||!std::isfinite(point[1])){state_->failed=true;return false;}
+  state_->current->data.hull.push_back(point);return true;
+}
+bool imagery_input_work::append_regions(const surface_projection_work& source,std::size_t first,std::size_t count) {
+  if(!state_||state_->failed||!state_->current||count>256U||count>remaining_regions()||
+      (count&&first>std::numeric_limits<std::size_t>::max()-(count-1U)))return false;
+  measurement_region row;std::size_t copied=0U;
+  if(!source.read(count?first+count-1U:first,&row,count?1U:0U,copied)||copied!=(count?1U:0U))return false;
+  for(std::size_t i=0U;i<count;++i) {
+    if(!source.read(first+i,&row,1U,copied)||copied!=1U||!append_region(row))return false;
+  }
+  return true;
+}
+bool imagery_input_work::append_hull(const surface_layout& source,std::size_t first,std::size_t count) {
+  if(!source||!state_||state_->failed||!state_->current||count>256U||count>remaining_hull()||
+      first>source.hull_count()||count>source.hull_count()-first)return false;
+  for(std::size_t i=0U;i<count;++i)if(!append_hull(source.hull()[first+i]))return false;
+  return true;
+}
+void imagery_input_work::invalidate(){if(state_)state_->failed=true;}
+void imagery_input_work::cancel(){state_.reset();empty_=false;}
 
 struct imagery_controller::implementation {
   imagery_memory::charge structure_charge{sizeof(implementation)};
@@ -344,10 +460,11 @@ struct imagery_controller::implementation {
 
   // The owned measurement snapshot stores the error over each complete region.
   // Ancestors containing that region need no repeated projective clipping.
-  static double region_error(const imagery_region& region, const core::bounds2d& cell) {
+  static double region_error(const measurement_region& row, const core::bounds2d& cell) {
+    const auto& region=row.value;
     for (std::size_t axis = 0U; axis < 2U; ++axis) {
       if (cell.minimum[axis] > region.uv.minimum[axis] ||
-          cell.maximum[axis] < region.uv.maximum[axis]) return imagery_region_error(region, cell);
+          cell.maximum[axis] < region.uv.maximum[axis]) return imagery_region_error(row, cell);
     }
     return region.pixels_per_uv;
   }
@@ -545,7 +662,7 @@ struct imagery_controller::implementation {
       } else if (work.region < source_ref.size()) {
         const auto index = source_ref.at(work.region);
         const auto& region = surface.regions[index];
-        if (!intersects(region.uv, work.cell)) { ++work.region; continue; }
+        if (!intersects(region.value.uv, work.cell)) { ++work.region; continue; }
         const double measured = region_error(region, work.cell);
         if (measured > 0.0) {
           if (work.ref.regions.size() == work.ref.regions.capacity()) {
@@ -573,7 +690,7 @@ struct imagery_controller::implementation {
   }
 
   bool begin(std::vector<imagery_surface> input,
-             const imagery_budget& limits) {
+             const imagery_budget& limits,imagery_memory::charge* member_charge=nullptr) {
     // Validate all retained handles before moving any payload or changing the
     // published controller. A draw position is never an input identity.
     for (const auto& surface : input) if (surface.retained_input &&
@@ -621,8 +738,12 @@ struct imagery_controller::implementation {
     initializing = false; initializing_input = nullptr;
     initializing_surface = initializing_region = 0U;
     minimum_draws = 0U;
-    this->surfaces = std::move(input); this->budget = limits;
-    input_charge.resize(this->surfaces.capacity() * sizeof(imagery_surface));
+    this->surfaces = std::move(input);
+    if(member_charge)input_charge=std::move(*member_charge);
+    else input_charge.resize(this->surfaces.capacity() * sizeof(imagery_surface));
+    // A user resource callback may allocate/throw when copied. The transferred
+    // member array must already carry its own charge on that failure path.
+    this->budget = limits;
     inputs_by_identity.clear(); lookup_revision = 0U;
     for (const auto& surface : surfaces) {
       if (!surface.source.is_valid() || surface.source.level > 27) return false;
@@ -685,13 +806,11 @@ struct imagery_controller::implementation {
       }
       auto& root = *initializing_input;
       auto& region = surface.regions[initializing_region];
-      if (std::isnan(region.pixels_per_uv) || region.pixels_per_uv < 0.0 ||
-          !std::isfinite(region.uv.minimum[0]) || !std::isfinite(region.uv.minimum[1]) ||
-          !std::isfinite(region.uv.maximum[0]) || !std::isfinite(region.uv.maximum[1])) {
+      if (!valid_measurement_region(region)) {
         valid = initializing = false;
         return;
       }
-      region.pixels_per_uv = imagery_region_error(region, region.uv);
+      region.value.pixels_per_uv = imagery_region_error(region, region.value.uv);
       const auto cell = cell_bounds(surface.source, root.tile);
       owned.root_error = std::max(owned.root_error, std::ldexp(region_error(region, cell), surface.source.level));
       root.error = std::max(root.error, owned.root_error / budget.tile_size);
@@ -1056,7 +1175,28 @@ std::uint64_t imagery_controller::input_work_bytes(std::size_t members, std::siz
     std::size_t regions, std::size_t hull_points) {
   return std::uint64_t(members) * (sizeof(imagery_surface) + implementation::input_binding_envelope) +
     std::uint64_t(new_inputs) * imagery_surface_input::allocation_envelope() +
-    std::uint64_t(regions) * sizeof(imagery_region) + std::uint64_t(hull_points) * sizeof(core::vector2d);
+    std::uint64_t(regions) * sizeof(measurement_region) + std::uint64_t(hull_points) * sizeof(core::vector2d);
+}
+bool imagery_controller::stage_input(imagery_input_work& work,std::size_t members,std::size_t fresh,
+    std::size_t regions,std::size_t hull,std::uint64_t maximum_bytes) {
+  const auto bytes=imagery_input_work::work_bytes(members,fresh,regions,hull);
+  if(work.active()||bytes==std::numeric_limits<std::uint64_t>::max()||bytes>maximum_bytes||
+      fresh>std::numeric_limits<std::uint64_t>::max()-memory_->next_input_id)return false;
+  if(!members){work.empty_=true;return true;}
+  imagery_memory::scope scope(memory_);
+  auto* raw=::operator new(sizeof(imagery_input_work::state),std::nothrow);if(!raw)return false;
+  memory_->acquire(sizeof(imagery_input_work::state));memory_->inputs+=sizeof(imagery_input_work::state);
+  decltype(work.state_) state(::new(raw) imagery_input_work::state);
+  state->members.reserve(members);state->members_charge.resize(state->members.capacity()*sizeof(imagery_surface));
+  state->count=members;state->fresh_left=fresh;state->regions_left=state->total_regions=regions;state->hull_left=state->total_hull=hull;
+  work.state_=std::move(state);return true;
+}
+bool imagery_controller::commit_input(imagery_input_work&& work,const imagery_budget& budget) {
+  if(!work.complete()||(work.state_&&work.state_->owner!=memory_))return false;
+  imagery_memory::scope scope(memory_);bool result;
+  if(work.empty_)result=implementation_->begin({},budget);
+  else result=implementation_->begin(std::move(work.state_->members),budget,&work.state_->members_charge);
+  work.cancel();return result;
 }
 std::shared_ptr<const imagery_surface_input> imagery_controller::retain_surface(std::uint32_t draw_index) const {
   std::shared_ptr<const imagery_surface_input> result;
@@ -1070,6 +1210,22 @@ std::pair<std::size_t, std::size_t> imagery_controller::input_shape(
     const std::shared_ptr<const imagery_surface_input>& input) {
   return input ? std::make_pair(input->data.regions.size(), input->data.hull.size()) :
       std::make_pair(std::size_t(0), std::size_t(0));
+}
+bool imagery_controller::read_input(const std::shared_ptr<const imagery_surface_input>& input,
+    std::size_t first,measurement_region* output,std::size_t capacity,std::size_t& count) {
+  count=0U;
+  if(!input||input->normalized!=input->data.regions.size()||capacity>256U||(capacity&&!output)||first>input->data.regions.size())return false;
+  count=std::min(capacity,input->data.regions.size()-first);
+  if(count)std::copy_n(input->data.regions.data()+first,count,output);
+  return true;
+}
+bool imagery_controller::read_input_hull(const std::shared_ptr<const imagery_surface_input>& input,
+    std::size_t first,core::vector2d* output,std::size_t capacity,std::size_t& count) {
+  count=0U;
+  if(!input||input->normalized!=input->data.regions.size()||capacity>256U||(capacity&&!output)||first>input->data.hull.size())return false;
+  count=std::min(capacity,input->data.hull.size()-first);
+  if(count)std::copy_n(input->data.hull.data()+first,count,output);
+  return true;
 }
 std::size_t imagery_controller::reference_allocated_bytes() const { return memory_->references; }
 std::size_t imagery_controller::reference_work_bytes() const { return implementation_->reference_needed; }

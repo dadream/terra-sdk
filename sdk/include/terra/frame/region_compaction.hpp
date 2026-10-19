@@ -11,14 +11,6 @@
 namespace terra {
 namespace frame {
 
-// Presence is distinct from a zero projection. Domain is caller-owned immutable
-// block provenance; newly merged projective regions have no block provenance.
-struct measurement_region {
-  imagery_region value;
-  std::uint32_t flags = 0U; // projection=1, triangle=2, numerator_bound=4
-  std::uint32_t domain = UINT32_MAX;
-};
-
 // Immutable semantic rows, independent of their allocator/container. A supplied
 // owner is retained; without one the caller must outlive the compaction task.
 // In either case rows cannot change while the view is in use.

@@ -20,10 +20,10 @@ terra::frame::imagery_surface surface(std::uint32_t index) {
   terra::frame::imagery_surface value;
   value.draw_index = index;
   value.source = terra::imagery::node_key(0, 0, 0);
-  terra::frame::imagery_region region;
-  region.uv = terra::core::bounds2d(terra::core::vector2d{{0.0, 0.0}},
+  terra::frame::measurement_region region;
+  region.value.uv = terra::core::bounds2d(terra::core::vector2d{{0.0, 0.0}},
                                    terra::core::vector2d{{1.0, 1.0}});
-  region.pixels_per_uv = 4096.0;
+  region.value.pixels_per_uv = 4096.0;
   value.regions.push_back(region);
   value.hull = {{{0.0, 0.0}}, {{1.0, 0.0}}, {{1.0, 1.0}}, {{0.0, 1.0}}};
   return value;
@@ -84,7 +84,7 @@ void verify_snapshot_ownership() {
   budget.maximum_level = 0U;
   std::vector<terra::frame::imagery_surface> input{surface(9U)};
   require(controller.begin(input, budget), "borrowed snapshot was rejected");
-  input.front().regions.front().pixels_per_uv = 256.0;
+  input.front().regions.front().value.pixels_per_uv = 256.0;
   require(controller.update_step(1U, 1U, 0.0).maximum_pixel_error == 16.0,
           "caller mutation changed an active snapshot");
   const auto replacement = controller.plan(std::move(input), budget);
@@ -130,7 +130,7 @@ void verify_retained_inputs() {
       "retargeting mutated an old output snapshot");
   require(!foreign.begin({next_a}, budget), "a foreign controller borrowed unaccounted input");
   controller.clear();
-  require(controller.input_allocated_bytes() > 8192U * sizeof(imagery_region),
+  require(controller.input_allocated_bytes() > 8192U * sizeof(measurement_region),
       "clear refunded externally retained measurement payloads");
   first.reset(); second.reset(); next_a.retained_input.reset(); next_b.retained_input.reset();
   require(controller.input_allocated_bytes() == 0U, "last input owner did not release its allocation");
@@ -146,7 +146,7 @@ void verify_retained_cell_measurements() {
   removed.regions.assign(2048U, removed.regions.front());
   removed.source = terra::imagery::node_key(0, 0, 1);
   added.source = terra::imagery::node_key(0, 0, 2);
-  added.regions.front().pixels_per_uv = 64.0;
+  added.regions.front().value.pixels_per_uv = 64.0;
   const auto old = controller.plan({a, removed}, budget);
   require(old.complete && old.decisions_complete && old.draws->size() == 32U,
       "cell reuse fixture did not refine both roots");
@@ -186,7 +186,7 @@ void verify_retained_cell_measurements() {
   equal(controller.plan({retained, added}, budget), oracle.plan({a, added}, budget));
   // Replacing the measurement at the same source/draw position must invalidate
   // old fine intersections rather than inherit their input identity.
-  a.regions.assign(1U, a.regions.front()); a.regions.front().pixels_per_uv = 64.0;
+  a.regions.assign(1U, a.regions.front()); a.regions.front().value.pixels_per_uv = 64.0;
   equal(controller.plan({a, added}, budget), oracle.plan({a, added}, budget));
 }
 
@@ -199,7 +199,7 @@ void verify_reuse_lookup_work() {
     budget.maximum_draw_count = 4096U;
     std::vector<imagery_surface> fresh;
     for (std::uint32_t i = 0U; i < count; ++i) {
-      auto item = surface(i); item.regions.front().pixels_per_uv = 1024.0;
+      auto item = surface(i); item.regions.front().value.pixels_per_uv = 1024.0;
       fresh.push_back(std::move(item));
     }
     const auto old = controller.plan(fresh, budget);
@@ -249,7 +249,7 @@ void verify_reuse_lookup_lifetime() {
     imagery_budget budget;
     budget.maximum_level = 1U; budget.maximum_texture_count = 4U;
     budget.maximum_draw_count = 4096U;
-    auto original = surface(1U); original.regions.front().pixels_per_uv = 1024.0;
+    auto original = surface(1U); original.regions.front().value.pixels_per_uv = 1024.0;
     require(controller.plan({original}, budget).decisions_complete, "duplicate seed did not settle");
     auto input = controller.retain_surface(1U);
     std::vector<imagery_surface> shared, fresh;
@@ -276,7 +276,7 @@ void verify_reuse_lookup_lifetime() {
       }
       if (step == 1U && mode >= 2U) {
         if (mode == 2U) {
-          auto changed = surface(900U); changed.regions.front().pixels_per_uv = 64.0;
+          auto changed = surface(900U); changed.regions.front().value.pixels_per_uv = 64.0;
           shared = {changed}; fresh = {changed};
         } else {
           std::reverse(shared.begin(), shared.end());
@@ -348,7 +348,7 @@ void verify_output_lifetime() {
     require(repeated.draws == held.draws && test_allocations::allocations == 0U,
             "unchanged large output allocated another draw list");
     controller.clear();
-    auto distant = surface(42U); distant.regions.front().pixels_per_uv = 64.0;
+    auto distant = surface(42U); distant.regions.front().value.pixels_per_uv = 64.0;
     const auto next = controller.plan({distant}, budget);
     require(next.draws != held.draws && next.draws->size() == 1U,
             "reset reused a stale draw snapshot");
@@ -524,12 +524,12 @@ void verify_reference_reclamation() {
     auto input = surface(5U);
     input.regions.clear();
     for (unsigned row = 0; row < 8U; ++row) for (unsigned col = 0; col < 8U; ++col) {
-      terra::frame::imagery_region region;
-      region.uv = terra::core::bounds2d({{col / 8.0, row / 8.0}}, {{(col + 1U) / 8.0, (row + 1U) / 8.0}});
-      region.pixels_per_uv = 2048.0 + 64.0 * col;
+      terra::frame::measurement_region region;
+      region.value.uv = terra::core::bounds2d({{col / 8.0, row / 8.0}}, {{(col + 1U) / 8.0, (row + 1U) / 8.0}});
+      region.value.pixels_per_uv = 2048.0 + 64.0 * col;
       if (projective) {
-        region.projection = {{0.0, 512.0, 0.0, 0.0, 0.0, 512.0, 0.02, 0.5, 0.25}};
-        region.triangle = {{{{col / 8.0, row / 8.0}}, {{(col + 1U) / 8.0, row / 8.0}},
+        region.flags=3U;region.value.projection = {{0.0, 512.0, 0.0, 0.0, 0.0, 512.0, 0.02, 0.5, 0.25}};
+        region.value.triangle = {{{{col / 8.0, row / 8.0}}, {{(col + 1U) / 8.0, row / 8.0}},
           {{col / 8.0, (row + 1U) / 8.0}}}};
       }
       input.regions.push_back(region);
@@ -596,7 +596,7 @@ void verify_initialization_replacement() {
   auto large = surface(1U);
   large.regions.resize(4096U, large.regions.front());
   auto replacement = surface(2U);
-  replacement.regions.front().pixels_per_uv = 64.0;
+  replacement.regions.front().value.pixels_per_uv = 64.0;
   for (const unsigned steps : {0U, 1U, 31U, 63U}) {
     require(controller.begin({large}, budget), "large replacement input was rejected");
     for (unsigned i = 0; i < steps; ++i) {
@@ -652,9 +652,9 @@ void verify_initialization_boundaries() {
     auto large = surface(29U);
     large.regions.resize(129U, large.regions.front());
     auto& last = large.regions.back();
-    if (invalid == 0U) last.pixels_per_uv = std::numeric_limits<double>::quiet_NaN();
-    else if (invalid == 1U) last.pixels_per_uv = -1.0;
-    else last.uv.maximum[1] = std::numeric_limits<double>::infinity();
+    if (invalid == 0U) last.value.pixels_per_uv = std::numeric_limits<double>::quiet_NaN();
+    else if (invalid == 1U) last.value.pixels_per_uv = -1.0;
+    else last.value.uv.maximum[1] = std::numeric_limits<double>::infinity();
     bindings = 0U;
     require(controller.begin({large}, budget), "begin scanned individual input regions");
     for (unsigned i = 0U; i < 2U; ++i) {
@@ -682,13 +682,13 @@ void verify_child_measurement_slices() {
     budget.maximum_level = 1U;
     budget.maximum_texture_count = 4U;
     auto small = surface(41U);
-    small.regions[0].pixels_per_uv = 512.0;
+    small.regions[0].value.pixels_per_uv = 512.0;
     if (projective) {
       auto& region = small.regions[0];
-      region.projection = {{0.0, 512.0, 0.0, 0.0, 0.0, 512.0, 0.02, 0.5, 0.25}};
-      region.triangle = {{{{0.0, 0.0}}, {{1.0, 0.0}}, {{0.0, 1.0}}}};
+      region.flags=3U;region.value.projection = {{0.0, 512.0, 0.0, 0.0, 0.0, 512.0, 0.02, 0.5, 0.25}};
+      region.value.triangle = {{{{0.0, 0.0}}, {{1.0, 0.0}}, {{0.0, 1.0}}}};
       auto other = region;
-      other.triangle = {{{{1.0, 1.0}}, {{0.0, 1.0}}, {{1.0, 0.0}}}};
+      other.value.triangle = {{{{1.0, 1.0}}, {{0.0, 1.0}}, {{1.0, 0.0}}}};
       small.regions.push_back(other);
     }
     terra::frame::imagery_controller oracle;
@@ -750,7 +750,7 @@ void verify_child_measurement_slices() {
     // Replace a dense partial child job with a distant view. No continuation
     // may read its old regions or mark its incomplete children as current.
     auto distant = surface(42U);
-    distant.regions.front().pixels_per_uv = 64.0;
+    distant.regions.front().value.pixels_per_uv = 64.0;
     for (const unsigned cancel_after : {1U, 127U, 255U}) {
       controller.clear();
       require(controller.begin({large}, budget), "child cancellation fixture was rejected");
@@ -817,8 +817,8 @@ void verify_fixed_error_return() {
   budget.maximum_draw_count = 1024U;
   for (const double error : {1.1, 1.2, 1.25, 4.8}) {
     auto target = surface(0U), near = target;
-    target.regions[0].pixels_per_uv = error * 256.0;
-    near.regions[0].pixels_per_uv = error * 512.0;
+    target.regions[0].value.pixels_per_uv = error * 256.0;
+    near.regions[0].value.pixels_per_uv = error * 512.0;
     terra::frame::imagery_controller cold, warm;
     const auto reference = cold.plan({target}, budget);
     require(reference.complete && reference.decisions_complete &&
@@ -858,11 +858,11 @@ void verify_target_priority(bool constrain_draws) {
   budget.maximum_draw_count = constrain_draws ? 17U : 512U;
   auto quiet = surface(0U), urgent = surface(1U);
   urgent.source.column = 1;
-  quiet.regions[0].pixels_per_uv = 1.3 * 256.0;
+  quiet.regions[0].value.pixels_per_uv = 1.3 * 256.0;
   require(controller.plan({quiet}, budget).selected_texture_count == 4U,
           "target-priority fixture did not retain a fine region");
-  quiet.regions[0].pixels_per_uv = 1.2 * 256.0;
-  urgent.regions[0].pixels_per_uv = 2.8 * 256.0;
+  quiet.regions[0].value.pixels_per_uv = 1.2 * 256.0;
+  urgent.regions[0].value.pixels_per_uv = 2.8 * 256.0;
   require(controller.begin({quiet, urgent}, budget), "target-priority planning failed");
   terra::frame::imagery_cut cut;
   std::size_t rounds = 0U;
@@ -883,12 +883,12 @@ void verify_target_priority(bool constrain_draws) {
   require(quiet_count == 1U, "replacement did not release the redundant fine region");
   const auto admitted = tiles(cut);
   for (double error : {1.21, 1.24, 1.2}) {
-    quiet.regions[0].pixels_per_uv = error * 256.0;
+    quiet.regions[0].value.pixels_per_uv = error * 256.0;
     cut = controller.plan({quiet, urgent}, budget);
     require(tiles(cut) == admitted && cut.change_count == 0U,
             "sub-target camera jitter churned the quality-prioritized cut");
   }
-  quiet.regions[0].pixels_per_uv = 1.26 * 256.0;
+  quiet.regions[0].value.pixels_per_uv = 1.26 * 256.0;
   controller.clear();
   cut = controller.plan({quiet, urgent}, budget);
   require(cut.maximum_pixel_error > budget.requested_pixel_error &&
@@ -902,14 +902,14 @@ void verify_impossible_exchange(bool constrain_draws) {
   budget.maximum_texture_count = constrain_draws ? 512U : 4U;
   budget.maximum_draw_count = constrain_draws ? 8U : 512U;
   auto quiet = surface(0U), urgent = surface(1U);
-  quiet.regions[0].pixels_per_uv = 1.3 * 256.0;
+  quiet.regions[0].value.pixels_per_uv = 1.3 * 256.0;
   urgent.source.column = 1;
-  urgent.regions[0].pixels_per_uv = 8.0 * 256.0;
+  urgent.regions[0].value.pixels_per_uv = 8.0 * 256.0;
   if (!constrain_draws) {
     // A partial donor releases only one physical image. The urgent split
     // needs three more, so even the complete exchange cannot fit.
     quiet.hull = {{{0.0, 0.0}}, {{0.49, 0.0}}, {{0.49, 1.0}}, {{0.0, 1.0}}};
-    quiet.regions[0].uv.maximum[0] = 0.49;
+    quiet.regions[0].value.uv.maximum[0] = 0.49;
   }
   require(controller.plan({quiet}, budget).selected_texture_count == (constrain_draws ? 4U : 2U),
           "impossible-exchange fixture did not retain detail");
@@ -951,13 +951,13 @@ void verify_nested_exchange(int cancel_after, bool shared_images) {
         std::to_string(key.column / 2);
   };
   auto quiet = surface(0U), urgent = surface(1U);
-  quiet.regions[0].pixels_per_uv = 2.6 * 256.0;
+  quiet.regions[0].value.pixels_per_uv = 2.6 * 256.0;
   require(controller.plan({quiet}, budget).draws->size() == 16U,
           "nested-exchange fixture did not retain two levels");
   // Both donor levels still need refinement; only the complete capacity
   // exchange may replace them with their lower-precision ancestor.
   urgent.source.column = 1;
-  urgent.regions[0].pixels_per_uv = 8.0 * 256.0;
+  urgent.regions[0].value.pixels_per_uv = 8.0 * 256.0;
   std::vector<terra::frame::imagery_surface> input{quiet};
   for (unsigned i = 1U; i <= 5U; ++i) { urgent.draw_index = i; input.push_back(urgent); }
   require(controller.begin(input, budget), "nested-exchange input was rejected");
@@ -979,7 +979,7 @@ void verify_nested_exchange(int cancel_after, bool shared_images) {
         cut.rebuilding && (changes || rounds > 24U)) {
       // New camera input can supersede pricing or a partially committed
       // exchange; the abandoned urgent target must never be split afterwards.
-      quiet.regions[0].pixels_per_uv = 0.5 * 256.0;
+      quiet.regions[0].value.pixels_per_uv = 0.5 * 256.0;
       require(controller.begin({quiet}, budget), "exchange cancellation rejected new input");
       cut = controller.update_step(1U, 1U, 0.0);
       for (unsigned i = 0U; !cut.decisions_complete && i < 64U; ++i)
@@ -1026,15 +1026,15 @@ void verify_shared_exchange(bool optional_donor) {
     return std::to_string(root) + "/" + std::to_string(key.row) + "/" + std::to_string(key.column);
   };
   auto quiet = surface(0U), urgent = surface(1U), fixed = surface(2U);
-  quiet.regions[0].pixels_per_uv = 1.3 * 256.0;
+  quiet.regions[0].value.pixels_per_uv = 1.3 * 256.0;
   require(controller.plan({quiet}, budget).selected_texture_count == 4U,
           "shared-exchange fixture did not retain fine images");
   // Preserve the feasible full-quality case as well as a precision-losing
   // exchange. Only the latter must keep the donor until the exchange commits.
-  if (optional_donor) quiet.regions[0].pixels_per_uv = 1.2 * 256.0;
+  if (optional_donor) quiet.regions[0].value.pixels_per_uv = 1.2 * 256.0;
   urgent.source.column = 1;
-  urgent.regions[0].pixels_per_uv = (optional_donor ? 1.3 : 2.0) * 256.0;
-  fixed.source.column = 2; fixed.regions[0].pixels_per_uv = 0.5 * 256.0;
+  urgent.regions[0].value.pixels_per_uv = (optional_donor ? 1.3 : 2.0) * 256.0;
+  fixed.source.column = 2; fixed.regions[0].value.pixels_per_uv = 0.5 * 256.0;
   require(controller.begin({quiet, urgent, fixed}, budget), "shared exchange was rejected");
   terra::frame::imagery_cut cut;
   std::size_t rounds = 0U, changes = 0U;
@@ -1065,16 +1065,16 @@ void verify_projective_snapshot() {
   // region error would change both the selected levels and their reported SSE.
   for (int row = 0; row < 8; ++row) for (int column = 0; column < 8; ++column) {
     const double u = column / 8.0, v = row / 8.0, size = 1.0 / 8.0;
-    terra::frame::imagery_region region;
-    region.uv = {{{u, v}}, {{u + size, v + size}}};
-    region.triangle = {{{{u, v}}, {{u + size, v}}, {{u, v + size}}}};
-    region.projection = {{-500, 2000, 0, -250, 0, 1000, 1, 0, 8}};
-    region.pixels_per_uv = 1e6;
-    if ((row + column) % 5 == 0) region.numerator_bound = 8000.0;
+    terra::frame::measurement_region region;
+    region.value.uv = {{{u, v}}, {{u + size, v + size}}};
+    region.value.triangle = {{{{u, v}}, {{u + size, v}}, {{u, v + size}}}};
+    region.flags=3U;region.value.projection = {{-500, 2000, 0, -250, 0, 1000, 1, 0, 8}};
+    region.value.pixels_per_uv = 1e6;
+    if ((row + column) % 5 == 0){region.flags|=4U;region.value.numerator_bound = 8000.0;}
     value.regions.push_back(region);
   }
   for (const double depth : {1.0, 4.0, 0.25, 1.0}) {
-    for (auto& region : value.regions) region.projection[6] = depth;
+    for (auto& region : value.regions) region.value.projection[6] = depth;
     require(controller.begin({value}, budget), "projective snapshot was rejected");
     terra::frame::imagery_cut cut;
     std::size_t rounds = 0U;
@@ -1100,7 +1100,7 @@ void verify_projective_snapshot() {
     }
     require(std::abs(cut.maximum_pixel_error - maximum) <= 1e-10 * std::max(1.0, maximum),
             "projective snapshot retained another view's maximum error");
-    for (const auto& region : value.regions) require(region.pixels_per_uv == 1e6,
+    for (const auto& region : value.regions) require(region.value.pixels_per_uv == 1e6,
         "planning modified caller-owned measurement input");
   }
 }
@@ -1134,10 +1134,10 @@ int main() {
     verify_nested_exchange(-1, shared);
     for (const int cancel_after : {0, 1, 4, 5}) verify_nested_exchange(cancel_after, shared);
   }
-  terra::frame::imagery_region projected;
-  projected.projection = {{0, 1, 0, 0, 0, 1, 1, 0, 99}};
-  projected.triangle = {{{{0, 0}}, {{0.001, 0}}, {{0, 1}}}};
-  projected.pixels_per_uv = 100.0;
+  terra::frame::measurement_region projected;
+  projected.flags=3U;projected.value.projection = {{0, 1, 0, 0, 0, 1, 1, 0, 99}};
+  projected.value.triangle = {{{{0, 0}}, {{0.001, 0}}, {{0, 1}}}};
+  projected.value.pixels_per_uv = 100.0;
   const double local_error = terra::frame::imagery_region_error(projected,
       terra::core::bounds2d({{0, 0}}, {{1, 1}}));
   require(local_error >= 1.0 && local_error < 1.06,
@@ -1177,7 +1177,7 @@ int main() {
           "draw budget did not constrain the feasible texture error");
   budget.maximum_draw_count = 1024U;
   auto unbounded = whole;
-  unbounded.regions[0].pixels_per_uv = std::numeric_limits<double>::infinity();
+  unbounded.regions[0].value.pixels_per_uv = std::numeric_limits<double>::infinity();
   const auto projection_limited = controller.plan({unbounded}, budget);
   require(projection_limited.complete && projection_limited.selected_texture_count == 31U &&
               std::isinf(projection_limited.maximum_pixel_error),
@@ -1210,7 +1210,7 @@ int main() {
   budget.maximum_level = 17U;
   budget.maximum_texture_count = 40U;
   auto quiet = surface(0U);
-  quiet.regions[0].pixels_per_uv = 1024.0;
+  quiet.regions[0].value.pixels_per_uv = 1024.0;
   const auto quiet_cut = controller.plan({quiet}, budget);
   require(quiet_cut.selected_texture_count == 16U, "reallocation fixture is invalid");
   auto urgent = surface(1U);
@@ -1262,7 +1262,7 @@ int main() {
           "usable partial refinement was hidden as rebuilding");
   controller.plan({whole}, budget);
   auto distant = whole;
-  distant.regions[0].pixels_per_uv = 64.0;
+  distant.regions[0].value.pixels_per_uv = 64.0;
   require(controller.begin({distant}, budget), "large ascent could not begin");
   const auto initialized = controller.update_step(1U, 1U, 0.0);
   require(initialized.rebuilding && !initialized.decisions_complete &&
@@ -1294,7 +1294,7 @@ int main() {
   for (unsigned i = 0; i < 8; ++i) {
     auto root = surface(i);
     root.source = terra::imagery::node_key(0, i / 4, i % 4);
-    root.regions[0].pixels_per_uv = 64.0;
+    root.regions[0].value.pixels_per_uv = 64.0;
     roots.push_back(root);
   }
   budget.maximum_texture_count = 2U;

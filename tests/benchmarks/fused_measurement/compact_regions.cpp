@@ -129,7 +129,7 @@ region* copy_region_output(const region* input,std::uint32_t input_count,
     out.minimum_v=std::min({a[1],b[1],c[1]});out.maximum_v=std::max({a[1],b[1],c[1]});
     out.pixels_per_uv=descriptor.density;out.projection[1]=out.projection[5]=descriptor.density;out.projection[6]=1.0;
     std::copy_n(a,2U,out.triangle_uv);std::copy_n(b,2U,out.triangle_uv+2U);std::copy_n(c,2U,out.triangle_uv+4U);
-    out.numerator_bound=-1.0;
+    out.numerator_bound=-1.0;out.flags=3U;out.domain=UINT32_MAX;
   }
   return state.wire;
 }

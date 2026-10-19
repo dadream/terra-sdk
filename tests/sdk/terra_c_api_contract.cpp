@@ -273,7 +273,7 @@ void verify_imagery_readback(terra_context* context) {
   options.maximum_texture_count = options.maximum_draw_count = 4096U;
   terra_imagery_surface_v3 surface{};
   surface.struct_size = sizeof(surface); surface.region_count = 1U;
-  terra_imagery_region_v3 region{};
+  terra_imagery_region_v4 region{};
   region.maximum_u = region.maximum_v = 1.0; region.pixels_per_uv = 16384.0;
   require_status(terra_plan_imagery(context, session, &options, &surface, 1U, &region, 1U, nullptr, 0U, terra_imagery_input_work_bytes(1U, 1U, 1U, 0U)),
                  TERRA_STATUS_OK, "plan large imagery readback fixture");
@@ -308,7 +308,7 @@ void verify_imagery_readback(terra_context* context) {
   require_status(terra_get_imagery_draws(context, session, 0U, actual.data(), 257U, &output_count),
       TERRA_STATUS_INVALID_ARGUMENT, "bound imagery readback work");
   region.pixels_per_uv = 64.0;
-  std::vector<terra_imagery_region_v3> many(16384U, region);
+  std::vector<terra_imagery_region_v4> many(16384U, region);
   surface.region_count = many.size();
   const auto prior_input = terra_imagery_input_payload_bytes(context);
   const auto input_quote = terra_imagery_input_work_bytes(1U, 1U, many.size(), 0U);
@@ -338,11 +338,12 @@ void verify_imagery_readback(terra_context* context) {
     require_status(terra_stage_imagery_input(context, session, &options, 1U, 1U, many.size(), 0U, input_quote, 0U),
         TERRA_STATUS_OK, "stage bounded imagery conversion");
     require_status(terra_append_imagery_surface(context, session, &surface), TERRA_STATUS_OK, "append declared surface");
-    // The production quote also funds the registry created at commit. Pending
-    // staging owns only its member/region arrays; reserved credit is not payload.
+    // Staging now builds the final canonical owner. State and its shared control
+    // allocation are real payload too; the quote also funds the commit registry.
     const auto staged_arrays = sizeof(terra::frame::imagery_surface) +
-        many.size() * sizeof(terra::frame::imagery_region);
-    require(terra_imagery_input_payload_bytes(context) == prior_input + staged_arrays,
+        many.size() * sizeof(terra::frame::measurement_region);
+    require(terra_imagery_input_payload_bytes(context) > prior_input + staged_arrays &&
+        terra_imagery_input_payload_bytes(context) <= prior_input + input_quote,
         "staged arrays did not retain old/new ownership");
     require_status(terra_commit_imagery_input(context, session, 1U), TERRA_STATUS_INVALID_STATE, "reject incomplete stage");
     require_status(terra_append_imagery_regions(context, session, many.data(), 257U),
@@ -421,7 +422,8 @@ void verify_imagery_readback(terra_context* context) {
         TERRA_STATUS_INVALID_ARGUMENT, "retention credit cannot produce new payload");
     require_status(terra_append_retained_imagery_surface(context, session, surface.draw_index, 91U),
         TERRA_STATUS_OK, "rebind immutable measurement to a new draw position");
-    require(terra_imagery_input_payload_bytes(context) == retained_bytes + sizeof(terra::frame::imagery_surface),
+    require(terra_imagery_input_payload_bytes(context) > retained_bytes + sizeof(terra::frame::imagery_surface) &&
+        terra_imagery_input_payload_bytes(context) <= retained_bytes + member_quote,
         "retention copied or double-counted numeric input");
     if (cancel) {
       require_status(terra_cancel_imagery_input(context, session), TERRA_STATUS_OK, "cancel input retention");

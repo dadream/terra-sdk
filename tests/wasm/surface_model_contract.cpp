@@ -1,5 +1,6 @@
 // Whole-model private fixture. No test symbol is exported by the SDK package.
 #include <terra/frame/surface_projection.hpp>
+#include <terra/frame/imagery_input.hpp>
 #include "../../sdk/src/c_api/mesh_source.hpp"
 
 #include <algorithm>
@@ -106,6 +107,46 @@ std::int32_t test_model_measure_read(fixture* f,std::uint32_t first,std::uint32_
 void test_model_summary(fixture* f,unsigned char* output) {
   const auto& s=f->measurement->summary();const std::uint32_t flags[]={s.visible?1U:0U,s.refinable?1U:0U};std::memcpy(output,flags,sizeof(flags));
   const double values[]={s.uv.minimum[0],s.uv.minimum[1],s.uv.maximum[0],s.uv.maximum[1],s.pixels_per_uv,s.center_distance};std::memcpy(output+8U,values,sizeof(values));
+}
+// Exercise same-side semantic handoff on the exact actual CBDAM measurement.
+// No product test exports, wire reinterpretation or JS repacking is involved.
+std::uint32_t test_model_input(fixture* f) {
+  if(!f->measurement||!f->model)return 2U;
+  const auto p=f->measurement->step(0U);
+  if(p.status!=surface_projection_status::complete)return 3U;
+  imagery_controller controller;imagery_input_work input;imagery_budget budget;budget.maximum_level=0U;
+  const auto rows=p.output_count;const auto& layout=f->model.layout();
+  const auto quote=imagery_input_work::work_bytes(1U,1U,rows,layout.hull_count());
+  if(!quote||controller.stage_input(input,1U,1U,rows,layout.hull_count(),quote-1U)||input.active()||controller.input_allocated_bytes())return 4U;
+  if(!controller.stage_input(input,1U,1U,rows,layout.hull_count(),quote)||
+      !input.append_surface(7U,terra::imagery::node_key(0,0,0),rows,layout.hull_count()))return 5U;
+  for(std::size_t first=0U;first<rows;first+=256U)
+    if(!input.append_regions(*f->measurement,first,std::min(std::size_t(256),rows-first)))return 6U;
+  for(std::size_t first=0U;first<layout.hull_count();first+=256U)
+    if(!input.append_hull(layout,first,std::min(std::size_t(256),layout.hull_count()-first)))return 7U;
+  if(controller.input_allocated_bytes()!=input.allocated_bytes()||input.allocated_bytes()>quote||
+      !controller.commit_input(std::move(input),budget))return 8U;
+  imagery_cut cut;
+  for(unsigned i=0U;i<10000U;++i) {
+    cut=controller.update_step(1U,1U,0.0);
+    if(!cut.complete)return 9U;
+    if(cut.decisions_complete)break;
+  }
+  if(!cut.decisions_complete)return 10U;
+  auto loan=controller.retain_surface(7U);controller.clear();
+  std::array<measurement_region,256U> source,canonical;
+  for(std::size_t first=0U;first<rows;first+=256U) {
+    std::size_t a=0U,b=0U;
+    if(!f->measurement->read(first,source.data(),256U,a)||
+        !imagery_controller::read_input(loan,first,canonical.data(),256U,b)||a!=b)return 11U;
+    for(std::size_t i=0U;i<a;++i) {
+      const auto& s=source[i];const auto& c=canonical[i];
+      if(s.flags!=c.flags||s.domain!=c.domain||s.value.uv.minimum!=c.value.uv.minimum||s.value.uv.maximum!=c.value.uv.maximum||
+          c.value.pixels_per_uv!=imagery_region_error(s,s.value.uv)||s.value.projection!=c.value.projection||
+          s.value.triangle!=c.value.triangle||s.value.numerator_bound!=c.value.numerator_bound)return 12U;
+    }
+  }
+  loan.reset();return controller.input_allocated_bytes()==0U?1U:13U;
 }
 void test_model_measure_cancel(fixture* f){if(f->measurement)f->measurement->cancel();}
 void test_model_destroy(fixture* f){delete f;}

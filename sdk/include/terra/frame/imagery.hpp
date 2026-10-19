@@ -27,14 +27,23 @@ struct imagery_region {
   double numerator_bound = -1.0;
 };
 
-double imagery_region_error(const imagery_region& region, const core::bounds2d& cell);
+// One semantic row from measurement through input normalization and planning.
+// Presence is explicit: an absent projection differs from a zero matrix.
+struct measurement_region {
+  imagery_region value;
+  std::uint32_t flags=0U; // projection=1, triangle=2, numerator_bound=4
+  std::uint32_t domain=UINT32_MAX;
+};
+bool valid_measurement_region(const measurement_region& region);
+double imagery_region_error(const measurement_region& region, const core::bounds2d& cell);
 
 class imagery_surface_input;
+class imagery_input_work;
 
 struct imagery_surface {
   std::uint32_t draw_index = 0U;
   imagery::node_key source;
-  std::vector<imagery_region> regions;
+  std::vector<measurement_region> regions;
   std::vector<core::vector2d> hull;
   // An opaque immutable measurement input retained from this controller.
   // Only draw_index is rebound; regions/hull must be empty and source is
@@ -126,12 +135,24 @@ class imagery_controller {
   // member still holds them.
   static std::uint64_t input_work_bytes(std::size_t members, std::size_t new_inputs,
                                     std::size_t regions, std::size_t hull_points);
+  // Build fresh canonical inputs in their final owner. Admission covers gross
+  // new state, payload and member/registry overlap before allocation. Refusal
+  // leaves the transaction and existing planner unchanged.
+  bool stage_input(imagery_input_work& work,std::size_t members,std::size_t new_inputs,
+                   std::size_t regions,std::size_t hull_points,std::uint64_t maximum_work_bytes);
+  bool commit_input(imagery_input_work&& work,const imagery_budget& budget);
   // Returns no handle for a missing or ambiguous draw index. Handles survive
   // clear and cancellation, but cannot be passed to a different controller.
   std::shared_ptr<const imagery_surface_input> retain_surface(std::uint32_t draw_index) const;
   // Region/hull counts of an opaque input, for adapter shape validation.
   static std::pair<std::size_t, std::size_t> input_shape(
       const std::shared_ptr<const imagery_surface_input>& input);
+  // Read the normalized immutable snapshot through its real loan. Pending
+  // normalization and invalid ranges write nothing; output is bounded to256.
+  static bool read_input(const std::shared_ptr<const imagery_surface_input>& input,
+      std::size_t first,measurement_region* output,std::size_t capacity,std::size_t& count);
+  static bool read_input_hull(const std::shared_ptr<const imagery_surface_input>& input,
+      std::size_t first,core::vector2d* output,std::size_t capacity,std::size_t& count);
   // Own the measurement snapshot. Callers retaining their input pass an lvalue;
   // adapters with a converted snapshot transfer it without another region copy.
   // Root grouping, region validation/normalization and child measurement run

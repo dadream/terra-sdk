@@ -118,7 +118,7 @@ class ImageryPlanner {
       'Imagery input exceeds the native shape limits')
     const nativeBytes = this.abi.module.call('terra_imagery_input_work_bytes', surfaces.length, newSurfaces, regionCount, hullCount) >>> 0
     const surfaceBytes = newSurfaces ? 48 : 0
-    const regionBytes = Math.min(regionCount, 256) * 168, hullBytes = Math.min(hullCount, 256) * 16
+    const regionBytes = Math.min(regionCount, 256) * 176, hullBytes = Math.min(hullCount, 256) * 16
     const workBytes = nativeBytes + 52 + surfaceBytes + regionBytes + hullBytes
     invariant(nativeBytes !== 0xffffffff && Number.isSafeInteger(workBytes), 'Invalid imagery input quote')
     let credit
@@ -170,7 +170,7 @@ class ImageryPlanner {
           const count = Math.min(256, surface.regions.length - first)
           view = this.abi.module.refreshMemory().dataView
           for (let j = 0; j < count; ++j) {
-            const region = surface.regions[first + j], uv = region.uv, offset = regionPointer + j * 168
+            const region = surface.regions[first + j], uv = region.uv, offset = regionPointer + j * 176
             view.setFloat64(offset, uv.minimumU, true); view.setFloat64(offset + 8, uv.minimumV, true)
             view.setFloat64(offset + 16, uv.maximumU, true); view.setFloat64(offset + 24, uv.maximumV, true)
             view.setFloat64(offset + 32, region.pixelsPerUv, true)
@@ -180,6 +180,11 @@ class ImageryPlanner {
               view.setFloat64(offset + 120 + k * 16, region.triangle ? region.triangle[k][1] : 0, true)
             }
             view.setFloat64(offset + 160, region.numeratorBound === undefined ? -1 : region.numeratorBound, true)
+            view.setUint32(offset + 168, Number(Boolean(region.projection)) | Number(Boolean(region.triangle)) << 1 |
+              Number(region.numeratorBound !== undefined) << 2, true)
+            const domain = region.domain === undefined ? 0xffffffff : region.domain
+            invariant(Number.isInteger(domain) && domain >= 0 && domain <= 0xffffffff, 'Invalid measurement domain')
+            view.setUint32(offset + 172, domain, true)
           }
           this.call('terra_append_imagery_regions', regionPointer, count)
           copied += count

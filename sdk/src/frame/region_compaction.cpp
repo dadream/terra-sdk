@@ -74,13 +74,7 @@ bool equal(const imagery_region& a,const imagery_region& b) {
   return true;
 }
 bool valid(const measurement_region& row) {
-  if(row.flags>7U||((row.flags&1U)&&!(row.flags&2U)))return false;
-  const auto& r=row.value;
-  if(std::isnan(r.pixels_per_uv)||r.pixels_per_uv<0.0)return false;
-  for(unsigned i=0U;i<2U;++i)if(!std::isfinite(r.uv.minimum[i])||!std::isfinite(r.uv.maximum[i])||r.uv.minimum[i]>r.uv.maximum[i])return false;
-  if(row.flags&1U)for(double v:r.projection)if(!std::isfinite(v))return false;
-  if(row.flags&2U)for(const auto& p:r.triangle)for(double v:p)if(!std::isfinite(v))return false;
-  return !(row.flags&4U)||(std::isfinite(r.numerator_bound)&&r.numerator_bound>=-1.0);
+  return valid_measurement_region(row)&&(!(row.flags&1U)||(row.flags&2U));
 }
 
 struct descriptor {
