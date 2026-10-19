@@ -1,5 +1,13 @@
 # Keyed navigation terrain fixture
 
+The current catalogue contains 1,833 entries / 2,380,494 bytes. The state
+observation supplement adds one actual successful detail response (2,725 bytes)
+exposed by the existing Direct fault trajectory. All prior bytes are preserved;
+manifest metadata and a known nonzero root were checked with bounded requests.
+`capture.json` records those checks and the new body hash. The fixture identity
+is `terrain-records.json`'s complete payload SHA-256; the collection history below
+describes the earlier snapshots. Unknown keys still fail without an online fallback.
+
 The prepared-candidate supplement adds four real successful responses (4,475
 bytes) for cold selection of the oblique view before any mesh publication. All
 earlier bytes are preserved. `capture.json` records the keys, hashes and bounded

@@ -120,6 +120,8 @@ set +e
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" node tests/js/frame_coordinator_test.js
 
+  docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/resource_ledger_test.js
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" node tests/js/resource_cache_test.js
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
@@ -359,7 +361,7 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 # must not change public properties, scheduling or rendering.
 for contract in terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
-  terra_worker_scheduling terra_globe_runtime native_record_budget height_work_batch resource_cache resource_reclamation shared_mesh_coordinates native_mesh_budget resource_pressure height_queries ground_demands terrain_walk depth_encoding submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer; do
+  terra_worker_scheduling terra_globe_runtime native_record_budget height_work_batch resource_ledger resource_cache resource_reclamation shared_mesh_coordinates native_mesh_budget resource_pressure height_queries ground_demands terrain_walk depth_encoding submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"

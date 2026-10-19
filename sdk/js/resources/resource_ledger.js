@@ -22,6 +22,8 @@ class ResourceLedger {
     this.reclaimedBytes = 0
     this.dependentReclaimedBytes = 0
     this.leases = new Set()
+    this.ownerTotals = Object.create(null)
+    this.phaseTotals = {reserved: 0, resident: 0, retired: 0}
     this.listeners = new Set()
     this.reclamation = new ResourceReclamation(() => this.available())
   }
@@ -222,6 +224,20 @@ class ResourceLedger {
     return credit
   }
 
+  // Ownership fields change only through lease methods. Keep their aggregate
+  // at those same mutation points: a state notification must not walk every
+  // tile allocation, even when real work changed the ledger since its last read.
+  account(owner, phase, bytes, leases = 0) {
+    const totals = this.ownerTotals[owner] || (this.ownerTotals[owner] = {
+      leases: 0, reserved: 0, resident: 0, retired: 0})
+    totals[phase] += bytes
+    this.phaseTotals[phase] += bytes
+    totals.leases += leases
+    // Zero-byte live leases can still own dependencies. Remove a category only
+    // when its last lease ends, rather than when its byte balance reaches zero.
+    if (!totals.leases) delete this.ownerTotals[owner]
+  }
+
   create(owner, bytes, phase, disposable = false) {
     const ledger = this
     const lease = {
@@ -233,6 +249,8 @@ class ResourceLedger {
         if (!ledger.leases.has(lease)) return
         if (!['reserved', 'resident', 'retired'].includes(value)) throw new Error('Invalid resource phase')
         if (disposable && value !== 'resident') throw new Error('Disposable resource cannot be protected')
+        ledger.account(owner, lease.phase, -lease.bytes)
+        ledger.account(owner, value, lease.bytes)
         lease.phase = value; ++ledger.revision
       },
       resize(value, victims = [], keep = []) {
@@ -243,6 +261,7 @@ class ResourceLedger {
           if (victims.length || keep.length) throw new Error('Disposable resource cannot borrow credit')
           if (delta > 0 && (ledger.reclaiming || ledger.maximumBytes && ledger.bytes + delta > ledger.maximumBytes)) return false
         } else if (delta >= 0 && !ledger.makeRoom(delta, victims, keep.concat(lease))) return false
+        ledger.account(owner, lease.phase, delta)
         lease.bytes = value; ledger.bytes += delta
         ledger.highWaterBytes = Math.max(ledger.highWaterBytes, ledger.bytes)
         ++ledger.revision
@@ -254,12 +273,17 @@ class ResourceLedger {
         value = ledger.size(value)
         if (!['reserved', 'resident', 'retired'].includes(nextPhase)) throw new Error('Invalid resource phase')
         if (!ledger.leases.has(lease) || value > lease.bytes) throw new Error('Invalid resource transfer')
+        ledger.account(owner, lease.phase, -value)
         lease.bytes -= value; ledger.bytes -= value
         return ledger.create(nextOwner, value, nextPhase)
       },
       merge(other) {
         if (disposable || other.disposable || other === lease || !ledger.leases.has(lease) || !ledger.leases.has(other) ||
             other.owner !== lease.owner) throw new Error('Invalid resource merge')
+        // Debit first, so an exact safe-integer balance never has a temporary
+        // double charge that could round before the matching subtraction.
+        ledger.account(owner, other.phase, -other.bytes, -1)
+        ledger.account(owner, lease.phase, other.bytes)
         lease.bytes += other.bytes
         other.bytes = 0
         ledger.leases.delete(other)
@@ -268,6 +292,7 @@ class ResourceLedger {
       release() {
         if (!ledger.leases.delete(lease)) return false
         const bytes = lease.bytes
+        ledger.account(owner, lease.phase, -bytes, -1)
         ledger.bytes -= bytes; lease.bytes = 0
         if (bytes && !disposable) ledger.available()
         else ++ledger.revision
@@ -275,16 +300,17 @@ class ResourceLedger {
       }
     }
     this.leases.add(lease); this.bytes += bytes
+    this.account(owner, phase, bytes, 1)
     this.highWaterBytes = Math.max(this.highWaterBytes, this.bytes)
     ++this.revision
     return lease
   }
 
   stats() {
-    const owners = Object.create(null), totals = {reserved: 0, resident: 0, retired: 0}
-    for (const lease of this.leases) {
-      const owner = owners[lease.owner] || (owners[lease.owner] = {reserved: 0, resident: 0, retired: 0})
-      owner[lease.phase] += lease.bytes; totals[lease.phase] += lease.bytes
+    const owners = Object.create(null), totals = this.phaseTotals
+    for (const key of Reflect.ownKeys(this.ownerTotals)) {
+      const owner = this.ownerTotals[key]
+      owners[key] = {reserved: owner.reserved, resident: owner.resident, retired: owner.retired}
     }
     return {maximumBytes: this.maximumBytes, bytes: this.bytes, highWaterBytes: this.highWaterBytes,
       reclaimedBytes: this.reclaimedBytes, dependentReclaimedBytes: this.dependentReclaimedBytes,

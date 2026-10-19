@@ -23,7 +23,7 @@ async function main() {
   const url = row => 'https://terrain.example/terra/v1/datasets/globe/' +
     (row.key[0] === 1 ? 'root/' : 'detail/') + row.key.slice(1).join('/')
   for (const row of [...roots, catalogue.records.find(row => row.key[0] === 2 && row.status === 200),
-    catalogue.records.find(row => row.status === 404)]) {
+    catalogue.records.find(row => row.status === 404), catalogue.records[catalogue.records.length - 1]]) {
     const response = await snapshot.request({url: url(row)}).promise
     assert.strictEqual(response.statusCode, row.status)
     assert.strictEqual(sha(Buffer.from(response.data)), row.sha256)
