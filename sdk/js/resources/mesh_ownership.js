@@ -8,15 +8,28 @@ function ownPayload(resource, lease, bytes, dispose = () => {}) {
     throw new Error('Payload differs from its reservation')
   }
   let references = 1, retired = false
-  const borrowers = new Set()
+  const borrowers = new Set(),dependents=new Set()
   lease.reclaimWith = () => {
     if (!retired || !borrowers.size) return null
     const owners = Array.from(borrowers, borrower => borrower.owner)
     return owners.every(Boolean) ? owners : null
   }
   const changed = () => { if (lease.reclaimWith() && lease.availabilityChanged) lease.availabilityChanged() }
-  const release = () => { if (--references === 0) { dispose(); lease.release() } }
+  const release = () => {
+    if(--references!==0)return
+    const cleanup=new Cleanup(),callbacks=Array.from(dependents)
+    dependents.clear()
+    for(const close of callbacks)cleanup.run(close)
+    // A failed physical disposer cannot authorize refunding this payload.
+    cleanup.run(()=>{dispose();lease.release()})
+    cleanup.finish()
+  }
   const ownership = {
+    addRelease(close) {
+      if(!references||typeof close!=='function')throw new Error('Mesh payload has been released')
+      dependents.add(close)
+      return ()=>dependents.delete(close)
+    },
     hold() {
       if (!references) throw new Error('Mesh payload has been released')
       ++references

@@ -3,7 +3,7 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
-const {install} = require('../../adapters/wasm/terra_worker_host')
+const {install} = require('./reference/measurement_host_fixture')
 const {WORKER_PROTOCOL} = require('../../adapters/wasm/worker_protocol')
 const fixture = require('./reference/native_mesh_fixture')
 

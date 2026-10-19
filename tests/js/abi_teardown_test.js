@@ -10,6 +10,8 @@ const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
 const {MeshFrames}=require('../../sdk/js/terrain/terra_mesh_frames')
 const {holdMeshes,ownMeshWork}=require('../../sdk/js/resources/mesh_ownership')
 const {CooperativeTask}=require('../../sdk/js/runtime/cooperative_task')
+const {LocalMeasurementDelivery}=require('../../adapters/wasm/measurement_delivery_local')
+const {ownNativeMeasurements}=require('../../adapters/wasm/native_surface_measurement')
 
 function fixture() {
   const ledger=new ResourceLedger(4096),abi=Object.create(TerraAbi.prototype),physical=new Map(),events=[]
@@ -115,6 +117,23 @@ async function main() {
   }
 
   const source=new Error('work failed'),cancel=new Error('cancel failed')
+  {
+    let refs=0,closed=0
+    const rows=[];rows.borrow=()=>{++refs;return ()=>{--refs}}
+    const delivery=new LocalMeasurementDelivery(new ResourceLedger())
+    delivery.sender.begin=()=>({bytes:0,quote:()=>({references:[]}),grant(){},
+      step(){throw source},cancel(){++closed;throw cancel}})
+    delivery.receiver.pin=()=>({missing:[],release(){++closed;throw cancel}})
+    await assert.rejects(delivery.publish({measurements:ownNativeMeasurements([{resourceId:1,regions:rows}])},
+      [1],{},()=>false),error=>error===source)
+    assert.strictEqual(closed,2);assert.strictEqual(refs,0);assert.strictEqual(delivery.active,null)
+    const peers=[]
+    delivery.active={work:{cancel(){peers.push('work');throw cancel}},credit:{release(){peers.push('credit')}}}
+    delivery.sender.clear=()=>{peers.push('sender');throw source}
+    delivery.receiver.clear=()=>peers.push('receiver')
+    assert.throws(()=>delivery.close(),error=>error===cancel)
+    assert.deepStrictEqual(peers,['work','credit','sender','receiver'])
+  }
   const iterator={next(){throw source},return(){throw cancel}}
   assert.throws(()=>new CooperativeTask(iterator).step(),error=>error===source)
   const yielding=new CooperativeTask({next(){return {done:false}},return(){throw cancel}})
@@ -129,7 +148,7 @@ async function main() {
   // fails. Detach references before callbacks so recursive clear is harmless.
   {
     const f=fixture(),p=new ImageryPreparation({abi:f.abi}),events=[]
-    p.compactionScratch.request(64);p.compactionScratch.allocate()
+    assert(f.abi.nativeSurfaceOwners.has(p.measurementProduction.registration))
     p.imageryJob={releaseMeshes(){events.push('mesh');p.clearPlanning();throw source}}
     p.imageryTask={task:{cancel(){events.push('input');throw cancel}}}
     p.partitionFit={work:{return(){events.push('fit')}}}
@@ -137,7 +156,7 @@ async function main() {
     assert.throws(()=>p.clearPlanning(),error=>error===source)
     assert.deepStrictEqual(events,['mesh','input','fit','measurement','bounds'])
     assert(!p.imageryJob&&!p.imageryTask&&!p.partitionFit&&!p.measurementJob)
-    assert.strictEqual(p.compactionScratch.stats().bytes,0)
+    assert.strictEqual(p.measurementProduction.loans.values.size,0)
     f.abi.destroy();assert.strictEqual(f.ledger.bytes,0)
   }
 
@@ -159,10 +178,10 @@ async function main() {
     Object.assign(local,{cancelRevision:0,turn:{close(){events.push('turn')}},
       measurementDelivery:{close(){events.push('mirror')}},
       tasks:new Set([{cancel(){events.push('task');throw source}},{cancel(){events.push('peer')}}]),
-      preparation:{clearPlanning(){events.push('planning')},measurementHistory:{clear(){events.push('history')}},compactionScratch:{destroy(){events.push('scratch')}}},
+      preparation:{closeMeasurements(){events.push('measurements')}},
       prepared:{release(){events.push('prepared')}}})
     assert.throws(()=>local.destroy(),error=>error===source)
-    assert.deepStrictEqual(events,['turn','mirror','task','peer','planning','history','scratch','prepared'])
+    assert.deepStrictEqual(events,['turn','mirror','task','peer','measurements','prepared'])
     assert(!local.prepared&&!local.tasks.size)
   }
 
@@ -176,10 +195,10 @@ async function main() {
     host.partitionJobs.set(2,{cancel:action('partition2'),releaseMeshes:action('loan2')})
     host.terrainEpoch={clear:action('epoch')};host.frames={clear:action('frames')}
     host.clearPlanning=action('planning');host.measurementHistory={clear:action('history')}
-    host.compactionScratch={destroy:action('scratch')}
+    host.measurementProduction={settle(){},destroy:action('measurements')}
     await assert.rejects(host.handle({type:'destroy'}),error=>error===source)
     assert.deepStrictEqual(events,['terrain','production','transfer','imagery','prepared','plan',
-      'partition1','loan1','partition2','loan2','epoch','frames','planning','history','scratch','abi'])
+      'partition1','loan1','partition2','loan2','epoch','frames','planning','history','measurements','abi'])
     assert(host.destroyed&&!host.pendingMesh&&!host.partitionJobs.size)
   }
 

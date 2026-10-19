@@ -1,6 +1,6 @@
 const assert = require('assert')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {TerrainWorkerHost} = require('../../adapters/wasm/terra_worker_host')
+const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
 
 async function verifyDemandMeasurements() {
   const original = surface.surfaceMeasurements

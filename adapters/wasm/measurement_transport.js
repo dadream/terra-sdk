@@ -1,5 +1,6 @@
 const {invariant}=require('../../sdk/js/core/terra_globe_common')
 const {NativeMeasurementRows,NativeMeasurementLoans}=require('./native_surface_measurement')
+const {Cleanup,cleanupAfterError}=require('../../sdk/js/runtime/cleanup')
 const {REGION_BYTES,EMPTY_ROWS,MeasurementLoans,adoptMeasurementRows,borrowMeasurementRows,
   ownMeasurements,releaseMeasurements,writeMeasurementRow}=require('../../sdk/js/terrain/measurement_rows')
 
@@ -41,7 +42,7 @@ class MeasurementSender {
     invariant(measurements.length<=65536&&bytes<=1048576*REGION_BYTES,'Measurement publication exceeds supported shape')
     const work=new MeasurementPublication(this,this.nextId++,sequence,next,entries,sources,references,bytes)
     this.active=work
-    try{this.syncNativeLoans()}catch(error){work.cancel();throw error}
+    try{this.syncNativeLoans()}catch(error){cleanupAfterError(error,()=>work.cancel())}
     return work
   }
   forget(items) {
@@ -55,7 +56,11 @@ class MeasurementSender {
     }
     this.syncNativeLoans()
   }
-  clear(){if(this.active)this.active.cancel();this.regions.clear();this.nativeLoans.clear()}
+  clear(){
+    const cleanup=new Cleanup()
+    if(this.active)cleanup.run(()=>this.active.cancel())
+    this.regions.clear();cleanup.run(()=>this.nativeLoans.clear());cleanup.finish()
+  }
 }
 class MeasurementPublication {
   constructor(sender,id,sequence,next,entries,sources,references,bytes) {
@@ -117,7 +122,10 @@ class MeasurementReceiver {
     invariant(!this.ledger||this.ledger===ledger||!this.bytes,'Measurement ledger cannot change while occupied')
     this.ledger=ledger
   }
-  clear(){for(const entry of this.regions.values())entry.release();this.regions.clear()}
+  clear(){
+    const entries=Array.from(this.regions.values()),cleanup=new Cleanup();this.regions.clear()
+    for(const entry of entries)cleanup.run(()=>entry.release());cleanup.finish()
+  }
   forget(id,revision) {
     const entry=this.regions.get(id)
     if(!entry||entry.revision!==revision)return

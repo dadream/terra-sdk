@@ -1,7 +1,7 @@
 const assert = require('assert')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 const {invertMatrix4} = require('../../sdk/js/math/matrix')
-const {refineMeasurements} = require('../../adapters/wasm/measurement_refinement')
+const {refineMeasurements} = require('./reference/measurement_refinement')
 
 function drain(work, afterStep) {
   let result

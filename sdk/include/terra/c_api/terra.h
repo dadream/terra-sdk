@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 45U
+#define TERRA_C_API_VERSION 46U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -331,9 +331,23 @@ typedef struct terra_imagery_region_v4 {
 
 typedef struct terra_imagery_hull_point_v3 { double u; double v; } terra_imagery_hull_point_v3;
 
+typedef enum terra_surface_measurement_phase {
+  TERRA_SURFACE_MEASUREMENT_INSPECTING_PREVIOUS=0,
+  TERRA_SURFACE_MEASUREMENT_WAITING_FOR_WORK=1,
+  TERRA_SURFACE_MEASUREMENT_MEASURING=2,
+  TERRA_SURFACE_MEASUREMENT_WAITING_FOR_INPUT=3,
+  TERRA_SURFACE_MEASUREMENT_COPYING=4,
+  TERRA_SURFACE_MEASUREMENT_NORMALIZING=5,
+  TERRA_SURFACE_MEASUREMENT_READY=6,
+  TERRA_SURFACE_MEASUREMENT_CANCELLED=7,
+  TERRA_SURFACE_MEASUREMENT_INVALID_INPUT=8,
+  TERRA_SURFACE_MEASUREMENT_ALLOCATION_FAILED=9,
+  TERRA_SURFACE_MEASUREMENT_INTERNAL_ERROR=10
+} terra_surface_measurement_phase;
+
 /* Immutable native model/view work. Model phases are waiting=0, building=1,
- * ready=2. Measurement phases: work=0, measuring=1, input=2, copying=3,
- * normalizing=4, ready=5; 6+ are terminal failures (see status output).
+ * ready=2. Measurement phases: inspect previous=0, work=1, measuring=2,
+ * input=3, copying=4, normalizing=5, ready=6; 7+ are terminal failures.
  * A zero grant observes/advances already funded work. A waiting stage requires
  * its advertised bytes in a later call; short credit never advances/allocates.
  * Numeric rows remain176-byte v4. These handles never expose Wasm heap views. */
@@ -346,7 +360,7 @@ typedef struct terra_surface_work_v1 {
 
 typedef struct terra_surface_projection_v1 {
   uint32_t struct_size, api_version, model_id, flags; /* tight=1, bounds_only=2 */
-  uint32_t view_revision, source_revision, reserved0, reserved1;
+  uint32_t view_revision, source_revision, previous_measurement_id, reserved1;
   double matrix[16], scale_x, scale_y;
 } terra_surface_projection_v1;
 
@@ -679,6 +693,10 @@ terra_status terra_close_surface_model(terra_context* context,uint32_t model_id)
  * Optional domain codes select explicit model subsets; callers assembling a
  * complete measurement must preserve its other domains. At most256 codes,
  * each in0..335; overlapping or absent model domains are invalid.
+ * previous_measurement_id selects complete same-session evidence for this
+ * actual resource, exact matrix/pixel scales and source revision. It requires
+ * tight=1, no bounds_only or explicit subset. Only its scalar domains are
+ * remeasured; existing projective rows form the rest of the complete result.
  * Production and canonical-input stages use the same host input grant lane.
  */
 terra_status terra_open_surface_measurement(terra_context* context,uint32_t session_id,

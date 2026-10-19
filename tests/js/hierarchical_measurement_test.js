@@ -1,7 +1,7 @@
 const assert = require('assert')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 const {invertMatrix4} = require('../../sdk/js/math/matrix')
-const {refineMeasurements} = require('../../adapters/wasm/measurement_refinement')
+const {refineMeasurements} = require('./reference/measurement_refinement')
 const {splitSurfaceBlock} = require('../../sdk/js/terrain/surface_blocks')
 
 module.exports = function (refine = refineMeasurements) {

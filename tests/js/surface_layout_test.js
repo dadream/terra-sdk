@@ -5,7 +5,7 @@ const clone = value => deserialize(serialize(value))
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 const {surfaceBlocks} = require('../../sdk/js/terrain/surface_blocks')
 const {measurementBlocks} = require('../../sdk/js/terrain/measurement_domains')
-const {refineMeasurements} = require('../../adapters/wasm/measurement_refinement')
+const {refineMeasurements} = require('./reference/measurement_refinement')
 const {transferList} = require('../../adapters/wasm/terra_worker_host')
 const {invertMatrix4} = require('../../sdk/js/math/matrix')
 

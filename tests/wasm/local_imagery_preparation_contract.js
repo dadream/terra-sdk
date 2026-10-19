@@ -6,7 +6,7 @@ const surface = require('../../sdk/js/terrain/terra_surface_plan')
 
 module.exports = async function(module, manifest) {
   const abi = new TerraAbi(module), ledger = new ResourceLedger(32 * 1024 * 1024)
-  const preparation = new ImageryPreparation({abi, manifest})
+  const preparation = new ImageryPreparation({abi, manifest, measurementFactory:require('../js/reference/measurement_production').measurementFactory})
   const fixture = require('../js/reference/measurement_fixture')(true)
   const model = surface.prepareSurface(fixture.positions, fixture.uv, fixture.indices, 0, fixture.indices.length)
   const frame = {sequence:1, projectionView:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1], cameraPosition:[0,0,0]}

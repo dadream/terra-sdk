@@ -3,7 +3,7 @@ const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
 const {visibilityMembers, hiddenResources} = require('../../sdk/js/terrain/visibility_evidence')
 const {visibilityCoverage, coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
 const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../../sdk/js/core/terra_globe_common')
-const {TerrainWorkerHost} = require('../../adapters/wasm/terra_worker_host')
+const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
 const {offscreenCoverage} = require('../../adapters/webgl/visibility_dependencies')
 
 async function verifyTerrainVisibility() {
@@ -143,7 +143,7 @@ async function verifyTerrainVisibility() {
   const packet={frame,draws,resources,updateState:{modelRevision:1},meshIdentity:'1,2'}
   host.imageryJob={coarsening:false,exact:new Set(),precise:new Map(),releaseMeshes(){}}
   host.imageryMeasurements=raw;host.imagerySourceDraws=draws
-  host.measurementSignature=JSON.stringify([camera,viewport,descriptor,undefined])
+  host.measurementSignature=JSON.stringify([camera,frame.projectionView,viewport,descriptor,undefined])
   host.measurementMeshIdentity='1,2'
   host.abi={...require('./reference/imagery_task_fixture'), async planImageryAsync(source,measure) {
     assert.strictEqual(measure(source[0]).visible,false)

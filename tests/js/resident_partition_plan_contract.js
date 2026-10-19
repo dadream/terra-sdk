@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {TerrainWorkerHost} = require('../../adapters/wasm/terra_worker_host')
+const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 const {partitionGroupPlan} = require('../../adapters/wasm/resident_partition_plan')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')

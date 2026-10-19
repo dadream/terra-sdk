@@ -27,6 +27,7 @@ module.exports=async function verifyNativeSurfaceMeasurements(module) {
   const manifest={formatVersion:1,patchDimension:64,transform:'cylindrical',heightScale:1/64,
     minimumU:-180,minimumV:-90,maximumU:180,maximumV:90,radius:6378000,texture:descriptor}
   let cases=0,visibleOblique=0,projectiveCases=0,plan
+  const refinement=[]
   module.call=function(name,...args){operations.push(name);return original.call(this,name,...args)}
   try {
     abi.loadManifest(manifest)
@@ -49,6 +50,8 @@ module.exports=async function verifyNativeSurfaceMeasurements(module) {
       if(surface.measureSurface(model,draw.origin,context).visible)fixtures.push({draw,model,target})
     }
     assert(fixtures.length>=2)
+    require('./native_measurement_production_contract')(abi,ledger,fixtures[0],
+      surface.projectionContext(packet.frame,{width:640,height:360},invertMatrix4(packet.frame.projectionView)),plan)
     for(const fixture of fixtures.slice(0,2)) {
       const native=await abi.createNativeSurfaceModelTask(fixture.draw,{planId:plan,maximumOperations:31,maximumMilliseconds:0}).run()
       models.push(native)
@@ -111,6 +114,8 @@ module.exports=async function verifyNativeSurfaceMeasurements(module) {
           ++cases
         }
       }
+      refinement.push(...await require('./native_surface_refinement_contract')(abi,fixture,native,plan,
+        fixtures.find(value=>value!==fixture).draw,descriptor,ledger))
       native.close()
     }
     assert(visibleOblique>0,'No actually visible grazing terrain was compared')
@@ -186,7 +191,9 @@ module.exports=async function verifyNativeSurfaceMeasurements(module) {
   assert.strictEqual(abi.nativeAllocations.size,0);assert.strictEqual(abi.nativeSurfaceOwners.size,0)
   assert.strictEqual(ledger.bytes,0,JSON.stringify(ledger.stats().owners))
   console.log('Wasm native measurement production: canonical loans, direct planning, packed transfer, visible oblique parity and remote stage receipts passed',JSON.stringify({cases,visibleOblique,projectiveCases}))
-  return {cases,visibleOblique,projectiveCases,records}
+  console.log('Native selective refinement: complete scalar/projective/bounds merging, exact identity, no-copy projective reuse and loans passed',JSON.stringify(refinement))
+  await require('./native_planar_preparation_contract')(module)
+  return {cases,visibleOblique,projectiveCases,records,refinement}
 }
 if(require.main===module)(async()=>{
   const wasm=await loader.instantiateTerraWasmBytes(fs.readFileSync(process.argv[2]))

@@ -47,6 +47,9 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
   const budget = {maximumChangeCount: 32, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0}
   let candidateImagery
   const snapshots=new Set()
+  const imageryResidency=()=>Array.from(frames.ledger.leases)
+    .filter(lease=>lease.owner.startsWith('imagery-')&&!frames.ledger.canReclaim(lease))
+    .reduce((sum,lease)=>sum+lease.bytes,0)
   const read = async () => {
     const result=await (worker?abi.step(0.005,budget,frames,candidateImagery):frames.read(abi,0.005,budget))
     if(result.measurements)snapshots.add(result.measurements)
@@ -80,6 +83,13 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
   }
   const verifyImagery = async packet => {
     if (!worker) return
+    // The one-byte-short allowance below prices geometry groups only. Native
+    // models, row owners and mirror transfers have their own measured cost;
+    // exercise membership without borrowing from that geometry allowance.
+    // Fixed joint runtime limits are covered by candidate/browser contracts.
+    const limit=frames.ledger.maximumBytes,geometryAllowance=limit-imageryResidency()
+    if(limit)frames.ledger.setLimit(0)
+    try {
     const options = {descriptor: {kind: 'planar-tms', matrix_level_offset: 0,
       minimum_level: 0, maximum_level: 0, tile_size: 256, level_zero_columns: 1,
       level_zero_rows: 1, bounds: [[0,0],[1025,1025]]}, targetPixelError: 1.25,
@@ -99,6 +109,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       }
     }
     throw new Error('Group imagery planning did not finish')
+    }finally{if(limit)frames.ledger.setLimit(geometryAllowance+imageryResidency())}
   }
   try {
     for (const shared of [false, true]) for (const flat of [true, false]) {
@@ -336,7 +347,8 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       const retainedRecordBytes = 4 * (64 * 64 + 65 * 65)
       const retainedHeightBytes = 65 * 66 * 2 * 2 // Active planar root fragments.
       const meshLimit = size*(gpuOutputs ? 5*3+1 : 4*2+4)-1
-      if (shared) frames.ledger.setLimit(meshLimit + retainedRecordBytes + retainedHeightBytes)
+      if(shared&&worker)await abi.send({type:'trim-native-measurements',needed:abi.imageryInputPayloadBytes()})
+      if (shared) frames.ledger.setLimit(meshLimit + retainedRecordBytes + retainedHeightBytes + imageryResidency())
       if(!flat) {
         await assert.rejects(read,e=>e.status===9,'An indivisible mountainous boundary was partially produced')
         assert.strictEqual(frames.copiedBytes,copied)
@@ -368,7 +380,10 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
             await abi.send({type:'trim-records',needed:abi.recordBudget.actual})
             await abi.send({type:'trim-heights',needed:abi.heightBudget.actual})
           } else { abi.reclaimRecords(abi.recordBudget.actual); abi.reclaimHeights(abi.heightBudget.actual) }
-          frames.ledger.setLimit(meshLimit + abi.recordBudget.actual + abi.heightBudget.actual)
+          // Optional derived models are not a fixed cost of this geometry
+          // proof. Retire them before measuring protected imagery residency.
+          if(worker)await abi.send({type:'trim-native-measurements',needed:abi.imageryInputPayloadBytes()})
+          frames.ledger.setLimit(meshLimit + abi.recordBudget.actual + abi.heightBudget.actual + imageryResidency())
         }
         refusedGroup = gpuOutputs ? {count: 0} : null
         const before=frames.presented, first=await read()

@@ -1,4 +1,6 @@
 const {MeasurementSender,MeasurementReceiver}=require('./measurement_transport')
+const {releaseNativeMeasurements}=require('./native_surface_measurement')
+const {Cleanup}=require('../../sdk/js/runtime/cleanup')
 
 // The Direct client uses the same packed host evidence and byte ownership.
 // Only the grant and receipt stay in this executor rather than crossing IPC.
@@ -10,6 +12,7 @@ class LocalMeasurementDelivery {
   async publish(value,retainedIds,turn,cancelled) {
     if(!value.measurements)return value
     let credit,pins,work
+    const cleanup=new Cleanup()
     try {
       work=this.sender.begin(value.measurements,retainedIds)
       pins=this.receiver.pin(work.quote().references)
@@ -33,16 +36,19 @@ class LocalMeasurementDelivery {
       const packet=work.packet();work.commit()
       const measurements=this.receiver.receive(packet,credit);credit=null
       return Object.assign({},value,{measurements})
-    }finally {
-      if(work&&!work.finished)work.cancel()
-      if(credit)credit.release()
-      if(pins)pins.release()
+    }catch(error){cleanup.capture(error)}finally {
+      if(work&&!work.finished)cleanup.run(()=>work.cancel())
+      if(credit)cleanup.run(()=>credit.release())
+      if(pins)cleanup.run(()=>pins.release())
+      cleanup.run(()=>releaseNativeMeasurements(value.measurements))
       this.active=null
+      cleanup.finish()
     }
   }
   close() {
-    if(this.active){this.active.work.cancel();if(this.active.credit)this.active.credit.release()}
-    this.sender.clear();this.receiver.clear()
+    const active=this.active,cleanup=new Cleanup();this.active=null
+    if(active){cleanup.run(()=>active.work.cancel());if(active.credit)cleanup.run(()=>active.credit.release())}
+    cleanup.run(()=>this.sender.clear());cleanup.run(()=>this.receiver.clear());cleanup.finish()
   }
 }
 

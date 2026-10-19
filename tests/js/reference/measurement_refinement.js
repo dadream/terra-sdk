@@ -1,5 +1,6 @@
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {measurementBlocks} = require('../../sdk/js/terrain/measurement_domains')
+// JS comparison oracle only. The SDK default producer tightens domains in C++.
+const surface = require('../../../sdk/js/terrain/terra_surface_plan')
+const {measurementBlocks} = require('../../../sdk/js/terrain/measurement_domains')
 
 // The caller supplies an earlier measurement of this immutable mesh and view.
 // Clipped projective regions are already exact; only whole-block derivative

@@ -6,6 +6,7 @@ const {createMeshTransferTask} = require('./mesh_transfer_preparation')
 const {CooperativeTurn} = require('../../sdk/js/runtime/cooperative_turn')
 const {Cleanup}=require('../../sdk/js/runtime/cleanup')
 const {LocalMeasurementDelivery}=require('./measurement_delivery_local')
+const {releaseNativeMeasurements}=require('./native_surface_measurement')
 
 // In-process Wasm execution, including Mini Program environments without
 // Worker/MessageChannel. Uses the same candidate transaction as the Worker.
@@ -157,7 +158,7 @@ class LocalTerrainExecution {
         measured:result.progress && result.progress.measured,
         work:result.preparationWork, yieldCount:this.turn.count, yieldMs:this.turn.waitMs
       }
-      if(this.destroyed||revision!==this.cancelRevision)return {superseded:true}
+      if(this.destroyed||revision!==this.cancelRevision){releaseNativeMeasurements(result.measurements);return {superseded:true}}
       return await this.measurementDelivery.publish(result,new Set([...this.frames.resources.keys(),
         ...(this.prepared?this.prepared.surface.resources.keys():[])]),this.turn,
       ()=>this.destroyed||revision!==this.cancelRevision)
@@ -189,9 +190,7 @@ class LocalTerrainExecution {
     this.tasks.clear()
     this.prepared = null
     for (const task of tasks) cleanup.run(()=>task.cancel())
-    cleanup.run(()=>this.preparation.clearPlanning())
-    cleanup.run(()=>this.preparation.measurementHistory.clear())
-    if (this.preparation.compactionScratch) cleanup.run(()=>this.preparation.compactionScratch.destroy())
+    cleanup.run(()=>this.preparation.closeMeasurements())
     if(prepared)cleanup.run(()=>prepared.release())
     cleanup.finish()
   }

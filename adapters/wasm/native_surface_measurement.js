@@ -32,8 +32,8 @@ function owner(abi,id,closeName) {
   }}
   abi.nativeSurfaceOwners.add(value);return value
 }
-function createTask(abi,iterator) {
-  const task=new CooperativeTask(iterator,8),registration={close:()=>task.cancel()}
+function createTask(abi,iterator,session=0) {
+  const task=new CooperativeTask(iterator,8),registration={session,close:()=>task.cancel()}
   abi.nativeSurfaceOwners.add(registration)
   const step=task.step.bind(task),cancel=task.cancel.bind(task)
   task.step=()=>{try{return step()}finally{if(task.done)abi.nativeSurfaceOwners.delete(registration)}}
@@ -85,14 +85,27 @@ class NativeMeasurementRows {
 
 class NativeMeasurementLoans {
   constructor(){this.values=new Map()}
+  hold(value) {if(value&&typeof value.borrow==='function'&&!this.values.has(value))this.values.set(value,value.borrow())}
   replace(rows) {
-    const next=new Set(Array.from(rows).filter(value=>value instanceof NativeMeasurementRows)),added=new Map()
+    const next=new Set(Array.from(rows).filter(value=>value&&typeof value.borrow==='function')),added=new Map()
     try {for(const value of next)if(!this.values.has(value))added.set(value,value.borrow())}
-    catch(error){for(const release of added.values())release();throw error}
-    for(const [value,release] of this.values)if(!next.has(value)){release();this.values.delete(value)}
+    catch(error){const cleanup=new Cleanup();cleanup.capture(error);for(const release of added.values())cleanup.run(release);cleanup.finish()}
+    const retired=[]
+    for(const [value,release] of this.values)if(!next.has(value)){retired.push(release);this.values.delete(value)}
     for(const [value,release] of added)this.values.set(value,release)
+    const cleanup=new Cleanup();for(const release of retired)cleanup.run(release);cleanup.finish()
   }
-  clear(){const cleanup=new Cleanup();for(const release of this.values.values())cleanup.run(release);this.values.clear();cleanup.finish()}
+  clear(){const cleanup=new Cleanup(),releases=Array.from(this.values.values());this.values.clear();for(const release of releases)cleanup.run(release);cleanup.finish()}
+}
+
+const snapshots=new WeakMap()
+function ownNativeMeasurements(values) {
+  invariant(!snapshots.has(values),'Native measurement response already owns its input')
+  const loans=new NativeMeasurementLoans();loans.replace(values.map(value=>value.regions));snapshots.set(values,loans);return values
+}
+function releaseNativeMeasurements(values) {
+  const loans=values&&snapshots.get(values)
+  if(loans){snapshots.delete(values);loans.clear()}
 }
 
 function createNativeSurfaceModelTask(abi,draw,options={}) {
@@ -130,11 +143,19 @@ function createNativeSurfaceModelTask(abi,draw,options={}) {
 function createNativeSurfaceMeasurementTask(abi,model,context,options={}) {
   const workspace=options.inputWorkspace,planner=options.planner||abi.getImageryPlanner()
   function* work() {
-    let pointer=0,handle,transferred=false
+    let pointer=0,handle,transferred=false,releasePrevious
     try {
       invariant(model.abi===abi&&model.id,'Native surface model belongs to another ABI')
       const codes=options.domains||[]
       invariant(codes.length<=256&&codes.every(n=>Number.isInteger(n)&&n>=0&&n<336),'Invalid native measurement domains')
+      let previousId=0
+      if(options.previous) {
+        invariant(options.previous instanceof NativeMeasurementRows,'Native refinement needs canonical previous rows')
+        const previous=options.previous.state()
+        invariant(previous.handle.abi===abi&&previous.session===planner.id,'Previous native measurement belongs to another planner')
+        previousId=previous.handle.id;releasePrevious=options.previous.borrow()
+        invariant(options.tight&&!options.boundsOnly&&!codes.length,'Native refinement requires a complete tight measurement')
+      }
       const bytes=248+codes.length*4,metadata=abi.module.call('terra_surface_measurement_work_bytes')>>>0
       yield* fund(abi,workspace,metadata+bytes,()=>{
         pointer=abi.alloc(bytes,'imagery-input')
@@ -142,18 +163,19 @@ function createNativeSurfaceMeasurementTask(abi,model,context,options={}) {
         view.setUint32(pointer,176,true);view.setUint32(pointer+4,TERRA_ABI_VERSION,true)
         view.setUint32(pointer+8,model.id,true);view.setUint32(pointer+12,Number(Boolean(options.tight))|Number(Boolean(options.boundsOnly))<<1,true)
         view.setUint32(pointer+16,options.viewRevision||0,true);view.setUint32(pointer+20,options.sourceRevision||0,true)
-        view.setUint32(pointer+24,0,true);view.setUint32(pointer+28,0,true)
+        view.setUint32(pointer+24,previousId,true);view.setUint32(pointer+28,0,true)
         for(let i=0;i<16;++i)view.setFloat64(pointer+32+i*8,context.matrix[i],true)
         view.setFloat64(pointer+160,context.sx,true);view.setFloat64(pointer+168,context.sy,true)
         codes.forEach((code,i)=>view.setUint32(pointer+248+i*4,code,true))
         call(abi,'terra_open_surface_measurement',planner.id,pointer,pointer+248,codes.length,metadata,pointer+244)
         handle=owner(abi,abi.module.refreshMemory().dataView.getUint32(pointer+244,true),'terra_close_surface_measurement')
+        handle.session=planner.id
         setSize(abi,pointer+176,68)
       })
       call(abi,'terra_step_surface_measurement',planner.id,handle.id,0,0,0,0,pointer+176)
       let value=progress(abi,pointer+176)
-      while(value.phase!==5) {
-        invariant(value.phase<5,'Native surface measurement failed')
+      while(value.phase!==6) {
+        invariant(value.phase<6,'Native surface measurement failed')
         const advance=grant=>call(abi,'terra_step_surface_measurement',planner.id,handle.id,options.maximumOperations||4096,
           options.maximumMilliseconds===undefined?2:options.maximumMilliseconds,grant?value.quoteId:0,grant,pointer+176)
         if(value.requiredBytes)yield* fund(abi,workspace,value.requiredBytes,()=>advance(value.requiredBytes))
@@ -185,10 +207,12 @@ function createNativeSurfaceMeasurementTask(abi,model,context,options={}) {
       const cleanup=new Cleanup()
       if(!transferred&&handle)cleanup.run(()=>handle.close())
       if(pointer)cleanup.run(()=>abi.free(pointer))
+      if(releasePrevious)cleanup.run(releasePrevious)
       cleanup.run(()=>abi.observeImageryInput());cleanup.finish()
     }
   }
-  return createTask(abi,work())
+  return createTask(abi,work(),planner.id)
 }
 
-module.exports={NativeMeasurementRows,NativeMeasurementLoans,createNativeSurfaceModelTask,createNativeSurfaceMeasurementTask}
+module.exports={NativeMeasurementRows,NativeMeasurementLoans,ownNativeMeasurements,releaseNativeMeasurements,
+  createNativeSurfaceModelTask,createNativeSurfaceMeasurementTask}

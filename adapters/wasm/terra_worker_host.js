@@ -19,7 +19,7 @@ function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-part
 
 class TerrainWorkerHost extends ImageryPreparation {
   constructor(options) {
-    super({remoteCredit:true})
+    super({remoteCredit:true,measurementFactory:options&&options.measurementFactory})
     this.options = options || {}
     this.frames = new MeshFrames(undefined, 'mesh-worker')
     this.terrainEpoch = new TerrainEpoch()
@@ -83,7 +83,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       common.invariant(!this.abi, 'Terrain Worker is already initialized')
       const module = this.options.abi ? null : await loader.instantiateTerraWasmBytes(message.bytes)
       this.abi = this.options.abi || new (require('./terra_abi').TerraAbi)(module)
-      this.initializeScratch()
+      this.initializeProduction()
       common.invariant(this.abi.incrementalLayout, 'Terrain Worker requires the incremental ABI')
       return { ready: true, protocol: WORKER_PROTOCOL }
     }
@@ -111,6 +111,10 @@ class TerrainWorkerHost extends ImageryPreparation {
       common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0 &&
         typeof message.restart === 'boolean', 'Imagery reference trim requires a byte deficit')
       return this.abi.reclaimImageryReferenceSlice(message.needed, message.restart)
+    }
+    if(message.type==='trim-native-measurements') {
+      common.invariant(Number.isSafeInteger(message.needed)&&message.needed>0,'Native model trim requires a byte deficit')
+      return this.measurementProduction.trim(message.needed)
     }
     if (message.type === 'trim-heights') {
       common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0,
@@ -306,7 +310,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       }
       if (recordProduction) {
         const result = await this.abi[message.method](...message.args, message.recordCreditBytes)
-        if (message.method === 'loadManifest') this.manifest = message.args[0]
+        if (message.method === 'loadManifest') {this.manifest=message.args[0];this.initializeProduction()}
         return result
       }
       return this.abi[message.method](...message.args)
@@ -320,9 +324,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       cleanup.run(()=>this.clearPartitions())
       cleanup.run(()=>this.terrainEpoch.clear())
       cleanup.run(()=>this.frames.clear())
-      cleanup.run(()=>this.clearPlanning())
-      cleanup.run(()=>this.measurementHistory.clear())
-      if(this.compactionScratch)cleanup.run(()=>this.compactionScratch.destroy())
+      cleanup.run(()=>this.closeMeasurements())
       cleanup.run(()=>this.abi.destroy())
       cleanup.finish()
       return true
@@ -415,10 +417,19 @@ function install(scope, options) {
     if(progress)work.push(message)
     else {streams.delete(message.id);partitions.delete(message.id)}
   }
+  let publishedInput
   deliveries=new MeasurementDeliveryHost({
     quote:(message,mirrorWork)=>scope.postMessage(ownership({id:message.id,mirrorWork})),
-    publish:(message,value,progress,mirrorReceipt)=>scope.postMessage(ownership({id:message.id,value,progress,mirrorReceipt}),transferList(value)),
-    finished:finishResponse,
+    publish:(message,value,progress,mirrorReceipt)=>{
+      const packet=ownership({id:message.id,value,progress,mirrorReceipt})
+      scope.postMessage(packet,transferList(value));publishedInput=packet.imageryInputBytes
+    },
+    finished:(message,progress)=>{
+      // Transfer commits can retire the Sender's previous native input after
+      // the data reply was serialized. Publish that actual ownership receipt.
+      if(publishedInput!==imageryInputBytes())scope.postMessage(ownership({type:'native-ownership'}))
+      finishResponse(message,progress)
+    },
     cancel:message=>{
       if(partitionWork(message.type))host.cancelPartition(message.id)
       else if(!message.rebase)host.clearPlanning()
@@ -460,8 +471,7 @@ function install(scope, options) {
           host.cancelImageryInputGrant((message.inputGrant || message.referenceGrant || message.outputGrant).id)
         value = {superseded: true}
       }
-      const inputReceipt = message.inputGrant && (!host.imageryInputWorkspace ||
-        host.imageryInputWorkspace.id !== message.inputGrant.id || host.imageryInputWorkspace.finished)
+      const inputReceipt = message.inputGrant && host.inputReceipted(message.inputGrant.id)
       const referenceReceipt = message.referenceGrant && (!host.imageryReferenceWorkspace ||
         host.imageryReferenceWorkspace.id !== message.referenceGrant.id || host.imageryReferenceWorkspace.finished)
       const outputReceipt = message.outputGrant && (!host.imageryOutputWorkspace ||
@@ -568,7 +578,7 @@ function install(scope, options) {
       host.observeView(message)
       return
     }
-    const control = message.type.startsWith('measurement-') || ['retain', 'present', 'discard', 'discard-plan', 'terrain-cancel', 'trim-heights', 'trim-imagery-references'].includes(message.type) ||
+    const control = message.type.startsWith('measurement-') || ['retain', 'present', 'discard', 'discard-plan', 'terrain-cancel', 'trim-heights', 'trim-imagery-references', 'trim-native-measurements'].includes(message.type) ||
       message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere',
         'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery'].includes(message.method)
     ;(control ? controls : work).push(message)

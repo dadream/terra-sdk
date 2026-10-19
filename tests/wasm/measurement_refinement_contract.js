@@ -1,6 +1,6 @@
 const assert=require('assert')
 const surface=require('../../sdk/js/terrain/terra_surface_plan')
-const {TerrainWorkerHost}=require('../../adapters/wasm/terra_worker_host')
+const {TerrainWorkerHost}=require('../js/reference/measurement_host_fixture')
 
 module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
   const fixture=require('../js/reference/measurement_fixture')(true)
@@ -53,7 +53,7 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
     require('../../sdk/js/math/matrix').invertMatrix4(matrix))
   const drain=work=>{let next;do{next=work.next()}while(!next.done);return next.value}
   const before=surface.measureSurface(model,draw.origin,context)
-  const refined=drain(require('../../adapters/wasm/measurement_refinement').refineMeasurements(model,draw.origin,context,before))
+  const refined=drain(require('../js/reference/measurement_refinement').refineMeasurements(model,draw.origin,context,before))
   const complete=drain(surface.surfaceMeasurements(model,draw.origin,context,false,true))
   for(const maximumTextures of [1,64]) {
     const plan=value=>{

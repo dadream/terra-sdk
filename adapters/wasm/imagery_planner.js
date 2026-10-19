@@ -5,7 +5,7 @@ const {textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles
 const wasmLoader = require('./terra_wasm')
 const {requireStatus} = require('./abi_status')
 const {Cleanup} = require('../../sdk/js/runtime/cleanup')
-const {NativeMeasurementRows}=require('./native_surface_measurement')
+const {NativeMeasurementRows,NativeMeasurementLoans}=require('./native_surface_measurement')
 
 // One owner for a persistent native tree, its source mapping and input snapshot.
 // Distinct owners can interleave steps; a newer task cancels only this owner's
@@ -56,27 +56,31 @@ class ImageryPlanner {
 
   destroy() {
     if (this.closed) return
-    try { this.call('terra_close_imagery') }
-    finally { this.invalidate() }
+    const cleanup=new Cleanup()
+    cleanup.run(()=>this.abi.closeNativeSurfaceOwners(this.id))
+    cleanup.run(()=>this.call('terra_close_imagery'))
+    cleanup.run(()=>this.invalidate());cleanup.finish()
   }
 
   plan(draws, measureDraw, options) {
     this.assertOpen()
     this.cancelTasks()
-    const steps = this.steps(draws, measureDraw, options)
-    let result = steps.next()
-    while (!result.done) result = steps.next()
-    return result.value
+    const loans=new NativeMeasurementLoans(),steps = this.steps(draws, measureDraw, options,loans)
+    try {
+      let result = steps.next()
+      while (!result.done) result = steps.next()
+      return result.value
+    }finally{loans.clear()}
   }
 
   createTask(draws, measureDraw, options) {
     this.assertOpen()
     this.cancelTasks()
-    const owner = this
+    const owner = this,loans=new NativeMeasurementLoans()
     let task
     function* work() {
-      try { return yield* owner.steps(draws, measureDraw, {...options, incremental: true}) }
-      finally { owner.tasks.delete(task) }
+      try { return yield* owner.steps(draws, measureDraw, {...options, incremental: true},loans) }
+      finally { owner.tasks.delete(task);loans.clear() }
     }
     task = new CooperativeTask(work())
     const cancel = task.cancel.bind(task)
@@ -85,7 +89,7 @@ class ImageryPlanner {
     return task
   }
 
-  *steps(draws, measureDraw, options) {
+  *steps(draws, measureDraw, options,loans) {
     invariant(this.abi.imageryLayout, 'Core imagery planning is unavailable')
     this.assertOpen()
     const value = options || {}, descriptor = value.descriptor || {}
@@ -110,6 +114,7 @@ class ImageryPlanner {
         const old = previous && Number.isSafeInteger(draw.resourceId) && previous.get(draw.resourceId)
         const retained = old && old.measurement === m && old.source === source ? old : null
         const native=regions instanceof NativeMeasurementRows
+        if(native)loans.hold(regions)
         surfaces.push({draw, index, regions, hull, source, measurement:m, retained,native})
         totalRegions += regions.length; totalHull += hull.length
         if (!retained&&!native) { ++newSurfaces; regionCount += regions.length; hullCount += hull.length }

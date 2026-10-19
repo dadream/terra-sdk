@@ -70,7 +70,11 @@ async function main() {
       '../../testdata/miniprogram/golden/globe_root_0_record.bin')))
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
-    assert.strictEqual(client.imageryPayloadBytes(), 0, 'Manifest replacement retained native imagery ownership')
+    // The funded 256-row bridge page survives a dataset reset. Equality to
+    // that exact page excludes any retained dataset/model/row allocation.
+    assert.strictEqual(client.imageryPayloadBytes(), 256 * 176 + 4,
+      'Manifest replacement retained imagery beyond its persistent bridge page')
+    assert.strictEqual(client.imageryInputPayloadBytes(), 256 * 176 + 4)
     client.setViewport(1280, 720, Math.PI / 6)
     oracle.setViewport(1280, 720, Math.PI / 6)
     const views = [
@@ -267,8 +271,8 @@ async function main() {
     for(const snapshot of snapshots)releaseMeasurements(snapshot)
     snapshots.clear()
     await client.loadManifest(planar)
-    assert.strictEqual(client.imageryPayloadBytes(), 0, 'Worker manifest reset kept imagery ownership')
-    assert.strictEqual(client.imageryInputBudget.actual, 0, 'Manifest reset retained funded imagery input')
+    assert.strictEqual(client.imageryPayloadBytes(), 256*176+4, 'Worker manifest reset kept imagery beyond its bridge page')
+    assert.strictEqual(client.imageryInputBudget.actual, 256*176+4, 'Manifest reset retained input beyond its bridge page')
     oracle.loadManifest(planar)
     const view = { distance: 3500, tiltRadians: -0.7, yawRadians: 1.3, x: 300, y: 1200 }
     client.setCamera(view); client.setPlanarTarget(view.x, view.y)

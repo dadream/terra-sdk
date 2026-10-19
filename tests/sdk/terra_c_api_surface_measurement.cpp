@@ -65,10 +65,11 @@ struct measured {
   std::vector<terra_imagery_region_v4> rows;
 };
 measured measure(terra_context* c,std::uint32_t session,std::uint32_t model_id,std::uint32_t quantum,
-    unsigned flags=0U,bool inject_failures=false) {
+    unsigned flags=0U,bool inject_failures=false,std::uint32_t previous=0U) {
   terra_camera_snapshot_v1 camera{};camera.struct_size=sizeof(camera);ok(terra_get_camera_snapshot(c,&camera));
   terra_surface_projection_v1 options{};options.struct_size=sizeof(options);options.api_version=TERRA_C_API_VERSION;
   options.model_id=model_id;options.flags=flags;options.view_revision=17U;options.source_revision=23U;
+  options.previous_measurement_id=previous;
   std::copy_n(camera.projection_view,16U,options.matrix);options.scale_x=320;options.scale_y=180;
   measured value;const auto quote=terra_surface_measurement_work_bytes(),before=terra_imagery_input_payload_bytes(c);
   require(terra_open_surface_measurement(c,session,&options,nullptr,0U,quote-1U,&value.id)==TERRA_STATUS_RESOURCE_LIMIT&&
@@ -83,9 +84,9 @@ measured measure(terra_context* c,std::uint32_t session,std::uint32_t model_id,s
   }
   ok(terra_open_surface_measurement(c,session,&options,nullptr,0U,quote,&value.id));
   auto& p=value.progress;p.struct_size=sizeof(p);ok(terra_step_surface_measurement(c,session,value.id,0U,0.0,0U,0U,&p));
-  std::array<bool,3U> failed{};
-  for(unsigned turn=0U;turn<100000U&&p.phase!=5U;++turn) {
-    require(p.phase<5U,"Measurement reached failure state");
+  bool canonical_failed=false;
+  for(unsigned turn=0U;turn<100000U&&p.phase!=TERRA_SURFACE_MEASUREMENT_READY;++turn) {
+    require(p.phase<TERRA_SURFACE_MEASUREMENT_READY,"Measurement reached failure state");
     const auto grant=p.required_work_bytes,token=p.quote_id;
     if(grant) {
       const auto charged=terra_imagery_input_payload_bytes(c);auto copy=p;
@@ -93,11 +94,11 @@ measured measure(terra_context* c,std::uint32_t session,std::uint32_t model_id,s
         terra_imagery_input_payload_bytes(c)==charged,"Short projection/input grant advanced work");
       require(terra_step_surface_measurement(c,session,value.id,quantum,0.0,p.quote_id+1U,grant,&copy)==TERRA_STATUS_INVALID_STATE&&
         terra_imagery_input_payload_bytes(c)==charged,"Stale projection/input stage grant advanced work");
-      if(inject_failures&&p.phase==2U&&!failed[2U]) {
+      if(inject_failures&&p.phase==TERRA_SURFACE_MEASUREMENT_WAITING_FOR_INPUT&&!canonical_failed) {
         test_allocations::fail_next=true;
         require(terra_step_surface_measurement(c,session,value.id,quantum,0.0,token,grant,&copy)==TERRA_STATUS_RESOURCE_LIMIT&&
           terra_imagery_input_payload_bytes(c)==charged,"Failed canonical allocation leaked or consumed the retryable stage");
-        failed[2U]=true;
+        canonical_failed=true;
       }
     }
     ok(terra_step_surface_measurement(c,session,value.id,quantum,0.0,p.quote_id,grant,&p));
@@ -109,8 +110,8 @@ measured measure(terra_context* c,std::uint32_t session,std::uint32_t model_id,s
     require(p.operations<=quantum&&p.model_id==model_id&&p.view_revision==17U&&p.source_revision==23U,
       "Native work changed its immutable identity or quantum");
   }
-  require(p.phase==5U&&p.region_count==p.normalized_regions,"Measurement did not seal normalized input");
-  require(!inject_failures||failed[2U],"Canonical allocation failure was not exercised");
+  require(p.phase==TERRA_SURFACE_MEASUREMENT_READY&&p.region_count==p.normalized_regions,"Measurement did not seal normalized input");
+  require(!inject_failures||canonical_failed,"Canonical allocation failure was not exercised");
   value.summary.struct_size=sizeof(value.summary);ok(terra_get_surface_measurement_summary(c,value.id,&value.summary));
   value.rows.resize(p.region_count);
   for(unsigned first=0U;first<p.region_count;first+=256U) {
@@ -130,6 +131,8 @@ void allocation_failures(terra_context* c,std::uint32_t resource,std::uint32_t s
   const auto metadata=terra_imagery_input_payload_bytes(c);test_allocations::fail_next=true;
   require(terra_step_surface_model(c,id,1U,0.0,p.quote_id,p.required_work_bytes,&p)==TERRA_STATUS_RESOURCE_LIMIT&&
     terra_imagery_input_payload_bytes(c)==metadata,"Failed model arena retained credit");
+  ok(terra_step_surface_model(c,id,0U,0.0,0U,0U,&p));
+  require(p.phase==5U&&!p.required_work_bytes&&!p.quote_id,"Failed model still advertised an allocation quote");
   ok(terra_close_surface_model(c,id));require(terra_imagery_input_payload_bytes(c)==base,"Failed model cancellation leaked");
   id=model(c,resource);finish_model(c,id,4096U);
   terra_camera_snapshot_v1 camera{};camera.struct_size=sizeof(camera);ok(terra_get_camera_snapshot(c,&camera));
@@ -141,8 +144,58 @@ void allocation_failures(terra_context* c,std::uint32_t resource,std::uint32_t s
   const auto occupied=terra_imagery_input_payload_bytes(c);test_allocations::fail_next=true;
   require(terra_step_surface_measurement(c,session,pending,1U,0.0,p.quote_id,p.required_work_bytes,&p)==TERRA_STATUS_RESOURCE_LIMIT&&
     terra_imagery_input_payload_bytes(c)==occupied,"Failed projection workspace retained credit");
+  ok(terra_step_surface_measurement(c,session,pending,0U,0.0,0U,0U,&p));
+  require(p.phase==TERRA_SURFACE_MEASUREMENT_ALLOCATION_FAILED&&!p.required_work_bytes&&!p.quote_id,
+    "Failed measurement still advertised an allocation quote");
   ok(terra_close_surface_measurement(c,pending));ok(terra_close_surface_model(c,id));
   require(terra_imagery_input_payload_bytes(c)==base,"Failed measurement cancellation leaked");
+}
+void refinement_lifetime(terra_context* c,const std::vector<terra_mesh_resource_v3>& meshes,
+    std::uint32_t session,std::uint32_t foreign_session) {
+  const auto base=terra_imagery_input_payload_bytes(c),native=model(c,meshes.front().resource_id);
+  finish_model(c,native,4096U);const auto previous=measure(c,session,native,4096U);
+  require(previous.summary.visible&&previous.summary.refinable&&!previous.rows.empty(),"No scalar refinement fixture");
+  terra_camera_snapshot_v1 camera{};camera.struct_size=sizeof(camera);ok(terra_get_camera_snapshot(c,&camera));
+  terra_surface_projection_v1 request{};request.struct_size=sizeof(request);request.api_version=TERRA_C_API_VERSION;
+  request.model_id=native;request.flags=1U;request.view_revision=18U;request.source_revision=23U;
+  request.previous_measurement_id=previous.id;request.scale_x=320;request.scale_y=180;
+  std::copy_n(camera.projection_view,16U,request.matrix);
+  const auto reject=[&](terra_surface_projection_v1 value,std::uint32_t target=0U) {
+    const auto bytes=terra_imagery_input_payload_bytes(c);std::uint32_t output=99U;
+    require(terra_open_surface_measurement(c,target?target:session,&value,nullptr,0U,
+      terra_surface_measurement_work_bytes(),&output)==TERRA_STATUS_INVALID_STATE&&output==99U&&
+      terra_imagery_input_payload_bytes(c)==bytes,"Mismatched refinement identity allocated or published work");
+  };
+  auto changed=request;changed.matrix[0]+=1e-12;reject(changed);
+  changed=request;changed.scale_y*=2;reject(changed);
+  changed=request;++changed.source_revision;reject(changed);reject(request,foreign_session);
+  require(meshes.size()>1U,"No foreign immutable resource fixture");
+  const auto foreign=model(c,meshes.back().resource_id);finish_model(c,foreign,4096U);
+  changed=request;changed.model_id=foreign;reject(changed);ok(terra_close_surface_model(c,foreign));
+  std::uint32_t joined=0U;
+  ok(terra_open_surface_measurement(c,session,&request,nullptr,0U,terra_surface_measurement_work_bytes(),&joined));
+  terra_surface_work_v1 p{};p.struct_size=sizeof(p);ok(terra_step_surface_measurement(c,session,joined,0U,0.0,0U,0U,&p));
+  require(p.phase==TERRA_SURFACE_MEASUREMENT_INSPECTING_PREVIOUS&&!p.required_work_bytes&&!p.quote_id,
+    "Previous inspection allocated work before discovering its loose domains");
+  ok(terra_close_surface_measurement(c,previous.id));ok(terra_close_surface_model(c,native));
+  for(unsigned turn=0U;turn<100000U&&p.phase!=TERRA_SURFACE_MEASUREMENT_READY;++turn) {
+    ok(terra_step_surface_measurement(c,session,joined,17U,0.0,p.quote_id,p.required_work_bytes,&p));
+    require(p.phase<=TERRA_SURFACE_MEASUREMENT_READY&&p.operations<=17U&&p.model_id==native&&p.view_revision==18U,
+      "Closed previous/model handles invalidated their real active loans");
+  }
+  require(p.phase==TERRA_SURFACE_MEASUREMENT_READY&&p.region_count>0U,"Refinement lost complete numeric coverage");
+  terra_surface_summary_v1 summary{};summary.struct_size=sizeof(summary);ok(terra_get_surface_measurement_summary(c,joined,&summary));
+  require(summary.visible&&!summary.refinable,"Refinement did not seal a tight complete snapshot");
+  ok(terra_close_surface_measurement(c,joined));require(terra_imagery_input_payload_bytes(c)==base,"Refinement retained prior/model loans");
+  const auto peer=model(c,meshes.front().resource_id);finish_model(c,peer,4096U);
+  const auto kept=measure(c,session,peer,4096U);request.model_id=peer;request.previous_measurement_id=kept.id;
+  const auto occupied=terra_imagery_input_payload_bytes(c);
+  ok(terra_open_surface_measurement(c,session,&request,nullptr,0U,terra_surface_measurement_work_bytes(),&joined));
+  ok(terra_step_surface_measurement(c,session,joined,1U,0.0,0U,0U,&p));ok(terra_close_surface_measurement(c,joined));
+  require(terra_imagery_input_payload_bytes(c)==occupied,"Inspection cancellation refunded a live previous/model peer");
+  ok(terra_get_surface_measurement_summary(c,kept.id,&summary));
+  ok(terra_close_surface_measurement(c,kept.id));ok(terra_close_surface_model(c,peer));
+  require(terra_imagery_input_payload_bytes(c)==base,"Cancelled refinement leaked");
 }
 }
 int main(int argc,char** argv) {
@@ -165,6 +218,7 @@ int main(int argc,char** argv) {
     const auto meshes=resources(c);require(!meshes.empty(),"Fixture has no real terrain");
     std::uint32_t session=0U,other=0U;ok(terra_open_imagery(c,&session));ok(terra_open_imagery(c,&other));
     allocation_failures(c,meshes.front().resource_id,session);
+    refinement_lifetime(c,meshes,session,other);
     const auto base=terra_imagery_input_payload_bytes(c);const auto native=model(c,meshes.front().resource_id);
     const auto initial_quote=finish_model(c,native,17U);
     std::uint32_t reused=0U;

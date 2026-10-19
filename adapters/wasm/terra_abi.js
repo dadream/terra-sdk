@@ -194,9 +194,9 @@ class TerraAbi {
     return require('./native_surface_measurement').createNativeSurfaceMeasurementTask(this,model,projection,options)
   }
 
-  closeNativeSurfaceOwners() {
+  closeNativeSurfaceOwners(session=0) {
     const cleanup=new Cleanup()
-    for(const owner of Array.from(this.nativeSurfaceOwners))cleanup.run(()=>owner.close())
+    for(const owner of Array.from(this.nativeSurfaceOwners))if(!session||owner.session===session)cleanup.run(()=>owner.close())
     cleanup.finish()
   }
 

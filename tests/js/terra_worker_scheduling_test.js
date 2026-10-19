@@ -1,7 +1,7 @@
 const {WORKER_PROTOCOL}=require('../../adapters/wasm/worker_protocol')
 const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
-const { install, TerrainWorkerHost } = require('../../adapters/wasm/terra_worker_host')
+const { install, TerrainWorkerHost } = require('./reference/measurement_host_fixture')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
@@ -30,37 +30,40 @@ async function publish(send, message) {
 const handle = (host, message) => publish(value => host.handle(value), message)
 
 function testMeasurementHistory() {
-  const cache = new SurfaceMeasurementCache(464, 2)
+  const cache = new SurfaceMeasurementCache(480, 2)
   const value = {pixelsPerUv: 256, visible: true, centerDistance: 0, refinable:true,
-    bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}, regions: [{}]}
+    bounds: {minimumU: 0, maximumU: 1, minimumV: 0, maximumV: 1}, regions: require('./reference/measurement_production').managedRows([{}])}
   const resources = new Map([[1, true], [2, true], [3, true]])
   cache.remember('a', new Map([[1, value]]), resources)
   cache.remember('b', new Map([[2, value]]), resources)
-  const borrowed = cache.get('a')
+  const loan = cache.acquire('a'), borrowed=loan.values
   assert.strictEqual(borrowed.get(1).refinable,true,'History lost measurement precision metadata')
   cache.remember('c', new Map([[3, value]]), resources)
-  assert.strictEqual(cache.get('b'), null, 'A history read did not protect the recently reused view')
-  assert.strictEqual(cache.stats().numericPayloadBytes, 464)
+  assert.strictEqual(cache.acquire('b'), null, 'A history read did not protect the recently reused view')
+  assert.strictEqual(cache.stats().numericPayloadBytes, 480)
   assert.strictEqual(cache.stats().views, 2)
   const before = cache.stats()
   assert.throws(() => cache.remember('bad', new Map([[1, {model: {positions: new Float32Array(3)}}]]), resources), /cannot own/)
   assert.deepStrictEqual(cache.stats(), before, 'Rejected model ownership mutated history')
   cache.remember('d', new Map([[3, value]]), new Map([[3, true]]))
-  assert.strictEqual(cache.get('a'), null, 'Retired content remained in the reusable history')
+  assert.strictEqual(cache.acquire('a'), null, 'Retired content remained in the reusable history')
   assert.strictEqual(borrowed.get(1).regions, value.regions, 'History retirement invalidated active immutable measurements')
   const active = new Map([[1, value], [2, value], [3, value]])
   value.debugGeometry = {positions: new Float32Array(300)}
   cache.remember('large', active, resources)
-  assert.strictEqual(cache.get('large').size, 2, 'An oversized view escaped the history payload limit')
-  assert(!('debugGeometry' in cache.get('large').get(1)), 'History retained a caller-owned mesh through extra metadata')
+  const large=cache.acquire('large')
+  assert.strictEqual(large.values.size, 2, 'An oversized view escaped the history payload limit')
+  assert(!('debugGeometry' in large.values.get(1)), 'History retained a caller-owned mesh through extra metadata')
   assert.strictEqual(active.size, 3, 'History admission changed the active exact measurement')
   cache.remember('bounded', new Map([[1, Object.assign({}, value, {conservative: true})]]), resources)
-  assert.strictEqual(cache.get('bounded'), null, 'Conservative bounds were cached as exact measurements')
+  assert.strictEqual(cache.acquire('bounded'), null, 'Conservative bounds were cached as exact measurements')
   for (let i = 0; i < 100; ++i) {
     cache.remember(String(i), active, resources)
-    assert(cache.stats().numericPayloadBytes <= 464 && cache.stats().views <= 2)
+    assert(cache.stats().numericPayloadBytes <= 480 && cache.stats().views <= 2)
   }
   cache.clear()
+  loan.release();large.release()
+  assert.strictEqual(value.regions.references,0,'Numeric cache loans survived all owners')
   assert.strictEqual(cache.stats().numericPayloadBytes, 0)
   assert.strictEqual(cache.stats().entries, 0)
 }

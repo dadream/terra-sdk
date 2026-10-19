@@ -8,7 +8,8 @@ const {PartitionFitCache} = require('../../sdk/js/terrain/partition_fit_cache')
 const {ImageryInputWorkspace, imageryWorkKind} = require('../../sdk/js/resources/imagery_input_workspace')
 const {holdMeshes, ownMeshWork} = require('../../sdk/js/resources/mesh_ownership')
 const {SurfaceMeasurementCache} = require('../../sdk/js/terrain/surface_measurement_cache')
-const {refineMeasurements} = require('./measurement_refinement')
+const {NativeMeasurementProduction}=require('./native_measurement_production')
+const {ownNativeMeasurements,releaseNativeMeasurements}=require('./native_surface_measurement')
 const {parentTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
 const {Cleanup} = require('../../sdk/js/runtime/cleanup')
@@ -63,13 +64,36 @@ class ImageryPreparation {
     this.publishedMeasurements = new Map()
     this.partitionFitCache = new PartitionFitCache()
     this.workStats = {slices:0, cpuMs:0, stages:{}}
-    this.initializeScratch()
+    this.measurementFactory=options.measurementFactory||((abi,workspace)=>new NativeMeasurementProduction(abi,workspace))
+    this.initializeProduction()
   }
 
-  initializeScratch() {
-    if (this.compactionScratch) this.compactionScratch.destroy()
-    this.compactionScratch = this.abi && this.abi.createImageryScratch
-      ? this.abi.createImageryScratch(() => this.clearPlanning()) : null
+  initializeProduction() {
+    if(this.measurementProduction)this.measurementProduction.destroy()
+    this.measurementInputWorkspace=null
+    this.measurementProduction=this.abi?this.measurementFactory(this.abi,this.remoteCredit?()=>{
+      this.measurementInputWorkspace=new ImageryInputWorkspace(this.nextImageryInputId=(this.nextImageryInputId||0)+1)
+      return this.measurementInputWorkspace
+    }:undefined):null
+  }
+
+  *heldMeasurements() {
+    for(const values of [this.imageryMeasurements,this.measurementJob&&this.measurementJob.bounds,
+      this.imageryJob&&this.imageryJob.precise])if(values)yield* values.values()
+    if(this.lastMeasurements)yield* this.lastMeasurements
+  }
+
+  measurementResponse(value) {
+    return value.measurements?Object.assign({},value,{measurements:ownNativeMeasurements(value.measurements.slice())}):value
+  }
+
+  inputWorkspace(id) {
+    return [this.measurementInputWorkspace,this.imageryInputWorkspace].find(value=>value&&value.id===id)
+  }
+
+  inputReceipted(id) {
+    const workspace=this.inputWorkspace(id)
+    return !workspace||workspace.finished
   }
 
   observeView(message) {
@@ -80,6 +104,10 @@ class ImageryPreparation {
   }
 
   async prepareImagery(result, message) {
+    if(this.measurementProduction&&this.measurementProduction.closed) {
+      this.closeMeasurements()
+      this.initializeProduction()
+    }
     if (message.outputGrant && !message.outputGranted) {
       if (!this.imageryOutputWorkspace || !this.imageryOutputWorkspace.grant(message.outputGrant)) return {superseded:true}
       message.outputGranted = true
@@ -89,7 +117,8 @@ class ImageryPreparation {
       message.referenceGranted = true
     }
     if (message.inputGrant && !message.inputGranted) {
-      if (!this.imageryInputWorkspace || !this.imageryInputWorkspace.grant(message.inputGrant)) return {superseded:true}
+      const workspace=this.inputWorkspace(message.inputGrant.id)
+      if (!workspace || !workspace.grant(message.inputGrant)) return {superseded:true}
       message.inputGranted = true
     }
     common.invariant(result && result.frame.sequence === message.sequence,
@@ -195,13 +224,15 @@ class ImageryPreparation {
     // Finish this immutable cut through terrain publications. Retargeting an
     // active measurement on every new mesh can starve refinement forever.
     // The next epoch adopts new terrain; major view changes still cancel above.
+    let plan
     try {
-      let plan, round = 0
+      let round = 0
       const started = Date.now()
       // Continue bounded background slices while the main thread is drawing.
       // Publish the first usable demand immediately; controls and queued work
       // can interrupt every slice, without a render/RPC round trip per slice.
       do {
+        if(plan)releaseNativeMeasurements(plan.measurements)
         const sliceAt = monotonicNow()
         const stage = this.measurementJob ? 'measurement' : this.partitionFit ? 'partition' : 'native'
         plan = await this.planImagery(job.result, job.message)
@@ -224,14 +255,14 @@ class ImageryPreparation {
         measurementHistory: this.measurementHistory.stats(),
         cameraPlanAgeMs: Date.now() - job.started,
         preparationWork:{...this.workStats, stages:{...this.workStats.stages},
-          compactionScratch:this.compactionScratch && this.compactionScratch.stats()},
+          nativeMeasurements:this.measurementProduction&&this.measurementProduction.stats()},
         settledRebases: this.imagerySettledRebases || 0,
         modelRevision: job.result.updateState.modelRevision, meshIdentity: job.result.meshIdentity}, plan, plan.pending ? {
         progress: m ? {stage: bounds ? 'coverage' : 'measurement',
           index: bounds ? m.boundsIndex : m.index, measured: m.measured.size}
           : {stage: this.imageryTask ? 'input' : this.partitionFit ? 'partition-budget' : 'refinement'}
       } : null)
-    } catch (error) { this.clearPlanning(); throw error }
+    } catch (error) { if(plan)releaseNativeMeasurements(plan.measurements);this.clearPlanning();throw error }
   }
 
   checkView(message) {
@@ -304,7 +335,16 @@ class ImageryPreparation {
       outputWorkspace:() => this.imageryOutputWorkspace = create()}
   }
 
-  async planImagery(result, message) {
+  async planImagery(result,message) {
+    if(!this.measurementProduction||this.measurementProduction.closed)this.initializeProduction()
+    const cleanup=new Cleanup();let value
+    try {value=await this.planImageryStep(result,message)}catch(error){cleanup.capture(error)}
+    cleanup.run(()=>this.measurementProduction.settle(this.heldMeasurements()))
+    if(cleanup.failed&&value)cleanup.run(()=>releaseNativeMeasurements(value.measurements))
+    cleanup.finish();return value
+  }
+
+  async planImageryStep(result, message) {
     const sliceStarted = Date.now()
     const expired = () => Date.now() - sliceStarted >= 4
     let plan = null, measurements = [], admissionPending = false
@@ -329,12 +369,12 @@ class ImageryPreparation {
       const admissionChanged = admission !== this.admissionSignature
       if (same && !admissionChanged && this.lastImageryPlan && this.lastImageryPlan.quality.planningComplete !== false) {
         this.planSequence = frame.sequence
-        return { imageryPlan: this.lastImageryPlan, measurements: this.lastMeasurements,
-          candidateReady: Boolean(epoch.planId) }
+        return this.measurementResponse({ imageryPlan: this.lastImageryPlan, measurements: this.lastMeasurements,
+          candidateReady: Boolean(epoch.planId) })
       }
       const descriptor = imagery.descriptor
       let sourceDraws = this.imagerySourceDraws, measured = this.imageryMeasurements
-      const measurementSignature = JSON.stringify([camera,
+      const measurementSignature = JSON.stringify([camera,frame.projectionView,
         viewport, descriptor, imagery.devicePixelRatio])
       if (this.measurementJob || measurementSignature !== this.measurementSignature ||
           meshIdentity !== this.measurementMeshIdentity) {
@@ -342,20 +382,30 @@ class ImageryPreparation {
           if (this.measurementJob) for (const key of ['work', 'boundsWork']) {
             if (this.measurementJob[key]) this.measurementJob[key].return()
           }
-          measured = measurementSignature === this.measurementSignature && measured ? measured :
-            this.measurementHistory.get(measurementSignature) || new Map()
+          if(measurementSignature!==this.measurementSignature||!measured) {
+            const cached=this.measurementHistory.acquire(measurementSignature)
+            measured=cached?cached.values:new Map()
+            if(cached)this.measurementProduction.defer(cached.release)
+          }
+          const seed=measured.size?measured.values().next().value.sourceRevision:undefined
+          // Removing every loose row for tightening does not create a new
+          // projection. Its identity outlives the temporarily empty active map.
+          const sourceRevision=measurementSignature===this.measurementSignature&&this.measurementSourceRevision!==undefined
+            ?this.measurementSourceRevision:seed!==undefined?seed:
+              (this.nextMeasurementSourceRevision=(this.nextMeasurementSourceRevision||0)+1)
           this.measurementJob = { signature: measurementSignature, index: 0, measured,
             bounds: new Map(measured), boundsIndex: 0,
+            sourceRevision,
             context: surfacePlan.projectionContext(frame,
               Object.assign({}, viewport, { devicePixelRatio: imagery.devicePixelRatio }),
               require('../../sdk/js/math/matrix').invertMatrix4(frame.projectionView)) }
           this.imageryMeasurements = measured
           this.measurementSignature = measurementSignature
+          this.measurementSourceRevision=sourceRevision
           this.publishedMeasurements.clear()
         }
         const job = this.measurementJob
         measured = job.measured
-        job.context.compactionWorkspace = this.compactionScratch
         // Immutable content IDs keep their measured surface when another patch
         // refines. Retain only resources still owned by the two display cuts.
         for (const values of [measured, job.bounds]) {
@@ -385,10 +435,12 @@ class ImageryPreparation {
           }
           if (!job.boundsWork) {
             job.boundsResourceId = id
-            job.boundsWork = ownMeshWork(surfacePlan.surfaceMeasurements(model, draw.origin, job.context, true),
+            job.boundsWork = ownMeshWork(this.measurementProduction.measure(draw,resources.get(id),job.context,
+              {boundsOnly:true,planId:epoch.planId,viewRevision:epoch.viewRevision,sourceRevision:job.sourceRevision}),
               [resources.get(id)])
           }
           const next = job.boundsWork.next()
+          if(next.value===TASK_WAIT)return {pending:true,inputWork:this.measurementInputWorkspace.quote()}
           if (next.done) {
             job.bounds.set(id, Object.assign(next.value, {bounds: model.bounds, hull: model.hull,
               conservative: next.value.visible}))
@@ -420,18 +472,13 @@ class ImageryPreparation {
             if (coarse) epoch.exact.add(id)
             job.resourceId = id
             const previous = epoch.precise.get(id)
-            job.work = ownMeshWork(previous
-              ? refineMeasurements(model, draw.origin, job.context, previous)
-              : surfacePlan.surfaceMeasurements(model, draw.origin, job.context, false, epoch.precise.has(id)), [resources.get(id)])
+            job.work = ownMeshWork(this.measurementProduction.measure(draw,resources.get(id),job.context,
+              {tight:epoch.precise.has(id),previous,planId:epoch.planId,viewRevision:epoch.viewRevision,
+                sourceRevision:job.sourceRevision}),[resources.get(id)])
           }
           const next = job.work.next()
           if (next.value === TASK_WAIT) {
-            common.invariant(this.compactionScratch, 'Measurement scratch owner is missing')
-            if (this.remoteCredit && (!this.imageryInputWorkspace || this.imageryInputWorkspace.finished))
-              this.imageryInputWorkspace = new ImageryInputWorkspace(this.nextImageryInputId = (this.nextImageryInputId || 0) + 1)
-            if (!this.compactionScratch.allocate(this.remoteCredit ? this.imageryInputWorkspace : null))
-              return {pending:true, inputWork:this.imageryInputWorkspace.quote()}
-            return {pending:true}
+            return {pending:true,inputWork:this.measurementInputWorkspace.quote()}
           }
           if (next.done) {
             measured.set(id, Object.assign(next.value, { bounds: model.bounds, hull: model.hull }))
@@ -528,10 +575,10 @@ class ImageryPreparation {
         // terrain continuation may admit it now, while tighter projection
         // measurements keep progressing. Partial measurement previews above
         // never carry this milestone or authorize another topology window.
-        const admitted = epoch.planId || plan.quality.demandReady ? {candidateReady:Boolean(epoch.planId), continuation:true,
+        const admitted = epoch.planId || plan.quality.demandReady ? this.measurementResponse({candidateReady:Boolean(epoch.planId), continuation:true,
           imageryPlan:Object.assign({},plan,{revision:++this.imageryPlanRevision,
             quality:Object.assign({},plan.quality,{planningComplete:false})}),
-          measurements:exportMeasurements(measured)} : null
+          measurements:exportMeasurements(measured)}) : null
         for(const draw of refinements) {
           if (!measured.has(draw.resourceId)) continue
           if (!measured.get(draw.resourceId).conservative) epoch.precise.set(draw.resourceId, measured.get(draw.resourceId))
@@ -560,14 +607,14 @@ class ImageryPreparation {
     // Preview deltas are not consumer receipts: the renderer can retain an old
     // cut and its measurements instead. Publish completed demand with its full
     // supporting snapshot, including revisions of already-known resource IDs.
-    return { imageryPlan: plan, candidateReady:Boolean(epoch.planId), continuation:admissionPending,
+    return this.measurementResponse({ imageryPlan: plan, candidateReady:Boolean(epoch.planId), continuation:admissionPending,
       measurements: epoch.planId || plan && plan.quality.planningComplete !== false
-        ? this.lastMeasurements : measurements }
+        ? this.lastMeasurements : measurements })
   }
 
   partialImagery(plan, measured) {
     plan.revision = ++this.imageryPlanRevision
-    return {continuation: true, imageryPlan: plan, measurements: this.exportMeasurements(measured)}
+    return this.measurementResponse({continuation: true, imageryPlan: plan, measurements: this.exportMeasurements(measured)})
   }
 
   exportMeasurements(measured) {
@@ -587,13 +634,20 @@ class ImageryPreparation {
     const cleanup=new Cleanup(),job=this.imageryJob
     this.imageryJob = null
     if(job)cleanup.run(()=>job.releaseMeshes())
-    if (this.compactionScratch) cleanup.run(()=>this.compactionScratch.close())
     cleanup.finish()
   }
 
   cancelImageryInputGrant(id) {
-    const workspace = [this.imageryInputWorkspace, this.imageryReferenceWorkspace, this.imageryOutputWorkspace].find(value => value && value.id === id)
+    const workspace = [this.measurementInputWorkspace,this.imageryInputWorkspace, this.imageryReferenceWorkspace, this.imageryOutputWorkspace].find(value => value && value.id === id)
     if (!workspace || workspace.finished) return
+    if(workspace===this.measurementInputWorkspace) {
+      const job=this.measurementJob,cleanup=new Cleanup()
+      if(job)for(const key of ['work','boundsWork'])if(job[key]) {
+        const work=job[key];job[key]=null;cleanup.run(()=>work.return())
+      }
+      this.measurementInputWorkspace=null
+      cleanup.run(()=>this.measurementProduction.settle(this.heldMeasurements()));cleanup.finish();return
+    }
     if (this.imageryTask) this.imageryTask.task.cancel()
     this.imageryTask = null
     this.imageryInputWorkspace = this.imageryReferenceWorkspace = this.imageryOutputWorkspace = null
@@ -622,14 +676,24 @@ class ImageryPreparation {
     this.imagerySourceDraws = null
     this.imageryMeasurements = null
     this.measurementSignature = null
+    this.measurementSourceRevision=undefined
     try {
       cleanup.run(()=>this.clearImageryJob())
       cleanup.run(()=>this.clearImageryCut())
       if(measurement&&measurement.work)cleanup.run(()=>measurement.work.return())
       if(measurement&&measurement.boundsWork)cleanup.run(()=>measurement.boundsWork.return())
+      this.measurementInputWorkspace=null
       cleanup.run(()=>this.publishedMeasurements.clear())
+      if(this.measurementProduction)cleanup.run(()=>this.measurementProduction.settle(this.heldMeasurements()))
       cleanup.finish()
     }finally{this.clearingPlanning=false}
+  }
+
+  closeMeasurements() {
+    const cleanup=new Cleanup()
+    cleanup.run(()=>this.clearPlanning());cleanup.run(()=>this.measurementHistory.clear())
+    if(this.measurementProduction)cleanup.run(()=>this.measurementProduction.destroy())
+    cleanup.finish()
   }
 }
 

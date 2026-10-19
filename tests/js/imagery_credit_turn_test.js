@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {TerrainWorkerHost} = require('../../adapters/wasm/terra_worker_host')
+const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
 const {CooperativeTask, TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
 

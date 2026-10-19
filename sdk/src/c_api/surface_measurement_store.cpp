@@ -18,6 +18,12 @@ template<class slots>std::uint32_t free_id(const slots& values,std::uint32_t& ne
 bool valid_step(std::uint32_t maximum,double milliseconds) {
   return maximum<=16384U&&std::isfinite(milliseconds)&&milliseconds>=0.0;
 }
+bool same_node(const imagery::node_key& a,const imagery::node_key& b) {
+  return a.level==b.level&&a.row==b.row&&a.column==b.column;
+}
+static_assert(int(frame::surface_measurement_status::complete)==TERRA_SURFACE_MEASUREMENT_READY&&
+    int(frame::surface_measurement_status::allocation_failed)==TERRA_SURFACE_MEASUREMENT_ALLOCATION_FAILED,
+    "Core and C measurement phases differ");
 void begin_output(terra_surface_work_v1& output,std::uint32_t id) {
   output={};output.struct_size=sizeof(output);output.api_version=TERRA_C_API_VERSION;output.id=id;
 }
@@ -40,8 +46,9 @@ struct measurement_active {
     value.domains={{},codes,count};return value;
   }
   measurement_active(frame::surface_model model,frame::triangle_projection_context projection,
-      core::payload_budget budget,unsigned flags,const std::uint32_t* codes,std::uint32_t count)
-      :work(std::move(model),projection,std::move(budget),options(flags,domains.data(),count)) {
+      core::payload_budget budget,unsigned flags,const std::uint32_t* codes,std::uint32_t count,
+      frame::surface_measurement_previous previous)
+      :work(std::move(model),projection,std::move(budget),options(flags,domains.data(),count),std::move(previous)) {
     if(count)std::copy_n(codes,count,domains.begin());
   }
 };
@@ -52,6 +59,9 @@ struct surface_measurement_store::measurement_record {
   std::shared_ptr<const frame::imagery_surface_input> value;
   terra_surface_work_v1 progress{};
   frame::surface_projection_summary summary;
+  terra_surface_projection_v1 projection{};
+  double projective_density=0.0;
+  bool whole=false;
   core::payload_budget::credit charge;
 };
 template<class T>void surface_measurement_store::charged_delete<T>::operator()(T* value)const {
@@ -108,21 +118,32 @@ terra_status surface_measurement_store::open_measurement(std::uint32_t session,c
     const std::uint32_t* domains,std::uint32_t count,std::uint32_t maximum,std::uint32_t& id) {
   const auto* source=model(request.model_id);
   if(!source||!source->value)return TERRA_STATUS_INVALID_STATE;
-  if(request.flags>3U||request.reserved0||request.reserved1||count>256U||(count&&!domains))return TERRA_STATUS_INVALID_ARGUMENT;
+  if(request.flags>3U||request.reserved1||count>256U||(count&&!domains)||
+      (request.previous_measurement_id&&(request.flags!=1U||count)))return TERRA_STATUS_INVALID_ARGUMENT;
   frame::triangle_projection_context projection;
   std::copy_n(request.matrix,16U,projection.matrix.begin());projection.scale_x=request.scale_x;projection.scale_y=request.scale_y;
   projection.origin=source->value.source().origin();
   if(!frame::valid_triangle_projection_context(projection))return TERRA_STATUS_INVALID_ARGUMENT;
+  frame::surface_measurement_previous previous;
+  if(request.previous_measurement_id) {
+    const auto* input=measurement(request.previous_measurement_id);
+    if(!input||!input->value||!input->whole||input->session!=session||input->resource!=source->resource||
+        !same_node(input->anchor,source->anchor)||input->source!=request.source_revision||
+        input->projection.scale_x!=request.scale_x||input->projection.scale_y!=request.scale_y||
+        !std::equal(input->projection.matrix,input->projection.matrix+16U,request.matrix))return TERRA_STATUS_INVALID_STATE;
+    previous.input=input->value;previous.summary=input->summary;previous.projective_pixels_per_uv=input->projective_density;
+  }
   if(maximum<measurement_bytes())return TERRA_STATUS_RESOURCE_LIMIT;
   const auto key=free_id(measurements_,next_measurement_);if(!key)return TERRA_STATUS_RESOURCE_LIMIT;
   core::payload_budget::credit credit;if(!budget_.reserve(measurement_bytes(),credit))return TERRA_STATUS_RESOURCE_LIMIT;
   std::unique_ptr<measurement_record,charged_delete<measurement_record>> record(new(std::nothrow) measurement_record);
   if(!record)return TERRA_STATUS_RESOURCE_LIMIT;
   record->charge=std::move(credit);
-  record->active.reset(new(std::nothrow) measurement_active(source->value,projection,budget_,request.flags,domains,count));
+  record->active.reset(new(std::nothrow) measurement_active(source->value,projection,budget_,request.flags,domains,count,std::move(previous)));
   if(!record->active)return TERRA_STATUS_RESOURCE_LIMIT;
   record->id=key;record->session=session;record->model=request.model_id;record->resource=source->resource;record->plan=source->plan;
   record->view=request.view_revision;record->source=request.source_revision;record->anchor=source->anchor;
+  record->projection=request;record->whole=count==0U;
   begin_output(record->progress,key);
   measurements_[(key-1U)%limit]=std::move(record);id=key;return TERRA_STATUS_OK;
 }
@@ -152,7 +173,7 @@ terra_status surface_measurement_store::step_measurement(std::uint32_t id,frame:
   result.copied_hull=p.copied_hull;result.normalized_regions=p.normalized_regions;
   result.quote_id=p.required_work_bytes?record->quote:0U;
   if(p.status==frame::surface_measurement_status::complete) {
-    record->summary=work.summary();record->value=work.take_input();
+    record->summary=work.summary();record->projective_density=work.projective_pixels_per_uv();record->value=work.take_input();
     record->active.reset();record->charge.shrink(sizeof(measurement_record));
   }
   output=result;return TERRA_STATUS_OK;

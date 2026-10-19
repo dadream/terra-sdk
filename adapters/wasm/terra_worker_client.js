@@ -17,6 +17,7 @@ class TerrainWorkerClient {
     this.worker = worker
     this.options = options || {}
     this.pending = new Map()
+    this.imageryOperations = new Set()
     this.nextId = 1
     this.destroyed = false
     this.incrementalLayout = true
@@ -293,6 +294,15 @@ class TerrainWorkerClient {
   imageryReferencePayloadBytes() { return this.nativeImageryReferenceBytes || 0 }
 
   imageryInputPayloadBytes() { return this.nativeImageryInputBytes || 0 }
+  async reclaimMeasurementModels(needed) {
+    const before=this.imageryInputPayloadBytes()
+    for(let round=0;round<128&&!this.destroyed;++round) {
+      const value=await this.send({type:'trim-native-measurements',needed:Math.max(1,needed-(before-this.imageryInputPayloadBytes()))})
+      if(!value.more||before-this.imageryInputPayloadBytes()>=needed)break
+      await new Promise(resolve=>setTimeout(resolve,0))
+    }
+    return Math.max(0,before-this.imageryInputPayloadBytes())
+  }
   presentFrame(sequence) { return this.send({ type: 'present', sequence }) }
   retainMeshes(sequence, draws) { return this.send({ type: 'retain', sequence, draws }) }
   discardFrame(sequence) { return this.send({ type: 'discard', sequence }) }
@@ -343,9 +353,11 @@ class TerrainWorkerClient {
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       snapshot: this.getCameraSnapshot(), planId }
     let result
+    const operation={interrupted:false}
+    this.imageryOperations.add(operation)
     try {
       result = await this.send(message, [], onProgress)
-      while (imageryWorkKind(result)) {
+      while (!operation.interrupted&&imageryWorkKind(result)) {
         const kind = imageryWorkKind(result)
         const quote = result[kind + 'Work']
         const budget = kind === 'output' ? this.imageryOutputBudget :
@@ -356,10 +368,12 @@ class TerrainWorkerClient {
         const previous=result
         try {
           result = await budget.tryRun(quote.bytes, bytes =>
-            this.send({...message, stream:true, [kind + 'Grant']:{id:quote.id, bytes}}, [], onProgress),
+            operation.interrupted?{superseded:true}:
+              this.send({...message, stream:true, [kind + 'Grant']:{id:quote.id, bytes}}, [], onProgress),
             kind === 'reference' ? Math.max(quote.bytes, 65536) : quote.bytes)
         }finally{releaseMeasurements(previous.measurements)}
       }
+      if(operation.interrupted){releaseMeasurements(result&&result.measurements);return {superseded:true}}
       return result
     } catch (error) {
       if(result)releaseMeasurements(result.measurements)
@@ -367,11 +381,12 @@ class TerrainWorkerClient {
       if (error.status === 9 && this.imageryInputBudget)
         error.capacityRevision = this.imageryInputBudget.ledger.availabilityRevision
       throw error
-    }
+    }finally{this.imageryOperations.delete(operation)}
   }
 
   cancelImagery(previous, next) {
     if (!previous && !next) {
+      for(const operation of this.imageryOperations)operation.interrupted=true
       this.worker.postMessage({type: 'cancel-imagery', all: true})
       return
     }
@@ -386,6 +401,10 @@ class TerrainWorkerClient {
   suspendImagery() { this.interruptImagery(true) }
 
   interruptImagery(rebase) {
+    // One logical preparation spans many quote/grant RPCs. A cancellation can
+    // cross the previous reply, or arrive while credit reclamation has no RPC.
+    // Fence the complete operation before cancelling its current request.
+    for(const operation of this.imageryOperations)operation.interrupted=true
     this.pending.forEach((pending, id) => {
       if (pending.type === 'imagery') this.worker.postMessage({type: 'cancel-imagery', id, rebase})
     })
@@ -436,7 +455,10 @@ class TerrainWorkerClient {
     if (!this.imageryInputBudget || this.imageryInputBudget.ledger !== ledger) {
       common.invariant(!this.imageryInputBudget || !this.imageryInputBudget.credits.size,
         'Imagery input ledger cannot change during production')
-      const next = new NativePayloadBudget(ledger, 'imagery-input-native', this.imageryInputPayloadBytes())
+      const next = new NativePayloadBudget(ledger, 'imagery-input-native', this.imageryInputPayloadBytes(),{
+        revision:()=>this.nativeRevision,trim:needed=>this.reclaimMeasurementModels(needed),
+        failed:error=>{if(!this.destroyed&&this.options.onError)this.options.onError(error)}
+      })
       if (this.imageryInputBudget) this.imageryInputBudget.close()
       this.imageryInputBudget = next
     }

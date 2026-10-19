@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {TerrainWorkerHost} = require('../../adapters/wasm/terra_worker_host')
+const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
 
 module.exports = async function () {
   const host = new TerrainWorkerHost({}), clock = Date.now

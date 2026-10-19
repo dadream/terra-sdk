@@ -12,6 +12,7 @@ int main(void) {
                  terra_sizeof_surface_work_v1() == 68U &&
                  offsetof(terra_surface_work_v1, quote_id) == 64U &&
                  terra_sizeof_surface_projection_v1() == 176U &&
+                 offsetof(terra_surface_projection_v1, previous_measurement_id) == 24U &&
                  offsetof(terra_surface_projection_v1, matrix) == 32U &&
                  terra_sizeof_surface_summary_v1() == 64U
              ? 0

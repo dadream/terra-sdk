@@ -4,6 +4,38 @@ const {ImageryInputWorkspace} = require('../../sdk/js/resources/imagery_input_wo
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 
 module.exports = async function () {
+  for(const boundary of ['quote','receipt']) {
+    const ledger=new ResourceLedger(1000)
+    let client,calls=0
+    const receive=(id,value,bytes)=>client.receive({id,value,nativeRevision:0,nativeBytes:0,recordBytes:0,
+      heightBytes:0,imageryBytes:bytes,imageryOutputBytes:0,imageryReferenceRevision:0,
+      imageryReferenceBytes:0,imageryInputBytes:bytes})
+    const worker={terminate(){},postMessage(message) {
+      if(message.type!=='imagery')return
+      ++calls
+      queueMicrotask(()=>{
+        if(!message.inputGrant)receive(message.id,{pending:true,inputWork:{id:1,bytes:400}},100)
+        else if(calls===2&&boundary==='receipt')
+          receive(message.id,{pending:true,inputReceipt:true,inputWork:{id:2,bytes:100}},380)
+        else receive(message.id,{pending:false},380)
+        if(calls===(boundary==='quote'?1:2)) {
+          assert.strictEqual(client.pending.size,0,'Fixture did not cross an RPC reply')
+          client.suspendImagery()
+        }
+      })
+    }}
+    client=new TerrainWorkerClient(worker);client.getCameraSnapshot=()=>({})
+    client.nativeImageryInputBytes=100;client.setResourceLedger(ledger)
+    try {
+      const result=await client.planImagery(1,{})
+      assert(result.superseded,'Suspension was lost between allocation phases')
+      assert.strictEqual(calls,boundary==='quote'?1:2,'Suspended operation dispatched another grant')
+      assert.strictEqual(client.imageryOperations.size,0)
+      assert.strictEqual(client.imageryInputBudget.credits.size,0)
+      assert.strictEqual(ledger.bytes,boundary==='quote'?100:380,'Suspension refunded live input')
+    }finally{await client.destroy()}
+    assert.strictEqual(ledger.bytes,0)
+  }
   const workspace = new ImageryInputWorkspace(1)
   assert.strictEqual(workspace.reserve(400),null)
   assert.deepStrictEqual(workspace.quote(),{id:1,bytes:400})
@@ -20,7 +52,7 @@ module.exports = async function () {
     const grantKey = kind + 'Grant'
     const workKey = kind + 'Work'
     const label = kind[0].toUpperCase() + kind.slice(1), budgetKey = 'imagery' + label + 'Budget'
-    let client, grant, finishTermination, granted = 0, cancelled = 0
+    let client, grant, finishTermination, granted = 0, cancelled = 0, trimmed = 0
     const receive = (id, value, bytes, progress = false) => client.receive({id, value, progress,
       nativeRevision:0,nativeBytes:0,recordBytes:0,heightBytes:0,
       imageryBytes:bytes+50,imageryOutputBytes:kind === 'output' ? bytes : 0, imageryReferenceRevision:0,
@@ -31,6 +63,10 @@ module.exports = async function () {
         if (message.type === 'cancel-imagery') {++cancelled;return}
         if (message.type === 'trim-imagery-references') {
           queueMicrotask(() => receive(message.id,{releasedBytes:0,pending:false},100)); return
+        }
+        if (message.type === 'trim-native-measurements') {
+          ++trimmed
+          queueMicrotask(() => receive(message.id,{released:0,more:false},100)); return
         }
         assert.strictEqual(message.type,'imagery')
         if (!message[grantKey]) {
@@ -53,6 +89,7 @@ module.exports = async function () {
       if (outcome === 'refuse') {
         await assert.rejects(operation,e=>e.status===9)
         assert(!granted && cancelled===1)
+        if(kind==='input')assert.strictEqual(trimmed,1,'Input pressure skipped Native model reclamation')
         pressure.release()
         assert.strictEqual(ledger.bytes,100)
       } else {
