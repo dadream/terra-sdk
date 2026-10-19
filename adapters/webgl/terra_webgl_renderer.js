@@ -463,6 +463,7 @@ class TerraWebGlRenderer {
     function* values() {
       const roots=new Set([renderer.current,renderer.displaySurface&&renderer.displaySurface.current,
         renderer.replacement&&renderer.replacement.current,
+        renderer.replacement&&renderer.replacement.mixed,
         renderer.heldCandidate&&renderer.heldCandidate.surface.current])
       for(const root of roots)if(root&&root.workerMeasurements)yield* root.workerMeasurements.values()
       if(renderer.measurements)yield* renderer.measurements.values()
@@ -1310,6 +1311,9 @@ class TerraWebGlRenderer {
       const resources = new Map(surfaceDraws.map(draw => [draw.resourceId,
         current.meshResources.get(draw.resourceId) || displayed.current.meshResources.get(draw.resourceId)]))
       plan.mixed = Object.assign({}, current, {draws: surfaceDraws, meshResources: resources})
+      // A prepared local cut can outlive the current projection map before
+      // its first display. Own its numeric snapshot at this publication edge.
+      this.syncMeasurementLoans()
     }
     plan.proposed = selected
     return {current: plan.mixed, renderDraws, coverageDraws: [], geometryCoverageDraws: coverage,

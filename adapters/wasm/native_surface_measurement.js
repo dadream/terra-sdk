@@ -113,18 +113,25 @@ function releaseNativeMeasurements(values) {
 function createNativeSurfaceModelTask(abi,draw,options={}) {
   const workspace=options.inputWorkspace
   function* work() {
-    let pointer=0,handle,transferred=false
+    let pointer=0,handle,transferred=false,reusedLayout=false
     try {
       const metadata=abi.module.call('terra_surface_model_work_bytes')>>>0
       yield* fund(abi,workspace,metadata+72,()=>{
         pointer=abi.alloc(72,'imagery-input');setSize(abi,pointer,68)
-        call(abi,'terra_open_surface_model',options.planId||0,draw.resourceId,options.reuseModelId||0,metadata,pointer+68)
+        // Optional derived layouts may retire while funding yields. Resolve
+        // the live handle only now; retaining an idle model would block pressure.
+        const previous=options.reuseModel
+        invariant(!previous||previous.abi===abi&&previous.context===abi.context,
+          'Native surface model reuse belongs to another ABI')
+        const reuse=previous&&previous.id||0
+        call(abi,'terra_open_surface_model',options.planId||0,draw.resourceId,reuse,metadata,pointer+68)
+        reusedLayout=Boolean(reuse)
         handle=owner(abi,abi.module.refreshMemory().dataView.getUint32(pointer+68,true),'terra_close_surface_model')
       })
       call(abi,'terra_step_surface_model',handle.id,0,0,0,0,pointer)
       let value=progress(abi,pointer)
       for(;;) {
-        if(value.phase===2){transferred=true;return Object.assign(handle,{resourceId:value.resourceId,planId:value.planId})}
+        if(value.phase===2){transferred=true;return Object.assign(handle,{resourceId:value.resourceId,planId:value.planId,reusedLayout})}
         invariant(value.phase<=1,'Native surface model failed')
         if(value.requiredBytes)yield* fund(abi,workspace,value.requiredBytes,()=>
           call(abi,'terra_step_surface_model',handle.id,options.maximumOperations||4096,options.maximumMilliseconds===undefined?2:options.maximumMilliseconds,

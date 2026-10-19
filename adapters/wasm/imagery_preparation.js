@@ -57,6 +57,7 @@ class ImageryPreparation {
     this.manifest = options.manifest || {}
     this.remoteCredit = Boolean(options.remoteCredit)
     this.yieldWork = options.yieldWork
+    this.holdSurface = options.holdSurface || (surface=>holdMeshes(surface.resources.values()))
     this.imageryLevels = new Set()
     this.latestViewRevision = 0
     this.admissionEpoch = 0
@@ -210,7 +211,7 @@ class ImageryPreparation {
       this.imageryJob = {
         planId: message.planId || 0,
         result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
-        releaseMeshes: holdMeshes(result.resources.values()),
+        releaseMeshes: this.holdSurface(result),
         message: Object.assign({}, message, {viewRevision: undefined}),
         viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(), precise: new Map(),
         // Finish this replacement through intermittent small input as well.
@@ -290,7 +291,7 @@ class ImageryPreparation {
     const changed = job.result.meshIdentity !== result.meshIdentity
     // Global topology revision is publication metadata. Only changed immutable
     // members invalidate this view's native input and fitted imagery cut.
-    const release = holdMeshes(result.resources.values())
+    const release = this.holdSurface(result)
     try {
       if (changed) {
         // A cut is not the lifetime of its immutable member measurements. Keep
@@ -441,7 +442,7 @@ class ImageryPreparation {
           if (!job.boundsWork) {
             job.boundsResourceId = id
             job.boundsWork = ownMeshWork(this.measurementProduction.measure(draw,resources.get(id),job.context,
-              {boundsOnly:true,planId:epoch.planId,viewRevision:epoch.viewRevision,sourceRevision:job.sourceRevision}),
+              {boundsOnly:true,get planId(){return epoch.planId},viewRevision:epoch.viewRevision,sourceRevision:job.sourceRevision}),
               [resources.get(id)])
           }
           const next = job.boundsWork.next()
@@ -478,7 +479,7 @@ class ImageryPreparation {
             job.resourceId = id
             const previous = epoch.precise.get(id)
             job.work = ownMeshWork(this.measurementProduction.measure(draw,resources.get(id),job.context,
-              {tight:epoch.precise.has(id),previous,planId:epoch.planId,viewRevision:epoch.viewRevision,
+              {tight:epoch.precise.has(id),previous,get planId(){return epoch.planId},viewRevision:epoch.viewRevision,
                 sourceRevision:job.sourceRevision}),[resources.get(id)])
           }
           const next = job.work.next()

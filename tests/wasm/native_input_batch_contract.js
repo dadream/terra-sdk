@@ -69,7 +69,7 @@ module.exports=async function(abi,ledger,fixture,context,planId) {
     batch.finishGranted();receipt();ledger.setLimit(originalLimit)
     const model=run(task);models.push(model)
     const beforeReuse=batch.stats()
-    const reused=run(abi.createNativeSurfaceModelTask(fixture.draw,{planId,reuseModelId:model.id,
+    const reused=run(abi.createNativeSurfaceModelTask(fixture.draw,{planId,reuseModel:model,
       inputWorkspace:workspace,maximumOperations:4096}));models.push(reused)
     assert(batch.stats().allocations-beforeReuse.allocations>batch.stats().grants-beforeReuse.grants,
       'Native metadata and reused-layout model did not share a grant')

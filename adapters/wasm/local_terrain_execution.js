@@ -7,6 +7,7 @@ const {CooperativeTurn} = require('../../sdk/js/runtime/cooperative_turn')
 const {Cleanup}=require('../../sdk/js/runtime/cleanup')
 const {LocalMeasurementDelivery}=require('./measurement_delivery_local')
 const {releaseNativeMeasurements}=require('./native_surface_measurement')
+const {holdNativeSurface}=require('./borrowed_mesh')
 
 // In-process Wasm execution, including Mini Program environments without
 // Worker/MessageChannel. Uses the same candidate transaction as the Worker.
@@ -17,7 +18,8 @@ class LocalTerrainExecution {
     this.view = view
     this.turn = turn
     this.measurementDelivery=new LocalMeasurementDelivery(frames.ledger)
-    this.preparation = new ImageryPreparation({abi, manifest, yieldWork:async () => {
+    this.preparation = new ImageryPreparation({abi, manifest,
+      holdSurface:surface=>holdNativeSurface(abi,surface),yieldWork:async () => {
       // Resolved promises alone never give the UI a turn. Match the Worker's
       // bounded slice boundary without requiring Worker or MessageChannel.
       await this.turn.wait()

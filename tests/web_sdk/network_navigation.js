@@ -39,7 +39,8 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
     profile: faults ? {latencyMs: [40,250], chunkBytes: 4096, chunkDelayMs: 20,
       failures: 'first root attempt; first imagery attempt when key hash modulo 13 is zero',
       timing: 'faults keyed by path and attempt; motion workload remains display-clock dependent'} :
-      {latencyMs:0,chunkBytes:65536,chunkDelayMs:0,failures:'none',teardownProbeLatencyMs:200}, scenarios: []}
+      {latencyMs:0,chunkBytes:65536,chunkDelayMs:0,failures:'none',teardownProbeLatencyMs:200}, scenarios: [],
+    runtimeFailures:{count:0,first:[]}}
   const canvas = document.createElement('canvas'); canvas.width=640;canvas.height=360
   canvas.requestAnimationFrame = callback => requestAnimationFrame(callback)
   // Generate once, before the measured trajectory. Actual PNG bytes then pass
@@ -69,6 +70,15 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
       fetchTextures:(url,options)=>network.imagery(url,options,bytes),
       maximumTerrainRequests:4,maximumTerrainRetries:2,terrainRetryDelayMs:100,
       maximumTextureRetries:2,textureRetryDelayMs:100,
+      onDiagnostic(kind,detail) {
+        // Observe the whole trajectory, not only the bounded final-state ring.
+        // Injected network retries are expected; recovered engine errors are not.
+        if(['frame_callback_failed','imagery_refresh_failed','runtime_refresh_failed',
+          'webgl_allocation_failed','webgl_context_restore_failed'].includes(kind)) {
+          ++report.runtimeFailures.count
+          if(report.runtimeFailures.first.length<8)report.runtimeFailures.first.push({kind,detail})
+        }
+      },
       viewport:{width:640,height:360,devicePixelRatio:1},
       initialTarget:{longitudeDegrees:116.4074,latitudeDegrees:39.9042}})
     const runtime=viewer.runtime
@@ -146,6 +156,7 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
     await waitFor(()=>!runtime.refreshing&&!runtime.imageryRefreshing&&runtime.resourceLedger.bytes===0,
       'SDK teardown retained candidate or imagery ownership')
     report.releasedResourceBytes=runtime.resourceLedger.bytes
+    check('network_runtime_errors',report.runtimeFailures.count===0,JSON.stringify(report.runtimeFailures))
     check('network_destroy_cancels',network.snapshot().cancelled>before,JSON.stringify(network.snapshot()))
     report.afterDestroy=network.snapshot()
     report.passed=true

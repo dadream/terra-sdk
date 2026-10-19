@@ -2664,6 +2664,7 @@ async function main() {
   await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, frame, draw, publishFrame, stagePartitionJob, settle})
   await testReplacementPreparation()
+  await require('./mixed_measurement_ownership_contract')({Renderer,FakeGl,FakeCanvas,frame,replacementPresentation,settle})
   await testRetiredCandidateDestinations()
   await testIndependentImageryRoots(true)
   await testIndependentImageryRoots(false)

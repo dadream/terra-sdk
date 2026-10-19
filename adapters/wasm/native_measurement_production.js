@@ -31,7 +31,7 @@ class NativeMeasurementProduction {
       return Math.max(0,before-this.abi.imageryInputPayloadBytes())
     }})
   }
-  *model(draw,resource,planId) {
+  *model(draw,resource,options={}) {
     invariant(!this.closed,'Native measurement producer was closed')
     invariant(resource&&resource.ownership&&resource.ownership.addRelease,
       'Native measurement requires owned immutable geometry')
@@ -54,21 +54,21 @@ class NativeMeasurementProduction {
         cleanup.finish()
       }
       try {
-        entry.task=this.abi.createNativeSurfaceModelTask(draw,{planId:planId||0,reuseModelId:reuse?reuse.value.id:0,
+        entry.task=this.abi.createNativeSurfaceModelTask(draw,{
+          get planId(){return options.planId||0},reuseModel:reuse&&reuse.value,
           inputWorkspace:this.workspace})
         entry.unregister=resource.ownership.addRelease(entry.close)
         Object.defineProperty(resource,modelKey,{value:entry,configurable:true});this.entries.add(entry);++this.revision
       }catch(error) {
         const cleanup=new Cleanup();cleanup.capture(error);cleanup.run(entry.close);cleanup.finish()
       }
-      entry.reused=Boolean(reuse)
     }
     try {
       while(!entry.value) {
         const next=entry.task.step()
         if(next.done) {
           entry.value=next.value;entry.task=null;++this.counts.modelsBuilt;++this.revision
-          if(entry.reused)++this.counts.layoutReuses
+          if(entry.value.reusedLayout)++this.counts.layoutReuses
           let group=this.layouts.get(entry.texture)
           if(!group){group=new Set();this.layouts.set(entry.texture,group)}
           group.add(entry)
@@ -82,7 +82,7 @@ class NativeMeasurementProduction {
     this.bindLedger()
     let task,entry
     try {
-      entry=yield* this.model(draw,resource,options.planId);++entry.users
+      entry=yield* this.model(draw,resource,options);++entry.users
       task=this.abi.createNativeSurfaceMeasurementTask(entry.value,context,{...options,inputWorkspace:this.workspace,
         previous:options.previous&&options.previous.regions})
       for(;;) {

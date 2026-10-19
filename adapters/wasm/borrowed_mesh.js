@@ -1,5 +1,29 @@
 const {invariant} = require('../../sdk/js/core/terra_globe_common')
-const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
+const {ownMesh,holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+const {Cleanup,cleanupAfterError}=require('../../sdk/js/runtime/cleanup')
+
+// Direct frames own host copies. A frozen Native measurement epoch separately
+// borrows its C++ sources before a later terrain publication can retire them.
+// This pins existing payload; NativeMeshBudget continues to count it once.
+function holdNativeSurface(abi,surface) {
+  const context=abi.context,releases=[holdMeshes(surface.resources.values())]
+  const release=()=>{
+    const cleanup=new Cleanup()
+    for(const done of releases.splice(0).reverse())cleanup.run(done)
+    cleanup.finish()
+  }
+  const check=(name,id)=>{
+    const status=abi.nativeCall(name,context,id)
+    if(status)throw Object.assign(new Error(`${name} failed with Terra status ${status}`),{status})
+  }
+  try {
+    for(const id of surface.resources.keys()) {
+      check('terra_acquire_mesh_resource',id)
+      releases.push(()=>{if(abi.context===context&&!abi.destroyed)check('terra_release_mesh_resource',id)})
+    }
+    return release
+  }catch(error){cleanupAfterError(error,release)}
+}
 
 // Native owns this payload. JS borrowers hold its native loan, not a second
 // allocation. Never transfer these buffers: the receiver needs its own copy.
@@ -53,4 +77,4 @@ function bindMeshModel(resource, model) {
   return model
 }
 
-module.exports = {borrowMesh, bindMeshModel}
+module.exports = {borrowMesh, bindMeshModel, holdNativeSurface}
