@@ -50,7 +50,8 @@ std::uint32_t number_hash(double value) {
   std::uint64_t bits;std::memcpy(&bits,&value,sizeof(bits));
   return mix(static_cast<std::uint32_t>(bits)^(static_cast<std::uint32_t>(bits>>32U)*0x9e3779b1U));
 }
-template<class T> void store(T* destination,const T& value){::new(static_cast<void*>(destination)) T(value);}
+// A unique/sort copy may target its source slot. Read before reusing storage.
+template<class T> void store(T* destination,T value){::new(static_cast<void*>(destination)) T(value);}
 double cross(const core::vector2d& a,const core::vector2d& b,const core::vector2d& c) {
   return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
 }

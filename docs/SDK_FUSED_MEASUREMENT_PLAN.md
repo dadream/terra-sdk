@@ -3,7 +3,8 @@
 2026-10-19：固定输入实验支持继续实现这一边界。原生区域压缩及已选精确面的
 CBDAM读取、计数、生成和压缩工作单元已放入`Terra::frame`，分别见
 [区域压缩任务](SDK_NATIVE_REGION_WORK.md)及[精确面生产](SDK_NATIVE_SURFACE_PROJECTION.md)。
-完整块模型及整段测量尚未接入Web运行时。CBDAM、八根纹理模型、外部TMS/WMTS适配及既定误差不变。
+[完整块模型及整段测量](SDK_NATIVE_SURFACE_MODEL.md)已放入核心，尚未接入Web
+运行时。CBDAM、八根纹理模型、外部TMS/WMTS适配及既定误差不变。
 此前被否定的逐面Wasm桥接仍然撤下，详见`SDK_NATIVE_PROJECTION.md`。
 
 ## 问题与本轮证据

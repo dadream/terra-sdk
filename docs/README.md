@@ -29,8 +29,10 @@
 - `SDK_NATIVE_REGION_WORK.md`: production C++ resumable compaction, exact work
   credits, borrowed input, bounded output, and remaining runtime integration.
 - `SDK_NATIVE_SURFACE_PROJECTION.md`: real CBDAM frozen/resident readers and
-  funded count/fill/compaction for selected exact faces; full model and runtime
-  integration remain outstanding.
+  funded count/fill/compaction for selected exact faces.
+- `SDK_NATIVE_SURFACE_MODEL.md`: immutable native UV/geometry model, shallow
+  bounds, funded lazy domains and whole-model measurement; runtime integration
+  remains outstanding.
 - `miniprogram/WASM_SDK_V1.md`: C ABI, Emscripten package, memory, and parity contract.
 - `miniprogram/SDK_PRODUCT_API.md`: TerraViewer V1 API, lifecycle, POI,
   route, surface status, interaction, and application UI boundary.

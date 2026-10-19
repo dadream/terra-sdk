@@ -24,6 +24,30 @@ as the verified product site. A bounded live Tianditu/terrain roam met both
 endpoint errors and released its viewer, Worker and tracked resources. Server49
 was used only as the existing data upstream; no remote deployment was performed.
 
+## Native CBDAM model and full measurement (2026-10-19)
+
+`Terra::frame` includes `surface_model_work`, immutable UV layouts and separate
+geometry summaries. Whole-model `surface_projection_work` keeps cheap shallow
+bounds, funds difficult two-level domains lazily, supports selective tightening,
+then shares the existing count/fill/compaction pipeline. Layout loans cannot pin
+old heights; invalid or absent provenance is rejected. In-place unique/sort writes
+capture their source before ending its lifetime. Pure scalar measurements need
+no compaction allocation.
+
+Native topology, allocation, reuse and cancellation contracts and private Wasm
+whole-model comparisons accompany the existing frozen projection contracts.
+The 33 full comparisons include actually visible grazing terrain; culled old
+roots alone do not prove oblique correctness. Test exports remain isolated.
+See [the model boundary](SDK_NATIVE_SURFACE_MODEL.md) and the build/release,
+deployment and cleanup receipts in
+`viewer_verify_output/native_surface_model_20261019/`.
+
+This is a native core increment. Canonical imagery input, funded packed mirrors,
+complete work/view identity and Worker receipts still precede switching Web.
+C ABI43/Worker41, quality targets, CBDAM and the eight-root model remain unchanged.
+It does not complete P0–P4 or prove end-to-end latency improvements. Only local
+18766 is refreshed; server49 is not deployed.
+
 ## Shared imagery preparation (2026-10-17)
 
 The runtime integration now uses `mesh_candidate_production.js` for both local

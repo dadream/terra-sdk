@@ -60,6 +60,11 @@ add_library(terra_frame STATIC
     src/frame/triangle_projection.cpp
     src/frame/surface_source.cpp
     src/frame/surface_projection.cpp
+    src/frame/surface_model.cpp
+    src/frame/surface_sampling.hpp
+    src/frame/surface_blocks.hpp
+    src/frame/surface_block_projection.hpp
+    src/frame/surface_measurement_cursor.hpp
     src/frame/frame_packet.cpp
     src/frame/lod.cpp
     src/frame/mesh.cpp
@@ -76,6 +81,7 @@ add_library(terra_frame STATIC
     include/terra/frame/triangle_projection.hpp
     include/terra/frame/surface_source.hpp
     include/terra/frame/surface_projection.hpp
+    include/terra/frame/surface_model.hpp
     include/terra/frame/frame_packet.hpp
     include/terra/frame/lod.hpp
     include/terra/frame/mesh.hpp

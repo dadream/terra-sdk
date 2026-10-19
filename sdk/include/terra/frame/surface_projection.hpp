@@ -3,6 +3,7 @@
 
 #include <terra/frame/region_compaction.hpp>
 #include <terra/frame/surface_source.hpp>
+#include <terra/frame/surface_model.hpp>
 #include <terra/frame/triangle_projection.hpp>
 
 #include <limits>
@@ -17,11 +18,23 @@ struct surface_triangle_view {
   const std::uint16_t* indices = nullptr;
   std::size_t count = 0U;
 };
+struct surface_domain_view {
+  // Already-owned immutable provenance for this exact model. A root uses
+  // root*21; child c uses +1+c*5; grandchild g uses +2+c*5+g. Empty selects all.
+  // Codes use dense nonempty-child ordinals; overlapping selections are invalid.
+  std::shared_ptr<const void> owner;
+  const std::uint32_t* codes=nullptr;
+  std::size_t count=0U;
+};
+struct surface_measurement_options {
+  bool tight=false,bounds_only=false;
+  surface_domain_view domains;
+};
 
 enum class surface_projection_status {
   waiting_for_workspace, counting, waiting_for_regions, generating, compacting,
   complete, cancelled, invalid_input, source_unavailable, allocation_failed,
-  internal_error, resource_limit
+  internal_error, resource_limit, waiting_for_subdivision
 };
 
 struct surface_projection_summary {
@@ -29,6 +42,7 @@ struct surface_projection_summary {
   double pixels_per_uv = 0.0;
   double center_distance = std::numeric_limits<double>::infinity();
   bool visible = false;
+  bool refinable = false;
 };
 
 struct surface_projection_progress {
@@ -38,14 +52,19 @@ struct surface_projection_progress {
   std::size_t raw_count = 0U, output_count = 0U;
 };
 
-// The exact-face producer inside the fused measurement boundary. Counts actual
-// clipped fan rows, reserves raw rows and compaction together, constructs rows
-// in bounded steps and feeds their immutable view directly to the compactor.
-// Shallow block selection/bounds belong to the enclosing measurement model.
+// Counts actual scalar/clipped fan rows, reserves raw rows and compaction
+// together, constructs rows in bounded steps and feeds their immutable view
+// directly to the compactor. Whole-model measurement preserves shallow bounds
+// and lazily funds difficult two-level domains; selected exact faces skip that
+// selection stage. Waiting requires explicit admission, never polling.
 class surface_projection_work {
  public:
   surface_projection_work(surface_source source, surface_triangle_view triangles,
                           triangle_projection_context projection, core::payload_budget budget);
+  // Whole immutable model: shallow bounds and selected difficult domains feed
+  // the same raw-region/compaction producer as explicitly selected exact faces.
+  surface_projection_work(surface_model model,triangle_projection_context projection,
+                          core::payload_budget budget,surface_measurement_options options={});
   ~surface_projection_work();
   surface_projection_work(const surface_projection_work&) = delete;
   surface_projection_work& operator=(const surface_projection_work&) = delete;
@@ -64,6 +83,8 @@ class surface_projection_work {
   struct state;
   struct state_deleter {void operator()(state*) const;};
   surface_source source_;
+  surface_model model_;
+  surface_measurement_options options_;
   surface_triangle_view triangles_;
   triangle_projection_context projection_;
   core::payload_budget budget_;
@@ -71,7 +92,7 @@ class surface_projection_work {
   std::unique_ptr<state,state_deleter> state_;
   surface_projection_status status_ = surface_projection_status::waiting_for_workspace;
   surface_projection_summary summary_;
-  std::size_t raw_count_ = 0U;
+  std::size_t raw_count_ = 0U,projective_count_=0U;
   std::uint64_t total_operations_ = 0U;
   surface_projection_progress progress(std::size_t operations) const;
 };

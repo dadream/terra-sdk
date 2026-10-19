@@ -122,6 +122,9 @@ set +e
         viewer_verify_output/native_surface_projection_contract/build/surface_projection_contract.wasm \
         testdata/miniprogram/golden/surface_projection_v1.bin \
         viewer_verify_output/native_surface_projection_contract/report.json
+      node tests/wasm/surface_model_contract.js \
+        viewer_verify_output/native_surface_projection_contract/build/surface_projection_contract.wasm \
+        viewer_verify_output/native_surface_projection_contract/model-report.json
     '
 
   docker run --rm \

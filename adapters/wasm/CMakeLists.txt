@@ -27,6 +27,7 @@ add_executable(terra_sdk_wasm
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/triangle_projection.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/surface_source.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/surface_projection.cpp"
+    "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/surface_model.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/frame_packet.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/lod.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/mesh.cpp"
