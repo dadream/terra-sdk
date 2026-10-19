@@ -57,6 +57,7 @@ class ImageryPreparation {
     this.manifest = options.manifest || {}
     this.remoteCredit = Boolean(options.remoteCredit)
     this.yieldWork = options.yieldWork
+    this.beforeWork = options.beforeWork
     this.holdSurface = options.holdSurface || (surface=>holdMeshes(surface.resources.values()))
     this.imageryLevels = new Set()
     this.latestViewRevision = 0
@@ -232,6 +233,13 @@ class ImageryPreparation {
     // The next epoch adopts new terrain; major view changes still cancel above.
     let plan
     try {
+      // Direct execution needs a host turn after ownership, including across
+      // cheap planning calls. Worker credit-dependent replies must not acquire
+      // another host wait: its RPC scheduler already owns that turn boundary.
+      if (this.beforeWork) {
+        await this.beforeWork()
+        if (this.imageryJob !== job) return {superseded:true}
+      }
       let round = 0
       const started = Date.now()
       // Continue bounded background slices while the main thread is drawing.

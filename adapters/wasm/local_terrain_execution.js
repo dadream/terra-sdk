@@ -18,14 +18,15 @@ class LocalTerrainExecution {
     this.view = view
     this.turn = turn
     this.measurementDelivery=new LocalMeasurementDelivery(frames.ledger)
-    this.preparation = new ImageryPreparation({abi, manifest,
-      holdSurface:surface=>holdNativeSurface(abi,surface),yieldWork:async () => {
+    const yieldWork=async () => {
       // Resolved promises alone never give the UI a turn. Match the Worker's
       // bounded slice boundary without requiring Worker or MessageChannel.
       await this.turn.wait()
       if (this.destroyed || this.planningRevision !== this.cancelRevision)
         throw Object.assign(new Error('Local imagery preparation was cancelled'), {superseded:true})
-    }})
+    }
+    this.preparation = new ImageryPreparation({abi, manifest,
+      holdSurface:surface=>holdNativeSurface(abi,surface),beforeWork:yieldWork,yieldWork})
     this.tasks = new Set()
     this.cancelRevision = 0
     this.destroyed = false
@@ -144,10 +145,8 @@ class LocalTerrainExecution {
     this.planning = true
     this.planningRevision = revision
     try {
-      // A candidate can request many cheap planning batches back-to-back.
-      // Carry the same host deadline across those calls as well as their slices.
-      await this.turn.wait()
-      if (this.destroyed || revision !== this.cancelRevision) return {superseded:true}
+      // Preparation takes its source loan before yielding. Its owned checkpoint
+      // carries the same host deadline across repeated cheap planning batches.
       const result = await this.preparation.prepareImagery(surface,
         Object.assign({}, view, {sequence, imagery, planId, viewRevision:view.revision}))
       this.measurementHistory = result.measurementHistory

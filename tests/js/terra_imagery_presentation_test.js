@@ -6,6 +6,7 @@ const { imageryDraws } = require('../../adapters/webgl/imagery_draws')
 const { imageryCandidate } = require('../../adapters/webgl/imagery_candidate')
 
 function main() {
+  require('./presentation_branch_contract')()
   const root = {level: 0, matrix: 1, row: 0, column: 0}
   const children = [0, 1, 2, 3].map(i => descendantTextureTile(root, 1, i >> 1, i % 2))
   const p = new ImageryPresentation(200), resident = () => true

@@ -40,7 +40,9 @@ function imageryDraws(renderer, draws, textures, presentation, handover, prepare
     if (!textures.cache.has(tileKey(tile))) return
     let parent = parentTextureTile(tile)
     while (parent) {
-      branches.add(tileKey(parent))
+      const id = tileKey(parent)
+      if (branches.has(id)) break // An indexed parent already contributed its ancestors.
+      branches.add(id)
       parent = parentTextureTile(parent)
     }
   })

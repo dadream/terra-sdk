@@ -13,7 +13,7 @@ const { availableImageryCut } = require('../../sdk/js/imagery/imagery_availabili
 const {ImageryResolution} = require('../../sdk/js/imagery/imagery_resolution')
 const { ImageryPyramid } = require('../../sdk/js/imagery/terra_imagery_pyramid')
 const {imageryCapacity, MAXIMUM_IMAGERY_RESOURCES} = require('../../sdk/js/imagery/imagery_capacity')
-const { textureTileContains, parentTextureTile, ancestorTextureTiles, ancestorUvTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
+const { textureTileContains, parentTextureTile, ancestorUvTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 
 function isPowerOfTwo(value) {
   return value > 0 && (value & (value - 1)) === 0
@@ -489,21 +489,22 @@ class TextureStore {
   }
 
   presentationKeyFor(tile) {
-    const candidates = [tile].concat(ancestorTextureTiles(tile))
-    for (let index = 0; index < candidates.length; ++index) {
-      const key = textureKeyString(candidates[index])
+    for (let candidate = tile; candidate; candidate = parentTextureTile(candidate)) {
+      const key = textureKeyString(candidate)
       if (this.availableKeys.has(key) && this.cache.has(key)) return key
     }
     return null
   }
 
   presentationTileFor(tile) {
-    const path = [tile].concat(ancestorTextureTiles(tile))
-    return path.find(candidate => {
+    let root = tile
+    for (let candidate = tile; candidate; candidate = parentTextureTile(candidate)) {
+      root = candidate
       const key = textureKeyString(candidate)
-      return this.gpuReady(key) && (this.availableKeys.has(key) ||
-        this.renderer.presentedTextures.has(key))
-    }) || path[path.length - 1]
+      if (this.gpuReady(key) && (this.availableKeys.has(key) ||
+          this.renderer.presentedTextures.has(key))) return candidate
+    }
+    return root
   }
 
   refreshProtection() {
@@ -978,14 +979,12 @@ class TextureStore {
   }
 
   get(tile, record = true) {
-    const candidates = [tile].concat(ancestorTextureTiles(tile))
-    for (let index = 0; index < candidates.length; ++index) {
-      const candidate = candidates[index]
+    for (let candidate = tile; candidate; candidate = parentTextureTile(candidate)) {
       const key = textureKeyString(candidate)
       if (!this.availableKeys.has(key) && !this.renderer.presentedTextures.has(key)) continue
       const asset = this.cache.get(key)
       if (!asset || !asset.texture) continue
-      if (index === 0) {
+      if (candidate === tile) {
         if (record) this.frameUsage.exact += 1
         return {
           texture: this.uploadedTexture(asset),

@@ -21,7 +21,11 @@ class ImageryPresentation {
     this.goals = new Map(tiles.map(tile => [key(tile), tile]))
     this.goalBranches = new Set()
     this.goals.forEach(tile => {
-      for (let parent = parentTextureTile(tile); parent; parent = parentTextureTile(parent)) this.goalBranches.add(key(parent))
+      for (let parent = parentTextureTile(tile); parent; parent = parentTextureTile(parent)) {
+        const id = key(parent)
+        if (this.goalBranches.has(id)) break // The entire ancestor path is already present.
+        this.goalBranches.add(id)
+      }
     })
   }
 
@@ -30,11 +34,15 @@ class ImageryPresentation {
     this.next = new Map()
     this.branches = new Map()
     this.cells.forEach(state => {
+      // A branch splits unless ALL of its descendants' two endpoints equal
+      // the destination. Keep that exact predicate once per world branch,
+      // rather than retaining/scanning its complete descendant list per mesh.
+      const a = key(state.a), b = key(state.b), endpoint = a === b ? a : null
       let parent = parentTextureTile(state.cell)
       while (parent) {
         const id = key(parent)
-        if (!this.branches.has(id)) this.branches.set(id, [])
-        this.branches.get(id).push(state)
+        const previous = this.branches.get(id)
+        this.branches.set(id, previous === undefined || previous === endpoint ? endpoint : null)
         parent = parentTextureTile(parent)
       }
     })
@@ -53,8 +61,8 @@ class ImageryPresentation {
       const goal = this.goals.get(key(tile))
       if (goal && goal.level > target.level) target = goal
     }
-    const descendants = this.branches.get(key(cell)) || []
-    if (this.goalBranches.has(key(cell)) || descendants.some(s => !same(s.a, target) || !same(s.b, target))) {
+    const id = key(cell), endpoint = this.branches.get(id)
+    if (this.goalBranches.has(id) || endpoint !== undefined && endpoint !== key(target)) {
       for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
         this.cover(descendantTextureTile(cell, 1, row, column), target, visit, intersects)
       }
