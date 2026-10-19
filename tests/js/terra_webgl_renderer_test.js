@@ -965,12 +965,16 @@ async function testLocalGeometryReplacement(coupled = false, changeGeneration = 
 
 async function testSameCameraDemandContinuity() {
   const canvas = new FakeCanvas(new FakeGl())
+  let inlinePlans = 0
   const renderer = new rendererModule.TerraWebGlRenderer(canvas, {
     urlForTile: tile => `https://tiles.example/${tile.level}/${tile.column}/${tile.row}`,
     textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1,
       maximum_level: 8, level_zero_columns: 2, level_zero_rows: 1, tile_size: 256},
     terrainBoundImagery: false, scheduledImagery: true, textureRequestGraceMs: 0,
-    maximumTextureRequests: 64, maximumTextureRetries: 0
+    maximumTextureRequests: 64, maximumTextureRetries: 0,
+    // Direct Wasm still exposes this callback. Scheduled publication must use
+    // its provisional coverage rather than enter an unbounded synchronous plan.
+    planImagery() { ++inlinePlans; throw Error('Scheduled imagery entered the synchronous planner') }
   })
   try {
     const target = Object.assign(draw(4), {resourceId: 51, textureResourceId: 4294967347, origin: [0,0,0], vertexCount: 4, indexCount: 4})
@@ -985,6 +989,8 @@ async function testSameCameraDemandContinuity() {
         targets, resources, indices, {modelRevision: sequence, workerGeneration: generation})
     }
     publish(1, 1)
+    assert.strictEqual(renderer.pendingQualityStats.planningComplete, false,
+      'Provisional coverage claimed completed imagery planning')
     renderer.render()
     await loadAllImages(canvas)
     const fine = Object.assign({}, target, {
@@ -1052,6 +1058,7 @@ async function testSameCameraDemandContinuity() {
     install()
     publish(10, 2)
     assert.strictEqual(renderer.current.imageryPlan, undefined, 'Worker generations shared model measurements')
+    assert.strictEqual(inlinePlans, 0, 'A scheduled publication performed inline imagery planning')
   } finally { renderer.destroy() }
 }
 

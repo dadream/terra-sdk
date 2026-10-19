@@ -910,7 +910,16 @@ class TerraWebGlRenderer {
       width: this.canvas.width, height: this.canvas.height,
       devicePixelRatio: this.options.devicePixelRatio || 1
     }, invertMatrix4(this.current.frame.projectionView))
-    let corePlan = this.mode === 'texture' && !this.current.imageryPlan && this.options.planImagery &&
+    const provisional = this.options.scheduledImagery && !this.terrainBoundImagery && !this.current.imageryPlan ? {
+      draws: targetDraws.map(draw => this.rootImageryDraw(draw)),
+      levels: new Map(), quality: { targetPixelError: this.options.imageryPixelError || 1.25,
+        measuredMaxPixelError: Infinity, desiredDrawCount: targetDraws.length,
+        provisional: true, planningComplete: false, spatialCut: false }
+    } : null
+    // The scheduled planner owns projection/refinement and its work credits.
+    // Direct Wasm also exposes a synchronous callback; do not run and discard
+    // that plan while this publication only needs provisional root coverage.
+    let corePlan = this.mode === 'texture' && !this.current.imageryPlan && !provisional && this.options.planImagery &&
       this.options.planImagery(targetDraws, draw => this.measureDraw(draw), this.imageryPlanningOptions())
     while(corePlan) {
       const refine=surfacePlan.measurementRefinements(corePlan,draw=>this.measureDraw(draw),
@@ -919,12 +928,6 @@ class TerraWebGlRenderer {
       refine.forEach(draw=>this.measureDraw(draw,true))
       corePlan=this.options.planImagery(targetDraws,draw=>this.measureDraw(draw),this.imageryPlanningOptions())
     }
-    const provisional = this.options.scheduledImagery && !this.terrainBoundImagery && !this.current.imageryPlan ? {
-      draws: targetDraws.map(draw => this.rootImageryDraw(draw)),
-      levels: new Map(), quality: { targetPixelError: this.options.imageryPixelError || 1.25,
-        measuredMaxPixelError: Infinity, desiredDrawCount: targetDraws.length,
-        provisional: true, planningComplete: false, spatialCut: false }
-    } : null
     let result = this.current.imageryPlan || (this.mode === 'texture' ? provisional || corePlan :
       {draws: targetDraws, levels: new Map(), quality: {}})
     invariant(result && result.quality && Array.isArray(result.draws), 'Imagery planner is required')
