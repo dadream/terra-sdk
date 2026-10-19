@@ -2660,6 +2660,7 @@ async function main() {
   await testPartitionPreparationWithoutRedraw()
   await testPartitionPreparationDuringGpuWait()
   await require('./background_resource_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
+  await require('./camera_submission_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, frame, draw, publishFrame, stagePartitionJob, settle})
   await testReplacementPreparation()

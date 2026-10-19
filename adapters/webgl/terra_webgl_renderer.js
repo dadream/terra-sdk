@@ -1,6 +1,7 @@
 const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store')
 const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const {SubmissionQueue} = require('./submission_queue')
+const {CameraSubmissionPriority} = require('./camera_submission_priority')
 const {IndexBuffer} = require('./index_buffer')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/resource_ledger')
@@ -67,6 +68,7 @@ class TerraWebGlRenderer {
     this.planetRadius = Number(this.options.planetRadius) || 6371000
     this.contextLost = false
     this.submissions = new SubmissionQueue()
+    this.cameraSubmissionPriority = new CameraSubmissionPriority()
     this.gl = null
     this.program = null
     this.attributes = null
@@ -405,6 +407,7 @@ class TerraWebGlRenderer {
 
   setPaused(paused) {
     this.paused = Boolean(paused)
+    if(this.paused)this.cameraSubmissionPriority.clear()
     if (this.paused && this.visibility && this.visibility.proofs) this.visibility.proofs.clear()
     if (this.paused) this.cancelResourcesCallback()
     if (this.paused && this.meshOutputPlan) this.meshOutputPlan.release()
@@ -1418,6 +1421,7 @@ class TerraWebGlRenderer {
   }
 
   resetWorker() {
+    this.cameraSubmissionPriority.clear()
     this.textures.releaseDemand()
     this.refineImageryCamera = null
     this.heldCandidate = null
@@ -1695,8 +1699,11 @@ class TerraWebGlRenderer {
     if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return null
     if (force) this.renderRequested = true
     const startedAt = monotonicNow()
+    if(this.asyncGpu&&this.renderedSurface&&this.cameraVersion!==this.presentedCameraVersion&&this.pendingSubmission)
+      this.cameraSubmissionPriority.request()
     if (!this.prepareResources(true)) return null
     if (!this.renderRequested) {
+      this.cameraSubmissionPriority.clear()
       if (this.resourcesRequested) this.updateGpuResources()
       return null
     }
@@ -1717,6 +1724,7 @@ class TerraWebGlRenderer {
       }
     }
     this.resourcePresentationDeadline = undefined
+    this.cameraSubmissionPriority.clear()
     this.renderRequested = false
     try {
       if (!this.asyncGpu) this.updateGpuResources()
@@ -1745,6 +1753,14 @@ class TerraWebGlRenderer {
 
   updateGpuResources() {
     if (this.submissions.uploading) return
+    if(!this.pendingSubmission&&this.cameraSubmissionPriority.requested) {
+      if(!this.asyncGpu||!this.renderRequested||!this.renderedSurface||this.cameraVersion===this.presentedCameraVersion)
+        this.cameraSubmissionPriority.clear()
+      else {
+        const delay=this.cameraSubmissionPriority.delay(monotonicNow())
+        if(delay>0){this.requestRenderCallback();this.wakeResources(delay);return}
+      }
+    }
     this.resourcesRequested = false
     const uploadDeadline = monotonicNow() + (this.options.uploadBudgetMs || 6)
     const batch = new GlSubmission(this.gl, elapsed =>
@@ -2118,6 +2134,7 @@ class TerraWebGlRenderer {
     }
     if (this.contextLost) return
     this.contextLost = true
+    this.cameraSubmissionPriority.clear()
     this.textures.releaseDemand()
     this.cancelResourcesCallback()
     this.surfaceCommands.clear()
@@ -2181,6 +2198,7 @@ class TerraWebGlRenderer {
   }
 
   destroy() {
+    this.cameraSubmissionPriority.clear()
     this.cancelResourcesCallback()
     this.surfaceCommands.clear()
     this.imageryFootprints.clear()
