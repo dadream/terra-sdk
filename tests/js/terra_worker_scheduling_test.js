@@ -6,6 +6,10 @@ const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
 const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
+const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {MeasurementReceiver}=require('../../adapters/wasm/measurement_transport')
+const {MeasurementDeliveryClient}=require('../../adapters/wasm/measurement_delivery_client')
+const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 
 
 // Exercise both production transfer phases in fixtures that focus on scheduling.
@@ -63,6 +67,7 @@ function testMeasurementHistory() {
 
 async function main() {
   require('./borrowed_mesh_test')()
+  require('./measurement_rows_test')()
   await require('./measurement_transport_test')()
   testMeasurementHistory()
   await require('./terrain_visibility_test')()
@@ -144,7 +149,19 @@ async function main() {
     }
   }
   let onProgress
+  const rawReceiver=new MeasurementReceiver(new ResourceLedger())
+  const rawDelivery=new MeasurementDeliveryClient(rawReceiver,{
+    post:message=>scope.onmessage({data:message}),fatal:error=>{throw error}
+  })
   const scope = { postMessage(message) {
+    if(message.mirrorWork){rawDelivery.quote(message.id,message.mirrorWork);return}
+    if(message.measurementReset)rawReceiver.clear()
+    if(message.mirrorReceipt) {
+      const delivered=rawDelivery.receive(message.id,message.mirrorReceipt,message.value&&message.value.measurements)
+      if(delivered.values)message.value.measurements=delivered.values
+    }
+    // These scheduler-only consumers inspect plan metadata, not row payloads.
+    if(message.value)releaseMeasurements(message.value.measurements)
     if (message.progress) { if (onProgress) onProgress(message); return }
     const response = responses.get(message.id)
     responses.delete(message.id)
@@ -750,16 +767,19 @@ async function main() {
       if (message.type === 'native-ownership') ++ownershipPackets
       if (message.value && message.value.measurements) {
         ++measurementPackets
-        lastMeasurementBytes = message.value.measurements.data.byteLength
-        assert(message.value.measurements.data instanceof Uint8Array)
+        const buffers=message.value.measurements.buffers
+        lastMeasurementBytes = buffers.reduce((n,data)=>n+data.byteLength,0)
+        assert(buffers.every(data=>data instanceof Uint8Array))
         assert.strictEqual(lastMeasurementBytes % 176,0,'Installed Worker sent a partial canonical row')
-        assert(transfer.includes(message.value.measurements.data.buffer), 'Installed Worker cloned its region buffer')
+        assert(buffers.every(data=>transfer.includes(data.buffer)), 'Installed Worker cloned its region buffer')
       }
       streamWorker.onmessage({data: message})
     }}
   const streamWorker = {postMessage: message => streamScope.onmessage({data: message}), terminate() {}}
   install(streamScope, {abi: streamAbi})
   const client = new TerrainWorkerClient(streamWorker, {})
+  const streamLedger=new ResourceLedger(),snapshots=[]
+  client.setResourceLedger(streamLedger)
   try {
     await client.send({type: 'initialize', protocol: WORKER_PROTOCOL})
     await client.send({type: 'call',recordCreditBytes: 0, method: 'loadManifest',args: [{radius:6378000}]})
@@ -769,11 +789,13 @@ async function main() {
     const result = await client.send(request, [], () => {
       if (++progressCount === 1) control = client.send({type: 'call', recordCreditBytes: 0, method: 'submitRecord', args: []})
     })
+    snapshots.push(result.measurements)
     await control
     assert(result.imageryPlan.quality.planningComplete && streamRounds === 60)
     assert(measurementPackets > 0 && Array.isArray(result.measurements),
       'Installed Worker/client did not use the numeric measurement transport')
     const repeated = await client.send(request)
+    snapshots.push(repeated.measurements)
     assert.deepStrictEqual(repeated.measurements, result.measurements)
     assert.strictEqual(lastMeasurementBytes, 0, 'Completed immutable snapshot retransmitted projection regions')
     repeated.measurements.forEach((value, i) => assert.strictEqual(value.regions, result.measurements[i].regions))
@@ -840,7 +862,12 @@ async function main() {
       imagery: Object.assign({}, imagery, {maximumTextures: 128})})), /Injected planning failure/)
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.strictEqual(ports.size, 0, 'Failed stream retained dispatch ports')
-  } finally { client.destroy(); for (const port of ports) port.close() }
+  } finally {
+    for(const snapshot of snapshots)releaseMeasurements(snapshot)
+    rawDelivery.stopped();rawReceiver.clear()
+    await client.destroy();for (const port of ports) port.close()
+  }
+  assert.strictEqual(streamLedger.bytes,0,'Worker fixture left an occupied host mirror')
   console.log('Worker checkpoints, receipt priority, and latest-camera contracts passed.')
 }
 const deadline = setTimeout(() => {console.error('Worker scheduling test did not finish'); process.exit(1)}, 10000)

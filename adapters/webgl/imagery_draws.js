@@ -1,6 +1,7 @@
 const {textureKeyString: tileKey} = require('../../sdk/js/core/terra_globe_common')
 const {textureTileContains, parentTextureTile, descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const {MeasurementRows} = require('../../sdk/js/terrain/measurement_rows')
 
 // The canonical cell footprint used by both display and production planning.
 // A prospective texture view changes readiness only; it owns no GPU resources
@@ -73,10 +74,11 @@ function imageryDraws(renderer, draws, textures, presentation, handover, prepare
           -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
         const loU=-t.offsetX/t.scale,hiU=(1-t.offsetX)/t.scale
         const loV=-t.offsetY/t.scale,hiV=(1-t.offsetY)/t.scale
-        if (!renderer.terrainBoundImagery && measured.regions && !measured.regions.some(region => {
+        if (!renderer.terrainBoundImagery && measured.regions && !(measured.regions instanceof MeasurementRows
+          ? measured.regions.intersects(loU,loV,hiU,hiV) : measured.regions.some(region => {
           const b=region.uv
           return b.maximumU>loU && b.minimumU<hiU && b.maximumV>loV && b.minimumV<hiV
-        })) return
+        }))) return
         // Only an accepted footprint suppresses later overlapping input rows.
         visited.add(drawKey)
         if (probe('branch', key) && !probe('handover', key)) {

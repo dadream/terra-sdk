@@ -26,6 +26,7 @@ const {patchKeyString,
   textureKeyString: tileKey, invariant} = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {textureFootprintDensity} = require('../../sdk/js/terrain/texture_measurement')
+const {MeasurementLoans,MeasurementKernel} = require('../../sdk/js/terrain/measurement_rows')
 const {ImageryFootprintCache} = require('../../sdk/js/imagery/imagery_footprint_cache')
 const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
@@ -102,6 +103,7 @@ class TerraWebGlRenderer {
     this.presentedCameraVersion = -1
     this.plannedCameraVersion = -1
     this.measurements = new Map()
+    this.measurementLoans = new MeasurementLoans()
     this.partitionBytes = 0
     this.partitionReservedBytes = 0
     this.partitionCapacityBytes = this.options.partitionCacheBytes || this.options.geometryCacheBytes || 16 * 1024 * 1024
@@ -190,7 +192,7 @@ class TerraWebGlRenderer {
       canvas.addEventListener('webglcontextlost', this.handleContextLost)
       canvas.addEventListener('webglcontextrestored', this.handleContextRestored)
     }
-    try { this.initialize(this.options.gl) }
+    try { this.measurementKernel=new MeasurementKernel(this.resourceLedger);this.initialize(this.options.gl) }
     catch (error) { this.destroy(); throw error }
   }
 
@@ -446,9 +448,23 @@ class TerraWebGlRenderer {
     const source = draw.sourceTexture || draw.texture
     // Projection belongs to this footprint/view, not to the image resolution.
     // Every pyramid level scales the same density by its fixed texel count.
-    return textureFootprintDensity(m, source, draw.texture) /
+    return textureFootprintDensity(m, source, draw.texture, this.measurementKernel) /
       ((Number(this.options.textureDescriptor && this.options.textureDescriptor.tile_size) || 256) *
       Math.pow(2, resolvedLevel - source.level))
+  }
+
+  syncMeasurementLoans() {
+    if(!this.measurementLoans)this.measurementLoans=new MeasurementLoans()
+    if(this.destroyed){this.measurementLoans.clear();return}
+    const renderer=this
+    function* values() {
+      const roots=new Set([renderer.current,renderer.displaySurface&&renderer.displaySurface.current,
+        renderer.replacement&&renderer.replacement.current,
+        renderer.heldCandidate&&renderer.heldCandidate.surface.current])
+      for(const root of roots)if(root&&root.workerMeasurements)yield* root.workerMeasurements.values()
+      if(renderer.measurements)yield* renderer.measurements.values()
+    }
+    this.measurementLoans.replace(values())
   }
 
   presentationDraws(draws, prepare = true) {
@@ -901,6 +917,7 @@ class TerraWebGlRenderer {
     const targetDraws = sourceDraws.filter((draw) =>
       (draw.flags & DRAW_FLAG_COVERAGE) === 0)
     this.measurements.clear()
+    this.syncMeasurementLoans()
     this.imageryFootprints.clear()
     // This pass measures the new view. Only immediate camera previews reuse
     // the displayed cut without running surface selection on the UI thread.
@@ -1213,6 +1230,7 @@ class TerraWebGlRenderer {
       useGeometryCoverage,
       quality: this.pendingQualityStats
     }
+    this.syncMeasurementLoans()
     this.updateGeometryPins()
     this.qualityStats = Object.assign({}, this.pendingQualityStats)
     this.textures.sync(this.geometryCoverageDraws.concat(
@@ -1225,6 +1243,7 @@ class TerraWebGlRenderer {
 
   clearReplacement() {
     this.replacement = null
+    this.syncMeasurementLoans()
   }
 
   localReplacementSurface() {
@@ -1389,6 +1408,7 @@ class TerraWebGlRenderer {
       })
     this.current.imageryPlan = merged.plan
     this.current.workerMeasurements = merged.measurements
+    this.syncMeasurementLoans()
     this.current.measurementCameraVersion = plan.quality.cameraCurrent !== false || measurementsCurrent
       ? this.cameraVersion : -1
     this.current.planningSignature = JSON.stringify(Object.assign({}, this.imageryPlanningOptions(), {admissionRevision: undefined}))
@@ -1409,6 +1429,7 @@ class TerraWebGlRenderer {
     this.partitionGeneration += 1
     this.clearPartitionWork()
     this.measurements.clear()
+    this.syncMeasurementLoans()
     this.imageryFootprints.clear()
     this.updateGeometryPins()
   }
@@ -1468,6 +1489,7 @@ class TerraWebGlRenderer {
     // A failed successor resumes only the acknowledged display. Retention
     // failure leaves the original candidate and all of its work unchanged.
     if (token.discarded) this.enqueueGeometry(this.current.draws)
+    this.syncMeasurementLoans()
     this.requestRender()
   }
 
@@ -1539,6 +1561,7 @@ class TerraWebGlRenderer {
       replacementPlan, workerMeasurements: knownMeasurements,
       measurementCameraVersion: measurementsCurrent || !imageryPlan && currentMeasurementUpdates && measurements && measurements.length
         ? this.cameraVersion : -1 }
+    this.syncMeasurementLoans()
     this.acceptCandidateImagery(frame, imageryPlan, outputs)
     let startedAt = monotonicNow()
     this.enqueueGeometry(draws, outputs)
@@ -1568,6 +1591,7 @@ class TerraWebGlRenderer {
     this.partitionPublication.clear()
     this.current.selectionCurrent = false
     this.measurements.clear()
+    this.syncMeasurementLoans()
     this.imageryFootprints.clear()
     this.current.frame = Object.assign({}, this.current.frame, {
       cameraPosition: snapshot.cameraPosition.slice(),
@@ -2119,6 +2143,7 @@ class TerraWebGlRenderer {
       this.geometryBudgetLimited = false
       this.clearGeometryUploads()
       this.displaySurface = null
+      this.syncMeasurementLoans()
       // GPU handles are lost, but the pinned image content and presentation
       // history are still valid. Release that history after uploads and the
       // corresponding partitions have been rebuilt and submitted.
@@ -2163,6 +2188,9 @@ class TerraWebGlRenderer {
     this.visibility = null
     this.heldCandidate = null
     this.destroyed = true
+    this.measurements.clear()
+    this.syncMeasurementLoans()
+    if(this.measurementKernel)this.measurementKernel.close()
     if (this.releaseMemoryListener) this.releaseMemoryListener()
     this.submissions.cancel(this.contextLost)
     this.indices.clear(this.contextLost)

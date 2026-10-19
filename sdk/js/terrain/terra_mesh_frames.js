@@ -4,6 +4,7 @@ const {Cleanup}=require('../runtime/cleanup')
 const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups, changedReplacementGroups} = require('./surface_replacement')
 const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../resources/mesh_coordinates')
 const {runCreditStage} = require('../resources/stage_credit')
+const {MeasurementLoans,onMeasurementsReleased}=require('./measurement_rows')
 
 // Each immutable resource owns a CPU copy or a loan from the native producer.
 // Keep the displayed cut until its replacement has actually reached the GPU.
@@ -22,6 +23,7 @@ class MeshFrames {
     this.reserveOutputs = null // A headless owner has no renderer destination.
     this.onPreparation = null
     this.prepareOutputs = null
+    this.measurementLoans=new MeasurementLoans()
   }
 
   async read(abi, threshold, budget) {
@@ -336,6 +338,12 @@ class MeshFrames {
     this.copiedBytes += candidate.copiedBytes || 0
     this.indices = candidate.indices
     this.candidate = candidate
+    const measurements=candidate.measurements
+    onMeasurementsReleased(measurements,()=>{
+      for(const frame of [candidate,this.candidate,this.presented])if(frame&&frame.measurements===measurements)frame.measurements=[]
+      this.syncMeasurementLoans()
+    })
+    this.syncMeasurementLoans()
     return this.candidate
   }
 
@@ -351,6 +359,7 @@ class MeshFrames {
   }
 
   prune() {
+    this.syncMeasurementLoans()
     const cleanup=new Cleanup()
     const keep = new Set()
     ;[this.candidate, this.presented].forEach(frame => {
@@ -365,6 +374,12 @@ class MeshFrames {
     cleanup.finish()
   }
 
+  syncMeasurementLoans() {
+    const frames=this
+    function* values(){for(const frame of [frames.candidate,frames.presented])if(frame&&frame.measurements)yield* frame.measurements}
+    this.measurementLoans.replace(values())
+  }
+
   clear() {
     const cleanup=new Cleanup(),production=this.productionTask,replacement=this.replacementTask,
       frames=[this.candidate,this.presented],resources=Array.from(this.resources.values())
@@ -377,6 +392,7 @@ class MeshFrames {
     this.indices = null
     this.candidate = null
     this.presented = null
+    this.measurementLoans.clear()
     if(production)cleanup.run(()=>production.cancel())
     if(replacement)cleanup.run(()=>replacement.cancel())
     for(const frame of frames)if(frame&&frame.outputs)cleanup.run(()=>frame.outputs.release())

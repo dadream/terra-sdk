@@ -7,6 +7,7 @@ const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
 const {LocalTerrainExecution} = require('./local_terrain_execution')
+const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 const {Cleanup,cleanupAfterError} = require('../../sdk/js/runtime/cleanup')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
@@ -1579,7 +1580,7 @@ class TerraGlobeRuntime {
     try {
       this.imageryRefreshRequest = execution.planImagery(surface.frame.sequence, options, value => applyResult(value, true))
       const result = await this.imageryRefreshRequest
-      applyResult(result, false)
+      try{applyResult(result, false)}finally{releaseMeasurements(result.measurements)}
     } catch (error) {
       if (!this.destroyed && !this.workerRecovering) {
         if (error.status === 9) {
@@ -1646,6 +1647,7 @@ class TerraGlobeRuntime {
     const startedAt = monotonicNow()
     this.refreshing = true
     this.refreshPending = false
+    let frameMeasurements
     try {
       // An incomplete coverage cut cannot receive a display receipt. New
       // records or a camera change must be able to replace it while the last
@@ -1717,7 +1719,11 @@ class TerraGlobeRuntime {
           }
           if (meshFrame.selectionViewRevision !== revision) this.refreshPending = true
         }
-      } finally { this.candidateEvaluating = false; background = await this.finishTerrainPreparation() }
+      } finally {
+        this.candidateEvaluating = false
+        frameMeasurements=meshFrame&&meshFrame.measurements
+        background = await this.finishTerrainPreparation()
+      }
       if (this.destroyed) return
       if (this.paused) {
         if (this.abi.isWorker) await this.abi.discardFrame(meshFrame.frame.sequence)
@@ -1814,6 +1820,7 @@ class TerraGlobeRuntime {
       }
       this.publishState()
     } finally {
+      releaseMeasurements(frameMeasurements)
       if (held) this.renderer.releaseCandidate(held)
       this.refreshing = false
       this.retryMeshCapacity()

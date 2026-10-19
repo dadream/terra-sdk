@@ -1,6 +1,8 @@
 const assert = require('assert')
 const {regionError} = require('../../sdk/js/terrain/terra_surface_plan')
 const {descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {MeasurementKernel,adoptMeasurementRows,writeMeasurementRow}=require('../../sdk/js/terrain/measurement_rows')
 
 module.exports = function verifyTextureMeasurement(Renderer) {
   const renderer = Object.create(Renderer.prototype)
@@ -114,4 +116,25 @@ module.exports = function verifyTextureMeasurement(Renderer) {
   assert.strictEqual(renderer.measureTextureDraw(draw, 10), Infinity)
   renderer.visibility = {hidden: () => true}
   assert.strictEqual(renderer.measureTextureDraw(draw, 10), 0)
+  renderer.visibility=null
+  const ledger=new ResourceLedger(),kernel=renderer.measurementKernel=new MeasurementKernel(ledger)
+  try {
+    for(const sample of [plain,{...plain,projection:[0,20,1,0,2,10,-0.1,0.5,0.2]},
+      {...plain,numeratorBound:600},{uv,pixelsPerUv:75}]) {
+      const credit=ledger.reserve('fixture-mirror',176),data=new Uint8Array(176)
+      writeMeasurementRow(sample,data,0)
+      const owned=adoptMeasurementRows(data,credit)
+      try {
+        measured={regions:owned.rows}
+        for(let i=0;i<300;++i) {
+          const tile=descendantTextureTile(source,5,i>>5,i%32),transform=textureCellTransform(source,tile)
+          const bounds={minimumU:-transform.offsetX/transform.scale,maximumU:(1-transform.offsetX)/transform.scale,
+            minimumV:-transform.offsetY/transform.scale,maximumV:(1-transform.offsetY)/transform.scale}
+          for(const level of [0,2,7,11])assert.strictEqual(renderer.measureTextureDraw({...draw,texture:tile},level),
+            regionError(sample,bounds)/(512*2**(level-source.level)), 'Packed host footprint changed local SSE')
+        }
+      }finally{owned.release()}
+    }
+  }finally{kernel.close()}
+  assert.strictEqual(ledger.bytes,0,'Packed footprint queries retained their scratch or rows')
 }

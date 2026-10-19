@@ -1,5 +1,6 @@
 const assert = require('assert')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 const {TerraAbi} = require('../../adapters/wasm/terra_abi')
 const {LocalTerrainExecution} = require('../../adapters/wasm/local_terrain_execution')
 const {cameraSnapshot} = require('../../sdk/js/camera/terra_camera_snapshot')
@@ -21,7 +22,10 @@ module.exports = async function(source, manifest, record) {
   const commit = abi.commitMeshFrame
   abi.commitMeshFrame = function(packet) { ++commits; return commit.call(this,packet) }
   const step = options => execution.step(1,budget,{viewRevision:revision,imagery:options})
-  const present = packet => {abi.presentFrame(packet.frame.sequence); frames.present(packet.frame.sequence)}
+  const present = packet => {
+    try{abi.presentFrame(packet.frame.sequence);frames.present(packet.frame.sequence)}
+    finally{releaseMeasurements(packet.measurements)}
+  }
   try {
     for (const [name] of globals) global[name]=undefined
     abi.loadManifest(manifest)
@@ -81,12 +85,15 @@ module.exports = async function(source, manifest, record) {
         present(packet)
         let result
         for (let turn=0;turn<2048;++turn) {
+          if(result)releaseMeasurements(result.measurements)
           result=await execution.planImagery(packet.frame.sequence,imagery)
           if (!result.pending && !result.continuation) break
         }
-        assert(result.imageryPlan && result.imageryPlan.quality.planningComplete)
-        assert.strictEqual(result.meshIdentity,packet.meshIdentity)
-        assert.strictEqual(result.viewRevision,revision)
+        try {
+          assert(result.imageryPlan && result.imageryPlan.quality.planningComplete)
+          assert.strictEqual(result.meshIdentity,packet.meshIdentity)
+          assert.strictEqual(result.viewRevision,revision)
+        }finally{releaseMeasurements(result.measurements)}
       }
     }
     assert(progressive>0,'Local fixture did not exercise publication before final precision')

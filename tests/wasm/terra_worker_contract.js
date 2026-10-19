@@ -10,6 +10,7 @@ const { TerraAbi, TerraGlobeRuntime, REQUEST_ROOT } = require('../../adapters/wa
 const common = require('../../sdk/js/core/terra_globe_common')
 const loader = require('../../adapters/wasm/terra_wasm')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const {MeasurementRows,releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 
 async function main() {
   assert(process.argv[2], 'A Wasm build path is required')
@@ -36,6 +37,7 @@ async function main() {
   const frames = new MeshFrames()
   let runtime = null
   let nativeRuntime = null
+  const snapshots=new Set()
   try {
     oracle = new TerraAbi(await loader.instantiateTerraWasmBytes(wasmBytes))
     const bytes = new Uint8Array(wasmBytes).buffer
@@ -108,11 +110,19 @@ async function main() {
     assert(detachedPlan.quality.planningComplete)
     assert.strictEqual(detachedPlan.draws[0].resourceId, detachedDraw.resourceId,
       'Detached Native input lost the renderer snapshot identity')
-    const stepFrame = () => client.step(1, budget, frames, imagery)
+    const stepFrame = async () => {
+      const result=await client.step(1,budget,frames,imagery)
+      if(result.measurements)snapshots.add(result.measurements)
+      return result
+    }
     const planFrame = async (sequence, options) => {
       for (let round = 0; round < 2048; ++round) {
         const result = await client.planImagery(sequence, options)
-        if (!result.pending && !result.continuation) return result
+        if (!result.pending && !result.continuation) {
+          if(result.measurements)snapshots.add(result.measurements)
+          return result
+        }
+        releaseMeasurements(result.measurements)
       }
       throw new Error('Bounded imagery measurements did not converge')
     }
@@ -167,6 +177,7 @@ async function main() {
     initialPlan.measurements.forEach(value => {
       assert(!('model' in value) && value.hull && value.bounds,
         'Worker projection transport lost its model-free coverage envelope')
+      if(value.regions)assert(value.regions instanceof MeasurementRows,'Worker rebuilt per-row host objects')
     })
     assert(initialPlan.imageryPlan && initialPlan.imageryPlan.quality.spatialCut,
       'The Worker must calculate the imagery cut')
@@ -253,6 +264,8 @@ async function main() {
       minimumU: 0, minimumV: 0, maximumU: 1000, maximumV: 2000,
       texture: Object.assign({}, manifest.texture, { kind: 'planar-single', maximum_level: 0,
         level_zero_columns: 1, bounds: [[0, 0], [1000, 2000]] }) })
+    for(const snapshot of snapshots)releaseMeasurements(snapshot)
+    snapshots.clear()
     await client.loadManifest(planar)
     assert.strictEqual(client.imageryPayloadBytes(), 0, 'Worker manifest reset kept imagery ownership')
     assert.strictEqual(client.imageryInputBudget.actual, 0, 'Manifest reset retained funded imagery input')
@@ -404,11 +417,12 @@ async function main() {
         'The native path presented a selection camera instead of the live camera')
     })
   } finally {
-    if (nativeRuntime) nativeRuntime.destroy()
-    if (runtime) runtime.destroy()
+    if (nativeRuntime) await nativeRuntime.destroy()
+    if (runtime) await runtime.destroy()
+    for(const snapshot of snapshots)releaseMeasurements(snapshot)
+    frames.clear()
     if (oracle) oracle.destroy()
-    client.destroy()
-    await thread.terminate()
+    try {await client.destroy()}finally{await thread.terminate()}
   }
   console.log('Terrain Worker transfer, camera parity, and presentation contracts passed.')
 }

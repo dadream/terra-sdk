@@ -1,4 +1,5 @@
 const assert = require('assert')
+const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 const fs = require('fs')
 const path = require('path')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
@@ -45,7 +46,12 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
   const receipts = new MeshReceipts(frames, () => abi, error => {throw error})
   const budget = {maximumChangeCount: 32, maximumPriorityUpdateCount: 256, maximumElapsedMs: 0}
   let candidateImagery
-  const read = () => worker ? abi.step(0.005, budget, frames, candidateImagery) : frames.read(abi, 0.005, budget)
+  const snapshots=new Set()
+  const read = async () => {
+    const result=await (worker?abi.step(0.005,budget,frames,candidateImagery):frames.read(abi,0.005,budget))
+    if(result.measurements)snapshots.add(result.measurements)
+    return result
+  }
   const present = async packet => {
     if (gpuOutputs) {
       for (const draw of packet.draws) {
@@ -59,6 +65,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       packet.outputs.release()
     }
     await receipts.present(packet.frame.sequence)
+    releaseMeasurements(packet.measurements);snapshots.delete(packet.measurements)
     if (gpuOutputs) for (const key of gpu.entries.keys()) if (!shown.has(key)) gpu.delete(key)
   }
   const normalize = groups => groups.map(g => [g.before.slice().sort((a,b)=>a-b),
@@ -80,6 +87,7 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
     const measured = new Set()
     for(let i=0;i<256;++i) {
       const value=await abi.planImagery(packet.frame.sequence,options)
+      releaseMeasurements(value.measurements)
       assert.strictEqual(value.meshIdentity,packet.meshIdentity)
       for(const item of value.measurements || []) measured.add(item.resourceId)
       if (!value.pending && !value.continuation) {
@@ -400,5 +408,8 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
       }
       assert(!frames.ledger.stats().reservedBytes,'Group production retained temporary credit')
     }
-  } finally {frames.clear(); gpu.clear(); frames.ledger.setLimit(0); abi[productionMethod]=produce; abi[operation]=original}
+  } finally {
+    for(const snapshot of snapshots)releaseMeasurements(snapshot)
+    frames.clear();gpu.clear();frames.ledger.setLimit(0);abi[productionMethod]=produce;abi[operation]=original
+  }
 }

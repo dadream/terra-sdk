@@ -2,6 +2,7 @@ const common = require('../../sdk/js/core/terra_globe_common')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {MeshCopyPlan, meshCutBytes} = require('../../sdk/js/resources/mesh_coordinates')
 const {changedReplacementGroups} = require('../../sdk/js/terrain/surface_replacement')
+const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 
 // One candidate transaction for local and Worker execution. Adapters perform
 // native operations or RPC; ownership, admission and nested group selection
@@ -119,9 +120,11 @@ async function produceMeshCandidate(adapter, frames, imagery) {
       if (outputs) { outputs.release(); outputs = null }
       if (frames.beginForecast) frames.beginForecast()
       for (;;) {
+        let forecast
         try {
-          let forecast
+          if(result.measurements){releaseMeasurements(result.measurements);result.measurements=null}
           do {
+            if(forecast)releaseMeasurements(forecast.measurements)
             forecast = await adapter.forecast(selected.sequence, imagery, native.id)
             if (forecast.superseded) throw Object.assign(new Error('Candidate forecast was superseded'), {superseded:true})
           } while (!forecast.candidateReady)
@@ -140,6 +143,8 @@ async function produceMeshCandidate(adapter, frames, imagery) {
           break
         } catch (error) {
           if (error.status !== 9 || !await shrinkPreparedSelection()) throw error
+        } finally {
+          if(forecast&&forecast.measurements!==result.measurements)releaseMeasurements(forecast.measurements)
         }
       }
     }
@@ -171,6 +176,7 @@ async function produceMeshCandidate(adapter, frames, imagery) {
     }
     throw error
   } finally {
+    if(failure&&result)releaseMeasurements(result.measurements)
     adapter.nativeBudget.finish()
     reservation.release()
     if (outputs) outputs.release()

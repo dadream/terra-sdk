@@ -1069,6 +1069,14 @@
     })
     const {state, framebuffer} = snapshot
     const memory = state.resourceMemory, resources = state.renderer
+    const delivery=runtime.abi.isWorker ? runtime.abi.measurementDelivery :
+      runtime.localExecution && runtime.localExecution.measurementDelivery
+    const receiver=runtime.abi.isWorker ? runtime.abi.measurementReceiver : delivery && delivery.receiver
+    const mirrorBytes=receiver ? receiver.stats().ownedBytes : 0
+    const wireBytes=delivery ? typeof delivery.pendingBytes==='function' ? delivery.pendingBytes() :
+      delivery.active && delivery.active.credit && delivery.active.credit.bytes || 0 : 0
+    const kernel=runtime.renderer.measurementKernel
+    const kernelBytes=kernel ? [kernel.a,kernel.b,kernel.depths,kernel.norms].reduce((n,a)=>n+(a?a.byteLength:0),0) : 0
     const accounted = state.terrain.bytes + state.terrain.reservedBytes +
       // The rendering input workspace reports both active loans and free
       // serial credit; neither is part of the encoded record cache.
@@ -1091,6 +1099,9 @@
       // Independently reconcile the optional command payload with its lease.
       (runtime.renderer.surfaceCommands.values ? runtime.renderer.surfaceCommands.values.byteLength : 0) +
       runtime.renderer.imageryFootprints.bytes +
+      // Reconcile mirror payloads from their independent physical owners,
+      // in-flight grants and scratch arrays, rather than summing ledger labels.
+      mirrorBytes + wireBytes + kernelBytes +
       (resources.transition.displayTarget ? resources.transition.displayTarget.bytes : 0)
     // Boundary planning is a separately admitted native scratch transaction;
     // capture can overlap it even after the current display submission finishes.

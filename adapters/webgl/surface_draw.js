@@ -293,6 +293,7 @@ function drawSurface(renderer, force = true) {
       // report its retained resources to the CPU/native owners. This frees
       // admission for the next independent group without increasing capacity.
       renderer.displaySurface = surface
+      renderer.syncMeasurementLoans()
       renderer.updateGeometryPins()
     }
     if (renderer.lastSubmittedSurface !== surface.current) {

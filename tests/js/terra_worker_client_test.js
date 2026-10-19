@@ -5,22 +5,7 @@ const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client
 
 async function main() {
   await require('./imagery_input_credit_test')()
-  const {MeasurementSender} = require('../../adapters/wasm/measurement_transport')
-  const sender = new MeasurementSender()
-  const ignored = new TerrainWorkerClient({postMessage() {}, terminate() {}})
-  const snapshot = [{resourceId: 3, regions: [{uv: {minimumU:0, minimumV:0, maximumU:1, maximumV:1}, pixelsPerUv:4}]}]
-  const first = sender.prepare(snapshot, [3])
-  ignored.receive({id: 99, recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, value: {measurements: first.packet}})
-  first.commit()
-  const retry = sender.prepare(snapshot, [3])
-  assert.strictEqual(retry.packet.data.byteLength, 0)
-  const received = ignored.send({type: 'imagery'})
-  ignored.receive({id: 1, recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, value: {measurements: retry.packet}})
-  retry.commit()
-  assert.deepStrictEqual((await received).measurements, snapshot, 'Late cancelled payload did not establish transport references')
-  ignored.receive({type: 'native-ownership', recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, measurementReset: true})
-  assert.strictEqual(ignored.measurementReceiver.regions.size, 0)
-  ignored.destroy()
+  await require('./measurement_delivery_test')()
   const ledger = new (require('../../sdk/js/resources/resource_ledger').ResourceLedger)(100)
   const observer = new TerrainWorkerClient({postMessage() {}, terminate() {}})
   observer.nativeBytes = 100

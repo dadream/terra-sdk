@@ -8,7 +8,7 @@ const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
 const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
-const {MeasurementSender} = require('./measurement_transport')
+const {MeasurementDeliveryHost} = require('./measurement_delivery_host')
 const {createMeshTransferTask} = require('./mesh_transfer_preparation')
 const { WorkerTurn } = require('./worker_turn')
 const {createPreparedPartitionBatch} = require('./prepared_partitions')
@@ -386,7 +386,7 @@ function transferList(value) {
 function install(scope, options) {
   const host = new TerrainWorkerHost(options), controls = [], work = []
   const turn = new WorkerTurn(scope)
-  const measurementSender = new MeasurementSender()
+  let deliveries
   let running = false, draining = false
   const nativeBytes = () => host.abi && !host.destroyed ? host.abi.meshPayloadBytes() : 0
   const nativeRevision = () => host.abi ? host.abi.nativeRevision : 0
@@ -403,18 +403,43 @@ function install(scope, options) {
     if(failed)return
     failed=true
     work.length=controls.length=0
-    streams.clear();partitions.clear();measurementSender.clear();turn.close()
+    streams.clear();partitions.clear();if(deliveries)deliveries.close();turn.close()
     scope.onmessage=()=>{}
-    scope.postMessage({type:'fatal',error:common.redactSensitiveText(error&&error.message||String(error))})
+    scope.postMessage({type:'fatal',measurementStopped:true,error:common.redactSensitiveText(error&&error.message||String(error))})
   }
+  const ownership=extra=>Object.assign({nativeBytes:nativeBytes(),nativeRevision:nativeRevision(),recordBytes:recordBytes(),
+    heightBytes:heightBytes(),imageryBytes:imageryBytes(),imageryOutputBytes:imageryOutputBytes(),
+    imageryInputBytes:imageryInputBytes(),imageryReferenceBytes:imageryReferenceBytes(),
+    imageryReferenceRevision:imageryReferenceRevision()},extra)
+  const finishResponse=(message,progress)=>{
+    if(progress)work.push(message)
+    else {streams.delete(message.id);partitions.delete(message.id)}
+  }
+  deliveries=new MeasurementDeliveryHost({
+    quote:(message,mirrorWork)=>scope.postMessage(ownership({id:message.id,mirrorWork})),
+    publish:(message,value,progress,mirrorReceipt)=>scope.postMessage(ownership({id:message.id,value,progress,mirrorReceipt}),transferList(value)),
+    finished:finishResponse,
+    cancel:message=>{
+      if(partitionWork(message.type))host.cancelPartition(message.id)
+      else if(!message.rebase)host.clearPlanning()
+    },fatal
+  })
   const respond = async message => {
     const previousCandidate = host.frames.candidate
     const measurementReset = message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest'
-    if (measurementReset) measurementSender.clear()
     try {
+      if(message.type==='measurement-grant'){deliveries.grant(message.workId,message.bytes);return}
+      if(message.type==='measurement-resend'){deliveries.resend(message.workId,message.missing);return}
+      if(message.type==='measurement-forget'){deliveries.forget(message.items);return}
+      if(message.type==='measurement-cancel'){deliveries.cancel(message.workId);return}
+      if(message.type==='measurement-stop') {
+        deliveries.stopped=true;deliveries.reset()
+        scope.postMessage(ownership({type:'native-ownership',measurementStopped:true}));return
+      }
+      if(measurementReset)deliveries.reset()
       if (message.type === 'cancel-imagery') {
         host.clearPlanning()
-        measurementSender.clear()
+        deliveries.reset()
         scope.postMessage({type: 'native-ownership', measurementReset: true,
           nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryOutputBytes: imageryOutputBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision()})
         return
@@ -448,15 +473,14 @@ function install(scope, options) {
           : message.stream && (value.pending || value.continuation)))
       // The consumer still receives the complete supporting snapshot. Unchanged
       // immutable regions use references to successfully transmitted versions.
-      const transmission = value && value.measurements
-        ? measurementSender.prepare(value.measurements, new Set([...host.frames.resources.keys(),
-          ...(host.pendingMesh && host.pendingMesh.prepared ? host.pendingMesh.prepared.surface.resources.keys() : [])])) : null
-      if (transmission) value = Object.assign({}, value, {measurements: transmission.packet})
+      if(value&&value.measurements) {
+        deliveries.enqueue(message,value,progress,new Set([...host.frames.resources.keys(),
+          ...(host.pendingMesh&&host.pendingMesh.prepared?host.pendingMesh.prepared.surface.resources.keys():[])]))
+        return
+      }
       scope.postMessage({ id: message.id, value, progress, measurementReset,
         nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryOutputBytes: imageryOutputBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision() }, transferList(value))
-      if (transmission) transmission.commit()
-      if (progress) work.push(message)
-      else { streams.delete(message.id); partitions.delete(message.id) }
+      finishResponse(message,progress)
     } catch (error) {
       if(host.abi&&host.abi.destroyed){fatal(error);return}
       const cleanup=new Cleanup()
@@ -495,7 +519,7 @@ function install(scope, options) {
     if (running) return
     running = true
     try {
-      while (work.length || controls.length) {
+      while (!failed&&(work.length || controls.length || deliveries.hasWork())) {
         await drainControls()
         if (work.length) {
           const isTerrain = m => m.type === 'step' || m.type === 'advance' || m.type === 'terrain-continue' || m.type === 'replacement' || m.type === 'materialize'
@@ -507,8 +531,9 @@ function install(scope, options) {
           await respond(work.splice(index, 1)[0])
           // A stream owns no timer when idle. Between bounded batches allow
           // view notifications, receipts and new work to enter the queue.
-          if (work.length) await turn.wait()
         }
+        if(deliveries.hasWork())await deliveries.tick()
+        if(work.length||controls.length||deliveries.hasWork())await turn.wait()
       }
     } finally { running = false; turn.close() }
   }
@@ -529,6 +554,7 @@ function install(scope, options) {
         stream.cancelled = true
         stream.rebase = message.rebase === true
       }
+      pump()
       return
     }
     if (message.type === 'cancel-partition') {
@@ -542,7 +568,7 @@ function install(scope, options) {
       host.observeView(message)
       return
     }
-    const control = ['retain', 'present', 'discard', 'discard-plan', 'terrain-cancel', 'trim-heights', 'trim-imagery-references'].includes(message.type) ||
+    const control = message.type.startsWith('measurement-') || ['retain', 'present', 'discard', 'discard-plan', 'terrain-cancel', 'trim-heights', 'trim-imagery-references'].includes(message.type) ||
       message.type === 'call' && ['submitRecord', 'failRecord', 'noDataRecord', 'retryRecord', 'computeAtmosphere',
         'submitHeightQueryRecord', 'heightQueryUnavailable', 'endHeightQuery'].includes(message.method)
     ;(control ? controls : work).push(message)

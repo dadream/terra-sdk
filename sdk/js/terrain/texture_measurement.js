@@ -1,6 +1,7 @@
 const {textureKeyString: key} = require('../core/terra_globe_common')
 const {textureCellTransform} = require('../imagery/terra_texture_tiles')
 const {regionError} = require('./terra_surface_plan')
+const {MeasurementRows} = require('./measurement_rows')
 
 // Region vectors are immutable projection snapshots. Transport and renderer
 // metadata copies share that vector; a new projection owns a new vector. This
@@ -37,7 +38,7 @@ function regionDensity(memo, region, cell) {
   return remember(memo, region, regionError(region, b))
 }
 
-function textureFootprintDensity(measured, source, tile) {
+function textureFootprintDensity(measured, source, tile, kernel) {
   const regions = measured.regions
   if (!regions) return measured.pixelsPerUv
   let memo = densities.get(regions)
@@ -48,6 +49,17 @@ function textureFootprintDensity(measured, source, tile) {
   const cell = {minimumU:-t.offsetX/t.scale, maximumU:(1-t.offsetX)/t.scale,
     minimumV:-t.offsetY/t.scale, maximumV:(1-t.offsetY)/t.scale}
   let density = 0
+  if(regions instanceof MeasurementRows) {
+    regions.visitIntersections(cell,(index,u0,v0,u1,v1)=>{
+      let value
+      if(!(regions.flags(index)&1))value=regions.number(index,4)
+      else if(cell.minimumU>u0||cell.maximumU<u1||cell.minimumV>v0||cell.maximumV<v1)value=kernel.error(regions,index,cell)
+      else if(memo.regions.has(index))value=memo.regions.get(index)
+      else value=remember(memo,index,kernel.error(regions,index))
+      density=Math.max(density,value)
+    })
+    return remember(memo,id,density,true)
+  }
   for (const region of regions) {
     const b = region.uv
     if (b.maximumU > cell.minimumU && b.minimumU < cell.maximumU &&

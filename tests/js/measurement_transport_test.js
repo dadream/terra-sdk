@@ -1,145 +1,123 @@
-const assert = require('assert')
-const {MessageChannel} = require('worker_threads')
-const {packMeasurements, unpackMeasurements, MeasurementSender, MeasurementReceiver} = require('../../adapters/wasm/measurement_transport')
-const {transferList} = require('../../adapters/wasm/terra_worker_host')
-const {regionError} = require('../../sdk/js/terrain/terra_surface_plan')
+const assert=require('assert')
+const {MessageChannel}=require('worker_threads')
+const {MeasurementSender,MeasurementReceiver}=require('../../adapters/wasm/measurement_transport')
+const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {MeasurementRows,MeasurementLoans,releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
+const {transferList}=require('../../adapters/wasm/terra_worker_host')
 
-module.exports = async function verifyMeasurementTransport() {
-  const uv = {minimumU: 0, minimumV: -0, maximumU: 1, maximumV: 1}
-  const projected = {uv, pixelsPerUv: Infinity, projection: [0,8,0,0,0,4,1,0.5,0.25],
-    triangle: [[0,0],[1,0],[0,1]],domain:335}
-  const bounded = {uv, pixelsPerUv: 100, projection: [0,8,0,0,0,4,1,0.5,0.25], numeratorBound: 9}
-  const source = [
-    {resourceId: 17, pixelsPerUv: Infinity, visible: true, centerDistance: 0,
-      bounds: uv, hull: [[0,0],[1,0],[0,1]],
-      regions: [projected, bounded, {uv, pixelsPerUv: -0,domain:0}]},
-    {resourceId: 23, pixelsPerUv: 0, visible: false, centerDistance: Infinity, regions: []},
-    {resourceId: 42, pixelsPerUv: 100, visible: true, regions: undefined}
-  ]
-  const packet = packMeasurements(source)
-  assert(packet.data instanceof Uint8Array)
-  assert.strictEqual(packet.data.byteLength,3*176)
-  const row = new DataView(packet.data.buffer)
-  assert.strictEqual(row.getUint32(168,true),3)
-  assert.strictEqual(row.getUint32(172,true),335)
-  assert(Object.is(row.getFloat64(8,true),-0))
-  assert.strictEqual(row.getUint32(176+172,true),0xffffffff)
-  assert.throws(()=>unpackMeasurements({...packet,data:new Float64Array(66)}),/Invalid measurement transport/)
-  assert.deepStrictEqual(unpackMeasurements(packet), source)
-  const {port1, port2} = new MessageChannel()
-  try {
-    const received = new Promise((resolve, reject) => {
-      port2.once('message', resolve); port2.once('messageerror', reject)
+function plain(values) {
+  return values.map(value=>{
+    const output={...value}
+    if(value.regions)output.regions=Array.from({length:value.regions.length},(_,i)=>{
+      const rows=value.regions,n=j=>rows.number(i,j),flags=rows.flags(i)
+      const row={uv:{minimumU:n(0),minimumV:n(1),maximumU:n(2),maximumV:n(3)},pixelsPerUv:n(4)}
+      if(flags&1)row.projection=Array.from({length:9},(_,j)=>n(5+j))
+      if(flags&2)row.triangle=Array.from({length:3},(_,j)=>[n(14+j*2),n(15+j*2)])
+      if(flags&4)row.numeratorBound=n(20)
+      if(rows.domain(i)!==0xffffffff)row.domain=rows.domain(i)
+      return row
     })
-    const transfer = transferList({measurements: packet})
-    assert.deepStrictEqual(transfer, [packet.data.buffer])
-    port1.postMessage(packet, transfer)
-    assert.strictEqual(packet.data.byteLength, 0, 'Numeric transport must transfer ownership')
-    const decoded = unpackMeasurements(await received)
-    assert.deepStrictEqual(decoded, source, 'Transfer changed exact projection values or absence semantics')
-    for (const cell of [uv, {minimumU: 0.125, minimumV: 0.25, maximumU: 0.75, maximumV: 0.875},
-      {minimumU: 2, minimumV: 2, maximumU: 3, maximumV: 3}]) {
-      source[0].regions.forEach((region, i) =>
-        assert.strictEqual(regionError(decoded[0].regions[i], cell), regionError(region, cell)))
-    }
-    decoded[0].regions[0].triangle[0][0] = 10
-    assert.strictEqual(source[0].regions[0].triangle[0][0], 0, 'Receiver mutation changed retained Worker measurements')
-    assert.deepStrictEqual(unpackMeasurements(packMeasurements(source)), source,
-      'A completed snapshot must remain exportable after a progressive transfer')
-  } finally { port1.close(); port2.close() }
-  assert.deepStrictEqual(unpackMeasurements(packMeasurements([])), [])
-  assert.throws(() => unpackMeasurements(source), /Invalid measurement transport/)
-  const invalid = packMeasurements(source)
-  invalid.entries[0].regions[1] = 100
-  assert.throws(() => unpackMeasurements(invalid), /span/)
-  const badFlags = packMeasurements(source)
-  badFlags.data[168] = 8
-  assert.throws(() => unpackMeasurements(badFlags), /flags/)
-  const extra = packMeasurements(source)
-  extra.entries = []
-  assert.throws(() => unpackMeasurements(extra), /Unclaimed/)
-  const hidden=packMeasurements(source)
-  const backing=new Uint8Array(hidden.data.byteLength+176)
-  backing.set(hidden.data,176);hidden.data=backing.subarray(176)
-  assert.throws(()=>unpackMeasurements(hidden),/Invalid measurement transport/)
-  assert.throws(()=>packMeasurements([{...source[0],regions:[{...projected,domain:-1}]}]),/Invalid measurement domain/)
-
-  const sender = new MeasurementSender(), receiver = new MeasurementReceiver()
-  const retained = source.map(value => value.resourceId)
-  const send = values => {
-    const sent = sender.prepare(values, retained)
-    const result = receiver.receive(sent.packet)
-    sent.commit()
-    return {packet: sent.packet, result}
+    return output
+  })
+}
+function fill(sender,values,keep,ledger) {
+  const work=sender.begin(values,keep),quote=work.quote()
+  assert.throws(()=>work.step(),/funded/)
+  assert.strictEqual(work.buffers.length,0)
+  assert.throws(()=>work.grant(quote.bytes-1),/grant/)
+  const credit=ledger.reserve('measurement-wire',quote.bytes)
+  assert(credit)
+  work.grant(quote.bytes)
+  let step
+  do{step=work.step(7);assert(step.rows<=7)}while(!step.done)
+  return {work,packet:work.packet(),credit,quote}
+}
+module.exports=async function verifyMeasurementTransport() {
+  const ledger=new ResourceLedger(),sender=new MeasurementSender(),forgotten=[]
+  const receiver=new MeasurementReceiver(ledger,items=>{forgotten.push(...items);sender.forget(items)})
+  const uv={minimumU:0,minimumV:-0,maximumU:1,maximumV:1}
+  const projected={uv,pixelsPerUv:Infinity,projection:[0,8,0,0,0,4,1,0.5,0.25],triangle:[[0,0],[1,0],[0,1]],domain:335}
+  const source=[{resourceId:17,pixelsPerUv:Infinity,visible:true,centerDistance:0,bounds:uv,
+    hull:[[0,0],[1,0],[0,1]],regions:[projected,{uv,pixelsPerUv:100,projection:[0,8,0,0,0,4,1,0.5,0.25],numeratorBound:9},
+      {uv,pixelsPerUv:-0,domain:0}]},
+  {resourceId:23,pixelsPerUv:0,visible:false,centerDistance:Infinity,regions:[]},
+  {resourceId:42,pixelsPerUv:100,visible:true,regions:undefined},
+  {resourceId:77,pixelsPerUv:64,visible:true,regions:[{uv,pixelsPerUv:64}]}]
+  const keep=source.map(m=>m.resourceId),snapshots=[]
+  const deliver=values=>{
+    const sent=fill(sender,values,keep,ledger)
+    sent.work.commit()
+    const result=receiver.receive(sent.packet,sent.credit);snapshots.push(result)
+    return {sent,result}
   }
-  const first = send(source.slice(0, 1))
-  const partial = send(source.slice(1))
-  assert.strictEqual(partial.packet.data.byteLength, 0)
-  const full = send(source)
-  assert.deepStrictEqual(full.result, source, 'Delta transport lost complete snapshot membership')
-  assert.strictEqual(full.packet.data.byteLength, 0, 'Unchanged regions were serialized twice')
-  assert.strictEqual(full.result[0].regions, first.result[0].regions,
-    'Receiving a complete snapshot rebuilt immutable regions')
-  const changed = source.map(value => ({...value, centerDistance: 9}))
-  const metadata = send(changed)
-  assert.deepStrictEqual(metadata.result, changed)
-  assert.strictEqual(metadata.packet.data.byteLength, 0, 'Small metadata change retransmitted regions')
-  changed[0] = {...changed[0], regions: changed[0].regions.map(region => ({...region, pixelsPerUv: 12}))}
-  const update = send(changed)
-  assert(update.packet.data.byteLength > 0)
-  assert.deepStrictEqual(update.result, changed)
-  assert.notStrictEqual(update.result[0].regions, first.result[0].regions)
-  assert.strictEqual(first.result[0].regions[0].pixelsPerUv, Infinity, 'Revision changed a retained renderer snapshot')
-
-  // Failed transmission cannot authorize a reference to unsent data.
-  const neverSent = sender.prepare(source, retained)
-  assert(neverSent.packet.data.byteLength > 0)
-  const resend = sender.prepare(source, retained)
-  assert.strictEqual(resend.packet.sequence, neverSent.packet.sequence)
-  assert(resend.packet.data.byteLength > 0)
-  receiver.receive(resend.packet); resend.commit()
-  const next = sender.prepare(source, retained)
-  const sequence = receiver.sequence, before = receiver.regions
-  const corrupt = {...next.packet, entries: next.packet.entries.map((v, i) => i === 0 ? {...v, regionRevision: 1} : v)}
-  assert.throws(() => receiver.receive(corrupt), /Unknown measurement reference/)
-  assert.strictEqual(receiver.sequence, sequence)
-  assert.strictEqual(receiver.regions, before)
-  assert.throws(() => receiver.receive({...next.packet, sequence: sequence + 2}), /sequence/)
-  receiver.receive(next.packet); next.commit()
-
-  retained.splice(0, 1)
-  send(source.slice(1))
-  assert(!sender.regions.has(17) && !receiver.regions.has(17), 'Retired mesh retained transport regions')
-  retained.unshift(17)
-  assert(send(source).packet.data.byteLength > 0, 'A retired resource reused a forgotten payload')
-  sender.clear(); receiver.clear()
-  assert.strictEqual(sender.regions.size + receiver.regions.size, 0)
-  assert(send(source).packet.data.byteLength > 0, 'Source reset reused an obsolete region version')
-  // A late immutable measurement may still complete after its mesh frame was
-  // retired. Its output is valid without retaining Native geometry ownership.
-  const late = sender.prepare(source.slice(0, 1), [])
-  assert.deepStrictEqual(receiver.receive(late.packet), source.slice(0, 1)); late.commit()
-  const empty = sender.prepare([], [])
-  receiver.receive(empty.packet); empty.commit()
-  assert.strictEqual(sender.regions.size + receiver.regions.size, 0, 'Late snapshot created permanent history')
-  const channel = new MessageChannel(), wireSender = new MeasurementSender(), wireReceiver = new MeasurementReceiver()
   try {
-    let previous
-    for (let i = 0; i < 3; ++i) {
-      const transmission = wireSender.prepare(source, retained)
-      const bytes = transmission.packet.data.byteLength
-      const incoming = new Promise(resolve => channel.port2.once('message', resolve))
-      channel.port1.postMessage(transmission.packet, transferList({measurements: transmission.packet}))
-      transmission.commit()
-      assert.strictEqual(transmission.packet.data.byteLength, 0)
-      const decoded = wireReceiver.receive(await incoming)
-      assert.deepStrictEqual(decoded, source)
-      if (i) {
-        assert.strictEqual(bytes, 0)
-        assert.strictEqual(decoded[0].regions, previous[0].regions)
-      } else assert(bytes > 0)
-      previous = decoded
-    }
-    assert.strictEqual(wireReceiver.stats().reusedRegions, 2 * source[0].regions.length)
-  } finally { channel.port1.close(); channel.port2.close() }
+    const sent=fill(sender,source,keep,ledger)
+    assert.deepStrictEqual(sent.packet.buffers.map(v=>v.byteLength),[3*176,176])
+    const row=new DataView(sent.packet.buffers[0].buffer)
+    assert.strictEqual(row.getUint32(168,true),3);assert.strictEqual(row.getUint32(172,true),335)
+    assert(Object.is(row.getFloat64(8,true),-0));assert.strictEqual(row.getUint32(176+172,true),0xffffffff)
+    const channel=new MessageChannel()
+    let decoded
+    try {
+      const received=new Promise((resolve,reject)=>{channel.port2.once('message',resolve);channel.port2.once('messageerror',reject)})
+      const transfers=transferList({measurements:sent.packet})
+      assert.strictEqual(transfers.length,2)
+      channel.port1.postMessage(sent.packet,transfers)
+      assert(sent.packet.buffers.every(v=>v.byteLength===0),'Numeric backing allocations were cloned')
+      sent.work.commit();decoded=receiver.receive(await received,sent.credit);snapshots.push(decoded)
+      assert(decoded[0].regions instanceof MeasurementRows)
+      assert.deepStrictEqual(plain(decoded),source)
+    }finally{channel.port1.close();channel.port2.close()}
+    const old=decoded[0].regions
+    const repeat=deliver(source)
+    assert.strictEqual(repeat.sent.quote.bytes,0)
+    assert.strictEqual(repeat.result[0].regions,old,'Immutable regions were rebuilt')
+    const metadata=source.map(v=>({...v,centerDistance:9}))
+    assert.strictEqual(deliver(metadata).sent.quote.bytes,0)
+    assert.deepStrictEqual(plain(snapshots[snapshots.length-1]),metadata)
+    const changed=metadata.map(v=>v.resourceId===17?{...v,regions:v.regions.map(r=>({...r,pixelsPerUv:12}))}:v)
+    const update=deliver(changed)
+    assert.strictEqual(update.sent.quote.bytes,3*176)
+    assert.notStrictEqual(update.result[0].regions,old)
+    assert.strictEqual(old.number(0,4),Infinity,'New revision mutated borrowed old evidence')
+    assert.deepStrictEqual(plain(update.result),changed)
+    // Reject corrupt references atomically. The untouched original packet can
+    // still prove that the previous cache and sequence were not partly changed.
+    const transaction=fill(sender,changed,keep,ledger),before=receiver.regions,sequence=receiver.sequence
+    const corrupt={...transaction.packet,entries:transaction.packet.entries.map((e,i)=>i?e:{...e,regionRevision:1})}
+    assert.throws(()=>receiver.receive(corrupt),/Unknown measurement reference/)
+    assert.strictEqual(receiver.sequence,sequence);assert.strictEqual(receiver.regions,before)
+    transaction.work.commit()
+    const accepted=receiver.receive(transaction.packet,transaction.credit);snapshots.push(accepted)
+    assert.deepStrictEqual(plain(accepted),changed)
+    // Cancellation before and after partial copying does not establish an
+    // unsent reference. No payload survives the abandoned work.
+    sender.clear();receiver.clear()
+    const cancelled=sender.begin(source,keep),quote=cancelled.quote()
+    cancelled.cancel();assert.strictEqual(sender.active,null)
+    const partial=sender.begin(source,keep),lease=ledger.reserve('partial-wire',quote.bytes)
+    partial.grant(quote.bytes);assert(!partial.step(1).done);partial.cancel();lease.release()
+    assert.strictEqual(sender.regions.size,0)
+  }finally {
+    for(const values of snapshots)releaseMeasurements(values)
+    sender.clear();receiver.clear()
+  }
+  assert.strictEqual(ledger.bytes,0)
+  // A small retained mesh does not pin the backing of an unrelated dense mesh.
+  const bounded=new ResourceLedger(4*176),outgoing=new MeasurementSender(),incoming=new MeasurementReceiver(bounded,
+    items=>outgoing.forget(items)),display=new MeasurementLoans()
+  const first=fill(outgoing,[source[0],source[3]],[17,77],bounded)
+  first.work.commit();const values=incoming.receive(first.packet,first.credit)
+  display.replace([values[1]]);releaseMeasurements(values)
+  const onlyDense=bounded.reserve('next-mirror',3*176)
+  assert(onlyDense);assert.strictEqual(incoming.stats().ownedBytes,176)
+  assert.throws(()=>values[0].regions.number(0,0),/retired/)
+  assert.strictEqual(values[1].regions.number(0,4),64)
+  const next=outgoing.begin([source[0],source[3]],[17,77]),pins=incoming.pin(next.quote().references)
+  assert.strictEqual(next.bytes,3*176);assert.deepStrictEqual(pins.missing,[])
+  next.grant(onlyDense.bytes);while(!next.step().done){};const packet=next.packet();next.commit()
+  const replacement=incoming.receive(packet,onlyDense);releaseMeasurements(replacement);pins.release()
+  incoming.clear();assert.strictEqual(bounded.bytes,176,'Cache clear refunded active display evidence')
+  display.clear();assert.strictEqual(bounded.bytes,0)
+  console.log('Measurement transport: funded per-mesh buffers, exact transfer, immutable deltas, atomic rejection, cancellation and independent display loans passed')
 }

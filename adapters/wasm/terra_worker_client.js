@@ -8,6 +8,8 @@ const {produceMeshCandidate} = require('./mesh_candidate_production')
 const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
 const { WORKER_PROTOCOL } = require('./worker_protocol')
 const {MeasurementReceiver} = require('./measurement_transport')
+const {MeasurementDeliveryClient} = require('./measurement_delivery_client')
+const {releaseMeasurements} = require('../../sdk/js/terrain/measurement_rows')
 let nextGeneration = 1
 
 class TerrainWorkerClient {
@@ -23,7 +25,13 @@ class TerrainWorkerClient {
     this.viewRevision = 0
     this.nativeRevision = 0
     this.imageryReferenceRevision = 0
-    this.measurementReceiver = new MeasurementReceiver()
+    this.measurementReceiver = new MeasurementReceiver(undefined,items=>{
+      if(!this.destroyed)try{this.worker.postMessage({type:'measurement-forget',items})}catch(error){this.crash(error)}
+    })
+    this.measurementDelivery = new MeasurementDeliveryClient(this.measurementReceiver,{
+      post:message=>this.worker.postMessage(message),
+      fatal:error=>{try{this.crash(error)}catch(failure){this.measurementFatalReportingError=failure}}
+    })
     this.generation = nextGeneration++
     worker.onmessage = event => this.receive(event.data)
     worker.onerror = event => {
@@ -71,10 +79,28 @@ class TerrainWorkerClient {
   }
 
   receive(message) {
-    if (this.destroyed) return
+    if(message.measurementStopped===true&&(this.mirrorStopResolve||message.type==='fatal')) {
+      this.measurementDelivery.stopped()
+      if(this.mirrorStopResolve){clearTimeout(this.mirrorStopTimer);const resolve=this.mirrorStopResolve;this.mirrorStopResolve=null;resolve()}
+    }
+    if (this.destroyed) {
+      if(message.mirrorReceipt)try {
+        this.measurementDelivery.receive(message.id,message.mirrorReceipt,message.value&&message.value.measurements,true)
+      }catch(error){
+        if(message.value&&message.value.measurements&&Array.isArray(message.value.measurements.buffers))message.value.measurements.buffers.length=0
+        this.measurementDiscardError=error
+      }
+      return
+    }
     // A failed native owner cannot provide a trustworthy zero-byte receipt.
     // Terminate the complete Worker and wait for its real termination instead.
     if(message.type==='fatal') {this.crash(new Error(message.error||'Terrain Worker native owner failed'));return}
+    if(message.mirrorWork) {
+      try {
+        if(this.pending.has(message.id))this.measurementDelivery.quote(message.id,message.mirrorWork)
+        else this.worker.postMessage({type:'measurement-cancel',workId:message.mirrorWork.id})
+      }catch(error){this.crash(error);return}
+    }
     // Ownership reports remain authoritative after RPC cancellation. Idle
     // cancellation can also end the last native loan without another request.
     if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision ||
@@ -121,14 +147,27 @@ class TerrainWorkerClient {
     this.nativeImageryOutputBytes = message.imageryOutputBytes
     if (message.nativeBytes !== undefined) this.nativeBytes = message.nativeBytes
     if (message.measurementReset) this.measurementReceiver.clear()
-    if (message.value && message.value.measurements) {
-      try { message.value.measurements = this.measurementReceiver.receive(message.value.measurements) }
+    let mirrorFailure
+    if(message.value&&message.value.measurements&&!message.mirrorReceipt) {
+      this.crash(new Error('Measurement publication has no ownership receipt'));return
+    }
+    if (message.mirrorReceipt) {
+      try {
+        const received=this.measurementDelivery.receive(message.id,message.mirrorReceipt,message.value&&message.value.measurements)
+        mirrorFailure=received.error
+        if(message.value&&received.values)message.value.measurements=received.values
+      }
       catch (error) { this.crash(error); return }
     }
     // A cancelled RPC still advances the transport's reference state, even
     // though its result must not be adopted by the renderer.
     const pending = this.pending.get(message.id)
-    if (!pending) return
+    if (!pending) {if(message.value)releaseMeasurements(message.value.measurements);return}
+    if(message.mirrorWork) {
+      clearTimeout(pending.timer)
+      pending.timer=setTimeout(pending.timeout,this.options.workerTimeoutMs||30000)
+      return
+    }
     if (pending.type === 'imagery' && message.value && message.value.measurementHistory) {
       this.measurementHistory = message.value.measurementHistory
       this.imageryPlanning = {
@@ -151,10 +190,12 @@ class TerrainWorkerClient {
         this.worker.postMessage({type: 'cancel-imagery', id: message.id})
         pending.reject(error)
       }
+      finally {if(message.value)releaseMeasurements(message.value.measurements)}
       return
     }
     this.pending.delete(message.id)
-    if (message.error) pending.reject(Object.assign(new Error(message.error),
+    if(mirrorFailure)pending.reject(mirrorFailure)
+    else if (message.error) pending.reject(Object.assign(new Error(message.error),
       {status: message.status, requests: message.requests}))
     else pending.resolve(message.value)
   }
@@ -295,12 +336,15 @@ class TerrainWorkerClient {
     return {promise, cancel}
   }
 
+  // Internal results own a temporary measurement loan. Callers adopt then close
+  // it with releaseMeasurements; progress loans close when the callback returns.
   async planImagery(sequence, imagery, onProgress, planId) {
     const message = { stream: Boolean(onProgress), type: 'imagery', sequence, imagery, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       snapshot: this.getCameraSnapshot(), planId }
+    let result
     try {
-      let result = await this.send(message, [], onProgress)
+      result = await this.send(message, [], onProgress)
       while (imageryWorkKind(result)) {
         const kind = imageryWorkKind(result)
         const quote = result[kind + 'Work']
@@ -309,12 +353,16 @@ class TerrainWorkerClient {
         common.invariant(budget, 'Imagery production requires a shared ledger')
         common.invariant(Number.isSafeInteger(quote.id) && quote.id > 0 &&
           Number.isSafeInteger(quote.bytes) && quote.bytes > 0, 'Invalid imagery work quote')
-        result = await budget.tryRun(quote.bytes, bytes =>
-          this.send({...message, stream:true, [kind + 'Grant']:{id:quote.id, bytes}}, [], onProgress),
-          kind === 'reference' ? Math.max(quote.bytes, 65536) : quote.bytes)
+        const previous=result
+        try {
+          result = await budget.tryRun(quote.bytes, bytes =>
+            this.send({...message, stream:true, [kind + 'Grant']:{id:quote.id, bytes}}, [], onProgress),
+            kind === 'reference' ? Math.max(quote.bytes, 65536) : quote.bytes)
+        }finally{releaseMeasurements(previous.measurements)}
       }
       return result
     } catch (error) {
+      if(result)releaseMeasurements(result.measurements)
       if (!this.destroyed) this.cancelImagery()
       if (error.status === 9 && this.imageryInputBudget)
         error.capacityRevision = this.imageryInputBudget.ledger.availabilityRevision
@@ -366,6 +414,7 @@ class TerrainWorkerClient {
   }
 
   setResourceLedger(ledger) {
+    this.measurementReceiver.setLedger(ledger)
     if (!this.imageryOutputBudget || this.imageryOutputBudget.ledger !== ledger) {
       common.invariant(!this.imageryOutputBudget || !this.imageryOutputBudget.credits.size,
         'Imagery output ledger cannot change during production')
@@ -442,27 +491,37 @@ class TerrainWorkerClient {
     if (this.imageryInputBudget) this.imageryInputBudget.close()
   }
 
-  terminateProducer(error) {
+  terminateProducer(error,graceful=false) {
+    this.measurementDelivery.retire()
     if (this.imageryOutputBudget) this.imageryOutputBudget.retire()
     if (this.imageryReferenceBudget) this.imageryReferenceBudget.retire()
     if (this.nativeBudget) this.nativeBudget.retire()
     if (this.recordBudget) this.recordBudget.retire()
     if (this.heightBudget) this.heightBudget.retire()
     if (this.imageryInputBudget) this.imageryInputBudget.retire()
-    let terminated
-    try {terminated=this.worker.terminate()}
-    catch(failure){this.fail(error);this.termination=Promise.reject(failure)}
     const completed = () => {
       this.nativeImageryBytes = this.nativeImageryInputBytes = this.nativeImageryReferenceBytes = this.nativeImageryOutputBytes = 0
       try {this.closeNativeBudget()}finally{this.fail(error)}
+      if(this.measurementDelivery.pendingBytes())throw new Error('Measurement transfer has no complete release receipt')
+    }
+    const terminate=()=>{
+      let result
+      try {result=this.worker.terminate()}
+      catch(failure){this.fail(error);return Promise.reject(failure)}
+      if(result&&typeof result.then==='function')return result.then(completed,failure=>{this.fail(error);throw failure})
+      try{completed();return Promise.resolve()}catch(failure){return Promise.reject(failure)}
     }
     // Browser termination is synchronous; Node/platform adapters can return
     // an explicit termination receipt. Rejected RPCs do not refund producers.
-    if(!this.termination) {
-      if (terminated && typeof terminated.then === 'function')
-        this.termination = terminated.then(completed,failure=>{this.fail(error);throw failure})
-      else completed()
-    }
+    if(graceful&&this.measurementDelivery.pendingBytes()) {
+      const stopped=new Promise((resolve,reject)=>{
+        this.mirrorStopResolve=resolve
+        this.mirrorStopTimer=setTimeout(()=>{this.mirrorStopResolve=null;reject(new Error('Measurement stop receipt timed out'))},this.options.workerTimeoutMs||30000)
+        try{this.worker.postMessage({type:'measurement-stop'})}
+        catch(failure){clearTimeout(this.mirrorStopTimer);this.mirrorStopResolve=null;reject(failure)}
+      })
+      this.termination=stopped.then(terminate,failure=>{this.measurementStopError=failure;return terminate()})
+    }else this.termination=terminate()
     if(this.termination)this.termination.catch(failure=>{
       // A failed receipt rejects callers but retains producer credit. An app's
       // reporting callback must not introduce another unhandled rejection.
@@ -498,7 +557,7 @@ class TerrainWorkerClient {
   destroy() {
     if (this.destroyed) return this.termination
     this.destroyed = true
-    return this.terminateProducer(new Error('Terrain Worker is destroyed'))
+    return this.terminateProducer(new Error('Terrain Worker is destroyed'),true)
   }
 }
 

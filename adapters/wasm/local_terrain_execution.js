@@ -5,6 +5,7 @@ const {produceMeshCandidate} = require('./mesh_candidate_production')
 const {createMeshTransferTask} = require('./mesh_transfer_preparation')
 const {CooperativeTurn} = require('../../sdk/js/runtime/cooperative_turn')
 const {Cleanup}=require('../../sdk/js/runtime/cleanup')
+const {LocalMeasurementDelivery}=require('./measurement_delivery_local')
 
 // In-process Wasm execution, including Mini Program environments without
 // Worker/MessageChannel. Uses the same candidate transaction as the Worker.
@@ -14,6 +15,7 @@ class LocalTerrainExecution {
     this.frames = frames
     this.view = view
     this.turn = turn
+    this.measurementDelivery=new LocalMeasurementDelivery(frames.ledger)
     this.preparation = new ImageryPreparation({abi, manifest, yieldWork:async () => {
       // Resolved promises alone never give the UI a turn. Match the Worker's
       // bounded slice boundary without requiring Worker or MessageChannel.
@@ -155,7 +157,10 @@ class LocalTerrainExecution {
         measured:result.progress && result.progress.measured,
         work:result.preparationWork, yieldCount:this.turn.count, yieldMs:this.turn.waitMs
       }
-      return this.destroyed || revision !== this.cancelRevision ? {superseded:true} : result
+      if(this.destroyed||revision!==this.cancelRevision)return {superseded:true}
+      return await this.measurementDelivery.publish(result,new Set([...this.frames.resources.keys(),
+        ...(this.prepared?this.prepared.surface.resources.keys():[])]),this.turn,
+      ()=>this.destroyed||revision!==this.cancelRevision)
     } catch (error) {
       if (error.superseded) return {superseded:true}
       throw error
@@ -179,6 +184,7 @@ class LocalTerrainExecution {
     this.destroyed = true
     ++this.cancelRevision
     cleanup.run(()=>this.turn.close())
+    cleanup.run(()=>this.measurementDelivery.close())
     const tasks=Array.from(this.tasks),prepared=this.prepared
     this.tasks.clear()
     this.prepared = null

@@ -1,16 +1,22 @@
 # Terra SDK Release Guide
 
-Current source requires C ABI44 and Worker protocol42. Browser and Worker assets
+Current source requires C ABI44 and Worker protocol43. Browser and Worker assets
 must be rebuilt together. Region v4 keeps explicit presence and provenance in a
 176-byte mixed numeric layout. All C input entry points use the canonical input
-transaction; direct native measurement can fill the same final owner. Worker42
-transfers the corresponding byte schema. See
+transaction; direct native measurement can fill the same final owner. Worker43
+quotes funded per-mesh byte buffers before bounded publication. Host consumers
+read packed rows directly; display/result/cache loans and FIFO stop receipts
+control their actual ownership. Direct-Wasm uses the same carrier. See
+[host measurements](SDK_HOST_MEASUREMENTS.md) and
 [canonical imagery input](SDK_CANONICAL_IMAGERY_INPUT.md) for ownership and the
-remaining packed-mirror/runtime work. This increment does not claim lower scene
+remaining native producer integration. This increment does not claim lower scene
 latency. Worker41 introduced a fatal control notification without an
 ownership receipt: after a failed native teardown, the client terminates the
 whole Worker and waits for its termination receipt before refunding producer
-credit. Failed termination rejects pending requests but retains that credit.
+credit. Already-transferred host buffers additionally require the mirror stop
+barrier: termination alone cannot prove the receiver's event queue empty.
+Missing receipts retain unproven wire credit. Failed termination rejects pending
+requests but retains native credit.
 Direct Wasm closes an uncertain ABI and retains credit; it has no independent
 thread termination receipt. Normal capacity refusal and quality targets retain
 their existing behavior. Source and compressed-package gates exercise callback

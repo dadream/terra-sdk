@@ -63,6 +63,13 @@ only this remaining old-copy directory and record the final disk space.
 The partial old copy is not a rollback source and must never overwrite the
 verified destination.
 
+On2026-10-20 the bind mount and same-device/inode write-through probe were
+rechecked before the packed-mirror tests. The system disk had approximately
+30GiB free; the data volume had276GiB free. Host PID2096372 remained in stateD,
+so no competing deletion was started. The persistent18766 user service was
+active with Linger=yes. This confirms the cutover, not completion of the
+kernel-blocked old-copy cleanup.
+
 This is a workstation storage/configuration change. SDK compilation gates are
 not applicable to the storage documentation. The affected local service was
 restarted and verified as described above; subsequent SDK code changes retain

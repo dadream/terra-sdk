@@ -1,5 +1,6 @@
 const assert = require('assert')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 
 module.exports = async function verifyCandidateImagery(client, manifest, record) {
   const frames = new MeshFrames()
@@ -14,7 +15,10 @@ module.exports = async function verifyCandidateImagery(client, manifest, record)
     if (message.type==='step') messages.push(['selected',value.sequence,value.nativePlan && value.nativePlan.id])
     return value
   }
-  const present = async packet => { await client.presentFrame(packet.frame.sequence); frames.present(packet.frame.sequence) }
+  const present = async packet => {
+    try {await client.presentFrame(packet.frame.sequence);frames.present(packet.frame.sequence)}
+    finally {releaseMeasurements(packet.measurements)}
+  }
   try {
     await client.loadManifest(manifest)
     client.setViewport(640,360,Math.PI/6)
@@ -68,10 +72,15 @@ module.exports = async function verifyCandidateImagery(client, manifest, record)
         const next=await client.step(0.002,budget,frames,imagery)
         await present(next)
         let settled
-        do {settled=await client.planImagery(next.frame.sequence,imagery,()=>{})}
+        do {
+          if(settled)releaseMeasurements(settled.measurements)
+          settled=await client.planImagery(next.frame.sequence,imagery,()=>{})
+        }
         while(settled.pending || settled.continuation)
-        assert(settled.imageryPlan.quality.planningComplete,'Published candidate did not finish its refinement')
-        assert.strictEqual(settled.meshIdentity,next.meshIdentity)
+        try {
+          assert(settled.imageryPlan.quality.planningComplete,'Published candidate did not finish its refinement')
+          assert.strictEqual(settled.meshIdentity,next.meshIdentity)
+        }finally{releaseMeasurements(settled.measurements)}
       }
     }
     assert(progressive>0,'Fixture did not publish a complete cut before its final precision work')
