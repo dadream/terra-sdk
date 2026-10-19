@@ -2631,6 +2631,7 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  require('./persistent_footprint_contract')()
   require('./imagery_ancestor_lookup_contract')()
   testGeometryUnpinAvailability()
   require('./terrain_index_budget_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, draw})

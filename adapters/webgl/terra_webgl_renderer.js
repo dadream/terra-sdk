@@ -387,6 +387,7 @@ class TerraWebGlRenderer {
     this.displaySurface = null
     this.presentedTextures.clear()
     this.presentation.clear()
+    this.imageryFootprints.clear()
     this.presentationBridges = []
     this.restoringPresentation = false
     this.imageryLevels.clear()
@@ -922,7 +923,6 @@ class TerraWebGlRenderer {
       (draw.flags & DRAW_FLAG_COVERAGE) === 0)
     this.measurements.clear()
     this.syncMeasurementLoans()
-    this.imageryFootprints.clear()
     // This pass measures the new view. Only immediate camera previews reuse
     // the displayed cut without running surface selection on the UI thread.
     this.plannedCameraVersion = this.current.imageryPlan &&
@@ -1600,7 +1600,6 @@ class TerraWebGlRenderer {
     this.current.selectionCurrent = false
     this.measurements.clear()
     this.syncMeasurementLoans()
-    this.imageryFootprints.clear()
     this.current.frame = Object.assign({}, this.current.frame, {
       cameraPosition: snapshot.cameraPosition.slice(),
       projectionView: new Float64Array(snapshot.projectionView)

@@ -50,16 +50,18 @@ module.exports = function verifyImageryFootprints() {
   try {
     imageryCandidate(r,a)
     const first = hullReads
+    const built = cache.stats().builtMeshes
     hullReads = 0
     imageryCandidate(r,b)
     const changed = hullReads
-    assert(changed <= 4, `An image group re-clipped unchanged meshes: ${changed} hull reads after ${first}`)
+    assert(cache.stats().builtMeshes <= built+2, 'An image group rebuilt unchanged world footprints')
+    const unchanged = cache.stats().builtMeshes
     hullReads = 0
     imageryCandidate(r,b)
-    assert.strictEqual(hullReads,0,'An unchanged candidate rebuilt its footprint')
+    assert.strictEqual(cache.stats().builtMeshes,unchanged,'An unchanged candidate rebuilt its footprint')
     r.renderDraws = draws.slice()
     imageryCandidate(r,b)
-    assert.strictEqual(hullReads,0,'Copying the draw container rebuilt unchanged mesh footprints')
+    assert.strictEqual(cache.stats().builtMeshes,unchanged,'Copying the draw container rebuilt unchanged mesh footprints')
     compare(b)
     resident.add(key(draws[0].texture));store.availableKeys.add(key(draws[0].texture))
     const withPeer = compare(b)

@@ -49,45 +49,40 @@ function imageryDraws(renderer, draws, textures, presentation, handover, prepare
   const result = []
   const read = (kind, arg, level) => {
     switch (kind) {
-      case 'measurement': return renderer.measureDraw(draws[arg])
+      case 'hull': return renderer.measureDraw(draws[arg]).hull
       case 'fallback': return textures.presentationTileFor(draws[arg].texture)
       case 'branch': return branches.has(arg)
       case 'handover': return handover.has(arg)
       case 'available': return textures.availableKeys.has(arg)
       case 'cached': return textures.cache.has(arg)
       case 'ready': return textures.gpuReady(arg)
-      case 'error': return renderer.measureTextureDraw(draws[arg], level)
+      case 'coarse-acceptable': return currentCamera && renderer.measureTextureDraw(draws[arg], level) <= target
+      case 'preserve': return !(currentCamera && draws[arg].imageryCapacityCoarsened && level >= draws[arg].texture.level) &&
+        renderer.measureTextureDraw(draws[arg], level) > target * 0.8
       default: throw new Error('Unknown imagery footprint dependency')
     }
   }
   const target = renderer.options.imageryPixelError || 1.25
   const build = (indices, probe) => {
-    const rows = [], visited = new Set()
+    const rows = [], visited = new Set(), hulls = new Map()
     for (const index of indices) {
-      const draw = draws[index], measured = probe('measurement', index)
-      if (!renderer.terrainBoundImagery && measured.visible === false) continue
+      const draw = draws[index]
       const source = draw.sourceTexture || draw.texture
       const visit = tile => {
         const key = tileKey(tile), drawKey = `${draw.geometryKey}:${key}`
         if (visited.has(drawKey)) return
         if (!textureTileContains(source, tile) && !textureTileContains(tile, source)) return
+        if (!hulls.has(index)) hulls.set(index,probe('hull', index))
+        const hull=hulls.get(index)
         const t = textureCellTransform(source, tile)
-        if (measured.hull && !surfacePlan.intersectsCell(measured.hull, -t.offsetX / t.scale,
+        if (hull && !surfacePlan.intersectsCell(hull, -t.offsetX / t.scale,
           -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
-        const loU=-t.offsetX/t.scale,hiU=(1-t.offsetX)/t.scale
-        const loV=-t.offsetY/t.scale,hiV=(1-t.offsetY)/t.scale
-        if (!renderer.terrainBoundImagery && measured.regions && !(measured.regions instanceof MeasurementRows
-          ? measured.regions.intersects(loU,loV,hiU,hiV) : measured.regions.some(region => {
-          const b=region.uv
-          return b.maximumU>loU && b.minimumU<hiU && b.maximumV>loV && b.minimumV<hiV
-        }))) return
         // Only an accepted footprint suppresses later overlapping input rows.
         visited.add(drawKey)
         if (probe('branch', key) && !probe('handover', key)) {
           const exact = probe('available', key) && probe('cached', key)
-          const coarseReady = currentCamera && probe('ready', key) && probe('error', index, tile.level) <= target
-          const preserve = !(currentCamera && draw.imageryCapacityCoarsened && tile.level >= draw.texture.level) &&
-            probe('error', index, tile.level) > target * 0.8
+          const coarseReady = probe('ready', key) && probe('coarse-acceptable', index, tile.level)
+          const preserve = probe('preserve', index, tile.level)
           if ((!exact || preserve) && !coarseReady) {
             for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column)
               visit(descendantTextureTile(tile, 1, row, column))
@@ -100,18 +95,32 @@ function imageryDraws(renderer, draws, textures, presentation, handover, prepare
     }
     return rows
   }
-  const emit = (rows, offset) => {
-    const draw = draws[rows[offset]], source = draw.sourceTexture || draw.texture
+  const visible = (rows, offset, index) => {
+    const measured = renderer.measureDraw(draws[index])
+    if (measured.visible === false) return false
+    if (!measured.regions) return true
+    const scale=rows[offset+5],x=rows[offset+6],y=rows[offset+7]
+    const loU=-x/scale,hiU=(1-x)/scale,loV=-y/scale,hiV=(1-y)/scale
+    return measured.regions instanceof MeasurementRows ? measured.regions.intersects(loU,loV,hiU,hiV) :
+      measured.regions.some(region => {
+        const b=region.uv
+        return b.maximumU>loU && b.minimumU<hiU && b.maximumV>loV && b.minimumV<hiV
+      })
+  }
+  const emit = (rows, offset, index) => {
+    const draw = draws[index], source = draw.sourceTexture || draw.texture
     const tile = {level:rows[offset+1],matrix:rows[offset+2],row:rows[offset+3],column:rows[offset+4]}
     result.push(Object.assign({}, draw, {texture:tile, sourceTexture:source,
       imageryCellScale:rows[offset+5], imageryCellOffsetX:rows[offset+6], imageryCellOffsetY:rows[offset+7],
       imageryClipCell:tile.level > source.level}))
   }
   if (footprintCache) footprintCache.collect(draws,
-    [currentCamera,!!renderer.terrainBoundImagery,target].join(':'), read, build, emit)
+    [!!renderer.terrainBoundImagery,target].join(':'), read, build, emit,
+    renderer.terrainBoundImagery ? null : {measurement:index=>renderer.measureDraw(draws[index]),test:visible})
   else {
     const rows = build(draws.map((_,index)=>index), read)
-    for (let offset=0;offset<rows.length;offset+=8) emit(rows,offset)
+    for (let offset=0;offset<rows.length;offset+=8)
+      if (renderer.terrainBoundImagery || visible(rows,offset,rows[offset])) emit(rows,offset,rows[offset])
   }
   if (!prepare) return result
   const cells = []
