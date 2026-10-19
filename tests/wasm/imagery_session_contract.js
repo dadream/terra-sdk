@@ -18,7 +18,10 @@ module.exports = async function verifyImagerySessions(module, manifest) {
       hull:[[0,0],[1,0],[1,1],[0,1]]}),
     options:{descriptor,detached:true,maximumTextures:64,maximumDraws:512,maximumRounds:1}}
   }
-  const a = input(sourceA, 2048, 8192, 0), b = input(sourceB, 384, 8192, 1)
+  // The coarse B cut still needs multiple native normalization windows even
+  // when allocation-free steps share the bounded eight-step CPU slice.
+  const regionsA = 8192, regionsB = 40960
+  const a = input(sourceA, 2048, regionsA, 0), b = input(sourceB, 384, regionsB, 1)
   let allocated = 0
   const alloc = abi.alloc, free = abi.free, active = new Set()
   abi.alloc = function(bytes) { const p = alloc.call(this, bytes); active.add(p); ++allocated; return p }
@@ -56,9 +59,10 @@ module.exports = async function verifyImagerySessions(module, manifest) {
       if (++slices === 3) module.exports.memory.grow(1)
       assert(slices < 1024, 'Isolated imagery sessions failed to converge')
     }
-    assert(overlapped && rows.every(row => row.rounds > 1), 'Fixture did not overlap input/native continuations')
+    assert(overlapped && rows.every(row => row.rounds > 1),
+      'Fixture did not overlap input/native continuations: ' + JSON.stringify({overlapped, rounds:rows.map(row => row.rounds)}))
     const bothOwners = abi.imageryPayloadBytes()
-    assert(bothOwners > emptyOwners + 2 * 8192 * 168, 'Owned imagery measurement inputs were not reported')
+    assert(bothOwners > emptyOwners + (regionsA + regionsB) * 168, 'Owned imagery measurement inputs were not reported')
     rows.forEach((row,i) => assert.deepStrictEqual(row.result,expected[i], 'Interleaving changed a session cut or source binding'))
     assert.strictEqual(active.size, 0)
     assert.strictEqual(display.tasks.size + candidate.tasks.size, 0)

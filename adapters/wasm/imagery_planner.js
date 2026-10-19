@@ -250,7 +250,8 @@ class ImageryPlanner {
 
   stepPlan(pointer, options, credit, outputCredit) {
     const started = Date.now()
-    // Reuse one funded reference slice across small priority/topology steps.
+    // Amortize allocation-free work and reuse one funded reference slice across
+    // small priority/topology steps within the same CPU/operation limit.
     // No yield or other planner may intervene while its retained delta is
     // measured. Native still funds the whole new buffer during each reserve.
     // A decrease may already refund resident ownership through observe(); it
@@ -262,7 +263,10 @@ class ImageryPlanner {
         remaining, outputCredit ? outputCredit.bytes : 0, pointer)
       remaining -= Math.max(0, this.abi.imageryReferencePayloadBytes() - before)
       invariant(remaining >= 0, 'Imagery references exceeded their credit')
-      if (!credit || this.abi.module.refreshMemory().dataView.getUint32(pointer, true) ||
+      // A missing reference grant allows only zero-growth native work; the
+      // zero allowance and delta check still forbid unpriced allocations.
+      // Output publication consumes its own receipt before another step.
+      if (outputCredit || this.abi.module.refreshMemory().dataView.getUint32(pointer, true) ||
           (this.abi.module.call('terra_imagery_output_work_bytes', this.abi.context, this.id) >>> 0) ||
           (this.abi.module.call('terra_imagery_reference_work_bytes', this.abi.context, this.id) >>> 0) > remaining ||
           options.incremental && Date.now() - started >= 4) break
