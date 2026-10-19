@@ -1,5 +1,6 @@
 #include <terra/c_api/terra.h>
 #include <terra/frame/imagery.hpp>
+#include "../../sdk/src/c_api/mesh_source.hpp"
 
 #include "mesh_output.hpp"
 #include "observed_allocations.hpp"
@@ -1260,11 +1261,46 @@ int main(int argc, char** argv) {
     receipt.sequence = pending_frame.sequence;
     require_status(terra_present_frame(coverage_context, &receipt), TERRA_STATUS_OK,
                    "GPU receipt remains valid after independent model advancement");
+    const auto borrowed_id = pending_resources.front().resource_id;
+    const auto held_bytes = terra_mesh_payload_bytes(coverage_context);
+    require_status(terra_acquire_mesh_resource(coverage_context, borrowed_id), TERRA_STATUS_OK, "first mesh loan");
+    require_status(terra_acquire_mesh_resource(coverage_context, borrowed_id), TERRA_STATUS_OK, "shared mesh loan");
+    require(terra_mesh_payload_bytes(coverage_context) == held_bytes, "a second reader duplicated the mesh charge");
+    require_status(terra_load_terrain_manifest(coverage_context, &manifest), TERRA_STATUS_INVALID_STATE,
+        "active mesh loan blocks dataset reset");
+    require_status(terra_release_mesh_resource(coverage_context, borrowed_id), TERRA_STATUS_OK, "release one mesh loan");
+    require_status(terra_load_terrain_manifest(coverage_context, &manifest), TERRA_STATUS_INVALID_STATE,
+        "remaining mesh loan still blocks reset");
+    require_status(terra_release_mesh_resource(coverage_context, borrowed_id), TERRA_STATUS_OK, "release final mesh loan");
+    // Keep only the core reader's UV allocation. XYZ and all context registry
+    // entries retire on reset; a live alias must still count until it releases.
+    std::shared_ptr<const void> uv_loan;
+    const void* uv_address = nullptr;
+    float first_u = 0.0F, first_v = 0.0F;
+    {
+      terra::frame::surface_source source;
+      require(terra::c_api_detail::borrow_surface_source(coverage_context, 0U, borrowed_id, source),
+          "borrow a resident core surface reader");
+      uv_loan = source.uv_identity().owner.lock(); uv_address = source.uv_identity().address;
+      require(uv_loan && uv_address, "resident source omitted shared UV identity");
+      const auto& uv = *static_cast<const std::vector<float>*>(uv_loan.get());
+      first_u = uv.at(0U); first_v = uv.at(1U);
+    }
+    const auto other_context_bytes = terra_mesh_payload_bytes(context);
     require_status(terra_load_terrain_manifest(coverage_context, &manifest),
                    TERRA_STATUS_OK, "reset incremental resource ownership");
     require(terra_get_mesh_position_view(coverage_context,
                 resources.front().resource_id) == nullptr,
             "a manifest reset retained obsolete mesh resource views");
+    require(terra_mesh_payload_bytes(coverage_context) == pending_resources.front().texture_float_count * sizeof(float),
+        "reset refunded UV still held outside the weak registry");
+    require(uv_loan.get() == uv_address, "reset changed the immutable UV owner");
+    const auto& surviving_uv = *static_cast<const std::vector<float>*>(uv_loan.get());
+    require(surviving_uv.size() == pending_resources.front().texture_float_count &&
+        surviving_uv[0U] == first_u && surviving_uv[1U] == first_v, "reset invalidated borrowed UV numbers");
+    uv_loan.reset();
+    require(terra_mesh_payload_bytes(coverage_context) == 0U && terra_mesh_payload_bytes(context) == other_context_bytes,
+        "last UV release leaked bytes or changed a peer context");
     terra_destroy(coverage_context);
 
     terra_destroy(context);
