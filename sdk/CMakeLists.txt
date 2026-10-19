@@ -61,6 +61,7 @@ add_library(terra_frame STATIC
     src/frame/surface_source.cpp
     src/frame/surface_projection.cpp
     src/frame/surface_model.cpp
+    src/frame/surface_measurement.cpp
     src/frame/surface_sampling.hpp
     src/frame/surface_blocks.hpp
     src/frame/surface_block_projection.hpp
@@ -83,6 +84,7 @@ add_library(terra_frame STATIC
     include/terra/frame/surface_source.hpp
     include/terra/frame/surface_projection.hpp
     include/terra/frame/surface_model.hpp
+    include/terra/frame/surface_measurement.hpp
     include/terra/frame/frame_packet.hpp
     include/terra/frame/lod.hpp
     include/terra/frame/mesh.hpp
@@ -113,6 +115,8 @@ endif()
 
 add_library(terra_c_api STATIC
     src/c_api/terra.cpp
+    src/c_api/surface_measurement_store.cpp
+    src/c_api/surface_measurement_store.hpp
     src/c_api/mesh_source.hpp
     include/terra/c_api/terra.h)
 add_library(Terra::c_api ALIAS terra_c_api)
@@ -168,6 +172,8 @@ install(FILES
     "${CMAKE_SOURCE_DIR}/NOTICE"
     "${CMAKE_SOURCE_DIR}/docs/SDK_RELEASE.md"
     "${CMAKE_SOURCE_DIR}/docs/SDK_CANONICAL_IMAGERY_INPUT.md"
+    "${CMAKE_SOURCE_DIR}/docs/SDK_HOST_MEASUREMENTS.md"
+    "${CMAKE_SOURCE_DIR}/docs/SDK_NATIVE_MEASUREMENT_API.md"
     "${CMAKE_SOURCE_DIR}/docs/miniprogram/WASM_SDK_V1.md"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/TerraSdk"
     COMPONENT TerraSdk)

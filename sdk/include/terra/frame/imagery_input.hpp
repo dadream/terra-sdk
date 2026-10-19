@@ -40,6 +40,12 @@ class imagery_input_work {
   // or JS object reconstruction. The immutable producer/layout outlives call.
   bool append_regions(const surface_projection_work& source,std::size_t first,std::size_t count);
   bool append_hull(const surface_layout& source,std::size_t first,std::size_t count);
+  // A producer may seal one fresh surface without replacing the controller's
+  // displayed/planning cut. Normalize in bounded slices, then move the same
+  // canonical owner into a loan accepted by this controller's later input.
+  // No region-sized allocation or numeric copy is performed while taking it.
+  bool normalize_surface(std::size_t maximum_regions,std::size_t& normalized);
+  std::shared_ptr<const imagery_surface_input> take_surface();
   void invalidate();
   void cancel();
  private:

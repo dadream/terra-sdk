@@ -87,6 +87,7 @@ class TerraAbi {
     this.imageryReferenceRevision = 0
     this.imageryPlanners = new Set()
     this.imageryScratchOwners = new Set()
+    this.nativeSurfaceOwners = new Set()
     this.nativeAllocations = new Map()
     invariant(module && module.exports, 'Terra Wasm module is required')
     this.module = module
@@ -185,6 +186,20 @@ class TerraAbi {
     return this.getImageryPlanner().createTask(draws, measureDraw, options)
   }
 
+  createNativeSurfaceModelTask(draw,options) {
+    return require('./native_surface_measurement').createNativeSurfaceModelTask(this,draw,options)
+  }
+
+  createNativeSurfaceMeasurementTask(model,projection,options) {
+    return require('./native_surface_measurement').createNativeSurfaceMeasurementTask(this,model,projection,options)
+  }
+
+  closeNativeSurfaceOwners() {
+    const cleanup=new Cleanup()
+    for(const owner of Array.from(this.nativeSurfaceOwners))cleanup.run(()=>owner.close())
+    cleanup.finish()
+  }
+
   acceptImagery(plan, epoch) { this.getImageryPlanner().accept(plan, epoch) }
 
   resetImagery() { if (this.primaryImagery && !this.primaryImagery.closed) this.primaryImagery.reset() }
@@ -273,7 +288,10 @@ class TerraAbi {
       plan: ['terra_sizeof_mesh_plan_v1', 368],
       mesh: ['terra_sizeof_mesh_resource_v3', 112],
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
-      replacement: ['terra_sizeof_replacement_member_v1', 12]
+      replacement: ['terra_sizeof_replacement_member_v1', 12],
+      surfaceWork:['terra_sizeof_surface_work_v1',68],
+      surfaceProjection:['terra_sizeof_surface_projection_v1',176],
+      surfaceSummary:['terra_sizeof_surface_summary_v1',64]
     }
     const functions = ['terra_imagery_output_payload_bytes', 'terra_imagery_output_work_bytes', 'terra_reclaim_imagery_references', 'terra_imagery_reference_payload_bytes', 'terra_imagery_reference_work_bytes', 'terra_stage_imagery_input', 'terra_append_imagery_surface', 'terra_append_retained_imagery_surface', 'terra_append_imagery_regions', 'terra_append_imagery_hull', 'terra_commit_imagery_input', 'terra_cancel_imagery_input', 'terra_open_imagery', 'terra_close_imagery', 'terra_imagery_payload_bytes', 'terra_imagery_input_payload_bytes', 'terra_imagery_input_work_bytes', 'terra_prepare_mesh_frame', 'terra_get_prepared_mesh_resources', 'terra_get_prepared_mesh_uv', 'terra_get_prepared_mesh_positions',
       'terra_step_mesh_frame', 'terra_commit_mesh_frame', 'terra_discard_mesh_plan', 'terra_mesh_payload_bytes',
@@ -282,6 +300,10 @@ class TerraAbi {
       'terra_get_mesh_texture_view', 'terra_acquire_mesh_resource', 'terra_release_mesh_resource',
       'terra_present_frame', 'terra_retain_meshes']
       .concat(Object.values(BOUNDARY), Object.values(sizes).map(value => value[0]))
+    functions.push('terra_surface_model_work_bytes','terra_surface_measurement_work_bytes','terra_open_surface_model',
+      'terra_step_surface_model','terra_close_surface_model','terra_open_surface_measurement','terra_step_surface_measurement',
+      'terra_get_surface_measurement_summary','terra_get_surface_measurement_regions','terra_get_surface_measurement_hull',
+      'terra_append_measured_imagery_surface','terra_close_surface_measurement')
     functions.forEach(name => invariant(typeof this.exports[name] === 'function',
       `Missing Terra incremental ABI function: ${name}`))
     const result = {}
@@ -593,6 +615,8 @@ class TerraAbi {
       this.discardTerrainWork()
       requireStatus(this.nativeCall('terra_load_terrain_manifest', this.context, pointer),
         'terra_load_terrain_manifest')
+      for(const owner of this.nativeSurfaceOwners)if(owner.id)owner.id=0
+      this.closeNativeSurfaceOwners()
       this.invalidateImageryPlanners()
       this.manifest = manifest
       this.imageryAdapter = imageryAdapter
@@ -1290,6 +1314,7 @@ class TerraAbi {
     try {
       for(const budget of budgets)cleanup.run(()=>budget.retire())
       cleanup.run(()=>this.invalidateImageryPlanners())
+      cleanup.run(()=>this.closeNativeSurfaceOwners())
       for(const owner of Array.from(this.imageryScratchOwners))cleanup.run(()=>owner.destroy())
       this.activeHeightWork=null
       for(const pointer of Array.from(this.nativeAllocations.keys()))cleanup.run(()=>this.free(pointer))

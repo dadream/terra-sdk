@@ -1,11 +1,20 @@
 const {invariant}=require('../../sdk/js/core/terra_globe_common')
+const {NativeMeasurementRows,NativeMeasurementLoans}=require('./native_surface_measurement')
 const {REGION_BYTES,EMPTY_ROWS,MeasurementLoans,adoptMeasurementRows,borrowMeasurementRows,
   ownMeasurements,releaseMeasurements,writeMeasurementRow}=require('../../sdk/js/terrain/measurement_rows')
 
 // Quote immutable metadata first. Numeric buffers require a matching grant;
 // one publication at a time establishes the sender's reference history.
 class MeasurementSender {
-  constructor(){this.sequence=0;this.nextId=1;this.regions=new Map();this.active=null}
+  constructor(){this.sequence=0;this.nextId=1;this.regions=new Map();this.active=null;this.nativeLoans=new NativeMeasurementLoans()}
+  syncNativeLoans() {
+    const sender=this
+    function* values() {
+      for(const entry of sender.regions.values())yield entry.value
+      if(sender.active)for(const entry of sender.active.next.values())yield entry.value
+    }
+    this.nativeLoans.replace(values())
+  }
   begin(measurements,retainedIds) {
     invariant(!this.active&&this.nextId<Number.MAX_SAFE_INTEGER,'Measurement publication is already active')
     const keep=new Set(retainedIds),next=new Map(),ids=new Set(),sources=[],references=[]
@@ -18,7 +27,7 @@ class MeasurementSender {
       delete entry.regionRevision
       if(!value.regions){next.delete(id);return entry}
       delete entry.regions
-      invariant(Array.isArray(value.regions)&&value.regions.length<=1048576,'Invalid producer measurement rows')
+      invariant((Array.isArray(value.regions)||value.regions instanceof NativeMeasurementRows)&&value.regions.length<=1048576,'Invalid producer measurement rows')
       if(previous&&previous.value===value.regions) {
         entry.regionRevision=previous.revision;references.push({id,revision:previous.revision});next.set(id,previous)
       }else {
@@ -31,7 +40,9 @@ class MeasurementSender {
     })
     invariant(measurements.length<=65536&&bytes<=1048576*REGION_BYTES,'Measurement publication exceeds supported shape')
     const work=new MeasurementPublication(this,this.nextId++,sequence,next,entries,sources,references,bytes)
-    this.active=work;return work
+    this.active=work
+    try{this.syncNativeLoans()}catch(error){work.cancel();throw error}
+    return work
   }
   forget(items) {
     for(const {id,revision} of items) {
@@ -42,8 +53,9 @@ class MeasurementSender {
         if(pending&&pending.revision===revision)this.active.next.delete(id)
       }
     }
+    this.syncNativeLoans()
   }
-  clear(){if(this.active)this.active.cancel();this.regions.clear()}
+  clear(){if(this.active)this.active.cancel();this.regions.clear();this.nativeLoans.clear()}
 }
 class MeasurementPublication {
   constructor(sender,id,sequence,next,entries,sources,references,bytes) {
@@ -66,7 +78,10 @@ class MeasurementPublication {
         this.buffers.push(data);this.view=new DataView(data.buffer)
       }
       while(this.row<rows.length&&copied<maximumRows) {
-        writeMeasurementRow(rows[this.row],this.view,this.row*REGION_BYTES);++this.row;++copied
+        if(rows instanceof NativeMeasurementRows) {
+          const count=Math.min(rows.length-this.row,maximumRows-copied)
+          rows.copyTo(this.buffers[this.buffers.length-1],this.row*REGION_BYTES,this.row,count);this.row+=count;copied+=count
+        }else {writeMeasurementRow(rows[this.row],this.view,this.row*REGION_BYTES);++this.row;++copied}
       }
       if(this.row===rows.length){++this.source;this.row=0;this.view=null}
     }
@@ -81,6 +96,7 @@ class MeasurementPublication {
     invariant(!this.finished&&this.sender.active===this&&this.sequence===this.sender.sequence+1,'Stale measurement publication')
     this.packet();this.sender.sequence=this.sequence;this.sender.regions=this.next;this.sender.active=null
     this.finished=true;this.view=null;this.sources=[];this.buffers=[];this.exported=null
+    this.sender.syncNativeLoans()
   }
   cancel() {
     if(this.finished)return
@@ -88,6 +104,7 @@ class MeasurementPublication {
     if(this.exported)this.exported.buffers.length=0
     this.exported=null
     if(this.sender.active===this)this.sender.active=null
+    this.sender.syncNativeLoans()
   }
 }
 

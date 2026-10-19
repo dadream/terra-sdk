@@ -174,6 +174,19 @@ class imagery_surface_input {
   }
 };
 
+static double normalized_region_error(const measurement_region& row,const core::bounds2d& cell) {
+  for(unsigned axis=0U;axis<2U;++axis)if(cell.minimum[axis]>row.value.uv.minimum[axis]||
+      cell.maximum[axis]<row.value.uv.maximum[axis])return imagery_region_error(row,cell);
+  return row.value.pixels_per_uv;
+}
+static bool normalize_input_region(const imagery_surface_input& input,const core::bounds2d& root_cell) {
+  auto& row=input.data.regions[input.normalized];
+  if(!valid_measurement_region(row))return false;
+  row.value.pixels_per_uv=imagery_region_error(row,row.value.uv);
+  input.root_error=std::max(input.root_error,std::ldexp(normalized_region_error(row,root_cell),input.data.source.level));
+  ++input.normalized;return true;
+}
+
 struct imagery_input_work::state {
   std::shared_ptr<imagery_memory::account> owner=imagery_memory::current_account();
   imagery_memory::charge members_charge{0U,false,true};
@@ -275,6 +288,26 @@ bool imagery_input_work::append_hull(const surface_layout& source,std::size_t fi
 }
 void imagery_input_work::invalidate(){if(state_)state_->failed=true;}
 void imagery_input_work::cancel(){state_.reset();empty_=false;}
+
+bool imagery_input_work::normalize_surface(std::size_t maximum,std::size_t& normalized) {
+  normalized=0U;
+  if(!complete()||!state_||state_->members.size()!=1U||!state_->current||maximum>256U)return false;
+  auto& input=*state_->current;auto& surface=input.data;
+  const int divisor=1<<surface.source.level;
+  const imagery::node_key root(0,surface.source.row/divisor,surface.source.column/divisor);
+  const auto cell=cell_bounds(surface.source,root);
+  while(input.normalized<surface.regions.size()&&normalized<maximum) {
+    if(!normalize_input_region(input,cell)){state_->failed=true;return false;}
+    ++normalized;
+  }
+  return true;
+}
+std::shared_ptr<const imagery_surface_input> imagery_input_work::take_surface() {
+  if(!complete()||!state_||state_->members.size()!=1U||!state_->current||
+      state_->current->normalized!=state_->current->data.regions.size())return {};
+  auto result=std::move(state_->current);
+  cancel();return result;
+}
 
 struct imagery_controller::implementation {
   imagery_memory::charge structure_charge{sizeof(implementation)};
@@ -461,12 +494,7 @@ struct imagery_controller::implementation {
   // The owned measurement snapshot stores the error over each complete region.
   // Ancestors containing that region need no repeated projective clipping.
   static double region_error(const measurement_region& row, const core::bounds2d& cell) {
-    const auto& region=row.value;
-    for (std::size_t axis = 0U; axis < 2U; ++axis) {
-      if (cell.minimum[axis] > region.uv.minimum[axis] ||
-          cell.maximum[axis] < region.uv.maximum[axis]) return imagery_region_error(row, cell);
-    }
-    return region.pixels_per_uv;
+    return normalized_region_error(row,cell);
   }
 
   void add_leaf(node& value) {
@@ -805,16 +833,12 @@ struct imagery_controller::implementation {
         continue;
       }
       auto& root = *initializing_input;
-      auto& region = surface.regions[initializing_region];
-      if (!valid_measurement_region(region)) {
+      const auto cell = cell_bounds(surface.source, root.tile);
+      if (!normalize_input_region(owned,cell)) {
         valid = initializing = false;
         return;
       }
-      region.value.pixels_per_uv = imagery_region_error(region, region.value.uv);
-      const auto cell = cell_bounds(surface.source, root.tile);
-      owned.root_error = std::max(owned.root_error, std::ldexp(region_error(region, cell), surface.source.level));
       root.error = std::max(root.error, owned.root_error / budget.tile_size);
-      ++owned.normalized;
       if (++initializing_region == surface.regions.size()) {
         initializing_region = 0U;
         initializing_input = nullptr;

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 44U
+#define TERRA_C_API_VERSION 45U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -331,6 +331,30 @@ typedef struct terra_imagery_region_v4 {
 
 typedef struct terra_imagery_hull_point_v3 { double u; double v; } terra_imagery_hull_point_v3;
 
+/* Immutable native model/view work. Model phases are waiting=0, building=1,
+ * ready=2. Measurement phases: work=0, measuring=1, input=2, copying=3,
+ * normalizing=4, ready=5; 6+ are terminal failures (see status output).
+ * A zero grant observes/advances already funded work. A waiting stage requires
+ * its advertised bytes in a later call; short credit never advances/allocates.
+ * Numeric rows remain176-byte v4. These handles never expose Wasm heap views. */
+typedef struct terra_surface_work_v1 {
+  uint32_t struct_size, api_version, id, phase, operations, required_work_bytes;
+  uint32_t model_id, resource_id, plan_id, view_revision, source_revision;
+  uint32_t region_count, hull_count, copied_regions, copied_hull, normalized_regions;
+  uint32_t quote_id; /* Nonzero only at an allocation boundary; task-local, never reused. */
+} terra_surface_work_v1;
+
+typedef struct terra_surface_projection_v1 {
+  uint32_t struct_size, api_version, model_id, flags; /* tight=1, bounds_only=2 */
+  uint32_t view_revision, source_revision, reserved0, reserved1;
+  double matrix[16], scale_x, scale_y;
+} terra_surface_projection_v1;
+
+typedef struct terra_surface_summary_v1 {
+  uint32_t struct_size, api_version, visible, refinable;
+  double minimum_u, minimum_v, maximum_u, maximum_v, pixels_per_uv, center_distance;
+} terra_surface_summary_v1;
+
 typedef struct terra_imagery_draw_v3 {
   uint32_t struct_size;
   uint32_t draw_index;
@@ -634,6 +658,47 @@ terra_status terra_retain_meshes(terra_context* context,
                                  const terra_frame_receipt_v2* receipt,
                                  const uint32_t* resource_ids, size_t count);
 size_t terra_sizeof_imagery_options_v4(void);
+size_t terra_sizeof_surface_work_v1(void);
+size_t terra_sizeof_surface_projection_v1(void);
+size_t terra_sizeof_surface_summary_v1(void);
+/* plan_id0 borrows a resident mesh; a nonzero current plan freezes its exact
+ * candidate sampling. Reuse supplies only a compatible immutable UV layout.
+ * Model/source loans end with their last model/active-measurement holder, or
+ * manifest replacement. Ready measurement
+ * handles contain canonical numbers only, independent of mesh lifetime.
+ * ID generations never restart at manifest replacement; late grants fail.
+ */
+uint32_t terra_surface_model_work_bytes(void);
+uint32_t terra_surface_measurement_work_bytes(void);
+terra_status terra_open_surface_model(terra_context* context,uint32_t plan_id,uint32_t resource_id,
+    uint32_t reuse_model_id,uint32_t maximum_work_bytes,uint32_t* model_id);
+terra_status terra_step_surface_model(terra_context* context,uint32_t model_id,uint32_t maximum_operations,
+    double maximum_milliseconds,uint32_t quote_id,uint32_t maximum_work_bytes,terra_surface_work_v1* progress);
+terra_status terra_close_surface_model(terra_context* context,uint32_t model_id);
+/* Source anchor comes from the actual CBDAM model, never from TMS/WMTS IDs.
+ * Optional domain codes select explicit model subsets; callers assembling a
+ * complete measurement must preserve its other domains. At most256 codes,
+ * each in0..335; overlapping or absent model domains are invalid.
+ * Production and canonical-input stages use the same host input grant lane.
+ */
+terra_status terra_open_surface_measurement(terra_context* context,uint32_t session_id,
+    const terra_surface_projection_v1* request,const uint32_t* domains,uint32_t domain_count,
+    uint32_t maximum_work_bytes,uint32_t* measurement_id);
+terra_status terra_step_surface_measurement(terra_context* context,uint32_t session_id,uint32_t measurement_id,
+    uint32_t maximum_operations,double maximum_milliseconds,uint32_t quote_id,
+    uint32_t maximum_work_bytes,terra_surface_work_v1* progress);
+terra_status terra_get_surface_measurement_summary(const terra_context* context,uint32_t measurement_id,
+    terra_surface_summary_v1* summary);
+terra_status terra_get_surface_measurement_regions(const terra_context* context,uint32_t session_id,
+    uint32_t measurement_id,uint32_t first,terra_imagery_region_v4* regions,uint32_t capacity,uint32_t* count);
+terra_status terra_get_surface_measurement_hull(const terra_context* context,uint32_t session_id,
+    uint32_t measurement_id,uint32_t first,terra_imagery_hull_point_v3* points,uint32_t capacity,uint32_t* count);
+/* Append the sealed owner to the current input transaction without copying its
+ * rows. Same-session only. Closing the measurement cannot refund planner loans.
+ */
+terra_status terra_append_measured_imagery_surface(terra_context* context,uint32_t session_id,
+    uint32_t measurement_id,uint32_t draw_index);
+terra_status terra_close_surface_measurement(terra_context* context,uint32_t measurement_id);
 size_t terra_sizeof_imagery_surface_v3(void);
 size_t terra_sizeof_imagery_region_v4(void);
 size_t terra_sizeof_imagery_hull_point_v3(void);

@@ -1,5 +1,6 @@
 #include <terra/c_api/terra.h>
 #include "mesh_source.hpp"
+#include "surface_measurement_store.hpp"
 
 #include <terra/codec/cbdam_height.hpp>
 #include <terra/codec/cbdam_hierarchy.hpp>
@@ -248,6 +249,7 @@ struct terra_context {
   std::map<const std::vector<float>*, std::size_t> cached_texture_references;
   terra_stats_v1 stats{};
   terra::frame::cylindrical_lod_controller globe_lod;
+  terra::c_api_detail::surface_measurement_store surface_measurements;
   std::array<std::unique_ptr<terra_imagery_session>, TERRA_IMAGERY_SESSION_LIMIT> imagery_sessions;
   std::uint32_t next_imagery_session_id = 1U;
   mutable std::string last_error;
@@ -1526,6 +1528,7 @@ terra_status make_camera_snapshot(
 }
 
 void reset_runtime_state(terra_context& context) {
+  context.surface_measurements.clear();
   context.manifest_loaded = false;
   context.sequence = 0U;
   context.camera_set = false;
@@ -2473,7 +2476,7 @@ size_t terra_sizeof_imagery_draw_v3(void) { return sizeof(terra_imagery_draw_v3)
 size_t terra_sizeof_imagery_quality_v4(void) { return sizeof(terra_imagery_quality_v4); }
 
 std::uint32_t terra_imagery_payload_bytes(const terra_context* context) {
-  std::size_t bytes = 0U;
+  std::size_t bytes = context?context->surface_measurements.allocated_bytes():0U;
   if (context) for (const auto& session : context->imagery_sessions) if (session) {
     bytes += sizeof(terra_imagery_session) + session->controller.allocated_bytes();
   }
@@ -2488,7 +2491,7 @@ std::uint32_t terra_imagery_input_work_bytes(std::uint32_t surfaces, std::uint32
 }
 
 std::uint32_t terra_imagery_input_payload_bytes(const terra_context* context) {
-  std::size_t bytes = 0U;
+  std::size_t bytes = context?context->surface_measurements.allocated_bytes():0U;
   if (context) for (const auto& session : context->imagery_sessions) if (session)
     bytes += session->controller.input_allocated_bytes();
   return static_cast<std::uint32_t>(std::min<std::size_t>(bytes, UINT32_MAX));
@@ -2565,6 +2568,7 @@ terra_status terra_open_imagery(terra_context* context, std::uint32_t* session_i
 terra_status terra_close_imagery(terra_context* context, std::uint32_t session_id) {
   if (!context) return TERRA_STATUS_INVALID_ARGUMENT;
   for (auto& session : context->imagery_sessions) if (session && session->id == session_id) {
+    context->surface_measurements.close_session(session_id);
     session.reset();
     return succeed(context);
   }
@@ -2868,6 +2872,104 @@ terra_status terra_cancel_imagery_input(terra_context* context, std::uint32_t se
   if (!session) return fail(context, TERRA_STATUS_INVALID_STATE, "stale imagery session");
   session->input = terra_imagery_input();
   return succeed(context);
+}
+
+size_t terra_sizeof_surface_work_v1(void){return sizeof(terra_surface_work_v1);}
+size_t terra_sizeof_surface_projection_v1(void){return sizeof(terra_surface_projection_v1);}
+size_t terra_sizeof_surface_summary_v1(void){return sizeof(terra_surface_summary_v1);}
+std::uint32_t terra_surface_model_work_bytes(void){return terra::c_api_detail::surface_measurement_store::model_bytes();}
+std::uint32_t terra_surface_measurement_work_bytes(void){return terra::c_api_detail::surface_measurement_store::measurement_bytes();}
+
+terra_status terra_open_surface_model(terra_context* context,std::uint32_t plan,std::uint32_t resource,
+    std::uint32_t reuse,std::uint32_t maximum,std::uint32_t* id) {
+  if(!context||!id)return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid surface model request");
+  if(maximum<terra_surface_model_work_bytes())return fail(context,TERRA_STATUS_RESOURCE_LIMIT,"surface model metadata is uncredited");
+  terra::frame::surface_source source;terra::imagery::node_key anchor;
+  if(!terra::c_api_detail::borrow_surface_source(context,plan,resource,source,&anchor))
+    return fail(context,TERRA_STATUS_INVALID_STATE,"surface model source is unavailable");
+  TERRA_C_API_TRY {
+    const auto status=context->surface_measurements.open_model(std::move(source),anchor,resource,plan,reuse,maximum,*id);
+    return status==TERRA_STATUS_OK?succeed(context):fail(context,status,"surface model could not open");
+  } TERRA_C_API_CATCH(context,"surface model creation failed")
+}
+terra_status terra_step_surface_model(terra_context* context,std::uint32_t id,std::uint32_t maximum,double milliseconds,
+    std::uint32_t quote,std::uint32_t grant,terra_surface_work_v1* output) {
+  if(!context||!valid_input(output))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid surface model output");
+  TERRA_C_API_TRY {
+    const auto status=context->surface_measurements.step_model(id,maximum,milliseconds,quote,grant,*output);
+    return status==TERRA_STATUS_OK?succeed(context):fail(context,status,"surface model step failed");
+  } TERRA_C_API_CATCH(context,"surface model step allocation failed")
+}
+terra_status terra_close_surface_model(terra_context* context,std::uint32_t id) {
+  if(!context)return TERRA_STATUS_INVALID_ARGUMENT;
+  return context->surface_measurements.close_model(id)?succeed(context):fail(context,TERRA_STATUS_INVALID_STATE,"stale surface model");
+}
+terra_status terra_open_surface_measurement(terra_context* context,std::uint32_t session_id,
+    const terra_surface_projection_v1* request,const std::uint32_t* domains,std::uint32_t count,
+    std::uint32_t maximum,std::uint32_t* id) {
+  if(!context||!id||!valid_input(request)||request->api_version!=TERRA_C_API_VERSION)
+    return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid native surface projection");
+  if(!find_imagery_session(context,session_id))return fail(context,TERRA_STATUS_INVALID_STATE,"stale measurement session");
+  TERRA_C_API_TRY {
+    const auto status=context->surface_measurements.open_measurement(session_id,*request,domains,count,maximum,*id);
+    return status==TERRA_STATUS_OK?succeed(context):fail(context,status,"native surface projection could not open");
+  } TERRA_C_API_CATCH(context,"native surface projection creation failed")
+}
+terra_status terra_step_surface_measurement(terra_context* context,std::uint32_t session_id,std::uint32_t id,
+    std::uint32_t maximum,double milliseconds,std::uint32_t quote,std::uint32_t grant,terra_surface_work_v1* output) {
+  if(!context||!valid_input(output))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid native surface work output");
+  auto* session=find_imagery_session(context,session_id);
+  if(!session)return fail(context,TERRA_STATUS_INVALID_STATE,"stale measurement session");
+  TERRA_C_API_TRY {
+    const auto status=context->surface_measurements.step_measurement(id,session->controller,session_id,maximum,milliseconds,quote,grant,*output);
+    return status==TERRA_STATUS_OK?succeed(context):fail(context,status,"native surface work step failed");
+  } TERRA_C_API_CATCH(context,"native surface work allocation failed")
+}
+terra_status terra_get_surface_measurement_summary(const terra_context* context,std::uint32_t id,terra_surface_summary_v1* output) {
+  if(!context||!valid_input(output))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid surface measurement summary");
+  const auto status=context->surface_measurements.summary(id,*output);
+  return status==TERRA_STATUS_OK?succeed(context):fail(context,status,"surface measurement is not ready");
+}
+terra_status terra_get_surface_measurement_regions(const terra_context* context,std::uint32_t session,
+    std::uint32_t id,std::uint32_t first,terra_imagery_region_v4* output,std::uint32_t capacity,std::uint32_t* count) {
+  if(!context||!count||capacity>256U||(capacity&&!output))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid surface region read");
+  *count=0U;
+  const auto input=context->surface_measurements.input(id,session);
+  std::array<terra::frame::measurement_region,256U> rows;std::size_t size=0U;
+  if(!terra::frame::imagery_controller::read_input(input,first,rows.data(),capacity,size))
+    return fail(context,TERRA_STATUS_INVALID_STATE,"surface measurement input is unavailable");
+  for(std::size_t i=0U;i<size;++i) {
+    const auto& row=rows[i];const auto& source=row.value;auto& target=output[i];
+    target.minimum_u=source.uv.minimum[0];target.minimum_v=source.uv.minimum[1];target.maximum_u=source.uv.maximum[0];target.maximum_v=source.uv.maximum[1];
+    target.pixels_per_uv=source.pixels_per_uv;std::copy(source.projection.begin(),source.projection.end(),target.projection);
+    for(unsigned j=0U;j<3U;++j){target.triangle_uv[j*2U]=source.triangle[j][0];target.triangle_uv[j*2U+1U]=source.triangle[j][1];}
+    target.numerator_bound=source.numerator_bound;target.flags=row.flags;target.domain=row.domain;
+  }
+  *count=std::uint32_t(size);return succeed(context);
+}
+terra_status terra_get_surface_measurement_hull(const terra_context* context,std::uint32_t session,
+    std::uint32_t id,std::uint32_t first,terra_imagery_hull_point_v3* output,std::uint32_t capacity,std::uint32_t* count) {
+  if(!context||!count||capacity>256U||(capacity&&!output))return fail(context,TERRA_STATUS_INVALID_ARGUMENT,"invalid surface hull read");
+  *count=0U;
+  const auto input=context->surface_measurements.input(id,session);
+  std::array<terra::core::vector2d,256U> points;std::size_t size=0U;
+  if(!terra::frame::imagery_controller::read_input_hull(input,first,points.data(),capacity,size))
+    return fail(context,TERRA_STATUS_INVALID_STATE,"surface measurement hull is unavailable");
+  for(std::size_t i=0U;i<size;++i)output[i]={points[i][0],points[i][1]};
+  *count=std::uint32_t(size);return succeed(context);
+}
+terra_status terra_append_measured_imagery_surface(terra_context* context,std::uint32_t session_id,std::uint32_t id,std::uint32_t index) {
+  if(!context)return TERRA_STATUS_INVALID_ARGUMENT;
+  auto* session=find_imagery_session(context,session_id);
+  if(!session||!session->input.storage.active()||session->input.storage.failed())
+    return fail(context,TERRA_STATUS_INVALID_STATE,"no writable native measurement input");
+  const auto input=context->surface_measurements.input(id,session_id);
+  if(!input||!session->input.storage.append_retained(input,index))return fail(context,TERRA_STATUS_INVALID_STATE,"incompatible native measurement input");
+  return succeed(context);
+}
+terra_status terra_close_surface_measurement(terra_context* context,std::uint32_t id) {
+  if(!context)return TERRA_STATUS_INVALID_ARGUMENT;
+  return context->surface_measurements.close_measurement(id)?succeed(context):fail(context,TERRA_STATUS_INVALID_STATE,"stale surface measurement");
 }
 
 terra_status terra_plan_imagery(terra_context* context, std::uint32_t session_id,
@@ -3887,7 +3989,7 @@ void terra_free(void* memory) { std::free(memory); }
 namespace terra {
 namespace c_api_detail {
 bool borrow_surface_source(const terra_context* context, std::uint32_t plan_id,
-    std::uint32_t resource_id, frame::surface_source& output) {
+    std::uint32_t resource_id, frame::surface_source& output,imagery::node_key* anchor) {
   if (!context || !context->manifest_loaded || !resource_id) return false;
   std::shared_ptr<terra_mesh_resource> resource;
   std::shared_ptr<const frame::height_storage::block> heights;
@@ -3912,7 +4014,7 @@ bool borrow_surface_source(const terra_context* context, std::uint32_t plan_id,
   frame::surface_source source(std::shared_ptr<const frame::patch_surface_mesh>(resource,&resource->mesh),
       resource->texture_uv, heights, parameters);
   if (!source.valid()) return false;
-  output = std::move(source); return true;
+  output = std::move(source);if(anchor)*anchor=resource->mesh.texture_node;return true;
 }
 } // namespace c_api_detail
 } // namespace terra

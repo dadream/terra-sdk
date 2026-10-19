@@ -5,6 +5,7 @@ const {textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles
 const wasmLoader = require('./terra_wasm')
 const {requireStatus} = require('./abi_status')
 const {Cleanup} = require('../../sdk/js/runtime/cleanup')
+const {NativeMeasurementRows}=require('./native_surface_measurement')
 
 // One owner for a persistent native tree, its source mapping and input snapshot.
 // Distinct owners can interleave steps; a newer task cancels only this owner's
@@ -108,9 +109,10 @@ class ImageryPlanner {
         // produce a new object; a global cut revision or reordering does not.
         const old = previous && Number.isSafeInteger(draw.resourceId) && previous.get(draw.resourceId)
         const retained = old && old.measurement === m && old.source === source ? old : null
-        surfaces.push({draw, index, regions, hull, source, measurement:m, retained})
+        const native=regions instanceof NativeMeasurementRows
+        surfaces.push({draw, index, regions, hull, source, measurement:m, retained,native})
         totalRegions += regions.length; totalHull += hull.length
-        if (!retained) { ++newSurfaces; regionCount += regions.length; hullCount += hull.length }
+        if (!retained&&!native) { ++newSurfaces; regionCount += regions.length; hullCount += hull.length }
       }
       if (value.incremental && (index + 1) % 64 === 0) yield
     }
@@ -156,6 +158,11 @@ class ImageryPlanner {
         if (surface.retained) {
           this.call('terra_append_retained_imagery_surface', surface.retained.index, surface.index)
           if (value.incremental && (i + 1) % 64 === 0) yield
+          continue
+        }
+        if(surface.native) {
+          surface.regions.appendTo(this,surface.index)
+          if(value.incremental&&(i+1)%64===0)yield
           continue
         }
         view = this.abi.module.refreshMemory().dataView

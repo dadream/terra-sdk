@@ -1,6 +1,6 @@
 # Terra SDK Release Guide
 
-Current source requires C ABI44 and Worker protocol43. Browser and Worker assets
+Current source requires C ABI45 and Worker protocol43. Browser and Worker assets
 must be rebuilt together. Region v4 keeps explicit presence and provenance in a
 176-byte mixed numeric layout. All C input entry points use the canonical input
 transaction; direct native measurement can fill the same final owner. Worker43
@@ -8,8 +8,12 @@ quotes funded per-mesh byte buffers before bounded publication. Host consumers
 read packed rows directly; display/result/cache loans and FIFO stop receipts
 control their actual ownership. Direct-Wasm uses the same carrier. See
 [host measurements](SDK_HOST_MEASUREMENTS.md) and
-[canonical imagery input](SDK_CANONICAL_IMAGERY_INPUT.md) for ownership and the
-remaining native producer integration. This increment does not claim lower scene
+[canonical imagery input](SDK_CANONICAL_IMAGERY_INPUT.md) for ownership. ABI45 adds
+funded native model/measurement handles, task-local stage quotes, independent
+canonical sealing, direct planner handoff and bounded mirror reads; see
+[native production](SDK_NATIVE_MEASUREMENT_API.md). Default Web measurement
+production still uses JS; selective tightening/merge and resource-bound model
+ownership precede its switch. This increment does not claim lower scene
 latency. Worker41 introduced a fatal control notification without an
 ownership receipt: after a failed native teardown, the client terminates the
 whole Worker and waits for its termination receipt before refunding producer

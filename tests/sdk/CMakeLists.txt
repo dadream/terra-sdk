@@ -410,3 +410,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME terra_sdk_frame_imagery_input COMMAND "$<TARGET_FILE:terra_sdk_frame_imagery_input>")
 add_dependencies(terra_sdk_frame_tests terra_sdk_frame_imagery_input)
+
+add_executable(terra_sdk_c_api_surface_measurement terra_c_api_surface_measurement.cpp observed_allocations.cpp)
+target_link_libraries(terra_sdk_c_api_surface_measurement PRIVATE Terra::c_api)
+target_compile_features(terra_sdk_c_api_surface_measurement PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_c_api_surface_measurement PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_c_api_surface_measurement COMMAND "$<TARGET_FILE:terra_sdk_c_api_surface_measurement>"
+    "${_terra_sdk_planar_root_record}" "${_terra_sdk_planar_root_detail_record}")
+add_dependencies(terra_sdk_c_api_tests terra_sdk_c_api_surface_measurement)

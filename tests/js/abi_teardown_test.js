@@ -15,7 +15,7 @@ function fixture() {
   const ledger=new ResourceLedger(4096),abi=Object.create(TerraAbi.prototype),physical=new Map(),events=[]
   let address=1024,meshBytes=0,destroys=0,destroyError,freeError,failedPointer,allocError
   Object.assign(abi,{context:1,nativeRevision:0,imageryReferenceRevision:0,
-    imageryPlanners:new Set(),imageryScratchOwners:new Set(),nativeAllocations:new Map()})
+    imageryPlanners:new Set(),imageryScratchOwners:new Set(),nativeSurfaceOwners:new Set(),nativeAllocations:new Map()})
   abi.module={alloc(bytes){const pointer=address;address+=bytes+8;physical.set(pointer,bytes);if(allocError)throw allocError;return pointer},
     free(pointer){assert(physical.has(pointer),'Native buffer was freed twice');physical.delete(pointer);events.push(['free',pointer]);if(pointer===failedPointer)throw freeError},
     call(name){
