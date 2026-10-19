@@ -12,6 +12,15 @@ cache.set('idle', 'idle', 20)
 const competing = ledger.reserve('competing', 60)
 const groups = new ImageryGroupAdmission(cache)
 const wanted = new Map([['a', {}], ['b', {}]])
+const beforeProbe = ledger.stats(), beforeCache = cache.stats()
+assert.strictEqual(groups.canFitImages(wanted, 20, new Set(), 40), false)
+assert(groups.canFitImages(wanted, 20, new Set(), 60), 'A reclaimable idle image was omitted from the lower bound')
+assert.strictEqual(cache.maximumBytes, 80, 'A replacement quote changed the steady cache limit')
+assert.deepStrictEqual(ledger.stats(), beforeProbe)
+assert.deepStrictEqual(cache.stats(), beforeCache)
+assert.deepStrictEqual(disposed, [], 'Image feasibility evicted the current cache')
+// An image-only fit is not shared credit; the competing owner still prevents
+// the real transaction until its actual bytes have been refunded.
 assert.strictEqual(groups.admit(wanted, 20, new Set()), false)
 assert.deepStrictEqual(disposed, [], 'Rejected group partially evicted the cache')
 assert.strictEqual(cache.reservedBytes, 0)
@@ -37,6 +46,9 @@ assert.strictEqual(ledger.bytes, 0)
 
 // A ready child has its measured GPU size, not a fresh production envelope.
 cache.set('b', 'ready', 4)
+assert(groups.canFitImages(wanted, 20, new Set(), 24), 'A cached sibling was priced as a new image')
+assert.strictEqual(groups.canFitImages(wanted, 20, new Set(), 23), false,
+  'The lower bound evicted a sibling needed by the same group')
 assert(groups.admit(wanted, 20, new Set()))
 assert.strictEqual(cache.bytes + cache.reservedBytes, 24)
 assert(groups.take('a').commit('a'))

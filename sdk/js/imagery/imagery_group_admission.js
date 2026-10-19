@@ -6,8 +6,7 @@ class ImageryGroupAdmission {
     this.pending = new Map()
   }
 
-  admit(children, bytes, failed, workspace, workspaceBytes = 0, outputs = null, retainedWorkspaceBytes = workspaceBytes, grants = []) {
-    this.refusal = {}
+  destinations(children, bytes, failed) {
     const requests = []
     let missing = false
     for (const [key] of children) {
@@ -16,6 +15,19 @@ class ImageryGroupAdmission {
       missing = missing || !entry
       requests.push([key, entry ? entry.byteSize : bytes])
     }
+    return {requests, missing}
+  }
+
+  // Necessary image capacity only: no credit, eviction, UV preparation or
+  // producer state. Shared-budget and complete output admission still follow.
+  canFitImages(children, bytes, failed, maximumBytes) {
+    const {requests, missing} = this.destinations(children, bytes, failed)
+    return !missing || Boolean(this.cache.planBatch(requests, 0, [], {maximumBytes}))
+  }
+
+  admit(children, bytes, failed, workspace, workspaceBytes = 0, outputs = null, retainedWorkspaceBytes = workspaceBytes, grants = []) {
+    this.refusal = {}
+    const {requests, missing} = this.destinations(children, bytes, failed)
     if (!requests.length && !outputs && !workspace) return true
     const producerBytes = workspace ? Math.max(0, workspaceBytes - workspace.bytes) : 0
     if (!missing && !producerBytes && !outputs) return true

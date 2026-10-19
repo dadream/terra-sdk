@@ -49,8 +49,8 @@ class ResourceCache {
     return value
   }
 
-  within(bytes, entries, admission = false) {
-    return (this.maximumBytes <= 0 || bytes <= this.maximumBytes) &&
+  within(bytes, entries, admission = false, maximumBytes = this.maximumBytes) {
+    return (maximumBytes <= 0 || bytes <= maximumBytes) &&
       (admission && this.softEntryLimit || this.maximumEntries <= 0 || entries <= this.maximumEntries)
   }
 
@@ -59,17 +59,18 @@ class ResourceCache {
   makeRoom(key, bytes, entries, protectedKeys = new Set(), admission = {}) {
     const victims = []
     for (const [candidate, entry] of this.entries) {
-      if (this.within(bytes, entries, true)) break
+      if (this.within(bytes, entries, true, admission.maximumBytes)) break
       if (candidate === key || protectedKeys.has(candidate) || entry.holds || !this.canEvict(candidate, entry.value)) continue
       victims.push(candidate); bytes -= entry.byteSize; --entries
     }
-    if (!this.within(bytes, entries, true)) return this.roomFailure(bytes, entries, admission.refusal)
+    if (!this.within(bytes, entries, true, admission.maximumBytes))
+      return this.roomFailure(bytes, entries, admission.refusal, admission.maximumBytes)
     return victims.map(candidate => this.entries.get(candidate).lease)
   }
 
-  roomFailure(bytes, entries, refusal) {
+  roomFailure(bytes, entries, refusal, maximumBytes = this.maximumBytes) {
     if (refusal) Object.assign(refusal, {reason:'cache-budget', owner:this.owner,
-      shortfallBytes:this.maximumBytes > 0 ? Math.max(0, bytes - this.maximumBytes) : 0,
+      shortfallBytes:maximumBytes > 0 ? Math.max(0, bytes - maximumBytes) : 0,
       shortfallEntries:!this.softEntryLimit && this.maximumEntries > 0 ? Math.max(0, entries - this.maximumEntries) : 0})
     return false
   }
@@ -93,6 +94,7 @@ class ResourceCache {
 
   planBatch(requests, producerBytes, keep = [], admission = {}) {
     this.size(producerBytes)
+    if (admission.maximumBytes !== undefined) this.size(admission.maximumBytes)
     const wanted = new Map(), existing = new Map(), producing = new Map()
     for (const [key, bytes] of requests) {
       const size = this.size(bytes), entry = this.entries.get(key)

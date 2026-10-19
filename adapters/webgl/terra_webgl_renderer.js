@@ -1054,6 +1054,13 @@ class TerraWebGlRenderer {
       if (this.partitionBytes + this.partitionReservedBytes <= capacity) this.partitionCapacityBytes = capacity
     }
     this.geometry.evict()
+    // A display handoff can unlock resident bytes without evicting them.
+    // Observe the completed pin change: the earlier CPU loan return still
+    // saw the old display pins and correctly advertised no new capacity.
+    if (Array.from(previousPins).some(key => {
+      const entry = !pinned.has(key) && this.geometry.entries.get(key)
+      return entry && this.resourceLedger.canReclaim(entry.lease)
+    })) this.resourceLedger.available()
     if (this.uploadQueue.length && (previousPins.size !== pinned.size ||
         Array.from(previousPins).some(key => !pinned.has(key)))) this.requestResources()
     if (this.partitionBudgetLimited && this.partitionNotifiedRevision !== this.partitionAdmissionRevision &&
@@ -1316,16 +1323,18 @@ class TerraWebGlRenderer {
   terrainRefinementDemand() {
     if (this.mode !== 'texture') return {bytes: 0, keep: []}
     const quality = this.current && this.current.imageryPlan && this.current.imageryPlan.quality
-    const complete = quality && quality.planningComplete && quality.cameraCurrent !== false &&
+    const planned = quality && (quality.planningComplete || quality.demandReady) && quality.cameraCurrent !== false &&
       this.plannedCameraVersion === this.cameraVersion
+    // A complete fitted current cut can acquire rolling credit before its
+    // precision job finishes. This quote is not a final-quality declaration.
     // An admitted complete spatial cut already funds a bounded continuation.
     // Its finer measurement job need not converge before the next terrain
     // window. A preview alone cannot supply this receipt, nor can another view,
     // source or surface reuse it. Reprice actual ownership on every advance.
-    const admission = !complete && this.current && this.current.imageryAdmission
-    if (!complete && (!admission || admission.cameraVersion !== this.cameraVersion ||
+    const admission = !planned && this.current && this.current.imageryAdmission
+    if (!planned && (!admission || admission.cameraVersion !== this.cameraVersion ||
         admission.sequence !== this.current.frame.sequence || admission.sourceGeneration !== this.textures.generation)) return null
-    const demand = complete ? this.textures.resourceDemand() : admission.quote()
+    const demand = planned ? this.textures.resourceDemand() : admission.quote()
     if (!demand) return null
     return Object.assign({sequence: this.current.frame.sequence, cameraVersion: this.cameraVersion,
       sourceGeneration: this.textures.generation,
@@ -1347,7 +1356,7 @@ class TerraWebGlRenderer {
     if (demand.admission) return this.current.imageryAdmission === demand.admission &&
       Boolean(demand.admission.quote()) && this.textures.reserveDemand(demand)
     const quality = this.current && this.current.imageryPlan && this.current.imageryPlan.quality
-    if (!quality || !quality.planningComplete || quality.cameraCurrent === false ||
+    if (!quality || !(quality.planningComplete || quality.demandReady) || quality.cameraCurrent === false ||
         this.plannedCameraVersion !== this.cameraVersion) return false
     return this.textures.reserveDemand(demand)
   }

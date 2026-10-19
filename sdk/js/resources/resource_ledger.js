@@ -56,6 +56,46 @@ class ResourceLedger {
     return Boolean(this.planRoom(this.size(bytes), victims, keep))
   }
 
+  // Restoring ownership links is not itself new capacity. A retired payload
+  // becomes reclaimable only if every owner can reach a real eviction root.
+  // Visit just this dependency graph; rootless cycles remain unavailable.
+  canReclaim(target) {
+    if (!this.leases.has(target)) return false
+    const pending = [target], seen = new Set(), ready = new Set(), roots = []
+    const dependents = new Map(), remaining = new Map()
+    while (pending.length) {
+      const lease = pending.pop()
+      if (seen.has(lease)) continue
+      seen.add(lease)
+      if (lease.reclaimable && lease.reclaimable()) {
+        ready.add(lease); roots.push(lease)
+        continue
+      }
+      const owners = lease.reclaimWith && lease.reclaimWith()
+      if (!owners || !owners.length) continue
+      const unique = new Set(owners)
+      if (Array.from(unique).some(owner => !this.leases.has(owner))) continue
+      remaining.set(lease, unique.size)
+      for (const owner of unique) {
+        if (!dependents.has(owner)) dependents.set(owner, [])
+        dependents.get(owner).push(lease)
+        pending.push(owner)
+      }
+    }
+    while (roots.length) {
+      const lease = roots.pop()
+      if (lease === target) return true
+      for (const dependent of dependents.get(lease) || []) {
+        const count = remaining.get(dependent) - 1
+        remaining.set(dependent, count)
+        if (!count && !ready.has(dependent)) {
+          ready.add(dependent); roots.push(dependent)
+        }
+      }
+    }
+    return false
+  }
+
   // Optional memo data is always immediately reclaimable, never borrowed or
   // transferred to a producer. Changing it cannot improve admission capacity:
   // the same bytes were already available through reclamation. Account it, but
@@ -187,7 +227,7 @@ class ResourceLedger {
     const lease = {
       owner, bytes, phase, touched: ++this.clock,
       get active() { return ledger.leases.has(lease) },
-      availabilityChanged() { if (!disposable && ledger.leases.has(lease)) ledger.available() },
+      availabilityChanged() { if (!disposable && ledger.canReclaim(lease)) ledger.available() },
       touch() { lease.touched = ++ledger.clock },
       mark(value) {
         if (!ledger.leases.has(lease)) return

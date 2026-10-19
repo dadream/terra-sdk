@@ -1280,6 +1280,38 @@ async function testPartitionPriorityAndCancellation() {
   assert.strictEqual(renderer.resourceLedger.bytes, 0, 'Destroyed renderer retained shared allocations')
 }
 
+function testGeometryUnpinAvailability() {
+  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const {ownPayload, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+  const ledger = new ResourceLedger(120)
+  const renderer = new RawRenderer(new FakeCanvas(new FakeGl()), {resourceLedger: ledger,
+    mode: 'height', geometryCacheBytes: 256, urlForTile: () => ''})
+  try {
+    const resource = ownPayload({}, ledger.reserve('mesh-host', 60), 60)
+    const reservation = renderer.geometry.reserve('old', 60), releaseMesh = holdMeshes([resource])
+    releaseMesh.ownedBy(reservation.lease)
+    assert(reservation.commit({releaseMesh, partitions: new Map()}))
+    renderer.geometryPinnedKeys.add('old')
+    renderer.meshHolds.set(resource, holdMeshes([resource]))
+    resource.ownership.retire()
+    assert.strictEqual(ledger.canReserve(120), false)
+    const before = ledger.availabilityRevision
+    // Display ownership is released before the pin set changes. The new
+    // availability notification must describe the resulting state, not that
+    // temporary loan return while the old pin still applies.
+    renderer.updateGeometryPins()
+    assert(ledger.canReserve(120))
+    assert(ledger.availabilityRevision > before, 'Unpinning geometry failed to wake capacity waiters')
+    const idle = ledger.availabilityRevision
+    renderer.updateGeometryPins()
+    assert.strictEqual(ledger.availabilityRevision, idle, 'Unchanged idle geometry woke capacity waiters')
+    const next = ledger.reserve('successor', 120)
+    assert(next && !renderer.geometry.has('old'))
+    next.release()
+  } finally { renderer.destroy() }
+  assert.strictEqual(ledger.bytes, 0)
+}
+
 function testResourceLimitOwnership() {
   const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
   const ledger = new ResourceLedger(128)
@@ -2592,6 +2624,7 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  testGeometryUnpinAvailability()
   require('./terrain_index_budget_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, draw})
   await require('./shared_geometry_upload_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, frame, draw})
   testResourceLimitOwnership()

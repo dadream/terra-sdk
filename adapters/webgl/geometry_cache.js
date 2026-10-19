@@ -102,13 +102,14 @@ class GeometryCache extends ResourceCache {
       }
     }
     for (const [id, entry] of this.entries) {
-      if (this.within(bytes, entries, true)) break
+      if (this.within(bytes, entries, true, admission.maximumBytes)) break
       if (released.has(entry.lease) || id === key || protectedKeys.has(id) || entry.holds ||
           !this.canEvict(id, entry.value)) continue
       victims.push(entry.lease)
       release(entry.lease)
     }
-    return this.within(bytes, entries, true) ? victims : this.roomFailure(bytes, entries, admission.refusal)
+    return this.within(bytes, entries, true, admission.maximumBytes) ? victims
+      : this.roomFailure(bytes, entries, admission.refusal, admission.maximumBytes)
   }
 }
 

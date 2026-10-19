@@ -493,16 +493,23 @@ class ImageryPreparation {
         if (expired()) return { pending: true }
       }
       this.checkView(message)
+      // Spatial/UV planning has produced a whole fitted cut. Its rolling
+      // production cost can now be admitted independently of final SSE and
+      // tighter measurements, for published surfaces as well as candidates.
+      plan.quality.demandReady = plan.quality.spatialCut === true &&
+        plan.quality.coverageGuaranteed === true && !plan.quality.rebuilding
+      plan.quality.refinableMeasurementCount = new Set(plan.draws
+        .filter(draw => (measure(draw) || {}).refinable).map(draw => draw.resourceId)).size
       // Tighten blocking regions first, in every navigation mode. If they still
       // fail, measurementRefinements also checks passing bounds: their excess
       // demand can occupy shared quota. A safe cut needs no whole-view scan.
       const refinements=surfacePlan.measurementRefinements(plan,measure,imagery.refineBounds)
       if(refinements.length) {
         // This complete, fitted native cut already has safe coverage. A
-        // private terrain candidate may admit it now, while tighter projection
-        // measurements continue after publication. Partial measurement previews
-        // above never carry this milestone.
-        const admitted = epoch.planId ? {candidateReady:true, continuation:true,
+        // terrain continuation may admit it now, while tighter projection
+        // measurements keep progressing. Partial measurement previews above
+        // never carry this milestone or authorize another topology window.
+        const admitted = epoch.planId || plan.quality.demandReady ? {candidateReady:Boolean(epoch.planId), continuation:true,
           imageryPlan:Object.assign({},plan,{revision:++this.imageryPlanRevision,
             quality:Object.assign({},plan.quality,{planningComplete:false})}),
           measurements:exportMeasurements(measured)} : null
@@ -520,8 +527,6 @@ class ImageryPreparation {
       }
       plan.quality.occludedMeshCount = hidden.size
       plan.quality.visibilityRevision = hidden.size ? imagery.visibility.revision : 0
-      plan.quality.refinableMeasurementCount = new Set(plan.draws
-        .filter(draw => (measure(draw) || {}).refinable).map(draw => draw.resourceId)).size
       this.imageryLevels = plan.levels
       measurements = this.exportMeasurements(measured)
       plan.quality.measurementRegionCount = Array.from(measured.values()).reduce((n,m)=>n+(m.regions || []).length,0)
@@ -532,7 +537,7 @@ class ImageryPreparation {
     if (plan) plan.revision = ++this.imageryPlanRevision
     this.lastMeasurements = this.imageryMeasurements ? exportMeasurements(this.imageryMeasurements) : measurements
     if (!epoch.planId && coarse && plan && plan.quality.planningComplete === false &&
-        plan.quality.meetsTarget === false) return {pending: true}
+        plan.quality.meetsTarget === false && !plan.quality.demandReady) return {pending: true}
     // Preview deltas are not consumer receipts: the renderer can retain an old
     // cut and its measurements instead. Publish completed demand with its full
     // supporting snapshot, including revisions of already-known resource IDs.

@@ -58,12 +58,17 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
   })
   const planned = new Set(incoming.keys()), draws = Array.from(incoming.values()).flat()
   targets.forEach(draw => { if (!planned.has(draw.geometryKey)) draws.push(options.rootDraw(draw)) })
-  const complete = current && plan.quality.planningComplete !== false && !retainedIds.size &&
+  const covered = current && !retainedIds.size &&
     targets.every(draw => options.scheduledImagery
       ? measured.has(draw.resourceId) && (planned.has(draw.geometryKey) || hidden(draw.resourceId))
       : planned.has(draw.geometryKey) || measured.has(draw.resourceId))
   return {plan: Object.assign({}, plan, {draws, quality: Object.assign({}, plan.quality, {
-    planningComplete: complete})}), measurements: measured}
+    // A complete fitted cut can price one continuation before its tighter
+    // measurement/precision job finishes. Missing meshes, retained old demand
+    // and previews cannot acquire that permission by inheriting a flag.
+    demandReady: covered && plan.quality.demandReady === true && plan.quality.spatialCut === true &&
+      plan.quality.coverageGuaranteed === true && !plan.quality.measurementPending && !plan.quality.rebuilding,
+    planningComplete: covered && plan.quality.planningComplete !== false})}), measurements: measured}
 }
 
 module.exports = {mergeImageryDemand}

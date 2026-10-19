@@ -584,7 +584,7 @@ async function main() {
       if(draw.resourceId===3 && budgetLimit && exactVisits<2) unchanged=measureDraw(draw)
       return Object.assign({},draw,
         {imageryPixelError:draw.resourceId===1 && (genuineLimit || (budgetLimit||levelLimit)&&exactVisits<2)?2:0.1})}),
-      levels:new Set(),quality:{planningComplete:true,targetPixelError:1.25,
+      levels:new Set(),quality:{planningComplete:true,targetPixelError:1.25,spatialCut:true,coverageGuaranteed:true,
       limitedByBudget: genuineLimit || budgetLimit && exactVisits<2, limitedByLevel: levelLimit && exactVisits<2,
       meetsTarget: !genuineLimit && (!(budgetLimit || levelLimit) || exactVisits>=2)}})
   })})
@@ -617,9 +617,11 @@ async function main() {
     return measured
   }
   try {
+    const continuations=[]
     const finish = async request => {
       for (let i=0;i<100;++i) {
         const plan=await handle(economical, request)
+        if (plan.imageryPlan && plan.imageryPlan.quality.demandReady && plan.continuation) continuations.push(plan)
         if (!plan.pending && !plan.continuation) return plan
       }
       throw new Error('Conservative measurement fixture did not converge')
@@ -643,7 +645,11 @@ async function main() {
     policy.setInteractionActive(true)
     exactVisits=0
     budgetLimit=true
+    continuations.length=0
     const fitted=await finish(coarseRequest(2))
+    assert(continuations.some(value=>!value.candidateReady && !value.imageryPlan.quality.planningComplete &&
+      value.measurements.length===3),
+    'Published terrain waited for all exact measurements before exposing its complete fitted continuation')
     assert(exactVisits>0,'Conservative capacity limits did not trigger exact measurement')
     assert.strictEqual(exactVisits,2,'Shared quota was accepted without verifying a nonfailing overestimate')
     assert.strictEqual(economical.imageryMeasurements.get(3),unchanged,

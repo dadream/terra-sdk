@@ -1,7 +1,7 @@
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-const {ownPayload, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+const {ownPayload, ownMesh, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 
 function mesh(ledger) {
   const lease = ledger.reserve('mesh-host', 60)
@@ -144,6 +144,59 @@ function geometry(store, key, resource, bytes = 60) {
   zero()
   assert(ledger.availabilityRevision > zeroVersion, 'Zero-byte owners lost their dependency eligibility notification')
   store.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
+// CPU inputs can remain owned through several retired allocations. Returning
+// a query must not wake capacity waiters while even one GPU owner is pinned.
+{
+  const ledger = new ResourceLedger(180), pins = new Set(['display']), store = cache(ledger, pins)
+  const uvLease = ledger.reserve('uv-host', 60)
+  const uv = ownPayload({}, uvLease, 60)
+  const input = ownMesh({positions: new Float32Array(15), uvResource: uv}, ledger.reserve('mesh-host', 60))
+  geometry(store, 'idle', input, 30)
+  geometry(store, 'display', input, 30)
+  uv.ownership.retire(); input.ownership.retire()
+  for (const resource of [input, uv]) {
+    const query = holdMeshes([resource]), before = ledger.availabilityRevision
+    assert.strictEqual(ledger.canReserve(180), false)
+    query()
+    assert.strictEqual(ledger.canReserve(180), false)
+    assert.strictEqual(ledger.availabilityRevision, before, 'Pinned dependency advertised false capacity')
+  }
+  pins.clear()
+  const query = holdMeshes([uv]), before = ledger.availabilityRevision
+  assert.strictEqual(ledger.canReserve(180), false)
+  query()
+  assert(ledger.availabilityRevision > before, 'Transitive dependency release did not wake admission')
+  const next = ledger.reserve('successor', 180)
+  assert(next && !store.has('idle') && !store.has('display'))
+  assert.strictEqual(ledger.stats().dependentReclaimedBytes, 120)
+  next.release(); store.clear()
+  assert.strictEqual(ledger.bytes, 0)
+}
+
+// Ownership cycles cannot advertise capacity unless an actual reclaimable root
+// breaks the cycle. Detached owners cannot provide a disposal guarantee either.
+{
+  const ledger = new ResourceLedger(10), a = ledger.reserve('a', 5), b = ledger.reserve('b', 5)
+  a.reclaimWith = () => [b]; b.reclaimWith = () => [a]
+  const before = ledger.availabilityRevision
+  a.availabilityChanged()
+  assert.strictEqual(ledger.availabilityRevision, before, 'A dependency cycle advertised capacity')
+  b.reclaimable = () => true
+  b.reclaim = () => { a.release(); b.release() }
+  a.availabilityChanged()
+  assert(ledger.availabilityRevision > before)
+  const next = ledger.reserve('successor', 10)
+  assert(next)
+  next.release()
+  const detached = ledger.reserve('detached', 5)
+  detached.reclaimWith = () => [a]
+  const version = ledger.availabilityRevision
+  detached.availabilityChanged()
+  assert.strictEqual(ledger.availabilityRevision, version)
+  detached.release()
   assert.strictEqual(ledger.bytes, 0)
 }
 
