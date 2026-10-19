@@ -38,6 +38,37 @@ module.exports = function verifyTextureMeasurement(Renderer) {
   }
   assert.strictEqual(triangleReads, 2, 'A partial footprint repeated projection work across texture levels')
 
+  // The renderer attaches geometry bounds to a private copy whenever a new
+  // terrain/imagery plan arrives. Those copies still carry the same immutable
+  // projection vector; refreshing unrelated plan metadata must not reclip it.
+  const copied = Object.create(Renderer.prototype)
+  copied.options = {scheduledImagery:true, textureDescriptor:{tile_size:256}}
+  copied.terrainBoundImagery = false
+  copied.cameraVersion = copied.plannedCameraVersion = 1
+  copied.measurements = new Map()
+  copied.current = {measurementCameraVersion:1, workerMeasurements:new Map([[7,measured]])}
+  copied.geometryForDraw = () => ({model:{bounds:uv,hull:triangle}})
+  const rebound = {...draw,resourceId:7,geometryKey:'mesh:7'}
+  assert.strictEqual(copied.measureTextureDraw(rebound,2), full / 256)
+  const afterCopy = triangleReads
+  for (let i=0;i<3;++i) {
+    copied.measurements.clear()
+    assert.strictEqual(copied.measureTextureDraw(rebound,2), full / 256)
+  }
+  assert.strictEqual(triangleReads, afterCopy,
+    'Renderer metadata copies repeated immutable projection clipping')
+  copied.current.workerMeasurements.set(7, {...measured,pixelsPerUv:1000,centerDistance:42})
+  copied.measurements.clear()
+  assert.strictEqual(copied.measureTextureDraw(rebound,2), full / 256)
+  assert.strictEqual(triangleReads, afterCopy,
+    'New scalar metadata invalidated an unchanged region-vector density')
+  const replacement = {...plain,projection:[0,400,0,0,0,300,1,0.1,0.2]}
+  copied.current.workerMeasurements.set(7, {regions:Object.freeze([replacement])})
+  copied.current.measurementCameraVersion = ++copied.cameraVersion
+  copied.measurements.clear()
+  assert.strictEqual(copied.measureTextureDraw(rebound,2), regionError(replacement,uv) / 256,
+    'A new view inherited another immutable projection vector\'s density')
+
   // A new camera owns a new measurement even for the same geometry/texture IDs.
   const changed = {...plain, projection:[0,400,0,0,0,300,1,0.1,0.2]}
   measured = {regions:[changed]}

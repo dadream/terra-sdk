@@ -2,9 +2,10 @@ const {textureKeyString: key} = require('../core/terra_globe_common')
 const {textureCellTransform} = require('../imagery/terra_texture_tiles')
 const {regionError} = require('./terra_surface_plan')
 
-// Measurements are immutable projection snapshots. A new camera/refinement
-// owns a new object; this weak memo owns neither meshes nor old view snapshots.
-// Keep the renderer's existing bound of 256 numeric entries per measurement,
+// Region vectors are immutable projection snapshots. Transport and renderer
+// metadata copies share that vector; a new projection owns a new vector. This
+// weak memo owns neither meshes nor view wrappers. Keep the existing bound of
+// 256 numeric entries per projection vector,
 // shared by cell densities and complete-region densities, rather than adding
 // another per-region cache. Eviction affects work only, never the quality cut.
 const densities = new WeakMap()
@@ -37,16 +38,17 @@ function regionDensity(memo, region, cell) {
 }
 
 function textureFootprintDensity(measured, source, tile) {
-  if (!measured.regions) return measured.pixelsPerUv
-  let memo = densities.get(measured)
-  if (!memo) { memo = {cells:new Map(), regions:new Map()}; densities.set(measured, memo) }
+  const regions = measured.regions
+  if (!regions) return measured.pixelsPerUv
+  let memo = densities.get(regions)
+  if (!memo) { memo = {cells:new Map(), regions:new Map()}; densities.set(regions, memo) }
   const id = `${key(source)}:${key(tile)}`
   if (memo.cells.has(id)) return memo.cells.get(id)
   const t = textureCellTransform(source, tile)
   const cell = {minimumU:-t.offsetX/t.scale, maximumU:(1-t.offsetX)/t.scale,
     minimumV:-t.offsetY/t.scale, maximumV:(1-t.offsetY)/t.scale}
   let density = 0
-  for (const region of measured.regions) {
+  for (const region of regions) {
     const b = region.uv
     if (b.maximumU > cell.minimumU && b.minimumU < cell.maximumU &&
         b.maximumV > cell.minimumV && b.minimumV < cell.maximumV) {
