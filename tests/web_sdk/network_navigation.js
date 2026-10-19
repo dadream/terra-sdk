@@ -127,6 +127,9 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
           JSON.stringify(share))
       }
     }
+    const scratch=report.scenarios.find(scene=>scene.scenario==='oblique').settlement.final.imageryPlanning.work.compactionScratch
+    check('network_compaction_scratch',scratch&&scratch.allocations>0&&scratch.peakBytes>0&&scratch.bytes===0,
+      JSON.stringify(scratch))
     report.beforeDestroy=viewer.getState()
     report.traffic=network.snapshot()
     if (faults) check('network_faults_exercised',report.traffic.terrain503>=8&&report.traffic.terrainRetrySuccess>=8&&

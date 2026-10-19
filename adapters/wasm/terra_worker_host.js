@@ -82,6 +82,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       common.invariant(!this.abi, 'Terrain Worker is already initialized')
       const module = this.options.abi ? null : await loader.instantiateTerraWasmBytes(message.bytes)
       this.abi = this.options.abi || new (require('./terra_abi').TerraAbi)(module)
+      this.initializeScratch()
       common.invariant(this.abi.incrementalLayout, 'Terrain Worker requires the incremental ABI')
       return { ready: true, protocol: WORKER_PROTOCOL }
     }

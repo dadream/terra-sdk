@@ -10,6 +10,7 @@ const {holdMeshes, ownMeshWork} = require('../../sdk/js/resources/mesh_ownership
 const {SurfaceMeasurementCache} = require('../../sdk/js/terrain/surface_measurement_cache')
 const {refineMeasurements} = require('./measurement_refinement')
 const {parentTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
 
 function exportMeasurements(measured) {
   return Array.from(measured, ([resourceId, m]) => ({resourceId,
@@ -61,6 +62,13 @@ class ImageryPreparation {
     this.publishedMeasurements = new Map()
     this.partitionFitCache = new PartitionFitCache()
     this.workStats = {slices:0, cpuMs:0, stages:{}}
+    this.initializeScratch()
+  }
+
+  initializeScratch() {
+    if (this.compactionScratch) this.compactionScratch.destroy()
+    this.compactionScratch = this.abi && this.abi.createImageryScratch
+      ? this.abi.createImageryScratch(() => this.clearPlanning()) : null
   }
 
   observeView(message) {
@@ -214,7 +222,8 @@ class ImageryPreparation {
       return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
         measurementHistory: this.measurementHistory.stats(),
         cameraPlanAgeMs: Date.now() - job.started,
-        preparationWork:{...this.workStats, stages:{...this.workStats.stages}},
+        preparationWork:{...this.workStats, stages:{...this.workStats.stages},
+          compactionScratch:this.compactionScratch && this.compactionScratch.stats()},
         settledRebases: this.imagerySettledRebases || 0,
         modelRevision: job.result.updateState.modelRevision, meshIdentity: job.result.meshIdentity}, plan, plan.pending ? {
         progress: m ? {stage: bounds ? 'coverage' : 'measurement',
@@ -345,6 +354,7 @@ class ImageryPreparation {
         }
         const job = this.measurementJob
         measured = job.measured
+        job.context.compactionWorkspace = this.compactionScratch
         // Immutable content IDs keep their measured surface when another patch
         // refines. Retain only resources still owned by the two display cuts.
         for (const values of [measured, job.bounds]) {
@@ -414,6 +424,14 @@ class ImageryPreparation {
               : surfacePlan.surfaceMeasurements(model, draw.origin, job.context, false, epoch.precise.has(id)), [resources.get(id)])
           }
           const next = job.work.next()
+          if (next.value === TASK_WAIT) {
+            common.invariant(this.compactionScratch, 'Measurement scratch owner is missing')
+            if (this.remoteCredit && (!this.imageryInputWorkspace || this.imageryInputWorkspace.finished))
+              this.imageryInputWorkspace = new ImageryInputWorkspace(this.nextImageryInputId = (this.nextImageryInputId || 0) + 1)
+            if (!this.compactionScratch.allocate(this.remoteCredit ? this.imageryInputWorkspace : null))
+              return {pending:true, inputWork:this.imageryInputWorkspace.quote()}
+            return {pending:true}
+          }
           if (next.done) {
             measured.set(id, Object.assign(next.value, { bounds: model.bounds, hull: model.hull }))
             if (epoch.precise.has(id)) epoch.precise.set(id, null)
@@ -567,6 +585,7 @@ class ImageryPreparation {
   clearImageryJob() {
     if (this.imageryJob) this.imageryJob.releaseMeshes()
     this.imageryJob = null
+    if (this.compactionScratch) this.compactionScratch.close()
   }
 
   cancelImageryInputGrant(id) {

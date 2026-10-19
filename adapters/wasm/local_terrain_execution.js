@@ -180,6 +180,7 @@ class LocalTerrainExecution {
     for (const task of this.tasks) task.cancel()
     this.preparation.clearPlanning()
     this.preparation.measurementHistory.clear()
+    if (this.preparation.compactionScratch) this.preparation.compactionScratch.destroy()
     if (this.prepared) this.prepared.release()
     this.prepared = null
   }

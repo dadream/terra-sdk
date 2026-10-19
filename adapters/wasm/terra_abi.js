@@ -85,6 +85,7 @@ class TerraAbi {
     this.nativeRevision = 0
     this.imageryReferenceRevision = 0
     this.imageryPlanners = new Set()
+    this.imageryScratchOwners = new Set()
     invariant(module && module.exports, 'Terra Wasm module is required')
     this.module = module
     this.exports = module.exports
@@ -162,13 +163,18 @@ class TerraAbi {
 
   resetImagery() { if (this.primaryImagery && !this.primaryImagery.closed) this.primaryImagery.reset() }
 
+  createImageryScratch(onDestroy) {
+    return new (require('./imagery_scratch').ImageryScratch)(this,onDestroy)
+  }
+
   imageryPayloadBytes() {
     return this.context ? (this.module.call('terra_imagery_payload_bytes', this.context) >>> 0) +
-      (this.imageryPackingBytes || 0) + (this.imageryOutputPackingBytes || 0) : 0
+      (this.imageryPackingBytes || 0) + (this.imageryOutputPackingBytes || 0) + (this.imageryScratchBytes || 0) : 0
   }
 
   imageryInputPayloadBytes() {
-    return this.context ? (this.module.call('terra_imagery_input_payload_bytes', this.context) >>> 0) + (this.imageryPackingBytes || 0) : 0
+    return this.context ? (this.module.call('terra_imagery_input_payload_bytes', this.context) >>> 0) +
+      (this.imageryPackingBytes || 0) + (this.imageryScratchBytes || 0) : 0
   }
 
   observeImageryInput() {
@@ -1225,6 +1231,7 @@ class TerraAbi {
 
   destroy() {
     this.invalidateImageryPlanners()
+    for (const owner of Array.from(this.imageryScratchOwners)) owner.destroy()
     this.activeHeightWork = null
     if (this.context) {
       this.module.call('terra_destroy', this.context)

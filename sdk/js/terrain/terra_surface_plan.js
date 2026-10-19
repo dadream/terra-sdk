@@ -259,7 +259,7 @@ function* surfaceMeasurements(surface,origin,context,boundsOnly=false,tight=fals
     addBlockRegion(region)
     yield
   }
-  const regions=boundsOnly?inputRegions:yield* compactRegions(inputRegions)
+  const regions=boundsOnly?inputRegions:yield* compactRegions(inputRegions,context.compactionWorkspace)
   return {pixelsPerUv,visible,uv,centerDistance,regions,refinable}
 }
 
