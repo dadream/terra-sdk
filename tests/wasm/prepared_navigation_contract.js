@@ -109,7 +109,12 @@ module.exports = async function verifyPreparedNavigation(module) {
       forecast = next.value; ++rounds
     } while (!forecast.quality.planningComplete)
     assert(slices > 100, 'Dense candidate did not exercise persistent input/native work')
-    assert.strictEqual(ledger.bytes, resident + inputBytes, 'Input quote differs from converted ownership')
+    const ownedInput = abi.imageryInputPayloadBytes()
+    assert(ownedInput > resident && ownedInput <= resident + inputBytes,
+      'Converted input exceeded its production quote or lost ownership')
+    assert.strictEqual(ledger.bytes, ownedInput, 'Converted input did not refund unused production credit')
+    assert.strictEqual(abi.imageryPackingBytes, 0, 'Completed input retained its packing workspace')
+    assert.strictEqual(abi.imageryInputBudget.credits.size, 0, 'Completed input retained a production grant')
     assert(forecast.quality.meetsTarget && forecast.quality.measuredMaxPixelError <= 1.25)
     const plannerBytes = abi.imageryPayloadBytes()
     assert.strictEqual(abi.meshPayloadBytes(), 0)
@@ -124,7 +129,8 @@ module.exports = async function verifyPreparedNavigation(module) {
     const actual = display.plan(draws, draw => measured.get(draw.resourceId), options)
     assert.deepStrictEqual(actual.draws, forecast.draws, 'Publication changed the forecast imagery cut')
     assert.deepStrictEqual(actual.quality, forecast.quality, 'Publication changed forecast quality')
-    console.log(`Prepared navigation: ${draws.length} draws, ${regions} regions, ${slices} slices, ${inputBytes} input bytes, ` +
+    console.log(`Prepared navigation: ${draws.length} draws, ${regions} regions, ${slices} slices, ` +
+      `${ownedInput - resident} input bytes (quote ${inputBytes}), ` +
       `${plannerBytes} total native imagery bytes; refusal, cancellation and publication parity passed`)
   } finally {
     if (task) task.cancel()

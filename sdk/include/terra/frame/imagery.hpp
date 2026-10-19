@@ -120,9 +120,10 @@ class imagery_controller {
   imagery_reclaim_progress reclaim_references(std::size_t needed_bytes,
       std::size_t maximum_visits, bool restart);
   std::size_t peak_allocated_bytes() const;
-  // Includes member storage plus each new input's ownership metadata and
-  // numeric payload. Retained inputs keep their existing charge; cancellation
-  // or a new cut cannot refund them while another member still holds them.
+  // Includes member storage, its identity-registry envelope, and each new
+  // input's ownership metadata and numeric payload. Retained inputs keep their
+  // existing charge; cancellation or a new cut cannot refund them while another
+  // member still holds them.
   static std::uint64_t input_work_bytes(std::size_t members, std::size_t new_inputs,
                                     std::size_t regions, std::size_t hull_points);
   // Returns no handle for a missing or ambiguous draw index. Handles survive

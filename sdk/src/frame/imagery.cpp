@@ -174,6 +174,9 @@ struct imagery_controller::implementation {
     // references need an explicit list of region indices.
     std::size_t full_range = 0U;
     std::vector<std::size_t, imagery_memory::allocator<std::size_t, true>> regions;
+    // Non-owning scratch links for one child's retained-input lookup. A moved
+    // reference clears the link; region payload ownership never follows it.
+    reference* next_cached = nullptr;
     std::size_t size() const { return full_range ? full_range : regions.size(); }
     std::size_t at(std::size_t index) const { return full_range ? index : regions[index]; }
   };
@@ -193,6 +196,16 @@ struct imagery_controller::implementation {
     node* parent = nullptr;
     bool split = false;
   };
+  struct input_binding {
+    std::uint64_t lookup_revision = 0U;
+    reference* cached = nullptr;
+  };
+  using input_binding_value = std::pair<const std::uint64_t, input_binding>;
+  // Fund one registry node per member before begin(). The allocator checks
+  // the actual standard-library node against this envelope at compile time.
+  static constexpr std::size_t input_binding_envelope = sizeof(input_binding_value) + 8U * sizeof(void*);
+  using input_bindings = std::map<std::uint64_t, input_binding, std::less<std::uint64_t>,
+      imagery_memory::input_allocator<input_binding_value, input_binding_envelope>>;
   struct child_measurement {
     node* parent = nullptr;
     unsigned child = 0U;
@@ -200,6 +213,8 @@ struct imagery_controller::implementation {
     bool source_started = false;
     node* cached = nullptr;
     std::size_t cached_reference = 0U;
+    bool child_started = false;
+    std::uint64_t lookup_revision = 0U;
     bool cache_checked = false;
     core::bounds2d cell;
     double divisor = 1.0, error = 0.0;
@@ -228,7 +243,8 @@ struct imagery_controller::implementation {
   memory_set<memory_string> previous_splits;
   std::uint64_t revision = 0U;
   std::vector<imagery_surface> surfaces;
-  memory_set<std::uint64_t> input_identities;
+  input_bindings inputs_by_identity;
+  std::uint64_t lookup_revision = 0U;
   imagery_budget budget;
   imagery_cut quality;
   memory_map<memory_string, node*> leaves;
@@ -461,12 +477,31 @@ struct imagery_controller::implementation {
       const imagery::node_key tile(parent.tile.level + 1,
           parent.tile.row * 2 + static_cast<int>(work.child / 2U),
           parent.tile.column * 2 + static_cast<int>(work.child % 2U));
+      if (!work.child_started) {
+        const auto found = nodes.find(tile_key(tile));
+        work.cached = found == nodes.end() || found->second.revision == revision ? nullptr : &found->second;
+        work.cached_reference = 0U;
+        work.lookup_revision = ++lookup_revision;
+        work.child_started = true;
+        continue;
+      }
+      if (work.cached && work.cached_reference < work.cached->refs.size()) {
+        auto& cached = work.cached->refs[work.cached_reference++];
+        const auto found = inputs_by_identity.find(cached.input_identity);
+        if (found == inputs_by_identity.end() || !cached.size()) continue;
+        auto& binding = found->second;
+        cached.next_cached = binding.lookup_revision == work.lookup_revision ? binding.cached : nullptr;
+        binding.lookup_revision = work.lookup_revision;
+        binding.cached = &cached;
+        continue;
+      }
       if (work.source == parent.refs.size()) {
         if (!work.refs.empty()) {
           node& child = measure(tile, std::move(work.refs), work.error);
           child.parent = &parent; work.completed.push_back(&child);
         }
         work.refs.clear(); work.source = 0U; work.error = 0.0;
+        work.child_started = false;
         if (++work.child == 4U) {
           parent.children = std::move(work.completed);
           parent.children_revision = revision;
@@ -483,21 +518,24 @@ struct imagery_controller::implementation {
         work.region = work.edge = 0U;
         work.cell = cell_bounds(surface.source, tile);
         work.divisor = std::ldexp(1.0, tile.level - surface.source.level);
-        const auto found = nodes.find(tile_key(tile));
-        work.cached = found == nodes.end() || found->second.revision == revision ? nullptr : &found->second;
-        work.cached_reference = 0U; work.cache_checked = !work.cached;
+        work.cache_checked = !work.cached;
         work.source_started = true;
       } else if (!work.cache_checked) {
-        // One lookup candidate consumes one work unit. Dense overlapping
-        // surfaces cannot turn reuse into an unbounded synchronous scan.
-        if (work.cached_reference == work.cached->refs.size()) { work.cache_checked = true; continue; }
-        auto& cached = work.cached->refs[work.cached_reference++];
-        if (cached.input_identity != source_ref.input_identity || !cached.size()) continue;
+        // Build each child's lookup once, not once per overlapping surface.
+        // Generation tags reject pointers from an earlier child/cancelled cut.
+        // Duplicate members consume distinct cached payloads from the chain.
+        auto& binding = inputs_by_identity.at(source_ref.input_identity);
+        auto* found = binding.lookup_revision == work.lookup_revision ? binding.cached : nullptr;
+        if (!found) { work.cache_checked = true; continue; }
+        auto& cached = *found;
+        binding.cached = cached.next_cached;
+        // Pressure may have reclaimed its region array since indexing. Such
+        // an entry is a cache miss, never proof of an empty current footprint.
+        if (!cached.size()) continue;
         work.error = std::max(work.error, cached.error / budget.tile_size);
         work.refs.push_back(std::move(cached));
         work.refs.back().surface = source_ref.surface;
-        // A second member of the same input may be measured normally. Do not
-        // alias or charge its index array twice after this ownership transfer.
+        work.refs.back().next_cached = nullptr;
         cached = reference();
         ++work.source; work.source_started = false;
       } else if (surface.hull.size() >= 3U && work.edge < surface.hull.size()) {
@@ -585,11 +623,11 @@ struct imagery_controller::implementation {
     minimum_draws = 0U;
     this->surfaces = std::move(input); this->budget = limits;
     input_charge.resize(this->surfaces.capacity() * sizeof(imagery_surface));
-    input_identities.clear();
+    inputs_by_identity.clear(); lookup_revision = 0U;
     for (const auto& surface : surfaces) {
       if (!surface.source.is_valid() || surface.source.level > 27) return false;
       if (!surface.retained_input->data.regions.empty()) ++minimum_draws;
-      input_identities.insert(surface.retained_input->identity);
+      inputs_by_identity.emplace(surface.retained_input->identity, input_binding());
     }
     if (minimum_draws > budget.maximum_draw_count) return false;
     retiring_references = nodes.begin();
@@ -985,7 +1023,7 @@ struct imagery_controller::implementation {
           continue;
         }
         auto& ref = value.refs[retiring_reference++];
-        if (!input_identities.count(ref.input_identity)) ref = reference();
+        if (!inputs_by_identity.count(ref.input_identity)) ref = reference();
       }
     }
     while (result.decisions_complete && nodes.size() > 4096U && priorities < maximum_priorities && time_left()) {
@@ -1016,7 +1054,8 @@ std::size_t imagery_controller::allocated_bytes() const { return memory_->bytes;
 std::size_t imagery_controller::input_allocated_bytes() const { return memory_->inputs; }
 std::uint64_t imagery_controller::input_work_bytes(std::size_t members, std::size_t new_inputs,
     std::size_t regions, std::size_t hull_points) {
-  return std::uint64_t(members) * sizeof(imagery_surface) + std::uint64_t(new_inputs) * imagery_surface_input::allocation_envelope() +
+  return std::uint64_t(members) * (sizeof(imagery_surface) + implementation::input_binding_envelope) +
+    std::uint64_t(new_inputs) * imagery_surface_input::allocation_envelope() +
     std::uint64_t(regions) * sizeof(imagery_region) + std::uint64_t(hull_points) * sizeof(core::vector2d);
 }
 std::shared_ptr<const imagery_surface_input> imagery_controller::retain_surface(std::uint32_t draw_index) const {

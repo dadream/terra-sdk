@@ -190,6 +190,149 @@ void verify_retained_cell_measurements() {
   equal(controller.plan({a, added}, budget), oracle.plan({a, added}, budget));
 }
 
+void verify_reuse_lookup_work() {
+  using namespace terra::frame;
+  for (const std::uint32_t count : {64U, 256U}) {
+    imagery_controller controller, oracle;
+    imagery_budget budget;
+    budget.maximum_level = 1U; budget.maximum_texture_count = 4U;
+    budget.maximum_draw_count = 4096U;
+    std::vector<imagery_surface> fresh;
+    for (std::uint32_t i = 0U; i < count; ++i) {
+      auto item = surface(i); item.regions.front().pixels_per_uv = 1024.0;
+      fresh.push_back(std::move(item));
+    }
+    const auto old = controller.plan(fresh, budget);
+    require(old.decisions_complete && old.draws->size() == 4U * count,
+        "reuse lookup fixture did not refine its common root");
+    std::vector<imagery_surface> retained;
+    for (std::uint32_t i = 0U; i < count; ++i) {
+      imagery_surface item; item.draw_index = count + i;
+      item.retained_input = controller.retain_surface(i);
+      retained.push_back(std::move(item)); fresh[i].draw_index = count + i;
+    }
+    std::reverse(retained.begin(), retained.end());
+    std::reverse(fresh.begin(), fresh.end());
+    budget.tile_size = 512U;
+    const auto expected = oracle.plan(fresh, budget);
+    require(controller.begin(std::move(retained), budget), "reuse lookup successor rejected");
+    imagery_cut cut;
+    std::size_t work = 0U;
+    do {
+      cut = controller.update_step(1U, 1U, 0.0, 0U);
+      work += cut.priority_update_count;
+      require(cut.complete && cut.priority_update_count <= 1U && cut.change_count <= 1U &&
+          !controller.reference_work_bytes(), "reuse lookup lost bounded work or copied cached indices");
+      require(work < 10000U, "reuse lookup did not converge");
+    } while (!cut.decisions_complete);
+    std::fprintf(stderr, "imagery reuse members=%u work=%zu\n", count, work);
+    require(work <= 2U * count + 32U,
+        "retained members repeatedly scanned the same cached child references");
+    require(cut.draws->size() == expected.draws->size() && cut.maximum_pixel_error == 1.0,
+        "reuse lookup changed coverage or rescaled SSE");
+    for (std::size_t i = 0U; i < cut.draws->size(); ++i) {
+      const auto& a = cut.draws->at(i); const auto& b = expected.draws->at(i);
+      require(a.draw_index == b.draw_index && a.tile.level == b.tile.level &&
+          a.tile.row == b.tile.row && a.tile.column == b.tile.column && a.pixel_error == b.pixel_error,
+          "reuse lookup disagrees with independent fresh planning");
+    }
+    require(old.draws->front().draw_index == 0U && old.maximum_pixel_error == 2.0,
+        "reuse lookup mutated its old publication");
+  }
+}
+
+void verify_reuse_lookup_lifetime() {
+  using namespace terra::frame;
+  for (const unsigned mode : {0U, 1U, 2U, 3U}) {
+    imagery_controller controller, oracle;
+    const auto base = controller.allocated_bytes();
+    imagery_budget budget;
+    budget.maximum_level = 1U; budget.maximum_texture_count = 4U;
+    budget.maximum_draw_count = 4096U;
+    auto original = surface(1U); original.regions.front().pixels_per_uv = 1024.0;
+    require(controller.plan({original}, budget).decisions_complete, "duplicate seed did not settle");
+    auto input = controller.retain_surface(1U);
+    std::vector<imagery_surface> shared, fresh;
+    for (std::uint32_t i = 0U; i < 32U; ++i) {
+      imagery_surface item; item.draw_index = 100U + i; item.retained_input = input;
+      shared.push_back(std::move(item));
+      auto copy = original; copy.draw_index = 200U + i; fresh.push_back(std::move(copy));
+    }
+    auto old = controller.plan(shared, budget);
+    require(old.decisions_complete && old.draws->size() == 128U, "duplicate members did not refine");
+    std::reverse(shared.begin(), shared.end());
+    for (std::size_t i = 0U; i < shared.size(); ++i) shared[i].draw_index = 200U + i;
+    budget.tile_size = 512U;
+    require(controller.begin(shared, budget), "duplicate reuse rejected");
+    imagery_cut cut;
+    for (unsigned step = 0U;; ++step) {
+      cut = controller.update_step(1U, 1U, 0.0, mode == 0U ? 0U : std::size_t(-1));
+      require(cut.complete && cut.priority_update_count <= 1U && cut.change_count <= 1U && step < 4096U,
+          "duplicate lookup escaped its bounded continuation");
+      if (mode == 0U) require(!controller.reference_work_bytes(), "duplicate lookup aliased or recopied region payloads");
+      if (step == 1U && mode == 1U) {
+        require(controller.reclaim_references(std::size_t(-1), 4096U, true).released_bytes > 0U,
+            "lookup pressure fixture did not reclaim cached indices");
+      }
+      if (step == 1U && mode >= 2U) {
+        if (mode == 2U) {
+          auto changed = surface(900U); changed.regions.front().pixels_per_uv = 64.0;
+          shared = {changed}; fresh = {changed};
+        } else {
+          std::reverse(shared.begin(), shared.end());
+          for (std::size_t i = 0U; i < shared.size(); ++i) shared[i].draw_index = fresh[i].draw_index;
+        }
+        require(controller.begin(shared, budget), "cancelled lookup could not replace its input");
+      }
+      if (cut.decisions_complete) break;
+    }
+    const auto expected = oracle.plan(fresh, budget);
+    require(cut.draws->size() == expected.draws->size() && cut.maximum_pixel_error == expected.maximum_pixel_error,
+        "lookup pressure/cancellation changed coverage or SSE");
+    for (std::size_t i = 0U; i < cut.draws->size(); ++i) {
+      const auto& a = cut.draws->at(i); const auto& b = expected.draws->at(i);
+      require(a.draw_index == b.draw_index && a.tile.level == b.tile.level &&
+          a.tile.row == b.tile.row && a.tile.column == b.tile.column && a.pixel_error == b.pixel_error,
+          "duplicate, reclaimed or cancelled lookup used another member's cached reference");
+    }
+    require(old.draws->front().draw_index == 100U && old.maximum_pixel_error == 2.0,
+        "lookup retirement mutated an immutable publication");
+    old.draws.reset(); cut.draws.reset();
+    controller.clear();
+    require(controller.allocated_bytes() == base + controller.input_allocated_bytes(),
+        "lookup retirement retained registry or reference metadata");
+  }
+}
+
+void verify_input_registry_credit() {
+  using namespace terra::frame;
+  imagery_controller controller;
+  const auto base = controller.allocated_bytes();
+  imagery_budget budget; budget.maximum_level = 0U;
+  std::vector<imagery_surface> members;
+  for (std::uint32_t i = 0U; i < 64U; ++i) members.push_back(surface(i));
+  require(controller.plan(std::move(members), budget).decisions_complete, "registry seed rejected");
+  std::vector<std::shared_ptr<const imagery_surface_input>> handles;
+  for (std::uint32_t i = 0U; i < 64U; ++i) handles.push_back(controller.retain_surface(i));
+  controller.clear();
+  const auto retained_bytes = controller.input_allocated_bytes();
+  members.reserve(handles.size());
+  for (const auto& handle : handles) {
+    imagery_surface member; member.draw_index = static_cast<std::uint32_t>(members.size());
+    member.retained_input = handle; members.push_back(std::move(member));
+  }
+  const auto quote = imagery_controller::input_work_bytes(members.size(), 0U, 0U, 0U);
+  require(controller.begin(std::move(members), budget), "credited registry rejected");
+  const auto owned = controller.input_allocated_bytes() - retained_bytes;
+  require(owned > handles.size() * sizeof(imagery_surface) && owned <= quote,
+      "member registry is missing from the producer-owned input quote or exceeds it");
+  controller.clear();
+  require(controller.input_allocated_bytes() == retained_bytes, "registry retirement refunded immutable inputs");
+  handles.clear();
+  require(controller.input_allocated_bytes() == 0U && controller.allocated_bytes() == base,
+      "registry or retained input survived its final owner");
+}
+
 void verify_output_lifetime() {
   terra::frame::imagery_cut held;
   {
@@ -967,6 +1110,9 @@ void verify_projective_snapshot() {
 int main() {
   verify_retained_inputs();
   verify_retained_cell_measurements();
+  verify_reuse_lookup_work();
+  verify_reuse_lookup_lifetime();
+  verify_input_registry_credit();
   verify_snapshot_ownership();
   verify_output_lifetime();
   verify_memory_ownership();

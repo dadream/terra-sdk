@@ -643,10 +643,12 @@ size_t terra_sizeof_imagery_quality_v4(void);
  * not a production grant or a process/Wasm-memory limit. */
 uint32_t terra_imagery_payload_bytes(const terra_context* context);
 /* Input ownership and arrays are a subset of total imagery residency. Quote
- * member storage, new ownership blocks, and the sum of new per-surface
- * region/hull counts (including repeated source ranges). UINT32_MAX
+ * member storage and its identity registry, new ownership blocks, and the sum
+ * of new per-surface region/hull counts (including repeated source ranges). UINT32_MAX
  * means the quote is not representable. A begin/plan grant covers new input
  * production in addition to still-live old input; caller packing is separate.
+ * The quote includes commit-stage registry storage, not just arrays currently
+ * allocated by staging. Reserved credit is not current payload residency.
  * Refusal happens before conversion or any planner mutation. Tree/queue/output
  * allocations are separate and are not bounded by this input grant. */
 uint32_t terra_imagery_input_work_bytes(uint32_t surface_count, uint32_t new_surface_count, uint32_t region_count,

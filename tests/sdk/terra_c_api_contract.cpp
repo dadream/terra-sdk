@@ -1,4 +1,5 @@
 #include <terra/c_api/terra.h>
+#include <terra/frame/imagery.hpp>
 
 #include "mesh_output.hpp"
 #include "observed_allocations.hpp"
@@ -337,7 +338,10 @@ void verify_imagery_readback(terra_context* context) {
     require_status(terra_stage_imagery_input(context, session, &options, 1U, 1U, many.size(), 0U, input_quote, 0U),
         TERRA_STATUS_OK, "stage bounded imagery conversion");
     require_status(terra_append_imagery_surface(context, session, &surface), TERRA_STATUS_OK, "append declared surface");
-    const auto staged_arrays = terra_imagery_input_work_bytes(1U, 0U, many.size(), 0U);
+    // The production quote also funds the registry created at commit. Pending
+    // staging owns only its member/region arrays; reserved credit is not payload.
+    const auto staged_arrays = sizeof(terra::frame::imagery_surface) +
+        many.size() * sizeof(terra::frame::imagery_region);
     require(terra_imagery_input_payload_bytes(context) == prior_input + staged_arrays,
         "staged arrays did not retain old/new ownership");
     require_status(terra_commit_imagery_input(context, session, 1U), TERRA_STATUS_INVALID_STATE, "reject incomplete stage");
@@ -417,7 +421,7 @@ void verify_imagery_readback(terra_context* context) {
         TERRA_STATUS_INVALID_ARGUMENT, "retention credit cannot produce new payload");
     require_status(terra_append_retained_imagery_surface(context, session, surface.draw_index, 91U),
         TERRA_STATUS_OK, "rebind immutable measurement to a new draw position");
-    require(terra_imagery_input_payload_bytes(context) == retained_bytes + member_quote,
+    require(terra_imagery_input_payload_bytes(context) == retained_bytes + sizeof(terra::frame::imagery_surface),
         "retention copied or double-counted numeric input");
     if (cancel) {
       require_status(terra_cancel_imagery_input(context, session), TERRA_STATUS_OK, "cancel input retention");
