@@ -7,7 +7,7 @@ const {MeasurementRows} = require('../../sdk/js/terrain/measurement_rows')
 const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
 const {PartitionPublication} = require('./partition_publication')
 const {imageryDrawWork} = require('./imagery_draws')
-const {completeWorldInputs,captureWorldView} = require('./world_display_inputs')
+const {terrainSourceDraws,completeWorldInputs,captureWorldView} = require('./world_display_inputs')
 const {coarseningCutRows} = require('./world_coarsening_cut')
 
 const tileCopy=t=>t&&({level:t.level,matrix:t.matrix,row:t.row,column:t.column})
@@ -91,17 +91,29 @@ class WorldDisplayPlan {
     if(!record){this.pending.add(draws);this.renderer.requestResources()}
     return record
   }
+  sourceDraws(draws) {
+    // The visible imagery list can change before a bounded job finishes. Its
+    // immutable terrain cut supplies identity and the complete coverage scope.
+    const r=this.renderer
+    if(draws===r.renderDraws)return terrainSourceDraws(r.current,r.options.textureDescriptor)
+    if(r.displaySurface&&draws===r.displaySurface.renderDraws)return terrainSourceDraws(r.displaySurface.current,r.options.textureDescriptor)
+    if(r.preparedSurfaceSource===r.current&&r.preparedSurface&&draws===r.preparedSurface.renderDraws)
+      return terrainSourceDraws(r.preparedSurface.current,r.options.textureDescriptor)
+    throw new Error('World display source is not registered')
+  }
   collect() {
     const r=this.renderer,used=new Set([r.renderDraws,
       r.displaySurface&&r.displaySurface.renderDraws,
       r.preparedSurfaceSource===r.current&&r.preparedSurface&&r.preparedSurface.renderDraws].filter(Boolean))
     for(const draws of this.pending)if(used.has(draws)) {
-      let record=this.records.find(value=>sameSources(value.draws,draws))
+      const sourceDraws=this.sourceDraws(draws)
+      let record=this.records.find(value=>sameSources(value.sourceDraws,sourceDraws))
       if(record){
         if(!sameInputs(record.draws,draws))++record.goalRevision
+        record.sourceDraws=sourceDraws
         record.aliases.add(draws);++this.stats.reused
       }
-      else this.records.push({draws,goalRevision:0,aliases:new Set([draws]),cuts:new Map(),coarseCuts:new Map(),
+      else this.records.push({draws,sourceDraws,goalRevision:0,aliases:new Set([draws]),cuts:new Map(),coarseCuts:new Map(),
         generation:r.partitionGeneration,source:r.textures.generation})
     }
     this.pending.clear()
@@ -124,7 +136,8 @@ class WorldDisplayPlan {
     if(record.refusedAt===r.resourceLedger.availabilityRevision+':'+stamp)return false
     const credit=r.resourceLedger.reserve('display-cut-work',1024)
     if(!credit){record.refusedAt=r.resourceLedger.availabilityRevision+':'+stamp;++this.stats.refused;return false}
-    const job={record,draws:record.draws,credit,used:1024,releases:[],stamp,camera:r.cameraVersion,source:r.textures.generation,
+    const job={record,draws:record.draws,sourceDraws:record.sourceDraws,
+      credit,used:1024,releases:[],stamp,camera:r.cameraVersion,source:r.textures.generation,
       meshPlan:this.meshPlanFor(record)}
     const account=bytes=>{
       job.used+=bytes
@@ -138,8 +151,8 @@ class WorldDisplayPlan {
   }
   *build(job,account) {
     const r=this.renderer
-    const view=yield* captureWorldView(r,job.draws,account,job.releases)
-    const inputs=yield* completeWorldInputs(job.draws,account)
+    const view=yield* captureWorldView(r,job.sourceDraws,account,job.releases)
+    const inputs=yield* completeWorldInputs(job.draws,job.sourceDraws,account)
     const presentation=new ImageryPresentation(r.presentation.duration)
     presentation.cells=view.presentation.cells
     yield* presentation.beginFrameWork(0,account)
@@ -164,8 +177,9 @@ class WorldDisplayPlan {
       draw.imageryPublicationState=publication.states.get(draw.imageryGroup)
     }
     const sources=new Map()
-    for(const draw of job.draws) {
+    for(const draw of job.sourceDraws) {
       yield
+      if(draw.flags&1)continue
       if(!sources.has(draw.geometryKey))sources.set(draw.geometryKey,new Set())
       sources.get(draw.geometryKey).add(sourceKey(draw))
     }

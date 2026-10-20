@@ -5,6 +5,7 @@ import hashlib
 import html
 from html.parser import HTMLParser
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -104,6 +105,54 @@ pre{margin-top:20px;padding:16px;border-top:1px solid #35404a;color:#bac6d0;whit
     )
 
 
+def validate_canvas_presentation(item):
+    presentation = item.get("canvasPresentation", {})
+    phases = presentation.get("phases", [])
+    if (presentation.get("schema") != "terra.canvas-presentation.v1"
+            or [phase.get("phase") for phase in phases] != ["preparation", "motion", "settlement", "complete"]):
+        raise SystemExit("Navigation canvas presentation phases are missing or incomplete")
+    viewport = item.get("viewport", {})
+    sizes = {"cssWidth": "cssWidth", "cssHeight": "cssHeight", "bufferWidth": "physicalWidth",
+             "bufferHeight": "physicalHeight", "devicePixelRatio": "devicePixelRatio"}
+    finite = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    for phase in phases:
+        if (phase.get("connected") is not True or phase.get("sampledUnobscured") is not True
+                or phase.get("documentVisibility") != "visible"):
+            raise SystemExit("Navigation canvas was detached, hidden or obscured")
+        if any(not finite(phase.get(key)) or not finite(viewport.get(source))
+               or phase[key] <= 0 or abs(phase[key] - viewport[source]) >= 0.01 for key, source in sizes.items()):
+            raise SystemExit("Navigation canvas presentation differs from the SDK viewport")
+        if (any(not finite(phase.get(key)) for key in ("left", "top", "windowWidth", "windowHeight", "displayDevicePixelRatio"))
+                or phase["left"] < 0 or phase["top"] < 0 or phase["displayDevicePixelRatio"] <= 0
+                or phase["left"] + phase["cssWidth"] > phase["windowWidth"]
+                or phase["top"] + phase["cssHeight"] > phase["windowHeight"]):
+            raise SystemExit("Navigation canvas was outside the presented viewport")
+
+
+def validate_memory_replay(replay):
+    samples = replay.get("samples", [])
+    if replay.get("warmupLaps") != 1 or replay.get("viewsPerLap") != 8 or len(samples) != 24:
+        raise SystemExit("Memory replay requires one fixed warmup and two measured eight-view laps")
+    for index, sample in enumerate(samples):
+        if (sample.get("lap") != index // 8 or sample.get("view") != index % 8
+                or sample.get("warmup") is not (index < 8)):
+            raise SystemExit("Memory replay sample sequence differs")
+        memory = sample.get("memoryBytes")
+        if (not isinstance(memory, int) or isinstance(memory, bool) or memory <= 0
+                or not isinstance(sample.get("meshIdentity"), str) or not sample["meshIdentity"]):
+            raise SystemExit("Memory replay allocation or immutable mesh identity is missing")
+        work = sample.get("work", {})
+        if (work.get("worldPreparing") is not False or work.get("pendingRender") is not False
+                or any(type(work.get(key)) is not int or work[key] != 0 for key in
+                       ("worldMaintenance", "pendingWork", "pendingAnimations", "pendingInputs", "nativeRequests"))):
+            raise SystemExit("Memory replay sampled before available-cut background work drained")
+    first, second = samples[8:16], samples[16:24]
+    if any(a["meshIdentity"] != b["meshIdentity"] for a, b in zip(first, second)):
+        raise SystemExit("Memory replay measured different immutable mesh sets")
+    if max(sample["memoryBytes"] for sample in second) > max(sample["memoryBytes"] for sample in first):
+        raise SystemExit("Memory replay Wasm allocation did not reach a plateau")
+
+
 def validate_network_navigation(network, execution, faults):
     if network.get("schema") != "terra.network-navigation.v1" or not network.get("passed"):
         raise SystemExit("Network navigation evidence is missing or failed")
@@ -111,6 +160,7 @@ def validate_network_navigation(network, execution, faults):
     if [item.get("scenario") for item in scenarios] != ["flight", "oblique", "roam"]:
         raise SystemExit("Network navigation scenario set is incomplete")
     for item in scenarios:
+        validate_canvas_presentation(item)
         settlement = item.get("settlement", {})
         quality = settlement.get("final", {}).get("quality", {})
         outcome = item.get("networkOutcome")
@@ -166,6 +216,13 @@ def main():
     ):
         raise SystemExit("Web SDK report contains a failed or empty check set")
 
+    validate_memory_replay(report.get("memoryReplay", {}))
+
+    navigation = report.get("navigationScenarios", [])
+    if [item.get("scenario") for item in navigation] != ["flight", "oblique", "roam"]:
+        raise SystemExit("Presented navigation scenario set is incomplete")
+    for item in navigation:
+        validate_canvas_presentation(item)
     validate_network_navigation(report.get("networkNavigation", {}), "worker", True)
     validate_network_navigation(report.get("localNavigation", {}), "direct", True)
     validate_network_navigation(report.get("localNavigationNoFaults", {}), "direct", False)

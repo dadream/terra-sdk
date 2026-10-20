@@ -1063,14 +1063,26 @@ async function testPanPartitionCoverage() {
       cancelledAsCoarsening = cancelledAsCoarsening || coarsening
       return sync.call(this, wanted, retained, coarsening)
     }
-    renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
-      planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}, [])
-    renderer.render()
-    assert.notStrictEqual(renderer.plannedCameraVersion, renderer.cameraVersion)
-    assert.strictEqual(renderer.capacityHandover.size, 0, 'Pan kept the previous camera capacity bridge')
-    assert(!cancelledAsCoarsening, 'Pan inherited obsolete zoom cancellation')
-    assert(fine.every(key => renderer.presentedTextures.has(key)))
-    assert(renderer.stats().quality.geometryCoverageSubmitted > 0)
+    const advance = renderer.worldDisplay.advance
+    let prepare = false
+    renderer.worldDisplay.advance = function () {if (prepare) return advance.call(this)}
+    try {
+      renderer.setImageryPlan(1, {draws, levels: new Set(), quality: {
+        planningComplete: false, cameraCurrent: false, coarsening: true, targetPixelError: 1.25}}, [])
+      renderer.render()
+      assert.notStrictEqual(renderer.plannedCameraVersion, renderer.cameraVersion)
+      assert(!cancelledAsCoarsening, 'Pan inherited obsolete zoom cancellation')
+      assert(fine.every(key => renderer.presentedTextures.has(key)), 'Pending pan preparation discarded fine coverage')
+      assert(renderer.stats().quality.geometryCoverageSubmitted > 0)
+      // The old numeric handover is replaced with the new prepared world cut,
+      // not according to whether that work happened to fit in one 4ms slice.
+      prepare = true
+      await preparedDraws(renderer)
+      renderer.render()
+      assert.strictEqual(renderer.capacityHandover.size, 0, 'Prepared pan kept the previous camera capacity bridge')
+      assert(!cancelledAsCoarsening, 'Prepared pan inherited obsolete zoom cancellation')
+      assert(fine.every(key => renderer.presentedTextures.has(key)))
+    } finally {renderer.worldDisplay.advance = advance}
   } finally { renderer.destroy() }
   function keyOf(tile) { return `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}` }
 }
@@ -2468,6 +2480,7 @@ async function testDependentMeshReclamation() {
 
 async function main() {
   await require('./world_display_contract')(RawRenderer)
+  await require('./world_source_continuity_contract')(RawRenderer)
   await require('./camera_surface_witness_contract')(RawRenderer)
   await require('./world_group_progress_contract')(RawRenderer)
   await require('./world_goal_continuity_contract')(RawRenderer)
@@ -3105,7 +3118,8 @@ async function main() {
   const replacement = Object.assign({}, presentationDraw, { key: Object.assign({}, presentationDraw.key, { k: 999 }) })
   publishFrame(presentationRenderer, rotatedFrame, [replacement], qualityPositions, qualityUv, presentationIndices)
   presentationRenderer.current.imageryPlan = { draws: constrained.draws.map(item =>
-    Object.assign({}, item, { geometryKey: replacement.geometryKey, resourceId: replacement.resourceId, key: replacement.key })),
+    Object.assign({}, item, {geometryKey:replacement.geometryKey, resourceId:replacement.resourceId,
+      textureResourceId:replacement.textureResourceId, key:replacement.key})),
   levels: new Set(), quality: constrained.quality }
   presentationRenderer.rebuildImageryDraws()
   presentationRenderer.processUploads(Infinity)

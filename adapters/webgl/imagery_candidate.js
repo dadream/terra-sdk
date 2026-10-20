@@ -68,7 +68,8 @@ function* imageryCandidateWork(renderer, children, options = {}) {
   const presentation = new ImageryPresentation(renderer.presentation.duration)
   presentation.cells = renderer.presentation.cells
   yield* presentation.beginFrameWork(0, reserve)
-  const inputs = yield* completeWorldInputs(options.draws || renderer.renderDraws,reserve)
+  const sourceDraws = options.draws || renderer.renderDraws
+  const inputs = yield* completeWorldInputs(sourceDraws,sourceDraws,reserve)
   const members = yield* imageryMembersWork(inputs, children, reserve)
   const production = Object.create(renderer)
   production.plannedCameraVersion = -1

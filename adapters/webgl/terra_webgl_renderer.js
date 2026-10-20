@@ -6,6 +6,7 @@ const {IndexBuffer} = require('./index_buffer')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/resource_ledger')
 const {WorldDisplayPlan} = require('./world_display_plan')
+const {terrainSourceDraws} = require('./world_display_inputs')
 const {PartitionGroups} = require('./partition_groups')
 const {MeshOutputPlan} = require('./mesh_output_plan')
 const {GeometryCache, geometryRequests} = require('./geometry_cache')
@@ -922,18 +923,7 @@ class TerraWebGlRenderer {
     // Keep that complete snapshot until preparePartitions replaces it. Clearing
     // it here makes promotion/pin reconciliation cancel still-needed UV work
     // before the next presentation has even computed its dependency graph.
-    const descriptor = this.options.textureDescriptor
-    const matrixLevelOffset = Number.isInteger(
-      descriptor && descriptor.matrix_level_offset)
-      ? descriptor.matrix_level_offset : 0
-    const sourceDraws = this.current.draws.map((draw) => {
-      if (!draw.texture) return draw
-      const matrix = draw.texture.level + matrixLevelOffset
-      if (draw.texture.matrix === matrix) return draw
-      return Object.assign({}, draw, {
-        texture: Object.assign({}, draw.texture, { matrix })
-      })
-    })
+    const sourceDraws = terrainSourceDraws(this.current,this.options.textureDescriptor)
     this.geometryCoverageDraws = sourceDraws.filter((draw) =>
       (draw.flags & DRAW_FLAG_COVERAGE) !== 0)
       .map((draw) => Object.assign({}, draw, {

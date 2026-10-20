@@ -55,13 +55,14 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
   const blob=await new Promise(resolve=>tile.toBlob(resolve,'image/png'))
   if(!blob) throw new Error('PNG fixture encoding failed')
   const bytes=new Uint8Array(await blob.arrayBuffer());report.imageBytes=bytes.length
-  let viewer
+  let viewer, presentation
   const waitFor=async(predicate,label)=>{
     const deadline=performance.now()+5000
     while(performance.now()<deadline){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,20))}
     throw new Error(label)
   }
   try {
+    presentation = window.TerraCanvasPresentation.mount(canvas, {width:640,height:360,devicePixelRatio:1})
     viewer=await sdk.viewer.TerraViewer.create({mode:'globe',canvas,
       dataset:Object.assign({},manifest,{dataset_id:'globe-network-snapshot'}),
       serviceOrigin:'https://terrain.example',terraModule:wasm.module,
@@ -90,15 +91,20 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
     viewer.imagery.setSource(source('network-a'))
     for(const name of window.TerraNavigationScenarios.names) {
       let result
-      try { result=await window.TerraNavigationScenarios.run(viewer,name,{durationMs:3000}) }
+      const presentedPhases = []
+      try { result=await window.TerraNavigationScenarios.run(viewer,name,{durationMs:3000,
+        onPhase:phase=>presentedPhases.push({phase,...presentation.inspect()})}) }
       catch(error) {
         if (!error.report || outcome(error.report)!=='capacity-limited') throw error
         result=error.report
       }
       result.networkOutcome=outcome(result)
+      result.canvasPresentation={schema:'terra.canvas-presentation.v1',phases:presentedPhases}
       result.comparison.environment=faults ? 'offline keyed faults; streamed synthetic PNG' :
         'offline keyed terrain; streamed synthetic PNG without injected faults'
       report.scenarios.push(result)
+      check('network_'+name+'_canvas_presented',presentedPhases.length===4,
+        JSON.stringify(result.canvasPresentation))
       check('network_'+name+'_coverage',!result.blankSamples&&!result.missingSamples,
         JSON.stringify({blank:result.blankSamples,missing:result.missingSamples,samples:result.samples.length}))
       check('network_'+name+'_progress',result.terrainMeshChangeCount>0,
@@ -166,10 +172,16 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
     report.state=viewer&&viewer.getState();error.networkReport=report
     throw error
   } finally {
-    if(viewer)viewer.destroy()
-    network.close()
+    const cleanupErrors = []
+    for (const close of [() => {if(viewer)viewer.destroy()}, () => network.close(),
+      () => {if(presentation)presentation.release()}, () => canvas.remove(), () => tile.remove()]) {
+      try {close()} catch (error) {cleanupErrors.push(error)}
+    }
     report.finalTraffic=network.snapshot();report.terrain=terrain.stats()
-    canvas.remove();tile.remove()
+    if (cleanupErrors.length) {
+      report.passed=false;report.cleanupErrors=cleanupErrors.map(error=>error.message)
+      if (!report.error) {cleanupErrors[0].networkReport=report;throw cleanupErrors[0]}
+    }
   }
 }
 return {verify,outcome}

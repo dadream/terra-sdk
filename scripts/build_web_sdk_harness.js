@@ -60,6 +60,8 @@ const copies = [
   ['tests/web_sdk/navigation_terrain.js', 'navigation_terrain.js'],
   ['tests/web_sdk/network_replay.js', 'network_replay.js'],
   ['tests/web_sdk/network_navigation.js', 'network_navigation.js'],
+  ['tests/web_sdk/canvas_presentation.js', 'canvas_presentation.js'],
+  ['tests/web_sdk/canvas_presentation_contract.js', 'canvas_presentation_contract.js'],
   ['testdata/miniprogram/navigation_terrain/terrain-records.json',
     'fixtures/navigation-terrain.json'],
   ['testdata/miniprogram/navigation_terrain/terrain-records.bin',

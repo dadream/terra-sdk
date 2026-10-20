@@ -1,0 +1,52 @@
+from copy import deepcopy
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from check_web_sdk_evidence import validate_memory_replay
+
+
+work = {"worldPreparing": False, "worldMaintenance": 0, "pendingWork": 0,
+        "pendingRender": False, "pendingAnimations": 0, "pendingInputs": 0, "nativeRequests": 0}
+replay = {"warmupLaps": 1, "viewsPerLap": 8, "samples": [
+    {"lap": index // 8, "view": index % 8, "warmup": index < 8,
+     "memoryBytes": 24 * 1024 * 1024, "meshIdentity": str(index % 8), "work": dict(work)}
+    for index in range(24)]}
+validate_memory_replay(replay)
+
+
+def rejected(value):
+    try:
+        validate_memory_replay(value)
+    except SystemExit:
+        return
+    raise AssertionError("Invalid memory replay was accepted")
+
+
+rejected({})
+for key in work:
+    invalid = deepcopy(replay)
+    invalid["samples"][12]["work"][key] = True if type(work[key]) is bool else 1
+    rejected(invalid)
+    del invalid["samples"][12]["work"][key]
+    rejected(invalid)
+for key, value in [("lap", 3), ("view", 9), ("warmup", True), ("memoryBytes", None),
+                   ("memoryBytes", 0), ("memoryBytes", float("inf")), ("meshIdentity", None)]:
+    invalid = deepcopy(replay)
+    invalid["samples"][12][key] = value
+    rejected(invalid)
+for count in [16, 23, 25]:
+    invalid = deepcopy(replay)
+    invalid["samples"] = (invalid["samples"] * 2)[:count]
+    rejected(invalid)
+invalid = deepcopy(replay)
+invalid["samples"][23]["memoryBytes"] += 65536
+rejected(invalid)
+invalid = deepcopy(replay)
+invalid["samples"][23]["meshIdentity"] = "different"
+rejected(invalid)
+for key, value in [("warmupLaps", 2), ("viewsPerLap", 9)]:
+    invalid = deepcopy(replay)
+    invalid[key] = value
+    rejected(invalid)
+print("Memory evidence rejects busy/missing work, altered laps, different meshes and any second-lap Wasm growth")

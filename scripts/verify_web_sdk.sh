@@ -13,6 +13,8 @@ SERVER_PID=
 BROWSER_PROFILE=
 
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/readback_test.js"
+python3 "${ROOT_DIR}/tests/web_sdk/canvas_presentation_evidence_test.py"
+python3 "${ROOT_DIR}/tests/web_sdk/memory_replay_evidence_test.py"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/cdp_connection_test.js"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/navigation_terrain_test.js"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/network_replay_test.js"

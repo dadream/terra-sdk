@@ -3,20 +3,45 @@ const {parentTextureTile,textureCellTransform,textureTileContains} = require('..
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {MeasurementLoans} = require('../../sdk/js/terrain/measurement_rows')
 
+// The terrain cut owns this normalized description. Camera/imagery goals do
+// not change it; a different cut or source matrix offset creates a new one.
+function terrainSourceDraws(surface, descriptor) {
+  const offset=Number.isInteger(descriptor&&descriptor.matrix_level_offset)?descriptor.matrix_level_offset:0
+  const previous=surface.imagerySourceState
+  if(previous&&previous.draws===surface.draws&&previous.offset===offset)return previous.value
+  const value=surface.draws.map(draw=>{
+    if(!draw.texture||draw.texture.matrix===draw.texture.level+offset)return draw
+    return Object.assign({},draw,{texture:Object.assign({},draw.texture,{matrix:draw.texture.level+offset})})
+  })
+  surface.imagerySourceState={draws:surface.draws,offset,value}
+  return value
+}
+
 // A visible demand cut is not a world footprint. Keep its detailed goals and
 // add one ready-ancestor footprint for the rest of each immutable source mesh.
-function* completeWorldInputs(draws, reserve = () => {}) {
+// Source meshes come from the fixed terrain cut, including meshes omitted by
+// this view's imagery list. An image-group quote can supply its own fixed scope.
+function* completeWorldInputs(draws, sourceDraws, reserve = () => {}) {
   const result=[],sources=new Set(),covered=new Set()
   const sourceId=draw=>draw.geometryKey+':'+key(draw.sourceTexture||draw.texture)+':'+(draw.textureResourceId||0)
+  const scope=new Set()
+  for(const draw of sourceDraws) {
+    yield
+    if(draw.flags&1)continue
+    const id=sourceId(draw)
+    if(!scope.has(id)){reserve(64+id.length*2);scope.add(id)}
+  }
   for(const draw of draws) {
+    if(!scope.has(sourceId(draw)))continue
     yield;reserve(8);result.push(draw)
     if(textureTileContains(draw.texture,draw.sourceTexture||draw.texture)) {
       const id=sourceId(draw)
       if(!covered.has(id)){reserve(64+id.length*2);covered.add(id)}
     }
   }
-  for(const draw of draws) {
+  for(const draw of sourceDraws) {
     yield
+    if(draw.flags&1)continue
     const source=draw.sourceTexture||draw.texture
     const id=draw.geometryKey+':'+key(source)+':'+(draw.textureResourceId||0)
     if(sources.has(id)||covered.has(id))continue
@@ -113,4 +138,4 @@ function* captureWorldView(renderer, draws, reserve, cleanup) {
   return snapshot
 }
 
-module.exports={completeWorldInputs,captureWorldView}
+module.exports={terrainSourceDraws,completeWorldInputs,captureWorldView}

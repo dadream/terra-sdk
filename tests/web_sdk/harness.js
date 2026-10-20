@@ -332,11 +332,16 @@
       if (options && options.requireStableAvailableTerrain) {
         // This memory fixture deliberately holds new terrain I/O unresolved.
         // Wait for the complete available cut, not those frozen requests; do
-        // not sample halfway through a native update or a GPU retirement.
+        // not sample halfway through native/GPU work or a world preparation
+        // that still borrows those inputs. Rendering a cut is not quiescence.
         if (!terrainFrozen) throw new Error('Available-cut replay requires frozen terrain input')
         const resources=state.resources, partitions=renderer.transition.partitions
+        const clock=state.performance.frameCoordinator
         const busy=runtime.refreshPending || runtime.terrainRefreshTimer!==null || runtime.cameraRefreshTimer!==null ||
           runtime.imageryRefreshing || runtime.imageryRefreshPending || runtime.abi.pending.size ||
+          renderer.transition.worldDisplay.preparing ||
+          runtime.renderer.worldDisplay.records.some(record=>record.maintenance) ||
+          clock.pendingWork || clock.pendingRender || clock.pendingAnimations || clock.pendingInputs ||
           !resources || resources.pendingPriorityUpdateCount || resources.pendingMeshGroups ||
           renderer.quality.visibilityProofsPending || renderer.quality.transitioningCells ||
           renderer.transition.gpuSubmission.pending || partitions.queuedCells || partitions.activeMs || partitions.uploading ||
@@ -1251,6 +1256,8 @@
     check('webassembly_available', typeof WebAssembly === 'object',
       'WebAssembly global is available')
     installBrowserCanvasAdapter()
+    const presentationContract = window.verifyCanvasPresentation()
+    check('canvas_presentation_contract', presentationContract.restored, JSON.stringify(presentationContract))
     const wasm = await instantiateWasm()
     if(['#network','#network-local','#network-local-normal'].includes(location.hash)) {
       const [index,data]=await Promise.all([fetch('fixtures/navigation-terrain.json'),fetch('fixtures/navigation-terrain.bin')])
@@ -1505,8 +1512,20 @@
         'Repeated zoom and heading changes retain complete displayed coverage')
       memoryReplay.samples.push({lap: Math.floor(cycle / viewsPerLap), view: cycle % viewsPerLap,
         warmup, memoryBytes: settled.performance.wasmMemoryBytes,
+        work: {worldPreparing: settled.renderer.transition.worldDisplay.preparing,
+          worldMaintenance: runtime.renderer.worldDisplay.records.filter(record=>record.maintenance).length,
+          pendingWork: settled.performance.frameCoordinator.pendingWork,
+          pendingRender: settled.performance.frameCoordinator.pendingRender,
+          pendingAnimations: settled.performance.frameCoordinator.pendingAnimations,
+          pendingInputs: settled.performance.frameCoordinator.pendingInputs,
+          nativeRequests: runtime.abi.pending.size},
         meshIdentity: runtime.meshFrames.presented.meshIdentity})
     }
+    check('replay_quiescent_sampling', memoryReplay.samples.every(sample=>
+      sample.work.worldPreparing===false && sample.work.worldMaintenance===0 &&
+      sample.work.pendingWork===0 && sample.work.pendingRender===false &&
+      sample.work.pendingAnimations===0 && sample.work.pendingInputs===0 && sample.work.nativeRequests===0),
+    'Available-cut memory samples have no world preparation, native calls or queued display/background work')
     const measured = memoryReplay.samples.filter(sample => !sample.warmup)
     const firstLap = measured.slice(0, viewsPerLap), secondLap = measured.slice(viewsPerLap)
     check('replay_workset_repeatable', firstLap.every((sample, index) =>
@@ -1774,10 +1793,13 @@
     // invoke renderer.render() or rewrite internal planner state in these cases.
     let navigationError = null
     for (const name of window.TerraNavigationScenarios.names) {
+      const presentation = window.TerraCanvasPresentation.mount(canvas, {width:640,height:360,devicePixelRatio:1})
       try {
         let evidence
+        const presentedPhases = []
         try {
-          evidence = await window.TerraNavigationScenarios.run(viewer, name, { durationMs: 1800 })
+          evidence = await window.TerraNavigationScenarios.run(viewer, name, {durationMs:1800,
+            onPhase:phase=>presentedPhases.push({phase,...presentation.inspect()})})
         } finally {
           // Even a seemingly successful coarse fallback cannot validate a
           // trajectory if an ancestor or detail was absent from this snapshot.
@@ -1786,6 +1808,8 @@
             JSON.stringify(stats))
         }
         navigationScenarios.push(evidence)
+        evidence.canvasPresentation={schema:'terra.canvas-presentation.v1',phases:presentedPhases}
+        check(`navigation_${name}_canvas_presented`,presentedPhases.length===4,JSON.stringify(evidence.canvasPresentation))
         evidence.comparison.environment = 'offline-keyed-terrain; synthetic-geographic-imagery'
         check(`navigation_${name}_frames`, evidence.performance.runtime.frameCoordinator.submit.count >= 4,
           JSON.stringify(evidence.performance.runtime.frameCoordinator.frame))
@@ -1827,7 +1851,7 @@
         if (error.report) error.report.comparison.environment = 'offline-keyed-terrain; synthetic-geographic-imagery'
         navigationFailures.push({scenario: name, message: error.message, report: error.report || null})
         checks.push({name: `navigation_${name}_complete`, passed: false, detail: error.message})
-      }
+      } finally {presentation.release()}
     }
     if (navigationError) throw navigationError
     const nearView = viewer.camera.getView()
