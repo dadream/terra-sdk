@@ -370,6 +370,8 @@ class TerraGlobeRuntime {
       cameraPreview: new TimingSeries()
     }
     this.frameClock = new FrameCoordinator({
+      setTask: this.options.setTask,
+      clearTask: this.options.clearTask,
       requestFrame: callback => this.canvas.requestAnimationFrame
         ? this.canvas.requestAnimationFrame(callback)
         : setTimeout(() => callback(monotonicNow()), 16),

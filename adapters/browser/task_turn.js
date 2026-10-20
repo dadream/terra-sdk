@@ -1,24 +1,44 @@
 const {CooperativeTurn} = require('../../sdk/js/runtime/cooperative_turn')
 
-// A browser task gives input/rendering a turn without nested-timer clamping.
-// Each pending turn owns exactly two ports; resume and cancellation close both.
-// Platforms without MessageChannel retain the core's timer implementation.
+function clearTask(task) {
+  if (!task) return
+  task.callback = null
+  if (task.channel) {
+    task.channel.port1.onmessage = null
+    task.channel.port1.close()
+    task.channel.port2.close()
+    task.channel = null
+  }
+  if (task.timer !== null) {clearTimeout(task.timer); task.timer = null}
+}
+
+// Ready continuations use a host task, while actual deadlines retain timers.
+// Every pending task owns its dispatch handles; delivery/cancellation releases
+// them before running user work. A detached callback cannot revive cancelled work.
+function setTask(callback, delay = 0) {
+  const task = {callback, channel:null, timer:null}
+  const resume = () => {
+    const callback = task.callback
+    clearTask(task)
+    if (callback) callback()
+  }
+  if (delay > 0 || typeof MessageChannel !== 'function') task.timer = setTimeout(resume, delay)
+  else {
+    try {
+      task.channel = new MessageChannel()
+      task.channel.port1.onmessage = resume
+      task.channel.port2.postMessage(0)
+    } catch (error) {clearTask(task); throw error}
+  }
+  return task
+}
+
 function createTaskTurn(options = {}) {
   if (typeof MessageChannel !== 'function') return new CooperativeTurn(options)
-  const close = channel => {
-    channel.port1.onmessage = null
-    channel.port1.close()
-    channel.port2.close()
-  }
   return new CooperativeTurn(Object.assign({}, options, {
-    schedule(callback) {
-      const channel = new MessageChannel()
-      channel.port1.onmessage = () => {close(channel); callback()}
-      channel.port2.postMessage(0)
-      return channel
-    },
-    cancel:close
+    schedule:setTask,
+    cancel:clearTask
   }))
 }
 
-module.exports = {createTaskTurn}
+module.exports = {createTaskTurn, setTask, clearTask}

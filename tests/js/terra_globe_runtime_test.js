@@ -274,6 +274,26 @@ async function createRuntime(options) {
   return { runtime, renderer }
 }
 
+function testPlatformBackgroundDispatch() {
+  const jobs = new Map(), calls = []
+  let next = 0
+  const runtime = new runtimeModule.TerraGlobeRuntime({canvas:canvas(),
+    setTask(callback, delay) {const id = ++next; jobs.set(id, {callback, delay}); return id},
+    clearTask(id) {jobs.delete(id)}})
+  try {
+    runtime.frameClock.enqueueWork('platform', () => calls.push('ready'))
+    assert.strictEqual(jobs.size, 1, 'Runtime discarded the platform background dispatcher')
+    const [id, job] = [...jobs][0]
+    jobs.delete(id); job.callback()
+    assert.deepStrictEqual(calls, ['ready'])
+    runtime.frameClock.enqueueWork('delayed', () => {throw Error('Destroyed task ran')}, 16)
+    const pending = [...jobs.values()][0]
+    assert(pending.delay > 0 && pending.delay <= 16)
+    runtime.destroy(); pending.callback()
+    assert.strictEqual(jobs.size, 0, 'Runtime destroy left a platform task alive')
+  } finally {runtime.destroy()}
+}
+
 function testTerrainRequestOrdering() {
   const fine = {
     kind: runtimeModule.REQUEST_DETAIL,
@@ -2359,6 +2379,7 @@ async function testPartialMeshReceiptContinues() {
 }
 
 async function main() {
+  testPlatformBackgroundDispatch()
   await require('./capacity_refusal_contract')()
   await require('./capacity_wake_contract')({createRuntime,FakeAbi,settle})
   await verifyLocalImageryGrants()
