@@ -2,6 +2,7 @@
 // reservation is not resident content and cannot be used for presentation.
 // Cancellation, source replacement and failed allocation release it exactly once.
 const { ResourceLedger } = require('./resource_ledger')
+const {Cleanup} = require('../runtime/cleanup')
 class ResourceCache {
   constructor(options = {}) {
     this.maximumEntries = options.maximumEntries || 0
@@ -136,26 +137,56 @@ class ResourceCache {
     const {wanted, existing, producing} = plan
     const credit = this.ledger.reserve(producerOwner, plan.bytes, plan.victims, plan.keep, funding, refusal)
     if (!credit) return null
-    const held = Array.from(existing.keys(), key => this.retain(key)), pending = new Map()
-    const borrowed = Array.from(producing, ([key, reservation]) => this.borrowReservation(key, reservation))
+    const borrowed = this.borrowBatch(new Map([...existing, ...producing].map(([key, entry]) => [key, entry.byteSize])))
+    if (!borrowed) { credit.release(); return null }
+    const pending = new Map()
     wanted.forEach((size, key) => pending.set(key,
       this.adoptReservation(key, credit.split(size, 'reserved', this.owner), [])))
     let closed = false
     return {
       credit,
-      valid: () => !closed && Array.from(existing).every(([key, entry]) => this.entries.get(key) === entry) &&
-        borrowed.every(borrow => borrow.valid()) &&
+      valid: () => !closed && borrowed.valid() &&
         Array.from(pending.values()).every(reservation => reservation.valid()),
       take: key => { const value = pending.get(key); pending.delete(key); return value },
       release: () => {
         if (closed) return
         closed = true
         pending.forEach(reservation => reservation.cancel()); pending.clear()
-        held.splice(0).forEach(release => release())
-        borrowed.splice(0).forEach(borrow => borrow.release())
+        borrowed.release()
         existing.clear()
       }
     }
+  }
+
+  // Borrow only paid destinations. A producer cancellation, replacement or
+  // changed size invalidates the quote; successful completion transfers the
+  // loan to its resident entry. No allocation or second producer is started.
+  borrowBatch(requests) {
+    const existing = new Map(), producing = [], releases = [], pendingKeys = new Set()
+    let closed = false, transferred = false
+    const release = () => {
+      if (closed) return
+      closed = true
+      const cleanup = new Cleanup()
+      for (const close of releases.splice(0)) cleanup.run(close)
+      existing.clear(); producing.length = 0; pendingKeys.clear()
+      cleanup.finish()
+    }
+    try {
+      for (const [key, bytes] of requests) {
+        const entry = this.entries.get(key), pending = this.reservations.get(key)
+        if (entry && entry.byteSize === bytes) {
+          existing.set(key, entry); releases.push(this.retain(key))
+        } else if (!entry && pending && pending.byteSize === bytes) {
+          const loan = this.borrowReservation(key, pending)
+          producing.push(loan); releases.push(() => loan.release()); pendingKeys.add(key)
+        } else return null
+      }
+      transferred = true
+      return {pendingKeys, valid: () => !closed &&
+        Array.from(existing).every(([key, entry]) => this.entries.get(key) === entry) &&
+        producing.every(loan => loan.valid()), release}
+    } finally { if (!transferred) release() }
   }
 
   borrowReservation(key, reservation) {

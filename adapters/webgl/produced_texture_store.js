@@ -444,6 +444,7 @@ class ProducedTextureStore extends TextureStore {
     this.preparationWaiting.clear()
     this.requestGroups.clear()
     const wanted = new Set(this.currentRoots.keys())
+    for (const demand of this.candidateDemands) for (const key of demand.pendingKeys) wanted.add(key)
     // Roots keep scheduling priority without reserving all of their future
     // production. Eligibility is metadata; reserveRequest owns actual admission.
     this.currentRoots.forEach((tile, key) => {

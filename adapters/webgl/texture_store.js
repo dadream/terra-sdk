@@ -9,6 +9,7 @@ const {
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const {ResourceShare} = require('../../sdk/js/resources/resource_share')
 const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
+const {Cleanup} = require('../../sdk/js/runtime/cleanup')
 const { availableImageryCut } = require('../../sdk/js/imagery/imagery_availability')
 const {ImageryResolution} = require('../../sdk/js/imagery/imagery_resolution')
 const { ImageryPyramid } = require('../../sdk/js/imagery/terra_imagery_pyramid')
@@ -270,19 +271,30 @@ class TextureStore {
     const demand = this.resourceDemand(tiles), refusal = {}
     const targets = demand.targets, continuationBytes = demand.requiredBytes
     const workspace = new ResourceWorkspace('imagery-candidate')
+    const requests = new Map()
+    for (const id of targets) {
+      const paid = this.cache.entries.get(id) || this.cache.reservations.get(id)
+      if (paid) requests.set(id, paid.byteSize)
+    }
+    const images = this.cache.borrowBatch(requests)
+    invariant(images, 'Candidate image quote lost its paid destinations')
     const reserve = funding => this.cache.ledger.reserve(workspace.owner, continuationBytes, [], demand.keep, funding, refusal)
-    const credit = this.resourceShare ? this.resourceShare.fund(reserve) : reserve([])
-    if (!credit) return {shortfallBytes: refusal.shortfallBytes || 0}
+    let credit
+    try { credit = this.resourceShare ? this.resourceShare.fund(reserve) : reserve([]) }
+    catch (error) { images.release(); throw error }
+    if (!credit) { images.release(); return {shortfallBytes: refusal.shortfallBytes || 0} }
     workspace.accept(credit)
     const generation = this.generation
     let closed = false, accepted = false
-    const transaction = {targets, targetBytes:demand.targetBytes, continuationBytes,
+    const transaction = {targets, pendingKeys: images.pendingKeys, targetBytes:demand.targetBytes, continuationBytes,
       get bytes() { return workspace.bytes },
-      valid: () => (!closed || accepted) && generation === this.generation,
+      valid: () => (accepted || !closed && images.valid()) && generation === this.generation,
       quote: () => accepted && generation === this.generation ? this.resourceDemand(tiles) : null,
       release: () => {
         if (closed) return
-        closed = true; this.candidateDemands.delete(transaction); workspace.retire()
+        closed = true; this.candidateDemands.delete(transaction)
+        const cleanup = new Cleanup()
+        cleanup.run(images.release); cleanup.run(() => workspace.retire()); cleanup.finish()
       },
       accept: () => {
         invariant(transaction.valid(), 'Candidate imagery demand was invalidated')
@@ -292,6 +304,7 @@ class TextureStore {
         this.forecastTargets = tiles
         this.protectDemand(targets)
         accepted = closed = true; this.candidateDemands.delete(transaction)
+        images.release()
         ++this.demandGrants
         this.demandHighWaterBytes = Math.max(this.demandHighWaterBytes, workspace.bytes)
       }}
@@ -730,6 +743,7 @@ class TextureStore {
 
   wantedKeys(now) {
     const wanted = new Set(this.desired.keys())
+    for (const demand of this.candidateDemands) for (const key of demand.pendingKeys) wanted.add(key)
     this.retainedUntil.forEach((expiresAt, key) => {
       if (expiresAt > now) {
         wanted.add(key)
@@ -742,6 +756,7 @@ class TextureStore {
 
   isWanted(key) {
     return this.desired.has(key) ||
+      Array.from(this.candidateDemands).some(demand => demand.pendingKeys.has(key)) ||
       (this.retainedUntil.get(key) || 0) > Date.now()
   }
 

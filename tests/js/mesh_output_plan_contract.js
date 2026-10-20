@@ -10,6 +10,7 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
   await require('./geometry_handoff_capacity_contract')(Renderer, canvas)
   await require('./mesh_preparation_credit_contract')(Renderer, canvas)
   await require('./mesh_admission_credit_contract')(Renderer, canvas)
+  await require('./candidate_image_ownership_contract')(Renderer, canvas)
   await require('./candidate_stage_peak_contract')(Renderer, canvas)
   const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), prices = []
   const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',

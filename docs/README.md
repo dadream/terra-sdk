@@ -24,6 +24,8 @@
   P0–P4 acceptance; the original lightweight V1 plan is retained as history.
 - `SDK_MEASUREMENT_PIPELINE.md`: measured terrain/imagery preparation waits,
   Native and host summary costs, and local joint admission work still required.
+- `SDK_CANDIDATE_IMAGE_OWNERSHIP.md`: paid cached/in-flight image loans across
+  UV pricing, request cancellation, exact-budget admission and retirement.
 - `SDK_TEARDOWN_OWNERSHIP.md`: exception-safe disposal, independent ABI buffers,
   uncertain native receipts and Worker termination before producer refunds.
 - `SDK_FUSED_MEASUREMENT_PLAN.md`: fixed-work evidence and the native measurement,
