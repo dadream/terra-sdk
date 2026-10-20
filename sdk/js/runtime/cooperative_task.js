@@ -5,18 +5,20 @@
 // receipt; another iterator step in this same turn cannot satisfy it.
 const TASK_WAIT = Symbol('task dependency')
 const {Cleanup,cleanupAfterError}=require('./cleanup')
+const {monotonicNow}=require('../diagnostics/timing')
 
 class CooperativeTask {
-  constructor(iterator, maximumSteps = 8) {
+  constructor(iterator, maximumSteps = 8, now = monotonicNow) {
     this.maximumSteps = maximumSteps
+    this.now = now
     this.iterator = iterator
     this.done = false
     this.value = null
   }
 
-  step() {
+  step(deadline = Infinity) {
     if (this.done) return {done: true, value: this.value}
-    const started = Date.now()
+    const until = Math.min(this.now() + 4, deadline)
     try {
       let result, steps = 0
       do {
@@ -24,7 +26,7 @@ class CooperativeTask {
         ++steps
         if (!result.done && result.value === TASK_WAIT)
           return {done: false, value: this.value, waiting: true}
-      } while (!result.done && steps < this.maximumSteps && Date.now() - started < 4)
+      } while (!result.done && steps < this.maximumSteps && this.now() < until)
       if (result.done) {
         this.done = true
         this.value = result.value

@@ -9,6 +9,7 @@ const {PartitionPublication} = require('./partition_publication')
 const {imageryDrawWork} = require('./imagery_draws')
 const {terrainSourceDraws,completeWorldInputs,captureWorldView} = require('./world_display_inputs')
 const {coarseningCutRows} = require('./world_coarsening_cut')
+const {monotonicNow}=require('../../sdk/js/diagnostics/timing')
 
 const tileCopy=t=>t&&({level:t.level,matrix:t.matrix,row:t.row,column:t.column})
 const partReady=(geometry,d)=>!d.imageryClipCell||d.imageryDirectClip||
@@ -65,8 +66,9 @@ function visible(r,draw) {
 // World cuts survive camera frames. CPU topology and UV demand advance only on
 // the resource clock; the display borrows ready cuts and applies a live mask.
 class WorldDisplayPlan {
-  constructor(renderer) {
+  constructor(renderer, now = monotonicNow) {
     this.renderer=renderer;this.records=[];this.entries=new Map();this.pending=new Set()
+    this.now=now;this.workCursor=0
     this.stats={builds:0,slices:0,completed:0,cancelled:0,refused:0,reused:0,sourceFallbacks:0,prepaidInstalls:0}
     this.serial=0;this.publicationRevision=0;this.residentBytes=0
   }
@@ -207,7 +209,10 @@ class WorldDisplayPlan {
       if(!credit.resize(credit.bytes+Math.max(job.used-credit.bytes,Math.min(65536,free))))
         throw Object.assign(new Error('Display cut workspace is not funded'),{status:9})
     }
-    job.task=new CooperativeTask(this.build(job,account),1024)
+    // These checkpoints describe cheap map/cell operations, not terrain
+    // topology changes. Spend the shared host deadline instead of yielding
+    // after an arbitrary count while most of its CPU window is still free.
+    job.task=new CooperativeTask(this.build(job,account),Infinity,this.now)
     this.job=job;++this.stats.builds;return true
   }
   *build(job,account) {
@@ -319,9 +324,10 @@ class WorldDisplayPlan {
     job.used=Math.max(0,job.used-bytes);job.outputs.add(owned)
     return owned
   }
-  advance() {
+  advance(deadline = Infinity) {
     const r=this.renderer
     if(r.mode!=='texture'){if(this.records.length||this.entries.size)this.clear();return}
+    deadline=Math.min(deadline,this.now()+4)
     // Request admission temporarily clears its attempt flags. Sample pressure
     // only on this clock. A fine image upload changes publication readiness,
     // not the funded world topology. Rebuild pressure handoff only when its
@@ -342,55 +348,103 @@ class WorldDisplayPlan {
       const record=this.records.find(value=>value.aliases.has(r.renderDraws)&&needed(value))||this.records.find(needed)
       if(record)this.start(record)
     }
-    const job=this.job
-    if(job)try {
-      ++this.stats.slices
-      const result=job.task.step()
-      if(result.done) {
-        if(this.valid(job.record))this.install(job,result.value)
-        else for(const cut of job.outputs.values())cut.ownership.retire()
-        this.closeJob(false)
-      } else r.requestResources()
-    }catch(error) {
-      const record=job.record
-      this.closeJob(true)
-      if(error.status===9){record.refusedAt=r.resourceLedger.availabilityRevision+':'+this.signature(record);++this.stats.refused}
-      else throw error
-    }
-    for(const record of this.records)if(record.publication) {
-      if(!record.maintenance)record.maintenance=new CooperativeTask(this.maintain(record),256)
-      if(record.maintenance.step().done)record.maintenance=null
-      else r.requestResources()
-    }
+    this.advanceWork(deadline)
     this.syncDemand()
+  }
+  advanceWork(deadline) {
+    const r=this.renderer,work=[]
+    if(this.job)work.push({job:this.job,task:this.job.task})
+    for(const record of this.records)if(record.publication) {
+      const needed=record.uvPending!==0||!record.readinessChecked||
+        [record.publication,record.coarsePublication].some(value=>value&&value.needsAdvance())
+      if(!record.maintenance&&needed)record.maintenance=new CooperativeTask(this.maintain(record),Infinity,this.now)
+      if(record.maintenance)work.push({record,task:record.maintenance})
+    }
+    // The successor and installed publications share one deadline. Rotate
+    // the first opportunity so a continuously changing successor cannot
+    // starve the installed footprint or a newly ready publication group.
+    const first=this.workCursor%Math.max(1,work.length)
+    let advanced=false
+    for(let offset=0;offset<work.length;++offset) {
+      if(advanced&&this.now()>=deadline)break
+      const index=(first+offset)%work.length,item=work[index]
+      if(item.job?this.job!==item.job:item.record.closed||item.record.maintenance!==item.task)continue
+      this.workCursor=index+1;advanced=true
+      // Even when preceding admission consumed the window, one checkpoint
+      // makes progress. The task itself stops at this same deadline.
+      if(item.job)try {
+        const job=item.job
+        ++this.stats.slices
+        const result=item.task.step(deadline)
+        if(result.done) {
+          if(this.valid(job.record))this.install(job,result.value)
+          else for(const cut of job.outputs.values())cut.ownership.retire()
+          this.closeJob(false)
+        }
+      }catch(error) {
+        const record=item.job.record
+        this.closeJob(true)
+        if(error.status===9){record.refusedAt=r.resourceLedger.availabilityRevision+':'+this.signature(record);++this.stats.refused}
+        else throw error
+      }
+      else if(item.task.step(deadline).done)item.record.maintenance=null
+    }
+    if(this.job||this.records.some(record=>record.maintenance))r.requestResources()
   }
   *maintain(record) {
     const r=this.renderer,publications=[record.publication,record.coarsePublication].filter(Boolean)
-    for(const value of publications)
+    const first=!record.readinessChecked
+    for(const value of publications)if(first||value.needsAdvance())
       if(yield* value.advanceWork()){++this.publicationRevision;r.requestRender()}
+    record.readinessChecked=true
+    if(record.uvPending===undefined)
+      record.uvPending=Array.from(record.cuts.values()).filter(cut=>!cut.uvComplete).length
     // Finish the installed complete footprint while its latest-goal successor
     // is being built. Withdrawing this UV continuation can starve every moving
     // camera even though the immutable geometry has not changed.
     for(const [id,cut]of record.cuts) {
+      if(cut.uvComplete)continue
       yield
       const geometry=r.geometry.get(id)
       if(!geometry)continue
-      let cells=[]
+      let cells=[],complete=true
       for(const draw of cut.rows) {
         yield
         if(record.aliases.has(r.renderDraws)&&r.displaySurface&&r.displaySurface.current!==r.current) {
           const bridge=r.presentationBridges.find(tile=>textureTileContains(tile,draw.texture))
-          if(bridge&&bridge.level<draw.texture.level)continue
+          if(bridge&&bridge.level<draw.texture.level){if(!partReady(geometry,draw))complete=false;continue}
         }
-        if(draw.imageryClipCell&&!draw.imageryDirectClip)cells.push(r.partitionCell(draw))
+        if(!partReady(geometry,draw)) {
+          complete=false
+          cells.push(r.partitionCell(draw))
+        }
         if(cells.length===32){r.requestPartitionSet(geometry,cells,2);cells=[]}
       }
       if(cells.length)r.requestPartitionSet(geometry,cells,2)
+      // A partition may be retired while this iterator is suspended. Recheck
+      // this one footprint without yielding before parking it; later precise
+      // eviction notifications reopen only the affected mesh.
+      if(complete&&r.geometry.get(id)===geometry&&cut.rows.every(draw=>partReady(geometry,draw))) {
+        cut.uvComplete=true;--record.uvPending
+      }
     }
     // The last receipt may have arrived during UV maintenance, after its
     // publication scan completed. Requeue only a recovered pending dependency;
     // completion consumes no wake intended for a fresh readiness pass.
     if(publications.some(value=>value.needsAdvance()))r.requestResources()
+  }
+  partitionReleased(id,cell) {
+    const r=this.renderer
+    if(r.destroyed||r.paused||r.contextLost)return
+    let changed=false
+    for(const record of this.records) {
+      const cut=record.cuts.get(id)
+      if(!cut||!cut.rows.some(draw=>draw.imageryClipCell&&!draw.imageryDirectClip&&
+          (draw.imageryIndexCell||key(draw.texture))===cell))continue
+      if(cut.uvComplete){cut.uvComplete=false;++record.uvPending}
+      changed=true
+    }
+    if(changed)r.requestResources()
   }
   install(job,result) {
     const record=job.record,r=this.renderer
@@ -400,6 +454,8 @@ class WorldDisplayPlan {
     record.cuts=result.cuts;record.publication=result.publication;record.rows=result.rows;record.stamp=job.stamp
     record.demandStamp=job.demandStamp
     record.coarseCuts=result.coarseCuts;record.coarsePublication=result.coarsePublication
+    record.uvPending=record.cuts.size;record.readinessChecked=false
+    for(const cut of record.cuts.values())cut.uvComplete=false
     job.installed=true
     ++this.publicationRevision
     if(job.camera===r.cameraVersion)r.capacityHandover=result.handover
@@ -562,6 +618,7 @@ class WorldDisplayPlan {
   }
   clear() {
     this.closeJob(true)
+    this.workCursor=0
     for(const record of [...this.records])this.releaseRecord(record)
     for(const id of [...this.entries.keys()])this.releaseEntry(id)
     this.pending.clear()

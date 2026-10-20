@@ -855,6 +855,7 @@ class TerraWebGlRenderer {
     const part = geometry.partitions.get(key)
     if (!part) return
     geometry.partitions.delete(key)
+    this.worldDisplay.partitionReleased(geometry.key,key)
     if (!this.contextLost) {
       if (part.positionBuffer) this.gl.deleteBuffer(part.positionBuffer)
       if (part.uvBuffer) this.gl.deleteBuffer(part.uvBuffer)
@@ -1740,7 +1741,7 @@ class TerraWebGlRenderer {
     const started=monotonicNow()
     this.partitionGroups.advanceSelection()
     const ready=this.prepareResources()
-    this.worldDisplay.advance()
+    this.worldDisplay.advance(started+4)
     if (!ready) return
     if(this.asyncGpu&&this.resourcesRequested&&this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()&&
         this.presentedCameraVersion===this.cameraVersion) {
