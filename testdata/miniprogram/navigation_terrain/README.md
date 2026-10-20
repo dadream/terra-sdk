@@ -1,6 +1,17 @@
 # Keyed navigation terrain fixture
 
-The current catalogue contains 1,833 entries / 2,380,494 bytes. The state
+The current catalogue contains 2,231 entries / 2,485,525 bytes.
+A bounded actual-Wasm sweep of 163 fixed global/corridor views added 397
+responses (187 successes and 210 confirmed absences, 104,955 bytes). This
+prepares the coarse request frontier independently of browser motion timing; it
+is not rendering or performance acceptance. All earlier bytes are preserved.
+
+The preceding catalogue contained 1,834 entries / 2,380,570 bytes. The model-clock
+supplement adds one actual 76-byte confirmed-absence response exposed by the
+existing Direct no-fault trajectory. The manifest and known root match the
+previous capture; all prior bytes remain unchanged, and unknown keys still fail.
+
+The state
 observation supplement adds one actual successful detail response (2,725 bytes)
 exposed by the existing Direct fault trajectory. All prior bytes are preserved;
 manifest metadata and a known nonzero root were checked with bounded requests.

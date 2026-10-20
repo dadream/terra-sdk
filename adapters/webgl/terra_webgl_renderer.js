@@ -1516,6 +1516,12 @@ class TerraWebGlRenderer {
   setMeshFrame(frame, draws, meshResources, indices, updateState, imageryPlan, measurements, presentation) {
     invariant(frame && Array.isArray(draws) && meshResources instanceof Map && indices,
       'Renderer mesh frame is incomplete')
+    const outputs = presentation && presentation.outputs
+    // The awaited native/host handoff can outlive an image producer. Acquire
+    // its current complete price before retiring any renderer state.
+    if (outputs && outputs.prepareImageryDemand) outputs.prepareImageryDemand()
+    if (outputs && !outputs.valid()) throw Object.assign(new Error('Candidate output generation changed'),
+      {superseded: true, candidateAdmissionRejected: true})
     if (this.forecastOutputPlan) this.forecastOutputPlan.release()
     this.heldCandidate = null
     this.clearReplacement()
@@ -1523,7 +1529,6 @@ class TerraWebGlRenderer {
     const selectionFrame = frame
     const selectionCurrent = !presentation || presentation.selectionCurrent
     const replacementPlan = presentation && presentation.replacementPlan
-    const outputs = presentation && presentation.outputs
     this.indices.accept(indices, outputs)
     if (presentation) frame = Object.assign({}, frame, presentation.camera)
     const previous = this.current
@@ -1973,6 +1978,7 @@ class TerraWebGlRenderer {
       outputs.valid = () => valid() && imagery.valid()
       outputs.release = () => { imagery.release(); release() }
       outputs.acceptImageryDemand = imagery.accept
+      outputs.prepareImageryDemand = imagery.prepareAcceptance
       outputs.imageryDemand = () => plan.closed ? null : imagery.quote()
       return outputs
     } catch (error) {

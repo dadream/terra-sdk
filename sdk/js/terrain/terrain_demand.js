@@ -1,5 +1,5 @@
-// A current, complete image group must own its continuation before reopening
-// bounded terrain lookahead. The candidate separately prices its new geometry,
+// A current, complete image group must own its continuation before growing
+// physical terrain selection. The candidate separately prices its new geometry,
 // UV and image outputs; the full final target is not simultaneous production.
 class TerrainDemand {
   constructor() {
@@ -26,7 +26,7 @@ class TerrainDemand {
       this.view = view; this.reason = null
     }
     // The prepared cut must acquire its own complete imagery price before
-    // another topology window grows. An affordable predecessor price cannot
+    // another physical selection grows. An affordable predecessor price cannot
     // authorize allocations for a newer, still-unmeasured surface.
     const expected = this.pending && this.pending.view === view ? this.pending :
       this.expected && this.expected.view === view ? this.expected : null

@@ -26,6 +26,10 @@ Public include paths remain `sl/...` and `vic/...`. Repository formats such
 as `terrain.data`, `terrain.root`, `terrain.xml`, and `victms.xml` are
 compatibility contracts.
 
+The current terrain scheduling change separates logical model rounds from
+priced physical publication; see [terrain model clock](docs/SDK_TERRAIN_MODEL_CLOCK.md)
+for its ownership boundaries, validation scope, and remaining product gates.
+
 ## Build And Verify
 
 Build the canonical Docker image after changing `docker/Dockerfile`:

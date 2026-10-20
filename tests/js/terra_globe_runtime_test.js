@@ -832,8 +832,8 @@ async function testSameViewCandidateProgress() {
   abi.getUpdateState = () => state(abi.model)
   abi.advanceTerrain = (threshold, budget) => {
     ++advances; advanceBudgets.push(budget)
-    return Object.assign(state(nextModel), {budgetExhausted: true,
-      topologyChangeCount: [0, 0, 3, 5, 24][advances - 1] || 0})
+    return Object.assign(state(nextModel), {budgetExhausted: advances < 6,
+      topologyChangeCount: [0, 0, 3, 5, 24, 16][advances - 1] || 0})
   }
   abi.getRequests = () => []
   abi.getMeshResources = () => [{resourceId: abi.model, vertexCount: 3}]
@@ -870,14 +870,16 @@ async function testSameViewCandidateProgress() {
     }
     assert.strictEqual(advances, 18, 'Waiting for presentation stopped background terrain work')
     assert.deepStrictEqual(advanceBudgets.slice(0, 6).map(b => b.maximumChangeCount),
-      [32, 32, 32, 29, 24, 0], 'Priority-only work spent topology credit or changes were not charged')
-    assert(advanceBudgets.slice(5).every(b => b.maximumChangeCount === 0),
-      'A pending handoff exceeded its cumulative topology credit')
+      [32, 32, 32, 32, 32, 32], 'Logical rounds consumed a display-wide mutation allowance')
+    assert.strictEqual(runtime.terrainModel.stats().topologyChanges, 48,
+      'Presentation prevented a paid immutable model from progressing beyond one round')
+    assert(advanceBudgets.every(b => b.maximumChangeCount <= 32),
+      'A logical round exceeded its operation ceiling')
     assert(!runtime.frameClock.work.has('terrain'), 'Deferred topology kept scheduling itself without a receipt')
     assert.strictEqual(abi.updateCount, 2, 'Intermediate models were materialized without presentation progress')
     assert(runtime.refreshPending)
-    // Camera input may wake priority work but cannot repeatedly retire output
-    // which has yet to submit any changed group. The same credit still applies.
+    // New camera/model work must retain the paid output until display progress;
+    // each round has its own bound, independently of that output's receipt.
     runtime.renderer.candidateCanYield = () => false
     for (let move = 0; move < 12; ++move) {
       runtime.camera.longitudeDegrees += 0.01
@@ -886,7 +888,7 @@ async function testSameViewCandidateProgress() {
       assert.strictEqual(runtime.meshFrames.candidate, candidate,
         'Continuous movement cancelled a candidate before display progress')
       assert(!output.released)
-      assert.strictEqual(advanceBudgets[advanceBudgets.length - 1].maximumChangeCount, 0)
+      assert.strictEqual(advanceBudgets[advanceBudgets.length - 1].maximumChangeCount, 32)
     }
     assert.strictEqual(abi.updateCount, 2)
     await runtime.presentMeshFrame(candidate.frame.sequence)
@@ -907,7 +909,7 @@ async function testSameViewCandidateProgress() {
 
 async function testPreparationModelProgress() {
   const abi = new FakeAbi(), budgets = []
-  let model = 1, selection = 1, release
+  let model = 1, target = 1, selection = 1, release
   abi.getRequests = () => []
   const update = abi.updateStep.bind(abi)
   abi.updateStep = () => { selection = model; return Object.assign(update(), {drawCount: 1, coverageComplete: true}) }
@@ -917,16 +919,17 @@ async function testPreparationModelProgress() {
     positions: new Float32Array(9), textureUv: new Float32Array(6)})
   abi.advanceTerrain = (threshold, budget) => {
     budgets.push(budget.maximumChangeCount)
-    const changes = Math.min(8, budget.maximumChangeCount)
+    const changes = Math.min(8, budget.maximumChangeCount, target - model)
     model += changes
     return {modelRevision: model, topologyChangeCount: changes, pendingPriorityUpdateCount: 0,
-      budgetExhausted: true, limitedByCapacity: false}
+      budgetExhausted: model < target, limitedByCapacity: false}
   }
   const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
   try {
     for (let i = 0; i < 20 && !runtime.meshFrames.candidate; ++i) await settle()
     await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
     runtime.frameClock.work.clear()
+    budgets.length = 0; target = 97
     const previous = runtime.meshFrames.presented, publications = abi.updateCount
     renderer.prepareMeshOutputs = () => ({
       admit: (packet, bytes) => new Promise(resolve => {
@@ -934,20 +937,23 @@ async function testPreparationModelProgress() {
       }), release() {}
     })
     const pending = runtime.refresh()
-    for (let i = 0; i < 30 && budgets.length < 4; ++i) await settle()
-    assert.deepStrictEqual(budgets, [32, 24, 16, 8], 'UV preparation blocked or overspent model lookahead')
+    for (let i = 0; i < 100 && model < target; ++i) await settle()
+    assert.strictEqual(model, target, 'UV preparation held logical terrain before its fixed target')
+    assert.deepStrictEqual(budgets.slice(0, 12), Array(12).fill(32),
+      'UV preparation blocked or enlarged a logical model round')
     assert(runtime.refreshing && runtime.terrainPreparation && release)
     assert.strictEqual(runtime.meshFrames.presented, previous, 'Model advance changed display ownership')
     assert.strictEqual(abi.updateCount, publications + 1, 'Background work generated intermediate publications')
     const preparedModel = selection
     runtime.camera.longitudeDegrees += 1
     await runtime.refresh()
-    for (let i = 0; i < 20 && budgets.length === 4; ++i) await settle()
-    assert.strictEqual(budgets[4], 0, 'A new camera reopened topology credit before admission')
-    assert(!runtime.frameClock.work.has('terrain-model'), 'A spent lookahead window kept polling')
+    const beforeCamera = budgets.length
+    for (let i = 0; i < 20 && budgets.length === beforeCamera; ++i) await settle()
+    assert.strictEqual(budgets[beforeCamera], 32, 'New camera work waited for the old display receipt')
+    assert(!runtime.frameClock.work.has('terrain-model'), 'A converged model kept polling')
     release(); await pending
     assert.strictEqual(runtime.meshFrames.candidate.updateState.modelRevision, preparedModel)
-    assert.strictEqual(runtime.terrainChanges, 32, 'Preparation discarded mutations from the lookahead')
+    assert.strictEqual(runtime.terrainChanges, 96, 'Preparation discarded completed logical mutations')
     assert.strictEqual(runtime.terrainPreparation, null)
     assert(!runtime.frameClock.work.has('terrain-model'))
 
@@ -1213,6 +1219,28 @@ async function testMeshCapacityBackpressure() {
     assert.strictEqual(runtime.state().terrainSelection.meshCapacityBlocked, false)
     assert.strictEqual(runtime.state().renderer.quality.state, 'ready')
   } finally {runtime.destroy()}
+}
+
+async function testLateCandidateAdmissionRefusal() {
+  const abi = new FakeAbi(); abi.getRequests = () => []
+  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  await settle(3)
+  const frame = runtime.lastFrame, surface = runtime.lastSurface, shown = runtime.meshFrames.presented
+  const setFrame = renderer.setMeshFrame.bind(renderer), displays = renderer.frames.length
+  renderer.setMeshFrame = () => {throw Object.assign(new Error('Late image destination shortage'),
+    {status: 9, candidateAdmissionRejected: true, capacityShortfallBytes: 4})}
+  try {
+    runtime.frameClock.work.clear(); await runtime.refresh(); runtime.frameClock.work.clear()
+    assert.strictEqual(runtime.meshFrames.candidate, null, 'Unreceived candidate kept waiting for a display receipt')
+    assert.strictEqual(runtime.meshFrames.presented, shown)
+    assert.strictEqual(runtime.lastFrame, frame, 'Refused receiver advanced the public frame')
+    assert.strictEqual(runtime.lastSurface, surface)
+    assert.strictEqual(renderer.frames.length, displays)
+    assert.strictEqual(runtime.lastError, '')
+    assert(!runtime.state().diagnostics.some(d => d.kind === 'runtime_refresh_failed'))
+    renderer.setMeshFrame = setFrame
+  } finally {runtime.destroy()}
+  assert.strictEqual(runtime.resourceLedger.bytes, 0)
 }
 
 async function testMeshCapacityCoarsening() {
@@ -1485,7 +1513,7 @@ async function testUnpricedTerrainWindow() {
   const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
   await settle(3)
   try {
-    const sequence = runtime.lastFrame.sequence + 1
+    let sequence = runtime.lastFrame.sequence + 1
     runtime.lastFrame = Object.assign({}, runtime.lastFrame, {decisionsComplete: false})
     renderer.terrainRefinementDemand = () => ({sequence: sequence - 1, bytes: 0, keep: []})
     runtime.beginTerrainPreparation({frame: {sequence}, updateState: {modelRevision: 2},
@@ -1517,9 +1545,19 @@ async function testUnpricedTerrainWindow() {
       'The selected frame has not completed its ownership receipt')
     assert.strictEqual(runtime.terrainUpdateBudget().maximumChangeCount, 0,
       'Publishing the selected frame lost its own pending imagery price')
-    assert(!runtime.frameClock.work.has('terrain') && !runtime.refreshPending,
-      'Unpriced deferred refinement kept publishing equivalent zero-change frames')
+    // A physical zero-operation selection can report budget exhaustion even
+    // when the model is idle. One independent observation may publish the
+    // completed metadata; it must then park instead of repeating arrays.
+    const selected = abi.updateCount
+    await settle(6)
+    const idle = abi.updateCount
+    await settle(6)
+    assert(idle <= selected + 1 && abi.updateCount === idle &&
+      !runtime.frameClock.work.has('terrain') && !runtime.refreshPending,
+    'Unpriced deferred refinement kept publishing equivalent zero-change frames')
+    sequence = runtime.lastFrame.sequence
     runtime.frameClock.work.clear(); runtime.refreshPending = false
+    runtime.lastFrame = Object.assign({}, runtime.lastFrame, {decisionsComplete: false})
     renderer.terrainRefinementDemand = () => ({sequence, bytes: 0, keep: []})
     runtime.retryTerrainDemand()
     assert(runtime.frameClock.work.has('terrain'), 'Pricing completion did not release the terrain window')
@@ -1608,9 +1646,13 @@ async function testUnfundedConservativeDemand() {
 
 async function testHeightCapacityParking() {
   const abi = new FakeAbi(); abi.getRequests = () => []
-  const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
+  const {runtime, renderer} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1}})
   await settle(3)
+  renderer.terrainRefinementDemand = () => null
+  runtime.lastFrame = Object.assign({}, runtime.lastFrame, {decisionsComplete: false})
+  runtime.terrainUpdateBudget()
   const displayed = runtime.meshFrames.presented, occupied = runtime.resourceLedger.reserve('height-pressure', 1)
+  const publications = abi.updateCount
   const attempts = []
   abi.advanceTerrain = (threshold, budget) => {
     attempts.push(budget.coarseningOnly)
@@ -1619,8 +1661,9 @@ async function testHeightCapacityParking() {
   }
   try {
     runtime.frameClock.work.clear()
-    await runtime.advanceTerrain()
+    await runtime.refresh()
     assert(runtime.meshRecovery && runtime.meshCapacityBlocked)
+    assert.strictEqual(abi.updateCount, publications, 'Failed logical work fell through to physical publication')
     runtime.frameClock.work.clear()
     await runtime.refresh()
     assert.deepStrictEqual(attempts, [false, true])
@@ -2335,6 +2378,7 @@ async function main() {
   await testResourceContract()
   await testDirectPreparationLifecycle()
   await testMeshCapacityBackpressure()
+  await testLateCandidateAdmissionRefusal()
   await testMeshCapacityCoarsening()
   await testCapacityReleasedDuringRecovery()
   await testHeightCapacityParking()
@@ -2345,6 +2389,7 @@ async function main() {
   await testJointTerrainRecoveryCompletion()
   await testTerrainDemandBackpressure()
   await testUnpricedTerrainWindow()
+  await require('./terrain_model_work_contract')({createRuntime, FakeAbi, settle})
   await testUnfundedConservativeDemand()
   await testCandidateReplacement()
   await testSameViewCandidateProgress()

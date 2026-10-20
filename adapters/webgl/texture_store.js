@@ -269,14 +269,15 @@ class TextureStore {
     }
     this.coverageTiles.forEach(tile => tiles.set(textureKeyString(tile), tile))
     const demand = this.resourceDemand(tiles), refusal = {}
-    const targets = demand.targets, continuationBytes = demand.requiredBytes
+    const targets = demand.targets
+    let continuationBytes = demand.requiredBytes
     const workspace = new ResourceWorkspace('imagery-candidate')
     const requests = new Map()
     for (const id of targets) {
       const paid = this.cache.entries.get(id) || this.cache.reservations.get(id)
       if (paid) requests.set(id, paid.byteSize)
     }
-    const images = this.cache.borrowBatch(requests)
+    let images = this.cache.borrowBatch(requests)
     invariant(images, 'Candidate image quote lost its paid destinations')
     const reserve = funding => this.cache.ledger.reserve(workspace.owner, continuationBytes, [], demand.keep, funding, refusal)
     let credit
@@ -286,10 +287,41 @@ class TextureStore {
     workspace.accept(credit)
     const generation = this.generation
     let closed = false, accepted = false
-    const transaction = {targets, pendingKeys: images.pendingKeys, targetBytes:demand.targetBytes, continuationBytes,
+    const transaction = {targets, pendingKeys: images.pendingKeys, targetBytes:demand.targetBytes,
+      get continuationBytes() { return continuationBytes },
       get bytes() { return workspace.bytes },
       valid: () => (accepted || !closed && images.valid()) && generation === this.generation,
       quote: () => accepted && generation === this.generation ? this.resourceDemand(tiles) : null,
+      prepareAcceptance: () => {
+        if (transaction.valid()) return
+        if (closed || generation !== this.generation) throw Object.assign(new Error('Candidate image source changed'),
+          {superseded: true, candidateAdmissionRejected: true})
+        // A producer can fail between native publication and host reception.
+        // Reprice the same immutable tile set before changing the renderer;
+        // keep old loans until the replacement exchange has actually funded.
+        const next = this.resourceDemand(tiles), fresh = new Map()
+        for (const id of targets) {
+          const paid = this.cache.entries.get(id) || this.cache.reservations.get(id)
+          if (paid) fresh.set(id, paid.byteSize)
+        }
+        const borrowed = this.cache.borrowBatch(fresh)
+        invariant(borrowed, 'Candidate image exchange lost its paid destinations')
+        const refused = {}, extra = Math.max(0, next.requiredBytes - workspace.availableBytes)
+        const acquire = funding => this.cache.ledger.reserve(workspace.owner, extra, [], next.keep, funding, refused)
+        let additional
+        try { additional = this.resourceShare ? this.resourceShare.fund(acquire) : acquire([]) }
+        catch (error) { borrowed.release(); throw error }
+        if (!additional) {
+          borrowed.release()
+          throw Object.assign(new Error('Candidate image exchange capacity is occupied'),
+            {status: 9, candidateAdmissionRejected: true, capacityShortfallBytes: refused.shortfallBytes || 0})
+        }
+        workspace.accept(additional); workspace.trim(next.requiredBytes)
+        const previous = images
+        images = borrowed; transaction.pendingKeys = images.pendingKeys
+        continuationBytes = next.requiredBytes
+        previous.release()
+      },
       release: () => {
         if (closed) return
         closed = true; this.candidateDemands.delete(transaction)
@@ -297,6 +329,7 @@ class TextureStore {
         cleanup.run(images.release); cleanup.run(() => workspace.retire()); cleanup.finish()
       },
       accept: () => {
+        transaction.prepareAcceptance()
         invariant(transaction.valid(), 'Candidate imagery demand was invalidated')
         if (accepted) return
         this.demandCredit.retire()

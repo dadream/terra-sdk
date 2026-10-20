@@ -8,7 +8,7 @@ const installGeometry = require('./reference/geometry_payload')
 // four already-funded images16 + new geometry60 + complete UV48 =248 bytes.
 // Pending images are real cache reservations, not a guessed future allowance.
 module.exports = async function verifyCandidateImages(Renderer, canvas) {
-  for (const action of ['complete', 'missing', 'queued', 'short', 'lost', 'replaced', 'resize', 'pause', 'source']) {
+  for (const action of ['complete', 'missing', 'queued', 'short', 'lost', 'replaced', 'resize', 'pause', 'source', 'late-lost', 'late-short']) {
     const ledger = new ResourceLedger(action === 'short' ? 247 : 248)
     let entered, finish, outputs, pending
     const started = new Promise(resolve => {entered = resolve})
@@ -34,7 +34,7 @@ module.exports = async function verifyCandidateImages(Renderer, canvas) {
       sourceTexture: root, texture: child(root, 1, row, column), imageryClipCell: true,
       imageryCellScale: 2, imageryCellOffsetX: -column, imageryCellOffsetY: -row})))
     const store = r.textures, reservations = []
-    let producer, completeRequest
+    let producer, completeRequest, competitor
     try {
       installGeometry(r, before, {key: 'mesh:1', partitions: new Map()})
       r.geometryPinnedKeys.add('mesh:1')
@@ -93,12 +93,12 @@ module.exports = async function verifyCandidateImages(Renderer, canvas) {
         store.sync([before], [], true)
         assert.strictEqual(aborted, false,
           'A coarse view cancelled the actual request backing the candidate image quote')
-        for (const reservation of reservations)
+        if (!action.startsWith('late-')) for (const reservation of reservations)
           assert(reservation.commit({texture: {}, width: 1, height: 1}))
         assert(transaction.valid(), 'Upload completion invalidated the borrowed image receipt')
       }
       finish()
-      if (!['complete', 'missing', 'queued'].includes(action)) {
+      if (!['complete', 'missing', 'queued', 'late-lost', 'late-short'].includes(action)) {
         await assert.rejects(pending, error => error.status === 9)
         assert(r.geometry.has('mesh:1'), 'Refusal changed the old displayed geometry')
         if (action !== 'source') assert(store.cache.has(key(root)))
@@ -109,10 +109,30 @@ module.exports = async function verifyCandidateImages(Renderer, canvas) {
         assert.strictEqual(ledger.reserve('unfunded-competitor', 1), null)
         assert.strictEqual(r.partitionCpuBytes, 24)
         assert.strictEqual(r.partitionReservedBytes, 24)
+        if (action.startsWith('late-')) {
+          reservations[0].cancel()
+          assert.strictEqual(outputs.valid(), false)
+          if (action === 'late-short') {
+            competitor = ledger.reserve('late-competitor', 4)
+            assert(competitor)
+            assert.throws(() => outputs.acceptImageryDemand(), error => error.status === 9 && error.candidateAdmissionRejected,
+              'Late destination loss was treated as an engine error instead of a refused exchange')
+            const current = r.current, display = r.displaySurface, plan = r.meshOutputPlan
+            assert.throws(() => r.setMeshFrame(packet.frame, packet.draws, new Map(), new Uint16Array(1),
+              {}, packet.imageryPlan, [], {outputs}), error => error.status === 9 && error.candidateAdmissionRejected)
+            assert.strictEqual(r.current, current, 'Refused exchange changed renderer metadata')
+            assert.strictEqual(r.displaySurface, display, 'Refused exchange changed the submitted cover')
+            assert.strictEqual(r.meshOutputPlan, plan, 'Receiver retired output before its final price')
+            assert(r.geometry.has('mesh:1'))
+            continue
+          }
+        }
         outputs.acceptImageryDemand()
         assert.strictEqual(store.candidateDemands.size, 0)
-        if (action === 'missing') {
-          const image = store.reserveRequest(key(targets[3].texture))
+        if (action === 'late-lost') for (const reservation of reservations.slice(1))
+          assert(reservation.commit({texture: {}, width: 1, height: 1}))
+        if (action === 'missing' || action === 'late-lost') {
+          const image = store.reserveRequest(key(targets[action === 'missing' ? 3 : 0].texture))
           assert(image, 'The missing member lost its paid continuation at acceptance')
           reservations.push(image)
           assert.strictEqual(ledger.bytes, 248, 'Image production duplicated continuation credit')
@@ -128,10 +148,11 @@ module.exports = async function verifyCandidateImages(Renderer, canvas) {
       if (completeRequest) completeRequest()
       reservations.forEach(reservation => reservation.cancel())
       if (producer) producer.release()
+      if (competitor) competitor.release()
       r.destroy()
+      assert.strictEqual(ledger.bytes, 0, action + ' leaked image/geometry/UV ownership')
+      assert(ledger.highWaterBytes <= ledger.maximumBytes)
     }
-    assert.strictEqual(ledger.bytes, 0, action + ' leaked image/geometry/UV ownership')
-    assert(ledger.highWaterBytes <= ledger.maximumBytes)
   }
 }
 
