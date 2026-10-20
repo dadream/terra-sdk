@@ -18,13 +18,27 @@ async function main() {
   const hostPath = path.resolve(__dirname, '../../adapters/wasm/terra_worker_host.js')
   const thread = new Worker(`
     const { parentPort, MessageChannel } = require('worker_threads')
-    const scope = { MessageChannel, postMessage: (value, transfer) => parentPort.postMessage(value, transfer) }
+    let memory
+    const instantiate=WebAssembly.instantiate.bind(WebAssembly)
+    WebAssembly.instantiate=async(...args)=>{
+      const loaded=await instantiate(...args);memory=(loaded.instance||loaded).exports.memory
+      return loaded
+    }
+    const scope = { MessageChannel, postMessage(value,transfer) {
+      if(value.type!=='fatal')require('assert').strictEqual(value.memoryBytes,memory?memory.buffer.byteLength:0,
+        'Worker ownership differs from actual Wasm capacity')
+      parentPort.postMessage(value,transfer)
+    } }
     require(${JSON.stringify(hostPath)}).install(scope)
     parentPort.on('message', value => scope.onmessage({ data: value }))
   `, { eval: true })
   const adapter = { postMessage: (value, transfer) => thread.postMessage(value, transfer),
     terminate: () => thread.terminate() }
-  thread.on('message', value => adapter.onmessage({ data: value }))
+  thread.on('message', value => {
+    adapter.onmessage({data:value})
+    if(!client.destroyed&&value.type!=='fatal')assert.strictEqual(client.memoryBytes(),value.memoryBytes,
+      'Received ownership did not update client memory immediately')
+  })
   thread.on('error', error => adapter.onerror(error))
   const client = new TerrainWorkerClient(adapter)
   let oracle = null

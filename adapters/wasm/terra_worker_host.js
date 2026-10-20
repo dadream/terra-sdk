@@ -58,7 +58,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       if (message.type === 'advance') {
         this.terrainEpoch.finish(value)
         return {progress: value, selectionViewRevision: message.viewRevision,
-          requests: this.abi.getRequests(), memoryBytes: this.abi.memoryBytes()}
+          requests: this.abi.getRequests()}
       }
       const result = this.frames.describePacket(this.abi, value)
       const displayed = this.frames.presented
@@ -409,7 +409,8 @@ function install(scope, options) {
     scope.onmessage=()=>{}
     scope.postMessage({type:'fatal',measurementStopped:true,error:common.redactSensitiveText(error&&error.message||String(error))})
   }
-  const ownership=extra=>Object.assign({nativeBytes:nativeBytes(),nativeRevision:nativeRevision(),recordBytes:recordBytes(),
+  const ownership=extra=>Object.assign({memoryBytes:host.abi?host.abi.memoryBytes():0,
+    nativeBytes:nativeBytes(),nativeRevision:nativeRevision(),recordBytes:recordBytes(),
     heightBytes:heightBytes(),imageryBytes:imageryBytes(),imageryOutputBytes:imageryOutputBytes(),
     imageryInputBytes:imageryInputBytes(),imageryReferenceBytes:imageryReferenceBytes(),
     imageryReferenceRevision:imageryReferenceRevision()},extra)
@@ -451,8 +452,7 @@ function install(scope, options) {
       if (message.type === 'cancel-imagery') {
         host.clearPlanning()
         deliveries.reset()
-        scope.postMessage({type: 'native-ownership', measurementReset: true,
-          nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryOutputBytes: imageryOutputBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision()})
+        scope.postMessage(ownership({type: 'native-ownership', measurementReset: true}))
         return
       }
       if (message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest') {
@@ -493,8 +493,7 @@ function install(scope, options) {
           ...(host.pendingMesh&&host.pendingMesh.prepared?host.pendingMesh.prepared.surface.resources.keys():[])]))
         return
       }
-      scope.postMessage({ id: message.id, value, progress, measurementReset,
-        nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryOutputBytes: imageryOutputBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision() }, transferList(value))
+      scope.postMessage(ownership({id:message.id,value,progress,measurementReset}),transferList(value))
       finishResponse(message,progress)
     } catch (error) {
       if(host.abi&&host.abi.destroyed){fatal(error);return}
@@ -506,10 +505,10 @@ function install(scope, options) {
       if(host.abi&&host.abi.destroyed){fatal(error);return}
       streams.delete(message.id)
       partitions.delete(message.id)
-      scope.postMessage(error.superseded
-        ? { id: message.id, measurementReset, value: { superseded: true }, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryOutputBytes: imageryOutputBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision() }
+      scope.postMessage(ownership(error.superseded
+        ? {id:message.id,measurementReset,value:{superseded:true}}
         : { id: message.id, measurementReset, error: common.redactSensitiveText(error.message || String(error)),
-          status: error.status, requests: error.requests, nativeBytes: nativeBytes(), nativeRevision: nativeRevision(), recordBytes: recordBytes(), heightBytes: heightBytes(), imageryBytes: imageryBytes(), imageryOutputBytes: imageryOutputBytes(), imageryInputBytes: imageryInputBytes(), imageryReferenceBytes: imageryReferenceBytes(), imageryReferenceRevision: imageryReferenceRevision() })
+          status:error.status,requests:error.requests}))
     }
   }
   const drainControls = async () => {

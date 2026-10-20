@@ -104,7 +104,10 @@ class TerrainWorkerClient {
     }
     // Ownership reports remain authoritative after RPC cancellation. Idle
     // cancellation can also end the last native loan without another request.
-    if (!Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision ||
+    // Heap capacity comes from this envelope too, never from an older result
+    // consumed after an await. It retires only with the actual Worker.
+    if (!Number.isSafeInteger(message.memoryBytes) || message.memoryBytes < this.lastMemoryBytes ||
+        !Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision ||
         !Number.isSafeInteger(message.recordBytes) || message.recordBytes < 0 ||
         !Number.isSafeInteger(message.heightBytes) || message.heightBytes < 0 ||
         !Number.isSafeInteger(message.imageryBytes) || message.imageryBytes < 0 ||
@@ -114,6 +117,7 @@ class TerrainWorkerClient {
         !Number.isSafeInteger(message.imageryInputBytes) || message.imageryInputBytes < 0) {
       this.crash(new Error('Terrain Worker native ownership revision is invalid')); return
     }
+    this.lastMemoryBytes = message.memoryBytes
     this.nativeRevision = message.nativeRevision
     this.imageryReferenceRevision = message.imageryReferenceRevision
     if (this.nativeBudget) {
@@ -430,8 +434,7 @@ class TerrainWorkerClient {
       forecast:(sequence, options, planId) => this.planImagery(sequence,options,()=>{},planId),
       commit:planId => this.send({type:'commit-mesh',planId}),
       discardPlan:planId => this.send({type:'discard-plan',planId}),
-      discardFrame:sequence => this.discardFrame(sequence),
-      memory:bytes => {this.lastMemoryBytes=bytes}
+      discardFrame:sequence => this.discardFrame(sequence)
     }, frames, imagery)
   }
 
@@ -525,6 +528,7 @@ class TerrainWorkerClient {
     if (this.heightBudget) this.heightBudget.retire()
     if (this.imageryInputBudget) this.imageryInputBudget.retire()
     const completed = () => {
+      this.lastMemoryBytes = 0
       this.nativeImageryBytes = this.nativeImageryInputBytes = this.nativeImageryReferenceBytes = this.nativeImageryOutputBytes = 0
       try {this.closeNativeBudget()}finally{this.fail(error)}
       if(this.measurementDelivery.pendingBytes())throw new Error('Measurement transfer has no complete release receipt')
@@ -572,11 +576,9 @@ class TerrainWorkerClient {
       ? this.send({type: 'terrain-cancel', workId}) : undefined)
   }
 
-  async advanceTerrain(threshold, budget) {
-    const result = await this.requestTerrain({type: 'advance', threshold, budget, viewRevision: this.viewRevision,
+  advanceTerrain(threshold, budget) {
+    return this.requestTerrain({type: 'advance', threshold, budget, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport})
-    this.lastMemoryBytes = result.memoryBytes
-    return result
   }
 
   destroy() {

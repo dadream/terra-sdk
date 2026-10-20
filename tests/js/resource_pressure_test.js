@@ -288,7 +288,7 @@ async function main() {
     replies.push(()=>{
       const released=Math.min(message.needed,nativeBytes-held)
       nativeBytes-=released
-      client.receive({id:message.id,value:released,nativeBytes,recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision:revision})
+      client.receive({id:message.id,value:released,nativeBytes,recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision:revision})
     })
   }}
   client=new TerrainWorkerClient(worker,{workerTimeoutMs:1000})

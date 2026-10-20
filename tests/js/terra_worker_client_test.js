@@ -4,6 +4,7 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
 
 async function main() {
+  await require('./worker_memory_receipt_contract')()
   require('./imagery_input_batch_test')()
   await require('./imagery_input_credit_test')()
   await require('./measurement_delivery_test')()
@@ -11,9 +12,9 @@ async function main() {
   const observer = new TerrainWorkerClient({postMessage() {}, terminate() {}})
   observer.nativeBytes = 100
   observer.setResourceLedger(ledger)
-  observer.receive({type: 'native-ownership', recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 1, nativeBytes: 80})
+  observer.receive({type: 'native-ownership', recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 1, nativeBytes: 80})
   assert.strictEqual(ledger.bytes, 80, 'Idle cancellation failed to return Native credit')
-  observer.receive({id: 999, recordBytes: 0, heightBytes: 0, imageryBytes: 1234, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 2, nativeBytes: 60, value: {superseded: true}})
+  observer.receive({id: 999, recordBytes: 0, heightBytes: 0, imageryBytes: 1234, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 2, nativeBytes: 60, value: {superseded: true}})
   assert.strictEqual(ledger.bytes, 60, 'A completed cancelled RPC lost its ownership report')
   assert.strictEqual(observer.imageryPayloadBytes(), 1234, 'Late ownership lost imagery residency')
   observer.destroy()
@@ -30,7 +31,7 @@ async function main() {
   for (const bytes of [-1, NaN, undefined]) {
     let terminated = false
     const invalid = new TerrainWorkerClient({postMessage() {}, terminate() { terminated = true }})
-    invalid.receive({nativeRevision:0, nativeBytes:0, recordBytes:0, heightBytes:0, imageryBytes:bytes, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes:0})
+    invalid.receive({memoryBytes:0,nativeRevision:0, nativeBytes:0, recordBytes:0, heightBytes:0, imageryBytes:bytes, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes:0})
     assert(terminated && invalid.destroyed, 'Invalid imagery ownership was accepted')
   }
   const views = []
@@ -46,7 +47,7 @@ async function main() {
   const failedMessages = []
   const receiver = new TerrainWorkerClient({terminate() {}, postMessage(message) {
     failedMessages.push(message)
-    Promise.resolve().then(() => receiver.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, id: message.id, value: message.type === 'step'
+    Promise.resolve().then(() => receiver.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, value: message.type === 'step'
       ? {sequence: 7, draws: [], missing: [], nativePlan: {id: 9, residentBytes: 0,
         additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}} : message.type === 'materialize'
       ? {frame: {sequence: 7}, draws: [], additions: [{resourceId: 1}], indices: new Uint16Array(3)}
@@ -78,8 +79,8 @@ async function main() {
       if (message.type === 'materialize') assert.strictEqual(frames.ledger.bytes, 0,
         'Mesh generation overlapped boundary scratch credit')
       Promise.resolve().then(() => workerClient.receive(message.type === 'replacement' && outcome === 'error'
-        ? {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, id: message.id, error: 'boundary failed'}
-        : {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, id: message.id, value: message.type === 'step'
+        ? {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, error: 'boundary failed'}
+        : {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, value: message.type === 'step'
           ? {sequence: 1, frame: {coverageComplete: true}, replacementPlan: {atomic: true, groups: []},
             draws: outcome === 'copy-capacity' ? [{resourceId: 1, textureResourceId: 4294967297, vertexCount: 9}] : [],
             missing: outcome === 'copy-capacity' ? [1] : [], boundaryBytes: 128, requests: [],
@@ -108,11 +109,11 @@ async function main() {
   const partition = partitionClient.createPartitionTask(1, [], 1024)
   assert.strictEqual(sent[0].maximumBytes, 1024)
   const partitionId = sent[0].id
-  partitionClient.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, id: partitionId, progress: true, value: {pending: true}})
+  partitionClient.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: partitionId, progress: true, value: {pending: true}})
   assert(partitionClient.pending.has(partitionId), 'A continuation closed the partition request')
   partition.cancel()
   assert.deepStrictEqual(sent[1], {type: 'cancel-partition', id: partitionId})
-  partitionClient.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, id: partitionId, value: []})
+  partitionClient.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: partitionId, value: []})
   assert.strictEqual(await partition.promise, null, 'A late completion overrode explicit cancellation')
   assert.strictEqual(partitionClient.pending.size, 0)
   const sample = partitionClient.sampleTerrain(116.4, 39.9)
@@ -148,7 +149,7 @@ async function main() {
         port2.once('message', value => {
           initialized = value
           port1.close(); port2.close()
-          worker.onmessage({data: {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, id: message.id, value: {ready: true, protocol: message.protocol}}})
+          worker.onmessage({data: {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, value: {ready: true, protocol: message.protocol}}})
         })
         port1.postMessage(message, transfer)
       }}
@@ -162,7 +163,7 @@ async function main() {
   let mismatchedTerminated = 0
   await assert.rejects(TerrainWorkerClient.create({wasmBytes: original.slice(0), workerFactory: () => {
     const worker = {terminate() { ++mismatchedTerminated }, postMessage(message) {
-      Promise.resolve().then(() => worker.onmessage({data: {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0, nativeBytes: 0, id: message.id, value: {ready: true}}}))
+      Promise.resolve().then(() => worker.onmessage({data: {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, value: {ready: true}}}))
     }}
     return worker
   }}), /protocol mismatch/)

@@ -8,9 +8,13 @@ from check_web_sdk_evidence import validate_memory_replay
 
 work = {"worldPreparing": False, "worldMaintenance": 0, "pendingWork": 0,
         "pendingRender": False, "pendingAnimations": 0, "pendingInputs": 0, "nativeRequests": 0}
+ownership = {key: 0 for key in ("nativeMeshBytes", "decodedRecordBytes", "heightBytes", "topologyNodes",
+                              "imageryInputBytes", "imageryReferenceBytes", "imageryOutputBytes",
+                              "measurementHistoryBytes", "nativeModels")}
 replay = {"warmupLaps": 1, "viewsPerLap": 8, "samples": [
     {"lap": index // 8, "view": index % 8, "warmup": index < 8,
-     "memoryBytes": 24 * 1024 * 1024, "meshIdentity": str(index % 8), "work": dict(work)}
+     "memoryBytes": 24 * 1024 * 1024, "meshIdentity": str(index % 8),
+     "ownership": dict(ownership), "work": dict(work)}
     for index in range(24)]}
 validate_memory_replay(replay)
 
@@ -24,6 +28,14 @@ def rejected(value):
 
 
 rejected({})
+for key in ownership:
+    for value in (None, True, -1, 0.5, float("inf")):
+        invalid = deepcopy(replay)
+        invalid["samples"][12]["ownership"][key] = value
+        rejected(invalid)
+    invalid = deepcopy(replay)
+    del invalid["samples"][12]["ownership"][key]
+    rejected(invalid)
 for key in work:
     invalid = deepcopy(replay)
     invalid["samples"][12]["work"][key] = True if type(work[key]) is bool else 1
@@ -49,4 +61,4 @@ for key, value in [("warmupLaps", 2), ("viewsPerLap", 9)]:
     invalid = deepcopy(replay)
     invalid[key] = value
     rejected(invalid)
-print("Memory evidence rejects busy/missing work, altered laps, different meshes and any second-lap Wasm growth")
+print("Memory evidence requires native ownership and idle work; rejects altered laps, different meshes and any second-lap Wasm growth")

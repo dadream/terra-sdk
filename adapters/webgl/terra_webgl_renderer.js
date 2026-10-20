@@ -1198,7 +1198,7 @@ class TerraWebGlRenderer {
     const renderDraws = useGeometryCoverage && this.pendingQualityStats.coarsening &&
       this.missingCurrentGeometryCount() > 0 ? this.coverageDraws : this.renderDraws
     this.partitionPublication.setHandoff([])
-    if (!useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
+    if (this.mode==='texture'&&!useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
         this.presentedTextures.size) {
       let compatible = true
       const inherited=this.worldDisplay.compatible(this.renderDraws)
@@ -1690,19 +1690,13 @@ class TerraWebGlRenderer {
         this.wakeResources(16)
         return false
       }
-      if (this.pendingSubmission) {
-        if(publish){this.wakeResources();return false}
-        // An earlier display must not block an already admitted producer from
-        // issuing its upload. One resource batch can follow it; another draw
-        // still waits, so camera updates cannot create an unbounded GPU queue.
-        if (this.resourcesRequested && !this.submissions.uploading) this.updateGpuResources()
-        this.wakeResources(16)
-        return false
-      }
     }
     // Uploaded geometry is preparation, not necessarily a changed display.
     // Evaluate complete boundary groups (and start their required partitions)
     // without putting another draw of the old cut ahead of every upload batch.
+    // This CPU check also runs behind unrelated draw fences. Actual geometry
+    // readiness still requires each upload's own receipt; ownership moves only
+    // when the display submits the prepared surface.
     if (!publish&&this.geometryPublicationPending) {
       this.geometryPublicationPending = false
       const previous = this.displaySurface
@@ -1716,6 +1710,15 @@ class TerraWebGlRenderer {
       }
       if (geometryChanged) this.renderRequested = true
       if (this.mode!=='texture'&&this.partitionPublication.advance()) this.renderRequested = true
+    }
+    if (this.pendingSubmission) {
+      if(publish){this.wakeResources();return false}
+      // An earlier display must not block an already admitted producer from
+      // issuing its upload. One resource batch can follow it; another draw
+      // still waits, so camera updates cannot create an unbounded GPU queue.
+      if (this.resourcesRequested && !this.submissions.uploading) this.updateGpuResources()
+      this.wakeResources(16)
+      return false
     }
     if (!publish&&this.mode === 'texture') this.textures.resolveCapacityPressure()
     return true

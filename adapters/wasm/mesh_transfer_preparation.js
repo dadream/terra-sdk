@@ -52,7 +52,7 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
       projectionView: packet.frame.projectionView.slice(), cameraPosition: packet.frame.cameraPosition.slice()}),
     draws: packet.draws, replacementPlan: packet.replacementPlan,
     selectionViewRevision: message.viewRevision, requests: abi.getRequests(), additions, textureAdditions,
-    indices: message.needsIndices ? indices.slice() : null, memoryBytes: abi.memoryBytes()}
+    indices: message.needsIndices ? indices.slice() : null}
     transfer.updateState = packet.updateState
     let selected = packet
     let surface = Object.assign({}, packet, {indices, resources, meshIdentity: surfaceIds(packet.draws).join(',')})

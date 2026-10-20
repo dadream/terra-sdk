@@ -158,7 +158,6 @@ async function produceMeshCandidate(adapter, frames, imagery) {
     })
     const accepted = await adapter.commit(native.id)
     candidate.updateState = accepted.updateState
-    adapter.memory(result.memoryBytes)
     candidate.updateState.workerGeneration = adapter.generation
     const frame = copies.commit()
     outputs = null

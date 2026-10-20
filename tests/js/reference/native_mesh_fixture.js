@@ -29,6 +29,7 @@ module.exports = {
     if (this.nativeBudget.ledger !== ledger) throw new Error('Fixture changed native ledger')
     return this.nativeBudget
   },
+  memoryBytes() { return 0 },
   meshPayloadBytes() { return 0 },
   recordPayloadBytes() { return 0 },
   heightPayloadBytes() { return 0 },

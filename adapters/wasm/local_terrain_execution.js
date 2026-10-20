@@ -121,8 +121,7 @@ class LocalTerrainExecution {
           this.prepared = null
           abi.discardMeshPlan(packet && packet.nativePlan)
         },
-        discardFrame:sequence => frames.discard(sequence),
-        memory:() => {}
+        discardFrame:sequence => frames.discard(sequence)
       }, frames, imagery)
     } catch (error) {
       if (packet && packet.nativePlan) {

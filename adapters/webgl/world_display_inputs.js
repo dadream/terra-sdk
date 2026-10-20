@@ -84,6 +84,8 @@ function* captureWorldView(renderer, draws, reserve, cleanup) {
   Object.defineProperty(snapshot,'capacityHandover',{value:new Map(r.capacityHandover||[])})
   snapshot.presentation={duration:r.presentation.duration,cells:r.presentation.cells}
   const targets=new Map(store.targetDesired),available=new Set(store.availableKeys)
+  const quality=snapshot.current.imageryPlan&&snapshot.current.imageryPlan.quality
+  const authoritative=snapshot.plannedCameraVersion===snapshot.cameraVersion&&quality&&quality.planningComplete===true
   const admissionBlocked=new Set(store.admissionBlocked),blockedByCapacity=store.blockedByCapacity
   const restoring=new Set(r.restoringPresentation?r.presentedTextures.keys():[])
   const measure=r.measureDraw
@@ -130,7 +132,15 @@ function* captureWorldView(renderer, draws, reserve, cleanup) {
     let root=tile
     for(let current=tile;current;current=parentTextureTile(current)) {
       root=current;const id=key(current)
-      if(((prospective?snapshot.textures.availableKeys:available).has(id)||snapshot.presentedTextures.has(id))&&
+      // Historical images may preserve cell footprints and blend endpoints,
+      // but cannot become new publication prerequisites. Once off-view they
+      // can be evicted while current goals are still uploading. Price only
+      // demanded materials (or explicitly owned restoration) and root coverage.
+      // An unfinished camera/model plan still inherits submitted detail; it
+      // cannot authorize replacing that presentation with provisional roots.
+      if(prospective&&authoritative) {
+        if(targets.has(id)||restoring.has(id)&&resident.has(id))return current
+      }else if(((prospective?snapshot.textures.availableKeys:available).has(id)||snapshot.presentedTextures.has(id))&&
           (ready.has(id)||prospective&&(targets.has(id)||restoring.has(id)&&resident.has(id))))return current
     }
     return fallback?root:null

@@ -147,7 +147,7 @@ module.exports=async function verifyMeasurementDelivery() {
     client.setResourceLedger(ledger)
     const response=client.send({type:'imagery'})
     const rejected=assert.rejects(response,/destroyed/)
-    const header={nativeRevision:0,nativeBytes:0,recordBytes:0,heightBytes:0,imageryBytes:0,
+    const header={memoryBytes:0,nativeRevision:0,nativeBytes:0,recordBytes:0,heightBytes:0,imageryBytes:0,
       imageryOutputBytes:0,imageryInputBytes:0,imageryReferenceBytes:0,imageryReferenceRevision:0}
     client.receive({...header,id:1,mirrorWork:work.quote()})
     await flush();assert.strictEqual(ledger.bytes,176)

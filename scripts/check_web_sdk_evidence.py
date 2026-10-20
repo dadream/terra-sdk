@@ -141,6 +141,12 @@ def validate_memory_replay(replay):
         if (not isinstance(memory, int) or isinstance(memory, bool) or memory <= 0
                 or not isinstance(sample.get("meshIdentity"), str) or not sample["meshIdentity"]):
             raise SystemExit("Memory replay allocation or immutable mesh identity is missing")
+        ownership = sample.get("ownership", {})
+        if any(type(ownership.get(key)) is not int or ownership[key] < 0 for key in
+               ("nativeMeshBytes", "decodedRecordBytes", "heightBytes", "topologyNodes",
+                "imageryInputBytes", "imageryReferenceBytes", "imageryOutputBytes",
+                "measurementHistoryBytes", "nativeModels")):
+            raise SystemExit("Memory replay native ownership snapshot is missing or invalid")
         work = sample.get("work", {})
         if (work.get("worldPreparing") is not False or work.get("pendingRender") is not False
                 or any(type(work.get(key)) is not int or work[key] != 0 for key in

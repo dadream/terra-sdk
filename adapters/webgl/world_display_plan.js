@@ -74,37 +74,63 @@ class WorldDisplayPlan {
     }).sort()
     return 'pressure:'+roots.join('|')+':'+targets.join('|')
   }
-  signature(record) {
+  demandSignature(record) {
     const r=this.renderer
     const plan=this.meshPlanFor(record)
     const quality=r.current&&r.current.imageryPlan&&r.current.imageryPlan.quality||{}
     return [r.plannedCameraVersion,r.plannedCameraVersion===r.cameraVersion,
-      r.presentation.coarseningRevision||0,r.partitionGeneration,r.mode,
+      r.partitionGeneration,r.mode,
       !!quality.coarsening,!!quality.planningComplete,r.options.imageryPixelError||1.25,
       this.pressureStamp||0,record&&record.goalRevision||0,
       plan?plan.planId:0,
       r.presentationBridges.map(key).join('|')].join(':')
   }
+  signature(record) {
+    return this.demandSignature(record)+':'+(this.renderer.presentation.coarseningRevision||0)
+  }
+  demandPrepared(record) {
+    // A completed fade can compact an already complete UV layout. Until that
+    // successor is ready, the finer paid footprint still funds the same image
+    // demand. Camera, source, goals, pressure and mesh handoff keep their proof.
+    return Boolean(record&&record.aliases.has(this.renderer.renderDraws)&&this.valid(record)&&record.publication&&
+      record.demandStamp===this.demandSignature(record))
+  }
   request(draws) {
     if(!draws||!draws.length)return null
     let record=this.records.find(value=>value.aliases.has(draws))
-    if(!record){this.pending.add(draws);this.renderer.requestResources()}
+    if(!record) {
+      // A newer goal array must not hide an already prepared terrain source
+      // until collect() runs. Read only the existing normalized source memo;
+      // goal admission and comparison still belong to the resource clock.
+      const r=this.renderer,surface=this.sourceSurface(draws),memo=surface&&surface.imagerySourceState
+      const descriptor=r.options.textureDescriptor
+      const offset=Number.isInteger(descriptor&&descriptor.matrix_level_offset)?descriptor.matrix_level_offset:0
+      if(memo&&memo.draws===surface.draws&&memo.offset===offset)
+        record=this.records.find(value=>value.sourceDraws===memo.value&&this.valid(value))
+      if(!this.pending.has(draws)){this.pending.add(draws);r.requestResources()}
+    }
     return record
   }
-  sourceDraws(draws) {
+  sourceSurface(draws) {
     // The visible imagery list can change before a bounded job finishes. Its
     // immutable terrain cut supplies identity and the complete coverage scope.
     const r=this.renderer
-    if(draws===r.renderDraws)return terrainSourceDraws(r.current,r.options.textureDescriptor)
-    if(r.displaySurface&&draws===r.displaySurface.renderDraws)return terrainSourceDraws(r.displaySurface.current,r.options.textureDescriptor)
+    if(draws===r.renderDraws)return r.current
+    if(r.displaySurface&&draws===r.displaySurface.renderDraws)return r.displaySurface.current
     if(r.preparedSurfaceSource===r.current&&r.preparedSurface&&draws===r.preparedSurface.renderDraws)
-      return terrainSourceDraws(r.preparedSurface.current,r.options.textureDescriptor)
-    throw new Error('World display source is not registered')
+      return r.preparedSurface.current
+    return null
+  }
+  sourceDraws(draws) {
+    const surface=this.sourceSurface(draws)
+    if(!surface)throw new Error('World display source is not registered')
+    return terrainSourceDraws(surface,this.renderer.options.textureDescriptor)
   }
   collect() {
     const r=this.renderer,used=new Set([r.renderDraws,
       r.displaySurface&&r.displaySurface.renderDraws,
       r.preparedSurfaceSource===r.current&&r.preparedSurface&&r.preparedSurface.renderDraws].filter(Boolean))
+    let checkedGoals=false
     for(const draws of this.pending)if(used.has(draws)) {
       const sourceDraws=this.sourceDraws(draws)
       let record=this.records.find(value=>sameSources(value.sourceDraws,sourceDraws))
@@ -115,6 +141,7 @@ class WorldDisplayPlan {
       }
       else this.records.push({draws,sourceDraws,goalRevision:0,aliases:new Set([draws]),cuts:new Map(),coarseCuts:new Map(),
         generation:r.partitionGeneration,source:r.textures.generation})
+      if(draws===r.renderDraws)checkedGoals=true
     }
     this.pending.clear()
     for(const record of [...this.records]) {
@@ -125,6 +152,12 @@ class WorldDisplayPlan {
     const sources=new Set()
     for(const draws of used)for(const draw of draws)sources.add(draw.geometryKey)
     for(const [id,entry]of this.entries)if(!r.geometryPinnedKeys.has(id)||!sources.has(id))this.releaseEntry(id,entry)
+    // Equivalent goals need no new installation, but a waiter parked before
+    // collection still needs the receipt that this resource turn checked them.
+    if(checkedGoals&&r.textures.preparationWaiting&&r.textures.preparationWaiting.size) {
+      const record=this.records.find(value=>value.aliases.has(r.renderDraws))
+      if(this.demandPrepared(record))r.partitionGroups.wakeImagery()
+    }
   }
   valid(record) {
     const r=this.renderer
@@ -137,7 +170,8 @@ class WorldDisplayPlan {
     const credit=r.resourceLedger.reserve('display-cut-work',1024)
     if(!credit){record.refusedAt=r.resourceLedger.availabilityRevision+':'+stamp;++this.stats.refused;return false}
     const job={record,draws:record.draws,sourceDraws:record.sourceDraws,
-      credit,used:1024,releases:[],stamp,camera:r.cameraVersion,source:r.textures.generation,
+      credit,used:1024,releases:[],stamp,demandStamp:this.demandSignature(record),
+      camera:r.cameraVersion,source:r.textures.generation,
       meshPlan:this.meshPlanFor(record)}
     const account=bytes=>{
       job.used+=bytes
@@ -301,6 +335,7 @@ class WorldDisplayPlan {
     for(const cut of record.cuts.values())cut.ownership.retire()
     for(const cut of (record.coarseCuts||new Map()).values())cut.ownership.retire()
     record.cuts=result.cuts;record.publication=result.publication;record.rows=result.rows;record.stamp=job.stamp
+    record.demandStamp=job.demandStamp
     record.coarseCuts=result.coarseCuts;record.coarsePublication=result.coarsePublication
     job.installed=true
     ++this.publicationRevision
@@ -339,7 +374,7 @@ class WorldDisplayPlan {
   }
   *imageGroupRows(members,children,reserve,releases) {
     const record=this.records.find(value=>value.aliases.has(this.renderer.renderDraws))
-    if(!record||!record.publication||record.stamp!==this.signature(record))return null
+    if(!this.demandPrepared(record))return null
     const rows=[]
     for(const id of members) {
       const cut=record.cuts.get(id)
@@ -360,8 +395,8 @@ class WorldDisplayPlan {
   targetState() {
     const record=this.request(this.renderer.renderDraws)
     if(!record)return 'waiting'
+    if(this.demandPrepared(record))return 'ready'
     const stamp=this.signature(record)
-    if(record.publication&&record.stamp===stamp)return 'ready'
     return record.refusedAt===this.renderer.resourceLedger.availabilityRevision+':'+stamp?'blocked':'waiting'
   }
   compatible(draws) {
