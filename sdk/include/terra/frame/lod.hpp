@@ -61,6 +61,8 @@ struct lod_cut {
 };
 
 struct lod_height_range {
+  // Reconstructed samples of this diamond's own mesh. Descendant relief is
+  // not part of its coarse replacement's visibility/error interval.
   lod_detail_key key;
   double minimum = 0.0;
   double maximum = 0.0;

@@ -911,35 +911,22 @@ struct cylindrical_lod_controller::implementation {
     resource_revision = resources.revision;
     height_revision = resources.height_revision;
     const auto transform = core::coordinate_transform::cylindrical(radius);
-    // Apply measured ranges locally, then conservatively expand ancestors.
-    // Newly created, undecoded children inherit their parents' envelope.
-    while (!height_changed.empty()) {
-      const auto key = *height_changed.rbegin();
-      height_changed.erase(key);
+    // As in the desktop model, a diamond's error bounds describe its own
+    // reconstructed samples. Descendant relief must not permanently enlarge
+    // a coarse replacement's error and prevent it from being selected again.
+    // Undecoded children still inherit the parent's local elevation interval.
+    for (const auto& key : height_changed) {
       if (key.first >= levels.size()) continue;
       const auto found = levels[key.first].find(key.second);
       if (found == levels[key.first].end()) continue;
       node& value = found->second;
       const auto* measured = indexed_resources.height_range(key);
       if (measured != nullptr) {
-        value.minimum_height = value.leaf ? measured->minimum : std::min(value.minimum_height, measured->minimum);
-        value.maximum_height = value.leaf ? measured->maximum : std::max(value.maximum_height, measured->maximum);
+        value.minimum_height = measured->minimum;
+        value.maximum_height = measured->maximum;
       }
       value.bounds = make_box(value.diamond, transform, value.minimum_height, value.maximum_height);
       dirty_nodes.insert(key);
-      if (key.first == 0U) continue;
-      for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
-        if (!valid_fragment(value.diamond, fragment)) continue;
-        const resource_key parent_key(key.first - 1U, value.diamond.parent_id(fragment));
-        const auto parent = levels[parent_key.first].find(parent_key.second);
-        if (parent == levels[parent_key.first].end()) continue;
-        node& ancestor = parent->second;
-        if (value.minimum_height < ancestor.minimum_height || value.maximum_height > ancestor.maximum_height) {
-          ancestor.minimum_height = std::min(ancestor.minimum_height, value.minimum_height);
-          ancestor.maximum_height = std::max(ancestor.maximum_height, value.maximum_height);
-          height_changed.insert(parent_key);
-        }
-      }
     }
     // Data arrival changes readiness, not projected error. Do not rescan the
     // model or invalidate mesh resources just because a record arrived.
