@@ -442,7 +442,10 @@ class ImageryPreparation {
         // oversampled imagery and start coverage I/O before exact measurement.
         while (job.boundsIndex < sourceDraws.length) {
           const draw = sourceDraws[job.boundsIndex], id = draw.resourceId
-          if (job.bounds.has(id)) { ++job.boundsIndex; continue }
+          // Exact work already owns this immutable projection's next result.
+          // Its preceding bound cannot affect selection again; remeasuring it
+          // on each loose/tight continuation only repeats native production.
+          if (job.bounds.has(id) || epoch.exact.has(id)) { ++job.boundsIndex; continue }
           const model = modelFor(draw)
           if (job.boundsWork && job.boundsResourceId !== id) {
             job.boundsWork.return(); job.boundsWork = null

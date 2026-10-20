@@ -6,7 +6,7 @@ async function verifyDemandMeasurements() {
   const original = surface.surfaceMeasurements
   try {
     for (const coarsening of [false, true]) for (const mode of ['safe', 'local', 'shared', 'limited', 'near']) {
-      const host = new TerrainWorkerHost(), visits = [[], []]
+      const host = new TerrainWorkerHost(), visits = [[], []], boundsVisits = [0, 0]
       const models = [{bounds: {}, hull: []}, {bounds: {}, hull: []}]
       const draws = models.map((model, i) => ({resourceId: i + 1, origin: [0, 0, 0], flags: 0,
         textureNode: {level: 0, root: i, row: 0, column: 0}, texture: {level: 1, matrix: 2, row: 0, column: i}}))
@@ -18,6 +18,7 @@ async function verifyDemandMeasurements() {
         updateState: {modelRevision: 1}, meshIdentity: '1,2'}
       surface.surfaceMeasurements = function* (model, origin, context, bounds, tight) {
         const index = models.indexOf(model)
+        if (bounds) ++boundsVisits[index]
         if (!bounds) visits[index].push(tight ? 'tight' : 'exact')
         const pixelsPerUv = mode === 'near' && bounds ? Infinity :
           (mode === 'limited' && index === 0 || bounds && mode !== 'safe') ? 500 : 100
@@ -42,6 +43,8 @@ async function verifyDemandMeasurements() {
         }
         assert(result.imageryPlan && !result.pending && !result.continuation, `${mode} did not converge`)
         assert.strictEqual(result.imageryPlan.quality.meetsTarget, mode !== 'limited')
+        assert.deepStrictEqual(boundsVisits, [1, 1],
+          'Tightening an immutable projection repeated its obsolete conservative pass')
         if (mode === 'safe') assert.deepStrictEqual(visits, [[], []],
           'A safe upper bound forced a whole-view triangle scan')
         if (mode === 'local') assert.deepStrictEqual(visits, [['exact'], []],
