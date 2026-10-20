@@ -196,7 +196,14 @@ function* imageryCoverWork(renderer, result, textures, presentation, members, re
     goals.set(draw, renderer.presentationBridges.find(goal =>
       textureTileContains(goal, draw.texture)) || textures.get(draw.texture, false).resolvedTile)
   }
-  function* allGoals() { yield* goals.values(); yield* peerGoals.values() }
+  function* allGoals() {
+    yield* goals.values()
+    yield* peerGoals.values()
+    // A ready bridge may lie inside an old mesh's coarse fallback footprint.
+    // Install it as a world goal before coverWork descends that footprint;
+    // marking the eventual child rows as handover cannot retarget them.
+    yield* renderer.presentationBridges
+  }
   yield* presentation.setGoalsWork(allGoals(), reserve)
   const footprints = new Map()
   for (const draw of result) {

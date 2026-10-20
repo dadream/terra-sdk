@@ -493,7 +493,15 @@ class MeshOutputPlan {
     // marks this envelope only after accepting its immutable mesh frame.
     outputs.acceptSurface = () => { this.accepted = true }
     outputs.release = () => { release(); this.release() }
-    if (this.forecast) outputs.presented = () => { release(); this.finishHandoff() }
+    outputs.presented = () => {
+      release()
+      if (this.forecast) this.finishHandoff()
+      else {
+        const notify=this.accepted&&this.valid()&&r.meshOutputPlan===this
+        this.release()
+        if(notify)r.requestResources()
+      }
+    }
     return outputs
   }
 
@@ -506,6 +514,7 @@ class MeshOutputPlan {
     this.retiringGeometry.clear()
     this.releaseImages.splice(0).forEach(release => release())
     this.heldImages.clear()
+    r.requestResources()
     r.requestRender()
   }
 
@@ -543,8 +552,8 @@ class MeshOutputPlan {
     this.retiringGeometry.clear()
     if (r.meshOutputPlan === this) {
       r.meshOutputPlan = null
-      // The submitted cut can now refine beyond its frozen handoff footprint.
-      // A receipt may be the last event when every desired image is resident.
+      // Cancellation/replacement can still need a display update. Only the
+      // presented receipt wakes preparation beyond a completed fixed footprint.
       if (active) r.requestRender()
     }
     if (r.forecastOutputPlan === this) r.forecastOutputPlan = null

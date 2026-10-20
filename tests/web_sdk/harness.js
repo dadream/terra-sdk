@@ -28,6 +28,7 @@
   let localNavigation = null, localNavigationNoFaults = null
   const captures = []
   const imageryTrace = []
+  let rapidZoomEvidence = null
   const memoryReplay = {warmupLaps: 1, viewsPerLap: 8, samples: []}
   let imageryProgress = ''
   const requestAttempts = new Map()
@@ -1218,9 +1219,68 @@
     report.networkNavigation = networkNavigation
     report.localNavigation = localNavigation
     report.localNavigationNoFaults = localNavigationNoFaults
+    report.rapidZoom = rapidZoomEvidence
     if (!report.passed && runtime && runtime.renderer) {
       const r = runtime.renderer
+      const world = r.worldDisplay, plan = r.meshOutputPlan
+      const tileId = tile => tile && [tile.level, tile.matrix, tile.row, tile.column].join('/')
+      const sourceId = draw => [draw.geometryKey,tileId(draw.sourceTexture||draw.texture),draw.textureResourceId||0,
+        draw.resourceId||0,draw.firstIndex,draw.indexCount,draw.vertexCount,draw.flags||0,...draw.origin].join(':')
+      const cutState = cut => {
+        const entry = r.geometry.entries.get(cut.id), geometry = entry && entry.value
+        const displayKeys = new Set((r.displaySurface ? r.displaySurface.renderDraws : [])
+          .filter(draw => draw.geometryKey === cut.id).map(sourceId))
+        const currentKeys = new Set(r.renderDraws.filter(draw => draw.geometryKey === cut.id).map(sourceId))
+        return {id: cut.id, camera: cut.camera, rowCount: cut.rows.length,
+          sourceCount: cut.sources.size, displayedSources: displayKeys.size, currentSources: currentKeys.size,
+          matchesDisplay: cut.sources.size === displayKeys.size && Array.from(displayKeys).every(id => cut.sources.has(id)),
+          matchesCurrent: cut.sources.size === currentKeys.size && Array.from(currentKeys).every(id => cut.sources.has(id)),
+          missingParts: cut.rows.filter(row => row.imageryClipCell && !row.imageryDirectClip &&
+            (!geometry || !geometry.partitions.has(row.imageryIndexCell || tileId(row.texture))))
+            .map(row => tileId(row.texture)).slice(0, 8),
+          coarsening: cut.coarsening.slice(0, 8).map(row => ({cell: tileId(row.texture),
+            target: tileId(row.imageryTarget), handover: Boolean(row.imageryHandover),
+            error: r.measureTextureDraw(row,(row.imageryTarget||row.texture).level),
+            bridge: r.presentationBridges.some(tile => tileId(tile) === tileId(row.imageryTarget||row.texture))})),
+          rows: cut.rows.slice(0, 4).map(row => ({texture: tileId(row.texture),
+            target: tileId(row.imageryTarget), handover: Boolean(row.imageryHandover),
+            ready: Boolean(row.imageryPublicationState && row.imageryPublicationState.ready)}))}
+      }
       report.pendingWork = { refreshing: runtime.refreshing, refreshPending: runtime.refreshPending,
+        // Inspect numeric identities before teardown. Do not resolve cached
+        // resources or schedule work while recording the failed boundary.
+        displayWorld: {
+          currentIsDisplay: Boolean(r.displaySurface && r.displaySurface.current === r.current),
+          sameTerrainDraws: Boolean(r.displaySurface && r.displaySurface.current.draws === r.current.draws),
+          sameMeshResources: Boolean(r.displaySurface &&
+            r.displaySurface.current.meshResources === r.current.meshResources),
+          meshPlanId: plan ? plan.planId : null,
+          meshPlanAccepted: Boolean(plan && plan.accepted), meshPlanValid: Boolean(plan && plan.valid()),
+          forecastPlanId: r.forecastOutputPlan ? r.forecastOutputPlan.planId : null,
+          resourcesRequested: r.resourcesRequested, renderRequested: r.renderRequested,
+          bridges: r.presentationBridges.map(tileId),
+          records: world.records.map(record => ({current: record.aliases.has(r.renderDraws),
+            displayed: Boolean(r.displaySurface && record.aliases.has(r.displaySurface.renderDraws)),
+            handoffPlanId: record.handoffPlanId || null, goalRevision: record.goalRevision,
+            stampCurrent: record.stamp === world.signature(record),
+            demandCurrent: record.demandStamp === world.demandSignature(record),
+            cuts: record.cuts.size, coarseCuts: record.coarseCuts ? record.coarseCuts.size : 0,
+            cutStates: Array.from(record.cuts.values()).sort((a,b) => {
+              const priority = cut => {
+                const entry = world.entries.get(cut.id)
+                return entry && entry.current && entry.current.camera !== r.cameraVersion ? 0 : 1
+              }
+              return priority(a)-priority(b)
+            }).slice(0, 24).map(cutState)})),
+          cells: Array.from(r.presentation.cells.values()).slice(0, 16).map(state => ({
+            cell: tileId(state.cell), a: tileId(state.a), b: tileId(state.b)})),
+          cuts: Array.from(world.entries, ([id, entry]) => ({id,
+            camera: entry.current && entry.current.camera,
+            rows: entry.current && entry.current.rows.slice(0, 4).map(row => ({
+              texture: tileId(row.texture), target: tileId(row.imageryTarget),
+              handover: Boolean(row.imageryHandover),
+              ready: Boolean(row.imageryPublicationState && row.imageryPublicationState.ready)}))})).slice(0, 16)
+        },
         imageryTrace,
         imageryRefreshing: runtime.imageryRefreshing, imageryRefreshPending: runtime.imageryRefreshPending,
         candidate: runtime.meshFrames.candidate && runtime.meshFrames.candidate.frame.sequence,
@@ -1652,7 +1712,12 @@
         coarseDisplay = quality
         return true
       }, 4000)
-    } finally { runtime.abi.planImagery = zoomPlanner }
+    } finally {
+      runtime.abi.planImagery = zoomPlanner
+      rapidZoomEvidence = {latestZoomRevision, currentViewRevision: runtime.abi.viewRevision,
+        latestZoomAt, finalMotionAt, observedAt: performance.now(),
+        finestLevelDuringZoom, coarseHints, acceptedCoarseDisplay: Boolean(coarseDisplay)}
+    }
     check('rapid_zoom_latest_imagery', Math.max(0,latestZoomAt-finalMotionAt) < 4000,
       `Latest camera received usable imagery after ${Math.round(Math.max(0,latestZoomAt-finalMotionAt))}ms`)
     check('rapid_zoom_coarsening', coarseDisplay && coarseDisplay.targetMet &&

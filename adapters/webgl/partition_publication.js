@@ -14,6 +14,7 @@ class PartitionPublication {
   clear(keepHandoff = false) {
     this.meshes = new Map(); this.pending = new Map(); this.required = new Set()
     this.groupRows = new Map(); this.states = new Map()
+    this.waitingMeshes = new Map(); this.waitingImages = new Map()
     if (!keepHandoff) this.handoff = new Set()
   }
 
@@ -56,6 +57,7 @@ class PartitionPublication {
   adopt(publication) {
     this.meshes=publication.meshes;this.pending=publication.pending;this.required=publication.required
     this.groupRows=publication.groupRows;this.states=publication.states
+    this.waitingMeshes=publication.waitingMeshes;this.waitingImages=publication.waitingImages
   }
 
   ready(group) { return !this.pending.has(group) }
@@ -66,19 +68,44 @@ class PartitionPublication {
     return result.value
   }
 
+  needsAdvance() {
+    // Recheck actual blocked dependencies at the owner's complete task
+    // boundary. Unrelated cache churn and removals cannot improve a pending
+    // group and must not restart capacity-refused producers.
+    for(const [id,wait]of this.waitingMeshes) {
+      let active=false
+      for(const group of wait.groups)if(this.pending.has(group)){active=true;break}
+      if(!active)continue
+      const geometry=this.geometry(id)
+      if(geometry&&(wait.cell===null||geometry.partitions.has(wait.cell)))return true
+    }
+    for(const [group,id]of this.waitingImages)
+      if(this.pending.has(group)&&this.imageReady(id))return true
+    return false
+  }
+
   *advanceWork() {
+    this.waitingMeshes=new Map();this.waitingImages=new Map()
     if (!this.pending.size) return false
-    const ready = new Set()
+    const ready = new Set(),consumers=new Map()
+    for(const [group,meshes]of this.pending)for(const id of meshes) {
+      yield
+      if(!consumers.has(id))consumers.set(id,new Set())
+      consumers.get(id).add(group)
+    }
     for (const [id, draws] of this.meshes) {
       yield
+      if(!consumers.has(id))continue
       const geometry = this.geometry(id)
       // Replacing any world group needs the complete mesh UV footprint.
-      if(!geometry)continue
+      if(!geometry){this.waitingMeshes.set(id,{groups:consumers.get(id),cell:null});continue}
       let complete=true
       for(const draw of draws) {
         yield
-        if(draw.imageryClipCell&&!draw.imageryDirectClip&&!geometry.partitions.has(draw.imageryIndexCell||key(draw.texture)))
-          {complete=false;break}
+        const cell=draw.imageryIndexCell||key(draw.texture)
+        if(draw.imageryClipCell&&!draw.imageryDirectClip&&!geometry.partitions.has(cell)) {
+          this.waitingMeshes.set(id,{groups:consumers.get(id),cell});complete=false;break
+        }
       }
       if(complete)ready.add(id)
     }
@@ -91,7 +118,9 @@ class PartitionPublication {
       // an unrelated future image cannot block an already funded coarsening.
       if(complete)for(const draw of this.groupRows.get(group)) {
         yield
-        if(draw.imageryTarget&&!this.imageReady(key(draw.imageryTarget))){complete=false;break}
+        if(draw.imageryTarget&&!this.imageReady(key(draw.imageryTarget))) {
+          this.waitingImages.set(group,key(draw.imageryTarget));complete=false;break
+        }
       }
       if(complete){this.pending.delete(group);this.states.get(group).ready=true;changed=true}
     }

@@ -61,6 +61,39 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
     while(performance.now()<deadline){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,20))}
     throw new Error(label)
   }
+  function captureDisplayFailure(beforeRestore) {
+    if(!viewer||!viewer.runtime.renderer)return
+    const r=viewer.runtime.renderer,world=r.worldDisplay,plan=r.meshOutputPlan
+    const key=tile=>tile&&[tile.level,tile.matrix,tile.row,tile.column].join('/')
+    const rowState=row=>{
+      const entry=r.geometry.entries.get(row.geometryKey),geometry=entry&&entry.value
+      const target=key(row.imageryTarget||row.texture),image=r.textures.cache.entries.get(target)
+      return {mesh:row.geometryKey,cell:key(row.texture),target,group:row.imageryGroup,
+        targetDesired:r.textures.targetDesired.has(target),imageResident:Boolean(image&&image.value.texture),
+        ready:Boolean(row.imageryPublicationState&&row.imageryPublicationState.ready),
+        missingPart:Boolean(row.imageryClipCell&&!row.imageryDirectClip&&
+          (!geometry||!geometry.partitions.has(row.imageryIndexCell||key(row.texture))))}
+    }
+    // onPhase('failed') runs before the scenario restores the original view.
+    // Outer catch alone observes that newer view and loses the failed stamp.
+    report.failedDisplay={capturedBeforeViewRestore:beforeRestore,
+      meshPlanId:plan?plan.planId:null,
+      meshPlanAccepted:Boolean(plan&&plan.accepted),meshPlanValid:Boolean(plan&&plan.valid()),
+      forecastPlanId:r.forecastOutputPlan?r.forecastOutputPlan.planId:null,
+      cameraVersion:r.cameraVersion,plannedCameraVersion:r.plannedCameraVersion,
+      bridges:r.presentationBridges.map(key),
+      records:world.records.map(record=>({current:record.aliases.has(r.renderDraws),
+        handoffPlanId:record.handoffPlanId||null,goalRevision:record.goalRevision,
+        stampCurrent:record.stamp===world.signature(record),
+        demandCurrent:record.demandStamp===world.demandSignature(record),
+        cuts:record.cuts.size,coarseCuts:record.coarseCuts?record.coarseCuts.size:0,
+        problemRows:(record.rows||[]).map(rowState).filter(row=>!row.ready||row.missingPart||!row.imageResident).slice(0,32),
+        pendingGroups:record.publication?Array.from(record.publication.pending,([group,members])=>({group,meshes:members.size,
+          rows:(record.publication.groupRows.get(group)||[]).map(rowState).filter(row=>row.missingPart||!row.imageResident).slice(0,8)})).slice(0,32):[]})),
+      worldPreparing:Boolean(world.job),resourcesRequested:r.resourcesRequested,
+      renderRequested:r.renderRequested,submittedWorldRevision:r.submittedWorldRevision,
+      worldRevision:world.publicationRevision}
+  }
   try {
     presentation = window.TerraCanvasPresentation.mount(canvas, {width:640,height:360,devicePixelRatio:1})
     viewer=await sdk.viewer.TerraViewer.create({mode:'globe',canvas,
@@ -93,7 +126,10 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
       let result
       const presentedPhases = []
       try { result=await window.TerraNavigationScenarios.run(viewer,name,{durationMs:3000,
-        onPhase:phase=>presentedPhases.push({phase,...presentation.inspect()})}) }
+        onPhase:phase=>{
+          presentedPhases.push({phase,...presentation.inspect()})
+          if(phase==='failed')captureDisplayFailure(true)
+        }}) }
       catch(error) {
         if (!error.report || outcome(error.report)!=='capacity-limited') throw error
         result=error.report
@@ -169,6 +205,7 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
     return report
   } catch(error) {
     report.passed=false;report.error=error.message;report.failedScenario=error.report||null
+    if(!report.failedDisplay)captureDisplayFailure(false)
     report.state=viewer&&viewer.getState();error.networkReport=report
     throw error
   } finally {

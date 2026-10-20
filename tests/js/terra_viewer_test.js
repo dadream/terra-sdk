@@ -430,6 +430,8 @@ async function main() {
       ? require('../../adapters/browser/browser_request').browserRequest : require('../../adapters/miniprogram/wx_request').requestWithWx)
     assert.strictEqual(configuration.maximumTerrainMeshBytes, 12*1024*1024)
     assert.strictEqual(configuration.maximumPartitionBytes, 10*1024*1024)
+    assert.strictEqual(typeof configuration.createTextureStore, 'function',
+      'A public platform entry must supply its image ownership lifecycle')
     viewer.destroy()
   }
   const request = () => {throw new Error('Custom request should only be forwarded')}

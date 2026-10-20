@@ -13,9 +13,11 @@ const {coarseningCutRows} = require('./world_coarsening_cut')
 const tileCopy=t=>t&&({level:t.level,matrix:t.matrix,row:t.row,column:t.column})
 const partReady=(geometry,d)=>!d.imageryClipCell||d.imageryDirectClip||
   geometry.partitions.has(d.imageryIndexCell||key(d.texture))
+// Mesh buffers are local to immutable resource IDs. firstVertex is only a
+// per-packet transfer offset and cannot version persistent world sources.
 function sourceKey(d) {
   return [d.geometryKey,key(d.sourceTexture||d.texture),d.textureResourceId||0,
-    d.resourceId||0,d.firstVertex,d.firstIndex,d.indexCount,d.vertexCount,d.flags||0,...d.origin].join(':')
+    d.resourceId||0,d.firstIndex,d.indexCount,d.vertexCount,d.flags||0,...d.origin].join(':')
 }
 function sameSources(a,b) {
   if(a===b)return true
@@ -29,7 +31,7 @@ function sameInputs(a,b) {
 function copyRow(d) {
   const row={}
   for(const name of ['geometryKey','resourceId','textureResourceId','workerGeneration','flags',
-    'fragment','firstVertex','vertexCount','firstIndex','indexCount','imageryCellScale',
+    'fragment','vertexCount','firstIndex','indexCount','imageryCellScale',
     'imageryCellOffsetX','imageryCellOffsetY','imageryClipCell','imageryDirectClip',
     'imageryHandover','imageryCapacityCoarsened'])if(d[name]!==undefined)row[name]=d[name]
   row.origin=Array.from(d.origin)
@@ -363,8 +365,8 @@ class WorldDisplayPlan {
     this.syncDemand()
   }
   *maintain(record) {
-    const r=this.renderer,publication=record.publication
-    for(const value of [publication,record.coarsePublication])if(value)
+    const r=this.renderer,publications=[record.publication,record.coarsePublication].filter(Boolean)
+    for(const value of publications)
       if(yield* value.advanceWork()){++this.publicationRevision;r.requestRender()}
     // Finish the installed complete footprint while its latest-goal successor
     // is being built. Withdrawing this UV continuation can starve every moving
@@ -385,6 +387,10 @@ class WorldDisplayPlan {
       }
       if(cells.length)r.requestPartitionSet(geometry,cells,2)
     }
+    // The last receipt may have arrived during UV maintenance, after its
+    // publication scan completed. Requeue only a recovered pending dependency;
+    // completion consumes no wake intended for a fresh readiness pass.
+    if(publications.some(value=>value.needsAdvance()))r.requestResources()
   }
   install(job,result) {
     const record=job.record,r=this.renderer

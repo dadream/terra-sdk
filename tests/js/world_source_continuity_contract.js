@@ -56,6 +56,27 @@ module.exports = async function (Renderer = TerraWebGlRenderer) {
       assert(cut.rows.every(row=>(row.sourceTexture||row.texture).matrix===1),
         'World source matrix differs from the renderer source normalization')
     }
+    const visibleGoals=r.renderDraws,displayGoals=r.displaySurface.renderDraws
+    const slices=r.worldDisplay.stats.slices
+    try {
+      // Packet/view descriptions may carry different transport offsets for
+      // the same immutable GPU mesh. They do not define its physical scope.
+      r.renderDraws=visibleGoals.map(goal=>({...goal,firstVertex:99999}))
+      const pending=r.worldDisplay.pending.size
+      assert(r.worldDisplay.compatible(r.renderDraws),
+        'View-goal metadata hid compatible submitted terrain sources')
+      assert.strictEqual(r.worldDisplay.pending.size,pending,'Compatibility lookup scheduled unchecked image work')
+      const current=r.worldDisplay.read(r.renderDraws)
+      assert(!current.coveragePending&&current.chosen.size===new Set(visibleGoals.map(draw=>draw.geometryKey)).size,
+        'View-goal metadata rejected a ready immutable terrain cut')
+      assert(!r.worldDisplay.demandPrepared(record),
+        'Canonical terrain reuse approved a new unchecked image demand')
+      r.displaySurface.renderDraws=displayGoals.map(goal=>({...goal,firstVertex:88888}))
+      const displayed=r.worldDisplay.read(r.displaySurface.renderDraws)
+      assert(!displayed.coveragePending&&displayed.chosen.size===new Set(displayGoals.map(draw=>draw.geometryKey)).size,
+        'Old display goals stopped a prepared terrain source from receiving its new image targets')
+      assert.strictEqual(r.worldDisplay.stats.slices,slices,'Display lookup advanced world preparation')
+    } finally {r.renderDraws=visibleGoals;r.displaySurface.renderDraws=displayGoals}
     assert.strictEqual(r.presentedCameraVersion,r.cameraVersion,'Preparation blocked the latest camera')
     assert(r.drawStats.submitted>0&&r.qualityStats.missingCount===0)
     assert(!r.qualityStats.meetsTarget||r.qualityStats.resolvedMaxPixelError<=1.25,
@@ -87,5 +108,6 @@ module.exports = async function (Renderer = TerraWebGlRenderer) {
   assert.strictEqual(r.resourceLedger.bytes,0)
   assert(!r.resourceTimer&&!r.textures.retryTimers.size)
   console.log('World sources: disjoint moving goals, persistent bounded work, complete mesh scope and teardown passed')
+  console.log('World source identity: canonical terrain scope, mutable view metadata and unchecked demand isolation passed')
 }
 if(require.main===module)module.exports().catch(error=>{console.error(error);process.exitCode=1})

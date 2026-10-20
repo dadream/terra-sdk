@@ -1091,11 +1091,12 @@ async function testHandoffPlanLifetime() {
   abi.getMeshResources = () => [{resourceId: abi.updateCount, vertexCount: 3, texture: tile}]
   abi.copyMeshResource = draw => ({resourceId: draw.resourceId,
     positions: new Float32Array(9), textureUv: new Float32Array(6)})
-  let renderer, acknowledge, presentationWakes = 0
+  let renderer, acknowledge, presentationWakes = 0, preparationWakes = 0
   const {runtime} = await createRuntime({abi, canvas: {requestAnimationFrame: () => 1},
     rendererFactory(node, options) {
       renderer = new FakeRenderer(options)
       renderer.requestRender = () => { ++presentationWakes; options.requestRender() }
+      renderer.requestResources = () => { ++preparationWakes; options.requestResources() }
       renderer.resourceLedger = options.resourceLedger
       renderer.geometry = new GeometryCache({ledger: options.resourceLedger, owner: 'geometry'})
       renderer.indices = {quote: () => 0, fund: outputs => outputs} // No GPU index producer in this lifetime fixture.
@@ -1127,6 +1128,9 @@ async function testHandoffPlanLifetime() {
     for (let attempt = 0; attempt < 20 && !runtime.meshFrames.candidate && !runtime.lastError; ++attempt) await settle()
     assert(runtime.meshFrames.candidate, runtime.lastError || 'Prepared handoff did not reach the renderer')
     const plan = plans[0], candidate = runtime.meshFrames.candidate
+    // This GPU-free fixture acknowledges the consumer acceptance explicitly.
+    candidate.outputs.acceptSurface()
+    assert(plan.accepted)
     assert(plan.valid(), 'Runtime closed the fixed handoff before asynchronous work could consume it')
     assert.strictEqual(renderer.partitionReservedBytes, 264)
     assert.strictEqual(renderer.partitionCpuBytes, 264)
@@ -1142,6 +1146,7 @@ async function testHandoffPlanLifetime() {
     acknowledge(); await receipt
     assert(plan.closed)
     assert.strictEqual(presentationWakes, 1, 'The completed receipt failed to wake post-handoff imagery')
+    assert.strictEqual(preparationWakes, 1, 'The completed receipt failed to wake post-handoff preparation')
     assert.strictEqual(renderer.partitionReservedBytes + renderer.partitionCpuBytes + renderer.geometry.reservedBytes, 0)
     assert.strictEqual(renderer.textures.cache.entries.get(key(leaf)).holds, 0)
     await runtime.refresh()

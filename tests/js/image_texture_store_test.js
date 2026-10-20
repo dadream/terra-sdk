@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {ImageTextureStore} = require('../../adapters/webgl/image_texture_store')
+const {ImageTextureStore, createCanvasTextureStore} = require('../../adapters/webgl/image_texture_store')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {textureByteSize} = require('../../adapters/webgl/texture_store')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -22,14 +22,15 @@ async function main() {
           peak = Math.max(peak, store.renderer.resourceLedger.bytes)
         }}
       images.push(image); return image
-    }}, options:{managedResources:true,textureDescriptor:{tile_size:16}},
+    }}, options:{managedResources:true,textureDescriptor:{kind:'global-geodetic',tile_size:16}},
     gl:{deleteTexture() {}}, presentedTextures:new Map(), resourceLedger:new ResourceLedger(budget),
     requestResources() {}, requestRender() {}, uploadTexture(image,w,h,commit,cancel) {
       assert(image.src && !uploads.some(upload=>upload.image===image))
       uploads.push({image,commit,cancel}); return true
     }}
-    const store = new ImageTextureStore(renderer,{urlForTile:key, maximumBytes:budget, maximumConcurrent:4,
+    const store = createCanvasTextureStore(renderer,{urlForTile:key, maximumBytes:budget, maximumConcurrent:4,
       maximumRetries:0,prefetchAncestors,directTargets:true})
+    assert(store instanceof ImageTextureStore)
     stores.push(store); return store
   }
   const finish = async (width=16,fail=false) => {

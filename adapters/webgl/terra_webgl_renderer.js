@@ -804,8 +804,9 @@ class TerraWebGlRenderer {
         } else {
           this.releasePartitionInput(job)
           job.cells.forEach(cell => {
-            if (!geometry.partitions.has(cell.key)) geometry.partitions.set(cell.key,
-              {vertexCount: 0, indexCount: 0, byteSize: 0})
+            if (!geometry.partitions.has(cell.key)) {
+              geometry.partitions.set(cell.key, {vertexCount: 0, indexCount: 0, byteSize: 0})
+            }
             geometry.partitionPending.delete(cell.key)
           })
           this.performanceStats.partitionBuilds += uploaded.length ? 1 : 0
@@ -1132,12 +1133,11 @@ class TerraWebGlRenderer {
     }
   }
 
-  updatePresentationBridges() {
-    this.presentationBridges = []
-    if (this.meshOutputPlan && this.meshOutputPlan.valid()) return
+  presentationBridgeGoals() {
+    if (this.meshOutputPlan && this.meshOutputPlan.valid()) return []
     if (this.mode !== 'texture' || !this.presentation.duration || !this.displaySurface ||
         this.displaySurface.current === this.current ||
-        this.plannedCameraVersion !== this.cameraVersion) return
+        this.plannedCameraVersion !== this.cameraVersion) return []
     const goals = new Map(), targetError = this.options.imageryPixelError || 1.25
     this.renderDraws.forEach(draw => {
       if (!this.measureDraw(draw).visible) return
@@ -1149,16 +1149,27 @@ class TerraWebGlRenderer {
     // Different terrain fragments can demand nested tiles. Each submitted cell
     // follows its finest ready goal; an ancestor cannot also wait for that same
     // cell to become coarse. Keep settled goals as overrides during the fade.
-    this.presentationBridges = Array.from(goals.values()).filter(({tile, error}) =>
+    const bridges = Array.from(goals.values()).filter(({tile, error}) =>
       Number.isFinite(error) && error <= targetError && this.textures.gpuReady(tileKey(tile)))
-      .map(goal => goal.tile).sort((a, b) => b.level - a.level)
+      .map(goal => goal.tile).sort((a, b) => b.level - a.level ||
+        a.matrix - b.matrix || a.row - b.row || a.column - b.column)
     const pending = Array.from(this.presentation.cells.values()).some(state => {
-      const tile = this.presentationBridges.find(goal => textureTileContains(goal, state.cell))
+      const tile = bridges.find(goal => textureTileContains(goal, state.cell))
       return tile && tile.level < state.cell.level &&
         (tileKey(state.a) !== tileKey(tile) ||
          tileKey(state.b) !== tileKey(tile))
     })
-    if (!pending) this.presentationBridges = []
+    return pending ? bridges : []
+  }
+
+  updatePresentationBridges() {
+    const previous = this.presentationBridges
+    this.presentationBridges = this.presentationBridgeGoals()
+    // Display can discover resident coarse goals after the resource clock has
+    // parked. World-cut demand includes these goals; notify only semantic
+    // changes, including removal, without depending on new I/O or a refund.
+    if (previous.length !== this.presentationBridges.length || previous.some((tile, index) =>
+      tileKey(tile) !== tileKey(this.presentationBridges[index]))) this.requestResources()
     if (this.presentationBridges.length) {
       const displayed = new Set(this.displaySurface.current.draws.map(draw => draw.geometryKey))
       this.partitionQueue = this.partitionQueue.filter(job => {

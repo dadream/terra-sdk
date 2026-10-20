@@ -46,6 +46,33 @@ module.exports = async function verifyTerrainCoverage(Renderer, canvas) {
       assert.strictEqual(outputs.hasResidentCoverage(),unavailable===null||unavailable==='matrix',
         'Resident coverage requires complete geometry, submitted display and live uploaded images: '+unavailable)
       assert.strictEqual(ledger.bytes,bytes,'Coverage proof allocated unpriced image payload')
+      if(unavailable==='image') {
+        r.releaseMemoryListener()
+        let wakes=0;r.requestResourcesCallback=()=>{++wakes};r.resourcesRequested=false
+        outputs.release()
+        assert.strictEqual(wakes,0,'An unaccepted candidate release restarted preparation without a capacity event')
+        assert.strictEqual(r.resourcesRequested,false)
+      }
+      if(unavailable==='coverage') {
+        outputs.acceptSurface()
+        r.releaseMemoryListener()
+        let wakes=0;r.requestResourcesCallback=()=>{++wakes};r.resourcesRequested=false
+        outputs.release()
+        assert.strictEqual(wakes,0,'An accepted but unpresented candidate release restarted preparation')
+      }
+      if(unavailable==='matrix') {
+        outputs.acceptSurface()
+        // A receipt must wake preparation even when capacity notifications do
+        // not provide an incidental wake (all target images can be resident).
+        r.releaseMemoryListener()
+        let wakes=0;r.requestResourcesCallback=()=>{++wakes};r.resourcesRequested=false
+        const reserved=r.partitionReservedBytes
+        plan.finishHandoff()
+        assert.strictEqual(r.meshOutputPlan,null)
+        assert.strictEqual(r.forecastOutputPlan,plan)
+        assert.strictEqual(r.partitionReservedBytes,reserved,'Presentation refunded still-owned UV output')
+        assert(r.resourcesRequested&&wakes===1,'Forecast handoff receipt did not wake its refinement clock')
+      }
       if(!unavailable) {
         // Live camera/presentation changes cannot retire the frozen handoff's
         // fine blend endpoints or its already priced new-mesh UV destinations.
@@ -54,7 +81,11 @@ module.exports = async function verifyTerrainCoverage(Renderer, canvas) {
         assert(r.textures.cache.has(key(leaf)) && r.textures.cache.has(key(root)))
         assert(outputs.hasResidentCoverage())
         assert.strictEqual(r.partitionReservedBytes,24)
-        outputs.release()
+        outputs.acceptSurface()
+        r.releaseMemoryListener()
+        let wakes=0;r.requestResourcesCallback=()=>{++wakes};r.resourcesRequested=false
+        outputs.presented()
+        assert(r.resourcesRequested&&wakes===1,'Coverage handoff receipt did not wake its refinement clock')
         assert(!outputs.hasResidentCoverage(),'Retired handoff retained a coverage admission')
         r.textures.cache.evict()
         assert(!r.textures.cache.has(key(leaf)),'Receipt retained the old image hold')

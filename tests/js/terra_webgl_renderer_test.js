@@ -36,6 +36,81 @@ const textureUploadRenderers = new Set()
 const imageryReference = require('./reference/imagery_selection')
 const {planImageryFrontier} = require('./reference/imagery_frontier')
 const RawRenderer = rendererModule.TerraWebGlRenderer
+function testPresentationBridgeDemandClock() {
+  const coarse = {level: 1, matrix: 1, row: 0, column: 0}
+  const fine = {level: 3, matrix: 3, row: 0, column: 0}
+  const state = {cell: fine, a: fine, b: fine}
+  let wakes = 0
+  const renderer = {
+    mode: 'texture', options: {imageryPixelError: 1.25},
+    presentation: {duration: 200, cells: new Map([['fine', state]])},
+    presentationBridges: [], displaySurface: {current: {draws: []}}, current: {},
+    plannedCameraVersion: 4, cameraVersion: 4,
+    renderDraws: [{texture: coarse}], partitionQueue: [],
+    measureDraw: () => ({visible: true}), measureTextureDraw: () => 0.5,
+    textures: {gpuReady: () => true}, requestResources: () => ++wakes
+  }
+  const update = () => RawRenderer.prototype.updatePresentationBridges.call(renderer)
+  renderer.presentationBridgeGoals = () => RawRenderer.prototype.presentationBridgeGoals.call(renderer)
+  // All image inputs and uploads have already completed. Changing the goals
+  // on the display clock must independently notify world-cut preparation.
+  update()
+  assert.deepStrictEqual(renderer.presentationBridges, [coarse])
+  assert.strictEqual(wakes, 1, 'Resident coarse goals did not wake world-cut preparation')
+  renderer.renderDraws = [{texture: Object.assign({}, coarse)}]
+  update()
+  assert.strictEqual(wakes, 1, 'Unchanged bridge goals kept restarting preparation')
+  state.a = state.b = coarse
+  update()
+  assert.deepStrictEqual(renderer.presentationBridges, [])
+  assert.strictEqual(wakes, 2, 'Completed bridge goals did not release their demand')
+  update()
+  assert.strictEqual(wakes, 2)
+  state.a = state.b = fine
+  update()
+  assert.strictEqual(wakes, 3)
+  renderer.meshOutputPlan = {valid: () => true}
+  update()
+  assert.deepStrictEqual(renderer.presentationBridges, [])
+  assert.strictEqual(wakes, 4, 'An admitted mesh plan did not invalidate old bridge demand')
+  update()
+  assert.strictEqual(wakes, 4)
+  renderer.meshOutputPlan = null
+  renderer.plannedCameraVersion = 3
+  update()
+  assert.strictEqual(wakes, 4, 'An old camera created a bridge demand')
+}
+testPresentationBridgeDemandClock()
+function testPresentationBridgeInsideCoarseFootprint() {
+  const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
+  const {imageryCoverWork} = require('../../adapters/webgl/imagery_draws')
+  const root = {level: 0, matrix: 0, row: 0, column: 0}
+  const bridge = {level: 1, matrix: 1, row: 0, column: 0}
+  const fine = {level: 2, matrix: 2, row: 0, column: 0}
+  const id = tile => [tile.level, tile.matrix, tile.row, tile.column].join('/')
+  const previous = {cell: fine, a: fine, b: fine, alpha: 1, goal: 1, at: 0}
+  const presentation = new ImageryPresentation(200)
+  presentation.cells.set(id(fine), previous)
+  presentation.beginFrame(0)
+  // The old immutable mesh can have a root footprint even when the new
+  // camera's ready destination covers only one of its quadrants.
+  const renderer = {presentationBridges: [bridge], geometry: {get: () => null}}
+  const work = imageryCoverWork(renderer, [{geometryKey: 'old-mesh', texture: root, sourceTexture: root}],
+    {get: () => ({resolvedTile: root})}, presentation)
+  let result
+  do { result = work.next() } while (!result.done)
+  const row = result.value.find(draw => id(draw.texture) === id(fine))
+  assert(row, 'Coarsening removed the submitted fine UV footprint before its fade')
+  assert.strictEqual(id(row.imageryTarget), id(bridge),
+    'A bridge inside an old coarse footprint faded to its root instead of its ready goal')
+  assert(row.imageryHandover)
+  assert(result.value.some(draw => !textureTiles.textureTileContains(bridge, draw.texture) &&
+    id(draw.imageryTarget) === id(root)), 'A local bridge changed unrelated root coverage')
+  assert.strictEqual(presentation.cells.get(id(fine)), previous,
+    'Preparing bridge goals modified the submitted presentation')
+}
+testPresentationBridgeInsideCoarseFootprint()
+process.stdout.write('World bridge goals: semantic clock changes, nested coarse footprints and submitted UV ownership passed\n')
 require('./texture_measurement_contract')(RawRenderer)
 require('./imagery_resolution_contract')()
 require('./imagery_footprint_contract')()
