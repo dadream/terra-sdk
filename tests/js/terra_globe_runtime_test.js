@@ -1,5 +1,6 @@
 const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
+const verifyLocalImageryGrants=require('./local_imagery_grants_test')
 
 const common = require('../../sdk/js/core/terra_globe_common')
 const runtimeModule = require('../../adapters/wasm/terra_globe_runtime')
@@ -2358,6 +2359,10 @@ async function testPartialMeshReceiptContinues() {
 }
 
 async function main() {
+  await require('./capacity_refusal_contract')()
+  await require('./capacity_wake_contract')({createRuntime,FakeAbi,settle})
+  await verifyLocalImageryGrants()
+  await require('./imagery_terrain_resume_contract')({createRuntime,FakeAbi,settle})
   await testResourceBudgetOwnership()
   await testTerrainInputLifecycle()
   await testTransportAbortIsNotCancellation()

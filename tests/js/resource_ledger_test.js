@@ -6,10 +6,12 @@ const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 // Bypass any iterator instrumentation used to check observation complexity.
 function check(ledger) {
   const owners = Object.create(null), totals = {reserved: 0, resident: 0, retired: 0}
+  let disposableBytes=0
   for (const lease of Set.prototype.values.call(ledger.leases)) {
     const owner = owners[lease.owner] || (owners[lease.owner] = {reserved: 0, resident: 0, retired: 0})
     owner[lease.phase] += lease.bytes
     totals[lease.phase] += lease.bytes
+    if(lease.disposable)disposableBytes+=lease.bytes
   }
   const stats = ledger.stats()
   assert.deepStrictEqual(stats.owners, owners)
@@ -17,6 +19,7 @@ function check(ledger) {
   assert.strictEqual(stats.residentBytes, totals.resident)
   assert.strictEqual(stats.retiredBytes, totals.retired)
   assert.strictEqual(stats.bytes, totals.reserved + totals.resident + totals.retired)
+  assert.strictEqual(ledger.disposableBytes,disposableBytes)
   return stats
 }
 

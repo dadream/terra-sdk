@@ -5,6 +5,7 @@ const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplace
 const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../resources/mesh_coordinates')
 const {runCreditStage} = require('../resources/stage_credit')
 const {MeasurementLoans,onMeasurementsReleased}=require('./measurement_rows')
+const {capacityCheckpoint,capacityRefusalRevision}=require('../resources/capacity_refusal')
 
 // Each immutable resource owns a CPU copy or a loan from the native producer.
 // Keep the displayed cut until its replacement has actually reached the GPU.
@@ -28,6 +29,7 @@ class MeshFrames {
 
   async read(abi, threshold, budget) {
     let credit, packet, native, outputs, failure, copies
+    const before=capacityCheckpoint(this.ledger)
     try {
       native = abi.setResourceLedger(this.ledger)
       packet = await this.describe(abi, threshold, budget)
@@ -87,8 +89,7 @@ class MeshFrames {
         if (credit) credit.release()
         if (outputs) outputs.release()
         if (copies) copies.release()
-        // Refunds from this failed attempt must not wake the same refusal.
-        if (failure && failure.status === 9) failure.capacityRevision = this.ledger.availabilityRevision
+        if (failure && failure.status === 9) failure.capacityRevision = capacityRefusalRevision(this.ledger,before)
       }
     }
   }

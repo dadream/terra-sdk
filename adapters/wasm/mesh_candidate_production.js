@@ -3,11 +3,21 @@ const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {MeshCopyPlan, meshCutBytes} = require('../../sdk/js/resources/mesh_coordinates')
 const {changedReplacementGroups} = require('../../sdk/js/terrain/surface_replacement')
 const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
+const {capacityCheckpoint,capacityRefusalRevision}=require('../../sdk/js/resources/capacity_refusal')
 
 // One candidate transaction for local and Worker execution. Adapters perform
 // native operations or RPC; ownership, admission and nested group selection
 // have the same ordering in either execution environment.
 async function produceMeshCandidate(adapter, frames, imagery) {
+  const before=capacityCheckpoint(frames.ledger)
+  try{return await produceCandidate(adapter,frames,imagery)}
+  catch(error) {
+    if(error.status===9)error.capacityRevision=capacityRefusalRevision(frames.ledger,before)
+    throw error
+  }
+}
+
+async function produceCandidate(adapter, frames, imagery) {
   let selected = await adapter.describe()
   if (selected.superseded) return selected
   try { if (frames.onPreparation) frames.onPreparation(selected) }
@@ -47,7 +57,7 @@ async function produceMeshCandidate(adapter, frames, imagery) {
         () => frames.ledger.reserve('terrain-boundary-work', selected.boundaryBytes, [], [], [], refusal))
       if (!scratch) throw Object.assign(new Error('Boundary planning capacity is occupied'),
         {status: 9, requests: selected.requests, modelRevision: selected.modelRevision,
-          capacityShortfallBytes: refusal.shortfallBytes, capacityRevision: frames.ledger.availabilityRevision})
+          capacityShortfallBytes: refusal.shortfallBytes})
       const proof = await calculate(scratch)
       boundaryBytes = 0
       return proof
@@ -80,8 +90,7 @@ async function produceMeshCandidate(adapter, frames, imagery) {
   catch (error) {
     if (copies) copies.release()
     if (!adapter.destroyed) await adapter.discardPlan(native.id)
-    if (error.status === 9) { error.requests = selected.requests; error.modelRevision = selected.modelRevision;
-      error.capacityRevision = frames.ledger.availabilityRevision }
+    if (error.status === 9) { error.requests = selected.requests; error.modelRevision = selected.modelRevision }
     throw error
   }
   let result
@@ -180,7 +189,6 @@ async function produceMeshCandidate(adapter, frames, imagery) {
     reservation.release()
     if (outputs) outputs.release()
     copies.release()
-    if (failure && failure.status === 9) failure.capacityRevision = frames.ledger.availabilityRevision
   }
 }
 

@@ -1536,7 +1536,11 @@ class TerraGlobeRuntime {
     this.imageryRefreshing = true
     this.imageryRefreshPending = false
     const applyResult = (result, streaming) => {
-      if (this.candidateEvaluating) return
+      // Terrain admission can suspend this producer while retaining its
+      // cursor. Even if the replacement is refused, the displayed surface
+      // must resume that work; otherwise its retained input can itself keep
+      // the next terrain attempt out of the shared budget.
+      if (this.candidateEvaluating) { this.imageryRefreshPending = true; return }
       if (result.superseded) { this.imageryRefreshPending = true; return }
       if (this.destroyed || this.paused) return
       const currentOptions = this.renderer.imageryPlanningOptions()
@@ -1861,7 +1865,9 @@ class TerraGlobeRuntime {
   retryMeshCapacity() {
     if (!this.meshCapacityBlocked || this.destroyed || this.paused || this.refreshing ||
         this.meshCapacityRevision === this.resourceLedger.availabilityRevision) return
-    this.meshCapacityRevision = this.resourceLedger.availabilityRevision
+    // Coarsening is not the physical admission woken by this refund. Keep
+    // the event pending until recovery ends, even if its topology is unchanged.
+    if (!this.meshRecovery) this.meshCapacityRevision = this.resourceLedger.availabilityRevision
     this.scheduleRefresh()
   }
 

@@ -4,6 +4,10 @@
 修复，也不改变[产品方案](SDK_PRODUCTIZATION_PLAN.md)的P0–P4退出条件。
 CBDAM、八根纹理模型、TMS/WMTS适配、1.25px目标与176160768字节总额保持。
 
+后续[原生影像额度与续作](SDK_NATIVE_IMAGERY_GRANTS.md)统一Direct/Worker的
+工作区授权并恢复地形拒绝后被暂停的影像任务。定向固定2MiB平面往返不是
+真实CBDAM最低联合容量证明；完整工程验收和其余P0–P4继续单独核对。
+
 后续已开始落实[候选影像报价的持有边界](SDK_CANDIDATE_IMAGE_OWNERSHIP.md)，
 修复在途图片取消后零新增额度报价仍有效的问题；它不是完整联合预算验收。
 

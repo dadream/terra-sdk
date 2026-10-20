@@ -1,4 +1,5 @@
 const {imageryWorkKind} = require('../../sdk/js/resources/imagery_input_workspace')
+const {finishImageryGrant}=require('./imagery_grants')
 const {ImageryPreparation} = require('./imagery_preparation')
 const loader = require('./terra_wasm')
 const common = require('../../sdk/js/core/terra_globe_common')
@@ -19,7 +20,7 @@ function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-part
 
 class TerrainWorkerHost extends ImageryPreparation {
   constructor(options) {
-    super({remoteCredit:true,measurementFactory:options&&options.measurementFactory})
+    super({quotedCredit:true,measurementFactory:options&&options.measurementFactory})
     this.options = options || {}
     this.frames = new MeshFrames(undefined, 'mesh-worker')
     this.terrainEpoch = new TerrainEpoch()
@@ -473,17 +474,12 @@ function install(scope, options) {
       }
       // Permission belongs to this host call, never to a future request. All
       // funded allocations returned before these receipts are serialized.
-      host.finishMeasurementGrant()
+      const allocationReceipt=finishImageryGrant(host,message)
       if(value&&value.preparationWork&&host.measurementBatch)
         value.preparationWork.measurementCredits=host.measurementBatch.stats()
-      const inputReceipt = message.inputGrant && host.inputReceipted(message.inputGrant.id)
-      const referenceReceipt = message.referenceGrant && (!host.imageryReferenceWorkspace ||
-        host.imageryReferenceWorkspace.id !== message.referenceGrant.id || host.imageryReferenceWorkspace.finished)
-      const outputReceipt = message.outputGrant && (!host.imageryOutputWorkspace ||
-        host.imageryOutputWorkspace.id !== message.outputGrant.id || host.imageryOutputWorkspace.finished)
-      if ((inputReceipt || referenceReceipt || outputReceipt) && value) value.inputReceipt = true
+      if (allocationReceipt && value) value.inputReceipt = true
       const progress = Boolean(!message.cancelled && value &&
-        !value.candidateReady && !imageryWorkKind(value) && !inputReceipt && !referenceReceipt && !outputReceipt &&
+        !value.candidateReady && !imageryWorkKind(value) && !allocationReceipt &&
         (partitionWork(message.type) || message.type === 'materialize' ? value.pending
           : message.stream && (value.pending || value.continuation)))
       // The consumer still receives the complete supporting snapshot. Unchanged

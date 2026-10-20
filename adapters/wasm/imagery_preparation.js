@@ -48,14 +48,14 @@ function measurementPreview(draws, measured, options) {
 }
 
 // Shared bounded imagery preparation for local Wasm and Worker execution.
-// The execution adapter supplies immutable surfaces and camera snapshots. Only
-// the credit exchange differs: local Wasm uses its ABI ledger directly; Worker
-// execution returns workspace quotes to the consumer before allocating.
+// The execution adapter supplies immutable surfaces and camera snapshots. Both
+// runtime adapters return workspace quotes before allocating. Low-level
+// ABI consumers can also execute directly against their own ledger.
 class ImageryPreparation {
   constructor(options = {}) {
     this.abi = options.abi || null
     this.manifest = options.manifest || {}
-    this.remoteCredit = Boolean(options.remoteCredit)
+    this.quotedCredit = Boolean(options.quotedCredit)
     this.yieldWork = options.yieldWork
     this.beforeWork = options.beforeWork
     this.holdSurface = options.holdSurface || (surface=>holdMeshes(surface.resources.values()))
@@ -75,7 +75,7 @@ class ImageryPreparation {
     if(this.measurementProduction)this.measurementProduction.destroy()
     if(this.measurementBatch)this.measurementBatch.close()
     this.measurementInputWorkspace=null
-    this.measurementBatch=this.abi&&this.remoteCredit?new ImageryInputBatch(()=>{
+    this.measurementBatch=this.abi&&this.quotedCredit?new ImageryInputBatch(()=>{
       this.measurementInputWorkspace=new ImageryInputWorkspace(this.nextImageryInputId=(this.nextImageryInputId||0)+1)
       return this.measurementInputWorkspace
     }):null
@@ -341,7 +341,7 @@ class ImageryPreparation {
 
   createImageryWorkspaces() {
     this.imageryInputWorkspace = this.imageryReferenceWorkspace = this.imageryOutputWorkspace = null
-    if (!this.remoteCredit) return {}
+    if (!this.quotedCredit) return {}
     const create = () => new ImageryInputWorkspace(this.nextImageryInputId = (this.nextImageryInputId || 0) + 1)
     this.imageryInputWorkspace = create()
     return {inputWorkspace:this.imageryInputWorkspace,

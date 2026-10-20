@@ -1,5 +1,5 @@
 const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
-const {imageryWorkKind} = require('../../sdk/js/resources/imagery_input_workspace')
+const {runImageryGrants}=require('./imagery_grants')
 const {runHeightWork} = require('../../sdk/js/terrain/height_work')
 const common = require('../../sdk/js/core/terra_globe_common')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
@@ -356,34 +356,12 @@ class TerrainWorkerClient {
     const message = { stream: Boolean(onProgress), type: 'imagery', sequence, imagery, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       snapshot: this.getCameraSnapshot(), planId }
-    let result
     const operation={interrupted:false}
     this.imageryOperations.add(operation)
     try {
-      result = await this.send(message, [], onProgress)
-      while (!operation.interrupted&&imageryWorkKind(result)) {
-        const kind = imageryWorkKind(result)
-        const quote = result[kind + 'Work']
-        const budget = kind === 'output' ? this.imageryOutputBudget :
-          kind === 'reference' ? this.imageryReferenceBudget : this.imageryInputBudget
-        common.invariant(budget, 'Imagery production requires a shared ledger')
-        common.invariant(Number.isSafeInteger(quote.id) && quote.id > 0 &&
-          Number.isSafeInteger(quote.bytes) && quote.bytes > 0, 'Invalid imagery work quote')
-        common.invariant(quote.preferredBytes===undefined||kind==='input'&&
-          Number.isSafeInteger(quote.preferredBytes)&&quote.preferredBytes>=quote.bytes,
-        'Invalid preferred imagery input quote')
-        const previous=result
-        try {
-          result = await budget.tryRun(quote.bytes, bytes =>
-            operation.interrupted?{superseded:true}:
-              this.send({...message, stream:true, [kind + 'Grant']:{id:quote.id, bytes}}, [], onProgress),
-            kind === 'reference' ? Math.max(quote.bytes, 65536) : quote.preferredBytes||quote.bytes)
-        }finally{releaseMeasurements(previous.measurements)}
-      }
-      if(operation.interrupted){releaseMeasurements(result&&result.measurements);return {superseded:true}}
-      return result
+      return await runImageryGrants(this,message,next=>this.send(next,[],onProgress),
+        ()=>operation.interrupted,releaseMeasurements)
     } catch (error) {
-      if(result)releaseMeasurements(result.measurements)
       if (!this.destroyed) this.cancelImagery()
       if (error.status === 9 && this.imageryInputBudget)
         error.capacityRevision = this.imageryInputBudget.ledger.availabilityRevision

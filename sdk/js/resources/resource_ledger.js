@@ -15,6 +15,7 @@ class ResourceLedger {
   constructor(maximumBytes = 0) {
     this.maximumBytes = this.size(maximumBytes)
     this.bytes = 0
+    this.disposableBytes = 0
     this.highWaterBytes = 0
     this.revision = 0
     this.availabilityRevision = 0
@@ -148,6 +149,8 @@ class ResourceLedger {
     this.account(lease.owner, phase, -bytes, -1)
     this.account(owner, 'resident', bytes)
     this.leases.delete(lease)
+    this.disposableBytes -= lease.disposable ? bytes : 0
+    this.disposableBytes += disposable ? bytes : 0
     lease.bytes = 0; next.bytes = bytes
     ++this.revision
     return next
@@ -303,6 +306,7 @@ class ResourceLedger {
         } else if (delta >= 0 && !ledger.makeRoom(delta, victims, keep.concat(lease))) return false
         ledger.account(owner, lease.phase, delta)
         lease.bytes = value; ledger.bytes += delta
+        if (disposable) ledger.disposableBytes += delta
         ledger.highWaterBytes = Math.max(ledger.highWaterBytes, ledger.bytes)
         ++ledger.revision
         if (delta < 0 && !disposable) ledger.available()
@@ -334,12 +338,14 @@ class ResourceLedger {
         const bytes = lease.bytes
         ledger.account(owner, lease.phase, -bytes, -1)
         ledger.bytes -= bytes; lease.bytes = 0
+        if (disposable) ledger.disposableBytes -= bytes
         if (bytes && !disposable) ledger.available()
         else ++ledger.revision
         return true
       }
     }
     this.leases.add(lease); this.bytes += bytes
+    if (disposable) this.disposableBytes += bytes
     this.account(owner, phase, bytes, 1)
     this.highWaterBytes = Math.max(this.highWaterBytes, this.bytes)
     ++this.revision

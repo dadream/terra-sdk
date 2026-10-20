@@ -8,6 +8,9 @@ const {Cleanup}=require('../../sdk/js/runtime/cleanup')
 const {LocalMeasurementDelivery}=require('./measurement_delivery_local')
 const {releaseNativeMeasurements}=require('./native_surface_measurement')
 const {holdNativeSurface}=require('./borrowed_mesh')
+const {imageryWorkKind}=require('../../sdk/js/resources/imagery_input_workspace')
+const {runImageryGrants,finishImageryGrant}=require('./imagery_grants')
+const {capacityCheckpoint,capacityRefusalRevision}=require('../../sdk/js/resources/capacity_refusal')
 
 // In-process Wasm execution, including Mini Program environments without
 // Worker/MessageChannel. Uses the same candidate transaction as the Worker.
@@ -24,8 +27,9 @@ class LocalTerrainExecution {
       await this.turn.wait()
       if (this.destroyed || this.planningRevision !== this.cancelRevision)
         throw Object.assign(new Error('Local imagery preparation was cancelled'), {superseded:true})
+      return !(this.planningOperation && this.planningOperation.interrupted)
     }
-    this.preparation = new ImageryPreparation({abi, manifest,
+    this.preparation = new ImageryPreparation({abi, manifest, quotedCredit:true,
       holdSurface:surface=>holdNativeSurface(abi,surface),beforeWork:yieldWork,yieldWork})
     this.tasks = new Set()
     this.cancelRevision = 0
@@ -59,6 +63,7 @@ class LocalTerrainExecution {
       modelRevision:value.updateState.modelRevision, selectionViewRevision:selection.viewRevision,
       requests:abi.getRequests()})
     const nativeBudget = abi.setResourceLedger(frames.ledger)
+    const before=capacityCheckpoint(frames.ledger)
     try {
       return await produceMeshCandidate({
         generation:0, nativeBudget,
@@ -130,7 +135,7 @@ class LocalTerrainExecution {
         this.prepared = null
         abi.discardMeshPlan(packet.nativePlan)
       }
-      if (error.status === 9) error.capacityRevision = frames.ledger.availabilityRevision
+      if (error.status === 9) error.capacityRevision = capacityRefusalRevision(frames.ledger,before)
       throw error
     }
   }
@@ -141,13 +146,17 @@ class LocalTerrainExecution {
     this.observeView()
     const view = this.view(), revision = this.cancelRevision
     const surface = planId ? this.prepared && this.prepared.surface : this.frames.candidate || this.frames.presented
+    const operation=this.planningOperation={interrupted:false}
     this.planning = true
     this.planningRevision = revision
     try {
       // Preparation takes its source loan before yielding. Its owned checkpoint
       // carries the same host deadline across repeated cheap planning batches.
-      const result = await this.preparation.prepareImagery(surface,
-        Object.assign({}, view, {sequence, imagery, planId, viewRevision:view.revision}))
+      const message=Object.assign({},view,{sequence,imagery,planId,viewRevision:view.revision})
+      const interrupted=()=>this.destroyed||revision!==this.cancelRevision||operation.interrupted
+      const result=await runImageryGrants(this.abi,message,
+        next=>this.imageryTurn(surface,next,interrupted),interrupted,releaseNativeMeasurements)
+      if(result.superseded)return result
       this.measurementHistory = result.measurementHistory
       this.imageryPlanning = {
         viewRevision:result.viewRevision, modelRevision:result.modelRevision,
@@ -161,19 +170,56 @@ class LocalTerrainExecution {
       if(this.destroyed||revision!==this.cancelRevision){releaseNativeMeasurements(result.measurements);return {superseded:true}}
       return await this.measurementDelivery.publish(result,new Set([...this.frames.resources.keys(),
         ...(this.prepared?this.prepared.surface.resources.keys():[])]),this.turn,
-      ()=>this.destroyed||revision!==this.cancelRevision)
+      interrupted)
     } catch (error) {
+      if(!this.destroyed)this.preparation.clearPlanning()
       if (error.superseded) return {superseded:true}
+      if(error.status===9)error.capacityRevision=this.frames.ledger.availabilityRevision
       throw error
     } finally {
       this.planning = false
+      if(this.planningOperation===operation)this.planningOperation=null
       if (revision !== this.cancelRevision) this.preparation.clearPlanning()
     }
   }
 
-  // A local call returns at its next bounded slice. Keeping the projection
-  // job lets the next candidate adopt compatible immutable measurements.
-  suspendImagery() {}
+  async imageryTurn(surface,message,interrupted) {
+    let result
+    try {
+      for(;;) {
+        if(result){releaseNativeMeasurements(result.measurements);result=null}
+        const grant=message.inputGrant||message.referenceGrant||message.outputGrant
+        if(interrupted()) {
+          if(!this.destroyed) {
+            if(grant)this.preparation.cancelImageryInputGrant(grant.id)
+            finishImageryGrant(this.preparation,message)
+            this.abi.observeImageryInput()
+          }
+          return {superseded:true}
+        }
+        const cleanup=new Cleanup();let receipt
+        try{result=await this.preparation.prepareImagery(surface,message)}catch(error){cleanup.capture(error)}
+        if(interrupted()&&!this.destroyed&&grant)
+          cleanup.run(()=>this.preparation.cancelImageryInputGrant(grant.id))
+        cleanup.run(()=>{receipt=finishImageryGrant(this.preparation,message)})
+        cleanup.run(()=>this.abi.observeImageryInput())
+        cleanup.finish()
+        if(result&&result.preparationWork&&this.preparation.measurementBatch)
+          result.preparationWork.measurementCredits=this.preparation.measurementBatch.stats()
+        const granted=message.inputGrant||message.referenceGrant||message.outputGrant
+        if(!granted||receipt||!result||result.candidateReady||imageryWorkKind(result)||
+            !(result.pending||result.continuation))return result
+        // An allocated but unfinished stage retains its credit and source
+        // cursor across host turns, exactly as the Worker's response pump.
+        await this.turn.wait()
+      }
+    }catch(error){if(result)releaseNativeMeasurements(result.measurements);throw error}
+  }
+
+  // Like the Worker RPC boundary, end this call at a bounded producer slice.
+  // Close its issued permission before returning, but retain compatible jobs
+  // and measurements for the next surface. Hard cancellation clears them.
+  suspendImagery() { if(this.planningOperation)this.planningOperation.interrupted=true }
 
   cancelImagery() {
     ++this.cancelRevision
