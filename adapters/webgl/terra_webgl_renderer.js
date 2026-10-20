@@ -1675,14 +1675,21 @@ class TerraWebGlRenderer {
       if (!this.heldCandidate) this.pumpPartitionRequests()
     }
     if (this.pendingSubmission) {
-      if(publish){this.wakeResources();return false}
       try {
         this.submissions.poll(batch => {
           recordTiming(this.performanceStats[batch.drawn ? 'drawSubmissionWait' : 'resourceSubmissionWait'],
             monotonicNow() - batch.startedAt)
           if (!batch.drawn) {
-            this.ensureCurrentGeometryQueued()
-            this.textures.advance()
+            if (publish) {
+              // The display consumes completed receipts, never a preparation
+              // turn. Availability/frontier work resumes on the work clock.
+              this.resourceAdmissionDirty = true
+              this.resourcesRequested = true
+              this.wakeResources()
+            } else {
+              this.ensureCurrentGeometryQueued()
+              this.textures.advance()
+            }
           } else if (this.visibility && this.visibility.advance) this.resourcesRequested = true
         })
       } catch (error) {
@@ -1694,6 +1701,7 @@ class TerraWebGlRenderer {
         return false
       }
       if (this.pendingSubmission) {
+        if(publish){this.wakeResources();return false}
         // An earlier display must not block an already admitted producer from
         // issuing its upload. One resource batch can follow it; another draw
         // still waits, so camera updates cannot create an unbounded GPU queue.

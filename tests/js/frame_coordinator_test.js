@@ -23,6 +23,7 @@ async function main() {
   await require('./cooperative_turn_contract')()
   await require('./browser_task_turn_contract')()
   testIndependentWork()
+  testDisplayWait()
   const series = new TimingSeries(4)
   for (const time of [1, 2, 3, 100, 5, 6]) series.record(time)
   const stats = series.snapshot(0, true)
@@ -84,6 +85,34 @@ async function main() {
   assert.strictEqual(h.frames.size, 0)
   assert.strictEqual(h.clock.snapshot().pendingWork, 0)
   console.log('Unified frame ordering, coalescing, pause/destroy and bounded percentile metrics passed')
+}
+
+function testDisplayWait() {
+  const h = host()
+  try {
+    // No animation/input actor exists: queue is intentionally empty, whereas
+    // frameWait must still expose the host's withheld display callback.
+    h.clock.invalidate(); h.frame(66)
+    let stats = h.clock.snapshot(true)
+    assert.strictEqual(stats.frameWait.count, 1)
+    assert.strictEqual(stats.frameWait.lastMs, 66)
+    assert.strictEqual(stats.queue.count, 0)
+    h.advance(10000)
+    assert.strictEqual(h.clock.snapshot(true).frameWait.count, 1, 'Idle time created a display sample')
+
+    h.clock.invalidate()
+    const stale = [...h.frames.values()][0]
+    h.clock.setPaused(true); h.advance(1000); stale()
+    assert.strictEqual(h.clock.snapshot(true).frameWait.count, 1, 'Cancelled display recorded a wait')
+    h.clock.resetMetrics(); h.clock.setPaused(false); h.frame(16)
+    stats = h.clock.snapshot(true)
+    assert.strictEqual(stats.frameWait.count, 1)
+    assert.strictEqual(stats.frameWait.lastMs, 16, 'Resume included paused time')
+    h.clock.invalidate()
+    const detached = [...h.frames.values()][0]
+    h.clock.destroy(); h.advance(1000); detached()
+    assert.strictEqual(h.clock.snapshot(true).frameWait.count, 1, 'Destroyed display recorded a wait')
+  } finally { h.clock.destroy() }
 }
 
 function testIndependentWork() {

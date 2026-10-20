@@ -23,7 +23,7 @@ class FrameCoordinator {
     this.lastSubmittedAt = null
     this.continuous = false
     this.metrics = {}
-    for (const name of ['animation', 'input', 'queue', 'submit', 'notify', 'frame', 'continuousInterval', 'cameraToSubmit', 'workQueue']) {
+    for (const name of ['animation', 'input', 'queue', 'frameWait', 'submit', 'notify', 'frame', 'continuousInterval', 'cameraToSubmit', 'workQueue']) {
       this.metrics[name] = new TimingSeries()
     }
   }
@@ -69,11 +69,12 @@ class FrameCoordinator {
   schedule() {
     if (this.destroyed || this.paused || this.running || this.frameHandle !== null) return
     // Token also rejects a host callback that arrives after cancellation.
-    const token = {}
+    const token = { queuedAt: this.now() }
     this.frameHandle = token
     token.handle = this.options.requestFrame(() => {
       if (this.frameHandle !== token) return
       this.frameHandle = null
+      this.metrics.frameWait.record(this.now() - token.queuedAt)
       this.tick()
     })
   }

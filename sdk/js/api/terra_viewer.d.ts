@@ -349,6 +349,8 @@ export interface FrameStatistics {
   animation: TimingStatistics
   input: TimingStatistics
   queue: TimingStatistics
+  /** Host display request to callback, including normal vsync and host delay. */
+  frameWait: TimingStatistics
   submit: TimingStatistics
   notify: TimingStatistics
   frame: TimingStatistics

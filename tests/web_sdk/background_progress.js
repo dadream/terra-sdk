@@ -17,7 +17,7 @@ window.verifyBackgroundProgress = async function (sdk) {
     }
   }
   const frames = new Map(), fences = new Set()
-  let serial = 0, renderer, held, releaseImage, draws = 0, maximumFences = 0
+  let serial = 0, renderer, held, releaseImage, draws = 0, maximumFences = 0, withholdWork = false
   const originalDraw = gl.drawElements.bind(gl), originalFence = gl.fenceSync.bind(gl)
   const originalDrop = gl.deleteSync.bind(gl), originalWait = gl.clientWaitSync.bind(gl)
   gl.drawElements = (...args) => {++draws; return originalDraw(...args)}
@@ -60,7 +60,9 @@ window.verifyBackgroundProgress = async function (sdk) {
       }),
       onDiagnostic: (kind, detail) => errors.push({kind, detail}),
       requestRender: () => clock.invalidate(),
-      requestResources: delay => clock.enqueueWork('resources', () => renderer.advanceResources(), delay),
+      requestResources: delay => {
+        if (!withholdWork) clock.enqueueWork('resources', () => renderer.advanceResources(), delay)
+      },
       cancelResources: () => clock.cancelWork('resources')})
     renderer.textures.scheduler.pause()
     for (const tile of renderer.textures.coverageTiles) {
@@ -110,8 +112,41 @@ window.verifyBackgroundProgress = async function (sdk) {
     const after = pixel()
     require(draws === 2 && close(after, red), 'Latest display did not publish the prepared image')
     await until(() => !renderer.pendingSubmission && !clock.snapshot().pendingWork, 'Idle background work kept polling')
+
+    // Reverse the original clock isolation: now retain an actual completed
+    // draw receipt while withholding the background clock. A new camera must
+    // use this display opportunity, without producing or uploading resources.
+    withholdWork = true; clock.cancelWork('resources')
+    const move = offset => {
+      const projectionView = frame.projectionView.slice(); projectionView[3] = offset
+      renderer.setCameraFrame({...frame, projectionView})
+    }
+    move(0.02); display()
+    require(draws === 3 && renderer.pendingSubmission.drawn, 'Receipt fixture did not submit its first camera')
+    const sync = renderer.pendingSubmission.sync
+    await until(() => {
+      const status = originalWait(sync, 0, 0)
+      return status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED
+    }, 'Receipt fixture GPU did not complete')
+    const producers = ['updateGpuResources', 'pumpPartitionRequests']
+    const originals = producers.map(name => renderer[name]), advance = renderer.textures.advance
+    producers.forEach(name => {renderer[name] = () => {throw Error('Display started ' + name)}})
+    renderer.textures.advance = () => {throw Error('Display started texture scheduling')}
+    try {
+      move(0.04); display()
+      require(draws === 4 && renderer.presentedCameraVersion === renderer.cameraVersion,
+        'Completed draw receipt waited for the withheld background clock')
+      require(close(pixel(), red), 'Receipt consumption changed the prepared image')
+      require(clock.snapshot().pendingWork === 0, 'Receipt fixture accidentally ran background work')
+    } finally {
+      producers.forEach((name, i) => {renderer[name] = originals[i]})
+      renderer.textures.advance = advance
+      withholdWork = false; renderer.requestResources()
+    }
+    await until(() => !renderer.pendingSubmission && !clock.snapshot().pendingWork, 'Display receipts did not retire')
     require(maximumFences <= 2 && gl.getError() === gl.NO_ERROR, 'Submission bound or WebGL error')
-    result = {before, after, draws, maximumFences, preparedWithoutDisplay: true}
+    result = {before, after, draws, maximumFences, preparedWithoutDisplay: true,
+      displayReceiptWithoutBackground: true}
   } finally {
     if (renderer) renderer.destroy()
     clock.destroy()
