@@ -2362,6 +2362,7 @@ async function main() {
   await testTerrainInputLifecycle()
   await testTransportAbortIsNotCancellation()
   await testPartialMeshReceiptContinues()
+  await require('./terrain_empty_receipt_contract')({createRuntime, FakeAbi, settle})
   await testSubmittedClearanceScheduling()
   testElevatedViewContract()
   await testTerrainQueryOwnership()

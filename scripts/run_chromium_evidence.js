@@ -272,7 +272,9 @@ async function main() {
     const websocketUrl = await pageWebSocket(port, targetUrl, deadline, child)
     connection = new CdpConnection(websocketUrl)
     await connection.ready()
-    await connection.call('Runtime.enable')
+    // Default-context evaluation needs no execution-context event subscription.
+    // This runner consumes replies only; Runtime.enable would replay events
+    // that it ignores and add a separate startup barrier.
     if (options['driver-file']) {
       // A target URL can be visible to DevTools before navigation replaces the
       // initial document. Inject only after load, otherwise its context and all

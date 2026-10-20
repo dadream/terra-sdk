@@ -82,6 +82,7 @@ async function main() {
       '../../testdata/miniprogram/golden/globe_root_0_record.bin')))
     await require('./local_candidate_imagery_contract')(oracle, manifest, fs.readFileSync(path.join(__dirname,
       '../../testdata/miniprogram/golden/globe_root_0_record.bin')))
+    await require('./terrain_empty_receipt_contract')(wasmBytes)
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
     // The funded 256-row bridge page survives a dataset reset. Equality to

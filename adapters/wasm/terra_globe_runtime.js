@@ -2203,6 +2203,13 @@ class TerraGlobeRuntime {
     if (this.destroyed || !this.meshFrames.candidate ||
         this.meshFrames.candidate.frame.sequence !== sequence ||
         this.presentingSequence === sequence) return
+    const candidate = this.meshFrames.candidate, shown = this.meshFrames.presented
+    // Missing/reclaimed data is not an empty-view display receipt. Keep the
+    // old native/host cut and its boundary proof until an actual replacement
+    // submits; the incomplete candidate can still be discarded on new data.
+    // Bootstrap and genuinely complete empty views have no such dependency.
+    if (!candidate.draws.length && candidate.frame.coverageComplete === false &&
+        shown && shown.draws.length) return
     this.presentingSequence = sequence
     try {
       if (!await this.meshReceipts.present(sequence) || this.destroyed) return
