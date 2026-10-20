@@ -22,6 +22,8 @@
 - `SDK_PRODUCTIZATION_PLAN.md`: current architecture upgrade for flight,
   hiking and roaming, desktop comparison, ownership/module boundaries and
   P0–P4 acceptance; the original lightweight V1 plan is retained as history.
+- `SDK_MEASUREMENT_PIPELINE.md`: measured terrain/imagery preparation waits,
+  Native and host summary costs, and local joint admission work still required.
 - `SDK_TEARDOWN_OWNERSHIP.md`: exception-safe disposal, independent ABI buffers,
   uncertain native receipts and Worker termination before producer refunds.
 - `SDK_FUSED_MEASUREMENT_PLAN.md`: fixed-work evidence and the native measurement,

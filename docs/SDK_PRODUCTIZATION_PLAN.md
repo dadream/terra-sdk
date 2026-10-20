@@ -1,5 +1,8 @@
 # Terra Lightweight SDK Productization Plan
 
+后续性能诊断与实施边界见[地形与影像准备链路](SDK_MEASUREMENT_PIPELINE.md)。
+该检查点只增加测量证据和方案，不代表新的运行时修复或P0–P4完成。
+
 ## 架构评审：工业级应用的剩余闭环（2026-10-13）
 
 本节是当前升级决策入口。下方逐次增量保留实现与失败证据，不能将其中某次
