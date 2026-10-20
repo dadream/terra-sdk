@@ -901,6 +901,7 @@ async function testLocalGeometryReplacement(coupled = false, changeGeneration = 
       'A resident retained cut was mislabeled coarse because selection was still scanning')
     if (scanning) assert.strictEqual(renderer.stats().quality.terrainSelectionCurrent, false)
     const previousSurface = renderer.renderedSurface
+    const previousBuffer = renderer.geometry.get('mesh:51').positionBuffer
     publish(2, next)
     if (!coupled && !changeGeneration && renderer.localReplacementSurface) {
       const gl = canvas.gl, drawElements = gl.drawElements
@@ -925,7 +926,7 @@ async function testLocalGeometryReplacement(coupled = false, changeGeneration = 
     } else {
       assert(drawnBuffers.includes(renderer.geometry.get('mesh:53').positionBuffer) &&
         drawnBuffers.includes(renderer.geometry.get('mesh:52').positionBuffer) &&
-        !drawnBuffers.includes(renderer.geometry.get('mesh:51').positionBuffer),
+        !drawnBuffers.includes(previousBuffer),
       'The ready replacement was uploaded but the renderer continued drawing the complete old cut')
       assert(submissions.some(ids => ids.includes(53) && ids.includes(52) && !ids.includes(51) && !ids.includes(54)),
         'An unrelated blocked upload prevented a ready region from replacing its old surface')
@@ -2032,6 +2033,7 @@ async function testPartitionPreparationWithoutRedraw() {
   const tick = () => new Promise(resolve => setTimeout(resolve, 0))
   const renderer = new Renderer(new FakeCanvas(gl), {
     mode: 'height', urlForTile: () => 'unused',
+    requestResources() {},
     createPartitionPlanTask: () => task(plans),
     createPartitionTask: () => task(outputs)
   })
@@ -2631,6 +2633,7 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  await require('./imagery_candidate_work_contract')()
   require('./persistent_footprint_contract')()
   require('./imagery_ancestor_lookup_contract')()
   testGeometryUnpinAvailability()

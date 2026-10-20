@@ -24,7 +24,10 @@ window.verifyGpuProgress = async function (sdk) {
   const close = (actual, expected) => actual.every((v,i) => Math.abs(v-expected[i]) <= 2)
   try {
     Object.defineProperty(performance, 'now', {configurable: true, value: () => clock})
-    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', scheduledImagery: true, terrainBoundImagery: false,
+    // This arbitration fixture advances uploads explicitly from render(). Its
+    // frozen clock must not also deliver the standalone renderer's real timers.
+    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, requestResources() {},
+      mode: 'height', scheduledImagery: true, terrainBoundImagery: false,
       textureDescriptor: {kind: 'global-geodetic', matrix_level_offset: 1, minimum_level: 0, maximum_level: 8,
         tile_size: 256, level_zero_columns: 2, level_zero_rows: 1, bounds: [[-180,-90],[180,90]]},
       textureTransitionMs: 200, textureClock: () => clock, directTextureTargets: true,

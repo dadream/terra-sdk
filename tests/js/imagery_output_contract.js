@@ -104,7 +104,12 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
       'Resumed preparation did not restart')
     // Optional cached display commands may be reclaimed; old images and meshes may not.
     const before = store.cache.bytes + renderer.geometry.bytes + renderer.current.indices.byteLength
-    const completeBytes = 4 * store.requestBytes() + store.minimumWorkspaceBytes() + uvBytes + serialBytes
+    // The resumable selector owns its immutable group metadata until actual
+    // publication. Include that physical owner in BOTH one-byte-short and
+    // affordable quotes; the production total and all image/UV prices stay fixed.
+    const metadataBytes = renderer.partitionGroups.current.metadata.bytes
+    assert(metadataBytes > 0, 'Pending UV footprint metadata has no owner')
+    const completeBytes = 4 * store.requestBytes() + store.minimumWorkspaceBytes() + uvBytes + serialBytes + metadataBytes
     renderer.resourceLedger.setLimit(before + completeBytes - 1)
     holdPrice = false; prices[1].finish()
     await until(() => renderer.partitionGroups.refused.size > 0, 'An infeasible combined group was not refused')

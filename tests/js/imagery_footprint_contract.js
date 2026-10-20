@@ -11,6 +11,7 @@ module.exports = function verifyImageryFootprints() {
   const cache = new ImageryFootprintCache(ledger)
   const root = {level:0,matrix:1,row:0,column:0}
   const hull = [[0,0],[1,0],[1,1],[0,1]], measured = new Map()
+  const models = new Map()
   let hullReads = 0
   const measurement = () => ({visible:true,pixelsPerUv:100,
     regions:[{uv:{minimumU:0,maximumU:1,minimumV:0,maximumV:1}}],
@@ -18,10 +19,12 @@ module.exports = function verifyImageryFootprints() {
   const draws = Array.from({length:100}, (_,i) => {
     const source = descendantTextureTile(root,4,i/10>>0,i%10)
     measured.set(String(i),measurement())
+    models.set(String(i),{get hull() { ++hullReads; return hull }})
     return {geometryKey:String(i),resourceId:i,sourceTexture:source,
       texture:descendantTextureTile(source,2,0,0)}
   })
   measured.set('world',measurement())
+  models.set('world',{get hull() { ++hullReads; return hull }})
   draws.push({geometryKey:'world',resourceId:101,texture:root})
   const resident = new Set([key(root)])
   const store = {
@@ -36,7 +39,7 @@ module.exports = function verifyImageryFootprints() {
     cameraVersion:1,plannedCameraVersion:1,terrainBoundImagery:false,
     current:{imageryPlan:{quality:{planningComplete:true}}}, options:{imageryPixelError:1.25},
     measureDraw:draw=>measured.get(draw.geometryKey), measureTextureDraw:()=>4,
-    geometry:{get:()=>({model:{hull}})}}
+    geometry:{get:id=>({model:models.get(id)})}}
   const a = new Map([[key(draws[0].texture),draws[0].texture]])
   const b = new Map([[key(draws[99].texture),draws[99].texture]])
   const compare = children => {
@@ -92,21 +95,22 @@ module.exports = function verifyImageryFootprints() {
     producer.release()
     compare(b)
     cache.clear()
-    const saved = measured.get('0')
-    measured.set('0',{visible:true,get hull() { throw new Error('projection failed') }})
-    assert.throws(()=>imageryCandidate(r,b),/projection failed/)
+    const saved = models.get('0')
+    models.set('0',{get hull() { throw new Error('source hull failed') }})
+    assert.throws(()=>imageryCandidate(r,b),/source hull failed/)
     assert.strictEqual(cache.entries.size,0)
     assert.strictEqual(ledger.bytes,0,'A failed footprint build retained its temporary funding')
-    measured.set('0',saved)
+    models.set('0',saved)
     const maximum = cache.maximumBytes
     cache.maximumBytes = 4096
     compare(b)
     assert(cache.bytes <= 4096,'Optional metadata exceeded its own capacity')
     cache.maximumBytes = maximum
-    const original = r.measureDraw
-    r.measureDraw = () => {throw new Error('measurement failed')}
-    assert.throws(()=>imageryCandidate(r,b),/measurement failed/)
-    r.measureDraw = original
+    const original = r.geometry.get
+    r.geometry.get = () => {throw new Error('model unavailable')}
+    assert.throws(()=>imageryCandidate(r,b),/model unavailable/)
+    r.geometry.get = original
+    r.measureDraw = r.measureTextureDraw = () => {throw new Error('World UV pricing read camera measurements')}
     compare(b)
     console.log('Incremental mesh footprints: canonical equality, peer goals, changing dependencies and funded reclaim passed',
       JSON.stringify({meshes:draws.length,firstHullReads:first,changedHullReads:changed}))

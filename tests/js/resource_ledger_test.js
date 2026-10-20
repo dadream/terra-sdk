@@ -21,6 +21,36 @@ function check(ledger) {
 }
 
 async function main() {
+  // Numerical work can be parked without another copy, then claimed before
+  // reattaching payloads. Revoked handles and late reclaim callbacks cannot
+  // release the new owner; the independent ownership oracle checks each step.
+  for (const bytes of [0, 73, Number.MAX_SAFE_INTEGER]) {
+    const ledger = new ResourceLedger(bytes || 1)
+    const work = ledger.reserve('selection', bytes); work.mark('resident')
+    let reclaimed = 0, memo
+    memo = ledger.memoize(work, 'quote', () => {++reclaimed;memo.release()})
+    assert(!work.active && work.bytes === 0); check(ledger)
+    assert.strictEqual(ledger.bytes, bytes); assert.strictEqual(ledger.highWaterBytes, bytes)
+    assert.throws(()=>memo.split(0), /Disposable/)
+    if (bytes) {ledger.setLimit(bytes-1);assert.strictEqual(ledger.claimMemo(memo,'selection'),null);ledger.setLimit(bytes)}
+    const claimed = ledger.claimMemo(memo,'selection')
+    assert(claimed && !memo.active); memo.reclaim()
+    assert.strictEqual(reclaimed,0); check(ledger)
+    assert.strictEqual(claimed.bytes,bytes); assert.strictEqual(ledger.highWaterBytes,bytes)
+    const available=ledger.availabilityRevision
+    let parked
+    parked=ledger.memoize(claimed,'quote',()=>parked.release())
+    assert.strictEqual(ledger.availabilityRevision,available,'An unchanged memo round trip woke its own capacity retry')
+    check(ledger);parked.release();assert.strictEqual(ledger.bytes,0);check(ledger)
+  }
+  {
+    const ledger=new ResourceLedger(100),work=ledger.reserve('selection',100)
+    let memo
+    memo=ledger.memoize(work,'quote',()=>memo.release())
+    const allocation=ledger.reserve('payload',100)
+    assert(allocation&&!memo.active,'A parked numerical quote blocked a real producer')
+    check(ledger);allocation.release();check(ledger)
+  }
   // An ownership transfer must never temporarily count both copies. Even an
   // admitted safe-integer total can otherwise lose a byte before subtraction.
   for (const phase of ['reserved', 'resident', 'retired']) {

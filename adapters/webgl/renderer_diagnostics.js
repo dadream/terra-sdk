@@ -156,6 +156,7 @@ function rendererStats(renderer, exactTimings) {
       partitions: {
         pricing: Object.assign({}, renderer.partitionGroups.pricing),
         preparedGroups: renderer.partitionGroups.prepared.size,
+        quotedGroups: renderer.partitionGroups.quotes.size,
         queuedCells: renderer.partitionQueue.reduce((n, job) => n + job.cells.length, 0),
         oldestQueuedMs: renderer.partitionQueue.reduce((n, job) => job.cells.reduce((age, cell) =>
           Math.max(age, monotonicNow() - cell.queuedAt), n), 0),

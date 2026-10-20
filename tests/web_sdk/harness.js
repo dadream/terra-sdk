@@ -543,7 +543,9 @@
     const surface = document.createElement('canvas')
     surface.width = surface.height = 256
     const gl = surface.getContext('webgl2', {alpha: false, depth: true, stencil: true})
-    const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {gl, mode: 'height', urlForTile: () => 'unused'})
+    // This fixture observes each individual GPU stage from its manual clock.
+    const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {gl, requestResources() {},
+      mode: 'height', urlForTile: () => 'unused'})
     renderer.textures.scheduler.pause()
     const waitSync = gl.clientWaitSync.bind(gl), drawElements = gl.drawElements.bind(gl), getError = gl.getError.bind(gl)
     let held = false, draws = 0, checks = 0

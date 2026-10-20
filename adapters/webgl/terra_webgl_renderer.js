@@ -61,8 +61,23 @@ class TerraWebGlRenderer {
     this.onDiagnostic = this.options.onDiagnostic || (() => {})
     this.onContextChange = this.options.onContextChange || (() => {})
     this.requestRenderCallback = this.options.requestRender || (() => {})
-    this.requestResourcesCallback = this.options.requestResources || (() => {})
-    this.cancelResourcesCallback = this.options.cancelResources || (() => {})
+    this.requestResourcesCallback = this.options.requestResources || (delay => {
+      const due = monotonicNow() + delay
+      if (this.resourceTimer && this.resourceTimer.due <= due) return
+      if (this.resourceTimer) clearTimeout(this.resourceTimer.handle)
+      const token = {due}
+      this.resourceTimer = token
+      token.handle = setTimeout(() => {
+        if (this.resourceTimer !== token) return
+        this.resourceTimer = null
+        this.advanceResources()
+      }, delay)
+    })
+    this.cancelResourcesCallback = () => {
+      if (this.resourceTimer) clearTimeout(this.resourceTimer.handle)
+      this.resourceTimer = null
+      if (this.options.cancelResources) this.options.cancelResources()
+    }
     this.atmosphereCapable = this.options.atmosphereCapable === true
     this.atmosphereEnabled = this.options.atmosphereEnabled === true
     this.planetRadius = Number(this.options.planetRadius) || 6371000
@@ -1693,6 +1708,7 @@ class TerraWebGlRenderer {
 
   advanceResources() {
     if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return
+    this.partitionGroups.advanceSelection()
     if (!this.prepareResources()) return
     if (this.resourcesRequested) this.updateGpuResources()
     if (this.renderRequested) this.requestRenderCallback()

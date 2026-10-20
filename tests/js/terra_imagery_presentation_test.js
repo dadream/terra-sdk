@@ -103,9 +103,9 @@ function main() {
   })
   const actual = []
   let visits = 0
-  const coverCell = p.cover
-  p.cover = function (...args) { ++visits; return coverCell.apply(this, args) }
-  p.cover(root, root, (cell, target) => actual.push([key(cell), key(target)]), intersects)
+  p.cover(root, root, (cell, target) => actual.push([key(cell), key(target)]), cell => {
+    ++visits; return intersects(cell)
+  })
   assert.deepStrictEqual(actual, expected, 'Footprint pruning changed the shared transition cut')
   assert(visits <= 5, 'Local mesh traversed another region\'s detailed transition tree')
 
@@ -138,7 +138,8 @@ function main() {
   touched.length = 0
   const candidate = imageryCandidate(renderer, new Map([[key(grandchild), grandchild]]))
   assert.deepStrictEqual(candidate, full.filter(draw => draw.geometryKey !== 'neighbor'))
-  assert.deepStrictEqual(touched, ['coarse', 'fine'], 'Image group prepared an unrelated mesh before filtering it')
+  assert.deepStrictEqual(touched, ['coarse', 'fine', 'neighbor', 'coarse', 'fine'],
+    'World pricing must read immutable peer hulls but prepare only participating mesh transitions')
 
   // Two disjoint requested cells can resolve to overlapping ready footprints:
   // the missing child's ancestor covers its already resident sibling too.

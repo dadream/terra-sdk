@@ -10,13 +10,18 @@ const {imageryMembers} = require('../../adapters/webgl/imagery_candidate')
 const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
 const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+const work = new Map()
+const tick = async () => {
+  const callbacks = Array.from(work.values()); work.clear()
+  callbacks.forEach(callback=>callback())
+  await new Promise(resolve=>setTimeout(resolve,0))
+}
 
 function fixture(limit) {
   const r = {resourceLedger: new ResourceLedger(limit), partitionQueue: [], partitionUploads: [], partitionGeneration: 1,
     geometryPinnedKeys: new Set(), partitionBytes: 0, partitionReservedBytes: 0, partitionCpuBytes: 0,
     partitionCapacityBytes: limit, options: {}, onDiagnostic(kind, value) { throw Error(kind + ': ' + value.message) },
-    requestResources() {}, pumpPartitionRequests() {}, prunePartitions() {},
+    requestResources() {work.set(r,()=>groups.advanceSelection())}, pumpPartitionRequests() {}, prunePartitions() {},
     requestPartitionSet(geometry, cells) {
       const queued = this.partitionQueue.find(job => job.geometry === geometry)
       if (queued) cells.forEach(cell => { if (!queued.cells.some(c => c.key === cell.key)) queued.cells.push(cell) })
@@ -26,7 +31,8 @@ function fixture(limit) {
     blockPartitionJob(row) { row.geometry.blocked = this.resourceLedger.availabilityRevision }
   }
   r.geometry = new ResourceCache({ledger: r.resourceLedger})
-  r.textures = {cache: new ResourceCache({ledger: r.resourceLedger}), gpuReady(id) { return this.cache.has(id) }}
+  r.textures = {cache: new ResourceCache({ledger: r.resourceLedger}), retainedTargets:new Map(),coverageKeys:new Set(),
+    gpuReady(id) { return this.cache.has(id) }}
   r.partitionPublication = new PartitionPublication(id => r.geometry.get(id), id => r.textures.gpuReady(id), d => d.group)
   const groups = r.partitionGroups = new PartitionGroups(r), tasks = []
   r.options.createPartitionPlanTask = (id, cells) => {
@@ -45,7 +51,7 @@ function fixture(limit) {
     r.partitionQueue.push({geometry, cells: draws.map(r.partitionCell), generation: r.partitionGeneration})
     return draws
   }
-  const close = () => { groups.release(); if (r.imageryFootprints) r.imageryFootprints.clear(); r.geometry.clear(); r.textures.cache.clear(); assert.strictEqual(r.resourceLedger.bytes, 0) }
+  const close = () => { groups.clear(); work.delete(r);if (r.imageryFootprints) r.imageryFootprints.clear(); r.geometry.clear(); r.textures.cache.clear(); assert.strictEqual(r.resourceLedger.bytes, 0) }
   return {r, groups, tasks, add, close}
 }
 
@@ -194,7 +200,7 @@ async function main() {
   const futureKey = key(futureDraws[0].texture)
   const provider = fv.forecastOutputPlan = {closed:false, has(id, cell) {
     return !this.closed && id === 1 && cell === futureKey
-  }}
+  }, price:()=>12}
   fv.partitionQueue[0].cells.shift()
   forecast.groups.prepare()
   assert.strictEqual(forecast.tasks[0].cells.length,1,'Borrowed UV credit was priced twice')
@@ -216,6 +222,7 @@ async function main() {
   const destination = () => ({closed:false, claimed:false,
     credit:tr.resourceLedger.reserve('forecast-test',24),
     has(id, requested) { return !this.closed && !this.claimed && id === 1 && requested === cell },
+    price:()=>12,
     release() { this.closed = true; this.credit.release() }})
   const before = tr.forecastOutputPlan = destination()
   tr.partitionQueue[0].cells.shift()
@@ -284,7 +291,7 @@ async function main() {
   }
   const region = new Map([['1/1/0/0', {level: 1, matrix: 1, row: 0, column: 0}]])
   const sources = [0,1].map(column => ({geometryKey: column, texture: {level: 0, matrix: 0, row: 0, column}}))
-  const footprint = {future: region, members: imageryMembers(sources, region), draws: sources}
+  const footprint = {future: region, sources: direct.groups.sources(sources, region), draws: sources}
   d.renderDraws = [sources[0], {...sources[1], geometryKey: 'unrelated-successor'}]
   assert(direct.groups.sameFootprint(footprint), 'An unrelated mesh replacement cancelled local UV preparation')
   d.renderDraws = [{...sources[0], geometryKey: 'participating-successor'}, sources[1]]
@@ -294,7 +301,10 @@ async function main() {
   admission.retain(new Set(), new Map()); direct.close()
   // Two rejected probes may borrow and release geometry without creating any
   // capacity. They must not invalidate each other's refusal and spin forever.
-  const refused = fixture(1000), q = refused.r, images = q.textures
+  // The output callback deliberately refuses; leave real credit for the new
+  // selector's numerical workspace so this tests rejection epochs, not OOM.
+  const refused = fixture(65536), q = refused.r, images = q.textures
+  q.geometry.canEvict = id => !q.geometryPinnedKeys.has(id)
   q.imageryFootprints = new ImageryFootprintCache(q.resourceLedger)
   Object.assign(q, {current: {draws: []}, renderDraws: [], partitionUploads: [],
     presentation: new ImageryPresentation(), presentedTextures: new Map(), presentationBridges: [],
@@ -312,15 +322,21 @@ async function main() {
     q.geometryPinnedKeys.add(column)
     return group
   })
+  let attempts = 0
+  const reject = () => {++attempts;return false}
   images.resourceGroups = () => children.map(group => ['root', group])
   for (const group of children) {
-    assert.strictEqual(refused.groups.prepareImagery(group, () => false), 'waiting')
-    await tick()
+    assert.strictEqual(refused.groups.prepareImagery(group, reject), 'waiting')
+    for(let turns=0;turns<200&&refused.groups.current;++turns)await tick()
+    assert(!refused.groups.current,'A bounded quote did not finish its background turns')
   }
+  for (const group of children) assert.strictEqual(refused.groups.prepareImagery(group,reject),'blocked')
+  const settledAttempts=attempts
   for (let i = 0; i < 8; ++i) for (const group of children) {
-    assert.strictEqual(refused.groups.prepareImagery(group, () => false), 'blocked',
+    assert.strictEqual(refused.groups.prepareImagery(group, reject), 'blocked',
       'A failed borrowed-only probe restarted another rejected group')
   }
+  assert.strictEqual(attempts,settledAttempts,'Rejected cached quotes woke each other without a capacity change')
   assert.strictEqual(refused.groups.pricing.groups, 2)
   // An unrelated reader can finish while a rejected candidate is parked. A
   // mesh still pinned by the display has gained no eviction eligibility; that
@@ -332,35 +348,36 @@ async function main() {
     refused.groups.prepareImagery(group, () => false), 'blocked',
     'Releasing a reader of a still-displayed mesh restarted refused image work')
   // A real limit/eligibility change must still allow a fresh attempt.
-  q.resourceLedger.setLimit(2000)
-  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting')
+  q.resourceLedger.setLimit(131072)
+  assert.strictEqual(refused.groups.prepareImagery(children[0], reject), 'blocked')
+  assert.strictEqual(attempts,settledAttempts+1,'A real policy change did not retry destination admission')
   await tick()
-  assert.strictEqual(refused.groups.pricing.groups, 3)
-  assert.strictEqual(refused.groups.prepareImagery(children[1], () => false), 'waiting')
-  q.resourceLedger.setLimit(3000) // Real change while the second probe is pending.
+  assert.strictEqual(refused.groups.pricing.groups, 2,'Capacity recovery repeated the immutable UV price')
+  assert.strictEqual(refused.groups.prepareImagery(children[1], () => false), 'blocked')
+  q.resourceLedger.setLimit(196608)
   await tick()
-  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked',
     'A concurrent external refund was hidden by the probe release')
   await tick()
   // Pressure recovery reprices a successor surface without necessarily
   // refunding GPU/native bytes (the meshes may be shared). A refusal from the
   // predecessor must not intercept that retry and leave all producers idle.
   q.current.frame = {sequence: 1}
-  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked',
     'A successor surface inherited an obsolete complete-group refusal')
   await tick()
   assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked')
   q.current.frame.sequence = 2
-  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked',
     'An unchanged ledger hid a changed surface from image admission')
   await tick()
   images.requestedMaximumBytes = 500
-  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked',
     'An imagery share change inherited its previous local-capacity refusal')
   await tick()
   assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked')
   images.protectionRevision = 1
-  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'waiting',
+  assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked',
     'Changed cache victim eligibility inherited an obsolete refusal')
   await tick()
   assert.strictEqual(refused.groups.prepareImagery(children[0], () => false), 'blocked')

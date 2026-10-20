@@ -1,5 +1,8 @@
 // Actual PNG decoding, GPU completion, orientation and scheduled context recovery.
 // This fixture owns no network service and closes its GL context in all paths.
+// These stage assertions deliver both clocks explicitly through advanceResources
+// and render. Suppress
+// the standalone renderer's independent timer so download-only waits stay put.
 window.verifyEncodedResidency = async function (sdk) {
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 32
   const source = document.createElement('canvas'); source.width = source.height = 256
@@ -25,7 +28,7 @@ window.verifyEncodedResidency = async function (sdk) {
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, key = '0/0/0/0'
   const second = {...tile, column: 1}, secondKey = '0/0/0/1'
   const pump = () => {
-    renderer.render(false)
+    renderer.advanceResources(); renderer.render(false)
     maximumDecodedBytes = Math.max(maximumDecodedBytes, renderer.textures.stats().decodedBytes)
   }
   const read = texture => {
@@ -41,7 +44,7 @@ window.verifyEncodedResidency = async function (sdk) {
   }
   try {
     require(lose, 'Context loss extension unavailable')
-    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, scheduledImagery: true,
+    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, requestResources() {}, mode: 'height', managedResources: true, scheduledImagery: true,
       createTextureStore: sdk.testTextures.createTextureStore,
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true, prefetchTextureAncestors: false,
       textureCacheBytes: 4*1024*1024, maximumTextureEntries: 16,
@@ -140,7 +143,7 @@ async function verifyReplacementImageryGroup(sdk, blob) {
   }
   const tiles = Array.from({length: 4}, (_,i) => ({level: 1, matrix: 1, row: i >> 1, column: i & 1}))
   try {
-    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, mode: 'height', managedResources: true, scheduledImagery: true,
+    renderer = new sdk.webgl.TerraWebGlRenderer(canvas, {gl, requestResources() {}, mode: 'height', managedResources: true, scheduledImagery: true,
       createTextureStore: sdk.testTextures.createTextureStore,
       textureDescriptor: {kind: 'global-geodetic', tile_size: 256}, directTextureTargets: true,
       textureCacheBytes: budget, maximumTextureEntries: 32, maximumTextureRequests: 4,
@@ -172,7 +175,7 @@ async function verifyReplacementImageryGroup(sdk, blob) {
       textureUv: new Float32Array([0,0,1,0,0,1,1,1])}])), new Uint16Array([1,0,3,2]), {modelRevision: 1})
     store.sync(tiles.map(texture => ({texture})), [])
     await until(() => {
-      renderer.render(false)
+      renderer.advanceResources(); renderer.render(false)
       require(peak <= peakBudget, 'Shared production crossed the bounded replacement peak')
       require(ledger.maximumBytes === sharedLimit, 'Replacement raised the shared resource limit')
       return tiles.every(tile => store.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/')))
@@ -222,7 +225,7 @@ async function verifyImageResidency(sdk, blob) {
     return [...bottom,...top]
   }
   try {
-    renderer=new sdk.webgl.TerraWebGlRenderer(canvas,{gl,mode:'height',managedResources:true,scheduledImagery:true,
+    renderer=new sdk.webgl.TerraWebGlRenderer(canvas,{gl,requestResources(){},mode:'height',managedResources:true,scheduledImagery:true,
       createTextureStore:sdk.testTextures.createTextureStore,fetchTextures:false,
       textureDescriptor:{kind:'global-geodetic',tile_size:256},prefetchTextureAncestors:false,
       textureCacheBytes:budget,maximumResourceBytes:32*1024*1024+budget,urlForTile:()=>url})
@@ -238,12 +241,12 @@ async function verifyImageResidency(sdk, blob) {
     await until(()=>store.cache.has(key),'HTML image did not decode')
     require(store.stats().decodedBytes===pixels && store.pipelineBytes()===pixels,'Image decoder has no bounded pixel owner')
     gl.clientWaitSync=()=>gl.TIMEOUT_EXPIRED
-    await until(()=>{renderer.render(false);return renderer.pendingSubmission},'HTML image did not submit')
-    for(let i=0;i<8;++i){renderer.render(false);await new Promise(resolve=>setTimeout(resolve,5))}
+    await until(()=>{renderer.advanceResources(); renderer.render(false);return renderer.pendingSubmission},'HTML image did not submit')
+    for(let i=0;i<8;++i){renderer.advanceResources(); renderer.render(false);await new Promise(resolve=>setTimeout(resolve,5))}
     require(store.cache.entries.get(key).value.image===images[0] && !store.gpuReady(key),
       'Image pixels released before the GPU receipt')
     gl.clientWaitSync=clientWait
-    await until(()=>{renderer.render(false);return store.gpuReady(key)},'HTML image GPU receipt missing')
+    await until(()=>{renderer.advanceResources(); renderer.render(false);return store.gpuReady(key)},'HTML image GPU receipt missing')
     const entry=store.cache.entries.get(key)
     before=read(entry.value.texture)
     require(before.join(',')==='240,32,16,255,16,48,224,255','HTML image orientation/color changed: '+before)
@@ -254,7 +257,7 @@ async function verifyImageResidency(sdk, blob) {
     store.sync([],[]) // The recovery requirement is absent from the current plan.
     lose.loseContext(); await until(()=>renderer.contextLost,'Image context loss missing')
     lose.restoreContext(); await until(()=>!renderer.contextLost,'Image context restore missing')
-    await until(()=>{renderer.render(false);return store.gpuReady(key)},'Displayed HTML image did not re-enter scheduling')
+    await until(()=>{renderer.advanceResources(); renderer.render(false);return store.gpuReady(key)},'Displayed HTML image did not re-enter scheduling')
     require(images.length===2 && read(store.cache.entries.get(key).value.texture).join(',')===before.join(','),
       'HTML image recovery missed the actual display or changed its pixels')
     require(!store.stats().decodedBytes && !store.inputBytes && !store.cache.reservedBytes,'Recovery retained CPU inputs')

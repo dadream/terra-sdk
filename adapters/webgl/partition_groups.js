@@ -2,8 +2,13 @@ const {textureKeyString: key, invariant} = require('../../sdk/js/core/terra_glob
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
 const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
+const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
+const {monotonicNow} = require('../../sdk/js/diagnostics/timing')
+const {textureTileContains} = require('../../sdk/js/imagery/terra_texture_tiles')
 const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {imageryCandidate, imageryMembers} = require('./imagery_candidate')
+const {imageryMembers} = require('./imagery_candidate')
+const {selectImageryFootprints} = require('./imagery_footprint_selection')
+const {ImageryFootprintQuotes} = require('./imagery_footprint_quotes')
 
 // Price the entire publication dependency before producing its first array.
 // Only one group owns unclaimed output credit; the renderer still produces and
@@ -12,12 +17,21 @@ class PartitionGroups {
   constructor(renderer) {
     this.renderer = renderer; this.current = null
     this.refused = new Map(); this.prepared = new Map()
-    this.pricing = {groups: 0, meshes: 0, batches: 0}
+    this.pricing = {groups: 0, meshes: 0, batches: 0, footprintSelections:0, footprintSlices:0,
+      maximumFootprintSliceMs:0, footprintCreditHighWaterBytes:0, quoteReuses:0}
+    this.quotes = new ImageryFootprintQuotes(renderer, {
+      matches:group=>this.sameFootprint(group), stamp:()=>this.admissionKey(),
+      parked:(group,stamp)=>{this.refused.set(group.futureName,stamp);if(this.current===group)this.current=null}
+    })
   }
+
+  id(object) { return this.quotes.id(object) }
 
   valid(group) {
     const r = this.renderer
     return !group.closed && group.generation === r.partitionGeneration &&
+      (!group.inputs || Array.from(group.inputs.values()).every(row =>
+        r.geometry.entries.get(row.geometry.key) === row.owner && row.geometry.partitions === row.partitions)) &&
       !r.destroyed && !r.contextLost && !r.paused && Array.from(group.rows.values()).every(row =>
         r.geometryPinnedKeys.has(row.geometry.key) && r.geometry.entries.get(row.geometry.key) === row.owner && row.geometry.partitions === row.partitions &&
         (!group.demand || row.cells.every(cell => r.partitionPublication.wanted(row.geometry.key, cell.key)) &&
@@ -46,10 +60,34 @@ class PartitionGroups {
 
   sameFootprint(group) {
     const draws = this.renderer.renderDraws
-    if (group.draws === draws) return true
-    const members = imageryMembers(draws, group.future)
-    if (members.size !== group.members.size || Array.from(members).some(id => !group.members.has(id))) return false
-    group.draws = draws
+    if (group.draws === draws || group.drawsId === this.id(draws)) return true
+    const sources = this.sources(draws, group.future)
+    if (sources.size !== group.sources.size || Array.from(sources).some(([id, value]) => value !== group.sources.get(id))) return false
+    group.drawsId = this.id(draws)
+    if (!group.metadata || !group.metadata.disposable) group.draws = draws
+    return true
+  }
+
+  sources(draws, children, reserve = () => {}) {
+    const members = imageryMembers(draws, children), sources = new Map()
+    for (const draw of draws) {
+      if (!members.has(draw.geometryKey)) continue
+      const value = key(draw.sourceTexture || draw.texture) + ':' + (draw.textureResourceId || 0)
+      if (!sources.has(draw.geometryKey)) { reserve(128 + value.length * 2); sources.set(draw.geometryKey, new Set()) }
+      const values = sources.get(draw.geometryKey)
+      if (!values.has(value)) { reserve(64 + value.length * 2); values.add(value) }
+    }
+    return new Map(Array.from(sources, ([id, values]) => [id, Array.from(values).sort().join('|')]))
+  }
+
+  inputsReady(children) {
+    const r = this.renderer
+    for (const draw of r.renderDraws) {
+      if (r.geometry.entries.has(draw.geometryKey)) continue
+      const source = draw.sourceTexture || draw.texture
+      for (const tile of children.values())
+        if (textureTileContains(source, tile) || textureTileContains(tile, source)) return false
+    }
     return true
   }
 
@@ -100,6 +138,22 @@ class PartitionGroups {
     if (Array.from(children).some(([id, tile]) => !tile || !store.desired.has(id))) return 'waiting'
     const name = Array.from(children.keys()).sort().join('|')
     if (this.prepared.has(name)) return 'ready'
+    const quoted = this.quotes.get(name)
+    if (quoted) {
+      if (!this.quotes.valid(quoted)) this.quotes.discard(quoted)
+      else if (quoted.refusedAt === this.admissionKey()) return 'blocked'
+      else if (!this.current) {
+        const metadata = r.resourceLedger.claimMemo(quoted.metadata, 'imagery-footprint-work')
+        if (!metadata) return 'blocked'
+        this.quotes.delete(name); quoted.metadata = metadata
+        ++this.pricing.quoteReuses
+        this.quotes.restore(quoted, reserve); this.current = quoted
+        this.fund(quoted)
+        if (quoted.pool) { this.refresh(); return 'ready' }
+        this.quotes.park(quoted)
+        return 'blocked'
+      }
+    }
     if (this.current) {
       if (this.current.futureName === name) return this.current.pool ? 'ready' : 'waiting'
       if (this.complete()) this.release()
@@ -108,47 +162,71 @@ class PartitionGroups {
     if (this.refused.get(name) === this.admissionKey()) return 'blocked'
     if (!r.current || r.meshOutputPlan || r.partitionActive || r.partitionUploads.length ||
         r.displaySurface && r.displaySurface.current !== r.current) return 'waiting'
-    const draws = imageryCandidate(r, children)
-    if (draws.some(draw => !r.geometry.entries.has(draw.geometryKey) ||
-        draw.imageryTarget && !children.has(key(draw.imageryTarget)) && !store.gpuReady(key(draw.imageryTarget)))) return 'waiting'
+    // Missing inputs are a data dependency, not a failed capacity quote. Wait
+    // without starting/refunding metadata; GPU commits already wake admission.
+    if (!this.inputsReady(children)) return 'waiting'
     const group = this.current = {rows: new Map(), required: new Set(), pending: new Map(), images: [],
       releases: [], generation: r.partitionGeneration, demand: false, task: null, probeStamp: this.admissionKey(),
       future: new Map(children), futureName: name, source: store.generation, reserve,
-      draws: r.renderDraws, members: imageryMembers(r.renderDraws, children)}
-    const imageIds = new Set()
-    for (const draw of draws) {
-      const id = draw.geometryKey
-      if (!group.rows.has(id)) {
-        const owner = r.geometry.entries.get(id)
-        group.rows.set(id, {geometry: owner.value, owner, partitions: owner.value.partitions, cells: []})
-        group.releases.push(r.geometry.retain(id), holdMeshes([owner.value.resource]))
-      }
-      if (draw.imageryClipCell && !draw.imageryDirectClip) {
-        const cell = r.partitionCell(draw), label = id + ':' + cell.key
-        if (!group.required.has(label)) group.rows.get(id).cells.push(cell)
-        group.required.add(label)
-      }
-      if (draw.imageryTarget && !children.has(key(draw.imageryTarget))) imageIds.add(key(draw.imageryTarget))
+      draws: r.renderDraws, selectionReleases: [], inputs: new Map()}
+    group.metadata = r.resourceLedger.reserve('imagery-footprint-work', 512)
+    if (!group.metadata) { this.refuse(group, name); return 'blocked' }
+    this.pricing.footprintCreditHighWaterBytes = Math.max(this.pricing.footprintCreditHighWaterBytes, 512)
+    group.metadataUsed = 512
+    ++this.pricing.footprintSelections
+    const account = bytes => {
+      group.metadataUsed += bytes
+      if (group.metadataUsed <= group.metadata.bytes) return
+      const minimum = group.metadataUsed - group.metadata.bytes
+      const free = r.resourceLedger.maximumBytes ? Math.max(0, r.resourceLedger.maximumBytes - r.resourceLedger.bytes) : 65536
+      if (!group.metadata.resize(group.metadata.bytes + Math.max(minimum, Math.min(65536, free))))
+        throw Object.assign(new Error('Imagery footprint workspace is not funded'), {status:9})
+      this.pricing.footprintCreditHighWaterBytes = Math.max(this.pricing.footprintCreditHighWaterBytes, group.metadata.bytes)
     }
-    for (const id of imageIds) {
-      group.images.push([id, store.cache.entries.get(id)])
-      group.releases.push(store.cache.retain(id))
-    }
-    group.task = {cancel() {}}
-    this.price(group).catch(error => {
-      if (this.valid(group)) r.onDiagnostic('partition_prepare_failed', {message: error.message || String(error)})
+    try {
+      group.sources = this.sources(group.draws, children, account)
+      group.members = new Set(group.sources.keys())
+    } catch (error) { this.refuse(group, name); if (error.status === 9) return 'blocked'; throw error }
+    let complete, fail
+    const selected = new Promise((resolve, reject) => { complete = resolve; fail = reject })
+    const work = group.selection = new CooperativeTask(selectImageryFootprints(r, group, children, account), 1024)
+    group.selectionComplete = complete; group.selectionFailed = fail
+    group.task = {cancel: () => { work.cancel(); complete(false) }}
+    selected.then(value => {
+      group.selectionReady = value
+      if (value && this.valid(group)) return this.price(group)
+    }).catch(error => {
+      if (this.valid(group) && error.status !== 9) r.onDiagnostic('partition_prepare_failed', {message: error.message || String(error)})
     }).finally(() => {
-      group.task = null
+      group.task = null; group.selection = null
       if (!group.pool || !this.valid(group)) {
         const blocked = this.valid(group)
-        if (blocked) this.refuse(group, name)
+        if (blocked && group.selectionReady === false) this.release(group)
+        else if (blocked && group.allPrices && group.allPrices.size === group.required.size) this.quotes.park(group)
+        else if (blocked) this.refuse(group, name)
         else this.release(group)
       } else this.refresh()
       this.wakeImagery()
       if (!r.destroyed && !r.paused && !r.contextLost) r.requestResources()
     })
+    r.requestResources()
     return 'waiting'
   }
+
+  advanceSelection() {
+    const group = this.current, r = this.renderer
+    if (!group || !group.selection) return
+    if (!this.valid(group)) { this.release(group); return }
+    const started = monotonicNow()
+    ++this.pricing.footprintSlices
+    try {
+      const result = group.selection.step()
+      if (result.done) { group.selection = null; group.selectionComplete(result.value) }
+      else r.requestResources()
+    } catch (error) { group.selection = null; group.selectionFailed(error) }
+    finally {this.pricing.maximumFootprintSliceMs = Math.max(this.pricing.maximumFootprintSliceMs, monotonicNow()-started)}
+  }
+
 
   wakeImagery() {
     const store = this.renderer.textures
@@ -158,8 +236,13 @@ class PartitionGroups {
   }
 
   refresh() {
+    const r = this.renderer
+    for (const group of this.quotes.values()) if (group.generation !== r.partitionGeneration ||
+        group.source !== r.textures.generation || Array.from(group.future.keys()).some(id =>
+          !r.textures.desired.has(id) || r.textures.failed.has(id)) ||
+        Array.from(group.rows.keys()).some(id => !r.geometryPinnedKeys.has(id))) this.quotes.discard(group)
     for (const group of this.prepared.values()) if (!this.valid(group)) this.release(group)
-    const group = this.current, r = this.renderer
+    const group = this.current
     if (!group) return
     if (!this.valid(group)) { this.release(); return }
     if (!group.pool) return
@@ -211,6 +294,7 @@ class PartitionGroups {
   clear() {
     this.release()
     for (const group of this.prepared.values()) this.release(group)
+    this.quotes.clear()
     this.refused.clear()
   }
 
@@ -331,20 +415,25 @@ class PartitionGroups {
   }
 
   async price(group) {
-    const r = this.renderer, keep = [], rows = []
+    const r = this.renderer, rows = []
     group.borrowedOutputs = new Map()
-    let bytes = 0
+    group.allPrices = group.future ? new Map() : null
     for (const [id, row] of group.rows) {
       if (!this.valid(group)) return
       const missing = row.cells.filter(cell => {
         const part = row.geometry.partitions.get(cell.key)
-        if (part && part.allocation) keep.push(part.allocation)
+        if (part && group.allPrices) group.allPrices.set(id + ':' + cell.key, part.byteSize || 0)
         const plan = !part && this.meshFor(id, cell.key)
         // This destination is funded by the terrain transaction. If that
         // transaction retires before producing it, follow an already funded
         // successor or retry admission; never wait on a vanished destination.
-        if (plan) group.borrowedOutputs.set(id + ':' + cell.key,
-          {plan, geometry: row.geometry, cell: cell.key})
+        if (plan) {
+          group.borrowedOutputs.set(id + ':' + cell.key, {plan, geometry: row.geometry, cell: cell.key})
+          if (group.allPrices) {
+            const value = plan.price(id, cell.key)
+            if (Number.isSafeInteger(value) && value >= 0) group.allPrices.set(id + ':' + cell.key, value)
+          }
+        }
         return !part && !plan
       })
       if (!missing.length) continue
@@ -371,9 +460,28 @@ class PartitionGroups {
       if (!this.valid(group)) return
       invariant(Array.isArray(plan) && plan.length === missing.length && plan.every((item, i) =>
         item.key === missing[i].key && Number.isSafeInteger(item.bytes) && item.bytes >= 0), 'Invalid partition output plan')
-      for (const item of plan) { group.pending.set(id + ':' + item.key, item.bytes); bytes += item.bytes }
+      for (const item of plan) {
+        group.pending.set(id + ':' + item.key, item.bytes)
+        if (group.allPrices) group.allPrices.set(id + ':' + item.key, item.bytes)
+      }
     }
     if (!this.valid(group)) return
+    this.fund(group)
+  }
+
+  fund(group) {
+    const r = this.renderer, keep = [], pending = new Map()
+    const prices = group.allPrices || group.pending
+    group.borrowedOutputs = new Map()
+    for (const [id, row] of group.rows) for (const cell of row.cells) {
+      const part = row.geometry.partitions.get(cell.key), label = id + ':' + cell.key
+      if (part) { if (part.allocation) keep.push(part.allocation); continue }
+      const plan = this.meshFor(id, cell.key)
+      if (plan) group.borrowedOutputs.set(label, {plan, geometry:row.geometry, cell:cell.key})
+      else pending.set(label, prices.get(label))
+    }
+    group.pending = pending
+    const bytes = Array.from(pending.values()).reduce((n, value) => n + value, 0)
     const sizes = Array.from(group.pending.values()).sort((a,b) => b-a)
     const minimum = sizes[0] || 0, preferred = sizes.slice(0,8).reduce((n,b) => n+b,0)
     if (bytes + minimum > r.partitionCapacityBytes) return
@@ -403,6 +511,7 @@ class PartitionGroups {
     }
   }
 
+
   release(group = this.current) {
     if (!group) return
     const completed = this.complete(group) && this.valid(group)
@@ -414,6 +523,12 @@ class PartitionGroups {
     if (group.task) { group.task.cancel(); return }
     if (group.future && !completed && this.renderer.textures.releasePreparedGroup) this.renderer.textures.releasePreparedGroup(group.future)
     group.releases.splice(0).forEach(release => release())
+    if (group.selectionReleases) group.selectionReleases.splice(0).forEach(release => release())
+    if (group.metadata) { group.metadata.release(); group.metadata = null }
+    group.inputs = null
+    if (group.future) {
+      group.rows.clear(); group.images.length = 0; group.draws = null; group.borrowedOutputs = null
+    }
     if (this.current === group) this.current = null
     this.prepared.delete(group.futureName)
     // Refusal stamps describe the current availability only. Keep them bounded

@@ -18,55 +18,82 @@ class ImageryPresentation {
   }
 
   setGoals(tiles) {
-    this.goals = new Map(tiles.map(tile => [key(tile), tile]))
+    for (const step of this.setGoalsWork(tiles)) { /* synchronous caller */ }
+  }
+
+  *setGoalsWork(tiles, reserve = () => {}) {
+    this.goals = new Map()
+    for (const tile of tiles) {
+      yield
+      if (!tile) continue
+      const id = key(tile)
+      if (!this.goals.has(id)) reserve(64 + id.length * 2)
+      this.goals.set(id, tile)
+    }
     this.goalBranches = new Set()
-    this.goals.forEach(tile => {
+    for (const tile of this.goals.values()) {
       for (let parent = parentTextureTile(tile); parent; parent = parentTextureTile(parent)) {
+        yield
         const id = key(parent)
         if (this.goalBranches.has(id)) break // The entire ancestor path is already present.
+        reserve(64 + id.length * 2)
         this.goalBranches.add(id)
       }
-    })
+    }
   }
 
   beginFrame(now) {
+    for (const step of this.beginFrameWork(now)) { /* synchronous caller */ }
+  }
+
+  *beginFrameWork(now, reserve = () => {}) {
     this.now = now
     this.next = new Map()
     this.branches = new Map()
-    this.cells.forEach(state => {
+    for (const state of this.cells.values()) {
+      yield
       // A branch splits unless ALL of its descendants' two endpoints equal
       // the destination. Keep that exact predicate once per world branch,
       // rather than retaining/scanning its complete descendant list per mesh.
       const a = key(state.a), b = key(state.b), endpoint = a === b ? a : null
       let parent = parentTextureTile(state.cell)
       while (parent) {
+        yield
         const id = key(parent)
         const previous = this.branches.get(id)
+        if (previous === undefined) reserve(64 + id.length * 2)
         this.branches.set(id, previous === undefined || previous === endpoint ? endpoint : null)
         parent = parentTextureTile(parent)
       }
-    })
+    }
   }
 
   // A coarse destination must keep the old child footprints while fading: an
   // individual child image cannot be stretched over the whole parent region.
   cover(cell, target, visit, intersects) {
-    // A mesh borrows this world cut only on its immutable footprint. Prune
-    // before descent; filtering leaves repeats unrelated fine trees per mesh.
-    if (intersects && !intersects(cell)) return
-    // All meshes use one world-cell cut. A coarse fragment must split around a
-    // finer ready goal and use that goal on the shared footprint.
-    // Ancestors at or below the target level cannot improve that destination.
-    for (let tile = cell; tile && tile.level > target.level; tile = parentTextureTile(tile)) {
-      const goal = this.goals.get(key(tile))
-      if (goal && goal.level > target.level) target = goal
-    }
-    const id = key(cell), endpoint = this.branches.get(id)
-    if (this.goalBranches.has(id) || endpoint !== undefined && endpoint !== key(target)) {
-      for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column) {
-        this.cover(descendantTextureTile(cell, 1, row, column), target, visit, intersects)
+    for (const step of this.coverWork(cell, target, visit, intersects)) { /* synchronous caller */ }
+  }
+
+  *coverWork(cell, target, visit, intersects) {
+    const stack = [[cell, target]]
+    while (stack.length) {
+      let [cell, target] = stack.pop()
+      yield
+      // A mesh borrows this world cut only on its immutable footprint. Prune
+      // before descent; filtering leaves repeats unrelated fine trees per mesh.
+      if (intersects && !intersects(cell)) continue
+      // Shared finer goals override a mesh's coarse target. Ancestors at or
+      // below that target cannot improve it. Keep the original traversal order.
+      for (let tile = cell; tile && tile.level > target.level; tile = parentTextureTile(tile)) {
+        const goal = this.goals.get(key(tile))
+        if (goal && goal.level > target.level) target = goal
       }
-    } else visit(cell, target)
+      const id = key(cell), endpoint = this.branches.get(id)
+      if (this.goalBranches.has(id) || endpoint !== undefined && endpoint !== key(target)) {
+        for (let row = 1; row >= 0; --row) for (let column = 1; column >= 0; --column)
+          stack.push([descendantTextureTile(cell, 1, row, column), target])
+      } else visit(cell, target)
+    }
   }
 
   previous(cell) {

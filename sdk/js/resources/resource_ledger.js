@@ -25,6 +25,9 @@ class ResourceLedger {
     this.ownerTotals = Object.create(null)
     this.phaseTotals = {reserved: 0, resident: 0, retired: 0}
     this.listeners = new Set()
+    // An unchanged memo -> work -> memo probe restores already reclaimable
+    // capacity; it must not manufacture another producer retry epoch.
+    this.memoClaims = new WeakMap()
     this.reclamation = new ResourceReclamation(() => this.available())
   }
 
@@ -111,6 +114,43 @@ class ResourceLedger {
       disposable: {value: true}, reclaimable: {value: () => true}, reclaim: {value: reclaim}
     })
     return lease
+  }
+
+  // A completed numerical workspace can become an optional memo without
+  // double charging or an unowned interval. Callers must first remove every
+  // payload reference/loan. The old handle is revoked, not lent to the memo.
+  memoize(lease, owner, reclaim) {
+    if (!this.leases.has(lease) || lease.disposable || lease.reclaimWith ||
+        typeof reclaim !== 'function') throw new Error('Invalid memo handoff')
+    const alreadyEligible = this.memoClaims.get(lease) === lease.bytes
+    const memo = this.replaceLease(lease, owner, true)
+    Object.defineProperties(memo, {disposable:{value:true},
+      reclaimable:{value:()=>memo.active}, reclaim:{value:()=>{if(memo.active)reclaim()}}})
+    if (!alreadyEligible) this.available()
+    this.memoClaims.delete(lease)
+    return memo
+  }
+
+  // Claim the SAME allocation before attaching live inputs or attempting
+  // production. A tightened policy cannot turn an over-budget memo into work.
+  claimMemo(lease, owner) {
+    if (!this.leases.has(lease) || !lease.disposable) return null
+    if (this.reclaiming || this.maximumBytes && this.bytes > this.maximumBytes) return null
+    const claimed = this.replaceLease(lease, owner, false)
+    this.memoClaims.set(claimed, claimed.bytes)
+    return claimed
+  }
+
+  replaceLease(lease, owner, disposable) {
+    if (!this.leases.has(lease)) throw new Error('Invalid lease handoff')
+    const bytes = lease.bytes, phase = lease.phase
+    const next = this.create(owner, 0, 'resident', disposable)
+    this.account(lease.owner, phase, -bytes, -1)
+    this.account(owner, 'resident', bytes)
+    this.leases.delete(lease)
+    lease.bytes = 0; next.bytes = bytes
+    ++this.revision
+    return next
   }
 
   planRoom(bytes, victims = [], keep = [], refusal = null) {

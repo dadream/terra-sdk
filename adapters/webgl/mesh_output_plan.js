@@ -416,6 +416,10 @@ class MeshOutputPlan {
   protects(id, cell) { return !this.closed && (this.reused.has(id + ':' + cell) || this.requiredKeys.has(id + ':' + cell) ||
     this.borrowed.has(id + ':' + cell)) }
   has(id, cell) { return !this.closed && this.pending.has(id + ':' + cell) }
+  price(id, cell) {
+    const row = this.rows.get(id)
+    return row && row.prices.get(cell)
+  }
   take(id, cells) {
     if (!this.pool || !cells.every(cell => this.has(id, cell.key))) return null
     const plan = cells.map(cell => ({key: cell.key, bytes: this.pending.get(id + ':' + cell.key)}))
