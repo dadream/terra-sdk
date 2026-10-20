@@ -34,6 +34,7 @@ window.verifyGpuProgress = async function (sdk) {
       maximumTextureEntries: 32, textureCacheBytes: 32 * 611668, uploadBudgetBytes: 350000,
       maximumResourceBytes: 32*1024*1024 + 32*611668,
       urlForTile: () => {throw Error('GPU progress fixture must not fetch images')}})
+    const drive=(force=true)=>{renderer.advanceResources();return renderer.render(force)}
     renderer.textures.scheduler.pause()
     const image = color => {
       const value = document.createElement('canvas'); value.width = value.height = 256
@@ -57,14 +58,18 @@ window.verifyGpuProgress = async function (sdk) {
     [geometry], new Map([[1, {resourceId: 1,
       positions: new Float32Array([-1,-1,0,1,-1,0,-1,1,0,1,1,0]),
       textureUv: new Float32Array([0,0,1,0,0,1,1,1])}]]), new Uint16Array([1,0,3,2]), {modelRevision: 1})
-    await until(() => {renderer.render(); return renderer.displaySurface}, 'Initial GPU geometry did not publish')
+    await until(() => {drive(); return renderer.displaySurface}, 'Initial GPU geometry did not publish')
     renderer.setMode('texture')
     const select = coarse => renderer.setImageryPlan(1, {draws: renderer.current.draws.map(d => ({...d,
       texture: coarse ? root : fine, sourceTexture: fine, imageryCellScale: coarse ? 0.5 : 1,
       imageryCellOffsetX: 0, imageryCellOffsetY: 0, imageryClipCell: false})), levels: new Set(),
     quality: {planningComplete: true, cameraCurrent: true, coarsening: coarse, targetPixelError: 1.25}},
     [{resourceId: 1, visible: true, pixelsPerUv: coarse ? 1 : 256, centerDistance: 0}])
-    const sample = async () => {await until(() => renderer.render(), 'Explicit GPU frame did not submit'); return pixel()}
+    const sample = async () => {await until(() => {
+      renderer.advanceResources()
+      if(!renderer.worldDisplay.targetPrepared())return false
+      return renderer.render()
+    }, 'Explicit GPU frame did not submit'); return pixel()}
     select(false); const first = await sample(); require(close(first,red), 'Initial fine pixel differs: ' + JSON.stringify(first))
     select(true); require(close(await sample(),red), 'Coarsening jumped instead of starting a fade')
     clock += 100
@@ -79,7 +84,7 @@ window.verifyGpuProgress = async function (sdk) {
     const before = draws
     let firstUploads = 0
     await until(() => {
-      renderer.render(false)
+      drive(false)
       require(draws === before, 'An active fade put terrain drawing ahead of bounded resource progress')
       firstUploads = tiles.filter(tile => store.gpuReady(key(tile))).length
       return firstUploads > 0
@@ -88,7 +93,7 @@ window.verifyGpuProgress = async function (sdk) {
     clock += 20
     let deadlinePixel
     await until(() => {
-      const submitted = renderer.render(false)
+      const submitted = drive(false)
       if (submitted) deadlinePixel = pixel()
       return submitted
     }, 'Resources starved fade presentation after its deadline')

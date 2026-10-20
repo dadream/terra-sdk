@@ -127,27 +127,38 @@ class MeshOutputPlan {
   }
 
   draws(draws) {
-    const r = this.renderer, result = [], seen = new Set()
+    const work=this.drawsWork(draws);let result
+    do{result=work.next()}while(!result.done)
+    return result.value
+  }
+
+  *drawsWork(draws, context = this.renderer, reserve = () => {}) {
+    const r = context, result = [], seen = new Set()
     for (const draw of draws) {
+      yield
       const id = this.geometryKey(draw)
       if (seen.has(id) || draw.flags & 1) continue
       seen.add(id)
       const source = draw.sourceTexture || draw.texture
       const geometry = this.inherited.get(id)
-      const visit = tile => {
+      const stack=[source]
+      while(stack.length) {
+        yield
+        const tile=stack.pop()
         const t = textureCellTransform(source, tile)
         // This is the complete immutable hull, never a camera-cropped set of
         // visible regions. New camera areas remain part of the handoff proof.
         if (geometry && geometry.model.hull && !intersectsCell(geometry.model.hull,
-          -t.offsetX / t.scale, -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) return
+          -t.offsetX / t.scale, -t.offsetY / t.scale, (1 - t.offsetX) / t.scale, (1 - t.offsetY) / t.scale)) continue
         if (this.branches.has(key(tile))) {
-          for (let row = 0; row < 2; ++row) for (let column = 0; column < 2; ++column)
-            visit(descendantTextureTile(tile, 1, row, column))
-          return
+          reserve(4*96)
+          for (let row = 1; row >= 0; --row) for (let column = 1; column >= 0; --column)
+            stack.push(descendantTextureTile(tile, 1, row, column))
+          continue
         }
         let state
         for (let parent = tile; parent && !state; parent = parentTextureTile(parent)) state = this.states.get(key(parent))
-        const textures = this.renderer.textures
+        const textures = r.textures
         let target
         // A provisional root is coverage, not permission to discard detail.
         // Coarsening needs current-view error proof on this geometry. Finer
@@ -167,9 +178,8 @@ class MeshOutputPlan {
           cell.imageryIndexCell = parent.cell
           if (parent.part) this.borrowed.set(id + ':' + parent.cell, {geometry, key: parent.cell, part: parent.part})
         }
-        result.push(cell)
+        reserve(384);result.push(cell)
       }
-      visit(source)
     }
     return result
   }
@@ -396,6 +406,9 @@ class MeshOutputPlan {
     outputs.valid = () => this.valid() && valid() && Array.from(reused.values()).every(item =>
       item.geometry.partitions.get(item.key) === item.part)
     outputs.hasResidentCoverage = () => outputs.valid() && this.hasResidentCoverage(packet)
+    // A quote for a future model is not a display dependency. The receiver
+    // marks this envelope only after accepting its immutable mesh frame.
+    outputs.acceptSurface = () => { this.accepted = true }
     outputs.release = () => { release(); this.release() }
     if (this.forecast) outputs.presented = () => { release(); this.finishHandoff() }
     return outputs

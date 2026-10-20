@@ -546,6 +546,7 @@
     // This fixture observes each individual GPU stage from its manual clock.
     const renderer = new sdk.webgl.TerraWebGlRenderer(surface, {gl, requestResources() {},
       mode: 'height', urlForTile: () => 'unused'})
+    const drive=(force=true)=>{renderer.advanceResources();return renderer.render(force)}
     renderer.textures.scheduler.pause()
     const waitSync = gl.clientWaitSync.bind(gl), drawElements = gl.drawElements.bind(gl), getError = gl.getError.bind(gl)
     let held = false, draws = 0, checks = 0
@@ -563,16 +564,16 @@
           positions: new Float32Array([-0.5,-0.5,0, 0.5,-0.5,0, -0.5,0.5,0, 0.5,0.5,0]),
           textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])}]]), new Uint16Array([1,0,3,2]),
         {modelRevision: 1, pendingPriorityUpdateCount: 0})
-      await waitFor('GPU admission fixture upload', () => {renderer.render(); return renderer.geometry.stats().entries === 1}, 10000)
-      await waitFor('GPU admission fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
+      await waitFor('GPU admission fixture upload', () => {drive(); return renderer.geometry.stats().entries === 1}, 10000)
+      await waitFor('GPU admission fixture idle', () => {drive(false); return !renderer.pendingSubmission}, 10000)
       held = true
-      renderer.render()
+      drive()
       const before = draws, validations = checks, background = new Uint8Array(4)
       gl.readPixels(16,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,background)
       for (let i = 1; i <= 25; ++i) {
         const view = projectionView.slice(); view[3] = i / 50
         renderer.setCameraFrame({projectionView: view, cameraPosition})
-        renderer.render(false)
+        drive(false)
         await new Promise(resolve => setTimeout(resolve, 0))
       }
       check('gpu_frame_admission', draws === before && checks === validations &&
@@ -587,10 +588,10 @@
         Array.from(left).every((value, i) => value === background[i]) &&
         Array.from(right).some((value, i) => Math.abs(value - background[i]) > 3),
         JSON.stringify({left: Array.from(left), right: Array.from(right), background: Array.from(background)}))
-      await waitFor('GPU completion without redraw', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
+      await waitFor('GPU completion without redraw', () => {drive(false); return !renderer.pendingSubmission}, 10000)
       const idleDraws = draws
       for (let i = 0; i < 5; ++i) {
-        renderer.render(false)
+        drive(false)
         await new Promise(resolve => setTimeout(resolve, 16))
       }
       check('gpu_idle_no_draws', draws === idleDraws && checks === validations && !renderer.pendingSubmission,
@@ -610,7 +611,7 @@
       gl.readPixels(224,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,back)
       check('terrain_frontface_restored', Array.from(back).every((value,i) => value === right[i]),
         'Restoring the exterior view renders the same resident terrain pixels')
-      await waitFor('texture pump fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
+      await waitFor('texture pump fixture idle', () => {drive(false); return !renderer.pendingSubmission}, 10000)
       const image = document.createElement('canvas')
       image.width = image.height = 256
       image.getContext('2d').fillRect(0,0,256,256)
@@ -627,7 +628,7 @@
       const beforeUploads = draws
       let partialUploads = 0, presentations = 0
       await waitFor('texture group upload without terrain redraw', () => {
-        const submitted = renderer.render(false)
+        const submitted = drive(false)
         if (submitted && submitted.submitted) ++presentations
         const ready = children.filter(tile => store.gpuReady(`1/1/${tile.row}/${tile.column}`)).length
         if (ready > 0 && ready < 4) {
@@ -639,7 +640,7 @@
       check('texture_upload_without_redraw', partialUploads > 0 && presentations === 1 &&
         children.every(tile => store.gpuReady(`1/1/${tile.row}/${tile.column}`)),
         JSON.stringify({partialUploads, presentations, terrainDraws:draws-beforeUploads}))
-      await waitFor('partition fixture idle', () => {renderer.render(false); return !renderer.pendingSubmission}, 10000)
+      await waitFor('partition fixture idle', () => {drive(false); return !renderer.pendingSubmission}, 10000)
       let finishPlan, finishPartition
       renderer.options.createPartitionPlanTask = () => ({cancel() {},
         promise: new Promise(resolve => {finishPlan = resolve})})
@@ -652,22 +653,22 @@
       // the normal queue sweep removes work with no current or handoff owner.
       renderer.partitionPublication.handoff.add(geometry.key + ':' + cell.key)
       renderer.requestPartitionSet(geometry, [cell])
-      await waitFor('partition pricing starts', () => {renderer.render(false); return finishPlan}, 5000)
+      await waitFor('partition pricing starts', () => {drive(false); return finishPlan}, 5000)
       finishPlan([{key:cell.key,bytes:12}])
-      await waitFor('partition producer starts', () => {renderer.render(false); return finishPartition}, 5000)
-      for (let i = 0; i < 4; ++i) {renderer.render(false); await wait(16)}
+      await waitFor('partition producer starts', () => {drive(false); return finishPartition}, 5000)
+      for (let i = 0; i < 4; ++i) {drive(false); await wait(16)}
       check('partition_prepare_without_redraw', draws === beforePartition && !renderer.pendingSubmission,
         'Partition enqueue, pricing and delayed production leave the submitted terrain alone')
       finishPartition([{cell, indices:new Uint16Array([1,0,3,3,0,2]),
         positions:new Float32Array(0), uv:new Float32Array(0)}])
       await waitFor('partition resource submission', () => {
-        renderer.render(false); return renderer.pendingSubmission
+        drive(false); return renderer.pendingSubmission
       },5000)
       check('partition_upload_without_redraw', draws === beforePartition &&
         renderer.stats().transition.gpuSubmission.kind === 'resource',
         'Completed CPU output uploads without queuing unchanged terrain ahead of it')
       await waitFor('unused partition output becomes resident', () => {
-        renderer.render(false)
+        drive(false)
         return geometry.partitions.has(cell.key) && !renderer.pendingSubmission
       },10000)
       check('partition_unused_output_without_redraw', draws === beforePartition,
@@ -949,7 +950,8 @@
         planningComplete: true, cameraCurrent: true, targetPixelError: 1.25}},
         [{resourceId: 1, visible: true, pixelsPerUv: 1024, centerDistance: 0}])
       // Draw before the delayed partition's next upload. Query the same UV
-      // cells whose real pixels are checked below, with a different coarse height.
+      // cells whose real pixels are checked below. The global coarse mesh has
+      // height0.5; source-image fallback must keep the fine mesh's height0.
       renderer.renderSurface()
       const query = {mode: 'planar', runtime: {renderedSurface: renderer.renderedSurface, renderedSurfaceRevision: 1}}
       const sampleCell = draw => {
@@ -957,9 +959,9 @@
         return sdk.viewer.TerraViewer.prototype.sampleRenderedSurface.call(query,
           [bounds.minimumU + bounds.maximumU - 1, bounds.minimumV + bounds.maximumV - 1])
       }
-      const detailSample = sampleCell(old[0]), coarseSample = sampleCell(old[1])
-      check('pan_submitted_surface_cells', detailSample.heightMeters === 0 && coarseSample.heightMeters === 0.5,
-        JSON.stringify({detailSample, coarseSample}))
+      const detailSample = sampleCell(old[0]), fallbackSample = sampleCell(old[1])
+      check('pan_submitted_surface_cells', detailSample.heightMeters === 0 && fallbackSample.heightMeters === 0,
+        JSON.stringify({detailSample, fallbackSample}))
       await renderForReadback(renderer)
       renderer.gl.readPixels(x,y,1,1,renderer.gl.RGBA,renderer.gl.UNSIGNED_BYTE,pixel)
       check('pan_retained_pixel', Array.from(pixel).every((v,i) => v === retained[i]),
@@ -1100,7 +1102,7 @@
       resources.performance.partitionCpuBytes +
       // Independently reconcile the optional command payload with its lease.
       (runtime.renderer.surfaceCommands.values ? runtime.renderer.surfaceCommands.values.byteLength : 0) +
-      runtime.renderer.imageryFootprints.bytes +
+      runtime.renderer.worldDisplay.snapshot().bytes +
       // Reconcile mirror payloads from their independent physical owners,
       // in-flight grants and scratch arrays, rather than summing ledger labels.
       mirrorBytes + wireBytes + kernelBytes +
@@ -1129,7 +1131,8 @@
       work.bytes <= Math.max(work.maximumBytes, work.largestBytes) &&
       work.objects <= Math.max(work.maximumObjects, work.largestObjects) &&
       work.largestBytes <= work.bytes && work.largestObjects <= work.objects &&
-      (!upload.pending || upload.bytes === work.bytes),
+      (!upload.pending || ['draw','resource'].includes(upload.kind)) &&
+      upload.bytes === (upload.uploading ? work.bytes : 0),
       work ? `${work.bytes} bytes, ${work.objects} objects in the last upload batch` : 'Missing upload admission statistics')
     const expectedDraws = state.renderer && state.renderer.quality
       ? state.renderer.quality.renderedDrawCount : 0

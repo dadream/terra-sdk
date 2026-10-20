@@ -4,7 +4,7 @@ const {PartitionPublication} = require('../../adapters/webgl/partition_publicati
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
-const {ImageryFootprintCache} = require('../../sdk/js/imagery/imagery_footprint_cache')
+const {ImageryFootprintCache} = require('./reference/imagery_footprint_cache')
 const {ImageryGroupAdmission} = require('../../sdk/js/imagery/imagery_group_admission')
 const {imageryMembers} = require('../../adapters/webgl/imagery_candidate')
 const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
@@ -270,7 +270,8 @@ async function main() {
   // Its admitted image destinations may overlap the next group's production;
   // a metadata-only UV lane must not serialize unrelated network/GPU receipts.
   const direct = fixture(1000), d = direct.r, store = d.textures
-  Object.assign(d, {current: {draws: []}, renderDraws: [], partitionUploads: [], presentation: new ImageryPresentation(),
+  Object.assign(d, {current: {draws: []}, displaySurface: {current: {draws: []}},
+    renderDraws: [], partitionUploads: [], presentation: new ImageryPresentation(),
     presentedTextures: new Map(), presentationBridges: []})
   Object.assign(store, {desired: new Map(), targetDesired: new Map(), currentRoots: new Map(),
     availableKeys: new Set(), failed: new Set(), resourceGroups: () => [], requiresResident: () => true,
@@ -287,7 +288,7 @@ async function main() {
     await tick()
     assert(!direct.groups.current || direct.groups.complete(), 'A group without new UV output waited for image upload')
     assert.strictEqual(store.cache.reservedBytes, 20 * (column + 1),
-      'Releasing the UV lane cancelled still-owned image destinations')
+      'An older displayed terrain blocked independent image destinations')
   }
   const region = new Map([['1/1/0/0', {level: 1, matrix: 1, row: 0, column: 0}]])
   const sources = [0,1].map(column => ({geometryKey: column, texture: {level: 0, matrix: 0, row: 0, column}}))

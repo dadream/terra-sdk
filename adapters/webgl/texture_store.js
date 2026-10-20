@@ -482,10 +482,13 @@ class TextureStore {
   }
 
   recomputeAvailability() {
+    const previous=this.availableKeys
     this.availableKeys = availableImageryCut(this.currentRoots, this.resourceGroups(), this.availableKeys, {
       ready: key => this.gpuReady(key), failed: key => this.failed.has(key),
       required: key => this.requiresResident(key), direct: this.directTargets
     })
+    if(previous.size!==this.availableKeys.size||Array.from(previous).some(id=>!this.availableKeys.has(id)))
+      this.availabilityRevision=(this.availabilityRevision||0)+1
   }
 
   presentationKeyFor(tile) {

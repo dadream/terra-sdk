@@ -3,6 +3,7 @@ const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {textureTileContains, parentTextureTile} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
 const {availableImageryCutWork} = require('../../sdk/js/imagery/imagery_availability')
+const {completeWorldInputs} = require('./world_display_inputs')
 
 function imageryMembers(draws, children) {
   const work = imageryMembersWork(draws, children)
@@ -67,7 +68,7 @@ function* imageryCandidateWork(renderer, children, options = {}) {
   const presentation = new ImageryPresentation(renderer.presentation.duration)
   presentation.cells = renderer.presentation.cells
   yield* presentation.beginFrameWork(0, reserve)
-  const inputs = options.draws || renderer.renderDraws
+  const inputs = yield* completeWorldInputs(options.draws || renderer.renderDraws,reserve)
   const members = yield* imageryMembersWork(inputs, children, reserve)
   const production = Object.create(renderer)
   production.plannedCameraVersion = -1

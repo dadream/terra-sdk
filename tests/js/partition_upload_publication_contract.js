@@ -10,11 +10,15 @@ module.exports = async function verifyPartitionPublication({Renderer, AsyncGl, F
       const gl = new AsyncGl(), renderer = new Renderer(new FakeCanvas(gl), {
         mode: 'height', urlForTile: () => 'unused', uploadBudgetObjects: 3
       })
+      const pump=()=>{
+        if(renderer.cameraVersion!==renderer.presentedCameraVersion)renderer.render(false)
+        renderer.advanceResources();const value=renderer.render(false);renderer.advanceResources();return value
+      }
       try {
         publishFrame(renderer, frame(), [draw(0)],
           new Float32Array([0,0,0, 1,0,0, 0,1,0]),
           new Float32Array([0,0, 1,0, 0,1]), new Uint16Array([0,1,2]))
-        for (let i = 0; i < 8; ++i) { clock += 40; gl.complete(); renderer.render(false) }
+        for (let i = 0; i < 8; ++i) { clock += 40; gl.complete(); pump() }
         assert.strictEqual(renderer.pendingSubmission, null)
         const geometry = renderer.geometry.values()[0]
         const cells = [0,1,2,3].map(i => ({key: 'region-' + i,
@@ -25,7 +29,7 @@ module.exports = async function verifyPartitionPublication({Renderer, AsyncGl, F
         renderer.requestResources()
         const draws = () => gl.calls.filter(call => call.name === 'drawElements').length
         let expected = draws()
-        renderer.render(false)
+        pump()
         for (let i = 0; i < cells.length; ++i) {
           const uploads = renderer.submissions.batches.filter(batch => !batch.drawn)
           assert.strictEqual(uploads.length, 1)
@@ -40,7 +44,7 @@ module.exports = async function verifyPartitionPublication({Renderer, AsyncGl, F
             renderer.setCameraFrame(camera)
             ++expected
           }
-          renderer.render(false)
+          pump()
           assert(geometry.partitions.has(cells[i].key))
           assert.strictEqual(draws(), expected,
             'An incomplete partition task inserted unchanged terrain before its remaining uploads')
@@ -52,7 +56,7 @@ module.exports = async function verifyPartitionPublication({Renderer, AsyncGl, F
             assert.strictEqual(interrupt, 'camera')
         }
         if (interrupt !== 'destroy') {
-          gl.complete(); renderer.render(false)
+          gl.complete(); pump()
           assert.strictEqual(renderer.partitionCpuBytes + renderer.partitionReservedBytes, 0)
           assert.strictEqual(renderer.pendingSubmission, null)
         }

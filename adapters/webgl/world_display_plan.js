@@ -1,0 +1,464 @@
+const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
+const {parentTextureTile,textureTileContains} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
+const {Cleanup} = require('../../sdk/js/runtime/cleanup')
+const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
+const {MeasurementRows} = require('../../sdk/js/terrain/measurement_rows')
+const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
+const {PartitionPublication} = require('./partition_publication')
+const {imageryDrawWork} = require('./imagery_draws')
+const {completeWorldInputs,captureWorldView} = require('./world_display_inputs')
+const {coarseningCutRows} = require('./world_coarsening_cut')
+
+const tileCopy=t=>t&&({level:t.level,matrix:t.matrix,row:t.row,column:t.column})
+const partReady=(geometry,d)=>!d.imageryClipCell||d.imageryDirectClip||
+  geometry.partitions.has(d.imageryIndexCell||key(d.texture))
+function sourceKey(d) {
+  return [d.geometryKey,key(d.sourceTexture||d.texture),d.textureResourceId||0,
+    d.resourceId||0,d.firstVertex,d.firstIndex,d.indexCount,d.vertexCount,d.flags||0,...d.origin].join(':')
+}
+function sameSources(a,b) {
+  if(a===b)return true
+  const left=new Set(a.map(sourceKey)),right=new Set(b.map(sourceKey))
+  return left.size===right.size&&Array.from(right).every(id=>left.has(id))
+}
+function sameInputs(a,b) {
+  return a===b||a.length===b.length&&a.every((d,i)=>sourceKey(d)===sourceKey(b[i])&&
+    key(d.texture)===key(b[i].texture)&&!!d.imageryCapacityCoarsened===!!b[i].imageryCapacityCoarsened)
+}
+function copyRow(d) {
+  const row={}
+  for(const name of ['geometryKey','resourceId','textureResourceId','workerGeneration','flags',
+    'fragment','firstVertex','vertexCount','firstIndex','indexCount','imageryCellScale',
+    'imageryCellOffsetX','imageryCellOffsetY','imageryClipCell','imageryDirectClip',
+    'imageryHandover','imageryCapacityCoarsened'])if(d[name]!==undefined)row[name]=d[name]
+  row.origin=Array.from(d.origin)
+  if(d.key)row.key={level:d.key.level,i:d.key.i,j:d.key.j,k:d.key.k}
+  for(const name of ['texture','sourceTexture','imageryTarget'])row[name]=tileCopy(d[name])
+  row.imageryIndexCell=d.imageryIndexCell
+  return row
+}
+function visible(r,draw) {
+  if(r.terrainBoundImagery)return true
+  const m=r.measureDraw(draw)
+  if(m.visible===false)return false
+  if(!m.regions)return true
+  const s=draw.imageryCellScale||1,x=draw.imageryCellOffsetX||0,y=draw.imageryCellOffsetY||0
+  const loU=-x/s,loV=-y/s,hiU=(1-x)/s,hiV=(1-y)/s
+  return m.regions instanceof MeasurementRows?m.regions.intersects(loU,loV,hiU,hiV):
+    m.regions.some(({uv:b})=>b.maximumU>loU&&b.minimumU<hiU&&b.maximumV>loV&&b.minimumV<hiV)
+}
+
+// World cuts survive camera frames. CPU topology and UV demand advance only on
+// the resource clock; the display borrows ready cuts and applies a live mask.
+class WorldDisplayPlan {
+  constructor(renderer) {
+    this.renderer=renderer;this.records=[];this.entries=new Map();this.pending=new Set()
+    this.stats={builds:0,slices:0,completed:0,cancelled:0,refused:0,reused:0,sourceFallbacks:0}
+    this.serial=0;this.publicationRevision=0;this.residentBytes=0
+  }
+  meshPlanFor(record) {
+    const r=this.renderer,plan=r.meshOutputPlan
+    // Future terrain pricing shares the broker, not this display's lifetime.
+    // Old submitted records also cannot inherit a new model's handoff plan.
+    return plan&&plan.accepted&&plan.valid()&&(!record||record.aliases.has(r.renderDraws))?plan:null
+  }
+  pressureState() {
+    const r=this.renderer,store=r.textures,handover=r.capacityHandover||new Map()
+    const quality=r.current&&r.current.imageryPlan&&r.current.imageryPlan.quality||{}
+    if(!handover.size&&!store.blockedByCapacity&&!store.admissionBlocked.size&&!quality.coarsening)return 0
+    const roots=Array.from(store.currentRoots.keys(),id=>id+'='+Number(store.gpuReady(id))).sort()
+    const targets=Array.from(handover,([id,tile])=>{
+      const fallback=key(store.presentationTileFor(tile))
+      return id+'='+fallback+'='+Number(store.gpuReady(fallback))
+    }).sort()
+    return 'pressure:'+roots.join('|')+':'+targets.join('|')
+  }
+  signature(record) {
+    const r=this.renderer
+    const plan=this.meshPlanFor(record)
+    const quality=r.current&&r.current.imageryPlan&&r.current.imageryPlan.quality||{}
+    return [r.plannedCameraVersion,r.plannedCameraVersion===r.cameraVersion,
+      r.presentation.coarseningRevision||0,r.partitionGeneration,r.mode,
+      !!quality.coarsening,!!quality.planningComplete,r.options.imageryPixelError||1.25,
+      this.pressureStamp||0,record&&record.goalRevision||0,
+      plan?plan.planId:0,
+      r.presentationBridges.map(key).join('|')].join(':')
+  }
+  request(draws) {
+    if(!draws||!draws.length)return null
+    let record=this.records.find(value=>value.aliases.has(draws))
+    if(!record){this.pending.add(draws);this.renderer.requestResources()}
+    return record
+  }
+  collect() {
+    const r=this.renderer,used=new Set([r.renderDraws,
+      r.displaySurface&&r.displaySurface.renderDraws,
+      r.preparedSurfaceSource===r.current&&r.preparedSurface&&r.preparedSurface.renderDraws].filter(Boolean))
+    for(const draws of this.pending)if(used.has(draws)) {
+      let record=this.records.find(value=>sameSources(value.draws,draws))
+      if(record){
+        if(!sameInputs(record.draws,draws))++record.goalRevision
+        record.aliases.add(draws);++this.stats.reused
+      }
+      else this.records.push({draws,goalRevision:0,aliases:new Set([draws]),cuts:new Map(),coarseCuts:new Map(),
+        generation:r.partitionGeneration,source:r.textures.generation})
+    }
+    this.pending.clear()
+    for(const record of [...this.records]) {
+      for(const alias of record.aliases)if(!used.has(alias))record.aliases.delete(alias)
+      if(!record.aliases.size)this.releaseRecord(record)
+      else record.draws=record.aliases.has(r.renderDraws)?r.renderDraws:record.aliases.values().next().value
+    }
+    const sources=new Set()
+    for(const draws of used)for(const draw of draws)sources.add(draw.geometryKey)
+    for(const [id,entry]of this.entries)if(!r.geometryPinnedKeys.has(id)||!sources.has(id))this.releaseEntry(id,entry)
+  }
+  valid(record) {
+    const r=this.renderer
+    return !record.closed&&!r.destroyed&&!r.contextLost&&!r.paused&&r.mode==='texture'&&
+      record.generation===r.partitionGeneration&&record.source===r.textures.generation
+  }
+  start(record) {
+    const r=this.renderer,stamp=this.signature(record)
+    if(record.refusedAt===r.resourceLedger.availabilityRevision+':'+stamp)return false
+    const credit=r.resourceLedger.reserve('display-cut-work',1024)
+    if(!credit){record.refusedAt=r.resourceLedger.availabilityRevision+':'+stamp;++this.stats.refused;return false}
+    const job={record,draws:record.draws,credit,used:1024,releases:[],stamp,camera:r.cameraVersion,source:r.textures.generation,
+      meshPlan:this.meshPlanFor(record)}
+    const account=bytes=>{
+      job.used+=bytes
+      if(job.used<=credit.bytes)return
+      const free=r.resourceLedger.maximumBytes?Math.max(0,r.resourceLedger.maximumBytes-r.resourceLedger.bytes):65536
+      if(!credit.resize(credit.bytes+Math.max(job.used-credit.bytes,Math.min(65536,free))))
+        throw Object.assign(new Error('Display cut workspace is not funded'),{status:9})
+    }
+    job.task=new CooperativeTask(this.build(job,account),1024)
+    this.job=job;++this.stats.builds;return true
+  }
+  *build(job,account) {
+    const r=this.renderer
+    const view=yield* captureWorldView(r,job.draws,account,job.releases)
+    const inputs=yield* completeWorldInputs(job.draws,account)
+    const presentation=new ImageryPresentation(r.presentation.duration)
+    presentation.cells=view.presentation.cells
+    yield* presentation.beginFrameWork(0,account)
+    const handover=new Map(view.capacityHandover)
+    let rows
+    if(job.meshPlan)
+      rows=yield* job.meshPlan.drawsWork(inputs,view,account)
+    else rows=yield* imageryDrawWork(view,inputs,view.textures,presentation,handover,{world:true,reserve:account})
+    const publication=new PartitionPublication(id=>r.geometry.get(id),id=>r.textures.gpuReady(id),d=>d.imageryGroup)
+    const stored=[]
+    for(const draw of rows) {
+      yield;account(896)
+      const row=copyRow(draw)
+      row.imageryGroup=presentation.group(row.texture,row.imageryTarget||row.texture)
+      stored.push(row)
+    }
+    yield* publication.prepareWork(stored)
+    for(const draw of stored) {
+      yield
+      // A shared boolean has no references to other rows, meshes or assets.
+      // Submitted numeric cuts can keep this readiness through producer retirement.
+      draw.imageryPublicationState=publication.states.get(draw.imageryGroup)
+    }
+    const sources=new Map()
+    for(const draw of job.draws) {
+      yield
+      if(!sources.has(draw.geometryKey))sources.set(draw.geometryKey,new Set())
+      sources.get(draw.geometryKey).add(sourceKey(draw))
+    }
+    const priors=new Map(),coarseRows=[],coarseChanges=new Map()
+    for(const [id,items]of publication.meshes) {
+      yield;account(192)
+      const entry=this.entries.get(id),prior=entry&&entry.current,keys=sources.get(id)
+      if(!prior)continue
+      job.releases.push(prior.ownership.hold());priors.set(id,prior)
+      if(prior.sources.size!==keys.size||Array.from(keys).some(value=>!prior.sources.has(value)))continue
+      const stage=yield* coarseningCutRows(prior.rows,items,sourceKey,
+        (cell,target)=>presentation.group(cell,target),account)
+      if(stage) {
+        for(const row of stage.rows){yield;coarseRows.push(row)}
+        coarseChanges.set(id,stage.coarsening)
+      }
+    }
+    const coarsePublication=coarseRows.length?new PartitionPublication(id=>r.geometry.get(id),
+      id=>r.textures.gpuReady(id),d=>d.imageryGroup):null
+    if(coarsePublication) {
+      yield* coarsePublication.prepareWork(coarseRows)
+      for(const draw of coarseRows){yield;draw.imageryPublicationState=coarsePublication.states.get(draw.imageryGroup)}
+    }
+    const cuts=new Map(),coarseCuts=new Map()
+    job.outputs=new Set()
+    for(const [id,items]of publication.meshes) {
+      yield
+      const prior=priors.get(id),ancestors=new Set()
+      if(prior)for(const d of prior.rows)for(let t=parentTextureTile(d.imageryTarget||d.texture);t;t=parentTextureTile(t)) {
+        yield;account(64);ancestors.add(key(t))
+      }
+      cuts.set(id,this.ownCut(job,id,items,sources.get(id),
+        items.filter(d=>ancestors.has(key(d.imageryTarget||d.texture))),handover,account))
+    }
+    if(coarsePublication)for(const [id,items]of coarsePublication.meshes) {
+      yield
+      coarseCuts.set(id,this.ownCut(job,id,items,sources.get(id),coarseChanges.get(id),handover,account))
+    }
+    return {cuts,coarseCuts,publication,coarsePublication,handover,rows:stored}
+  }
+  ownCut(job,id,rows,sources,coarsening,handover,account) {
+    const bytes=512+rows.length*768+sources.size*256
+    if(job.credit.bytes<bytes)account(bytes-job.credit.bytes)
+    const cut={id,rows,sources,camera:job.camera,coarsening,pressure:handover.size>0,version:++this.serial}
+    const lease=job.credit.split(bytes,'resident','display-cut')
+    this.residentBytes+=bytes
+    const owned=ownPayload(cut,lease,bytes,()=>{cut.rows=[];this.residentBytes-=bytes})
+    job.used=Math.max(0,job.used-bytes);job.outputs.add(owned)
+    return owned
+  }
+  advance() {
+    const r=this.renderer
+    if(r.mode!=='texture'){if(this.records.length||this.entries.size)this.clear();return}
+    // Request admission temporarily clears its attempt flags. Sample pressure
+    // only on this clock. A fine image upload changes publication readiness,
+    // not the funded world topology. Rebuild pressure handoff only when its
+    // actual fallback or coverage readiness changes, including recovery.
+    this.pressureStamp=this.pressureState()
+    this.request(r.renderDraws)
+    if(r.displaySurface)this.request(r.displaySurface.renderDraws)
+    if(r.preparedSurfaceSource===r.current&&r.preparedSurface)this.request(r.preparedSurface.renderDraws)
+    this.collect()
+    if(this.job&&(!this.valid(this.job.record)||this.job.meshPlan&&
+        (!this.job.meshPlan.valid()||this.job.meshPlan!==this.meshPlanFor(this.job.record))))this.closeJob(true)
+    if(!this.job) {
+      const needed=value=>this.valid(value)&&value.stamp!==this.signature(value)
+      const record=this.records.find(value=>value.aliases.has(r.renderDraws)&&needed(value))||this.records.find(needed)
+      if(record)this.start(record)
+    }
+    const job=this.job
+    if(job)try {
+      ++this.stats.slices
+      const result=job.task.step()
+      if(result.done) {
+        if(this.valid(job.record))this.install(job,result.value)
+        else for(const cut of job.outputs.values())cut.ownership.retire()
+        this.closeJob(false)
+      } else r.requestResources()
+    }catch(error) {
+      const record=job.record
+      this.closeJob(true)
+      if(error.status===9){record.refusedAt=r.resourceLedger.availabilityRevision+':'+this.signature(record);++this.stats.refused}
+      else throw error
+    }
+    for(const record of this.records)if(record.publication) {
+      if(!record.maintenance)record.maintenance=new CooperativeTask(this.maintain(record),256)
+      if(record.maintenance.step().done)record.maintenance=null
+      else r.requestResources()
+    }
+    this.syncDemand()
+  }
+  *maintain(record) {
+    const r=this.renderer,publication=record.publication
+    for(const value of [publication,record.coarsePublication])if(value)
+      if(yield* value.advanceWork()){++this.publicationRevision;r.requestRender()}
+    // Finish the installed complete footprint while its latest-goal successor
+    // is being built. Withdrawing this UV continuation can starve every moving
+    // camera even though the immutable geometry has not changed.
+    for(const [id,cut]of record.cuts) {
+      yield
+      const geometry=r.geometry.get(id)
+      if(!geometry)continue
+      let cells=[]
+      for(const draw of cut.rows) {
+        yield
+        if(record.aliases.has(r.renderDraws)&&r.displaySurface&&r.displaySurface.current!==r.current) {
+          const bridge=r.presentationBridges.find(tile=>textureTileContains(tile,draw.texture))
+          if(bridge&&bridge.level<draw.texture.level)continue
+        }
+        if(draw.imageryClipCell&&!draw.imageryDirectClip)cells.push(r.partitionCell(draw))
+        if(cells.length===32){r.requestPartitionSet(geometry,cells,2);cells=[]}
+      }
+      if(cells.length)r.requestPartitionSet(geometry,cells,2)
+    }
+  }
+  install(job,result) {
+    const record=job.record,r=this.renderer
+    if(record.maintenance){record.maintenance.cancel();record.maintenance=null}
+    for(const cut of record.cuts.values())cut.ownership.retire()
+    for(const cut of (record.coarseCuts||new Map()).values())cut.ownership.retire()
+    record.cuts=result.cuts;record.publication=result.publication;record.rows=result.rows;record.stamp=job.stamp
+    record.coarseCuts=result.coarseCuts;record.coarsePublication=result.coarsePublication
+    job.installed=true
+    ++this.publicationRevision
+    if(job.camera===r.cameraVersion)r.capacityHandover=result.handover
+    ++this.stats.completed
+    r.partitionGroups.wakeImagery()
+    r.geometryPublicationPending=true;r.requestRender();r.requestResources()
+  }
+  closeJob(cancelled) {
+    const job=this.job;if(!job)return
+    this.job=null
+    const cleanup=new Cleanup()
+    cleanup.run(()=>job.task.cancel())
+    if(!job.installed&&job.outputs)for(const cut of job.outputs.values())cleanup.run(()=>cut.ownership.retire())
+    for(const close of job.releases.splice(0))cleanup.run(close)
+    cleanup.run(()=>job.credit.release())
+    if(cancelled)++this.stats.cancelled
+    cleanup.finish()
+  }
+  syncDemand() {
+    const r=this.renderer,primary=this.records.find(record=>record.aliases.has(r.renderDraws)&&record.publication)
+    if(primary)r.partitionPublication.adopt(primary.publication)
+    else r.partitionPublication.clear(true)
+    const handoff=new Set()
+    for(const record of this.records)if(record!==primary&&record.publication)
+      for(const id of record.publication.required)handoff.add(id)
+    for(const record of this.records)if(record.coarsePublication)
+      for(const id of record.coarsePublication.required)handoff.add(id)
+    for(const entry of this.entries.values())if(entry.current)for(const d of entry.current.rows)
+      if(d.imageryClipCell&&!d.imageryDirectClip)handoff.add(d.geometryKey+':'+key(d.texture))
+    r.partitionPublication.handoff=handoff
+  }
+  prepared(draws) {
+    const record=this.request(draws)
+    return record&&record.publication?record:null
+  }
+  *imageGroupRows(members,children,reserve,releases) {
+    const record=this.records.find(value=>value.aliases.has(this.renderer.renderDraws))
+    if(!record||!record.publication||record.stamp!==this.signature(record))return null
+    const rows=[]
+    for(const id of members) {
+      const cut=record.cuts.get(id)
+      if(!cut)continue
+      reserve(64);releases.push(cut.ownership.hold())
+      let needed=false
+      for(const draw of cut.rows) {
+        yield
+        if(children.has(key(draw.imageryTarget||draw.texture)))needed=true
+      }
+      if(needed)for(const draw of cut.rows){yield;reserve(8);rows.push(draw)}
+    }
+    return rows
+  }
+  targetPrepared() {
+    return this.targetState()==='ready'
+  }
+  targetState() {
+    const record=this.request(this.renderer.renderDraws)
+    if(!record)return 'waiting'
+    const stamp=this.signature(record)
+    if(record.publication&&record.stamp===stamp)return 'ready'
+    return record.refusedAt===this.renderer.resourceLedger.availabilityRevision+':'+stamp?'blocked':'waiting'
+  }
+  compatible(draws) {
+    const sources=new Map(),r=this.renderer
+    for(const draw of draws) {
+      if(!sources.has(draw.geometryKey))sources.set(draw.geometryKey,new Set())
+      sources.get(draw.geometryKey).add(sourceKey(draw))
+    }
+    return sources.size>0&&Array.from(sources).every(([id,keys])=>{
+      const entry=this.entries.get(id),cut=entry&&entry.current,geometry=r.geometry.get(id)
+      return geometry&&cut&&cut.sources.size===keys.size&&Array.from(keys).every(value=>cut.sources.has(value))&&
+        cut.rows.every(d=>partReady(geometry,d))
+    })
+  }
+  read(draws) {
+    const r=this.renderer,record=this.request(draws),sources=new Map(),bases=new Map(),rows=[],chosen=new Map()
+    const bridges=new Set(r.plannedCameraVersion===r.cameraVersion?r.presentationBridges.map(key):[])
+    for(const draw of draws) {
+      const id=draw.geometryKey
+      if(!sources.has(id))sources.set(id,new Set())
+      sources.get(id).add(sourceKey(draw));if(!bases.has(id))bases.set(id,draw)
+    }
+    for(const [id,keys]of sources) {
+      const geometry=r.geometry.get(id)
+      if(!geometry)continue
+      const entry=this.entries.get(id),current=entry&&entry.current
+      const matches=cut=>cut&&cut.sources.size===keys.size&&Array.from(keys).every(value=>cut.sources.has(value))
+      const acceptable=next=>matches(next)&&next.rows.every(d=>partReady(geometry,d))&&
+        ((next.pressure&&next.camera===r.cameraVersion)||!next.coarsening.some(d=>
+          !(next.camera===r.cameraVersion&&d.imageryHandover&&bridges.has(key(d.imageryTarget||d.texture)))&&visible(r,d)&&
+          r.measureTextureDraw(d,(d.imageryTarget||d.texture).level)>(r.options.imageryPixelError||1.25)))
+      let next=record&&record.cuts.get(id)
+      if(!acceptable(next))next=record&&record.coarseCuts&&record.coarseCuts.get(id)
+      if(!acceptable(next))next=null
+      if(!next&&matches(current))next=current
+      let missing=false
+      if(next) {
+        chosen.set(id,next)
+        for(const d of next.rows)if(visible(r,d)) {
+          const missingPart=!partReady(geometry,d)
+          const originalClip=missingPart&&r.sourceUvPartitions&&d.imageryClipCell&&
+            d.imageryCellScale<=r.sourceUvScale()
+          if(missingPart&&!originalClip){missing=true;continue}
+          const row=Object.assign({},d)
+          if(originalClip){row.imageryDirectClip=true;row.imageryIndexCell=undefined}
+          // A source-UV ancestor is an optional triangle superset. If it was
+          // retired, the already resident original mesh provides that same
+          // safe highp clip without allocating another partition.
+          if(row.imageryDirectClip&&row.imageryIndexCell&&!geometry.partitions.has(row.imageryIndexCell))
+            row.imageryIndexCell=undefined
+          row.imageryReady=Boolean(d.imageryPublicationState&&d.imageryPublicationState.ready)
+          rows.push(row)
+        }
+      }
+      if(!next||missing) {
+        ++this.stats.sourceFallbacks
+        const draw=bases.get(id),source=draw.sourceTexture||draw.texture
+        const base=r.rootImageryDraw(Object.assign({},draw,{texture:source}))
+        base.imagerySourceCoverage=true;base.imageryDirectClip=false;base.imageryIndexCell=undefined;rows.push(base)
+        rows.coveragePending=true
+      }
+    }
+    rows.chosen=chosen
+    return rows
+  }
+  commit(chosen) {
+    if(!chosen)return
+    const r=this.renderer
+    for(const [id,cut]of chosen) {
+      let entry=this.entries.get(id)
+      if(entry&&entry.current===cut)continue
+      if(entry)this.releaseEntry(id,entry)
+      const close=cut.ownership.hold()
+      entry={current:cut,close};this.entries.set(id,entry)
+      const geometry=r.geometry.get(id);if(geometry)geometry.partitionDraws=cut.rows
+    }
+  }
+  submitted(geometry) {
+    const entry=this.entries.get(geometry.key)
+    return Boolean(entry&&geometry.partitionDraws===entry.current.rows)
+  }
+  releaseEntry(id,entry=this.entries.get(id)) {
+    if(!entry)return
+    this.entries.delete(id)
+    const geometry=this.renderer.geometry.entries.get(id)
+    if(geometry&&geometry.value.partitionDraws===entry.current.rows)geometry.value.partitionDraws=null
+    entry.close()
+  }
+  releaseRecord(record) {
+    if(this.job&&this.job.record===record)this.closeJob(true)
+    if(record.maintenance)record.maintenance.cancel()
+    const publication=this.renderer.partitionPublication
+    if(publication&&record.publication&&publication.meshes===record.publication.meshes)publication.clear(true)
+    record.closed=true;this.records=this.records.filter(value=>value!==record)
+    for(const cut of record.cuts.values())cut.ownership.retire()
+    for(const cut of (record.coarseCuts||new Map()).values())cut.ownership.retire()
+    record.cuts.clear();record.publication=null;record.rows=null
+    if(record.coarseCuts)record.coarseCuts.clear()
+    record.coarsePublication=null
+  }
+  clear() {
+    this.closeJob(true)
+    for(const record of [...this.records])this.releaseRecord(record)
+    for(const id of [...this.entries.keys()])this.releaseEntry(id)
+    this.pending.clear()
+    if(this.renderer.partitionPublication)this.renderer.partitionPublication.clear()
+  }
+  snapshot() {
+    return Object.assign({},this.stats,{records:this.records.length,submittedSources:this.entries.size,
+      preparing:Boolean(this.job),bytes:this.residentBytes+(this.job?this.job.credit.bytes:0)})
+  }
+}
+
+module.exports={WorldDisplayPlan,completeWorldInputs,visible}

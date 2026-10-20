@@ -28,8 +28,9 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
       jobs.push(task)
       return {promise: gate.then(() => work.run()), cancel() {task.cancelled = true; work.cancel(); finish()}}
     }})
+  renderer.canvas.width=renderer.canvas.height=256
   const tick = async () => {
-    clock += 40; gl.complete(); renderer.render(false)
+    clock += 40; gl.complete(); renderer.advanceResources(); renderer.render(false)
     await new Promise(resolve => setTimeout(resolve, 0))
   }
   const until = async (predicate, message, finish = () => false) => {
@@ -41,7 +42,11 @@ module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, fra
   }
   let displays = 0
   const render = renderer.renderSurface.bind(renderer)
-  renderer.renderSurface = () => {++displays; return render()}
+  renderer.renderSurface = force => {
+    const result=render(force)
+    if(renderer.surfaceDrawn)++displays
+    return result
+  }
   try {
     const roots = [0,1,0].map(column => ({level: 0, matrix: 0, row: 0, column}))
     const draws = roots.map((texture, i) => Object.assign(draw(0), {

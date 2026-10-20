@@ -17,7 +17,7 @@
       imageryPlanning: state.performance && state.performance.workerImageryPlanning,
       textures: renderer.textures, handoff: transition.handoff,
       meshPreparation: transition.meshPreparation,
-      imageryFootprints: transition.imageryFootprints,
+      worldDisplay: transition.worldDisplay,
       gpu: transition.gpuSubmission, partitions: transition.partitions,
       work: state.performance && state.performance.frameCoordinator }
   }
@@ -188,7 +188,7 @@
         terrainRecords: state.frame && state.frame.loadedRecordCount,
         handoff, partitions: renderer.transition && renderer.transition.partitions,
         meshPreparation: renderer.transition && renderer.transition.meshPreparation,
-        imageryFootprints: renderer.transition && renderer.transition.imageryFootprints,
+        worldDisplay: renderer.transition && renderer.transition.worldDisplay,
         localReplacement: renderer.transition && renderer.transition.localReplacement,
         gpuSubmission: renderer.transition && renderer.transition.gpuSubmission,
         resourceMemory: state.resourceMemory,

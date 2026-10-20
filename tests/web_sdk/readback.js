@@ -36,7 +36,10 @@
       timer = set(() => finish(new Error('Timed out waiting for submitted readback frame')), 10000)
       const drive = () => {
         frame = null
-        try { renderer.render() } catch (_) { return }
+        try {
+          if(renderer.advanceResources)renderer.advanceResources()
+          renderer.render()
+        } catch (_) { return }
         if (!done) frame = request(drive)
       }
       try {

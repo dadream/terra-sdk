@@ -15,6 +15,7 @@ class ResourceCache {
     this.bytes = 0
     this.reservedBytes = 0
     this.revision = 0
+    this.contentRevision = 0
     this.highWaterBytes = 0
     this.ledger = options.ledger || new ResourceLedger()
     this.owner = options.owner || 'cache'
@@ -246,6 +247,7 @@ class ResourceCache {
   insert(key, value, byteSize, lease) {
     const entry = {value, byteSize, lease}
     this.entries.set(key, entry)
+    ++this.contentRevision
     lease.reclaimable = () => this.entries.get(key) === entry && !entry.holds && this.canEvict(key, value)
     lease.reclaim = () => this.delete(key)
   }
@@ -254,6 +256,7 @@ class ResourceCache {
     const entry = this.entries.get(key)
     if (!entry) return false
     this.entries.delete(key)
+    ++this.contentRevision
     if (entry.holds) { this.retained.add(entry); entry.lease.mark('retired') }
     else { this.bytes -= entry.byteSize; this.dispose(entry.value); entry.lease.release() }
     this.changed()

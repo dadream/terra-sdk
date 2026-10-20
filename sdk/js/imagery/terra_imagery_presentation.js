@@ -14,6 +14,8 @@ class ImageryPresentation {
   clear() {
     this.cells = new Map()
     this.active = 0
+    this.cutRevision=(this.cutRevision||0)+1
+    this.coarseningRevision=(this.coarseningRevision||0)+1
     this.setGoals([])
   }
 
@@ -44,6 +46,11 @@ class ImageryPresentation {
 
   beginFrame(now) {
     for (const step of this.beginFrameWork(now)) { /* synchronous caller */ }
+  }
+
+  beginSubmission(now) {
+    this.now=now
+    this.next=new Map()
   }
 
   *beginFrameWork(now, reserve = () => {}) {
@@ -147,9 +154,19 @@ class ImageryPresentation {
   }
 
   endFrame() {
+    const previous=this.cells
+    let changed=previous.size!==this.next.size,coarsened=false
     this.cells = this.next
     this.active = 0
-    this.cells.forEach(state => { if (!same(state.a, state.b)) ++this.active })
+    this.cells.forEach((state,id) => {
+      if (!same(state.a, state.b)) ++this.active
+      const old=previous.get(id)
+      if(!old||!same(old.a,state.a)||!same(old.b,state.b))changed=true
+      if(old&&same(state.a,state.b)&&state.b.level<state.cell.level&&
+          (!same(old.a,state.a)||!same(old.b,state.b)))coarsened=true
+    })
+    if(changed)++this.cutRevision
+    if(coarsened)++this.coarseningRevision
     return this.active
   }
 }

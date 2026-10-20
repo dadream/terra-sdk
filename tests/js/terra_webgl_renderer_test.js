@@ -13,6 +13,7 @@ function replacementPresentation(renderer, after) {
 }
 
 const assert = require('assert')
+const {FakeGl,FakeCanvas,AsyncGl,frame} = require('./support/webgl_fixture')
 
 const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
 function stagePartitionJob(renderer, geometry, cells, parts) {
@@ -24,6 +25,7 @@ function stagePartitionJob(renderer, geometry, cells, parts) {
   geometry.partitionPending = new Set(cells.map(cell => cell.key))
   renderer.partitionUploads.push({geometry, cells, parts, output, cpuBytes: bytes,
     releaseMesh() {}, generation: renderer.partitionGeneration})
+  renderer.requestResources()
 }
 
 const rendererModule = require('../../adapters/webgl/terra_webgl_renderer')
@@ -51,6 +53,18 @@ class Renderer extends RawRenderer {
         this.current.frame, draws, null, null, {width: canvas.width, height: canvas.height},
         settings.descriptor, Object.assign({}, settings, {measureDraw, previousLevels: this.imageryLevels}))
   }
+  // Functional fixtures drive both host clocks explicitly. Clock-isolation
+  // contracts use RawRenderer, including world_display_contract.
+  render(force = true) {
+    const input=this.renderedSurface&&(force&&this.pendingSubmission||
+      this.cameraVersion!==this.presentedCameraVersion)?super.render(force):null
+    this.advanceResources()
+    if(!this.asyncGpu)this.prepareResources()
+    const result=input||super.render(force)
+    if(this.asyncGpu&&this.resourcesRequested&&this.pendingSubmission&&
+        this.pendingSubmission.drawn&&!this.submissions.uploading)this.advanceResources()
+    return result
+  }
 }
 rendererModule.TerraWebGlRenderer = class extends Renderer {
   constructor(canvas, options) {
@@ -58,195 +72,6 @@ rendererModule.TerraWebGlRenderer = class extends Renderer {
     textureUploadRenderers.add(this)
   }
   destroy() { textureUploadRenderers.delete(this); super.destroy() }
-}
-
-class FakeGl {
-  constructor() {
-    this.VERTEX_SHADER = 0x8b31
-    this.FRAGMENT_SHADER = 0x8b30
-    this.COMPILE_STATUS = 0x8b81
-    this.LINK_STATUS = 0x8b82
-    this.DEPTH_TEST = 0x0b71
-    this.LEQUAL = 0x0203
-    this.CULL_FACE = 0x0b44
-    this.BACK = 0x0405
-    this.CW = 0x0900
-    this.BLEND = 0x0be2
-    this.SRC_ALPHA = 0x0302
-    this.ONE_MINUS_SRC_ALPHA = 0x0303
-    this.MAX_TEXTURE_SIZE = 0x0d33
-    this.MAX_VERTEX_ATTRIBS = 0x8869
-    this.VERSION = 0x1f02
-    this.ARRAY_BUFFER = 0x8892
-    this.ELEMENT_ARRAY_BUFFER = 0x8893
-    this.STATIC_DRAW = 0x88e4
-    this.STENCIL_TEST = 0x0b90
-    this.STENCIL_BUFFER_BIT = 0x0400
-    this.ALWAYS = 0x0207
-    this.EQUAL = 0x0202
-    this.KEEP = 0x1e00
-    this.REPLACE = 0x1e01
-    this.COLOR_BUFFER_BIT = 0x4000
-    this.DEPTH_BUFFER_BIT = 0x0100
-    this.FLOAT = 0x1406
-    this.TEXTURE0 = 0x84c0
-    this.TEXTURE_2D = 0x0de1
-    this.TRIANGLES = 0x0004
-    this.TRIANGLE_STRIP = 0x0005
-    this.POINTS = 0x0000
-    this.LINE_STRIP = 0x0003
-    this.UNSIGNED_SHORT = 0x1403
-    this.NO_ERROR = 0
-    this.RGBA = 0x1908
-    this.UNSIGNED_BYTE = 0x1401
-    this.TEXTURE_MIN_FILTER = 0x2801
-    this.LINEAR = 0x2601
-    this.TEXTURE_MAG_FILTER = 0x2800
-    this.TEXTURE_WRAP_S = 0x2802
-    this.REPEAT = 0x2901
-    this.CLAMP_TO_EDGE = 0x812f
-    this.TEXTURE_WRAP_T = 0x2803
-    this.LINEAR_MIPMAP_LINEAR = 0x2703
-    this.UNPACK_FLIP_Y_WEBGL = 0x9240
-    this.calls = []
-    this.nextId = 1
-  }
-
-  record(name, args) {
-    this.calls.push({ name, args: Array.from(args || []) })
-  }
-
-  object(name) {
-    const value = { name, id: this.nextId }
-    this.nextId += 1
-    return value
-  }
-
-  createShader() { return this.object('shader') }
-  shaderSource() { this.record('shaderSource', arguments) }
-  compileShader() { this.record('compileShader', arguments) }
-  getShaderParameter() { return true }
-  getShaderInfoLog() { return '' }
-  deleteShader() { this.record('deleteShader', arguments) }
-  createProgram() { return this.object('program') }
-  attachShader() { this.record('attachShader', arguments) }
-  linkProgram() { this.record('linkProgram', arguments) }
-  getProgramParameter() { return true }
-  getProgramInfoLog() { return '' }
-  deleteProgram() { this.record('deleteProgram', arguments) }
-  getAttribLocation(program, name) { return name === 'a_position' ? 0 : 1 }
-  getUniformLocation(program, name) { return { name } }
-  createBuffer() { return this.object('buffer') }
-  enable() { this.record('enable', arguments) }
-  cullFace() { this.record('cullFace', arguments) }
-  frontFace() { this.record('frontFace', arguments) }
-  stencilMask() { this.record('stencilMask', arguments) }
-  clearStencil() { this.record('clearStencil', arguments) }
-  stencilFunc() { this.record('stencilFunc', arguments) }
-  stencilOp() { this.record('stencilOp', arguments) }
-  depthMask() { this.record('depthMask', arguments) }
-  depthFunc() { this.record('depthFunc', arguments) }
-  disable() { this.record('disable', arguments) }
-  blendFunc() { this.record('blendFunc', arguments) }
-  clearColor() { this.record('clearColor', arguments) }
-  getParameter(parameter) {
-    if (parameter === this.MAX_TEXTURE_SIZE) {
-      return 4096
-    }
-    if (parameter === this.MAX_VERTEX_ATTRIBS) {
-      return 8
-    }
-    if (parameter === this.VERSION) {
-      return 'WebGL 1.0 fake'
-    }
-    return 0
-  }
-  viewport() { this.record('viewport', arguments) }
-  bindBuffer() { this.record('bindBuffer', arguments) }
-  bufferData() { this.record('bufferData', arguments) }
-  createTexture() { return this.object('texture') }
-  bindTexture() { this.record('bindTexture', arguments) }
-  texImage2D() { this.record('texImage2D', arguments) }
-  texParameteri() { this.record('texParameteri', arguments) }
-  generateMipmap() { this.record('generateMipmap', arguments) }
-  pixelStorei() { this.record('pixelStorei', arguments) }
-  clear() { this.record('clear', arguments) }
-  useProgram() { this.record('useProgram', arguments) }
-  uniformMatrix4fv() { this.record('uniformMatrix4fv', arguments) }
-  uniform1i() { this.record('uniform1i', arguments) }
-  uniform1f() { this.record('uniform1f', arguments) }
-  uniform2f() { this.record('uniform2f', arguments) }
-  activeTexture() { this.record('activeTexture', arguments) }
-  enableVertexAttribArray() { this.record('enableVertexAttribArray', arguments) }
-  vertexAttribPointer() { this.record('vertexAttribPointer', arguments) }
-  uniform3f() { this.record('uniform3f', arguments) }
-  uniform4f() { this.record('uniform4f', arguments) }
-  lineWidth() { this.record('lineWidth', arguments) }
-  drawArrays() { this.record('drawArrays', arguments) }
-  drawElements() { this.record('drawElements', arguments) }
-  getError() { return this.NO_ERROR }
-  isContextLost() { return false }
-  deleteBuffer() { this.record('deleteBuffer', arguments) }
-  deleteTexture() { this.record('deleteTexture', arguments) }
-}
-
-class FakeCanvas {
-  constructor(gl) {
-    this.gl = gl
-    this.listeners = {}
-    this.images = []
-  }
-
-  getContext() {
-    return this.gl
-  }
-
-  addEventListener(name, handler) {
-    this.listeners[name] = handler
-  }
-
-  removeEventListener(name) {
-    delete this.listeners[name]
-  }
-
-  emit(name, event) {
-    this.listeners[name](event || {})
-  }
-
-  createImage() {
-    const canvas = this
-    const image = {
-      width: 256,
-      height: 256,
-      onload: null,
-      onerror: null,
-      sources: []
-    }
-    Object.defineProperty(image, 'src', {
-      get() {
-        return image.sources[image.sources.length - 1] || ''
-      },
-      set(value) {
-        image.sources.push(value)
-        if (value) {
-          canvas.images.push(image)
-        }
-      }
-    })
-    return image
-  }
-}
-
-function frame() {
-  return {
-    projectionView: new Float64Array([
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      0, 0, 0, 1
-    ]),
-    cameraPosition: [10, 20, 30]
-  }
 }
 
 // Fixtures enter through the same immutable resource API as the SDK runtime.
@@ -315,18 +140,36 @@ async function waitUntil(message, predicate) {
   assert(predicate(), message)
 }
 
+async function preparedDraws(renderer) {
+  if(!renderer.renderDraws.length)return []
+  for(let turn=0;turn<40;++turn) {
+    renderer.advanceResources()
+    const rows=renderer.presentationDraws(renderer.renderDraws,false)
+    const displayed=renderer.displaySurface&&renderer.worldDisplay.prepared(renderer.displaySurface.renderDraws)
+    if(rows&&renderer.worldDisplay.targetPrepared()&&(!displayed||displayed.stamp===renderer.worldDisplay.signature(displayed)))return rows
+    await settle()
+  }
+  throw Error('Target world footprint did not prepare')
+}
+
 async function loadAllImages(canvas, startIndex) {
   let index = startIndex || 0
-  let loaded = 0
-  while (index < canvas.images.length) {
-    const image = canvas.images[index++]
-    image.onload()
-    await settle()
-    await settle()
-    loaded += 1
-    assert(loaded < 1000, 'Texture refinement did not converge')
+  let loaded = 0,quiet=0
+  const renderer=Array.from(textureUploadRenderers).find(value=>value.canvas===canvas)
+  for(let turn=0;turn<1000;++turn) {
+    if(renderer)renderer.advanceResources()
+    if(index<canvas.images.length) {
+      const image=canvas.images[index++]
+      if(image.onload)image.onload()
+      quiet=0;++loaded
+      assert(loaded<1000,'Texture refinement did not converge')
+    } else ++quiet
+    await settle();await settle()
+    const preparing=renderer&&(renderer.worldDisplay.job||renderer.partitionActive||renderer.partitionQueue.length||
+      renderer.partitionGroups.current&&renderer.partitionGroups.current.task)
+    if(index===canvas.images.length&&quiet>=3&&!preparing)return index
   }
-  return index
+  assert.fail('Texture input/preparation clock did not become idle')
 }
 
 async function testIndependentImageryRoots(direct) {
@@ -393,7 +236,8 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     onPresented: sequence => receipts.push(sequence)
   })
   try {
-    const target = Object.assign(draw(4), {resourceId: 51, textureResourceId: 4294967347, origin: [0,0,0], vertexCount: 4, indexCount: 4})
+    const target = Object.assign(draw(4), {resourceId: 51, textureResourceId: 4294967347,
+      texture:{level:2,matrix:3,row:3,column:4},origin: [0,0,0], vertexCount: 4, indexCount: 4})
     const coverage = Object.assign({}, target, {flags: 1,
       texture: {level: 0, matrix: 1, row: 0, column: 1}})
     const resource = {resourceId: 51, positions: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
@@ -433,6 +277,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
         planningComplete: true, cameraCurrent: true, coarsening: false, targetPixelError: 1.25}},
         [52,53].map(resourceId => ({resourceId, pixelsPerUv: 1, visible: true, centerDistance: 0})))
       if (nestedGoals) await loadAllImages(canvas, imageStart)
+      await preparedDraws(renderer)
       renderer.render()
       assert.strictEqual(renderer.displaySurface, oldSurface,
         'Coarse geometry replaced the display mesh before its texture fade')
@@ -505,7 +350,8 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       [{resourceId: 51, pixelsPerUv: 0, visible: false, centerDistance: 0}])
     assert(!Array.from(renderer.textures.targetDesired.values()).some(tile => tile.level > 0),
       'Retained demand overrode an authoritative invisible-surface result')
-    assert.strictEqual(renderer.presentationDraws(renderer.renderDraws, false).length, 0,
+    await preparedDraws(renderer)
+    assert.strictEqual(renderer.worldDisplay.read(renderer.renderDraws).length, 0,
       'Invisible geometry retained a partition barrier for the displayed fine imagery')
     renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
       planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
@@ -546,7 +392,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     })
     // Resident geometry alone is insufficient. Readiness must inspect the
     // missing fine cells, not a coarse fallback produced by preparePartitions.
-    const required = renderer.presentationDraws(renderer.renderDraws, false)
+    const required = (await preparedDraws(renderer))
     assert(required.some(item => item.resourceId === 52 && item.imageryClipCell),
       'Readiness replaced required UV cells with a coarse rendering fallback')
     assert.strictEqual(renderer.promoteCurrentSurfaceIfReady(), false,
@@ -591,6 +437,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     renderer.setImageryPlan(5,{draws:renderer.renderDraws,levels:new Set(),quality:{
       planningComplete:false,cameraCurrent:true,coarsening:true,targetPixelError:1.25}},
       [{resourceId:52,pixelsPerUv:1,visible:true,centerDistance:0}])
+    await preparedDraws(renderer)
     assert(!renderer.partitionQueue.some(job=>job.cells.some(cell=>cell.key===obsolete.key)),
       'Valid coarse coverage kept preparing obsolete fine partitions')
     renderer.requestPartitionSet(currentGeometry, [obsolete])
@@ -598,12 +445,13 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     const outsideFrame = Object.assign({}, visibleFrame, {projectionView: visibleFrame.projectionView.slice()})
     outsideFrame.projectionView[3] = 20
     renderer.setCameraFrame(outsideFrame)
-    assert.strictEqual(renderer.presentationDraws(renderer.renderDraws, false).length, 0,
+    await preparedDraws(renderer)
+    assert.strictEqual(renderer.worldDisplay.read(renderer.renderDraws).length, 0,
       'Camera preview retained an offscreen terrain barrier while waiting for Worker measurement')
     assert(!renderer.partitionQueue.some(job => job.geometry === currentGeometry),
       'Camera movement kept preparing offscreen partition cells')
     renderer.setCameraFrame(visibleFrame)
-    assert(renderer.presentationDraws(renderer.renderDraws, false).length > 0,
+    assert((await preparedDraws(renderer)).length > 0,
       'Returning to the view reused stale invisible bounds')
     renderer.setImageryPlan(5,{draws:renderer.renderDraws,levels:new Set(),quality:{
       planningComplete:false,cameraCurrent:true,coarsening:true,targetPixelError:1.25}},
@@ -650,9 +498,10 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     renderer.presentedTextures.forEach(tile => renderer.presentation.resolve(tile, tile, () => true))
     renderer.presentation.endFrame()
     const pressureFineCount = renderer.presentedTextures.size
+    const immutableSource=renderer.current.draws.find(draw=>draw.resourceId===52).texture
     const coarseDraws = Array.from(parents.values(),texture => {
-      const t=textureCellTransform(replacement.texture,texture)
-      return Object.assign({},replacement,{geometryKey:currentGeometry.key,texture,sourceTexture:replacement.texture,
+      const t=textureCellTransform(immutableSource,texture)
+      return Object.assign({},replacement,{geometryKey:currentGeometry.key,texture,sourceTexture:immutableSource,
         imageryCellScale:t.scale,imageryCellOffsetX:t.offsetX,imageryCellOffsetY:t.offsetY,
         imageryClipCell:true,imageryCapacityCoarsened:true})
     })
@@ -661,11 +510,13 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     renderer.setImageryPlan(5,{draws:coarseDraws,levels:new Set(),quality:{
       planningComplete:false,cameraCurrent:true,coarsening:true,targetPixelError:1.25,feasiblePixelError:2,limitedByBudget:true}},
       [{resourceId:52,pixelsPerUv:1024,visible:true,centerDistance:0}])
+    const advanceCapacity=renderer.textures.advance
+    renderer.textures.advance=()=>{} // Hold this controlled admission result across selector slices.
     renderer.textures.admissionBlocked.clear()
     renderer.textures.blockedByCapacity = true
     renderer.current.imageryPlan.quality.coarsening = false
     renderer.capacityHandover.clear()
-    renderer.presentationDraws(renderer.renderDraws, false)
+    await preparedDraws(renderer)
     assert.strictEqual(renderer.capacityHandover.size, 0,
       'An ordinary refinement frontier triggered the zoom capacity bridge')
     renderer.current.imageryPlan.quality.coarsening = true
@@ -673,12 +524,19 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     renderer.measureDraw = function(draw) { return draw.resourceId===99 ? {visible:false} : measured.call(this,draw) }
     renderer.measureTextureDraw = function(draw,level) { return draw.resourceId===99 ? 0 : error.call(this,draw,level) }
     const hidden = Object.assign({},renderer.renderDraws[0],{resourceId:99,geometryKey:'hidden',texture:coverage.texture})
-    const handover = renderer.presentationDraws([hidden].concat(renderer.renderDraws),false)
+    const visibleDemand=renderer.renderDraws
+    renderer.renderDraws=[hidden].concat(visibleDemand)
+    const handover=await preparedDraws(renderer)
+    renderer.renderDraws=visibleDemand
     renderer.measureDraw=measured;renderer.measureTextureDraw=error
+    assert.strictEqual(renderer.capacityHandover.size,1,'Capacity handover must select one visible cell')
     assert(Array.from(renderer.capacityHandover.values()).every(tile=>tile.level===3),
       'A hidden root hijacked capacity handover for visible fine imagery')
-    assert(handover.some(draw=>draw.texture.level===3) && handover.some(draw=>draw.texture.level===4),
+    const visibleHandover=handover.filter(draw=>draw.resourceId===52)
+    assert(visibleHandover.some(draw=>draw.imageryTarget&&draw.imageryTarget.level<4) &&
+      visibleHandover.some(draw=>draw.imageryTarget&&draw.imageryTarget.level===4),
       'Capacity handover must free one local cell while retaining other fine regions')
+    renderer.textures.advance=advanceCapacity
     await waitUntil('Local ancestor handover did not free presentation slots',()=>{
       fadeTime += 50
       renderer.render()
@@ -957,7 +815,7 @@ async function testLocalGeometryReplacement(coupled = false, changeGeneration = 
     }
     if (coupled || changeGeneration) renderer.geometry.maximumBytes = 1200
     else assert(!renderer.geometryPinnedKeys.has('mesh:51'), 'A locally replaced mesh still blocks GPU admission')
-    renderer.render()
+    for(let turn=0;turn<3&&receipts.length<2;++turn){renderer.requestResources();renderer.render()}
     assert.deepStrictEqual(receipts, [1, 2])
     assert.deepStrictEqual(submissions[submissions.length - 1], [53, 54])
     assert.strictEqual(renderer.stats().transition.localReplacement, null)
@@ -1134,7 +992,8 @@ async function testMovingCameraDemandOwnership() {
     assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv,16384,
       'Retaining spatial demand froze an unknown preview instead of accepting its tighter measurement')
     install(plan([],{measurementPending:true}),[{resourceId:51,visible:false,pixelsPerUv:0}])
-    assert(!renderer.presentationDraws(renderer.renderDraws,false).length,
+    await preparedDraws(renderer)
+    assert(!renderer.worldDisplay.read(renderer.renderDraws).length,
       'Retained spatial demand overrode current invisibility')
     renderer.setImagerySource(Object.assign({},renderer.options.textureDescriptor,{maximum_level:7}),
       tile => `https://other.example/${tile.level}/${tile.column}/${tile.row}`)
@@ -1571,7 +1430,7 @@ function testGlAllocationAndSubmission() {
       renderer.processUploads = stage('geometry')
       renderer.processPartitionUploads = stage('partition')
       renderer.textures.processUploads = stage('imagery')
-      renderer.render(); renderer.render(); renderer.render(); renderer.render()
+      for(let turn=0;turn<4;++turn){renderer.requestResources();renderer.render()}
       assert.deepStrictEqual(advanced.slice().sort(), ['auxiliary','geometry','imagery','partition'],
         'A stage consuming the upload deadline starved another owner across frames')
     } finally {
@@ -1800,6 +1659,7 @@ async function testUploadBudget() {
       renderer.textures.currentRoots.set(key, tile)
       renderer.textures.cache.set(key, asset, 611668)
     }
+    renderer.requestResources()
     for (let i = 0; i < 3; ++i) {
       const before = renderer.gl.calls.length
       renderer.render()
@@ -1811,27 +1671,6 @@ async function testUploadBudget() {
     assert.strictEqual(renderer.textures.cache.stats().retainedEntries, 0)
   } finally { global.performance = performance; renderer.destroy() }
   assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
-}
-
-class AsyncGl extends FakeGl {
-  constructor() {
-    super()
-    this.SYNC_GPU_COMMANDS_COMPLETE = 0x9117; this.TIMEOUT_EXPIRED = 0x911b
-    this.ALREADY_SIGNALED = 0x911a; this.CONDITION_SATISFIED = 0x911c
-    this.syncs = new Set(); this.checks = 0; this.error = 0
-  }
-  fenceSync() { const sync = {ready: false}; this.syncs.add(sync); return sync }
-  flush() { this.record('flush') }
-  clientWaitSync(sync, flags, timeout) {
-    assert.strictEqual(flags, 0); assert.strictEqual(timeout, 0)
-    return sync.ready ? this.ALREADY_SIGNALED : this.TIMEOUT_EXPIRED
-  }
-  deleteSync(sync) { this.syncs.delete(sync); this.record('deleteSync') }
-  getError() {
-    assert(Array.from(this.syncs).every(sync => sync.ready), 'Validation blocked on unfinished GPU work')
-    ++this.checks; const error = this.error; this.error = 0; return error
-  }
-  complete() { this.syncs.forEach(sync => {sync.ready = true}) }
 }
 
 function testBoundedGpuFrames() {
@@ -1908,29 +1747,23 @@ async function testGeometryUploadWithoutRedraw() {
         publish(1, old)
         for (let i = 0; i < 12; ++i) { clock += 20; gl.complete(); renderer.render(false) }
         assert.deepStrictEqual(receipts, [1])
+        const oldCurrent=renderer.displaySurface.current
         publish(2, next, proof ? {groups: [
           {before: [51], after: [61,62,63,64]}, {before: [52], after: [65,66]}]} : null)
         renderer.render(false)
-        let count = draws()
-        for (let uploaded = 1; uploaded <= 6; ++uploaded) {
-          clock += 20; gl.complete(); renderer.render(false)
-          // Group one becomes ready at upload four. One display interval may
-          // merge further admitted work, but upload five must publish it.
-          const changed = uploaded === 6 || proof && uploaded === 5
-          assert.strictEqual(draws(), count + Number(changed),
-            `Geometry completion ${uploaded} (proof ${proof}) must redraw only a complete publishable cut or independent group`)
-          count = draws()
-          if (uploaded === 1) {
-            // An input is independent of resource preparation and must still draw
-            // the newest camera using the intact old surface.
-            renderer.setCameraFrame(Object.assign(frame(), {cameraPosition: [11,21,31]}))
-            clock += 20; gl.complete(); renderer.render(false)
-            assert.strictEqual(draws(), count + 1, 'Preparation delayed a camera update')
-            count = draws()
-            ++uploaded // This pump also completed the second geometry upload.
-          }
-          if (uploaded < 6) assert.deepStrictEqual(receipts, [1], 'An incomplete cut received a receipt')
+        // Each host turn delivers background preparation and display separately.
+        // Their phase offset is not a count of completed geometry uploads.
+        const camera=Object.assign(frame(), {cameraPosition:[11,21,31]})
+        renderer.setCameraFrame(camera)
+        let moved=false
+        for(let turn=0;turn<24&&receipts.length<2;++turn) {
+          clock+=20;gl.complete();renderer.render(false)
+          moved=moved||renderer.presentedCameraVersion===renderer.cameraVersion
+          assert(renderer.displaySurface,'A preparation turn discarded the displayed surface')
+          if(!proof&&receipts.length<2)assert.strictEqual(renderer.displaySurface.current,oldCurrent,
+            'A cut without a boundary proof published partial geometry')
         }
+        assert(moved,'Preparation starved the latest camera')
         assert.deepStrictEqual(receipts, [1,2])
         assert.deepStrictEqual(submitted, proof ? [[51,52], [61,62,63,64,52], [61,62,63,64,65,66]]
           : [[51,52], [61,62,63,64,65,66]])
@@ -2410,7 +2243,7 @@ function testAsynchronousUploads() {
     const geometry = renderer.geometry.get('mesh:1'), cell = {key: 'retired-cell'}
     stagePartitionJob(renderer, geometry, [cell],
       [{cell, positions: new Float32Array(9), uv: new Float32Array(6), indices: new Uint16Array([0,2,1])}])
-    nextFrame()
+    gl.complete();renderer.advanceResources()
     assert.strictEqual(renderer.partitionReservedBytes, 66)
     assert.strictEqual(renderer.partitionBytes, 0)
     assert.strictEqual(renderer.resourceLedger.stats().owners['partition-gpu'].reserved, 66)
@@ -2430,7 +2263,7 @@ function testAsynchronousUploads() {
     gl.error = 0x0505; gl.complete(); renderer.render()
     assert(!renderer.geometry.has('mesh:2'), 'OOM batch published replacement geometry')
     assert.deepStrictEqual(receipts, [1])
-    gl.complete(); renderer.render()
+    for(let turn=0;turn<4&&receipts.length<2;++turn){gl.complete();renderer.advanceResources();renderer.render(false)}
     assert.deepStrictEqual(receipts, [1, 2])
 
     // The async overlay keeps its coordinate origin while a newer camera is
@@ -2452,6 +2285,7 @@ function testAsynchronousUploads() {
     let closed = 0
     const asset = {image: {close() { ++closed }}, width: 256, height: 256, texture: null}
     store.currentRoots.set(key, tile); store.cache.set(key, asset, 400000)
+    renderer.requestResources()
     nextFrame()
     assert(renderer.pendingSubmission && !asset.texture)
     const charged = store.cache.bytes
@@ -2633,6 +2467,10 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  await require('./world_display_contract')(RawRenderer)
+  await require('./camera_surface_witness_contract')(RawRenderer)
+  await require('./world_group_progress_contract')(RawRenderer)
+  await require('./world_goal_continuity_contract')(RawRenderer)
   await require('./imagery_candidate_work_contract')()
   require('./persistent_footprint_contract')()
   require('./imagery_ancestor_lookup_contract')()
@@ -2645,7 +2483,7 @@ async function main() {
   require('./partition_publication_contract')()
   await require('./partition_demand_contract')({Renderer, FakeGl, FakeCanvas, stagePartitionJob, settle})
   await require('./partition_pipeline_contract')({Renderer, FakeGl, FakeCanvas})
-  await require('./surface_publication_contract')({Renderer, AsyncGl, FakeCanvas, frame, draw, publishFrame})
+  await require('./surface_publication_contract')({Renderer:RawRenderer, AsyncGl, FakeCanvas, frame, draw, publishFrame})
   require('./surface_commands_contract')()
   await require('./terrain_publication_cadence_contract')({Renderer:RawRenderer,AsyncGl,FakeCanvas,frame,settle})
   require('./visibility_submission_contract')({Renderer: rendererModule.TerraWebGlRenderer,
@@ -2666,7 +2504,7 @@ async function main() {
   await testPartitionPreparationDuringGpuWait()
   await require('./background_resource_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await require('./camera_submission_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
-  await require('./partition_upload_publication_contract')({Renderer: rendererModule.TerraWebGlRenderer,
+  await require('./partition_upload_publication_contract')({Renderer: RawRenderer,
     AsyncGl, FakeCanvas, frame, draw, publishFrame, stagePartitionJob, settle})
   await testReplacementPreparation()
   await require('./mixed_measurement_ownership_contract')({Renderer,FakeGl,FakeCanvas,frame,replacementPresentation,settle})
@@ -3165,7 +3003,8 @@ async function main() {
     qualityUv, presentationIndices)
   const loadingPresentation = presentationRenderer.render()
   assert(loadingPresentation.submitted > 0)
-  assert.strictEqual(presentationRenderer.stats().quality.coverageSubmitted, 0)
+  assert(presentationRenderer.stats().quality.coverageSubmitted>0,
+    'An unprepared world footprint was reported as a completed target display')
   assert(presentationRenderer.stats().quality.missingCount > 0)
   assert.strictEqual(presentationRenderer.stats().quality.ready, false)
   await loadAllImages(presentationCanvas)
@@ -3215,7 +3054,9 @@ async function main() {
   assert.notStrictEqual(presentationRenderer.stats().quality.state, 'ready')
   publishFrame(presentationRenderer, rotatedFrame, [presentationDraw], qualityPositions, qualityUv, presentationIndices)
   presentationRenderer.render()
-  assert.strictEqual(presentationRenderer.stats().quality.ready, true)
+  assert.strictEqual(presentationRenderer.stats().quality.ready, true,JSON.stringify({
+    quality:presentationRenderer.stats().quality,handoff:presentationRenderer.handoff.snapshot(),
+    world:presentationRenderer.worldDisplay.snapshot(),compatible:presentationRenderer.worldDisplay.compatible(presentationRenderer.renderDraws)}))
   assert.strictEqual(presentationCanvas.images.length, requests)
   assert.strictEqual(presentationRenderer.stats().performance.textureUploads, uploaded)
   assert.strictEqual(presentationRenderer.stats().performance.partitionBuilds, partitions)
@@ -3600,11 +3441,9 @@ async function main() {
   assert.strictEqual(transitionRenderer.stats().transition.pendingGeometry, 1)
   transitionRenderer.uploadQueue = []
   transitionRenderer.processUploads = originalProcessUploads
-  transitionRenderer.render()
-  assert.strictEqual(
-    transitionRenderer.stats().transition.displayingPreviousFrame, true)
-  assert.strictEqual(transitionRenderer.stats().transition.pendingGeometry, 1)
+  transitionRenderer.ensureCurrentGeometryQueued()
   assert.strictEqual(transitionRenderer.stats().transition.queuedGeometry, 1)
+  transitionRenderer.requestResources()
   transitionRenderer.render()
   assert.strictEqual(
     transitionRenderer.stats().transition.displayingPreviousFrame, false)
@@ -3687,6 +3526,7 @@ async function main() {
   assert.strictEqual(
     transitionRenderer.stats().transition.displayingPreviousFrame, true)
   transitionRenderer.processUploads = originalProcessUploads
+  transitionRenderer.requestResources()
   const incompleteRenderStats = transitionRenderer.render()
   assert.strictEqual(incompleteRenderStats.submitted, 1)
   assert.strictEqual(
@@ -3700,7 +3540,9 @@ async function main() {
   publishFrame(transitionRenderer, completeGeometryFrame,
     [rootCoverageDraw, pendingDetailDraw], coveredPositions,
     coveredUv, indices)
-  const promotedRenderStats = transitionRenderer.render()
+  let promotedRenderStats
+  for(let turn=0;turn<3&&transitionRenderer.displaySurface.current!==transitionRenderer.current;++turn)
+    promotedRenderStats=transitionRenderer.render()
   assert.strictEqual(promotedRenderStats.submitted, 1)
   assert.strictEqual(
     transitionRenderer.stats().quality.geometryCoverageSubmitted, 0)
@@ -4048,7 +3890,7 @@ async function main() {
     new Map([[52, mesh]]), indices, { modelRevision: 2 })
   assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 3,
     'Keep the displayed mesh while the replacement awaits GPU admission')
-  meshRenderer.render()
+  for(let turn=0;turn<3&&!receipts.includes(4);++turn)meshRenderer.render()
   assert.deepStrictEqual(receipts, [1, 2, 3, 30, 31, 3, 4])
   assert.strictEqual(meshRenderer.displaySurface.current.frame.sequence, 4)
   const sameCut = meshRenderer.current

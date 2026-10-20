@@ -2,11 +2,9 @@ const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {invariant, textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
 const {imageryCandidateWork} = require('./imagery_candidate')
 
-// The broker owns this iterator, its input loans and its credited workspace.
-// No projection or measurement row enters the immutable UV production envelope.
-function* selectImageryFootprints(renderer, group, children, account) {
-  if (!group.sources.size) return true
-  const r = renderer, store = r.textures, geometry = new Map(), inputs = group.draws
+// Height/headless preparation has no texture world cut to borrow.
+function* coldFootprint(r, group, children, account) {
+  const store = r.textures, geometry = new Map(), inputs = group.draws
   // Only numeric/immutable model inputs enter the selector. Acquire actual
   // geometry/mesh loans before yielding with a model, and borrow images until
   // the complete destination set has been transferred to the pricing stage.
@@ -19,7 +17,7 @@ function* selectImageryFootprints(renderer, group, children, account) {
       geometry.set(draw.geometryKey, value)
       group.inputs.set(draw.geometryKey, {geometry:value, owner, partitions:value.partitions})
       group.selectionReleases.push(r.geometry.retain(draw.geometryKey), holdMeshes([value.resource]))
-    } else if (group.members.has(draw.geometryKey)) return false
+    } else if (group.members.has(draw.geometryKey)) return null
     yield
   }
   const resident = new Set(), ready = new Set()
@@ -51,13 +49,25 @@ function* selectImageryFootprints(renderer, group, children, account) {
     cache:{has:id=>resident.has(id)}, gpuReady:id=>ready.has(id)}
   const groups = []
   for (const [id, cells] of store.resourceGroups()) { account(64 + cells.size * 64); groups.push([id,new Map(cells)]); yield }
-  const draws = yield* imageryCandidateWork(snapshot, children, {draws:inputs, reserve:account})
+  return yield* imageryCandidateWork(snapshot, children, {draws:inputs, reserve:account})
+}
+
+// The broker owns the iterator, numeric-cut loans and credited workspace.
+// A prepared world already contains the complete canonical mesh footprint:
+// image groups borrow it instead of repeating topology for every download.
+function* selectImageryFootprints(r, group, children, account) {
+  if (!group.sources.size) return true
+  const store=r.textures,prepared=r.mode==='texture'&&r.worldDisplay
+  const draws=prepared?yield* r.worldDisplay.imageGroupRows(group.members,children,account,group.selectionReleases):
+    yield* coldFootprint(r,group,children,account)
+  if(!draws)return false
   const imageIds = new Set()
   for (const draw of draws) {
     account(256)
     const id = draw.geometryKey
     if (!group.rows.has(id)) {
       const owner = r.geometry.entries.get(id)
+      if(!owner)return false
       group.rows.set(id, {geometry: owner.value, owner, partitions: owner.value.partitions, cells: []})
       group.releases.push(r.geometry.retain(id), holdMeshes([owner.value.resource]))
     }
@@ -70,8 +80,16 @@ function* selectImageryFootprints(renderer, group, children, account) {
     yield
   }
   for (const id of imageIds) {
-    const entry = store.cache.entries.get(id), release = entry && store.cache.retain(id)
-    if (!release || !store.gpuReady(id)) return false
+    const entry = store.cache.entries.get(id)
+    if(!entry||!store.gpuReady(id)) {
+      // These other future images do not belong to this production group.
+      // Their UV destinations are priced now; actual image readiness remains
+      // in the world publication gate and submitted endpoints stay protected.
+      if(prepared)continue
+      return false
+    }
+    const release=store.cache.retain(id)
+    if(!release)return false
     group.images.push([id, entry]); group.releases.push(release)
     yield
   }

@@ -3,6 +3,7 @@ const {monotonicNow} = require('../../sdk/js/diagnostics/timing')
 const {rowMajorToWebGlMatrix, relativeProjectionView, textureKeyString: tileKey} = require('../../sdk/js/core/terra_globe_common')
 const {textureTileContains} = require('../../sdk/js/imagery/terra_texture_tiles')
 const DRAW_FLAG_COVERAGE = 1
+const coverage=d=>Boolean(d.flags&DRAW_FLAG_COVERAGE)||d.imagerySourceCoverage
 const {selectDepthPrograms} = require('./surface_programs')
 
 function drawSurface(renderer, force = true) {
@@ -11,8 +12,7 @@ function drawSurface(renderer, force = true) {
   selectDepthPrograms(renderer, renderer.current.frame)
   const {gl, uniforms, attributes, textures, presentation} = renderer
   const current = renderer.current
-  renderer.promoteCurrentSurfaceIfReady()
-  const surface = renderer.localReplacementSurface()
+  const surface = renderer.preparedSurfaceSource===current?renderer.preparedSurface:renderer.displaySurface
   const viewFrame = current.frame
   const relative = rowMajorToWebGlMatrix(
     relativeProjectionView(viewFrame.projectionView,
@@ -28,13 +28,14 @@ function drawSurface(renderer, force = true) {
     renderer.drawStats = {submitted: 0, queued: renderer.queuedGeometryCount}
     return renderer.drawStats
   }
+  renderer.uploadIndexBuffer(surface.current.indices)
   textures.beginFrame()
-  presentation.beginFrame(renderer.options.textureClock ? renderer.options.textureClock() : monotonicNow())
+  presentation.beginSubmission(renderer.options.textureClock ? renderer.options.textureClock() : monotonicNow())
   const textureStatsBeforeRender = textures.stats()
   const targetTexturesReady = surface.current === current &&
     textureStatsBeforeRender.targetMissing === 0
   const targetTerrainDraws = renderer.mode === 'texture'
-    ? renderer.presentationDraws(surface.renderDraws)
+    ? renderer.worldDisplay.read(surface.renderDraws)
     : surface.current.draws.filter((draw) =>
       (draw.flags & DRAW_FLAG_COVERAGE) === 0)
   const previewCoverage = surface.useGeometryCoverage || targetTerrainDraws.coveragePending ||
@@ -48,10 +49,11 @@ function drawSurface(renderer, force = true) {
     !targetTexturesReady ? (surface.coverageDraws || []) : []
   let submitted = 0
   const submittedDraws = []
-  const terrainDraws = targetTerrainDraws.concat(geometryCoverageDraws)
+  const terrainDraws = targetTerrainDraws.filter(draw=>!coverage(draw))
+    .concat(targetTerrainDraws.filter(coverage),geometryCoverageDraws)
     .filter(draw => renderer.terrainBoundImagery || renderer.measureDraw(draw).visible)
   let geometryCoverageDrawCount = 0
-  const imageryCoverageDrawCount = imageryCoverageDraws.length
+  let imageryCoverageDrawCount = imageryCoverageDraws.length
   const nextPresentedTextures = new Map()
   let maximumResolvedError = 0
   let fallbackCount = 0
@@ -74,9 +76,21 @@ function drawSurface(renderer, force = true) {
     let binding = candidate.resolvedTile ? textures.binding(draw.texture, candidate.resolvedTile) : candidate
     let oldBinding = binding, alpha = 1
     if (binding.resolvedTile && !(draw.flags & DRAW_FLAG_COVERAGE)) {
-      const state = presentation.resolve(draw.texture, binding.resolvedTile,
+      const prior=presentation.previous(draw.texture)
+      const ready=draw.imageryReady!==false
+      let target=binding.resolvedTile
+      if(!ready&&!prior) {
+        const source=draw.sourceTexture||draw.texture
+        target=renderer.rootImageryDraw(Object.assign({},draw,{texture:source})).texture
+      }
+      if(prior&&renderer.plannedCameraVersion!==renderer.cameraVersion&&prior.a.level!==prior.b.level) {
+        const finer=prior.a.level>prior.b.level?prior.a:prior.b
+        if(finer.level>target.level&&textureTileContains(finer,draw.texture)&&textures.gpuReady(tileKey(finer))&&
+            renderer.measureTextureDraw(draw,target.level)>(renderer.options.imageryPixelError||1.25))target=finer
+      }
+      const state = presentation.resolve(draw.texture, target,
         tile => textures.gpuReady(tileKey(tile)),
-        renderer.partitionPublication.ready(presentation.group(draw.texture, binding.resolvedTile)))
+        ready)
       binding = textures.binding(draw.texture, state.b)
       oldBinding = textures.binding(draw.texture, state.a)
       alpha = state.alpha
@@ -106,6 +120,7 @@ function drawSurface(renderer, force = true) {
     submitted += 1
     submittedDraws.push([draw, Boolean(part || draw.imageryDirectClip)])
     if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
+    if(draw.imagerySourceCoverage)++imageryCoverageDrawCount
   }
   const terrainSubmitted = submitted
   const plan = {relative, viewFrame, stencil, previewCoverage, commands}
@@ -158,11 +173,11 @@ function drawSurface(renderer, force = true) {
         visibilityObserved = true
         if (observer) observer.observe(surface, (previewCoverage || retained) && stencil, observedDraws)
       }
-      if (previewCoverage && stencil && (draw.flags & DRAW_FLAG_COVERAGE)) {
+      if (previewCoverage && stencil && coverage(draw)) {
         // Fill only newly exposed pixels. A coarse root must never overwrite
         // detailed terrain or create z-fighting during camera-only motion.
         gl.stencilFunc(gl.EQUAL, 0, 255)
-        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+        gl.stencilOp(gl.KEEP, gl.KEEP, draw.imagerySourceCoverage?gl.INCR:gl.KEEP)
       } else if (retained && (draw.flags & DRAW_FLAG_COVERAGE)) {
         gl.stencilFunc(gl.ALWAYS, 0, 255)
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
@@ -241,6 +256,13 @@ function drawSurface(renderer, force = true) {
     return renderer.drawStats
   }
   renderer.surfaceCommands.retain(renderer, plan)
+  renderer.worldDisplay.commit(targetTerrainDraws.chosen)
+  renderer.partitionGroups.publish()
+  if(renderer.displaySurface!==surface) {
+    renderer.displaySurface=surface
+    renderer.syncMeasurementLoans()
+    renderer.updateGeometryPins()
+  }
   renderer.submitDraws(renderedSurface(renderer.renderedSurface, surface.current, submittedDraws,
     Boolean(previewCoverage && stencil)))
   renderer.presentedCameraVersion = renderer.cameraVersion
@@ -253,7 +275,12 @@ function drawSurface(renderer, force = true) {
     else renderer.presentedTextures.forEach((tile, key) => nextPresentedTextures.set(key, tile))
   }
   const wasTransitioning = presentation.active > 0
+  const cutRevision=presentation.cutRevision
   presentation.endFrame()
+  if(presentation.cutRevision!==cutRevision) {
+    renderer.geometryPublicationPending=true
+    renderer.requestResources()
+  }
   // Promotion was checked before this frame advanced the last blend. Revisit
   // it once after completion; resident imagery may produce no further event.
   if (presentation.active || wasTransitioning && surface.current !== current) renderer.requestRender()
@@ -264,7 +291,7 @@ function drawSurface(renderer, force = true) {
       Boolean(renderer.plannedCameraVersion === renderer.cameraVersion &&
         renderer.current.imageryPlan && renderer.current.imageryPlan.quality.coarsening))
   }
-  const coverageSubmitted = geometryCoverageDrawCount
+  const coverageSubmitted = geometryCoverageDrawCount+imageryCoverageDrawCount
   if (coverageSubmitted > 0 || renderer.visibility && renderer.visibility.invalidated) {
     maximumResolvedError = Number.POSITIVE_INFINITY
   }
@@ -302,7 +329,10 @@ function drawSurface(renderer, force = true) {
         renderer.options.onSurfaceSubmitted(surface.current, Boolean(surface.replacement))
       }
     }
-    if (!surface.replacement) renderer.submittedSequence = surface.current.frame.sequence
+    if (!surface.replacement) {
+      renderer.submittedSequence = surface.current.frame.sequence
+      if(surface.current===current&&renderer.replacement)renderer.clearReplacement()
+    }
     renderer.notifyPresented()
   }
   return renderer.drawStats

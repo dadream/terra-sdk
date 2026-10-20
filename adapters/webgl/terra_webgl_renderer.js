@@ -5,7 +5,7 @@ const {CameraSubmissionPriority} = require('./camera_submission_priority')
 const {IndexBuffer} = require('./index_buffer')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/resource_ledger')
-const {imageryDraws} = require('./imagery_draws')
+const {WorldDisplayPlan} = require('./world_display_plan')
 const {PartitionGroups} = require('./partition_groups')
 const {MeshOutputPlan} = require('./mesh_output_plan')
 const {GeometryCache, geometryRequests} = require('./geometry_cache')
@@ -15,6 +15,7 @@ const {partitionStagingBudget} = require('./partition_staging')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
 const { bindReplacementPlan } = require('../../sdk/js/terrain/surface_replacement')
 const {drawSurface} = require('./surface_draw')
+const {submittedSurfaceWitness} = require('./surface_witness')
 const {SurfaceCommands} = require('./surface_commands')
 const {rendererStats} = require('./renderer_diagnostics')
 const {initializePrograms} = require('./surface_programs')
@@ -28,7 +29,6 @@ const {patchKeyString,
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
 const {textureFootprintDensity} = require('../../sdk/js/terrain/texture_measurement')
 const {MeasurementLoans,MeasurementKernel} = require('../../sdk/js/terrain/measurement_rows')
-const {ImageryFootprintCache} = require('../../sdk/js/imagery/imagery_footprint_cache')
 const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, textureCellTransform } = require('../../sdk/js/imagery/terra_texture_tiles')
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
 
@@ -109,6 +109,9 @@ class TerraWebGlRenderer {
     this.coverageDraws = []
     this.geometryCoverageDraws = []
     this.displaySurface = null
+    this.preparedSurface = null
+    this.preparedSurfaceSource = null
+    this.worldDisplay = new WorldDisplayPlan(this)
     this.handoff = new SurfaceHandoff()
     this.presentedTextures = new Map()
     this.presentation = new ImageryPresentation(this.options.textureTransitionMs)
@@ -163,7 +166,6 @@ class TerraWebGlRenderer {
     this.resourceLedger = this.options.resourceLedger || new ResourceLedger(finiteResourceLimit(
       this.options.maximumResourceBytes === undefined ? 64 * 1024 * 1024 : this.options.maximumResourceBytes))
     this.surfaceCommands = new SurfaceCommands(this.resourceLedger)
-    this.imageryFootprints = new ImageryFootprintCache(this.resourceLedger)
     this.partitionCpuBytes = 0
     this.geometry = new GeometryCache({
       ledger: this.resourceLedger, owner: 'geometry-gpu',
@@ -263,6 +265,7 @@ class TerraWebGlRenderer {
     }
     this.surfaceCommands.clear()
     this.gl.viewport(0, 0, width, height)
+    this.requestResources()
     this.requestRender()
   }
 
@@ -314,6 +317,11 @@ class TerraWebGlRenderer {
     invariant(mode === 'texture' || mode === 'height',
       'Renderer mode is unsupported')
     this.mode = mode
+    this.worldDisplay.clear()
+    this.partitionGroups.clear()
+    this.preparedSurfaceSource=null
+    this.geometryPublicationPending=true
+    this.requestResources()
     this.textures.releaseDemand()
     this.partitionPublication.clear()
     this.requestRender()
@@ -346,6 +354,7 @@ class TerraWebGlRenderer {
       rgba: value.rgba
     }
     this.atmosphere = atmosphere
+    this.requestResources()
     this.requestRender()
   }
 
@@ -402,7 +411,6 @@ class TerraWebGlRenderer {
     this.displaySurface = null
     this.presentedTextures.clear()
     this.presentation.clear()
-    this.imageryFootprints.clear()
     this.presentationBridges = []
     this.restoringPresentation = false
     this.imageryLevels.clear()
@@ -428,7 +436,7 @@ class TerraWebGlRenderer {
     if (this.paused) this.cancelResourcesCallback()
     if (this.paused && this.meshOutputPlan) this.meshOutputPlan.release()
     if (this.paused && this.forecastOutputPlan) this.forecastOutputPlan.release()
-    if (this.paused) { this.surfaceCommands.clear(); this.imageryFootprints.clear(); this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
+    if (this.paused) { this.surfaceCommands.clear(); this.worldDisplay.clear(); this.preparedSurfaceSource=null; this.partitionGroups.clear(); this.cancelPartitionTask(); this.clearReplacement(); this.partitionPublication.clear() }
     this.textures.setPaused(paused)
     if (!this.paused) { this.requestResources(); this.requestRender() }
   }
@@ -488,11 +496,8 @@ class TerraWebGlRenderer {
   }
 
   presentationDraws(draws, prepare = true) {
-    const cells = this.meshOutputPlan && this.meshOutputPlan.valid()
-      ? this.meshOutputPlan.draws(draws)
-      : imageryDraws(this, draws, this.textures, this.presentation,
-        this.capacityHandover || (this.capacityHandover = new Map()), prepare, undefined, this.imageryFootprints)
-    return prepare ? this.preparePartitions(cells) : cells
+    const record=this.worldDisplay.prepared(draws)
+    return record?(prepare?this.worldDisplay.read(draws):record.rows):null
   }
 
   sourceUvScale() {
@@ -671,6 +676,8 @@ class TerraWebGlRenderer {
   }
 
   clearPartitionWork() {
+    this.worldDisplay.clear()
+    this.preparedSurface=null;this.preparedSurfaceSource=null
     this.partitionPublication.clear()
     this.partitionGroups.clear()
     if (this.meshOutputPlan) this.meshOutputPlan.release()
@@ -685,8 +692,7 @@ class TerraWebGlRenderer {
 
   syncPartitionDemand() {
     if (!this.partitionQueue.length && !this.partitionActive && !this.partitionUploads.length) return
-    const retained = this.displaySurface && this.displaySurface.current !== this.current ? this.displaySurface.renderDraws : []
-    this.partitionPublication.setHandoff(this.presentationDraws(this.renderDraws.concat(retained), false))
+    this.worldDisplay.syncDemand()
     this.prunePartitionRequests(true)
   }
 
@@ -989,8 +995,8 @@ class TerraWebGlRenderer {
     this.textures.sync(this.geometryCoverageDraws.concat(
       this.coverageDraws, this.renderDraws), (retainedDraws || []).concat(
         Array.from(this.presentedTextures.values()).map(texture => ({ texture }))), Boolean(coarsening))
-    if (coarsening) this.syncPartitionDemand()
-    this.promoteCurrentSurfaceIfReady(false)
+    this.geometryPublicationPending=true
+    this.requestResources()
   }
 
   currentGeometryKeys() {
@@ -1179,7 +1185,7 @@ class TerraWebGlRenderer {
     }
   }
 
-  promoteCurrentSurfaceIfReady(publish = true) {
+  promoteCurrentSurfaceIfReady() {
     if (this.heldCandidate) return this.handoff.wait('model-replacement')
     if (this.current && !this.indices.ready(this.current.indices)) {
       return this.handoff.wait('index-upload')
@@ -1205,7 +1211,10 @@ class TerraWebGlRenderer {
     if (!useGeometryCoverage && this.displaySurface && this.displaySurface.current !== this.current &&
         this.presentedTextures.size) {
       let compatible = true
-      this.partitionPublication.setHandoff(this.presentationDraws(this.renderDraws, false)).forEach(draw => {
+      const inherited=this.worldDisplay.compatible(this.renderDraws)
+      const cells=inherited?[]:this.presentationDraws(this.renderDraws,false)
+      if(!cells)return this.handoff.wait('display-cut-preparation')
+      cells.forEach(draw => {
         if (!draw.imageryClipCell || draw.imageryDirectClip) return
         const geometry = this.geometry.get(draw.geometryKey), cell = this.partitionCell(draw)
         if (!geometry || !geometry.partitions.has(cell.key)) {
@@ -1228,20 +1237,10 @@ class TerraWebGlRenderer {
       this.displaySurface.geometryCoverageDraws ===
         this.geometryCoverageDraws &&
       this.displaySurface.useGeometryCoverage === useGeometryCoverage
-    if (!publish) {
-      // The frame identity can stay the same while its temporary coarse cover
-      // becomes a fully drawable target. Its last upload must wake the display
-      // clock even if there will be no more resource or camera events.
-      if (!unchanged) this.renderRequested = true
-      return true
-    }
-    if (unchanged) {
-      this.handoff.ready()
-      this.notifyPresented()
-      return true
-    }
-    this.uploadIndexBuffer(this.current.indices)
-    this.displaySurface = {
+    if(!unchanged)this.renderRequested=true
+    const samePrepared=this.preparedSurface&&this.preparedSurface.current===this.current&&
+      this.preparedSurface.renderDraws===renderDraws&&this.preparedSurface.useGeometryCoverage===useGeometryCoverage
+    if(!samePrepared)this.preparedSurface = {
       current: this.current,
       renderDraws,
       coverageDraws: this.coverageDraws,
@@ -1249,12 +1248,7 @@ class TerraWebGlRenderer {
       useGeometryCoverage,
       quality: this.pendingQualityStats
     }
-    this.syncMeasurementLoans()
-    this.updateGeometryPins()
-    this.qualityStats = Object.assign({}, this.pendingQualityStats)
-    this.textures.sync(this.geometryCoverageDraws.concat(
-      this.coverageDraws, this.renderDraws),
-      Array.from(this.presentedTextures.values()).map(texture => ({ texture })))
+    this.preparedSurfaceSource=this.current
     this.handoff.ready()
     this.notifyPresented()
     return true
@@ -1285,7 +1279,9 @@ class TerraWebGlRenderer {
     const plan = this.replacement
     if (!plan.groups) return displayed
     const blocked = new Set()
-    this.partitionPublication.setHandoff(this.mode === 'texture' ? this.presentationDraws(this.renderDraws, false) : []).forEach(draw => {
+    const cells=this.mode==='texture'?this.presentationDraws(this.renderDraws,false):[]
+    if(!cells)return displayed
+    cells.forEach(draw => {
       const geometry = this.geometry.get(draw.geometryKey)
       if (!geometry) { blocked.add(draw.geometryKey); return }
       if (draw.imageryClipCell && !draw.imageryDirectClip) {
@@ -1326,12 +1322,13 @@ class TerraWebGlRenderer {
       const resources = new Map(surfaceDraws.map(draw => [draw.resourceId,
         current.meshResources.get(draw.resourceId) || displayed.current.meshResources.get(draw.resourceId)]))
       plan.mixed = Object.assign({}, current, {draws: surfaceDraws, meshResources: resources})
+      plan.renderDraws=renderDraws
       // A prepared local cut can outlive the current projection map before
       // its first display. Own its numeric snapshot at this publication edge.
       this.syncMeasurementLoans()
     }
     plan.proposed = selected
-    return {current: plan.mixed, renderDraws, coverageDraws: [], geometryCoverageDraws: coverage,
+    return {current: plan.mixed, renderDraws:plan.renderDraws, coverageDraws: [], geometryCoverageDraws: coverage,
       useGeometryCoverage: false, quality: this.pendingQualityStats, replacement: plan}
   }
 
@@ -1407,6 +1404,7 @@ class TerraWebGlRenderer {
 
   acceptCandidateImagery(frame, plan, outputs) {
     this.current.imageryAdmission = null
+    if(outputs&&outputs.acceptSurface)outputs.acceptSurface()
     if (!outputs || !outputs.acceptImageryDemand) return
     outputs.acceptImageryDemand()
     if (plan && plan.quality.cameraCurrent !== false && outputs.imageryDemand) {
@@ -1453,7 +1451,6 @@ class TerraWebGlRenderer {
     this.clearPartitionWork()
     this.measurements.clear()
     this.syncMeasurementLoans()
-    this.imageryFootprints.clear()
     this.updateGeometryPins()
   }
 
@@ -1566,6 +1563,8 @@ class TerraWebGlRenderer {
       if (imageryPlan && !samePlan) {
         this.setImageryPlan(frame.sequence, imageryPlan, measurements || [])
       }
+      this.geometryPublicationPending=true
+      this.requestResources()
       this.requestRender()
       return
     }
@@ -1602,6 +1601,8 @@ class TerraWebGlRenderer {
       }), Array.from(knownMeasurements.values()))
     } else this.rebuildImageryDraws()
     recordTiming(this.performanceStats.imageryRebuild, monotonicNow() - startedAt)
+    const witness=submittedSurfaceWitness(this,previous,draws,meshResources,indices,sameWorker)
+    if(witness){this.preparedSurface=witness;this.preparedSurfaceSource=this.current;this.handoff.ready()}
     this.requestRender()
   }
 
@@ -1611,7 +1612,8 @@ class TerraWebGlRenderer {
       snapshot.projectionView, 'Renderer camera snapshot is incomplete')
     this.textures.releaseDemand()
     this.cameraVersion += 1
-    this.partitionPublication.clear()
+    // Geometry and complete world cuts are independent of the camera. Keep
+    // their prepared witness; the display applies the latest mask and SSE.
     this.current.selectionCurrent = false
     this.measurements.clear()
     this.syncMeasurementLoans()
@@ -1623,7 +1625,8 @@ class TerraWebGlRenderer {
       width: this.canvas.width, height: this.canvas.height,
       devicePixelRatio: this.options.devicePixelRatio || 1
     }, invertMatrix4(this.current.frame.projectionView))
-    this.syncPartitionDemand()
+    this.geometryPublicationPending=true
+    this.requestResources()
     this.requestRender()
   }
 
@@ -1633,6 +1636,7 @@ class TerraWebGlRenderer {
       points: Array.isArray(value.points) ? value.points.slice() : [],
       route: value.route || null
     }
+    this.requestResources()
     this.requestRender()
   }
 
@@ -1653,19 +1657,20 @@ class TerraWebGlRenderer {
   // Both clocks may enter this non-reentrant JS code, but only render() draws.
   // The host calls advanceResources() from its independent background queue.
   prepareResources(publish = false) {
-    if (this.mode === 'texture') this.textures.growShare()
-    if (this.visibility && this.visibility.proofs) this.visibility.proofs.advance()
-    if (this.resourceAdmissionDirty) {
+    if (!publish&&this.mode === 'texture') this.textures.growShare()
+    if (!publish&&this.visibility && this.visibility.proofs) this.visibility.proofs.advance()
+    if (!publish&&this.resourceAdmissionDirty) {
       this.resourceAdmissionDirty = false
       this.textures.advance()
     }
     // CPU preparation does not depend on a previous GPU receipt. Its own
     // active/ready slots and output credit bound work ahead of the upload lane.
-    if (this.resourcesRequested) {
+    if (!publish&&this.resourcesRequested) {
       this.textures.prepareUploads()
       if (!this.heldCandidate) this.pumpPartitionRequests()
     }
     if (this.pendingSubmission) {
+      if(publish){this.wakeResources();return false}
       try {
         this.submissions.poll(batch => {
           recordTiming(this.performanceStats[batch.drawn ? 'drawSubmissionWait' : 'resourceSubmissionWait'],
@@ -1679,6 +1684,9 @@ class TerraWebGlRenderer {
         this.submissions.cancel(this.checkContextLoss())
         this.surfaceCommands.clear()
         this.onDiagnostic('webgl_allocation_failed', {message: error.message, error: error.glError})
+        this.resourcesRequested=true
+        this.wakeResources(16)
+        return false
       }
       if (this.pendingSubmission) {
         // An earlier display must not block an already admitted producer from
@@ -1692,38 +1700,67 @@ class TerraWebGlRenderer {
     // Uploaded geometry is preparation, not necessarily a changed display.
     // Evaluate complete boundary groups (and start their required partitions)
     // without putting another draw of the old cut ahead of every upload batch.
-    if (this.geometryPublicationPending) {
+    if (!publish&&this.geometryPublicationPending) {
       this.geometryPublicationPending = false
       const previous = this.displaySurface
-      const ready = this.promoteCurrentSurfaceIfReady(publish)
+      const ready = this.promoteCurrentSurfaceIfReady()
       const surface = this.localReplacementSurface()
       const geometryChanged = previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface ||
-        !publish && ready && (!previous || previous.current !== this.current)
+        ready && (!previous || previous.current !== this.current)
+      if(!ready) {
+        this.preparedSurface=surface
+        this.preparedSurfaceSource=this.current
+      }
       if (geometryChanged) this.renderRequested = true
-      if (this.partitionPublication.advance()) this.renderRequested = true
+      if (this.mode!=='texture'&&this.partitionPublication.advance()) this.renderRequested = true
     }
-    if (this.mode === 'texture') this.textures.resolveCapacityPressure()
+    if (!publish&&this.mode === 'texture') this.textures.resolveCapacityPressure()
     return true
   }
 
   advanceResources() {
     if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return
+    const started=monotonicNow()
     this.partitionGroups.advanceSelection()
-    if (!this.prepareResources()) return
+    const ready=this.prepareResources()
+    this.worldDisplay.advance()
+    if (!ready) return
+    if(this.asyncGpu&&this.resourcesRequested&&this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()&&
+        this.presentedCameraVersion===this.cameraVersion) {
+      const now=monotonicNow()
+      if(this.resourcePresentationDeadline===undefined)this.resourcePresentationDeadline=started+16
+      if(now>=this.resourcePresentationDeadline) {
+        if(this.resourceDisplayOfferUntil===undefined)this.resourceDisplayOfferUntil=now+32
+        if(now<this.resourceDisplayOfferUntil) {
+          this.requestRenderCallback();this.wakeResources(this.resourceDisplayOfferUntil-now);return
+        }
+      }
+    }
     if (this.resourcesRequested) this.updateGpuResources()
+    // An admitted producer can be waiting for a CPU/dependency receipt. When
+    // it issued no upload, a ready display need not wait for the merge timer.
+    if(!this.pendingSubmission&&this.renderRequested)this.resourcePresentationDeadline=0
     if (this.renderRequested) this.requestRenderCallback()
+  }
+
+  needsPreparedDisplay() {
+    return this.preparedSurfaceSource===this.current&&this.preparedSurface&&
+      this.displaySurface&&this.preparedSurface.current!==this.displaySurface.current ||
+      this.submittedWorldRevision!==this.worldDisplay.publicationRevision ||
+      this.submittedResourceRevision!==this.textures.cache.contentRevision ||this.presentation.active>0
   }
 
   render(force = true) {
     if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return null
-    if (force) this.renderRequested = true
+    if (force) {this.renderRequested = true;this.explicitDisplayRequested=true}
     const startedAt = monotonicNow()
-    if(this.asyncGpu&&this.renderedSurface&&this.cameraVersion!==this.presentedCameraVersion&&this.pendingSubmission)
+    if(this.asyncGpu&&this.renderedSurface&&this.pendingSubmission&&
+        (this.explicitDisplayRequested||this.cameraVersion!==this.presentedCameraVersion))
       this.cameraSubmissionPriority.request()
     if (!this.prepareResources(true)) return null
     if (!this.renderRequested) {
       this.cameraSubmissionPriority.clear()
-      if (this.resourcesRequested) this.updateGpuResources()
+      if (this.resourcesRequested) this.requestResources()
       return null
     }
     // Coalesce resource-only changes for at most one display interval. Uploads
@@ -1734,23 +1771,28 @@ class TerraWebGlRenderer {
     // share this interval too; their readiness alone is not urgent input. A
     // real camera change or explicit redraw keeps priority. If uploads cannot
     // advance, submit the ready display now so its old owners can retire.
-    if (!force && this.asyncGpu && this.resourcesRequested &&
+    if (!force&&!this.explicitDisplayRequested && this.asyncGpu && this.resourcesRequested &&this.needsPreparedDisplay()&&
         this.presentedCameraVersion === this.cameraVersion) {
       if (this.resourcePresentationDeadline === undefined) this.resourcePresentationDeadline = startedAt + 16
       if (monotonicNow() < this.resourcePresentationDeadline) {
-        this.updateGpuResources()
-        if (this.pendingSubmission) return null
+        this.requestResources()
+        return null
       }
     }
     this.resourcePresentationDeadline = undefined
+    this.resourceDisplayOfferUntil = undefined
+    this.explicitDisplayRequested=false
     this.cameraSubmissionPriority.clear()
     this.renderRequested = false
     try {
-      if (!this.asyncGpu) this.updateGpuResources()
       const result = this.renderSurface(force)
+      if(this.displaySurface&&!this.contextLost) {
+        this.submittedWorldRevision=this.worldDisplay.publicationRevision
+        this.submittedResourceRevision=this.textures.cache.contentRevision
+      }
       if (this.asyncGpu && !this.contextLost) {
         if (this.surfaceDrawn) this.submitDisplay()
-        this.updateGpuResources()
+        if(this.resourcesRequested)this.requestResources()
       }
       return this.surfaceDrawn ? result : null
     } finally { this.recordRender(startedAt) }
@@ -1773,7 +1815,8 @@ class TerraWebGlRenderer {
   updateGpuResources() {
     if (this.submissions.uploading) return
     if(!this.pendingSubmission&&this.cameraSubmissionPriority.requested) {
-      if(!this.asyncGpu||!this.renderRequested||!this.renderedSurface||this.cameraVersion===this.presentedCameraVersion)
+      if(!this.asyncGpu||!this.renderRequested||!this.renderedSurface||
+          !this.explicitDisplayRequested&&this.cameraVersion===this.presentedCameraVersion)
         this.cameraSubmissionPriority.clear()
       else {
         const delay=this.cameraSubmissionPriority.delay(monotonicNow())
@@ -1792,7 +1835,12 @@ class TerraWebGlRenderer {
         () => !this.heldCandidate && this.processPartitionUploads(uploadDeadline), () => this.textures.processUploads(uploadDeadline)]
       // Observation commands use the retained display receipt. Do not attach
       // another depth user while that display still owns its completion hold.
-      if (!this.pendingSubmission && this.visibility && this.visibility.advance) stages.push(() => this.visibility.advance())
+      // Optional observation must not place an empty resource fence ahead of
+      // an already prepared display on every work turn. Necessary allocation
+      // stages still run when the display clock is absent or delayed.
+      const displayWaiting=this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()
+      if (!this.pendingSubmission && !displayWaiting && this.visibility && this.visibility.advance)
+        stages.push(() => this.visibility.advance())
       const first = this.uploadPhase || 0
       this.uploadPhase = (first + 1) % stages.length
       for (let index = 0; index < stages.length && monotonicNow() < uploadDeadline; ++index) {
@@ -1812,6 +1860,8 @@ class TerraWebGlRenderer {
       // Failed allocations remain queued, never resident. Retain the display
       // cut; later resource/budget changes may retry the pending candidate.
       this.onDiagnostic('webgl_allocation_failed', {message: error.message, error: error.glError})
+      this.resourcesRequested=true
+      this.wakeResources(16)
     } finally { this.uploadBatch = null }
     this.ensureCurrentGeometryQueued()
     if (uploaded) this.textures.advance()
@@ -2157,7 +2207,6 @@ class TerraWebGlRenderer {
     this.textures.releaseDemand()
     this.cancelResourcesCallback()
     this.surfaceCommands.clear()
-    this.imageryFootprints.clear()
     if (this.visibility) this.visibility.destroy(true)
     this.visibility = null
     this.submitDraws(null)
@@ -2219,8 +2268,8 @@ class TerraWebGlRenderer {
   destroy() {
     this.cameraSubmissionPriority.clear()
     this.cancelResourcesCallback()
+    this.worldDisplay.clear()
     this.surfaceCommands.clear()
-    this.imageryFootprints.clear()
     if (this.visibility) this.visibility.destroy(this.contextLost)
     this.visibility = null
     this.heldCandidate = null

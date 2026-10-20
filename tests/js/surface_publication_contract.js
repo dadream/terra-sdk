@@ -9,7 +9,7 @@ module.exports = async function ({Renderer, AsyncGl, FakeCanvas, frame, draw, pu
   const renderer = new Renderer(canvas, {
     mode: 'height', urlForTile: () => 'unused', uploadBudgetObjects: 3})
   const count = () => gl.calls.filter(call => /^(drawElements|drawArrays)$/.test(call.name)).length
-  const tick = () => {clock += 40; gl.complete(); return renderer.render(false)}
+  const tick = () => {clock += 40; gl.complete(); renderer.advanceResources(); return renderer.render(false)}
   const idle = async () => {
     for (let i = 0; i < 30; ++i) {
       tick(); await new Promise(resolve => setTimeout(resolve, 0))

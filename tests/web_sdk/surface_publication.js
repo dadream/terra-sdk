@@ -72,7 +72,7 @@ window.verifySurfacePublication = async function (sdk) {
 async function verifyBlendEndpoints(r,gl,idle,pixels,drawCount) {
   const check=(value,message)=>{if(!value)throw Error(message)}
   const store=r.textures, saved={get:store.get,binding:store.binding,gpuReady:store.gpuReady,
-    resolve:r.presentation.resolve,presentationDraws:r.presentationDraws}
+    resolve:r.presentation.resolve,worldRead:r.worldDisplay.read}
   const images=[]
   const image=rgba=>{
     const texture=gl.createTexture();images.push(texture)
@@ -101,7 +101,7 @@ async function verifyBlendEndpoints(r,gl,idle,pixels,drawCount) {
     store.binding=(_,tile)=>tile===a?oldColor:newColor
     store.gpuReady=()=>true
     r.presentation.resolve=()=>({a,b:initial?a:b,alpha})
-    r.presentationDraws=()=>[draw]
+    r.worldDisplay.read=()=>[draw]
     r.setMode('texture');await idle()
     const before=pixels();let count=drawCount()
     initial=false;alpha=0
@@ -131,7 +131,7 @@ async function verifyBlendEndpoints(r,gl,idle,pixels,drawCount) {
       forcedPixelsEqual:true,intermediateChanged:true,debugChanged:true}
   } finally {
     Object.assign(store,{get:saved.get,binding:saved.binding,gpuReady:saved.gpuReady})
-    r.presentation.resolve=saved.resolve;r.presentationDraws=saved.presentationDraws
+    r.presentation.resolve=saved.resolve;r.worldDisplay.read=saved.worldRead
     images.forEach(texture=>gl.deleteTexture(texture))
   }
 }

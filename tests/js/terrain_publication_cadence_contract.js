@@ -23,7 +23,7 @@ module.exports = async function ({Renderer, AsyncGl, FakeCanvas, frame, settle})
         {modelRevision:sequence,workerGeneration:1,pendingPriorityUpdateCount:1},null,[],
         {replacementPlan,selectionCurrent:true,camera:{}})
       const draws = () => gl.calls.filter(call=>call.name==='clear').length
-      const step = (ms=1) => {clock+=ms;gl.complete();return r.render(false)}
+      const step = (ms=1) => {clock+=ms;gl.complete();r.advanceResources();return r.render(false)}
       let processUploads
       try {
         publish(1,before)
@@ -32,6 +32,7 @@ module.exports = async function ({Renderer, AsyncGl, FakeCanvas, frame, settle})
         assert.deepStrictEqual(receipts,[1])
         publish(2,next,{groups:[{before:[51],after:[61,62,63,64]},{before:[52],after:[65,66]}]})
         assert.strictEqual(r.cameraVersion,camera,'Same-view model publication changed the camera epoch')
+        r.advanceResources()
         r.render(false)
         assert.strictEqual(draws(),start,'Unready model publication repainted identical display inputs')
         for(let i=0;i<3;++i)step()
@@ -52,7 +53,7 @@ module.exports = async function ({Renderer, AsyncGl, FakeCanvas, frame, settle})
           assert(r.pendingSubmission&&!r.pendingSubmission.drawn,'Preparation created an early draw fence')
           if(interrupt==='camera') {
             const moved=frame();moved.projectionView[3]=.25
-            r.setCameraFrame(moved);step()
+            r.setCameraFrame(moved);r.render(false);step()
             assert.strictEqual(draws(),start+1,'Coalescing delayed a real camera change')
             const matrix=gl.calls.filter(call=>call.name==='uniformMatrix4fv'&&call.args[0].name==='u_projection_view').pop().args[2]
             assert(Math.abs(matrix[12]-10.25)<1e-5)

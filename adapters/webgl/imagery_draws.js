@@ -46,8 +46,9 @@ function* imageryDrawWork(renderer, draws, textures, presentation, handover, opt
       yield
       const key = tileKey(draw.texture)
       if (!textures.targetDesired.has(key) || !renderer.measureDraw(draw).visible || !(yield* finer(draw.texture))) continue
-      const fallback = textures.presentationTileFor(draw.texture)
-      if (!textures.gpuReady(tileKey(fallback))) continue
+      const usable=textures.capacityView||textures
+      const fallback = usable.presentationTileFor(draw.texture)
+      if (!usable.gpuReady(tileKey(fallback))) continue
       const error = renderer.measureTextureDraw(draw,fallback.level)
       const previous = groups.get(key)
       if (!previous) reserve(128 + key.length * 2)
@@ -77,15 +78,16 @@ function* imageryDrawWork(renderer, draws, textures, presentation, handover, opt
     }
   }
   const result = []
+  const branchView=textures.branchView||textures
   const read = (kind, arg, level) => {
     switch (kind) {
       case 'hull': return renderer.measureDraw(draws[arg]).hull
       case 'fallback': return textures.presentationTileFor(draws[arg].texture)
       case 'branch': return branches.has(arg)
       case 'handover': return handover.has(arg)
-      case 'available': return textures.availableKeys.has(arg)
-      case 'cached': return textures.cache.has(arg)
-      case 'ready': return textures.gpuReady(arg)
+      case 'available': return branchView.availableKeys.has(arg)
+      case 'cached': return branchView.cache.has(arg)
+      case 'ready': return branchView.gpuReady(arg)
       case 'coarse-acceptable': return currentCamera && renderer.measureTextureDraw(draws[arg], level) <= target
       case 'preserve': return !(currentCamera && draws[arg].imageryCapacityCoarsened && level >= draws[arg].texture.level) &&
         renderer.measureTextureDraw(draws[arg], level) > target * 0.8
@@ -180,7 +182,9 @@ function* imageryDrawWork(renderer, draws, textures, presentation, handover, opt
     }
   }
   if (options.prepare === false) return result
-  return yield* imageryCoverWork(renderer, result, textures, presentation, members, reserve, peerGoals)
+  const coverStore=textures.capacityView&&handover.size?Object.create(textures,{get:{value:tile=>
+    handover.has(tileKey(tile))?textures.capacityView.get(tile,false):textures.get(tile,false)}}):textures
+  return yield* imageryCoverWork(renderer, result, coverStore, presentation, members, reserve, peerGoals)
 }
 
 function* imageryCoverWork(renderer, result, textures, presentation, members, reserve = () => {}, peerGoals = new Map()) {

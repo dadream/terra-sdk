@@ -5,26 +5,66 @@ module.exports=async function({Renderer,AsyncGl,FakeCanvas,publishFrame,frame,dr
   let now=1000
   global.performance={now:()=>now}
   try {
-    for(const outcome of ['display','withheld','same-camera','pause','loss']) {
-      const gl=new AsyncGl(),delays=[],renderer=new Renderer(new FakeCanvas(gl),{
+    for(const outcome of ['observation','display','withheld','same-camera','pause','loss']) {
+      const gl=new AsyncGl(),delays=[],errors=[],renderer=new Renderer(new FakeCanvas(gl),{
         mode:'height',urlForTile:()=> 'unused',directTextureTargets:true,
         maximumTextureEntries:32,textureCacheBytes:32*349524,uploadBudgetBytes:350000,
-        requestResources:delay=>delays.push(delay)
+        requestResources:delay=>delays.push(delay),
+        onDiagnostic(kind,detail){if(kind==='webgl_allocation_failed')errors.push(detail)}
       })
       try {
         publishFrame(renderer,frame(),[draw(0)],new Float32Array([0,0,0,1,0,0,0,1,0]),
           new Float32Array([0,0,1,0,0,1]),new Uint16Array([0,1,2]))
         renderer.render()
-        for(let i=0;i<8;++i){gl.complete();renderer.render(false)}
+        for(let i=0;i<8;++i){gl.complete();renderer.advanceResources();renderer.render(false)}
         assert.strictEqual(renderer.pendingSubmission,null)
         const draws=()=>gl.calls.filter(v=>v.name==='drawElements').length,before=draws()
         const store=renderer.textures,key=t=>[t.level,t.matrix,t.row,t.column].join('/')
+        if(outcome==='observation') {
+          const previous=renderer.visibility
+          let observations=0,busy=false
+          const observer={hidden:()=>false,needsDepth:()=>false,advance(){++observations;busy=true},
+            target:{prepare(){},submit(batch){if(busy)batch.hold(()=>{busy=false})}}}
+          try {
+            renderer.visibility=observer
+            for(const column of [0,1])store.cache.set(`0/1/0/${column}`,
+              {image:{},texture:{},width:256,height:256},349524)
+            renderer.requestRender();renderer.resourcesRequested=true
+            renderer.resourcePresentationDeadline=0;renderer.resourceDisplayOfferUntil=now-1
+            renderer.advanceResources()
+            assert.strictEqual(observations,0,
+              'Optional observation fenced a ready resource-only display after its offer expired')
+            assert.strictEqual(renderer.pendingSubmission,null)
+            const tile={level:1,matrix:2,row:0,column:0}
+            store.buildRequirementTree([{texture:tile}]);store.recomputeAvailability()
+            store.cache.set(key(tile),{image:{},texture:null,width:256,height:256},349524)
+            store.advance();renderer.resourcesRequested=true;renderer.advanceResources()
+            assert(renderer.submissions.uploading&&renderer.pendingSubmission.items.length>0,
+              'Observation deferral stopped necessary uploads without a display clock: '+JSON.stringify({
+                resources:renderer.resourcesRequested,pending:!!renderer.pendingSubmission,
+                budget:renderer.lastUploadBudget,desired:Array.from(store.desired.keys()),
+                keys:Array.from(store.uploadKeys()),preparing:!!store.preparing,
+                asset:store.cache.entries.get(key(tile))&&store.cache.entries.get(key(tile)).value,
+                group:!!renderer.partitionGroups.current,priority:renderer.cameraSubmissionPriority}))
+            assert.strictEqual(observations,0)
+            gl.complete();renderer.advanceResources()
+            assert(store.gpuReady(key(tile)))
+            renderer.visibility=previous
+            assert(renderer.render(false),'The ready resource display could not submit')
+            gl.complete();renderer.advanceResources()
+            renderer.visibility=observer;renderer.resourcesRequested=true;renderer.advanceResources()
+            assert.strictEqual(observations,1,'Optional observation did not resume after display acknowledgement')
+            assert.deepStrictEqual(errors,[])
+            assert(gl.syncs.size<=2)
+          }finally {renderer.visibility=previous}
+          continue
+        }
         const tiles=[0,2,4,6].map(column=>({level:2,matrix:3,row:0,column}))
         for(const column of [0,1])store.cache.set(`0/1/0/${column}`,
           {image:{},texture:{},width:256,height:256},349524)
         store.buildRequirementTree(tiles.map(texture=>({texture})));store.recomputeAvailability()
         for(const tile of tiles)store.cache.set(key(tile),{image:{},texture:null,width:256,height:256},349524)
-        store.advance();renderer.render(false)
+        store.advance();renderer.advanceResources();renderer.render(false)
         assert(renderer.submissions.uploading,'Fixture did not issue the first resource batch')
         if(outcome!=='same-camera') {
           const camera=frame();camera.projectionView[3]=0.25;renderer.setCameraFrame(camera)

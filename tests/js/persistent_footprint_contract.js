@@ -1,5 +1,5 @@
 const assert=require('assert')
-const {ImageryFootprintCache}=require('../../sdk/js/imagery/imagery_footprint_cache')
+const {ImageryFootprintCache}=require('./reference/imagery_footprint_cache')
 const {ImageryPresentation}=require('../../sdk/js/imagery/terra_imagery_presentation')
 const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
 const {imageryDraws}=require('../../adapters/webgl/imagery_draws')

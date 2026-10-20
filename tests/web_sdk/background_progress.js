@@ -83,6 +83,10 @@ window.verifyBackgroundProgress = async function (sdk) {
     renderer.setImageryPlan(1, {draws: renderer.current.draws, levels: new Set(),
       quality: {planningComplete: true, cameraCurrent: true, spatialCut: true, targetPixelError: 1.25}},
     [{resourceId: 1, pixelsPerUv: 128, visible: true, centerDistance: 0}])
+    await until(() => renderer.worldDisplay.targetPrepared() &&
+      renderer.preparedSurfaceSource === renderer.current && renderer.preparedSurface,
+    'World display preparation waited for display delivery')
+    require(draws === 0 && !renderer.displaySurface, 'World preparation published a display')
     display()
     require(draws === 1 && renderer.pendingSubmission && renderer.pendingSubmission.drawn, 'Initial display did not submit')
     held = renderer.pendingSubmission.sync

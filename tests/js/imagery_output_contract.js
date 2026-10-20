@@ -49,7 +49,8 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
       prices.push(task)
       return task
     }})
-  const tick = async () => {gl.complete(); renderer.render(false); await new Promise(resolve => setTimeout(resolve, 0))}
+  renderer.canvas.width=renderer.canvas.height=256
+  const tick = async () => {gl.complete(); renderer.advanceResources(); renderer.render(false); await new Promise(resolve => setTimeout(resolve, 0))}
   const until = async (predicate, message) => {
     for (let i = 0; i < 120 && !predicate(); ++i) await tick()
     assert(predicate(), message + ' ' + JSON.stringify({requests:requests.length,prices:prices.length,current:renderer.partitionGroups.current && {pending:Array.from(renderer.partitionGroups.current.pending), rows:Array.from(renderer.partitionGroups.current.rows,([id,row])=>[id,row.cells]),pool:Boolean(renderer.partitionGroups.current.pool)}, ledger:renderer.resourceLedger.stats()}))
@@ -103,7 +104,8 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
     await until(() => prices.length === 2 && !renderer.pendingSubmission && !renderer.renderRequested,
       'Resumed preparation did not restart')
     // Optional cached display commands may be reclaimed; old images and meshes may not.
-    const before = store.cache.bytes + renderer.geometry.bytes + renderer.current.indices.byteLength
+    const before = store.cache.bytes + renderer.geometry.bytes + renderer.current.indices.byteLength +
+      renderer.worldDisplay.snapshot().bytes
     // The resumable selector owns its immutable group metadata until actual
     // publication. Include that physical owner in BOTH one-byte-short and
     // affordable quotes; the production total and all image/UV prices stay fixed.

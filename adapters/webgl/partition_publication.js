@@ -13,6 +13,7 @@ class PartitionPublication {
 
   clear(keepHandoff = false) {
     this.meshes = new Map(); this.pending = new Map(); this.required = new Set()
+    this.groupRows = new Map(); this.states = new Map()
     if (!keepHandoff) this.handoff = new Set()
   }
 
@@ -28,36 +29,71 @@ class PartitionPublication {
   }
 
   prepare(draws) {
+    for(const step of this.prepareWork(draws)) { /* immediate caller */ }
+    return this.meshes
+  }
+
+  *prepareWork(draws) {
     this.clear(true)
     for (const draw of draws) {
+      yield
       const id = draw.geometryKey
       if (!this.meshes.has(id)) this.meshes.set(id, [])
       this.meshes.get(id).push(draw)
       if (draw.imageryClipCell && !draw.imageryDirectClip) this.required.add(id + ':' + key(draw.texture))
       const group = draw.imageryTarget ? this.groupFor(draw) : id
-      if (!this.pending.has(group)) this.pending.set(group, new Set())
+      if (!this.pending.has(group)) {
+        this.pending.set(group, new Set());this.groupRows.set(group,[])
+        this.states.set(group,{ready:false})
+      }
       this.pending.get(group).add(id)
+      this.groupRows.get(group).push(draw)
     }
-    this.advance()
+    yield* this.advanceWork()
     return this.meshes
+  }
+
+  adopt(publication) {
+    this.meshes=publication.meshes;this.pending=publication.pending;this.required=publication.required
+    this.groupRows=publication.groupRows;this.states=publication.states
   }
 
   ready(group) { return !this.pending.has(group) }
 
   advance() {
+    const work=this.advanceWork();let result
+    do {result=work.next()}while(!result.done)
+    return result.value
+  }
+
+  *advanceWork() {
     if (!this.pending.size) return false
     const ready = new Set()
     for (const [id, draws] of this.meshes) {
+      yield
       const geometry = this.geometry(id)
       // Replacing any world group needs the complete mesh UV footprint.
-      if (geometry && draws.every(draw =>
-        (!draw.imageryClipCell || draw.imageryDirectClip || geometry.partitions.has(key(draw.texture))) &&
-        (!draw.imageryTarget || this.imageReady(key(draw.imageryTarget))))) ready.add(id)
+      if(!geometry)continue
+      let complete=true
+      for(const draw of draws) {
+        yield
+        if(draw.imageryClipCell&&!draw.imageryDirectClip&&!geometry.partitions.has(draw.imageryIndexCell||key(draw.texture)))
+          {complete=false;break}
+      }
+      if(complete)ready.add(id)
     }
     let changed = false
-    for (const [group, meshes] of this.pending) if (Array.from(meshes).every(id => ready.has(id))) {
-      this.pending.delete(group)
-      changed = true
+    for (const [group, meshes] of this.pending) {
+      yield
+      let complete=true
+      for(const id of meshes){yield;if(!ready.has(id)){complete=false;break}}
+      // UV remains atomic per mesh. Images belong to their own world group:
+      // an unrelated future image cannot block an already funded coarsening.
+      if(complete)for(const draw of this.groupRows.get(group)) {
+        yield
+        if(draw.imageryTarget&&!this.imageReady(key(draw.imageryTarget))){complete=false;break}
+      }
+      if(complete){this.pending.delete(group);this.states.get(group).ready=true;changed=true}
     }
     return changed
   }

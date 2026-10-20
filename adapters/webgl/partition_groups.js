@@ -160,11 +160,19 @@ class PartitionGroups {
       else return 'waiting'
     }
     if (this.refused.get(name) === this.admissionKey()) return 'blocked'
-    if (!r.current || r.meshOutputPlan || r.partitionActive || r.partitionUploads.length ||
-        r.displaySurface && r.displaySurface.current !== r.current) return 'waiting'
+    if (!r.current || r.meshOutputPlan || r.partitionActive || r.partitionUploads.length) return 'waiting'
+    // The last submitted terrain may still contain independent old groups.
+    // Only this image group's immutable inputs must exist; waiting for the
+    // whole new surface can wait on the very images/UVs being admitted here.
     // Missing inputs are a data dependency, not a failed capacity quote. Wait
     // without starting/refunding metadata; GPU commits already wake admission.
     if (!this.inputsReady(children)) return 'waiting'
+    // Images cannot outrun their complete target-display metadata. The world
+    // topology is funded before promising image/UV continuation to the group.
+    if(r.mode==='texture'&&r.worldDisplay) {
+      const state=r.worldDisplay.targetState()
+      if(state!=='ready')return state
+    }
     const group = this.current = {rows: new Map(), required: new Set(), pending: new Map(), images: [],
       releases: [], generation: r.partitionGeneration, demand: false, task: null, probeStamp: this.admissionKey(),
       future: new Map(children), futureName: name, source: store.generation, reserve,
@@ -282,10 +290,12 @@ class PartitionGroups {
     for (const group of this.prepared.values()) {
       if (!this.valid(group)) { this.release(group); continue }
       if (!Array.from(group.future.keys()).every(id => r.textures.gpuReady(id))) continue
-      if (!Array.from(group.rows).every(([id, row]) => {
-        const draws = r.partitionPublication.meshes.get(id)
-        return !draws || row.geometry.partitionDraws === draws
-      })) continue
+      // A persistent or coarsening cut can submit the same immutable terrain
+      // while its full successor still needs other UVs. Actual submitted
+      // ownership acknowledges these production loans, not successor-array
+      // identity. Resident assets and submitted blend endpoints keep their
+      // independent owners/protection after this ticket is consumed.
+      if (!Array.from(group.rows.values()).every(row => r.worldDisplay.submitted(row.geometry))) continue
       group.published = true
       this.release(group)
     }
