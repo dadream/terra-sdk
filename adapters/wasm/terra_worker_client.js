@@ -298,7 +298,7 @@ class TerrainWorkerClient {
   imageryReferencePayloadBytes() { return this.nativeImageryReferenceBytes || 0 }
 
   imageryInputPayloadBytes() { return this.nativeImageryInputBytes || 0 }
-  async reclaimMeasurementModels(needed) {
+  async reclaimMeasurementInputs(needed) {
     const before=this.imageryInputPayloadBytes()
     for(let round=0;round<128&&!this.destroyed;++round) {
       const value=await this.send({type:'trim-native-measurements',needed:Math.max(1,needed-(before-this.imageryInputPayloadBytes()))})
@@ -440,7 +440,8 @@ class TerrainWorkerClient {
       common.invariant(!this.imageryInputBudget || !this.imageryInputBudget.credits.size,
         'Imagery input ledger cannot change during production')
       const next = new NativePayloadBudget(ledger, 'imagery-input-native', this.imageryInputPayloadBytes(),{
-        revision:()=>this.nativeRevision,trim:needed=>this.reclaimMeasurementModels(needed),
+        revision:()=>[this.nativeRevision,this.imageryReferenceRevision,this.measurementReceiver.sequence].join(':'),
+        trim:needed=>this.reclaimMeasurementInputs(needed),
         failed:error=>{if(!this.destroyed&&this.options.onError)this.options.onError(error)}
       })
       if (this.imageryInputBudget) this.imageryInputBudget.close()

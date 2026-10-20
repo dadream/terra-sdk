@@ -11,6 +11,7 @@ const {holdNativeSurface}=require('./borrowed_mesh')
 const {imageryWorkKind}=require('../../sdk/js/resources/imagery_input_workspace')
 const {runImageryGrants,finishImageryGrant}=require('./imagery_grants')
 const {capacityCheckpoint,capacityRefusalRevision}=require('../../sdk/js/resources/capacity_refusal')
+const {reclaimMeasurementInputs,measurementCacheRevision}=require('./completed_measurement_cache')
 
 // In-process Wasm execution, including Mini Program environments without
 // Worker/MessageChannel. Uses the same candidate transaction as the Worker.
@@ -31,12 +32,20 @@ class LocalTerrainExecution {
     }
     this.preparation = new ImageryPreparation({abi, manifest, quotedCredit:true,
       holdSurface:surface=>holdNativeSurface(abi,surface),beforeWork:yieldWork,yieldWork})
+    this.unregisterMeasurementReclaimer=frames.ledger.reclamation.register({
+      revision:()=>measurementCacheRevision(this.preparation,this.measurementDelivery),
+      reclaim:needed=>this.destroyed?0:this.reclaimMeasurementInputs(needed).released
+    })
     this.tasks = new Set()
     this.cancelRevision = 0
     this.destroyed = false
   }
 
   observeView() { this.preparation.observeView(this.view()) }
+
+  reclaimMeasurementInputs(needed) {
+    return reclaimMeasurementInputs(this.preparation,this.measurementDelivery,needed)
+  }
 
   preparedModel(planId, resourceId) {
     const surface = this.prepared && this.prepared.surface
@@ -230,6 +239,7 @@ class LocalTerrainExecution {
     const cleanup=new Cleanup()
     this.destroyed = true
     ++this.cancelRevision
+    cleanup.run(()=>this.unregisterMeasurementReclaimer())
     cleanup.run(()=>this.turn.close())
     cleanup.run(()=>this.measurementDelivery.close())
     const tasks=Array.from(this.tasks),prepared=this.prepared

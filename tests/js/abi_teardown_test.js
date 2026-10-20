@@ -176,12 +176,13 @@ async function main() {
   {
     const events=[],local=Object.create(LocalTerrainExecution.prototype)
     Object.assign(local,{cancelRevision:0,turn:{close(){events.push('turn')}},
+      unregisterMeasurementReclaimer(){events.push('reclaimer')},
       measurementDelivery:{close(){events.push('mirror')}},
       tasks:new Set([{cancel(){events.push('task');throw source}},{cancel(){events.push('peer')}}]),
       preparation:{closeMeasurements(){events.push('measurements')}},
       prepared:{release(){events.push('prepared')}}})
     assert.throws(()=>local.destroy(),error=>error===source)
-    assert.deepStrictEqual(events,['turn','mirror','task','peer','measurements','prepared'])
+    assert.deepStrictEqual(events,['reclaimer','turn','mirror','task','peer','measurements','prepared'])
     assert(!local.prepared&&!local.tasks.size)
   }
 

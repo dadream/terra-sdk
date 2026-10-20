@@ -57,6 +57,7 @@ function bridge(maximumBytes=0) {
 }
 
 module.exports=async function verifyMeasurementDelivery() {
+  await require('./completed_measurement_cache_contract')()
   const source=[measurement(1,600),measurement(2,1)],ids=[1,2],b=bridge()
   try {
     b.host.enqueue({id:10},{measurements:source},true,ids)

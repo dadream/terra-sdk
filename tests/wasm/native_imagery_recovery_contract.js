@@ -9,7 +9,7 @@ const createOwner=require('./support/terrain_owner')
 // Constant joint budget for actual native, host, images, UV and display work.
 // Exercise the Direct/Worker continuation counterexample, not a proof of
 // the global minimum or of every indivisible mountainous replacement group.
-async function verify(bytes,worker) {
+async function verify(bytes,worker,observe) {
   const abi=await createOwner(bytes,worker),gl=new FakeGl(),canvas=new FakeCanvas(gl),loaded=new Set()
   const records=['planar_root_record.bin','planar_root_detail_record.bin'].map(name=>
     fs.readFileSync(path.join(__dirname,'../../testdata/miniprogram/golden',name)))
@@ -56,6 +56,7 @@ async function verify(bytes,worker) {
           assert(gl.calls.some(call=>call.name==='drawElements'),'Native continuation never reached drawing')
           transitions.push({level,ms:Date.now()-start,meshes:shown.draws.length,
             pixelError:quality.resolvedMaxPixelError,bytes:runtime.resourceLedger.bytes})
+          if(observe)await observe({runtime,abi,worker,index:transitions.length})
           completed=true;break
         }
         await turn()

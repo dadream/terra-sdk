@@ -16,6 +16,7 @@ class ImageryPresentation {
     this.active = 0
     this.cutRevision=(this.cutRevision||0)+1
     this.coarseningRevision=(this.coarseningRevision||0)+1
+    this.settledCoarseningRevision=this.coarseningRevision
     this.setGoals([])
   }
 
@@ -167,6 +168,10 @@ class ImageryPresentation {
     })
     if(changed)++this.cutRevision
     if(coarsened)++this.coarseningRevision
+    // Intermediate submitted fades still need their child footprints. Queue
+    // optional layout compaction once this batch has no remaining endpoints;
+    // image goals and capacity handoffs have independent invalidation paths.
+    if(!this.active)this.settledCoarseningRevision=this.coarseningRevision
     return this.active
   }
 }

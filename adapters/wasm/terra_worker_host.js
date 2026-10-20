@@ -15,6 +15,7 @@ const { WorkerTurn } = require('./worker_turn')
 const {createPreparedPartitionBatch} = require('./prepared_partitions')
 const {residentPartitionPlan} = require('./resident_partition_plan')
 const {Cleanup} = require('../../sdk/js/runtime/cleanup')
+const {reclaimMeasurementInputs}=require('./completed_measurement_cache')
 
 function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-partition-plan', 'partition-group-plan'].includes(type) }
 
@@ -115,7 +116,7 @@ class TerrainWorkerHost extends ImageryPreparation {
     }
     if(message.type==='trim-native-measurements') {
       common.invariant(Number.isSafeInteger(message.needed)&&message.needed>0,'Native model trim requires a byte deficit')
-      return this.measurementProduction.trim(message.needed)
+      return reclaimMeasurementInputs(this,this.measurementDelivery,message.needed)
     }
     if (message.type === 'trim-heights') {
       common.invariant(Number.isSafeInteger(message.needed) && message.needed > 0,
@@ -437,6 +438,7 @@ function install(scope, options) {
       else if(!message.rebase)host.clearPlanning()
     },fatal
   })
+  host.measurementDelivery=deliveries
   const respond = async message => {
     const previousCandidate = host.frames.candidate
     const measurementReset = message.type === 'destroy' || message.type === 'call' && message.method === 'loadManifest'

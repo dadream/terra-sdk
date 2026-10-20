@@ -97,7 +97,7 @@ class WorldDisplayPlan {
       r.presentationBridges.map(key).join('|')].join(':')
   }
   signature(record) {
-    return this.demandSignature(record)+':'+(this.renderer.presentation.coarseningRevision||0)
+    return this.demandSignature(record)+':'+this.renderer.presentation.settledCoarseningRevision
   }
   demandPrepared(record) {
     // A completed fade can compact an already complete UV layout. Until that
