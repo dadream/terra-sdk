@@ -107,6 +107,26 @@ module.exports=async function verifyMeasurementDelivery() {
     assert.strictEqual(r.quotes[1].sequence,r.quotes[2].sequence)
   }finally{if(pressure)pressure.release();display.clear();r.close()}
 
+  // A passive retained mesh is part of the next packet's keep set even when
+  // this response has no entry for it. Hold a real cache-reclamation notice
+  // behind the already issued grant to reproduce opposite-direction traffic.
+  const retained=bridge(3*176),pair=[measurement(1,1),measurement(2,1)]
+  let competing
+  try {
+    retained.host.enqueue({id:1},{measurements:pair},false,ids)
+    const first=await retained.finish();releaseMeasurements(first.values)
+    retained.host.enqueue({id:2},{measurements:[pair[0]]},false,ids)
+    await retained.host.tick();await flush();retained.control()
+    competing=retained.ledger.reserve('concurrent-production',2*176)
+    // Do not deliver the forget before the older packet. A correct grant pins
+    // every claimed reference, so pressure cannot evict the passive row here.
+    await retained.host.tick()
+    assert(retained.receiver.regions.has(2),'An issued measurement quote lost its retained-only payload')
+    assert.strictEqual(competing,null,'A publication left part of its keep set reclaimable')
+    assert.deepStrictEqual(retained.quotes[1].references.map(value=>value.id).sort(),[1,2])
+    assert.strictEqual(retained.receiver.sequence,2)
+  }finally{if(competing)competing.release();retained.close()}
+
   const refused=bridge(175)
   try {
     refused.host.enqueue({id:1},{measurements:[measurement(1,1)]},false,[1])

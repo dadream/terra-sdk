@@ -1,33 +1,10 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const {Worker} = require('worker_threads')
-const {TerraAbi, TerraPlanarRuntime} = require('../../adapters/wasm/terra_globe_runtime')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
-const loader = require('../../adapters/wasm/terra_wasm')
+const {TerraPlanarRuntime} = require('../../adapters/wasm/terra_globe_runtime')
+const createOwner = require('./support/terrain_owner')
 const {fnv1a64} = require('../../sdk/js/core/terra_globe_common')
 const {FakeCanvas, FakeGl} = require('../js/support/webgl_fixture')
-
-async function createOwner(bytes, worker) {
-  if (!worker) return new TerraAbi(await loader.instantiateTerraWasmBytes(bytes))
-  const host = path.resolve(__dirname, '../../adapters/wasm/terra_worker_host')
-  let client
-  const thread = new Worker(`
-    const {parentPort, MessageChannel} = require('worker_threads')
-    const scope = {MessageChannel, postMessage: (value, transfer) => parentPort.postMessage(value, transfer)}
-    require(${JSON.stringify(host)}).install(scope)
-    parentPort.on('message', value => scope.onmessage({data:value}))
-  `, {eval: true})
-  const adapter = {postMessage: (value, transfer) => thread.postMessage(value, transfer),
-    terminate: () => thread.terminate()}
-  thread.on('message', value => adapter.onmessage({data:value}))
-  thread.on('error', error => adapter.onerror(error))
-  try {
-    client = await TerrainWorkerClient.create({workerFactory: () => adapter,
-      wasmBytes: Uint8Array.from(bytes).buffer})
-    return client
-  } catch (error) { await thread.terminate(); throw error }
-}
 
 async function verify(bytes, worker) {
   const abi = await createOwner(bytes, worker), gl = new FakeGl(), canvas = new FakeCanvas(gl)

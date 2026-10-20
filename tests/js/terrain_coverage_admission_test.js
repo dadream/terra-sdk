@@ -6,16 +6,18 @@ const installGeometry = require('./reference/geometry_payload')
 const costBatch = require('./reference/mesh_cost_batch')
 
 module.exports = async function verifyTerrainCoverage(Renderer, canvas) {
-  for (const unavailable of [null, 'image', 'upload', 'source', 'coverage', 'unsubmitted']) {
-    const ledger = new ResourceLedger(4096)
+  for (const unavailable of [null, 'matrix', 'image', 'upload', 'source', 'coverage', 'unsubmitted', 'pause']) {
+    const ledger = new ResourceLedger(16384)
     const r = new Renderer(canvas, {resourceLedger:ledger, urlForTile:()=>'',
+      textureDescriptor:{matrix_level_offset:unavailable==='matrix'?1:0},
       geometryCacheBytes:2048, partitionCacheBytes:2048,
       meshPartitionWorkspaceBytes:()=>0,
       createMeshPartitionPlanTask(id, rows, onRows) {
         return costBatch(rows,onRows,({cells})=>cells.map(cell=>({key:cell.key,bytes:6})))
       }})
-    const root={level:0,matrix:0,row:0,column:0}, leaf=child(root,1,0,0)
-    const old={resourceId:1,textureResourceId:4294967297,texture:root,vertexCount:3}
+    const root={level:0,matrix:unavailable==='matrix'?1:0,row:0,column:0}, leaf=child(root,1,0,0)
+    const old={resourceId:1,textureResourceId:4294967297,texture:{...root,matrix:0},vertexCount:3,
+      firstVertex:0,firstIndex:0,indexCount:3,origin:[0,0,0]}
     const fresh={...old,resourceId:2,textureResourceId:4294967298}
     const packet={draws:[fresh],frame:{coverageComplete:unavailable!=='coverage'},nativePlan:{id:2}}
     let outputs
@@ -29,11 +31,19 @@ module.exports = async function verifyTerrainCoverage(Renderer, canvas) {
         {texture:unavailable==='upload'?null:{},width:1,height:1},4)
       r.presentation.cells.set(key(leaf),{cell:leaf,a:root,b:leaf})
       const plan=r.prepareMeshOutputs(packet)
+      let repeatedQuotes=0
+      const planBatch=r.geometry.planBatch.bind(r.geometry)
+      r.geometry.planBatch=(...args)=>{if(plan.worldTask)++repeatedQuotes;return planBatch(...args)}
       outputs=await plan.admit(packet,60)
       assert(outputs && outputs.valid())
+      assert(repeatedQuotes<=1,'Funded world rows repeatedly repriced the complete geometry cut')
+      assert(plan.preparedWorld&&plan.preparedWorld.result.cuts.size===1,
+        'Actual terrain publication omitted its paid display successor')
+      assert.strictEqual(ledger.stats().owners['display-cut'].resident,plan.attempt.worldCutBytes)
       if(unavailable==='source')++r.textures.generation
+      if(unavailable==='pause')r.setPaused(true)
       const bytes=ledger.bytes
-      assert.strictEqual(outputs.hasResidentCoverage(),unavailable===null,
+      assert.strictEqual(outputs.hasResidentCoverage(),unavailable===null||unavailable==='matrix',
         'Resident coverage requires complete geometry, submitted display and live uploaded images: '+unavailable)
       assert.strictEqual(ledger.bytes,bytes,'Coverage proof allocated unpriced image payload')
       if(!unavailable) {

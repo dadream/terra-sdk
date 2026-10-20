@@ -1,6 +1,7 @@
 const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
 const costBatch = require('./reference/mesh_cost_batch')
+const allocationQuote = require('./reference/mesh_allocation_quote')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
@@ -219,7 +220,7 @@ async function verifyEarlyRefusal(Renderer, canvas) {
       })
       r.displaySurface = {current: {draws: before}, renderDraws: []}
       r.presentation.cells.set(key(leaf), {cell: leaf, a: leaf, b: leaf})
-      const plan = r.prepareMeshOutputs(packet), retained = r.geometry.get('mesh:4')
+      const plan = allocationQuote(r.prepareMeshOutputs(packet)), retained = r.geometry.get('mesh:4')
       for (const d of plan.draws([before[1]])) {
         const cell = r.partitionCell(d), allocation = ledger.reserve('partition-gpu', 6)
         allocation.mark('resident')

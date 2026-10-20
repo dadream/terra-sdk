@@ -7,6 +7,8 @@ const installGeometry = require('./reference/geometry_payload')
 // One complete replacement: old geometry/image64 + producing host/native60 +
 // four already-funded images16 + new geometry60 + complete UV48 =248 bytes.
 // Pending images are real cache reservations, not a guessed future allowance.
+// This is the image/UV allocation contract, without a native display frame.
+// Actual display-cut costs and receipts are tested with real Wasm/Worker cuts.
 module.exports = async function verifyCandidateImages(Renderer, canvas) {
   for (const action of ['complete', 'missing', 'queued', 'short', 'lost', 'replaced', 'resize', 'pause', 'source', 'late-lost', 'late-short']) {
     const ledger = new ResourceLedger(action === 'short' ? 247 : 248)
@@ -54,7 +56,7 @@ module.exports = async function verifyCandidateImages(Renderer, canvas) {
       }), 1)
       producer = ledger.reserve('fixture-native-and-host', 60)
       assert(producer)
-      const packet = {draws: [next], frame: {sequence: 2, coverageComplete: true},
+      const packet = {draws: [next],
         nativePlan: {id: 2}, imageryPlan: {draws: targets, quality: {cameraCurrent: true}}}
       pending = r.admitCandidate(packet)
       await Promise.race([started, pending.then(() => assert.fail('UV preparation did not suspend'))])
@@ -118,7 +120,7 @@ module.exports = async function verifyCandidateImages(Renderer, canvas) {
             assert.throws(() => outputs.acceptImageryDemand(), error => error.status === 9 && error.candidateAdmissionRejected,
               'Late destination loss was treated as an engine error instead of a refused exchange')
             const current = r.current, display = r.displaySurface, plan = r.meshOutputPlan
-            assert.throws(() => r.setMeshFrame(packet.frame, packet.draws, new Map(), new Uint16Array(1),
+            assert.throws(() => r.setMeshFrame({sequence:2,coverageComplete:true}, packet.draws, new Map(), new Uint16Array(1),
               {}, packet.imageryPlan, [], {outputs}), error => error.status === 9 && error.candidateAdmissionRejected)
             assert.strictEqual(r.current, current, 'Refused exchange changed renderer metadata')
             assert.strictEqual(r.displaySurface, display, 'Refused exchange changed the submitted cover')

@@ -18,7 +18,7 @@ class MeasurementSender {
   }
   begin(measurements,retainedIds) {
     invariant(!this.active&&this.nextId<Number.MAX_SAFE_INTEGER,'Measurement publication is already active')
-    const keep=new Set(retainedIds),next=new Map(),ids=new Set(),sources=[],references=[]
+    const keep=new Set(retainedIds),next=new Map(),ids=new Set(),sources=[]
     this.regions.forEach((entry,id)=>{if(keep.has(id))next.set(id,entry)})
     const sequence=this.sequence+1
     let bytes=0
@@ -30,7 +30,7 @@ class MeasurementSender {
       delete entry.regions
       invariant((Array.isArray(value.regions)||value.regions instanceof NativeMeasurementRows)&&value.regions.length<=1048576,'Invalid producer measurement rows')
       if(previous&&previous.value===value.regions) {
-        entry.regionRevision=previous.revision;references.push({id,revision:previous.revision});next.set(id,previous)
+        entry.regionRevision=previous.revision;next.set(id,previous)
       }else {
         const count=value.regions.length,slot=count?sources.length:-1
         entry.regionRevision=sequence;entry.regions=[slot,count]
@@ -39,6 +39,12 @@ class MeasurementSender {
       }
       return entry
     })
+    // keep also contains passive history omitted from this response's entries.
+    // Those rows are just as necessary to receive the packet as explicit
+    // deltas. Pin the complete quoted reference set until the transfer receipt;
+    // a forget travelling the other way must not invalidate an issued grant.
+    const references=Array.from(next,([id,entry])=>({id,revision:entry.revision}))
+      .filter(entry=>entry.revision<sequence)
     invariant(measurements.length<=65536&&bytes<=1048576*REGION_BYTES,'Measurement publication exceeds supported shape')
     const work=new MeasurementPublication(this,this.nextId++,sequence,next,entries,sources,references,bytes)
     this.active=work

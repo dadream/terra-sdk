@@ -5,6 +5,7 @@ const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
 const costBatch = require('./reference/mesh_cost_batch')
+const allocationQuote = require('./reference/mesh_allocation_quote')
 
 module.exports = async function verifyProductionGroups(Renderer, canvas) {
   // Every complete target fits memory. Byte and object windows independently
@@ -39,7 +40,7 @@ module.exports = async function verifyProductionGroups(Renderer, canvas) {
       })
       r.displaySurface={current:{draws:before},renderDraws:[]}
       r.presentation.cells.set(key(leaf),{cell:leaf,a:leaf,b:leaf})
-      frames.prepareOutputs=packet=>r.prepareMeshOutputs(packet)
+      frames.prepareOutputs=packet=>allocationQuote(r.prepareMeshOutputs(packet))
       result=await frames.admitProduction(packet,
         value=>value.draws.filter(d=>d.resourceId>10).length*60,
         (n,acquire)=>frames.reserveNativeWork('mesh-transfer',n,acquire),

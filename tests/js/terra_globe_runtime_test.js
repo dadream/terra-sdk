@@ -1096,7 +1096,7 @@ async function testHandoffPlanLifetime() {
       renderer.prepareMeshOutputs = packet => {
         const plan = new MeshOutputPlan(renderer, packet, draw => `mesh:${draw.resourceId}`)
         renderer.meshOutputPlan = plan; plans.push(plan)
-        return plan
+        return require('./reference/mesh_allocation_quote')(plan)
       }
       const destroy = renderer.destroy.bind(renderer)
       renderer.destroy = () => { renderer.geometry.clear(); images.clear(); destroy() }

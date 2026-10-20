@@ -6,6 +6,10 @@ const {UploadBudget} = require('./gl_allocation')
 const {meshPartitionSource} = require('./mesh_partition_source')
 const {intersectsCell} = require('../../sdk/js/terrain/terra_surface_plan')
 const {geometryRequests} = require('./geometry_cache')
+const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
+const {Cleanup} = require('../../sdk/js/runtime/cleanup')
+const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
+const {terrainSourceDraws} = require('./world_display_inputs')
 
 // A terrain publication inherits a fixed display footprint. A candidate can
 // also fund its planned imagery destinations; unused UV credit survives the
@@ -76,7 +80,7 @@ class MeshOutputPlan {
     // receipt to publish geometry without a whole-view precision forecast.
     const images = new Set()
     this.states.forEach(state => {images.add(key(state.a)); images.add(key(state.b))})
-    this.draws(packet.draws).forEach(draw => images.add(key(draw.imageryTarget)))
+    this.handoverFootprint.forEach(draw => images.add(key(draw.imageryTarget)))
     r.textures.coverageTiles.forEach(tile => images.add(key(tile)))
     for (const draw of packet.draws) if (draw.flags & 1) images.add(key(r.rootImageryDraw(draw).texture))
     return this.attempt.residentCoverage = images.size > 0 && Array.from(images).every(id =>
@@ -196,7 +200,23 @@ class MeshOutputPlan {
       batches: 0, progressSlices: 0, production: this.production, state: 'checking'}
     ++stats.attempts
     this.capacityShortfallBytes = 0
-    const footprint = this.draws(packet.draws).concat(packet.imageryPlan
+    this.releasePreparedWorld()
+    const sourceDraws=terrainSourceDraws({draws:packet.draws.map(draw=>Object.assign({},draw,
+      {geometryKey:this.geometryKey(draw)}))},r.options.textureDescriptor)
+    const handoverFootprint=this.draws(sourceDraws)
+    if(packet.frame)for(const row of handoverFootprint) {
+      let state
+      for(let tile=row.texture;tile&&!state;tile=parentTextureTile(tile))state=this.states.get(key(tile))
+      // Publication can outlive its camera. Its first coverage receipt keeps
+      // the already owned fine endpoint; ordinary imagery can independently
+      // coarsen it after handoff with the live camera's error proof.
+      if(state) {
+        const fine=state.a.level>state.b.level?state.a:state.b
+        if(row.imageryTarget.level<fine.level)row.imageryTarget=fine
+      }
+    }
+    this.handoverFootprint=handoverFootprint
+    const footprint = handoverFootprint.concat(packet.imageryPlan
       ? packet.imageryPlan.draws.map(draw => Object.assign({}, draw, {geometryKey:this.geometryKey(draw)})) : [])
     current.inheritedMeshes = new Set(footprint.filter(draw => this.inherited.has(draw.geometryKey)).map(draw => draw.geometryKey)).size
     current.directCoverageCells = footprint.filter(draw => draw.imageryDirectClip).length
@@ -214,7 +234,7 @@ class MeshOutputPlan {
       const hold = r.geometry.retain(id)
       if (hold) this.preparationHolds.push(hold)
     }
-    let scratchBytes = 0
+    let scratchBytes = 0,worldWorkBytes=0,worldJob
     const unpriced = () => Array.from(rows, ([id, row]) => ({geometryKey: id, draw: row.draw,
       cells: row.cells.filter(cell => !this.rows.get(id).prices.has(cell.key))})).filter(row => row.cells.length)
     for (const [id, row] of rows) {
@@ -243,7 +263,7 @@ class MeshOutputPlan {
       // Pricing and materialization are sequential stages of the same work.
       // Fund their maximum, not their sum. Unknown UV costs are a lower bound;
       // completed prices grow the owned envelope before more pricing proceeds.
-      const needed = Math.max(plan.bytes, scratchBytes)
+      const needed = Math.max(plan.bytes, scratchBytes, worldWorkBytes)
       current.requiredBytes = needed
       const growth = Math.max(0, needed - workspace.bytes)
       if (growth) {
@@ -344,6 +364,51 @@ class MeshOutputPlan {
         invariant(stopped || cursor === batch.length, 'Incomplete prepared UV batch')
       }
       current.state = 'priced'
+      if(packet.frame&&handoverFootprint.length) {
+        // Price and prepare the mandatory display successor BEFORE native,
+        // host and GPU materialization. Its transient work shares the same
+        // stage peak; resident cuts remain charged through the real receipt.
+        worldJob={sourceDraws,releases:[],used:0,outputs:new Set(),camera:r.cameraVersion}
+        const account=bytes=>{
+          worldJob.used+=bytes;worldWorkBytes=worldJob.used
+          current.worldWorkPeakBytes=Math.max(current.worldWorkPeakBytes||0,worldWorkBytes)
+          if(worldWorkBytes<=workspace.availableBytes)return
+          if(!fundKnown())throw Object.assign(new Error('Mesh display successor is not funded'),{status:9})
+          // The complete producer envelope can already fund this numerical
+          // stage. Reprice only when that owned space is exhausted, rather
+          // than scanning the entire geometry/UV cut for every copied row.
+          // Batch additional work using immediately free bytes only; tight
+          // budgets still admit the exact minimum without extra eviction.
+          const free=r.resourceLedger.maximumBytes
+            ?Math.max(0,r.resourceLedger.maximumBytes-r.resourceLedger.bytes):65536
+          const growth=Math.min(65536,free)
+          if(growth) {
+            const credit=r.resourceLedger.reserve(workspace.owner,growth)
+            if(credit)workspace.accept(credit)
+          }
+        }
+        worldJob.takeCredit=bytes=>{
+          const lease=workspace.fund(0,funding=>r.resourceLedger.reserve('display-cut',bytes,[],[],funding))
+          invariant(lease,'Mesh display payload was not funded')
+          worldWorkBytes=Math.max(0,worldJob.used-bytes)
+          return lease
+        }
+        account(1024+sourceDraws.length*96+handoverFootprint.length*384)
+        const presentation=new ImageryPresentation(r.presentation.duration)
+        presentation.cells=this.states
+        const task=this.worldTask=new CooperativeTask(r.worldDisplay.buildCuts(worldJob,
+          handoverFootprint,presentation,new Map(),account),1024)
+        try { worldJob.result=await task.run() }
+        catch(error) {if(error.status===9)return refuse();throw error}
+        finally {if(this.worldTask===task)this.worldTask=null}
+        if(!this.valid())return null
+        current.worldCutBytes=worldJob.residentBytes||0
+        worldJob.releases.splice(0).forEach(close=>close())
+        worldWorkBytes=0
+        if(!fundKnown())return refuse()
+        workspace.trim(current.requiredBytes)
+        this.preparedWorld=worldJob;worldJob=null
+      }
       // A successful quote must leave this continuation with all destinations
       // funded. Yielding a boolean here lets another producer spend the same
       // capacity before MeshFrames can acquire the complete replacement group.
@@ -353,7 +418,25 @@ class MeshOutputPlan {
       if (!pending) return null
       await pending
       return this.fund(packet, producerBytes)
-    } finally { this.releasePreparation() }
+    } finally {
+      if(worldJob)this.releaseWorldJob(worldJob)
+      if(current.state!=='admitted')this.releasePreparedWorld()
+      this.releasePreparation()
+    }
+  }
+
+  releaseWorldJob(job) {
+    if(job.installed)return
+    const cleanup=new Cleanup()
+    for(const cut of job.outputs||[])cleanup.run(()=>cut.ownership.retire())
+    for(const close of job.releases.splice(0))cleanup.run(close)
+    cleanup.finish()
+  }
+
+  releasePreparedWorld() {
+    if(this.worldTask){this.worldTask.cancel();this.worldTask=null}
+    if(this.preparedWorld)this.releaseWorldJob(this.preparedWorld)
+    this.preparedWorld=null
   }
 
   releasePreparation() {
@@ -447,6 +530,7 @@ class MeshOutputPlan {
     this.closed = true
     if (this.attempt && ['checking', 'pricing'].includes(this.attempt.state)) this.attempt.state = 'cancelled'
     if (this.task) this.task.cancel()
+    this.releasePreparedWorld()
     this.releasePreparation()
     const r = this.renderer
     if (this.pool) {

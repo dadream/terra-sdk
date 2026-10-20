@@ -2,6 +2,7 @@ const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const installGeometry = require('./reference/geometry_payload')
 const costBatch = require('./reference/mesh_cost_batch')
+const allocationQuote = require('./reference/mesh_allocation_quote')
 const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
 const {descendantTextureTile:child} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
@@ -69,7 +70,7 @@ module.exports = async function verifyStagePeak(Renderer, canvas) {
   const next={resourceId:2,textureResourceId:4294967298,texture:tile,vertexCount:3}
   const frames=new MeshFrames(ledger)
   frames.presented={frame:{coverageComplete:true},draws:[old]}
-  frames.prepareOutputs=packet=>r.prepareMeshOutputs(packet)
+  frames.prepareOutputs=packet=>allocationQuote(r.prepareMeshOutputs(packet))
   const packet={frame:{coverageComplete:true},draws:[next],
     nativePlan:{id:1,additionalBytes:0,residentBytes:0,reclaimableBytes:0,maximumBytes:10000},
     replacementPlan:atomicReplacementPlan([old],[next])}

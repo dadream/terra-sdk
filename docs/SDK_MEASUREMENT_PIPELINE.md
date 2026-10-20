@@ -646,3 +646,11 @@ Worker46保持，Wasm471448字节且SHA-256仍为
 `release-continuation.json`，不能将其描述为同一次完整发布driver从头退出0。
 本机18766更新及控制面清理分别记录于`deployment.json`、`cleanup.json`。
 本增量只关闭空候选的所有权缺陷，最低联合容量及其他P0–P4继续按原要求推进。
+
+## 生产前的显示后继
+
+后续增量把必要数值显示切面纳入`MeshOutputPlan`的生产前准备，并由普通世界
+构建方法计费、核验和接管。它使几何/UV的已付费足迹不再依赖另一次全量世界
+工作空间申请。具体成本、Direct/Worker竞争占用合同、旧版本反证和恒定2MiB
+仍未收敛的边界见[显示后继准入](SDK_MESH_DISPLAY_ADMISSION.md)。正式门控在
+`joint_world_successor_20261020/`，不把这个增量当作完整联合最低容量证明。

@@ -38,6 +38,17 @@ function copyRow(d) {
   row.imageryIndexCell=d.imageryIndexCell
   return row
 }
+function sameFootprint(left,right,presentation) {
+  return left.length===right.length&&left.every((a,i)=>{
+    const b=right[i]
+    return sourceKey(a)===sourceKey(b)&&key(a.texture)===key(b.texture)&&
+      key(a.imageryTarget||a.texture)===key(b.imageryTarget||b.texture)&&
+      a.imageryGroup===presentation.group(b.texture,b.imageryTarget||b.texture)&&
+      ['imageryCellScale','imageryCellOffsetX','imageryCellOffsetY','imageryClipCell',
+        'imageryDirectClip','imageryIndexCell','imageryHandover','imageryCapacityCoarsened']
+        .every(name=>a[name]===b[name])
+  })
+}
 function visible(r,draw) {
   if(r.terrainBoundImagery)return true
   const m=r.measureDraw(draw)
@@ -54,7 +65,7 @@ function visible(r,draw) {
 class WorldDisplayPlan {
   constructor(renderer) {
     this.renderer=renderer;this.records=[];this.entries=new Map();this.pending=new Set()
-    this.stats={builds:0,slices:0,completed:0,cancelled:0,refused:0,reused:0,sourceFallbacks:0}
+    this.stats={builds:0,slices:0,completed:0,cancelled:0,refused:0,reused:0,sourceFallbacks:0,prepaidInstalls:0}
     this.serial=0;this.publicationRevision=0;this.residentBytes=0
   }
   meshPlanFor(record) {
@@ -149,6 +160,20 @@ class WorldDisplayPlan {
       if(!record.aliases.size)this.releaseRecord(record)
       else record.draws=record.aliases.has(r.renderDraws)?r.renderDraws:record.aliases.values().next().value
     }
+    const plan=this.meshPlanFor(),prepared=plan&&plan.preparedWorld
+    if(prepared) {
+      const record=this.records.find(value=>value.aliases.has(r.renderDraws)&&
+        sameSources(value.sourceDraws,prepared.sourceDraws))
+      if(record) {
+        // This receipt funds coverage of the accepted immutable mesh cut. It
+        // does not certify a newer camera's precision or image demand.
+        prepared.record=record;prepared.stamp=this.signature(record);prepared.demandStamp=null
+        this.install(prepared,prepared.result)
+        record.handoffPlanId=plan.planId
+        ++this.stats.prepaidInstalls
+        plan.preparedWorld=null
+      }
+    }
     const sources=new Set()
     for(const draws of used)for(const draw of draws)sources.add(draw.geometryKey)
     for(const [id,entry]of this.entries)if(!r.geometryPinnedKeys.has(id)||!sources.has(id))this.releaseEntry(id,entry)
@@ -195,34 +220,55 @@ class WorldDisplayPlan {
     if(job.meshPlan)
       rows=yield* job.meshPlan.drawsWork(inputs,view,account)
     else rows=yield* imageryDrawWork(view,inputs,view.textures,presentation,handover,{world:true,reserve:account})
+    return yield* this.buildCuts(job,rows,presentation,handover,account)
+  }
+  *buildCuts(job,rows,presentation,handover,account) {
+    const r=this.renderer,sources=new Map(),incoming=new Map(),priors=new Map(),reused=new Map()
+    for(const draw of job.sourceDraws) {
+      yield
+      if(draw.flags&1)continue
+      const value=sourceKey(draw)
+      account(192+value.length*2)
+      if(!sources.has(draw.geometryKey))sources.set(draw.geometryKey,new Set())
+      sources.get(draw.geometryKey).add(value)
+    }
+    for(const draw of rows) {
+      yield;account(16)
+      if(!incoming.has(draw.geometryKey))incoming.set(draw.geometryKey,[])
+      incoming.get(draw.geometryKey).push(draw)
+    }
     const publication=new PartitionPublication(id=>r.geometry.get(id),id=>r.textures.gpuReady(id),d=>d.imageryGroup)
     const stored=[]
-    for(const draw of rows) {
-      yield;account(896)
-      const row=copyRow(draw)
-      row.imageryGroup=presentation.group(row.texture,row.imageryTarget||row.texture)
-      stored.push(row)
+    for(const [id,items]of incoming) {
+      yield;account(192)
+      const entry=this.entries.get(id),prior=entry&&entry.current,keys=sources.get(id)
+      if(prior) {
+        job.releases.push(prior.ownership.hold());priors.set(id,prior)
+        if(!handover.size&&!prior.pressure&&!prior.coarsening.length&&
+            prior.rows.every(row=>row.imageryPublicationState&&row.imageryPublicationState.ready)&&
+            prior.sources.size===keys.size&&Array.from(keys).every(value=>prior.sources.has(value))&&
+            sameFootprint(prior.rows,items,presentation))reused.set(id,prior)
+      }
+      if(reused.has(id))for(const row of prior.rows){yield;stored.push(row)}
+      else for(const draw of items) {
+        yield;account(896)
+        const row=copyRow(draw)
+        row.imageryGroup=presentation.group(row.texture,row.imageryTarget||row.texture)
+        stored.push(row)
+      }
     }
     yield* publication.prepareWork(stored)
     for(const draw of stored) {
       yield
       // A shared boolean has no references to other rows, meshes or assets.
       // Submitted numeric cuts can keep this readiness through producer retirement.
-      draw.imageryPublicationState=publication.states.get(draw.imageryGroup)
+      if(!reused.has(draw.geometryKey))draw.imageryPublicationState=publication.states.get(draw.imageryGroup)
     }
-    const sources=new Map()
-    for(const draw of job.sourceDraws) {
-      yield
-      if(draw.flags&1)continue
-      if(!sources.has(draw.geometryKey))sources.set(draw.geometryKey,new Set())
-      sources.get(draw.geometryKey).add(sourceKey(draw))
-    }
-    const priors=new Map(),coarseRows=[],coarseChanges=new Map()
+    const coarseRows=[],coarseChanges=new Map()
     for(const [id,items]of publication.meshes) {
       yield;account(192)
-      const entry=this.entries.get(id),prior=entry&&entry.current,keys=sources.get(id)
-      if(!prior)continue
-      job.releases.push(prior.ownership.hold());priors.set(id,prior)
+      const prior=priors.get(id),keys=sources.get(id)
+      if(!prior||reused.has(id))continue
       if(prior.sources.size!==keys.size||Array.from(keys).some(value=>!prior.sources.has(value)))continue
       const stage=yield* coarseningCutRows(prior.rows,items,sourceKey,
         (cell,target)=>presentation.group(cell,target),account)
@@ -242,11 +288,11 @@ class WorldDisplayPlan {
     for(const [id,items]of publication.meshes) {
       yield
       const prior=priors.get(id),ancestors=new Set()
-      if(prior)for(const d of prior.rows)for(let t=parentTextureTile(d.imageryTarget||d.texture);t;t=parentTextureTile(t)) {
+      if(prior&&!reused.has(id))for(const d of prior.rows)for(let t=parentTextureTile(d.imageryTarget||d.texture);t;t=parentTextureTile(t)) {
         yield;account(64);ancestors.add(key(t))
       }
       cuts.set(id,this.ownCut(job,id,items,sources.get(id),
-        items.filter(d=>ancestors.has(key(d.imageryTarget||d.texture))),handover,account))
+        items.filter(d=>ancestors.has(key(d.imageryTarget||d.texture))),handover,account,reused.get(id)))
     }
     if(coarsePublication)for(const [id,items]of coarsePublication.meshes) {
       yield
@@ -254,13 +300,20 @@ class WorldDisplayPlan {
     }
     return {cuts,coarseCuts,publication,coarsePublication,handover,rows:stored}
   }
-  ownCut(job,id,rows,sources,coarsening,handover,account) {
-    const bytes=512+rows.length*768+sources.size*256
-    if(job.credit.bytes<bytes)account(bytes-job.credit.bytes)
+  ownCut(job,id,rows,sources,coarsening,handover,account,reused) {
+    // A reused numerical payload has one physical owner. New publications pay
+    // their own lists/groups and borrow the original payload directly, avoiding
+    // an accumulating chain of previous publications.
+    const payload=reused&&(reused.payload||reused)
+    const bytes=512+rows.length*(payload?128:768)+sources.size*(payload?64:256)
+    if(job.used<bytes)account(bytes-job.used)
     const cut={id,rows,sources,camera:job.camera,coarsening,pressure:handover.size>0,version:++this.serial}
-    const lease=job.credit.split(bytes,'resident','display-cut')
+    const lease=job.takeCredit?job.takeCredit(bytes):job.credit.split(bytes,'resident','display-cut')
+    const close=payload&&payload.ownership.hold()
+    if(payload)cut.payload=payload
     this.residentBytes+=bytes
-    const owned=ownPayload(cut,lease,bytes,()=>{cut.rows=[];this.residentBytes-=bytes})
+    job.residentBytes=(job.residentBytes||0)+bytes
+    const owned=ownPayload(cut,lease,bytes,()=>{if(close)close();cut.rows=[];this.residentBytes-=bytes})
     job.used=Math.max(0,job.used-bytes);job.outputs.add(owned)
     return owned
   }
@@ -279,7 +332,11 @@ class WorldDisplayPlan {
     if(this.job&&(!this.valid(this.job.record)||this.job.meshPlan&&
         (!this.job.meshPlan.valid()||this.job.meshPlan!==this.meshPlanFor(this.job.record))))this.closeJob(true)
     if(!this.job) {
-      const needed=value=>this.valid(value)&&value.stamp!==this.signature(value)
+      const needed=value=>{
+        const handoff=this.meshPlanFor(value)
+        return this.valid(value)&&value.stamp!==this.signature(value)&&
+          !(handoff&&value.handoffPlanId===handoff.planId)
+      }
       const record=this.records.find(value=>value.aliases.has(r.renderDraws)&&needed(value))||this.records.find(needed)
       if(record)this.start(record)
     }
