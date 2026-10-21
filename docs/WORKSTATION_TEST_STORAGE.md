@@ -1,5 +1,11 @@
 # Workstation test output storage
 
+Current status on2026-10-21: migration and old-copy cleanup are complete.
+The authoritative data volume and workspace bind are mounted and readable.
+The old `viewer_verify_output.before-migration-20261017/` no longer exists.
+Recovery and final cleanup evidence is described at the end of this document;
+the earlier blocked states below are historical.
+
 On 2026-10-17 the active worktree's test outputs were copied to
 `/mnt/1t/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output`.
 The existing `viewer_verify_output/` workspace path is a persistent bind mount
@@ -41,7 +47,7 @@ Evidence is under
 It includes the original metadata, empty checksum difference log, configuration
 backups, cutover script and a checkpoint of uncommitted SDK work.
 
-## Old-copy cleanup still pending
+## Old-copy cleanup before the approved restart
 
 The old directory was renamed to
 `viewer_verify_output.before-migration-20261017/` before mounting the destination.
@@ -53,7 +59,7 @@ The cleanup owner (host PID2096372 at that time) was in uninterruptible sleep
 inside `unlinkat -> ext4_evict_inode -> folio_wait_bit_common`. Kernel logs also
 showed a `kswapd0` exception in `free_buffer_head` at09:29. This is an observed
 host kernel problem; the destination verification and service checks passed.
-Cleanup has not completed and must not be reported as complete.
+At that checkpoint cleanup had not completed. Final completion is recorded below.
 
 Do not launch a competing deletion while the original owner remains active.
 Rebooting the workstation requires the user's explicit approval because it
@@ -116,3 +122,38 @@ administrator recovery, first verify both mounts, readable evidence, and matchin
 device/inode for the two output paths. Compare the source checkpoint, inspect
 the exact frozen-source test receipts, and resume only the missing acceptance
 steps. The SDK repair still requires its own commit and verified local deployment.
+
+## Recovery and final cleanup on2026-10-21
+
+The user explicitly authorized workstation reboot. After the restart the boot
+ID changed, the original blocked cleanup/mount processes were gone, and a new
+NTFS daemon served the original fstab configuration. The authoritative path and
+workspace bind both identified device2049/inode57251. The44 pending repair files
+matched their pre-reboot SHA-256 checkpoint.
+
+After verifying the destination and excluding nested mounts or symlinks, only
+`viewer_verify_output.before-migration-20261017/` was deleted. Its3,558 remaining
+files contained2,998,765,423 logical bytes. The directory is absent; observed
+system-disk available space increased from30,682,370,048 to33,691,615,232 bytes.
+The authoritative source-state marker remained byte-identical, and both output
+paths still identified the same directory. The verified destination was not
+replaced with the partial old copy.
+
+Host read/write and one `--network none --rm` Docker bind probe passed. The
+container was removed. Five bounded static GETs on18766 matched the manual-site
+files and frozen pending-repair assets, with `Cache-Control: no-store`; all HTTP
+clients closed. No browser or upstream data request was needed. The enabled
+manual service remains running after reboot;49 was not deployed to.
+
+The service automatically rebuilds from the active worktree at startup, so it
+now serves the pending index repair too. This proves local file availability,
+not final SDK release acceptance: the repair is still uncommitted and its real
+Tianditu33-stage rerun was interrupted after eight completed stages. The
+installed Mini Program package retry did finish and close normally. Inspect
+these separate receipts before resuming SDK acceptance.
+
+Evidence: `viewer_verify_output/workstation_storage_cleanup_20261021/` contains
+`before.json`, `deletion.json`, `docker-probe.json`, `local-service.json`, and
+`completion.json`. Migration is complete. This cleanup/documentation change
+does not change deployable SDK code; SDK compilation and a new application
+deployment are not applicable. The existing local service was verified as above.
