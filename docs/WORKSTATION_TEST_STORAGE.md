@@ -74,3 +74,45 @@ This is a workstation storage/configuration change. SDK compilation gates are
 not applicable to the storage documentation. The affected local service was
 restarted and verified as described above; subsequent SDK code changes retain
 their ordinary build, release, commit and local deployment requirements.
+
+## Data-volume failure on 2026-10-21
+
+At08:11:59 the kernel reported an exception in `free_buffer_head` and recorded
+`mount.ntfs-3g[737] exited with irqs disabled`. Both the authoritative data-volume
+path and the workspace bind then returned `Transport endpoint is not connected`.
+The presence of a mount entry did not prove that the volume was usable.
+
+The final `resident_indices_20261021/` evidence could no longer be read. The
+resident-index repair remains uncommitted and undeployed; do not infer final
+acceptance from earlier baseline/release passes or the existence of report files.
+The18766 service process remained running, but its static files depend on this
+volume, so that process state is not proof of a usable Web application.
+
+A read-only process inspection found other projects with working directories
+on the disconnected volume, but no open data-volume files. Those processes were
+not terminated. A normal unmount of the workspace bind returned busy. The two
+dead FUSE connections were subsequently detached without changing `/etc/fstab`
+or deleting data. One mount attempt using the original fstab entry then timed
+out. Its helper, PID1871751, remained in stateD in
+`blkdev_read_iter -> vfs_read -> pread64`; termination was requested, but exit
+was not proven. Do not start another concurrent mount or filesystem repair.
+
+At this checkpoint neither `/mnt/1t` nor the workspace bind is mounted. Do not
+run output-producing tests, rebuild/restart the manual service, or create output
+under the bare workspace directory. The original fstab entries remain the
+intended configuration for recovery. The old migration-cleanup process2096372
+and its partial old-copy directory were not touched.
+
+The44 pending repair source/test files were copied and verified by SHA-256 on
+the source filesystem under
+`workspace_old/workstation_recovery_20261021/`. Its `checkpoint.json`,
+`pending-repair.patch`, `files/`, and recovery-process record preserve the
+uncommitted work and the failed mount attempt independently of the data disk.
+This directory is a source/recovery checkpoint, not replacement test storage.
+
+Workstation reboot approval was requested because other applications would be
+interrupted; no reboot has been performed. After an owner-approved restart or
+administrator recovery, first verify both mounts, readable evidence, and matching
+device/inode for the two output paths. Compare the source checkpoint, inspect
+the exact frozen-source test receipts, and resume only the missing acceptance
+steps. The SDK repair still requires its own commit and verified local deployment.
