@@ -46,8 +46,10 @@ function route(input, name, heightMeters) {
 
 function argumentsFor(input, backend) {
   validate(input)
-  return [backend,input.radiusMeters,input.patchDimension,input.heightScale,input.viewport.width,
+  const args=[backend,input.radiusMeters,input.patchDimension,input.heightScale,input.viewport.width,
     input.viewport.height,input.verticalFovRadians,input.terrainPixelError,input.benchmarkMeshBytes||0].map(String)
+  if(input.benchmarkImagery)args.push('imagery-demand')
+  return args
 }
 function commandFor(pose) {
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(pose.id)) throw new Error('Invalid pose identity')

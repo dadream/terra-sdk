@@ -4,8 +4,101 @@
 
 状态：实施中。2026-10-22已实现Native地形核心入口、共享case、固定输入、生产配额
 检查及显式桌面目标集合驱动；俯视33阶段集合对齐，斜视两处包围体输入差异待关闭。
-影像、Wasm/Worker等部分仍待完成。当前诊断
+Native影像目标需求对照已完成首组33+10阶段；真实可用性、Wasm/Worker等部分仍待完成。当前诊断
 入口优先从无渲染核心调度开始；真实Web保留为最终集成验收。
+
+### Native影像目标需求对照（2026-10-22）
+
+已在同一标准目录增加`headless_scheduling/imagery.hpp/.cpp/.js`与
+`analyze_imagery.js`。入口仍为`scripts/benchmark_headless_scheduling.js`，
+显式传入`--imagery demand`。默认纯地形入口不变。本增量不修改SDK生产调度器、
+桌面原始库、资源预算或人工服务，运行时索引修复仍独立保留。
+
+桌面直接使用原`grid_texture_quadtree`、`texture_refiner_grid_diamond_graph`及
+`extract_cut()`，保留原有堆、周期粗化、缓存和32个解码配额。八根由合法256×256
+CPU图像fixture提供，初始化与拷贝成本单列。SDK直接使用实际
+`surface_source → surface_model_work → surface_measurement_work → imagery_controller`，
+32次拓扑变化、256次优先级更新；每条路径一个持久控制器，发现地形输入时不测影像。
+这仍是固定地形检查点上的目标需求驱动，不是连续相机事件或异步下载执行器。
+
+共同观察器从各自真实Float32地形位置读取几何；桌面位置相对公共原点转换，UV由
+确定的CBDAM锚点采样。共享视锥裁剪、背面剔除、tight投影与实际
+`imagery_region_error()`。它仅核验精度和覆盖，不选择节点、不替代桌面纹理策略。
+逐区域裁剪面积检查无覆盖缺口，叶节点检查无祖先重叠，桌面全域叶分区面积为8根；
+SDK观察误差与原控制器输出相互核对。此误差是保守投影界，不等于肉眼画质或
+逐像素真实误差；未做深度遮挡证明。
+
+图源使用仓库现有天地图描述：外部2×1根、256像素、最高本地源层级17，
+对应内部4×2根、最高16；WMTS matrix=内部level+2。C++实际`bind_node()`生成的
+资源键逐个与JS实际`ImageryAdapter`核对。当前采用名义level+1绑定，未启用生产
+低误差根节点的合并图片优化。可用性明确为离线all-available假设，**不是天地图
+最高层级在线可用性的证明**。65536纹理、262144绘制及512MiB是测需求的工具保护，
+不是修改后的生产配额；达到这些保护应失败，不得标成精度收敛。
+
+完整数据在`viewer_verify_output/imagery_target_20261022/final/`：
+
+| 路径/实现 | 阶段 | 最大可见名义图片数 | 基础RGBA需求峰值 | 满足1.25px阶段 |
+| --- | ---: | ---: | ---: | ---: |
+| 俯视/SDK | 33 | 50 | 12.5MiB | 32 |
+| 俯视/桌面 | 33 | 341 | 85.25MiB | 32 |
+| 斜视/SDK | 10 | 218 | 54.5MiB | 5 |
+| 斜视/桌面 | 10 | 460 | 115MiB | 4 |
+
+这些数量不能直接当作两套生产客户端的效率比较：地形基准保持相同有效几何误差，
+未启用桌面`terrain_model`按纹理宽度/patch维度调整地形阈值的联合策略；图片数量
+也未包含GPU驻留、解码、mipmap、覆盖根、在途任务及交接重叠的完整成本。
+
+已得到四个可复查结论：
+
+1. **SDK目标集合可重复。** 俯视16组、斜视4组重复视点的内部纹理集合均一致；
+   所有测量区域均有覆盖。桌面俯视14组、斜视2组不同；回到全球时桌面可见纹理
+   87→216，SDK为19→19。桌面粗化条件是priority<0，priority=0会保留已细化后代，
+   因而稳态不等于唯一最小集合。不能为了数量一致改桌面算法或否定SDK目标树。
+2. **源上限与策略差异已区分。** 最细俯视两端最大误差均约1.396px，10张内部
+   level16图片达到上限；最细尺度5个斜视阶段也都源受限。L12/76.3°时SDK约
+   1.24982px，桌面约18.49134px，桌面最大值来自内部`1/0/6`的保守投影界，
+   此时没有源上限问题。L16/76.3°时SDK约2.22970px（8张上限图片），桌面约
+   18.67090px，同时存在源上限和地形跟随策略差异。不能将18.67全部归于源上限，
+   也不能据此宣称桌面渲染有肉眼缺陷。
+3. **纹理树选择不是唯一成本。** 单次诊断中SDK全量模型/投影准备峰值约
+   548ms（俯视）、1414ms（斜视）；纹理树选择总CPU峰值约9.54ms、40.95ms，
+   update_step单次峰值约0.655ms、0.485ms。准备阶段每个检查点重建实际模型，
+   因此这些数字不能当作生产每帧耗时或两端速度比。应优先核验实际运行时模型
+   复用、投影失效范围、取消和旧新输入持有；不是先放宽误差、增加线程或扩大批次。
+   `maximumScheduleCallCpuMs`目前只统计update_step/extract_cut调用，begin计入
+   scheduleCpuMs但不在该最大值中；全链路最长不可抢占调用仍待第二层测量。
+4. **联合容量仍未关闭。** L16/76.3°时SDK目标网格约24.68MiB、可见基础RGBA
+   54.5MiB、planner当前占用约34.04MiB，准备工作区历史峰值约1.00MiB。这些数不能
+   简单相加作为生产峰值：消费者、借用/所有权及旧新状态不同。既有16MiB地形
+   硬限不足仍成立；48MiB textureCacheBytes为偏好缓存值，不能据218张图片就断言
+   生产影像硬容量不足。168MiB总额应由实际联合生命周期回放判定。
+
+两条路径退出2是已采得精度限制/集合差异，不是驱动失败。分析器重新检查源码、
+二进制、地形记录、影像快照哈希与具体误差/源键，不只读取成功标记；
+`fullBenchmarkComplete=false`、`sdkProductAccepted=false`保持。输入身份为：
+
+- source SHA256：`0fdee8b263d7a65ef70cc744f2f7253494702d16cdf66b9de17d14d0ec0d0467`
+- binary SHA256：`614060d3bb80e5514a15eba2009d7a225be75d79e88b2df42e7938d9d8dcb2ae`
+- 地形数据：既有`taian-terrain-v2`，网络请求0，两个原生进程均已退出。
+
+提交前完整baseline的21项检查通过、编译警告0。原生合同覆盖真实调度器、裁剪覆盖、
+源键映射、桌面中性候选保留，并拒绝伪造的精度、源限制和覆盖结果。完整构建后
+重新验证冻结源码及二进制一致。临时`:93`显示容器及套接字已关闭；人工18766服务
+保持运行。门控回执见上层`engineering-gates.json`。本次仅改基准与文档，部署不适用。
+
+```bash
+node scripts/benchmark_headless_scheduling.js --desktop-mode target --imagery demand \
+  --output viewer_verify_output/<new>/nadir
+node scripts/benchmark_headless_scheduling.js --desktop-mode target --imagery demand \
+  --case taian-oblique-fixed-v1 --output viewer_verify_output/<new>/oblique
+node tests/benchmarks/headless_scheduling/analyze_imagery.js viewer_verify_output/<new>
+```
+
+下一阶段按以下顺序关闭问题：补齐斜视高度包围体契约；使用真实Wasm/Direct/Worker
+执行器记录相同路径的模型复用、投影重算和取消；同次记录地形/影像/临时/交接联合
+峰值并修正已证明不足的子配额；最后做真实天地图图片可用性与Web视觉/连续交互
+验收。源受限视点要验证达到可行精度和调度停车，不能伪造为达到1.25px，也不能
+重复请求不存在的更高层。正式性能比较仍需固定工作量、预热与交错重复。
 
 ### 分层与真实性边界
 

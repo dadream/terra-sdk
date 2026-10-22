@@ -7,6 +7,7 @@ const {compare,roundtrip}=require('../tests/benchmarks/headless_scheduling/compa
 const {Records,digest,datasetIdentity}=require('../tests/benchmarks/headless_scheduling/records')
 const {deriveFrameBudget,terrainResourceBudget}=require('../sdk/js/core/terra_globe_common')
 const {createResourcePolicy}=require('../sdk/js/resources/resource_policy')
+const imagery=require('../tests/benchmarks/headless_scheduling/imagery')
 const root=path.resolve(__dirname,'..')
 const assert=(value,message)=>{if(!value)throw new Error(message)}
 
@@ -102,6 +103,10 @@ async function main(argv=process.argv.slice(2)) {
   --terrain-capacity demand | production  Default demand measures the cut without
       production mesh admission. Production requires SDK fixed mode and applies
       the actual current SDK mesh quota after discovery; capacity-limited stops.
+  --imagery demand               Also run original desktop texture tree and SDK
+      projection/planner after each measured terrain cut; fixed inputs required.
+      Offline all-available nominal Tianditu grid, no image downloads or GPU.
+      This measures target demand, not production admission or source availability.
   --records <records.json>        Verified supplemental captured terrain records.
   --upstream <origin>             Explicit bounded acquisition of missing terrain records.
   --binary <path>                 Default workspace_old/build/cmake/tests/benchmarks/headless_scheduling/terra_benchmark_terrain.
@@ -129,7 +134,7 @@ routes, targets met and exact terrain/roundtrip sets; 2 means collected differen
 or diagnostic-only; 1 means driver/data failure. No browser or service is started.`)
     return
   }
-  const options={},allowed=new Set(['output','case','case-file','backend','desktop-mode','resource-mode','terrain-capacity','records','upstream','binary'])
+  const options={},allowed=new Set(['output','case','case-file','backend','desktop-mode','resource-mode','terrain-capacity','imagery','records','upstream','binary'])
   for(let i=0;i<argv.length;i+=2) {
     assert(argv[i].startsWith('--')&&allowed.has(argv[i].slice(2))&&argv[i+1], 'Invalid benchmark option')
     const key=argv[i].slice(2);assert(!(key in options),'Duplicate benchmark option');options[key]=argv[i+1]
@@ -157,6 +162,10 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
   assert(['demand','production'].includes(capacityProfile),'Invalid terrain capacity profile')
   assert(capacityProfile==='demand'||backend==='sdk'&&resourceMode==='fixed',
     'Production capacity profile requires SDK fixed inputs')
+  if(options.imagery)assert(options.imagery==='demand'&&resourceMode==='fixed'&&capacityProfile==='demand',
+    'Imagery demand requires fixed terrain inputs and demand capacity')
+  config.benchmarkImagery=Boolean(options.imagery)
+  const imageryProfile=config.benchmarkImagery?imagery.profile(config):null
   const frameBudget=deriveFrameBudget({width:config.viewport.width,height:config.viewport.height,
     devicePixelRatio:config.viewport.devicePixelRatio},{maxTextureSize:2048},
     {terrainPixelError:config.terrainPixelError,verticalFovRadians:config.verticalFovRadians})
@@ -180,7 +189,9 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
   fs.writeFileSync(path.join(output,'source-state.json'),JSON.stringify(frozen,null,2))
   fs.copyFileSync(caseFile,path.join(output,'case-input.json'))
   const report={schema:'terra.headless-scheduling.v1',status:'running',case:name,configuration:config,
-    implementedScope:'Terrain core only; imagery/controller, executor and visualization layers are not covered',
+    implementedScope:imageryProfile?'Terrain and imagery native target demand; executor/visualization not covered':
+      'Terrain core only; imagery/controller, executor and visualization layers are not covered',
+    imageryProfile,imageryComparisons:[],imageryRoundtrips:{},
     acquisition:Boolean(options.upstream),sourceSha256:frozen.sourceSha256,binarySha256:frozen.binarySha256,binaryPath:binary,
     sdkResourceMode:resourceMode,desktopResourceMode:'Original synchronous fixture discovery; no scheduler-state override; original no-texture accessors consume every changed cut',
     desktopMode,desktopTimingEligible:desktopMode==='runtime',
@@ -255,6 +266,15 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
           fs.writeFileSync(path.join(output,file),bytes)
           event.terrainObservation={file,sha256:digest(bytes)}
         }
+        if(event.imagery) {
+          imagery.validate(event.imagery,config)
+          const file=path.join('terrain-inputs',selected+'-'+phase+'-'+index+'-imagery.json')
+          const bytes=Buffer.from(JSON.stringify(event.imagery))
+          fs.writeFileSync(path.join(output,file),bytes)
+          event.imageryObservation={file,sha256:digest(bytes)}
+        }
+        if(config.benchmarkImagery&&phase==='measurement'&&event.status==='ready')
+          assert(event.imagery,'Measured stage omitted imagery')
         if(event.meshPayload)event.terrainCapacity={configuredBytes:terrainBudget.meshBudgetBytes,
           fitsSelection:event.meshPayload.selectionBytes<=terrainBudget.meshBudgetBytes,
           shortfallBytes:Math.max(0,event.meshPayload.selectionBytes-terrainBudget.meshBudgetBytes),
@@ -266,6 +286,8 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
       report.cores[selected]={...result,rows:progress,discoveryRows:discovery,frozenInputReceipt:receipt,
         status:result.complete?'complete':'stopped'}
       report.roundtrips[selected]=roundtrip(progress,poses)
+      if(config.benchmarkImagery&&result.complete)report.imageryRoundtrips[selected]=
+        roundtrip(progress.map(row=>({...row.imagery,id:row.id})),poses)
       if(fixed&&result.complete) {
         const inputs=new Set(progress.map(row=>row.resourceInput?.sha256))
         assert(inputs.size===1&&!inputs.has(undefined),'Fixed SDK resource inputs changed within the measured route')
@@ -283,6 +305,10 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
     const first=report.cores.desktop,second=report.cores.sdk
     if(first&&second)for(let i=0;i<Math.min(first.rows.length,second.rows.length);++i)
       report.comparisons.push(compare(first.rows[i],second.rows[i]))
+    if(config.benchmarkImagery&&first&&second)
+      for(let i=0;i<Math.min(first.rows.length,second.rows.length);++i)
+        if(first.rows[i].imagery&&second.rows[i].imagery)report.imageryComparisons.push({
+          id:first.rows[i].id,...imagery.compare(first.rows[i].imagery,second.rows[i].imagery)})
     report.completeBoth=Boolean(first?.complete&&second?.complete)
     report.selectedBackendTargetsMet=Object.values(report.cores).every(core=>core.complete&&
       core.rows.length===poses.length&&core.rows.every(row=>row.status==='ready'&&row.targetMet))
@@ -290,6 +316,11 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
     report.sameBackendSets=report.completeBoth&&report.comparisons.every(row=>row.sameSets)
     report.sameRoundtripSets=Object.values(report.cores).every(core=>core.complete)?
       Object.values(report.roundtrips).every(rows=>rows.every(row=>row.sameSets)):null
+    report.allImageryTargetsMet=config.benchmarkImagery?report.completeBoth&&
+      report.imageryComparisons.length===poses.length&&report.imageryComparisons.every(row=>row.bothTargetsMet):null
+    report.sameImageryRoundtripSets=config.benchmarkImagery?
+      Object.values(report.cores).every(core=>core.complete)&&
+      Object.values(report.imageryRoundtrips).every(rows=>rows.every(row=>row.sameSets)):null
     if(name==='taian-oblique-fixed-v1') {
       report.reliefQualification=Object.fromEntries(Object.entries(report.cores).map(([key,value])=>[key,
         value.complete?value.rows.some((row,index)=>poses[index].tiltDegrees>0&&row.terrainRelief.inFrustumVertices>0&&
@@ -297,7 +328,8 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
       assert(!Object.values(report.reliefQualification).includes(false),'Oblique case does not show the required DEM relief')
     }
     report.status='complete'
-    process.exitCode=report.allTargetsMet&&report.sameBackendSets&&report.sameRoundtripSets?0:2
+    process.exitCode=report.allTargetsMet&&report.sameBackendSets&&report.sameRoundtripSets&&
+      (!config.benchmarkImagery||report.allImageryTargetsMet&&report.sameImageryRoundtripSets)?0:2
   } catch(error) {
     report.status=lifetime.signal.aborted?'cancelled':'failed';report.error=error.message
     if(error.nativeStderr)report.nativeStderr=error.nativeStderr

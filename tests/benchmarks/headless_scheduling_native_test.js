@@ -65,3 +65,35 @@ for(const row of target.cores.desktop.rows) {
   }
 }
 console.log('Headless native cores: original desktop/SDK sets, persistent repeat, DEM inspection and process cleanup passed; '+directory)
+const imageryOutput=path.join(directory,'imagery')
+const imageryRun=spawnSync(process.execPath,[path.join(root,'scripts/benchmark_headless_scheduling.js'),
+  '--case','global-coarsening-contract','--desktop-mode','target','--imagery','demand','--output',imageryOutput],
+  {cwd:root,encoding:'utf8',timeout:30000})
+assert.strictEqual(imageryRun.status,2,imageryRun.stderr+'\n'+imageryRun.stdout)
+const images=JSON.parse(fs.readFileSync(path.join(imageryOutput,'report.json')))
+assert(images.allTargetsMet&&images.allImageryTargetsMet&&images.inputsUnchanged)
+assert.strictEqual(images.network.requests,0)
+assert.deepStrictEqual(images.cleanup,report.cleanup)
+assert(images.imageryRoundtrips.sdk.every(row=>row.sameSets))
+assert(images.imageryRoundtrips.desktop.some(row=>!row.sameSets),
+  'Original desktop neutral-priority retention was silently canonicalized')
+const {validate:validateImage}=require('./headless_scheduling/imagery')
+for(const [name,core] of Object.entries(images.cores)) {
+  assert(core.nativeProcessClosed&&core.rows.length===3)
+  assert.strictEqual(core.rows[0].imagery.initializationFixtureCopies,name==='desktop'?8:0)
+  for(const row of core.rows) {
+    const value=row.imagery
+    validateImage(value,images.configuration)
+    assert(value.coverageRegions>0&&value.uncoveredUvArea<1e-8)
+    assert(value.preparationOperations>0&&value.scheduleCpuMs>=0)
+    assert(!value.sourceLimited&&value.levelLimitedTiles===0&&value.policyLimitedTiles===0)
+    assert.deepStrictEqual(value,JSON.parse(fs.readFileSync(path.join(imageryOutput,row.imageryObservation.file))))
+  }
+}
+const value=images.cores.sdk.rows[0].imagery
+assert.throws(()=>validateImage({...value,targetMet:false},images.configuration))
+assert.throws(()=>validateImage({...value,physicalKeys:[]},images.configuration))
+assert.throws(()=>validateImage({...value,uncoveredUvArea:1},images.configuration))
+assert.throws(()=>validateImage({...value,sourceLimited:true},images.configuration))
+assert(images.cores.desktop.rows.at(-1).imagery.neutralCoarsenCandidates>0)
+console.log('Headless imagery: real persistent trees, clipped coverage, precision, TMS/WMTS binding and neutral desktop retention checked')

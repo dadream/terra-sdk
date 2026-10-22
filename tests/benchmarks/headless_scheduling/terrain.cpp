@@ -1,4 +1,5 @@
 #include "../support/terrain_replay.hpp"
+#include "imagery.hpp"
 
 #include <vic/cbdam/base/grid_diamond_graph_incore.hpp>
 #include <vic/cbdam/base/diamond_patch_accessor.hpp>
@@ -21,7 +22,17 @@ struct configuration {
   int width, height;
   float threshold;
   std::size_t mesh_limit = 0U;
+  bool imagery = false;
 };
+
+imagery_configuration imagery_config(const configuration& c) {
+  imagery_configuration result;
+  result.surface.dimension=c.dimension; result.surface.height_scale=c.scale;
+  result.surface.radius=c.radius; result.surface.cylindrical=true;
+  result.surface.bounds={{{-180.0,-90.0}},{{180.0,90.0}}};
+  result.width=c.width; result.height=c.height; result.pixels=c.pixels;
+  return result;
+}
 
 struct pose {
   std::string id;
@@ -68,6 +79,7 @@ struct observation {
   bool cached_update_return = false;
   std::string resource_input;
   std::string terrain_observation;
+  std::string imagery;
   std::vector<std::string> missing_inputs;
   std::vector<lod_patch> visible_patches;
   std::size_t unverified_level_leaves = 0U;
@@ -176,6 +188,7 @@ void write_result(const char* backend, const pose& p, const configuration& c,
   std::cout << ",\"missingInputKeys\":"; write_array(cut.missing_inputs);
   std::cout << ",\"resourceInput\":" << (cut.resource_input.empty() ? "null" : cut.resource_input);
   std::cout << ",\"terrainObservation\":" << (cut.terrain_observation.empty() ? "null" : cut.terrain_observation);
+  std::cout << ",\"imagery\":" << (cut.imagery.empty() ? "null" : cut.imagery);
   if (!cut.visible_patches.empty()) write_mesh_payload(cut,c.dimension);
   std::cout << ",\"terrainRelief\":{\"inFrustumVertices\":" << cut.in_frustum_vertices
       << ",\"minimumMeters\":";
@@ -270,6 +283,7 @@ class sdk_driver {
   data_source data_;
   terra::frame::lod_resource_state frozen_resources_;
   bool frozen_ = false;
+  std::unique_ptr<imagery_driver> imagery_;
  public:
   explicit sdk_driver(const configuration& c) : config_(c) {
     model_.configure(c.radius, c.dimension, 40U, 65536U);
@@ -281,6 +295,7 @@ class sdk_driver {
     frozen_ = true;
     model_.clear();
     model_.configure(config_.radius, config_.dimension, 40U, 65536U);
+    if (config_.imagery) imagery_.reset(new imagery_driver(imagery_config(config_)));
     std::cout << "{\"type\":\"frozen\",\"heightRanges\":" << frozen_resources_.height_ranges.size()
         << ",\"details\":" << frozen_resources_.available_details.size() << '}' << std::endl;
   }
@@ -321,8 +336,25 @@ class sdk_driver {
         stable = current.all == previous ? stable + 1U : 0U;
         previous = current.all;
         if (stable >= 2U) {
-          const auto detailed = observe_sdk(cut, data_, &camera, config_.radius);
-          write_result("sdk-native", p, config_, camera, detailed, m, elapsed(start), "ready");
+          auto detailed = observe_sdk(cut, data_, &camera, config_.radius);
+          const auto terrain_wall=elapsed(start);
+          if (imagery_) {
+            std::vector<std::pair<lod_patch,std::uint8_t>> fragments;
+            for (const auto& patch : detailed.visible_patches)
+              for (std::uint8_t f=0U;f<2U;++f) if ((patch.fragment_mask&(1U<<f)) && valid_fragment(diamond(patch),f))
+                fragments.emplace_back(patch,f);
+            detailed.imagery=imagery_->run(camera,fragments.size(),[&](std::size_t i) {
+              const auto& item=fragments[i];
+              const auto found=data_.heights.find(identity(item.first));
+              require(found!=data_.heights.end(),"imagery terrain heights missing");
+              auto mesh=std::make_shared<terra::frame::patch_surface_mesh>();
+              require(terra::frame::make_cylindrical_patch_surface(item.first,item.second,
+                  found->second.samples.fragments[item.second],config_.scale,config_.radius,*mesh)==
+                  terra::frame::surface_mesh_status::ok,"imagery terrain mesh failed");
+              return mesh;
+            });
+          }
+          write_result("sdk-native", p, config_, camera, detailed, m, terrain_wall, "ready");
           return true;
         }
       } else stable = 0U;
@@ -445,6 +477,22 @@ class desktop_fetcher : public cbdam::cbdam_diamond_fetcher {
 
 class desktop_graph : public cbdam::grid_diamond_graph_incore {
  public:
+  std::shared_ptr<const terra::frame::patch_surface_mesh> surface(
+      const lod_patch& patch,std::uint8_t fragment,const configuration& c) const {
+    const auto found=diamond_at(patch.level,cbdam::grid_point_t(patch.id[0],patch.id[1],patch.id[2]));
+    require(found.first,"desktop imagery terrain missing");
+    const auto* data=found.second->second.reference_counted_patch_data(fragment);
+    require(data!=nullptr,"desktop imagery positions missing");
+    auto mesh=std::make_shared<terra::frame::patch_surface_mesh>();
+    require(terra::frame::describe_patch_surface(patch,fragment,c.dimension,true,c.radius,
+        imagery_config(c).surface.bounds,*mesh)==terra::frame::surface_mesh_status::ok,
+        "desktop imagery mesh metadata failed");
+    mesh->positions_xyz.resize(data->gl_points().size()*3U);
+    for (std::size_t i=0U;i<data->gl_points().size();++i) for (std::size_t a=0U;a<3U;++a)
+      mesh->positions_xyz[i*3U+a]=static_cast<float>(
+          data->diamond_center()[a]+data->gl_points()[i][a]-mesh->origin[a]);
+    return mesh;
+  }
   using logical_cut = std::vector<std::unique_ptr<cbdam::diamond_patch_accessor>>;
   logical_cut consume() const {
     logical_cut result;
@@ -608,12 +656,14 @@ class desktop_driver {
   desktop_graph graph_;
   desktop_graph::logical_cut consumed_;
   bool complete_target_;
+  std::unique_ptr<imagery_driver> imagery_;
  public:
   explicit desktop_driver(const configuration& c, bool complete_target) :
       config_(c), fetcher_(c), complete_target_(complete_target) {
     fetcher_.level_of = [this](const cbdam::grid_point_t& id) { return graph_.level(id); };
     graph_.open_fixture(fetcher_);
     consumed_ = graph_.consume();
+    if (c.imagery) imagery_.reset(new imagery_driver(imagery_config(c),&graph_));
   }
   bool run(const pose& p) {
     const auto camera = camera_at(config_, p);
@@ -668,8 +718,18 @@ class desktop_driver {
         m.cpu = std::max(0.0, m.cpu - m.data_cpu);
         const bool ready = quiet >= 20U && current.pending_refines == 0U && current.pending_coarsens == 0U &&
             current.unverified_level_leaves == 0U;
-        const auto detailed = graph_.observe(config_.threshold, &camera);
-        write_result(complete_target_ ? "desktop-native-target" : "desktop-native", p, config_, camera, detailed, m, elapsed(start),
+        auto detailed = graph_.observe(config_.threshold, &camera);
+        const auto terrain_wall=elapsed(start);
+        if (ready && imagery_) {
+          std::vector<std::pair<lod_patch,std::uint8_t>> fragments;
+          for (const auto& patch : detailed.visible_patches)
+            for (std::uint8_t f=0U;f<2U;++f) if ((patch.fragment_mask&(1U<<f)) && valid_fragment(diamond(patch),f))
+              fragments.emplace_back(patch,f);
+          detailed.imagery=imagery_->run(camera,fragments.size(),[&](std::size_t i) {
+            return graph_.surface(fragments[i].first,fragments[i].second,config_);
+          });
+        }
+        write_result(complete_target_ ? "desktop-native-target" : "desktop-native", p, config_, camera, detailed, m, terrain_wall,
                      ready ? "ready" : current.unverified_level_leaves ? "safety-level-limited" :
                        quiet >= 20U ? "stalled" : "timeout");
         return ready;
@@ -682,13 +742,14 @@ class desktop_driver {
 
 int main(int argc, char** argv) {
   try {
-    require(argc == 9 || argc == 10, "usage: terra_benchmark_terrain desktop|sdk radius patch_dim height_scale width height fov pixel_error [frozen_mesh_bytes]");
+    require(argc >= 9 && argc <= 11, "usage: terra_benchmark_terrain desktop|sdk radius patch_dim height_scale width height fov pixel_error [frozen_mesh_bytes [imagery-demand]]");
     const std::string backend = argv[1];
     configuration c;
     c.radius = std::stod(argv[2]); c.dimension = static_cast<std::uint32_t>(std::stoul(argv[3]));
     c.scale = std::stod(argv[4]); c.width = std::stoi(argv[5]); c.height = std::stoi(argv[6]);
     c.fov = std::stod(argv[7]); c.pixels = std::stod(argv[8]);
-    if (argc == 10) c.mesh_limit = static_cast<std::size_t>(std::stoull(argv[9]));
+    if (argc >= 10) c.mesh_limit = static_cast<std::size_t>(std::stoull(argv[9]));
+    if (argc == 11) { require(std::string(argv[10])=="imagery-demand","unknown imagery profile"); c.imagery=true; }
     require((backend == "desktop" || backend == "desktop-target" || backend == "sdk" || backend == "height" || backend == "camera") && std::isfinite(c.radius) && c.radius > 0.0 &&
         c.dimension >= 2U && c.dimension <= 128U && std::isfinite(c.scale) && c.scale > 0.0 &&
         c.width > 0 && c.height > 0 && std::isfinite(c.fov) && c.fov > 0.0 && c.fov < std::acos(-1.0) &&
