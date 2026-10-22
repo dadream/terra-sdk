@@ -83,6 +83,7 @@ if should_run "${RUN_MINIPROGRAM_SDK}"; then
 fi
 if should_run "${RUN_MINIPROGRAM_WASM}"; then
   run_step bash scripts/verify_miniprogram_wasm.sh
+  run_step node tests/benchmarks/wasm_execution_test.js
   if should_run "${RUN_MINIPROGRAM_SDK}"; then
     run_step node tests/benchmarks/imagery_reference_test.js
   fi
