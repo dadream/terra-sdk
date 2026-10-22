@@ -67,6 +67,7 @@ fi
 if should_run "${RUN_VERTICAL_SCALE_CONTRACT}"; then
   run_step node tests/benchmarks/vertical_scale_test.js
   run_step node tests/benchmarks/vertical_capacity_test.js
+  run_step node tests/benchmarks/headless_scheduling_test.js
 fi
 
 if should_run "${RUN_BUILD}"; then
@@ -78,6 +79,7 @@ fi
 if should_run "${RUN_MINIPROGRAM_SDK}"; then
   run_step bash scripts/verify_miniprogram_sdk.sh
   run_step node tests/benchmarks/terrain_reference_test.js
+  run_step node tests/benchmarks/headless_scheduling_native_test.js
 fi
 if should_run "${RUN_MINIPROGRAM_WASM}"; then
   run_step bash scripts/verify_miniprogram_wasm.sh

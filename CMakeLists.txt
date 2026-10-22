@@ -44,6 +44,9 @@ add_subdirectory(services/terrain)
 include(RatmanAppTargets)
 include(RatmanServiceTargets)
 include(RatmanSdkSmokeTests)
+if(BUILD_TESTING)
+    add_subdirectory(tests/benchmarks/headless_scheduling)
+endif()
 
 terra_sdk_record_artifact(sl
     "${CMAKE_STATIC_LIBRARY_PREFIX}sl${CMAKE_STATIC_LIBRARY_SUFFIX}"
@@ -65,6 +68,7 @@ foreach(_terra_sdk_smoke_target
         terra_sdk_core_tests
         terra_sdk_frame_tests
         terra_sdk_c_api_tests
+        terra_benchmark_terrain
         sl
         vic_base_math
         vic_base_xml

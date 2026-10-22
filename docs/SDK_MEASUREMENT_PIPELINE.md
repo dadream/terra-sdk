@@ -2,8 +2,9 @@
 
 ## 性能基准方案修订：独立调度与泰安case（2026-10-21）
 
-状态：实施方案，尚未构建或运行以下新benchmark。当前诊断入口优先从无渲染核心
-调度开始；真实Web保留为最终集成验收，不再作为每轮根因试验的默认入口。
+状态：实施中。2026-10-22已实现和运行Native地形核心入口、共享case、固定输入与
+生产地形配额检查；完整桌面连续参考、影像、Wasm/Worker等部分仍待完成。当前诊断
+入口优先从无渲染核心调度开始；真实Web保留为最终集成验收。
 
 ### 分层与真实性边界
 
@@ -78,6 +79,71 @@ Worker分别报告；实际CPU载荷、逻辑纹理估算、Wasm堆和GPU实测�
    再追浏览器执行、图片解码、GPU/呈现集成；不能直接断言是显卡问题。
 4. 最后只用必要的真实Web轨迹验证画面和完整生命周期。保留原提交前baseline与
    发布门控。首个非预期停滞应输出阻塞链结束，不自动放宽误差/容量或循环追加补丁。
+
+### Native地形首阶段落地与诊断（2026-10-22）
+
+代码位于`tests/benchmarks/headless_scheduling/`；入口为
+`scripts/benchmark_headless_scheduling.js`，CMake目标`terra_benchmark_terrain`。
+同一可执行文件的`desktop`和`sdk`模式使用各自原始核心，分别启动进程；共享相机
+数学和编码记录，不共享选择算法。桌面仅由fixture适配器初始化图和读取原始编码，
+仍使用原解码、包围体、堆、递归细化与周期性粗化。SDK高程回放与既有新建参考共用
+`tests/benchmarks/support/terrain_replay.hpp`，既有参考CLI行为保持。
+
+泰安case为`testdata/benchmarks/taian-scheduling-v1.json`。899份补充记录已封存于
+数据盘`viewer_verify_output/benchmark_fixtures/taian-terrain-v1/`；Git内的小型
+`taian-terrain-v1.json`固定其身份，dataset SHA256为
+`cecbcc296e1e089a5805d820e422e4f320cf820b89f6aaba873152e481db5fce`。
+默认离线，缺失记录失败；显式`--upstream`才进行有界采集。最高纹理尺度16在本阶段
+是采样标签，尚未作为完整天地图影像能力验收。地形目标高度248.363589m来自实际
+数据，查询要求10m水平间距，源实际支持约152.87m并返回no-data限制；不宣称10m
+高程精度。斜视眼点与视锥内顶点起伏也由实际DEM检查，不包含深度遮挡证明。
+
+SDK默认`fixed`模式先做一次有界数据发现，封存真实LOD资源可用集和高程范围，
+然后重建一个控制器，测量整条持续路径；测量期间输入不允许改变，缺少必要输入
+返回`input-incomplete`。`progressive`另行测量数据发现过程。每个SDK检查点保存
+资源输入文件及哈希，不能仅凭相机相同就声称输入相同。512MiB是此离线fixture
+回放的工具保护上限，不是SDK生产配置或容量证明。
+
+首组相同源码/二进制/数据的离线结果如下，后续复核以该目录的`diagnosis.json`和
+完整退出回执为准：
+
+| 项目 | 结果及边界 |
+| --- | --- |
+| SDK俯视 | 33阶段达到目标，16组往返集合一致；目标切面位置+唯一UV+持久根载荷峰值11540100字节，约11.01MiB |
+| SDK斜视 | 10阶段达到目标，固定输入下所有重复视点集合一致；同口径峰值25877280字节，约24.68MiB |
+| 生产地形配额 | 直接读取SDK现有策略得到16MiB；L12、76.3°目标切面需要20600580字节，约19.65MiB；施加实际配额后原核心返回`capacity-limited`，约1.55px，未达到1.25px |
+| 渐进数据发现 | L12两次45°可见fragment为411/412；对应一个节点的自身高程范围从735.0625..952.609375m变为645.328125..952.609375m。固定输入后两次均412，不能把这组差异直接归为静态调度队列不确定 |
+| 桌面驱动 | 全球重复视点集合与SDK严格一致；连续路径第二阶段仍有一个0优先级粗化候选，连续20次触发静止相机提前返回。参考未关闭，不能据此报告完整桌面比较或速度比 |
+
+位置/UV载荷为一份选中数组与持久根，公共索引条带另列8826字节；不包含CPU/GPU
+多份持有、临时工作区或旧新切面重叠。原生核心调用、数据CPU和回放墙钟分别报告；
+桌面更新内含原顶点/法线准备，SDK高程准备另列，不能直接对`coreCpuMs`做速度比。
+当前只有正确性/诊断采样，尚未进行两次预热、五次交错的正式性能比较。
+
+```bash
+node scripts/benchmark_headless_scheduling.js --backend sdk \
+  --output viewer_verify_output/taian-nadir-run
+node scripts/benchmark_headless_scheduling.js --backend sdk \
+  --case taian-oblique-fixed-v1 --output viewer_verify_output/taian-oblique-run
+node scripts/benchmark_headless_scheduling.js --backend sdk \
+  --case taian-oblique-fixed-v1 --terrain-capacity production \
+  --output viewer_verify_output/taian-capacity-run
+```
+
+单backend诊断和已采得的限制/差异均以退出码2表示，0只用于完整双端正确性比较；
+1表示采集/驱动失败。新目录必须位于既有挂载。`global-contract`与两个新增合同
+进入baseline；四份正式诊断可由Git内的`headless_scheduling/analyze.js`汇总。
+本阶段最终四份回放及`diagnosis.json`在
+`viewer_verify_output/headless_scheduling_20261022/accepted-native/`，工程门控在其上层
+`engineering-gates.json`。21项baseline命令已完成、编译警告0。初次GUI在`:0`缺少
+授权失败，保留原日志，使用禁用TCP的私有`:91`补跑剩余4项并通过；显示服务、套接字
+和测试容器已清理，未改登录显示授权。此为软件GL下的旧客户端回归，不是硬件性能
+验收。基准代码不属于部署组件，部署不适用；本机18766手工服务继续运行。
+
+下一步先完成影像树及物理资源键的目标容量测量、补齐桌面固定视点续作的驱动语义，
+再形成地形/影像/临时/交接的联合预算。16MiB限制已不能作为上述斜视场景的合理
+前提；168MiB总额是否足够仍未知，不据此扩大总额、放宽误差或调度常量。本轮
+生产运行逻辑保持，未完成的索引修复也不混入基准提交。完整P0–P4保持开放。
 
 ## 当前任务收敛复核（2026-10-21，重启与迁移收尾后）
 
