@@ -1,6 +1,7 @@
 #include "../support/terrain_replay.hpp"
 
 #include <vic/cbdam/base/grid_diamond_graph_incore.hpp>
+#include <vic/cbdam/base/diamond_patch_accessor.hpp>
 #include <terra/frame/height_session.hpp>
 
 #include <ctime>
@@ -66,6 +67,7 @@ struct observation {
   std::size_t in_frustum_vertices = 0U;
   bool cached_update_return = false;
   std::string resource_input;
+  std::string terrain_observation;
   std::vector<std::string> missing_inputs;
   std::vector<lod_patch> visible_patches;
   std::size_t unverified_level_leaves = 0U;
@@ -76,6 +78,10 @@ struct measurement {
   double cpu = 0.0, data_cpu = 0.0, maximum_call_cpu = 0.0, maximum_call_wall = 0.0;
   std::size_t steps = 0U, changes = 0U, priorities = 0U;
   std::size_t cached_update_returns = 0U;
+  std::size_t completion_coarsens = 0U, completion_calls = 0U;
+  double completion_cpu = 0.0;
+  double consumer_cpu = 0.0;
+  std::size_t logical_publications = 0U;
   bool priorities_observed = false;
 };
 
@@ -159,11 +165,17 @@ void write_result(const char* backend, const pose& p, const configuration& c,
       << ",\"decodedRecordBytes\":" << cut.decoded_record_bytes
       << ",\"geometryCacheEntries\":" << cut.cache_entries
       << ",\"cachedUpdateReturns\":" << m.cached_update_returns
+      << ",\"completionCoarsens\":" << m.completion_coarsens
+      << ",\"completionCalls\":" << m.completion_calls
+      << ",\"completionCpuMs\":" << m.completion_cpu
+      << ",\"logicalConsumerCpuMs\":" << m.consumer_cpu
+      << ",\"logicalPublications\":" << m.logical_publications
       << ",\"cachedUpdateReturnEligible\":" << (cut.cached_update_return ? "true" : "false")
       << ",\"pendingCoarsenKeys\":";
   write_array(cut.coarsen_candidates);
   std::cout << ",\"missingInputKeys\":"; write_array(cut.missing_inputs);
   std::cout << ",\"resourceInput\":" << (cut.resource_input.empty() ? "null" : cut.resource_input);
+  std::cout << ",\"terrainObservation\":" << (cut.terrain_observation.empty() ? "null" : cut.terrain_observation);
   if (!cut.visible_patches.empty()) write_mesh_payload(cut,c.dimension);
   std::cout << ",\"terrainRelief\":{\"inFrustumVertices\":" << cut.in_frustum_vertices
       << ",\"minimumMeters\":";
@@ -433,6 +445,22 @@ class desktop_fetcher : public cbdam::cbdam_diamond_fetcher {
 
 class desktop_graph : public cbdam::grid_diamond_graph_incore {
  public:
+  using logical_cut = std::vector<std::unique_ptr<cbdam::diamond_patch_accessor>>;
+  logical_cut consume() const {
+    logical_cut result;
+    // terrain_model::fill_data_cut's no-texture path: all leaf accessors,
+    // including invisible fragments, own their original reference-counted data.
+    // New accessors are acquired before the previous logical cut is released.
+    for (auto it = refinement_heap_.begin(); it != refinement_heap_.end(); ++it) {
+      const auto found = diamond_at(it->first.level(), it->second);
+      require(found.first, "desktop output references a missing diamond");
+      const auto& state = found.second->second;
+      for (std::size_t f = 0U; f < 2U; ++f) if (state.has_fragment(f))
+        result.emplace_back(new cbdam::diamond_patch_accessor(state, f, it->first.visible(),
+            nullptr, cbdam::grid_point_t(0,0,0), sl::linear_map_factory3d::identity()));
+    }
+    return result;
+  }
   // Fixture initialization mirrors open/read_roots without a repository or
   // network connection. Refinement, coarsening, codec and bounds are untouched.
   void open_fixture(desktop_fetcher& fetcher) {
@@ -458,8 +486,26 @@ class desktop_graph : public cbdam::grid_diamond_graph_incore {
   bool cached_return(float threshold, const projective_map_t& projection, const rigid_body_map_t& view) const {
     return camera_pv_ == projection * view && data_missing_fraction_ == 0.0 && threshold == previous_threshold_;
   }
+  // Target-set adapter only: finish candidates skipped by extract_cut's cached
+  // return. Use the original heap order and original public topology operation;
+  // never invalidate camera/threshold/data_missing_fraction to force an update.
+  // This is explicitly not the original runtime's continuation or its timing.
+  std::size_t complete_coarsening(float threshold) {
+    std::size_t count = 0U;
+    while (count < 32U && !coarsening_heap_.empty() &&
+           coarsening_heap_.top().first.priority() < threshold) {
+      const auto candidate = coarsening_heap_.top();
+      coarsen(candidate.first.level(), candidate.second);
+      ++count;
+    }
+    require(check_heap_consistency(), "desktop completion corrupted heaps");
+    return count;
+  }
   observation observe(float threshold, const terra::frame::camera_snapshot* camera = nullptr) const {
     observation result;
+    std::ostringstream state_json;
+    state_json << std::setprecision(17) << "{\"schema\":\"terra.desktop-leaf-observation.v1\",\"leaves\":[";
+    bool first_leaf = true;
     result.nodes = diamond_count();
     result.cached_update_return = data_missing_fraction_ == 0.0 && threshold == previous_threshold_;
     for (std::size_t l = 0U; l < level_count(); ++l) {
@@ -469,6 +515,31 @@ class desktop_graph : public cbdam::grid_diamond_graph_incore {
         const bool visible = is_visible(state.bounding_volume());
         if (visible) result.error = std::max(result.error, diamond_projected_error(state.bounding_volume()));
         const auto& id = it->first.id();
+        if (camera) {
+          double active_min = std::numeric_limits<double>::infinity(), active_max = -active_min;
+          double retained_min = active_min, retained_max = active_max;
+          unsigned mask = 0U;
+          for (std::size_t f = 0U; f < 2U; ++f) {
+            if (state.has_fragment(f)) mask |= 1U << f;
+            const auto* samples = state.reference_counted_patch_data(f);
+            if (!samples) continue;
+            for (auto h : samples->values()) {
+              const double meters = h * height_scale_factor();
+              retained_min = std::min(retained_min, meters); retained_max = std::max(retained_max, meters);
+              if (state.has_fragment(f)) {
+                active_min = std::min(active_min, meters); active_max = std::max(active_max, meters);
+              }
+            }
+          }
+          require(mask && std::isfinite(active_min), "desktop leaf has no active heights");
+          if (!first_leaf) state_json << ',';
+          first_leaf = false;
+          state_json << "{\"key\":[" << l << ',' << id[0] << ',' << id[1] << ',' << id[2]
+              << "],\"fragmentMask\":" << mask << ",\"activeHeightRange\":[" << active_min << ',' << active_max
+              << "],\"retainedHeightRange\":[" << retained_min << ',' << retained_max
+              << "],\"visible\":" << (visible ? "true" : "false")
+              << ",\"projectedError\":" << diamond_projected_error(state.bounding_volume()) << '}';
+        }
         if (visible) {
           lod_patch patch;
           patch.level = l; patch.id = {{id[0],id[1],id[2]}}; patch.visible = true;
@@ -518,6 +589,7 @@ class desktop_graph : public cbdam::grid_diamond_graph_incore {
     }
     std::sort(result.all.begin(), result.all.end());
     std::sort(result.visible.begin(), result.visible.end());
+    if (camera) {state_json << "]}"; result.terrain_observation = state_json.str();}
     return result;
   }
 };
@@ -534,10 +606,14 @@ class desktop_driver {
   configuration config_;
   desktop_fetcher fetcher_;
   desktop_graph graph_;
+  desktop_graph::logical_cut consumed_;
+  bool complete_target_;
  public:
-  explicit desktop_driver(const configuration& c) : config_(c), fetcher_(c) {
+  explicit desktop_driver(const configuration& c, bool complete_target) :
+      config_(c), fetcher_(c), complete_target_(complete_target) {
     fetcher_.level_of = [this](const cbdam::grid_point_t& id) { return graph_.level(id); };
     graph_.open_fixture(fetcher_);
+    consumed_ = graph_.consume();
   }
   bool run(const pose& p) {
     const auto camera = camera_at(config_, p);
@@ -555,14 +631,31 @@ class desktop_driver {
     unsigned quiet = 0U;
     for (std::size_t step = 1U; step <= 20000U; ++step) {
       int changes = 0;
-      if (graph_.cached_return(config_.threshold, projection, view)) ++m.cached_update_returns;
+      const bool cached = graph_.cached_return(config_.threshold, projection, view);
+      if (cached) ++m.cached_update_returns;
       const auto wall_start = clock_type::now();
       const auto cpu_start = cpu_ms();
       graph_.extract_cut(config_.threshold, projection, view, changes);
+      if (cached && complete_target_) {
+        const auto completion_start = cpu_ms();
+        const auto count = graph_.complete_coarsening(config_.threshold);
+        m.completion_cpu += cpu_ms() - completion_start;
+        if (count) ++m.completion_calls;
+        m.completion_coarsens += count;
+        changes += static_cast<int>(count);
+      }
       const auto duration = cpu_ms() - cpu_start;
       m.cpu += duration;
       m.maximum_call_cpu = std::max(m.maximum_call_cpu, duration);
       m.maximum_call_wall = std::max(m.maximum_call_wall, elapsed(wall_start));
+      if (changes) {
+        const auto consumer_start = cpu_ms();
+        auto next = graph_.consume();
+        consumed_.swap(next);
+        next.clear();
+        m.consumer_cpu += cpu_ms() - consumer_start;
+        ++m.logical_publications;
+      }
       m.steps = step; m.changes += static_cast<std::size_t>(changes);
       const auto current = graph_.observe(config_.threshold);
       require(current.nodes <= 65536U, "desktop topology safety limit reached");
@@ -576,7 +669,7 @@ class desktop_driver {
         const bool ready = quiet >= 20U && current.pending_refines == 0U && current.pending_coarsens == 0U &&
             current.unverified_level_leaves == 0U;
         const auto detailed = graph_.observe(config_.threshold, &camera);
-        write_result("desktop-native", p, config_, camera, detailed, m, elapsed(start),
+        write_result(complete_target_ ? "desktop-native-target" : "desktop-native", p, config_, camera, detailed, m, elapsed(start),
                      ready ? "ready" : current.unverified_level_leaves ? "safety-level-limited" :
                        quiet >= 20U ? "stalled" : "timeout");
         return ready;
@@ -596,7 +689,7 @@ int main(int argc, char** argv) {
     c.scale = std::stod(argv[4]); c.width = std::stoi(argv[5]); c.height = std::stoi(argv[6]);
     c.fov = std::stod(argv[7]); c.pixels = std::stod(argv[8]);
     if (argc == 10) c.mesh_limit = static_cast<std::size_t>(std::stoull(argv[9]));
-    require((backend == "desktop" || backend == "sdk" || backend == "height" || backend == "camera") && std::isfinite(c.radius) && c.radius > 0.0 &&
+    require((backend == "desktop" || backend == "desktop-target" || backend == "sdk" || backend == "height" || backend == "camera") && std::isfinite(c.radius) && c.radius > 0.0 &&
         c.dimension >= 2U && c.dimension <= 128U && std::isfinite(c.scale) && c.scale > 0.0 &&
         c.width > 0 && c.height > 0 && std::isfinite(c.fov) && c.fov > 0.0 && c.fov < std::acos(-1.0) &&
         std::isfinite(c.pixels) && c.pixels > 0.0, "invalid configuration");
@@ -605,7 +698,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<sdk_driver> sdk;
     std::unique_ptr<desktop_driver> desktop;
     if (backend == "sdk") sdk.reset(new sdk_driver(c));
-    else if (backend == "desktop") desktop.reset(new desktop_driver(c));
+    else if (backend == "desktop" || backend == "desktop-target") desktop.reset(new desktop_driver(c, backend == "desktop-target"));
     std::cout << "{\"type\":\"ready\",\"scope\":\"terrain-core-only\",\"maximumChanges\":32}" << std::endl;
     std::string command;
     std::size_t stages = 0U;

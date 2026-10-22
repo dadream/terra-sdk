@@ -39,4 +39,29 @@ const invalid=spawnSync(binary,['sdk',6378000,64,0.015625,960,640,Math.PI/6,1.25
 assert.strictEqual(invalid.status,1)
 assert.match(invalid.stderr,/invalid pose/)
 assert(!invalid.stdout.includes('"type":"result"'),'Invalid camera was silently clamped into a measured pose')
+assert.strictEqual(report.desktopMode,'runtime')
+assert.strictEqual(report.desktopTimingEligible,true)
+const targetOutput=path.join(directory,'target')
+const targetRun=spawnSync(process.execPath,[path.join(root,'scripts/benchmark_headless_scheduling.js'),
+  '--case','global-coarsening-contract','--desktop-mode','target','--output',targetOutput],
+  {cwd:root,encoding:'utf8',timeout:30000})
+assert.strictEqual(targetRun.status,0,targetRun.stderr+'\n'+targetRun.stdout)
+const target=JSON.parse(fs.readFileSync(path.join(targetOutput,'report.json')))
+assert(target.completeBoth&&target.allTargetsMet&&target.sameBackendSets&&target.sameRoundtripSets&&target.inputsUnchanged)
+assert.strictEqual(target.desktopTimingEligible,false,'Target adapter was accepted as original runtime timing')
+assert.strictEqual(target.desktopMode,'target')
+assert.strictEqual(target.network.requests,0)
+assert.deepStrictEqual(target.cleanup,report.cleanup)
+for(const row of target.cores.desktop.rows) {
+  assert.strictEqual(row.backend,'desktop-native-target')
+  assert(row.logicalPublications>0&&row.logicalConsumerCpuMs>=0)
+  assert(row.pendingRefines===0&&row.pendingCoarsens===0)
+  const observation=JSON.parse(fs.readFileSync(path.join(targetOutput,row.terrainObservation.file)))
+  assert(observation.leaves.length>8)
+  for(const leaf of observation.leaves) {
+    assert(leaf.activeHeightRange[0]<=leaf.activeHeightRange[1])
+    assert(leaf.retainedHeightRange[0]<=leaf.activeHeightRange[0]&&leaf.retainedHeightRange[1]>=leaf.activeHeightRange[1])
+    if(leaf.visible)assert(leaf.projectedError<=row.threshold*1.001)
+  }
+}
 console.log('Headless native cores: original desktop/SDK sets, persistent repeat, DEM inspection and process cleanup passed; '+directory)

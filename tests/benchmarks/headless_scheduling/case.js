@@ -32,6 +32,8 @@ function route(input, name, heightMeters) {
   const pose = (sample, id, tiltDegrees=0) => ({id,scaleId:sample.id,nominalLevel:sample.level,
     target,rangeMeters:sample.rangeMeters,headingDegrees:0,tiltDegrees})
   if (name === 'global-contract') return [pose(samples[0],'global-first'),pose(samples[0],'global-repeat')]
+  if (name === 'global-coarsening-contract') return [pose(samples[0],'global-first'),
+    pose(samples[1],'closer'),pose(samples[0],'global-return')]
   if (name === 'taian-nadir-roundtrip-v1') return samples.map(sample => pose(sample,sample.id+'-down')).concat(
     samples.slice(0,-1).reverse().map(sample => pose(sample,sample.id+'-up')))
   if (name === 'taian-oblique-fixed-v1') return input.obliqueNominalLevels.flatMap(level => {

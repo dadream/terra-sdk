@@ -13,7 +13,7 @@ const assert=(value,message)=>{if(!value)throw new Error(message)}
 function fingerprint(binary,caseFile) {
   const files=new Set(['CMakeLists.txt','cmake/CompilerOptions.cmake',path.relative(root,caseFile),
     'scripts/benchmark_headless_scheduling.js','scripts/verify_baseline.sh'])
-  files.add('testdata/benchmarks/taian-terrain-v1.json')
+  files.add('testdata/benchmarks/taian-terrain-v2.json')
   const visit=directory=>{
     for(const entry of fs.readdirSync(path.join(root,directory),{withFileTypes:true})) {
       const file=path.join(directory,entry.name)
@@ -21,7 +21,7 @@ function fingerprint(binary,caseFile) {
       else if(entry.isFile()&&/\.(?:cpp|hpp|h|c|js|txt|cmake)$/.test(entry.name))files.add(file)
     }
   }
-  for(const directory of ['sdk','tests/benchmarks','adapters/wasm','spacelib/src/sl',
+  for(const directory of ['cmake','sdk','tests/benchmarks','adapters/wasm','spacelib/src/sl',
     'ratman/ratman/src/vic/cbdam/base'])visit(directory)
   const rows=[...files].sort().map(file=>({file,sha256:digest(fs.readFileSync(path.join(root,file)))}))
   return {sourceSha256:digest(Buffer.from(JSON.stringify(rows))),files:rows,binarySha256:digest(fs.readFileSync(binary))}
@@ -88,9 +88,13 @@ async function runBackend(binary,config,backend,commands,records,signal,onResult
 async function main(argv=process.argv.slice(2)) {
   if(argv.includes('--help')) {
     console.log(`Usage: node scripts/benchmark_headless_scheduling.js --output <new-directory> [options]
-  --case taian-nadir-roundtrip-v1 | taian-oblique-fixed-v1 | global-contract
+  --case taian-nadir-roundtrip-v1 | taian-oblique-fixed-v1 | global-contract | global-coarsening-contract
   --case-file <json>  Default testdata/benchmarks/taian-scheduling-v1.json.
   --backend both | desktop | sdk   Default both; a single backend is diagnostic only.
+  --desktop-mode runtime | target  Default runtime preserves extract_cut unchanged.
+      Target completes cached-return coarse candidates using the original coarsen
+      operation, at most 32 per continuation. It is a target-set reference adapter,
+      not the desktop runtime or a desktop performance measurement.
   --resource-mode fixed | progressive   SDK fixed (default) discovers this route
       once, freezes exact LOD resource inputs, then measures a new persistent core.
       New required input stops with input-incomplete. Progressive measures data
@@ -105,7 +109,9 @@ async function main(argv=process.argv.slice(2)) {
 Terrain-core implementation stage: persistent original desktop CBDAM vs actual SDK
 LOD, same projection/effective geometric error and encoded terrain. No window, GL
 context, image scheduling or rendering. Desktop keeps its original recursive update
-and periodic coarsening; SDK keeps 32 topology changes/256 priority updates per step.
+and periodic coarsening; its no-texture accessors retain a logical cut across each
+update and are replaced after new accessors are acquired, without a GPU receipt.
+SDK keeps 32 topology changes/256 priority updates per step.
 CPU counters exclude host IPC wait; desktop data decoding is separated from total
 call CPU. Maximum call CPU includes its inline decode. Wall time includes fixture
 transport. Acquisition runs are not performance samples. Data ownership is fixture
@@ -123,7 +129,7 @@ routes, targets met and exact terrain/roundtrip sets; 2 means collected differen
 or diagnostic-only; 1 means driver/data failure. No browser or service is started.`)
     return
   }
-  const options={},allowed=new Set(['output','case','case-file','backend','resource-mode','terrain-capacity','records','upstream','binary'])
+  const options={},allowed=new Set(['output','case','case-file','backend','desktop-mode','resource-mode','terrain-capacity','records','upstream','binary'])
   for(let i=0;i<argv.length;i+=2) {
     assert(argv[i].startsWith('--')&&allowed.has(argv[i].slice(2))&&argv[i+1], 'Invalid benchmark option')
     const key=argv[i].slice(2);assert(!(key in options),'Duplicate benchmark option');options[key]=argv[i+1]
@@ -142,6 +148,9 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
   fs.accessSync(binary,fs.constants.X_OK)
   const name=options.case||'taian-nadir-roundtrip-v1',backend=options.backend||'both'
   assert(['both','desktop','sdk'].includes(backend),'Invalid backend')
+  const desktopMode=options['desktop-mode']||'runtime'
+  assert(['runtime','target'].includes(desktopMode),'Invalid desktop mode')
+  assert(backend!=='sdk'||desktopMode==='runtime','Desktop target mode requires a desktop backend')
   const resourceMode=options['resource-mode']||'fixed'
   assert(['fixed','progressive'].includes(resourceMode),'Invalid resource mode')
   const capacityProfile=options['terrain-capacity']||'demand'
@@ -156,8 +165,9 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
   assert(policy.maximumResourceBytes===config.maximumManagedBytes,'Case shared capacity differs from SDK policy')
   config.benchmarkMeshBytes=capacityProfile==='production'?terrainBudget.meshBudgetBytes:0
   let fixtureReference
-  if(!options.records&&!options.upstream&&name!=='global-contract') {
-    fixtureReference=JSON.parse(fs.readFileSync(path.join(root,'testdata/benchmarks/taian-terrain-v1.json')))
+  const driverContract=['global-contract','global-coarsening-contract'].includes(name)
+  if(!options.records&&!options.upstream&&!driverContract) {
+    fixtureReference=JSON.parse(fs.readFileSync(path.join(root,'testdata/benchmarks/taian-terrain-v2.json')))
     assert(fixtureReference.schema==='terra.scheduling-fixture.v1','Invalid default fixture reference')
     options.records=path.join(root,fixtureReference.directory,fixtureReference.catalogue)
     assert(fs.existsSync(options.records),'Captured Tai\'an data is missing; use an explicit --upstream acquisition or --records pack')
@@ -171,8 +181,9 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
   fs.copyFileSync(caseFile,path.join(output,'case-input.json'))
   const report={schema:'terra.headless-scheduling.v1',status:'running',case:name,configuration:config,
     implementedScope:'Terrain core only; imagery/controller, executor and visualization layers are not covered',
-    acquisition:Boolean(options.upstream),sourceSha256:frozen.sourceSha256,binarySha256:frozen.binarySha256,
-    sdkResourceMode:resourceMode,desktopResourceMode:'Original synchronous fixture discovery; no scheduler-state override',
+    acquisition:Boolean(options.upstream),sourceSha256:frozen.sourceSha256,binarySha256:frozen.binarySha256,binaryPath:binary,
+    sdkResourceMode:resourceMode,desktopResourceMode:'Original synchronous fixture discovery; no scheduler-state override; original no-texture accessors consume every changed cut',
+    desktopMode,desktopTimingEligible:desktopMode==='runtime',
     capacityProfile,productionResourcePolicy:policy,productionTerrainMeshBytes:terrainBudget.meshBudgetBytes,
     fixtureReference,
     environment:{node:process.version,kernel:os.release(),architecture:os.arch(),cpu:os.cpus()[0]?.model},
@@ -187,7 +198,7 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
   try {
     records=new Records(root,output,config,options)
     await records.connect(lifetime.signal)
-    if(name==='global-contract')report.ground={heightMeters:0,scope:'Global driver contract only; not a local ground-height fixture'}
+    if(driverContract)report.ground={heightMeters:0,scope:'Global driver contract only; not a local ground-height fixture'}
     else {
       const ground=await runBackend(binary,config,'height',[
         'sample '+config.target.longitudeDegrees+' '+config.target.latitudeDegrees+'\n'],records,lifetime.signal)
@@ -224,7 +235,8 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
       let phase=fixed?'discovery':'measurement',receipt
       const commands=poses.map(commandFor)
       report.cores[selected]={status:'running',rows:progress,discoveryRows:discovery}
-      const result=await runBackend(binary,config,selected,fixed?commands.concat('freeze\n',commands):commands,records,lifetime.signal,event=>{
+      const nativeBackend=selected==='desktop'&&desktopMode==='target'?'desktop-target':selected
+      const result=await runBackend(binary,config,nativeBackend,fixed?commands.concat('freeze\n',commands):commands,records,lifetime.signal,event=>{
         if(event.type==='frozen') {receipt=event;phase='measurement';return}
         const destination=phase==='discovery'?discovery:progress,index=destination.length
         assert(event.id===poses[index].id,'Result pose identity differs')
@@ -236,6 +248,12 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
           const bytes=Buffer.from(JSON.stringify(event.resourceInput))
           fs.writeFileSync(path.join(output,file),bytes)
           event.resourceInput={file,sha256:digest(bytes)}
+        }
+        if(event.terrainObservation) {
+          const file=path.join('terrain-inputs',selected+'-'+phase+'-'+index+'-observation.json')
+          const bytes=Buffer.from(JSON.stringify(event.terrainObservation))
+          fs.writeFileSync(path.join(output,file),bytes)
+          event.terrainObservation={file,sha256:digest(bytes)}
         }
         if(event.meshPayload)event.terrainCapacity={configuredBytes:terrainBudget.meshBudgetBytes,
           fitsSelection:event.meshPayload.selectionBytes<=terrainBudget.meshBudgetBytes,

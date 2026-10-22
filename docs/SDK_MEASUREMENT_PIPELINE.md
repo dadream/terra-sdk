@@ -2,8 +2,9 @@
 
 ## 性能基准方案修订：独立调度与泰安case（2026-10-21）
 
-状态：实施中。2026-10-22已实现和运行Native地形核心入口、共享case、固定输入与
-生产地形配额检查；完整桌面连续参考、影像、Wasm/Worker等部分仍待完成。当前诊断
+状态：实施中。2026-10-22已实现Native地形核心入口、共享case、固定输入、生产配额
+检查及显式桌面目标集合驱动；俯视33阶段集合对齐，斜视两处包围体输入差异待关闭。
+影像、Wasm/Worker等部分仍待完成。当前诊断
 入口优先从无渲染核心调度开始；真实Web保留为最终集成验收。
 
 ### 分层与真实性边界
@@ -80,7 +81,73 @@ Worker分别报告；实际CPU载荷、逻辑纹理估算、Wasm堆和GPU实测�
 4. 最后只用必要的真实Web轨迹验证画面和完整生命周期。保留原提交前baseline与
    发布门控。首个非预期停滞应输出阻塞链结束，不自动放宽误差/容量或循环追加补丁。
 
-### Native地形首阶段落地与诊断（2026-10-22）
+### 桌面目标集合与无渲染持有语义（2026-10-22，续）
+
+新增`--desktop-mode target`，默认仍为`runtime`。两种模式都调用原
+`extract_cut()`；target仅在原函数因相机静止而提前返回时，按原粗化堆顺序调用原
+`coarsen()`，一次最多32个候选。相机、精度、缓存容量2048和原核心源文件未修改，
+不写入伪造的相机变化或`data_missing_fraction_`。额外粗化次数/CPU单列，报告
+`desktopTimingEligible=false`；该模式验证目标集合，不代表原桌面执行器性能。
+
+两个模式都补上原`terrain_model::fill_data_cut()`无纹理分支的输出所有权：真实
+`diamond_patch_accessor`持有全部叶fragment，新访问器建立后才释放旧集合。它只
+消费逻辑输出，不创建窗口/GL上下文，也不产生GPU回执。首次裸核心往返曾触发
+`set_reference_counted_patch_data()`先deref再ref、缓存回收后的释放后访问；ASan
+给出原始调用栈。补齐访问器持有后已完成往返内存访问检查。逻辑消费CPU单列，
+不把这一适配器当作完整桌面渲染交接或生产内存预算证明。
+
+新默认数据引用为`testdata/benchmarks/taian-terrain-v2.json`，合计2357条补充记录，
+dataset SHA256为`ba96dec9f76aec2ad5e55cff7f7bd0080262e6d60530df18f392cbc0ede75e0c`。
+v1与首次失败报告保留。原核心25ms调用时钟与缓存淘汰会影响中间请求；逐次运行
+补一个缺失键并不能稳定覆盖ASan/不同时间片。新增`capture_inputs.js`直接读取两条
+固定路径的全部2862个细化输入，验证快照后一次采集尚缺的记录，最多4个并发、
+180秒上限。新增1428份实际响应，不通过动态相机路径猜测数据闭包。未知记录仍
+明确失败，不伪装成404。这覆盖所选case的细化输入，并非任意地理位置的离线包。
+数据采集与正式离线测量分开，不能把采集时间用于调度性能结论。
+
+| 当前目标集合对比 | 结果 |
+| --- | --- |
+| 俯视全球→L16→全球 | 33阶段两端全部/可见fragment集合一致，各自16组往返一致 |
+| 斜视10阶段 | 均完成且满足各自实际包围体误差；8阶段集合一致，2阶段不一致 |
+| L12首次45° | 桌面411、SDK412可见fragment；节点`27/-134217728/108085248/-53477376`桌面自身有效高度735.0625..952.609375m，SDK固定输入645.328125..952.609375m |
+| L16的76.3° | 桌面983、SDK984；节点`28/-134217728/108142592/-53288960`桌面490.453125..667.3125m，SDK固定输入490.453125..723.046875m |
+
+桌面只读观测导出叶节点活动fragment、高程范围与真实投影误差；SDK继续保存实际
+LOD输入。桌面范围来自当前活动fragment，SDK来自已重建/缓存的节点高度。SDK的
+`make_box()`还同时覆盖角点的最小/最大高度，桌面采用高中心与低角点；即便高度
+区间一致，也不应先假定包围体完全一致。上述差异说明输入/界限定义尚未统一，
+不能据此改队列优先级，亦不能为追求图片数量相同而放宽精度。俯视对齐也不构成
+斜视、纹理或Web性能达标。
+
+```bash
+node scripts/benchmark_headless_scheduling.js --desktop-mode target \
+  --output viewer_verify_output/<new>/nadir
+node scripts/benchmark_headless_scheduling.js --desktop-mode target \
+  --case taian-oblique-fixed-v1 --output viewer_verify_output/<new>/oblique
+node tests/benchmarks/headless_scheduling/analyze_targets.js viewer_verify_output/<new>
+# 仅显式采集时使用；输入为两条已完成的SDK固定输入报告目录。
+node tests/benchmarks/headless_scheduling/capture_inputs.js \
+  viewer_verify_output/<new>/nadir viewer_verify_output/<new>/oblique \
+  viewer_verify_output/<new-capture> http://49.233.185.96
+```
+
+比较器重新核对源码逐文件哈希、当前二进制、编码记录及每阶段观测快照；不只信任
+报告中的passed布尔值。俯视成功退出0，斜视已采得差异退出2，分析器保留
+`fullTerrainParity=false`、`fullBenchmarkComplete=false`和`sdkProductAccepted=false`。
+原生回归增加全球→近一级→全球，检查目标模式、逻辑消费、同视点集合与关闭回执。
+
+最终证据为`viewer_verify_output/desktop_target_20261022/final/`，其中`comparison.json`
+重新验证483份源码/构建输入及实际产物。完整baseline的21项命令通过、编译警告0；
+正式普通构建和ASan各完成33+10阶段、网络请求0。ASan关闭泄漏检查，本阶段只证明
+这些路径未发现内存访问错误；使用独立`-no-pie`诊断产物，原启动异常和缺记录失败
+报告均保留。比较器的两项破坏性输入测试在独立副本上确认：伪造成功标记和改变
+观测字节均被拒绝。最终退出/清理回执见上层`engineering-gates.json`。
+
+本阶段为非部署基准改动，本机18766人工服务继续运行。下一步应关闭高度包围体
+契约，并完成真实影像树/源资源的目标容量与联合准入分析；先前16MiB地形配额
+不足的证据仍成立，不据此改168MiB总额或1.25px目标。运行时索引候选保持独立。
+
+### Native地形首阶段落地与诊断（2026-10-22，历史阶段）
 
 代码位于`tests/benchmarks/headless_scheduling/`；入口为
 `scripts/benchmark_headless_scheduling.js`，CMake目标`terra_benchmark_terrain`。
