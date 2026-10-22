@@ -1,6 +1,7 @@
 'use strict'
 const assert=require('assert')
 const input=require('../../testdata/benchmarks/taian-scheduling-v1.json')
+require('./execution_comparison_test')
 const {validate,route,commandFor}=require('./headless_scheduling/case')
 const {compare,roundtrip}=require('./headless_scheduling/compare')
 const {datasetIdentity}=require('./headless_scheduling/records')

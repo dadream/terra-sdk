@@ -7,6 +7,7 @@ const {Records,digest,datasetIdentity}=require('../tests/benchmarks/headless_sch
 const {validate,route}=require('../tests/benchmarks/headless_scheduling/case')
 const {fingerprint}=require('./benchmark_headless_scheduling')
 const {verifyReferenceCamera}=require('../tests/benchmarks/headless_scheduling/camera')
+const {compareExecution,resourceReader}=require('../tests/benchmarks/headless_scheduling/execution_comparison')
 const root=path.resolve(__dirname,'..')
 
 async function main(argv=process.argv.slice(2)) {
@@ -27,6 +28,8 @@ arrive progressively from the verified offline pack; this is NOT the frozen
 Native target input profile. Defaults to 16MiB terrain mesh/168MiB ledger; the
 instance capacity also governs record/height storage and derived topology limits.
 Reference supplies measured ground and poses. No allocation ceiling is bypassed.
+Terrain outputs are compared with both Native discovery (progressive inputs)
+and its frozen measurement target; these input profiles are reported separately.
 Process CPU includes Worker/host/fixture overhead; async call wall time includes
 cooperative yields. Neither is a frame time or the longest native call.
 Exit 2 collects precision/capacity limits; exit 1 is driver/data/cleanup failure.
@@ -48,6 +51,9 @@ acceptance and the joint GPU budget remain separate.`)
   fs.mkdirSync(output,{recursive:true})
   assert(fs.realpathSync(output).startsWith(fs.realpathSync(mount)+path.sep),'Output leaves data mount')
   const referenceBytes=fs.readFileSync(path.resolve(options.reference)),reference=JSON.parse(referenceBytes)
+  assert(reference.sdkResourceMode==='fixed'&&reference.cores?.sdk?.complete&&
+    reference.cores.sdk.discoveryRows?.length===reference.poses?.length,
+    'A complete Native reference with progressive discovery and frozen measurement is required')
   const config=validate(JSON.parse(fs.readFileSync(path.join(root,'testdata/benchmarks/taian-scheduling-v1.json'))))
   for(const key of Object.keys(config))assert.deepStrictEqual(reference.configuration[key],config[key],
     'Native case configuration differs: '+key)
@@ -113,6 +119,8 @@ acceptance and the joint GPU budget remain separate.`)
       report.backends.push(result);delete report.current;save()
     }
     const stages=report.backends.flatMap(value=>value.stages)
+    if(name===reference.case&&report.backends.every(value=>value.complete))
+      report.referenceComparisons=compareExecution(reference,report,resourceReader(path.dirname(path.resolve(options.reference))))
     report.comparisons=report.backends.length===2?report.backends[0].stages.map(first=>{
       const second=report.backends[1].stages.find(value=>value.id===first.id)
       return {id:first.id,sameTerrain:Boolean(second&&first.terrainKeys&&second.terrainKeys&&
@@ -130,6 +138,7 @@ acceptance and the joint GPU budget remain separate.`)
       modelSourceAttempts:value.stages.at(-1)?.modelSourceAttempts}))
     report.status=stages.some(stage=>stage.status==='failed')?'failed':
       report.backends.some(value=>!value.complete)||stages.some(stage=>stage.status!=='ready')||
+      report.referenceComparisons?.rows.some(row=>row.classification==='unexplained')||
       report.comparisons&&report.comparisons.some(row=>!row.sameTerrain||!row.sameImagery)?'diagnostic':'collected'
     process.exitCode=report.status==='failed'?1:report.status==='diagnostic'?2:0
   } catch(error) {report.status='failed';report.error=error.stack;process.exitCode=1}
