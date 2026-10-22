@@ -44,6 +44,7 @@ module.exports=async function(module) {
     assert.strictEqual(execution.preparation.measurementSourceRevision,1,
       'Same-view precision passes invented a new projection identity')
     assert(Array.from(execution.preparation.imageryMeasurements.values()).every(value=>!value.refinable))
+    require('./native_model_handoff_contract')(abi,frames)
     await require('./native_source_lifetime_contract')({abi,frames,execution,packet,imagery,budget,present})
     await require('./native_source_binding_contract')(abi,frames,budget)
     console.log('Real Native planar preparation: empty active map preserves projection identity through complete tightening')

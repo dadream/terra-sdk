@@ -1,5 +1,6 @@
 const {invariant} = require('../../sdk/js/core/terra_globe_common')
 const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
+const {holdIndices} = require('../../sdk/js/resources/mesh_indices')
 
 // The shared terrain strip is a physical GPU allocation, independent of mesh
 // positions and UV. Upload, prepared display and submitted draws own it until
@@ -12,7 +13,7 @@ class IndexBuffer {
     this.generation = 0
   }
 
-  ready(source) { return [this.current, this.prepared].some(asset => asset && asset.source === source) }
+  ready(source) { return !source.byteLength || [this.current, this.prepared].some(asset => asset && asset.source === source) }
 
   quote(packet) {
     // A new host index array needs a new destination even while the old source
@@ -36,6 +37,12 @@ class IndexBuffer {
   }
 
   accept(source, outputs) {
+    if (this.source !== source) {
+      const release = this.sourceHold
+      this.sourceHold = holdIndices(source)
+      this.source = source
+      if (release) release()
+    }
     // Prepared output has never been submitted. Superseding it needs no draw
     // receipt and must not require room for old + obsolete + next buffers.
     if (this.prepared && this.prepared.source !== source) {
@@ -65,8 +72,13 @@ class IndexBuffer {
       r.resourceLedger.reserve('terrain-index-gpu', source.byteLength)
     if (!credit) return // Real availability receipts wake the resource queue.
     if (this.credit && this.credit.lease === credit) this.credit = null
+    let sourceHold
+    try {
+      sourceHold = holdIndices(source)
+      if (sourceHold.ownedBy) sourceHold.ownedBy(credit)
+    } catch (error) { credit.release(); throw error }
     const work = this.pending = {source, bytes: credit.bytes}
-    const cancel = () => { if (this.pending === work) this.pending = null; credit.release() }
+    const cancel = () => { if (this.pending === work) this.pending = null; sourceHold(); credit.release() }
     try {
       r.stageResources('indices', {bytes: source.byteLength, objects: 1},
         resources => resources.buffer(gl.ELEMENT_ARRAY_BUFFER, source), buffer => {
@@ -78,6 +90,7 @@ class IndexBuffer {
           ownPayload(asset, credit, asset.bytes, () => {
             this.assets.delete(asset)
             if (generation === this.generation && !r.contextLost) gl.deleteBuffer(buffer)
+            sourceHold()
           })
           this.assets.add(asset)
           if (this.prepared) this.prepared.ownership.retire()
@@ -87,6 +100,7 @@ class IndexBuffer {
   }
 
   activate(source) {
+    if (!source.byteLength) return
     if (this.current && this.current.source === source) return
     invariant(this.prepared && this.prepared.source === source, 'Terrain index upload has not completed')
     if (this.current) this.current.ownership.retire()
@@ -102,6 +116,8 @@ class IndexBuffer {
     this.credit = null
     for (const asset of this.assets) asset.ownership.retire()
     this.current = this.prepared = null
+    if (this.sourceHold) this.sourceHold()
+    this.sourceHold = this.source = null
   }
 
   get bytes() {

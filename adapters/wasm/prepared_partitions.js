@@ -2,6 +2,7 @@ const {invariant} = require('../../sdk/js/core/terra_globe_common')
 const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
 const {createUvPartitionPlanTask, createPartitionPlanTask} = require('../../sdk/js/terrain/terra_surface_plan')
 const {PartitionPlanBatch} = require('../../sdk/js/terrain/partition_plan_batch')
+const {holdIndices} = require('../../sdk/js/resources/mesh_indices')
 
 const {SAMPLE_VERTICES} = require('./prepared_surface')
 
@@ -78,6 +79,7 @@ function createPreparedPartitionBatch(abi, planId, rows, indices, maximumBytes, 
   invariant(Number.isSafeInteger(maximumBytes) && maximumBytes >= 0 &&
     rows.every(row => maximumBytes >= preparedPartitionBytes(row.draw, !indices)),
     'Prepared batch scratch is not credited')
+  const releaseIndices = holdIndices(indices)
   return new PartitionPlanBatch(rows, row => {
     const status = abi.module.call('terra_get_prepared_mesh_uv', abi.context,
       planId, row.draw.resourceId, 0, 0, 0)
@@ -87,7 +89,7 @@ function createPreparedPartitionBatch(abi, planId, rows, indices, maximumBytes, 
       source: 'sampled', release() {}}
     try { return {task: createPartitionPlanTask(input.model, row.cells), source: 'resident', release: input.release} }
     catch (error) { input.release(); throw error }
-  })
+  }, releaseIndices)
 }
 
 module.exports = {preparedPartitionBytes, createPreparedPartitionTask, createPreparedPartitionBatch}

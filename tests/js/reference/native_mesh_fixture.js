@@ -14,7 +14,7 @@ module.exports = {
   },
   commitMeshFrame(packet) { packet.nativePlan = null },
   recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, nativeRevision: 0,
-  meshDraw(draw) { return Object.assign({textureResourceId: 4294967296 + draw.resourceId}, draw) },
+  meshDraw(draw) { return Object.assign({textureResourceId: 4294967296 + draw.resourceId, firstIndex: 0, indexCount: 3}, draw) },
   copyMeshPositions(draw) { return this.copyMeshResource(draw).positions },
   copyMeshUv(draw) { return this.copyMeshResource(draw).textureUv },
   borrowMeshResource(draw) {

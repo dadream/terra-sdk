@@ -109,6 +109,7 @@ class TerrainWorkerClient {
     if (!Number.isSafeInteger(message.memoryBytes) || message.memoryBytes < this.lastMemoryBytes ||
         !Number.isSafeInteger(message.nativeRevision) || message.nativeRevision < this.nativeRevision ||
         !Number.isSafeInteger(message.recordBytes) || message.recordBytes < 0 ||
+        !Number.isSafeInteger(message.indexBytes) || message.indexBytes < 0 ||
         !Number.isSafeInteger(message.heightBytes) || message.heightBytes < 0 ||
         !Number.isSafeInteger(message.imageryBytes) || message.imageryBytes < 0 ||
         !Number.isSafeInteger(message.imageryReferenceRevision) || message.imageryReferenceRevision < this.imageryReferenceRevision ||
@@ -129,6 +130,11 @@ class TerrainWorkerClient {
       catch (error) { this.crash(error); return }
     }
     this.nativeRecordBytes = message.recordBytes
+    if (this.indexBudget) {
+      try { this.indexBudget.observe(message.indexBytes) }
+      catch (error) { this.crash(error); return }
+    }
+    this.workerIndexBytes = message.indexBytes
     if (this.heightBudget) {
       try { this.heightBudget.observe(message.heightBytes) }
       catch (error) { this.crash(error); return }
@@ -399,7 +405,7 @@ class TerrainWorkerClient {
     this.setResourceLedger(frames.ledger)
     const client = this
     return produceMeshCandidate({
-      generation:this.generation, nativeBudget:this.nativeBudget,
+      generation:this.generation, nativeBudget:this.nativeBudget, indexBudget:this.indexBudget,
       get destroyed() {return client.destroyed},
       describe:() => this.requestTerrain({type:'step', threshold, budget, viewRevision:this.viewRevision,
         camera:Object.assign({},this.camera,this.target), viewport:this.viewport, generation:this.generation,
@@ -408,7 +414,8 @@ class TerrainWorkerClient {
       replacement:(planId, maximumBytes) => this.send({type:'replacement',planId,maximumBytes}),
       select:(planId, groups) => this.send({type:'select-groups',planId,groups}),
       materialize:(packet, residentTextureIds) => this.send({type:'materialize',sequence:packet.sequence,
-        planId:packet.nativePlan.id,maximumNativeBytes:packet.nativePlan.additionalBytes,residentTextureIds}),
+        planId:packet.nativePlan.id,maximumNativeBytes:packet.nativePlan.additionalBytes,
+        maximumIndexBytes:packet.indexProducerBytes,residentTextureIds}),
       forecast:(sequence, options, planId) => this.planImagery(sequence,options,()=>{},planId),
       commit:planId => this.send({type:'commit-mesh',planId}),
       discardPlan:planId => this.send({type:'discard-plan',planId}),
@@ -418,6 +425,13 @@ class TerrainWorkerClient {
 
   setResourceLedger(ledger) {
     this.measurementReceiver.setLedger(ledger)
+    if (!this.indexBudget || this.indexBudget.ledger !== ledger) {
+      common.invariant(!this.indexBudget || !this.indexBudget.actual && !this.indexBudget.credits.size,
+        'Worker index ledger cannot change while occupied')
+      const next = new NativePayloadBudget(ledger, 'terrain-index-worker', this.workerIndexBytes || 0)
+      if (this.indexBudget) this.indexBudget.close()
+      this.indexBudget = next
+    }
     if (!this.imageryOutputBudget || this.imageryOutputBudget.ledger !== ledger) {
       common.invariant(!this.imageryOutputBudget || !this.imageryOutputBudget.credits.size,
         'Imagery output ledger cannot change during production')
@@ -489,6 +503,7 @@ class TerrainWorkerClient {
   }
 
   closeNativeBudget() {
+    if (this.indexBudget) this.indexBudget.close()
     if (this.imageryOutputBudget) this.imageryOutputBudget.close()
     this.measurementReceiver.clear()
     if (this.imageryReferenceBudget) this.imageryReferenceBudget.close()
@@ -499,6 +514,7 @@ class TerrainWorkerClient {
   }
 
   terminateProducer(error,graceful=false) {
+    if (this.indexBudget) this.indexBudget.retire()
     this.measurementDelivery.retire()
     if (this.imageryOutputBudget) this.imageryOutputBudget.retire()
     if (this.imageryReferenceBudget) this.imageryReferenceBudget.retire()
@@ -508,6 +524,7 @@ class TerrainWorkerClient {
     if (this.imageryInputBudget) this.imageryInputBudget.retire()
     const completed = () => {
       this.lastMemoryBytes = 0
+      this.workerIndexBytes = 0
       this.nativeImageryBytes = this.nativeImageryInputBytes = this.nativeImageryReferenceBytes = this.nativeImageryOutputBytes = 0
       try {this.closeNativeBudget()}finally{this.fail(error)}
       if(this.measurementDelivery.pendingBytes())throw new Error('Measurement transfer has no complete release receipt')

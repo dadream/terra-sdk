@@ -1,5 +1,6 @@
 const {invariant} = require('../core/terra_globe_common')
 const {ownPayload, ownMesh} = require('./mesh_ownership')
+const {indexPayloadBytes, ownIndices, bindMeshIndices} = require('./mesh_indices')
 
 function textureResourceKey(draw) {
   invariant(Number.isSafeInteger(draw.textureResourceId) && draw.textureResourceId > 0,
@@ -25,7 +26,7 @@ function meshCutBytes(draws) {
 // and stays owned through the asynchronous producer. Only missing allocations
 // consume credit; a late cancellation keeps its credit until the reply arrives.
 class MeshCopyPlan {
-  constructor(frames, draws) {
+  constructor(frames, draws, indexBudget = null, producerIndexBytes = 0) {
     this.frames = frames
     this.pool = frames.textureResources
     this.meshes = new Map(frames.missing(draws).map(draw => [draw.resourceId, draw]))
@@ -35,7 +36,13 @@ class MeshCopyPlan {
     this.leases = new Map()
     this.owned = []
     this.producers = []
-    this.bytes = 0
+    this.indexBudget = indexBudget
+    this.indexBytes = frames.indices ? 0 : indexPayloadBytes(draws)
+    this.producerIndexBytes = producerIndexBytes
+    invariant(Number.isSafeInteger(producerIndexBytes) && producerIndexBytes >= 0 &&
+      (!producerIndexBytes || indexBudget && producerIndexBytes === indexPayloadBytes(draws)),
+    'Terrain index producer quote is invalid')
+    this.bytes = this.indexBytes + producerIndexBytes
     try {
       for (const draw of this.meshes.values()) {
         this.bytes += draw.vertexCount * 12
@@ -59,15 +66,44 @@ class MeshCopyPlan {
   allocate(credit) {
     invariant(!this.allocated, 'Mesh copy credit was already consumed')
     this.allocated = true
+    if (!this.frames.indices) this.leases.set('indices', credit.split(this.indexBytes, 'reserved', 'terrain-index-host'))
+    if (this.producerIndexBytes) this.indexCredit = this.indexBudget.adopt(
+      credit.split(this.producerIndexBytes, 'reserved', this.indexBudget.owner))
     for (const [id, draw] of this.meshes)
       this.leases.set(id, credit.split(draw.vertexCount * 12, 'reserved', this.frames.owner))
     for (const [key, draw] of this.missingTextures)
       this.leases.set(key, credit.split(draw.vertexCount * 8, 'reserved', 'mesh-uv-host'))
   }
 
+  adoptIndices(indices) {
+    if (this.frames.indices) return this.frames.indices
+    invariant(indices instanceof Uint16Array && indices.byteLength === this.indexBytes,
+      'Terrain index transfer differs from its reservation')
+    if (this.indices) {
+      invariant(indices === this.indices, 'Terrain index producer changed its allocation')
+      return indices
+    }
+    const lease = this.leases.get('indices')
+    invariant(lease, 'Terrain index transfer has no credit')
+    this.indices = ownIndices(indices, lease)
+    this.leases.delete('indices')
+    return indices
+  }
+
+  readIndices(abi) {
+    return this.frames.indices || this.indices || this.adoptIndices(
+      this.indexBytes ? abi.getIndices(this.indexBytes / 2) : new Uint16Array(0))
+  }
+
+  finishIndices() {
+    if (!this.indexCredit) return
+    this.indexBudget.finish(this.indexCredit)
+    this.indexCredit = null
+  }
+
   read(abi, packet, publish = () => {}) {
     return this.adopt(Object.assign({}, packet, {
-      indices: this.frames.indices || abi.getIndices(),
+      indices: this.readIndices(abi),
       textureAdditions: Array.from(this.missingTextures.values(), draw => ({
         textureResourceId: draw.textureResourceId, workerGeneration: draw.workerGeneration,
         textureUv: abi.copyMeshUv(draw)})),
@@ -106,6 +142,7 @@ class MeshCopyPlan {
       'Mesh copy owner was invalidated')
     invariant(Array.isArray(packet.textureAdditions) && packet.textureAdditions.length === this.missingTextures.size &&
       packet.additions.length === this.meshes.size, 'Mesh transfer allocation count differs from credit')
+    const indices = this.frames.indices || this.adoptIndices(packet.indices)
     for (const texture of packet.textureAdditions) {
       const key = textureResourceKey(texture), draw = this.missingTextures.get(key), lease = this.leases.get(key)
       invariant(draw && lease && !this.textures.has(key) && texture.textureUv instanceof Float32Array &&
@@ -130,9 +167,10 @@ class MeshCopyPlan {
       ownMesh(resource, lease)
       this.leases.delete(resource.resourceId)
       this.owned.push(resource)
+      bindMeshIndices(resource, indices, lease)
       prepare(resource, draw)
     }
-    this.prepared = this.frames.prepare(Object.assign({}, packet, {copiedBytes: this.bytes}))
+    this.prepared = this.frames.prepare(Object.assign({}, packet, {indices, copiedBytes: this.bytes}))
     return this.prepared
   }
 
@@ -153,6 +191,8 @@ class MeshCopyPlan {
     if (this.closed) return
     this.closed = true
     if (!this.committed) this.owned.forEach(resource => resource.ownership.retire())
+    if (this.indices) this.indices.ownership.retire()
+    this.finishIndices()
     this.producers.forEach(resource => resource.ownership.retire())
     this.holds.forEach(release => release()); this.holds.clear()
     this.leases.forEach(lease => lease.release()); this.leases.clear()

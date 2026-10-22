@@ -17,8 +17,8 @@ module.exports = async function verifyStagePeak(Renderer, canvas) {
         return costBatch(rows,onRows,({cells})=>cells.map(cell=>({key:cell.key,bytes:6})))
       }})
     const tile={level:0,matrix:0,row:0,column:0},leaf=child(tile,1,0,0)
-    const old={resourceId:1,textureResourceId:4294967297,texture:tile,vertexCount:3}
-    const next={resourceId:2,textureResourceId:4294967298,texture:tile,vertexCount:3}
+    const old={resourceId:1,textureResourceId:4294967297,texture:tile,vertexCount:3,firstIndex:0,indexCount:0}
+    const next={resourceId:2,textureResourceId:4294967298,texture:tile,vertexCount:3,firstIndex:0,indexCount:0}
     const packet={draws:[next],nativePlan:{id:1}}
     let outputs,finish,called=0
     try {
@@ -66,8 +66,8 @@ module.exports = async function verifyStagePeak(Renderer, canvas) {
       return costBatch(rows,onRows,({cells})=>cells.map(cell=>({key:cell.key,bytes:6})))
     }})
   const tile={level:0,matrix:0,row:0,column:0},leaf=child(tile,1,0,0)
-  const old={resourceId:1,textureResourceId:4294967297,texture:tile,vertexCount:3}
-  const next={resourceId:2,textureResourceId:4294967298,texture:tile,vertexCount:3}
+  const old={resourceId:1,textureResourceId:4294967297,texture:tile,vertexCount:3,firstIndex:0,indexCount:0}
+  const next={resourceId:2,textureResourceId:4294967298,texture:tile,vertexCount:3,firstIndex:0,indexCount:0}
   const frames=new MeshFrames(ledger)
   frames.presented={frame:{coverageComplete:true},draws:[old]}
   frames.prepareOutputs=packet=>allocationQuote(r.prepareMeshOutputs(packet))

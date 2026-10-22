@@ -204,7 +204,8 @@ async function verifyEarlyRefusal(Renderer, canvas) {
         })
       }})
     const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
-    const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile, vertexCount: 3})
+    const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile,
+      vertexCount: 3, firstIndex: 0, indexCount: 0})
     const before = [draw(1), draw(4)], after = [draw(2), draw(3)]
     const packet = {draws: after, frame: {coverageComplete: true},
       nativePlan: {id: 10, residentBytes: 0, additionalBytes: 120, reclaimableBytes: 0, maximumBytes: 10000},

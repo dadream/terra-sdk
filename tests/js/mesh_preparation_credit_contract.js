@@ -28,7 +28,7 @@ module.exports = async function verifyPreparationCredit(Renderer, canvas) {
           cancel() {cancelled = true}}
       }})
     const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
-    const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile, vertexCount: 3})
+    const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile, vertexCount: 3, firstIndex: 0, indexCount: 0})
     const packet = {draws: [draw(2)], nativePlan: {id: 10}}
     try {
       installGeometry(r, draw(1), {key: 'mesh:1', partitions: new Map()})

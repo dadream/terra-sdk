@@ -50,8 +50,12 @@ module.exports = async function verifySharedTransfer(abi, worker, ledger) {
     const positionBytes = meshes.reduce((n, mesh) => n + mesh.positions.byteLength, 0)
     const textureBytes = Array.from(uniqueUv.values()).reduce((n, uv) => n + uv.byteLength, 0)
     const nativeBytes = worker ? abi.nativeBytes : abi.meshPayloadBytes()
-    assert.strictEqual(frames.copiedBytes, positionBytes + textureBytes)
-    assert.strictEqual(frames.ledger.bytes, nativeBytes + positionBytes + textureBytes + abi.recordBudget.actual + abi.heightBudget.actual)
+    const indexBytes = frames.indices.byteLength, residentIndexBytes = indexBytes * (worker ? 2 : 1)
+    assert.strictEqual(frames.copiedBytes, positionBytes + textureBytes + residentIndexBytes)
+    assert.strictEqual(frames.ledger.bytes, nativeBytes + positionBytes + textureBytes + residentIndexBytes +
+      abi.recordBudget.actual + abi.heightBudget.actual)
+    assert.strictEqual(frames.ledger.stats().owners['terrain-index-host'].retired, indexBytes)
+    if (worker) assert.strictEqual(abi.indexBudget.actual, indexBytes)
     assert(!frames.ledger.stats().owners['mesh-worker'], 'Worker native views were charged as duplicate CPU arrays')
     const stable = await read()
     assert.strictEqual(stable.additions.length, 0)
@@ -84,7 +88,8 @@ module.exports = async function verifySharedTransfer(abi, worker, ledger) {
     }
     frames.clear()
     await abi.loadManifest(manifest)
-    assert.strictEqual(frames.ledger.bytes, borrowed.positions.byteLength + borrowed.textureUv.byteLength + abi.recordBudget.actual,
+    assert.strictEqual(frames.ledger.bytes, borrowed.positions.byteLength + borrowed.textureUv.byteLength +
+      indexBytes + abi.recordBudget.actual,
       'Source reset refunded a live host mesh or kept unrelated shared coordinates')
     release(); release = null
     assert.strictEqual(frames.ledger.bytes, abi.recordBudget.actual)

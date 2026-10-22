@@ -101,7 +101,7 @@ class FakeAbi {
   presentFrame() {}
   retainMeshes() {}
 
-  getIndices() { return new Uint16Array(0) }
+  getIndices() { return new Uint16Array([0,1,2]) }
   submitRecord() { this.submitted = true }
   failRecord() {}
   retryRecord() {}

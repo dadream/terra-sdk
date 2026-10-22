@@ -1,11 +1,13 @@
 const {CooperativeTask} = require('../runtime/cooperative_task')
+const {cleanupAfterError} = require('../runtime/cleanup')
 
 // One bounded lane across many small cost tasks. Only the current row owns
 // scratch/model input; each slice drains scalar costs without a host round trip
 // to start the next mesh. Cancellation closes the active child before returning.
 class PartitionPlanBatch {
-  constructor(rows, create) {
+  constructor(rows, create, release = () => {}) {
     this.completed = []
+    this.release = release
     this.work = new CooperativeTask(this.steps(rows, create), 64)
   }
 
@@ -28,11 +30,19 @@ class PartitionPlanBatch {
   }
 
   step() {
-    const result = this.work.step()
-    return {done: result.done, value: {rows: this.completed.splice(0)}}
+    try {
+      const result = this.work.step()
+      if (result.done) this.close()
+      return {done: result.done, value: {rows: this.completed.splice(0)}}
+    } catch (error) { cleanupAfterError(error, () => this.cancel()) }
   }
 
-  cancel() { this.cancelled = true; this.work.cancel(); this.completed.length = 0 }
+  close() { const release = this.release; this.release = null; if (release) release() }
+
+  cancel() {
+    this.cancelled = true
+    try { this.work.cancel() } finally { this.completed.length = 0; this.close() }
+  }
 
   async run(onRows, yieldWork = () => new Promise(resolve => setTimeout(resolve, 0))) {
     try {

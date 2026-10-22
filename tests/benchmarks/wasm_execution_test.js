@@ -42,6 +42,9 @@ async function main() {
     for(let i=0;i<poses.length;++i) {
       assert.deepStrictEqual(results[0].stages[i].terrainKeys,results[1].stages[i].terrainKeys)
       assert.deepStrictEqual(results[0].stages[i].imageryKeys,results[1].stages[i].imageryKeys)
+      assert.strictEqual(results[0].stages[i].planning.work.nativeMeasurements.modelsBuilt,
+        results[1].stages[i].planning.work.nativeMeasurements.modelsBuilt,
+        'Direct publication rebuilt models retained by the Worker')
     }
     // A missing encoded record is a failed run, never a zero-height success.
     records.records.clear()

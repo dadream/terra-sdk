@@ -16,6 +16,7 @@ const {createPreparedPartitionBatch} = require('./prepared_partitions')
 const {residentPartitionPlan} = require('./resident_partition_plan')
 const {Cleanup} = require('../../sdk/js/runtime/cleanup')
 const {reclaimMeasurementInputs}=require('./completed_measurement_cache')
+const {indexPayloadBytes} = require('../../sdk/js/resources/mesh_indices')
 
 function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-partition-plan', 'partition-group-plan'].includes(type) }
 
@@ -39,6 +40,7 @@ class TerrainWorkerHost extends ImageryPreparation {
         projectionView:result.frame.projectionView.slice(), cameraPosition:result.frame.cameraPosition.slice()}) :
         {coverageComplete: result.frame.coverageComplete, omittedDrawCount: result.frame.omittedDrawCount},
       nativePlan: result.nativePlan,
+      indexProducerBytes: this.frames.indices ? 0 : indexPayloadBytes(result.draws),
       boundaryBytes: result.boundaryBytes, replacementPlan: result.replacementPlan,
       draws: result.draws, requests: this.abi.getRequests()}
   }
@@ -186,7 +188,7 @@ class TerrainWorkerHost extends ImageryPreparation {
           common.invariant(produced.value && this.pendingMesh === pending, 'Mesh production was cancelled')
           pending.productionTask = null
           pending.transferTask = createMeshTransferTask(this.abi, this.frames, pending.result,
-            pending.message, message.residentTextureIds)
+            Object.assign({}, pending.message, {maximumIndexBytes:message.maximumIndexBytes}), message.residentTextureIds)
         }
         const prepared = pending.transferTask.step()
         if (!prepared.done) return {pending: true}
@@ -241,7 +243,8 @@ class TerrainWorkerHost extends ImageryPreparation {
             seen.add(row.resourceId)
             return {draw: draws.get(row.resourceId), cells: row.cells}
           })
-          job = createPreparedPartitionBatch(this.abi, message.planId, rows, this.frames.indices,
+          const indices = this.frames.indices || pending.prepared && pending.prepared.surface.indices
+          job = createPreparedPartitionBatch(this.abi, message.planId, rows, indices,
             message.maximumBytes, row => {
               const resource = this.frames.resources.get(row.draw.resourceId) ||
                 pending.prepared && pending.prepared.surface.resources.get(row.draw.resourceId)
@@ -401,6 +404,10 @@ function install(scope, options) {
   const imageryReferenceBytes = () => host.abi && !host.destroyed ? host.abi.imageryReferencePayloadBytes() : 0
   const imageryInputBytes = () => host.abi && !host.destroyed ? host.abi.imageryInputPayloadBytes() : 0
   const recordBytes = () => host.abi && !host.destroyed ? host.abi.recordPayloadBytes() : 0
+  const indexBytes = () => {
+    const owner = host.frames.ledger.ownerTotals['terrain-index-worker']
+    return owner ? owner.reserved + owner.resident + owner.retired : 0
+  }
   const streams = new Map(), partitions = new Map()
   let failed=false
   const fatal=error=>{
@@ -412,7 +419,7 @@ function install(scope, options) {
     scope.postMessage({type:'fatal',measurementStopped:true,error:common.redactSensitiveText(error&&error.message||String(error))})
   }
   const ownership=extra=>Object.assign({memoryBytes:host.abi?host.abi.memoryBytes():0,
-    nativeBytes:nativeBytes(),nativeRevision:nativeRevision(),recordBytes:recordBytes(),
+    nativeBytes:nativeBytes(),nativeRevision:nativeRevision(),recordBytes:recordBytes(),indexBytes:indexBytes(),
     heightBytes:heightBytes(),imageryBytes:imageryBytes(),imageryOutputBytes:imageryOutputBytes(),
     imageryInputBytes:imageryInputBytes(),imageryReferenceBytes:imageryReferenceBytes(),
     imageryReferenceRevision:imageryReferenceRevision()},extra)

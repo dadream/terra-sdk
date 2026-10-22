@@ -4,6 +4,7 @@ const {TerraAbi} = require('../../adapters/wasm/terra_abi')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {createMeshTransferTask} = require('../../adapters/wasm/mesh_transfer_preparation')
+const {indexPayloadBytes} = require('../../sdk/js/resources/mesh_indices')
 
 module.exports = async function verifyMeshProduction(module) {
   assert.strictEqual(module.exports.terra_materialize_mesh_frame, undefined, 'Obsolete monolithic export remains')
@@ -140,9 +141,11 @@ module.exports = async function verifyMeshProduction(module) {
     const packet = prepare(workerAbi), previous = workerAbi.getFrame()
     workerAbi.materializeMeshFrame(packet)
     transfer = createMeshTransferTask(workerAbi, workerFrames, packet,
-      {residentIds:[], generation:1, needsIndices:true}, [])
+      {residentIds:[], generation:1, needsIndices:true, maximumIndexBytes:indexPayloadBytes(packet.draws)}, [])
     transfer.maximumSteps = 1
     assert(!transfer.step().done, 'Worker cancellation did not exercise derived-model preparation')
+    assert.strictEqual(workerFrames.ledger.bytes, indexPayloadBytes(packet.draws),
+      'Private Worker model preparation omitted its resident CPU strip')
     assert.deepStrictEqual(workerAbi.getFrame(), previous)
     transfer.cancel()
     workerAbi.discardMeshPlan(packet.nativePlan)
@@ -150,6 +153,7 @@ module.exports = async function verifyMeshProduction(module) {
     assert.strictEqual(workerFrames.candidate, null)
     workerAbi.trimMeshCache(0)
     assert.strictEqual(workerAbi.meshPayloadBytes(), 0, 'Cancelled Worker preparation leaked a native loan')
+    assert.strictEqual(workerFrames.ledger.bytes, 0, 'Cancelled Worker preparation retained its CPU strip')
   } finally {if (transfer) transfer.cancel(); workerFrames.clear(); workerAbi.destroy()}
   console.log('Bounded production, explicit publication, staged rejection/loans and host/Worker failure receipts passed')
 }

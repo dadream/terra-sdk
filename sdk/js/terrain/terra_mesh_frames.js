@@ -3,6 +3,7 @@ const {ResourceLedger} = require('../resources/resource_ledger')
 const {Cleanup}=require('../runtime/cleanup')
 const {surfaceIds, identityReplacementPlan, atomicReplacementPlan, selectReplacementGroups, changedReplacementGroups} = require('./surface_replacement')
 const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../resources/mesh_coordinates')
+const {indexPayloadBytes, holdIndices} = require('../resources/mesh_indices')
 const {runCreditStage} = require('../resources/stage_credit')
 const {MeasurementLoans,onMeasurementsReleased}=require('./measurement_rows')
 const {capacityCheckpoint,capacityRefusalRevision}=require('../resources/capacity_refusal')
@@ -112,8 +113,7 @@ class MeshFrames {
         const boundary = withBoundary ? stage : null
         // All CBDAM draws share one immutable strip. Price its GPU destination
         // with the first copied frame, before geometry can consume its space.
-        value.indexBytes = this.indices ? 0 : value.draws.reduce((count, draw) =>
-          Math.max(count, draw.firstIndex + draw.indexCount), 0) * 2
+        value.indexBytes = this.indices ? 0 : indexPayloadBytes(value.draws)
         const plan = value.nativePlan
         // A full candidate borrows cached targets which a smaller group may
         // release again. Native feasibility belongs to each selected cut;
@@ -226,23 +226,6 @@ class MeshFrames {
     return packet
   }
 
-  copy(abi, packet, acquire) {
-    invariant(!packet.nativePlan, 'Mesh production must finish before borrowing')
-    const draws = packet.draws
-    const additions = new Map()
-    try {
-      for (const draw of draws) {
-        if (this.resources.has(draw.resourceId) || additions.has(draw.resourceId)) continue
-        additions.set(draw.resourceId, acquire(draw))
-      }
-      return this.adopt(Object.assign({}, packet, {indices: this.indices || abi.getIndices(),
-        additions: Array.from(additions.values()), copiedBytes: 0}))
-    } catch (error) {
-      additions.forEach(resource => resource.ownership.retire())
-      throw error
-    }
-  }
-
   reserve(bytes) {
     const lease = this.ledger.reserve(this.owner, bytes)
     if (!lease) throw Object.assign(new Error('Mesh payload capacity is occupied'), {status: 9})
@@ -337,7 +320,13 @@ class MeshFrames {
     publish(candidate)
     candidate.additions.forEach(resource => this.resources.set(resource.resourceId, resource))
     this.copiedBytes += candidate.copiedBytes || 0
-    this.indices = candidate.indices
+    if (this.indices !== candidate.indices) {
+      const release = this.indexHold
+      this.indexHold = holdIndices(candidate.indices)
+      if (release) release()
+    }
+    // Empty incomplete cuts must not cache an empty strip for a later model.
+    this.indices = candidate.indices.length ? candidate.indices : null
     this.candidate = candidate
     const measurements=candidate.measurements
     onMeasurementsReleased(measurements,()=>{
@@ -382,7 +371,7 @@ class MeshFrames {
   }
 
   clear() {
-    const cleanup=new Cleanup(),production=this.productionTask,replacement=this.replacementTask,
+    const cleanup=new Cleanup(),production=this.productionTask,replacement=this.replacementTask,indexHold=this.indexHold,
       frames=[this.candidate,this.presented],resources=Array.from(this.resources.values())
     this.productionTask = null
     this.replacementTask = null
@@ -391,6 +380,7 @@ class MeshFrames {
     // not acquire a same-numbered UV identity from that source.
     this.textureResources = new Map()
     this.indices = null
+    this.indexHold = null
     this.candidate = null
     this.presented = null
     this.measurementLoans.clear()
@@ -398,6 +388,7 @@ class MeshFrames {
     if(replacement)cleanup.run(()=>replacement.cancel())
     for(const frame of frames)if(frame&&frame.outputs)cleanup.run(()=>frame.outputs.release())
     for(const resource of resources)cleanup.run(()=>resource.ownership.retire())
+    if(indexHold)cleanup.run(indexHold)
     cleanup.finish()
   }
 }

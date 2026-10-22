@@ -5,7 +5,7 @@ const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../../sdk/js/r
 const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {GeometryCache, geometryRequests} = require('../../adapters/webgl/geometry_cache')
 
-const draw = (resourceId, textureResourceId = 512) => ({resourceId, textureResourceId, vertexCount: 3})
+const draw = (resourceId, textureResourceId = 512) => ({resourceId, textureResourceId, vertexCount: 3, firstIndex: 0, indexCount: 3})
 const key = d => 'mesh:' + d.resourceId
 const indices = new Uint16Array([0, 1, 2])
 
@@ -14,7 +14,7 @@ function copy(frames, draws, sequence = 1) {
   let positions = 0, uv = 0
   try {
     plan.allocate(credit)
-    const frame = plan.read({getIndices: () => indices,
+    const frame = plan.read({getIndices: () => indices.slice(),
       copyMeshPositions() { ++positions; return new Float32Array(9) },
       copyMeshUv() { ++uv; return new Float32Array([0, 0, 1, 0, 0, 1]) }
     }, {frame: {sequence}, draws})
@@ -24,19 +24,19 @@ function copy(frames, draws, sequence = 1) {
 }
 
 {
-  const ledger = new ResourceLedger(96), frames = new MeshFrames(ledger)
+  const ledger = new ResourceLedger(102), frames = new MeshFrames(ledger)
   const initial = copy(frames, [draw(1), draw(2), draw(1)])
   assert.strictEqual(initial.positions, 2)
   assert.strictEqual(initial.uv, 1)
-  assert.strictEqual(ledger.bytes, 96)
-  assert.strictEqual(meshCutBytes([draw(1), draw(2), draw(1)]), ledger.bytes,
+  assert.strictEqual(ledger.bytes, 102)
+  assert.strictEqual(meshCutBytes([draw(1), draw(2), draw(1)]), ledger.bytes - indices.byteLength,
     'Selected-cut quote disagrees with physical position/UV ownership')
-  assert.strictEqual(frames.copiedBytes, 96)
+  assert.strictEqual(frames.copiedBytes, 102)
   assert.strictEqual(frames.resources.get(1).textureUv, frames.resources.get(2).textureUv)
   assert.strictEqual(ledger.stats().owners['mesh-uv-host'].retired, 24)
   const release = holdMeshes([frames.resources.get(1)])
   frames.clear()
-  assert.strictEqual(ledger.bytes, 60)
+  assert.strictEqual(ledger.bytes, 66)
   release()
   assert.strictEqual(ledger.bytes, 0)
 }
@@ -64,10 +64,10 @@ function cache(ledger, maximumBytes) {
 
 // A malformed reply or a failed model attachment cannot leave a partial pool.
 for (const failure of ['identity', 'size', 'duplicate', 'attachment']) {
-  const frames = new MeshFrames(new ResourceLedger(96)), draws = [draw(1), draw(2)]
+  const frames = new MeshFrames(new ResourceLedger(102)), draws = [draw(1), draw(2)]
   const plan = new MeshCopyPlan(frames, draws), credit = frames.reserve(plan.bytes)
   plan.allocate(credit)
-  const packet = {frame: {sequence: 1}, indices, draws,
+  const packet = {frame: {sequence: 1}, indices: indices.slice(), draws,
     textureAdditions: [{textureResourceId: 512, textureUv: new Float32Array(6)}],
     additions: draws.map(d => ({resourceId: d.resourceId, textureResourceId: 512, positions: new Float32Array(9)}))}
   if (failure === 'identity') packet.additions[1].textureResourceId = 513

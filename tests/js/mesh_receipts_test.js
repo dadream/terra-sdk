@@ -9,7 +9,7 @@ const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {holdMeshes, ownMeshWork} = require('../../sdk/js/resources/mesh_ownership')
 
 function packet(sequence, ids, added = ids) {
-  return {frame: {sequence}, draws: ids.map(resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, vertexCount: 3})),
+  return {frame: {sequence}, draws: ids.map(resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, vertexCount: 3, firstIndex: 0, indexCount: 3})),
     indices: new Uint16Array([0, 1, 2]), additions: added.map(resourceId => ({resourceId,
       positions: new Float32Array(9), textureUv: new Float32Array(6)}))}
 }
@@ -20,7 +20,7 @@ function fixture() {
   return frames
 }
 const ids = map => Array.from(map.keys()).sort((a, b) => a - b)
-const retained = values => values.map(resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, vertexCount: 3}))
+const retained = values => values.map(resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, vertexCount: 3, firstIndex: 0, indexCount: 3}))
 const deferred = () => {
   let resolve, reject
   const promise = new Promise((a, b) => {resolve = a; reject = b})
@@ -107,7 +107,7 @@ async function testAdmission() {
   assert.strictEqual(productionFrames.ledger.bytes, 0)
   let copies = 0
   abi.copyMeshResource = draw => { ++copies; return Object.assign({}, next.additions.find(value => value.resourceId === draw.resourceId)) }
-  next.draws.push({resourceId: 2, vertexCount: 3})
+  next.draws.push({resourceId: 2, vertexCount: 3, firstIndex: 0, indexCount: 3})
   const accepted = await frames.read(abi, 1, {})
   assert.strictEqual(copies, 4, 'Repeated draws copied the same resource again')
   assert.strictEqual(accepted.resources.get(1), mesh)
@@ -119,7 +119,7 @@ async function testAdmission() {
 
 async function main() {
   await testAdmission()
-  const ledger = new ResourceLedger(60), bounded = new MeshFrames(ledger)
+  const ledger = new ResourceLedger(66), bounded = new MeshFrames(ledger)
   const source = packet(1, [1,2]), initial = packet(1, [1])
   let copies = 0
   const producer = {...nativeFixture,
@@ -142,9 +142,9 @@ async function main() {
   const release = holdMeshes(bounded.resources.values())
   const work = ownMeshWork((function* () {yield 1; throw new Error('work failed')})(), bounded.resources.values())
   bounded.clear()
-  assert.strictEqual(ledger.stats().retiredBytes, 60)
+  assert.strictEqual(ledger.stats().retiredBytes, 66)
   release(); release()
-  assert.strictEqual(ledger.bytes, 60)
+  assert.strictEqual(ledger.bytes, 66)
   work.next(); assert.throws(() => work.next(), /work failed/)
   assert.strictEqual(ledger.bytes, 0, 'Failed immutable work leaked retired input')
   const frames = fixture(), candidate = frames.candidate

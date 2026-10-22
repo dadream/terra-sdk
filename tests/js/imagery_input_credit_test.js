@@ -8,7 +8,7 @@ module.exports = async function () {
     const ledger=new ResourceLedger(1000)
     let client,calls=0
     const receive=(id,value,bytes)=>client.receive({id,value,memoryBytes:0,nativeRevision:0,nativeBytes:0,recordBytes:0,
-      heightBytes:0,imageryBytes:bytes,imageryOutputBytes:0,imageryReferenceRevision:0,
+      heightBytes:0,imageryBytes:bytes,imageryOutputBytes:0,indexBytes:0,imageryReferenceRevision:0,
       imageryReferenceBytes:0,imageryInputBytes:bytes})
     const worker={terminate(){},postMessage(message) {
       if(message.type!=='imagery')return
@@ -55,7 +55,7 @@ module.exports = async function () {
     let client, grant, finishTermination, granted = 0, cancelled = 0, trimmed = 0
     const receive = (id, value, bytes, progress = false) => client.receive({id, value, progress,
       memoryBytes:0,nativeRevision:0,nativeBytes:0,recordBytes:0,heightBytes:0,
-      imageryBytes:bytes+50,imageryOutputBytes:kind === 'output' ? bytes : 0, imageryReferenceRevision:0,
+      imageryBytes:bytes+50,indexBytes:0,imageryOutputBytes:kind === 'output' ? bytes : 0, imageryReferenceRevision:0,
       imageryReferenceBytes:kind === 'reference' ? bytes : 0, imageryInputBytes:kind === 'input' ? bytes : 0})
     const worker = {
       terminate: () => outcome === 'terminate' ? new Promise(resolve => {finishTermination=resolve}) : undefined,

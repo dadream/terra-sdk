@@ -1,7 +1,13 @@
 # Terra SDK Release Guide
 
-Current source requires C ABI45 and Worker protocol43. Browser and Worker assets
-must be rebuilt together. Region v4 keeps explicit presence and provenance in a
+Current source requires C ABI46 and Worker protocol47. Browser and Worker assets
+must be rebuilt together. Worker47 adds prepaid resident terrain-index ownership
+and actual release receipts. Direct execution shares its admitted host strip;
+Worker execution funds separate producer and receiver strips. Mesh, frame and
+GPU borrowers retain their sources until completion. This covers resident JS
+indices, not all native scratch or derived metadata; see
+[display admission](SDK_MESH_DISPLAY_ADMISSION.md). The descriptions below retain
+their historical ABI/protocol versions. Region v4 keeps explicit presence and provenance in a
 176-byte mixed numeric layout. All C input entry points use the canonical input
 transaction; direct native measurement can fill the same final owner. Worker43
 quotes funded per-mesh byte buffers before bounded publication. Host consumers

@@ -31,6 +31,38 @@ class NativeMeasurementProduction {
       return Math.max(0,before-this.abi.imageryInputPayloadBytes())
     }})
   }
+  bindModel(entry,resource) {
+    invariant(!entry.closed&&entry.owner===this&&resource.ownership&&resource.ownership.addRelease,
+      'Native model binding requires live geometry ownership')
+    if(resource[modelKey]===entry)return
+    invariant(!resource[modelKey],'Geometry already owns another Native model')
+    const unregister=resource.ownership.addRelease(()=>{
+      if(resource[modelKey]===entry)delete resource[modelKey]
+      entry.resources.delete(resource)
+      if(!entry.resources.size)entry.close()
+    })
+    try {
+      Object.defineProperty(resource,modelKey,{value:entry,configurable:true})
+      entry.resources.set(resource,unregister)
+    }catch(error){unregister();throw error}
+  }
+  shareModels(source,target) {
+    invariant(!this.closed,'Native measurement producer was closed')
+    // Only the validated copy transaction may introduce a second wrapper for
+    // an immutable Native resource. Both owners participate until retirement;
+    // neither an old measurement job nor a refused successor loses its model.
+    for(const [id,next] of target) {
+      const previous=source.get(id)
+      invariant(previous&&previous.resourceId===next.resourceId&&
+        previous.textureResourceId===next.textureResourceId&&
+        previous.positions.length===next.positions.length&&previous.textureUv.length===next.textureUv.length,
+      'Native model handoff changed immutable source identity')
+    }
+    for(const [id,next] of target) {
+      const entry=source.get(id)[modelKey]
+      if(entry)this.bindModel(entry,next)
+    }
+  }
   *model(draw,resource,options={}) {
     invariant(!this.closed,'Native measurement producer was closed')
     invariant(resource&&resource.ownership&&resource.ownership.addRelease,
@@ -39,16 +71,19 @@ class NativeMeasurementProduction {
     if(entry)invariant(entry.owner===this&&!entry.closed&&(!entry.value||entry.value.id),'Native surface model was invalidated')
     if(!entry) {
       const candidates=this.layouts.get(draw.textureResourceId),reuse=candidates&&Array.from(candidates).find(value=>value.value&&value.value.id)
-      entry={owner:this,resource,texture:draw.textureResourceId,users:0,closed:false}
+      entry={owner:this,resources:new Map(),texture:draw.textureResourceId,users:0,closed:false}
       entry.close=()=>{
         if(entry.closed)return
         entry.closed=true;this.entries.delete(entry);++this.revision
-        if(resource[modelKey]===entry)delete resource[modelKey]
         const group=this.layouts.get(entry.texture)
         if(group){group.delete(entry);if(!group.size)this.layouts.delete(entry.texture)}
         const task=entry.task,value=entry.value;entry.task=entry.value=null
         const cleanup=new Cleanup()
-        if(entry.unregister)cleanup.run(entry.unregister)
+        for(const [bound,unregister] of entry.resources) {
+          if(bound[modelKey]===entry)delete bound[modelKey]
+          cleanup.run(unregister)
+        }
+        entry.resources.clear()
         if(task)cleanup.run(()=>task.cancel())
         if(value)cleanup.run(()=>value.close())
         cleanup.finish()
@@ -57,8 +92,7 @@ class NativeMeasurementProduction {
         entry.task=this.abi.createNativeSurfaceModelTask(draw,{
           get planId(){return options.planId||0},reuseModel:reuse&&reuse.value,
           inputWorkspace:this.workspace})
-        entry.unregister=resource.ownership.addRelease(entry.close)
-        Object.defineProperty(resource,modelKey,{value:entry,configurable:true});this.entries.add(entry);++this.revision
+        this.bindModel(entry,resource);this.entries.add(entry);++this.revision
       }catch(error) {
         const cleanup=new Cleanup();cleanup.capture(error);cleanup.run(entry.close);cleanup.finish()
       }

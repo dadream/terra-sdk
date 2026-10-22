@@ -13,14 +13,17 @@ module.exports = async function(source, manifest, record) {
   const frames = new MeshFrames()
   const viewport = {width:640,height:360,fovRadians:Math.PI/6}
   const camera = {longitudeDegrees:116.5623,latitudeDegrees:40.74863,distance:20000000,tiltRadians:0,yawRadians:0}
-  let revision = 1, commits = 0, refused = true, malformed = true, evaluations = 0, progressive = 0, forecastDraws
+  let revision = 1, commits = 0, refused = true, malformed = true, rejectCommit = false, evaluations = 0, progressive = 0, forecastDraws
   const execution = new LocalTerrainExecution(abi,frames,manifest,() => ({revision,camera:{...camera},viewport,
     snapshot:cameraSnapshot(manifest,camera,viewport)}))
   const budget = {maximumChangeCount:16,maximumPriorityUpdateCount:256,maximumElapsedMs:0}
   const imagery = {descriptor:manifest.texture,targetPixelError:1.25,maximumTextures:128,
     maximumDraws:4096,maximumPartitionBytes:4*1024*1024,devicePixelRatio:1,terrainBound:false}
   const commit = abi.commitMeshFrame
-  abi.commitMeshFrame = function(packet) { ++commits; return commit.call(this,packet) }
+  abi.commitMeshFrame = function(packet) {
+    if(rejectCommit){rejectCommit=false;throw Object.assign(new Error('injected native commit refusal'),{status:9})}
+    ++commits; return commit.call(this,packet)
+  }
   const step = options => execution.step(1,budget,{viewRevision:revision,imagery:options})
   const present = packet => {
     try{abi.presentFrame(packet.frame.sequence);frames.present(packet.frame.sequence)}
@@ -47,7 +50,8 @@ module.exports = async function(source, manifest, record) {
       const scratch = frames.ledger.reserve('fixture-pricing',preparedPartitionBytes(draw))
       const rows = [{draw,cells:[{key:'quarter',sourceUv:true,
         bounds:{minimumU:0,maximumU:0.5,minimumV:0,maximumV:0.5}}]}]
-      const task = createPreparedPartitionBatch(abi,packet.nativePlan.id,rows,frames.indices,scratch.bytes,
+      const task = createPreparedPartitionBatch(abi,packet.nativePlan.id,rows,
+        frames.indices || execution.prepared.surface.indices,scratch.bytes,
         row => execution.preparedModel(packet.nativePlan.id,row.draw.resourceId))
       const priced=[]
       try {await task.run(rows => priced.push(...rows))} finally {task.cancel();scratch.release()}
@@ -66,8 +70,15 @@ module.exports = async function(source, manifest, record) {
     await assert.rejects(step(imagery),/Mesh transfer differs/)
     assert.strictEqual(commits,1,'Invalid consumer arrays reached native publication')
     assert.strictEqual(frames.candidate,null)
+    const modelsBeforeRefusal=execution.preparation.measurementProduction.stats().models
+    rejectCommit=true
+    await assert.rejects(step(imagery),/injected native commit refusal/)
+    assert.strictEqual(commits,1)
+    assert.strictEqual(frames.candidate,null)
+    assert.strictEqual(execution.preparation.measurementProduction.stats().models,modelsBeforeRefusal,
+      'Failed publication retained model bindings on private host copies')
     const accepted=await step(imagery)
-    assert.strictEqual(evaluations,3)
+    assert.strictEqual(evaluations,4)
     assert.strictEqual(accepted.imageryPlan.draws,forecastDraws)
     assert.strictEqual(commits,2)
     present(accepted)

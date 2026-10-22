@@ -3,13 +3,14 @@ const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 const {prepareSurfaceSteps} = require('../../sdk/js/terrain/surface_preparation')
 const {surfaceIds} = require('../../sdk/js/terrain/surface_replacement')
 const {invariant} = require('../../sdk/js/core/terra_globe_common')
+const {indexPayloadBytes, ownIndices, holdIndices, bindMeshIndices} = require('../../sdk/js/resources/mesh_indices')
 
 // Keep unfinished summaries private to this producer. Other Worker jobs can
 // continue reading the last complete surface between preparation slices.
-function* transferSteps(abi, frames, packet, message, residentTextureIds) {
+function* transferSteps(abi, frames, packet, message, residentTextureIds, sharedIndices) {
   const resident = new Set(message.residentIds), residentTextures = new Set(residentTextureIds)
   const resources = new Map(), loans = new Map(), holds = new Map(), additions = [], textureAdditions = []
-  const indices = frames.indices || abi.getIndices()
+  let indices, indexProducer = false, indexHold
   const layouts = new Map()
   for (const resource of frames.resources.values()) if (resource.model && resource.model.layout)
     layouts.set(resource.textureResourceId, resource.model.layout)
@@ -19,8 +20,21 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
     closed = true
     if (!adopted) loans.forEach(resource => resource.ownership.retire())
     holds.forEach(done => done()); holds.clear()
+    if (indexHold) indexHold()
+    if (indexProducer) indices.ownership.retire()
   }
   try {
+    indices = frames.indices || sharedIndices
+    if (!indices) {
+      const bytes = indexPayloadBytes(packet.draws)
+      invariant(message.maximumIndexBytes === bytes, 'Worker terrain indices are not credited')
+      const credit = frames.ledger.reserve('terrain-index-worker', bytes)
+      invariant(credit, 'Worker terrain index capacity is occupied')
+      try { indices = ownIndices(bytes ? abi.getIndices(bytes / 2) : new Uint16Array(0), credit) }
+      catch (error) { credit.release(); throw error }
+      indexProducer = true
+    }
+    indexHold = holdIndices(indices)
     for (const draw of packet.draws) {
       draw.workerGeneration = message.generation || 0
       draw.geometryKey = `mesh:${message.generation || 0}:${draw.resourceId}`
@@ -29,6 +43,7 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
       if (!frames.resources.has(draw.resourceId)) loans.set(draw.resourceId, resource)
       holds.set(draw.resourceId, holdMeshes([resource]))
       resources.set(draw.resourceId, resource)
+      bindMeshIndices(resource, indices)
       if (!resource.model) {
         resource.model = yield* prepareSurfaceSteps({
           get positions() { return resource.positions },
@@ -52,7 +67,9 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
       projectionView: packet.frame.projectionView.slice(), cameraPosition: packet.frame.cameraPosition.slice()}),
     draws: packet.draws, replacementPlan: packet.replacementPlan,
     selectionViewRevision: message.viewRevision, requests: abi.getRequests(), additions, textureAdditions,
-    indices: message.needsIndices ? indices.slice() : null}
+    // Direct execution shares its admitted host allocation. A Worker keeps
+    // its producer strip and transfers a separately prepaid receiver copy.
+    indices: message.needsIndices ? sharedIndices ? indices : indices.slice() : null}
     transfer.updateState = packet.updateState
     let selected = packet
     let surface = Object.assign({}, packet, {indices, resources, meshIdentity: surfaceIds(packet.draws).join(',')})
@@ -96,11 +113,11 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds) {
   }
 }
 
-function createMeshTransferTask(abi, frames, packet, message, residentTextureIds) {
+function createMeshTransferTask(abi, frames, packet, message, residentTextureIds, sharedIndices) {
   // A preparation yield now covers only 64 faces, not an entire mesh. Keep
   // the existing 4ms deadline while amortizing RPC receipts across these small
   // checkpoints; a turn still has an independent finite operation ceiling.
-  return new CooperativeTask(transferSteps(abi, frames, packet, message, residentTextureIds), 64)
+  return new CooperativeTask(transferSteps(abi, frames, packet, message, residentTextureIds, sharedIndices), 64)
 }
 
 module.exports = {createMeshTransferTask}

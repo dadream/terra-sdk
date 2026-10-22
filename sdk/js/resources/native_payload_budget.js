@@ -41,6 +41,16 @@ class NativePayloadBudget {
     return credit
   }
 
+  // A joint mesh transaction can prepay this producer alongside host/GPU
+  // outputs. Adopting its grant must not compete for the same capacity again.
+  adopt(credit) {
+    invariant(this.resident && !this.retiring && credit && this.ledger.leases.has(credit) &&
+      credit.owner === this.owner && credit.phase === 'reserved' && !this.credits.has(credit),
+    'Native payload production is not credited')
+    this.credits.add(credit)
+    return credit
+  }
+
   beginPreferred(bytes, preferred, refusal = null) {
     // A preferred batch uses only immediately available room. It must not
     // evict extra resources or reject a minimum allocation that would fit.

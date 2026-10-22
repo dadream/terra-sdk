@@ -76,7 +76,7 @@ async function produceCandidate(adapter, frames, imagery) {
   try {
     const admitted = await frames.admitProduction(selected, value => {
       value.draws.forEach(draw => { draw.workerGeneration = adapter.generation })
-      const next = new MeshCopyPlan(frames, value.draws)
+      const next = new MeshCopyPlan(frames, value.draws, adapter.indexBudget, value.indexProducerBytes)
       if (copies) copies.release()
       copies = next
       return copies.bytes
@@ -118,7 +118,8 @@ async function produceCandidate(adapter, frames, imagery) {
     if (outputs && !outputs.valid()) throw Object.assign(new Error('Mesh destination was invalidated'), {status: 9})
     adapter.nativeBudget.begin(reservation.split(native.additionalBytes, 'reserved', 'mesh-native'))
     copies.allocate(reservation)
-    result = await adapter.materialize(selected, copies.residentTextureIds)
+    result = await adapter.materialize(selected, copies.residentTextureIds, copies)
+    copies.finishIndices()
     adapter.nativeBudget.finish()
     // Inherited display images and their complete new-mesh UV footprint can
     // already be owned by the initial output transaction. That coverage
@@ -165,7 +166,7 @@ async function produceCandidate(adapter, frames, imagery) {
       resource.model = surfacePlan.attachSurface(resource.model, resource.positions,
         resource.textureUv, indices, draw.firstIndex, draw.indexCount)
     })
-    const accepted = await adapter.commit(native.id)
+    const accepted = await adapter.commit(native.id,candidate)
     candidate.updateState = accepted.updateState
     candidate.updateState.workerGeneration = adapter.generation
     const frame = copies.commit()

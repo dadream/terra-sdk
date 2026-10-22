@@ -13,19 +13,22 @@ const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 
 
 // Exercise both production transfer phases in fixtures that focus on scheduling.
-async function publish(send, message) {
+async function publish(send, message, indexBudget) {
   const selected = await send(message)
   if (message.type !== 'step') return selected
+  const indexCredit = indexBudget && indexBudget.begin(selected.indexProducerBytes)
+  try {
   if (selected.boundaryBytes) await send({type: 'replacement', planId: selected.nativePlan.id, maximumNativeBytes: selected.nativePlan.additionalBytes, maximumBytes: selected.boundaryBytes})
   for (let i = 0; i < 10000; ++i) {
     const result = await send({type: 'materialize', residentTextureIds: [], sequence: selected.sequence, planId: selected.nativePlan.id,
-      maximumNativeBytes: selected.nativePlan.additionalBytes})
+      maximumNativeBytes: selected.nativePlan.additionalBytes, maximumIndexBytes: selected.indexProducerBytes})
     if (!result.pending) {
       result.updateState = (await send({type:'commit-mesh', planId:selected.nativePlan.id})).updateState
       return result
     }
   }
   throw new Error('Mesh fixture did not finish its production slices')
+  } finally {if (indexCredit) indexBudget.finish(indexCredit)}
 }
 const handle = (host, message) => publish(value => host.handle(value), message)
 
@@ -786,7 +789,7 @@ async function main() {
   try {
     await client.send({type: 'initialize', protocol: WORKER_PROTOCOL})
     await client.send({type: 'call',recordCreditBytes: 0, method: 'loadManifest',args: [{radius:6378000}]})
-    await publish(message => client.send(message), Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view))
+    await publish(message => client.send(message), Object.assign({type: 'step', threshold: 1, budget: {}, residentIds: []}, view), client.indexBudget)
     const request = Object.assign({type: 'imagery', sequence: 1, imagery, stream: true}, view)
     let control
     const result = await client.send(request, [], () => {
@@ -821,7 +824,7 @@ async function main() {
     // An obsolete visibility reply ends its RPC, but its projection iterator
     // belongs to the next compatible demand. A pause must still release it.
     await client.send({type:'call',recordCreditBytes: 0, method: 'loadManifest',args:[{radius:6378000}]})
-    await publish(message=>client.send(message),Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
+    await publish(message=>client.send(message),Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view),client.indexBudget)
     const beforeMeasurements=surfacePlan.surfaceMeasurements, beforeClock=Date.now
     let projectionStarts=0, projectionAborts=0, clock=beforeClock()
     surfacePlan.surfaceMeasurements=function* (...args) {
@@ -846,7 +849,7 @@ async function main() {
       assert(paused.superseded && projectionStarts===1 && projectionAborts===1,
         'Pause did not release the retained projection iterator')
       await client.send({type:'call',recordCreditBytes: 0, method: 'loadManifest',args:[{radius:6378000}]})
-      await publish(message=>client.send(message),Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
+      await publish(message=>client.send(message),Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view),client.indexBudget)
       await client.send(request,[],()=>client.cancelImagery(imagery,nextImagery))
       assert.strictEqual(client.pending.size,0)
       client.cancelImagery()

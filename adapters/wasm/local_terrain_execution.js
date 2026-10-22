@@ -111,19 +111,23 @@ class LocalTerrainExecution {
           }
           return describe(packet)
         },
-        materialize:async (selected, residentTextureIds) => {
+        materialize:async (selected, residentTextureIds, copies) => {
           // Admission selected a packet carrying the same native plan. Keep
           // that complete cut for later boundary/refusal work.
           packet = selected
           await this.runTask(abi.createMeshTask(packet))
           this.prepared = await this.runTask(createMeshTransferTask(abi, frames, packet,
             {residentIds:Array.from(frames.resources.keys()), needsIndices:!frames.indices,
-              generation:0, viewRevision:selection.viewRevision}, residentTextureIds))
+              generation:0, viewRevision:selection.viewRevision}, residentTextureIds, copies.readIndices(abi)))
           return this.prepared.transfer
         },
         forecast:(sequence, options, planId) => this.planImagery(sequence, options, null, planId),
-        commit:planId => {
+        commit:(planId,candidate) => {
           invariant(this.prepared && this.prepared.surface.nativePlan.id === planId, 'Stale local acceptance')
+          // A manifest reset can retire the derived cache before a geometry-
+          // only update. The next imagery job initializes its new producer.
+          const models=this.preparation.measurementProduction
+          if(!models.closed)models.shareModels(this.prepared.surface.resources,candidate.resources)
           const updateState = this.prepared.commit()
           this.preparation.publishImageryCandidate(planId)
           this.prepared = null

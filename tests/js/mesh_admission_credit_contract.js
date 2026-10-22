@@ -28,7 +28,8 @@ module.exports = async function verifyAdmissionCredit(Renderer, canvas) {
       })}
     }})
   const tile = {level: 0, matrix: 0, row: 0, column: 0}, leaf = child(tile, 1, 0, 0)
-  const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile, vertexCount: 3})
+  const draw = resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, texture: tile,
+    vertexCount: 3, firstIndex: 0, indexCount: 0}) // This contract isolates UV output admission.
   const packet = {draws: [draw(2)], nativePlan: {
     id: 10, residentBytes: 0, additionalBytes: 30, reclaimableBytes: 0, maximumBytes: 10000}}
   try {

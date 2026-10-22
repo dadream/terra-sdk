@@ -143,7 +143,7 @@ class FakeAbi {
   retainMeshes() {}
 
   getIndices() {
-    return new Uint16Array(0)
+    return new Uint16Array([0,1,2])
   }
 
   submitRecord(kind, key, bytes) {

@@ -1,6 +1,7 @@
 const assert = require('assert')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {GlSubmission, UploadBudget} = require('../../adapters/webgl/gl_allocation')
+const {ownIndices} = require('../../sdk/js/resources/mesh_indices')
 
 module.exports = function verifyTerrainIndices({Renderer, AsyncGl, FakeCanvas, draw}) {
   const ledger = new ResourceLedger(1000), gl = new AsyncGl()
@@ -16,6 +17,27 @@ module.exports = function verifyTerrainIndices({Renderer, AsyncGl, FakeCanvas, d
   }
   let outputs, batch, display
   try {
+    // A genuinely empty bootstrap can remain current after its CPU producer
+    // retires. It needs no GL buffer and must not poison the later upload lane.
+    const empty = ownIndices(new Uint16Array(0), ledger.reserve('terrain-index-host', 0))
+    empty.ownership.retire()
+    r.indices.accept(empty)
+    const emptyBefore = buffers()
+    batch = stage(empty); batch.commit(); batch = null
+    assert.strictEqual(buffers(), emptyBefore, 'Empty bootstrap allocated a GL strip')
+    assert.strictEqual(r.indices.pending, undefined, 'Empty bootstrap stranded an index upload')
+    assert(r.indices.ready(empty))
+    r.uploadIndexBuffer(empty)
+    assert.strictEqual(ledger.bytes, 0)
+
+    // A rejected nonempty source must refund its unissued GPU destination
+    // and leave the lane usable by the next real frame.
+    const released = ownIndices(new Uint16Array([0, 1, 2]), ledger.reserve('terrain-index-host', 6))
+    released.ownership.retire()
+    assert.throws(() => stage(released), /released/)
+    assert(!r.indices.pending)
+    assert.strictEqual(ledger.bytes, 0)
+
     // Admission includes the first index destination before mesh production.
     const packet = {indexBytes: 6, draws: [Object.assign(draw(0), {resourceId: 1,
       textureResourceId: 1, vertexCount: 3})]}
@@ -116,6 +138,23 @@ module.exports = function verifyTerrainIndices({Renderer, AsyncGl, FakeCanvas, d
     r.uploadIndexBuffer(first)
     assert.strictEqual(ledger.bytes, 6)
     assert.strictEqual(r.indices.bytes, 6)
+    r.indices.clear()
+    assert.strictEqual(ledger.bytes, 0)
+
+    // CPU ownership survives both producer retirement and renderer reset
+    // while a submitted draw still owns the GPU buffer that borrowed it.
+    const owned = ownIndices(new Uint16Array([0, 1, 2]), ledger.reserve('terrain-index-host', 6))
+    ledger.setLimit(12)
+    r.indices.accept(owned)
+    batch = stage(owned); batch.commit(); batch = null
+    r.uploadIndexBuffer(owned)
+    owned.ownership.retire()
+    display = new GlSubmission(gl); r.indices.hold(display)
+    r.indices.clear()
+    assert.strictEqual(ledger.bytes, 12, 'Renderer reset refunded submitted CPU/GPU indices')
+    assert.strictEqual(ledger.reserve('competitor', 1), null)
+    display.commit(); display = null
+    assert.strictEqual(ledger.bytes, 0, 'Draw receipt retained the final CPU index borrower')
   } finally {
     if (batch) batch.cancel(r.contextLost)
     if (display) display.cancel(r.contextLost)

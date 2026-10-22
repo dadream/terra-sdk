@@ -4,7 +4,7 @@ const {WORKER_PROTOCOL}=require('../../adapters/wasm/worker_protocol')
 const {MeshFrames}=require('../../sdk/js/terrain/terra_mesh_frames')
 
 const header=memory=>({memoryBytes:memory.buffer.byteLength,nativeBytes:0,nativeRevision:0,
-  recordBytes:0,heightBytes:0,imageryBytes:0,imageryInputBytes:0,imageryOutputBytes:0,
+  recordBytes:0,heightBytes:0,imageryBytes:0,imageryInputBytes:0,imageryOutputBytes:0,indexBytes:0,
   imageryReferenceRevision:0,imageryReferenceBytes:0})
 
 async function clientReceipts(Client) {
@@ -68,7 +68,7 @@ async function meshReceipt(Client) {
       if(message.type==='step')value={sequence:1,draws:[],missing:[],nativePlan:{id:1,
         residentBytes:0,additionalBytes:0,reclaimableBytes:0,maximumBytes:67108864}}
       else if(message.type==='materialize')value={frame:{sequence:1},draws:[],additions:[],
-        textureAdditions:[],indices:new Uint16Array([0,1,2]),memoryBytes:memory.buffer.byteLength}
+        textureAdditions:[],indices:new Uint16Array(0),memoryBytes:memory.buffer.byteLength}
       else if(message.type==='commit-mesh'){memory.grow(1);value={updateState:{}}}
       else value=true
       client.receive({...header(memory),id:message.id,value})
