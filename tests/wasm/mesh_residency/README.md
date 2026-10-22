@@ -18,7 +18,9 @@ python3 tests/wasm/mesh_residency/run.py \
 
 Run the build in the repository's Emscripten Docker environment. The fixture
 site must come from `verify_web_sdk.sh`; it supplies the offline test data and
-test-page helpers. The driver builds current browser/Worker bundles, copies the
+test-page helpers. Stale pages/helpers are rejected before creating output;
+rebuild the site with `scripts/build_web_sdk_harness.js` after test code changes.
+The driver builds current browser/Worker bundles, copies the
 current harness, and verifies the private export before starting a local server.
 Use a fresh output path for each intentional experiment; existing evidence is
 never overwritten. Port18766 is rejected. The run is bounded to240seconds,

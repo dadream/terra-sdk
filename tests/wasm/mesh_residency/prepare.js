@@ -12,6 +12,17 @@ if (!fixture || !wasm || !output) throw new Error('Expected fixture site, privat
 const outputRoot = path.join(root, 'viewer_verify_output') + path.sep
 if (!output.startsWith(outputRoot)) throw new Error('Diagnostic output must use the test-data mount')
 if (fs.existsSync(output)) throw new Error('Diagnostic output already exists; preserve earlier evidence')
+const page = fs.readFileSync(path.join(root, 'tests/web_sdk/index.html'), 'utf8')
+const stale = () => { throw new Error('Fixture page/helpers are stale; rebuild with scripts/build_web_sdk_harness.js') }
+if (fs.readFileSync(path.join(fixture, 'index.html'), 'utf8') !== page) stale()
+for (const match of page.matchAll(/<script src="([^"]+)"/g)) {
+  const file = match[1]
+  if (file.startsWith('generated/') || file === 'harness.js') continue
+  const source = file === 'navigation_scenarios.js'
+    ? path.join(root, 'apps/site/demo', file) : path.join(root, 'tests/web_sdk', file)
+  if (!fs.existsSync(path.join(fixture, file)) ||
+      !fs.readFileSync(path.join(fixture, file)).equals(fs.readFileSync(source))) stale()
+}
 const bytes = fs.readFileSync(wasm)
 if (!WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(value => value.name === 'test_mesh_residency'))
   throw new Error('Expected the private mesh residency build')

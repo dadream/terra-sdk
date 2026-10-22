@@ -127,6 +127,24 @@ module.exports = async function () {
     return {releasedBytes:10,pending:true}
   },async () => {++yields}),30)
   assert.strictEqual(slices,3); assert.strictEqual(yields,2)
+  // Distinct requests can arrive while the same planner is waiting for input.
+  // A successful partial trim must continue past its already empty prefix.
+  assert.strictEqual(await reclaimImageryReferences(producer,10,async (needed,restart) => {
+    assert.strictEqual(restart,false,'Same-epoch pressure restarted the reference scan')
+    return {releasedBytes:10,pending:true}
+  },async () => {throw new Error('One funded trim unexpectedly yielded')}),10)
+  ++producer.imageryReferenceRevision
+  assert.strictEqual(await reclaimImageryReferences(producer,10,async (needed,restart) => {
+    assert.strictEqual(restart,true,'A changed planner reused an old reference cursor')
+    return {releasedBytes:10,pending:false}
+  },async () => {}),10)
+  await assert.rejects(reclaimImageryReferences(producer,10,async () => {
+    throw new Error('failed trim')
+  },async () => {}),/failed trim/)
+  assert.strictEqual(await reclaimImageryReferences(producer,10,async (needed,restart) => {
+    assert.strictEqual(restart,true,'A failed trim left a reusable cursor')
+    return {releasedBytes:10,pending:true}
+  },async () => {}),10)
   slices = 0
   assert.strictEqual(await reclaimImageryReferences(producer,30,async () => {
     ++slices; ++producer.imageryReferenceRevision

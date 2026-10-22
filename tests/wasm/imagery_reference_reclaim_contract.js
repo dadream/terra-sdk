@@ -26,6 +26,13 @@ module.exports = async function (module, manifest) {
     assert.deepStrictEqual(planner.readPlan([draw],options),shown,'Cache pressure changed the displayed plan')
     assert.strictEqual(abi.imageryInputPayloadBytes(),input,'Index reclamation discarded measurement input')
     assert(abi.imageryReferenceReclamation.bytes >= request)
+    const slicesBefore = abi.imageryReferenceReclamation.slices
+    let smallReleases = 0
+    for (let i = 0; i < 48; ++i) smallReleases += await abi.reclaimImageryReferences(1)
+    const smallSlices = abi.imageryReferenceReclamation.slices - slicesBefore
+    assert(smallReleases > 0, 'Fixture had no remaining optional references')
+    assert(smallSlices <= 50, `Small requests rescanned an empty prefix: ${smallSlices} slices`)
+    assert.deepStrictEqual(planner.readPlan([draw],options),shown,'Incremental trimming changed the displayed plan')
     const remaining = abi.imageryReferencePayloadBytes()
     const released = await abi.reclaimImageryReferences(remaining)
     assert(released > 0 && released <= remaining)

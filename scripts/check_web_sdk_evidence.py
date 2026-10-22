@@ -155,6 +155,28 @@ def validate_memory_replay(replay):
     first, second = samples[8:16], samples[16:24]
     if any(a["meshIdentity"] != b["meshIdentity"] for a, b in zip(first, second)):
         raise SystemExit("Memory replay measured different immutable mesh sets")
+    refund = replay.get("nativeReclamation", {})
+    required = refund.get("required", {})
+    if (any(type(required.get(key)) is not int or required[key] <= 0 for key in
+            ("drawCount", "meshCount", "uvCount", "positionBytes", "uvBytes")) or
+        required["uvCount"] > required["meshCount"] or required["meshCount"] > required["drawCount"]):
+        raise SystemExit("Native reclamation required payload is missing or invalid")
+    if (any(type(refund.get(key)) is not int or refund[key] <= 0 for key in
+            ("beforeBytes", "releasedBytes", "afterBytes", "ledgerBytes", "beforeSequence", "afterSequence")) or
+        refund["beforeBytes"] - refund["releasedBytes"] != refund["afterBytes"] or
+        refund["afterBytes"] != required["positionBytes"] + required["uvBytes"] or
+        refund["ledgerBytes"] != refund["afterBytes"]):
+        raise SystemExit("Native reclamation did not refund exactly the idle cache")
+    pixels = refund.get("pixelsBefore", {})
+    if (refund["beforeSequence"] != refund["afterSequence"] or
+        refund.get("beforeIdentity") != samples[-1]["meshIdentity"] or
+        refund.get("afterIdentity") != refund["beforeIdentity"] or
+        any(type(pixels.get(key)) is not int or pixels[key] < 0 for key in
+            ("width", "height", "fnv1a32", "nonBackgroundPixels", "sampledColorCount")) or
+        pixels["nonBackgroundPixels"] <= 10000 or pixels["sampledColorCount"] < 3 or
+        pixels["width"] * pixels["height"] < pixels["nonBackgroundPixels"] or
+        refund.get("pixelsAfter") != pixels):
+        raise SystemExit("Native reclamation changed the presented cut or actual pixels")
     if max(sample["memoryBytes"] for sample in second) > max(sample["memoryBytes"] for sample in first):
         raise SystemExit("Memory replay Wasm allocation did not reach a plateau")
 

@@ -1601,6 +1601,34 @@
     check('replay_workset_repeatable', firstLap.every((sample, index) =>
       sample.meshIdentity === secondLap[index].meshIdentity),
     'Both measured laps display the same immutable geometry at corresponding views')
+    // Diagnose ownership on the production binary before the original heap
+    // assertion can abort the report. Do not trim during the 24-point replay:
+    // its samples, cache behavior, identities and heap criterion stay intact.
+    const residentFrame = runtime.meshFrames.presented
+    const requiredNative = window.TerraNativeResidency(residentFrame.draws)
+    const nativeBefore = runtime.abi.nativeBudget.actual
+    let pixelsBefore, pixelsAfter
+    await renderForReadback(runtime.renderer, () => {pixelsBefore = framebufferStats(runtime.renderer.gl);return true})
+    const nativeReleased = await runtime.abi.send({type:'trim-native',needed:nativeBefore})
+    const afterReclamation = await waitForRenderedFrame(undefined, 1,
+      {allowProgressiveImagery:true,requireStableAvailableTerrain:true})
+    await renderForReadback(runtime.renderer, () => {pixelsAfter = framebufferStats(runtime.renderer.gl);return true})
+    memoryReplay.nativeReclamation = {required:requiredNative, beforeBytes:nativeBefore,
+      releasedBytes:nativeReleased, afterBytes:runtime.abi.nativeBudget.actual,
+      ledgerBytes:afterReclamation.resourceMemory.owners['mesh-native'].resident,
+      beforeSequence:residentFrame.frame.sequence, afterSequence:runtime.meshFrames.presented.frame.sequence,
+      beforeIdentity:residentFrame.meshIdentity, afterIdentity:runtime.meshFrames.presented.meshIdentity,
+      pixelsBefore,pixelsAfter}
+    const reclaimed = memoryReplay.nativeReclamation
+    check('replay_native_cache_refund', nativeReleased > 0 && nativeBefore - nativeReleased === reclaimed.afterBytes &&
+      reclaimed.afterBytes === requiredNative.positionBytes + requiredNative.uvBytes &&
+      reclaimed.ledgerBytes === reclaimed.afterBytes,
+    JSON.stringify({required:requiredNative,before:nativeBefore,released:nativeReleased,after:reclaimed.afterBytes}))
+    check('replay_native_cache_preserves_display', reclaimed.beforeSequence === reclaimed.afterSequence &&
+      reclaimed.beforeIdentity === reclaimed.afterIdentity &&
+      pixelsBefore.nonBackgroundPixels > 10000 && pixelsBefore.sampledColorCount >= 3 &&
+      JSON.stringify(pixelsBefore) === JSON.stringify(pixelsAfter),
+    'Actual Native refund leaves exactly the presented payload and identical rendered pixels')
     check('replay_memory_plateau', Math.max(...secondLap.map(sample => sample.memoryBytes)) <=
       Math.max(...firstLap.map(sample => sample.memoryBytes)),
     JSON.stringify({warmup: memoryReplay.samples.filter(sample => sample.warmup).map(sample => sample.memoryBytes),
@@ -1652,7 +1680,6 @@
     check('interaction_pan_target', panDisplacement > 0.01,
       `Continuous pan crosses ${panDisplacement.toFixed(2)} geographic degrees`)
     const beforeBurst = runtime.state().frame.sequence
-    let finestLevelDuringZoom = Math.max(...Array.from(runtime.renderer.presentedTextures.values(), tile => tile.level))
     const zoomView = viewer.camera.getView()
     // Pan can cross different synthetic mountains. Reuse the original target
     // so the existing near-DEM clearance contract measures the same fixture.
@@ -1660,6 +1687,31 @@
     zoomView.rangeMeters = 300000
     zoomView.tiltDegrees = 76.3; zoomView.headingDegrees = 14.5
     viewer.camera.setView(zoomView)
+    // Establish actual fine display before measuring its replacement. The
+    // continuous pan can leave only global-level imagery, and a fast descent
+    // need not download detail before reversing. Comparing global level 2
+    // with itself would time out even after the final view is fully ready.
+    // This setup has its own bound; the rapid motion and 4s ascent deadline
+    // below remain unchanged and must still replace this displayed detail.
+    await waitFor('fine display before rapid zoom', () => {
+      const state = runtime.state(), quality = state.renderer.quality
+      // This fixture ends at source level 8. Its complete finest display is a
+      // valid starting point even when the requested SSE needs finer data.
+      // Capacity, missing coverage and pending work are not accepted here.
+      const sourceEnd = quality.limitationReasons.length === 1 &&
+        quality.limitationReasons[0] === 'source-level' &&
+        quality.resolvedLevelMaximum === runtime.manifest.texture.maximum_level
+      return state.frame.sequence > beforeBurst && quality.cameraCurrent &&
+        quality.terrainSelectionCurrent && (quality.targetMet || sourceEnd) &&
+        quality.quiescent && quality.targetCoverage === 1 &&
+        quality.geometryCoverageReady && quality.missingCount === 0 &&
+        quality.resolvedLevelMaximum > 2
+    }, 20000)
+    const initialZoomState = runtime.state()
+    const initialFineLevel = initialZoomState.renderer.quality.resolvedLevelMaximum
+    let finestLevelDuringZoom = initialFineLevel
+    check('rapid_zoom_fine_precondition', finestLevelDuringZoom > 2,
+      `Current-view fine level ${finestLevelDuringZoom} is actually displayed before motion`)
     let minimumRange = Infinity, maximumRange = 0, minimumClearance = Infinity
     const zoomPlanner = runtime.abi.planImagery
     let latestZoomRevision = -1, latestZoomAt = 0, coarseHints = 0, coarseDisplay = null
@@ -1695,8 +1747,7 @@
           if (ground && ground.terrainSampleAvailable) minimumClearance = Math.min(minimumClearance,
             ground.eyeHeightMeters - ground.terrainHeightMeters)
           await wait(25)
-          // The preceding pan starts from a global view. Compare the ascent
-          // with detail actually displayed during this descent, not that view.
+          // Include any finer detail actually displayed during the descent.
           finestLevelDuringZoom = Math.max(finestLevelDuringZoom,
             ...Array.from(runtime.renderer.presentedTextures.values(), tile => tile.level))
         }
@@ -1717,6 +1768,9 @@
       runtime.abi.planImagery = zoomPlanner
       rapidZoomEvidence = {latestZoomRevision, currentViewRevision: runtime.abi.viewRevision,
         latestZoomAt, finalMotionAt, observedAt: performance.now(),
+        initialFineLevel, initialFrameSequence: initialZoomState.frame.sequence,
+        initialViewRevision: initialZoomState.terrainSelection.presentedViewRevision,
+        initialQuality: initialZoomState.renderer.quality,
         finestLevelDuringZoom, coarseHints, acceptedCoarseDisplay: Boolean(coarseDisplay)}
     }
     check('rapid_zoom_latest_imagery', Math.max(0,latestZoomAt-finalMotionAt) < 4000,
