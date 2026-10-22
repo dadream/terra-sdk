@@ -8,6 +8,7 @@ const {Records,digest,datasetIdentity}=require('../tests/benchmarks/headless_sch
 const {deriveFrameBudget,terrainResourceBudget}=require('../sdk/js/core/terra_globe_common')
 const {createResourcePolicy}=require('../sdk/js/resources/resource_policy')
 const imagery=require('../tests/benchmarks/headless_scheduling/imagery')
+const {verifyReferenceCamera}=require('../tests/benchmarks/headless_scheduling/camera')
 const root=path.resolve(__dirname,'..')
 const assert=(value,message)=>{if(!value)throw new Error(message)}
 
@@ -15,6 +16,7 @@ function fingerprint(binary,caseFile) {
   const files=new Set(['CMakeLists.txt','cmake/CompilerOptions.cmake',path.relative(root,caseFile),
     'scripts/benchmark_headless_scheduling.js','scripts/verify_baseline.sh'])
   files.add('testdata/benchmarks/taian-terrain-v2.json')
+  files.add('testdata/benchmarks/taian-oblique-camera-v1.json')
   const visit=directory=>{
     for(const entry of fs.readdirSync(path.join(root,directory),{withFileTypes:true})) {
       const file=path.join(directory,entry.name)
@@ -220,6 +222,7 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
     report.poses=poses;save()
     const cameraInputs=await runBackend(binary,config,'camera',poses.map(commandFor),records,lifetime.signal)
     fs.writeFileSync(path.join(output,'camera-inputs.json'),JSON.stringify(cameraInputs.rows,null,2))
+    report.publicViewCameraChecks=poses.map((pose,index)=>verifyReferenceCamera(config,pose,cameraInputs.rows[index]))
     report.cameraValidation=[]
     if(name==='taian-oblique-fixed-v1') {
       const positions=cameraInputs.rows.map(row=>{

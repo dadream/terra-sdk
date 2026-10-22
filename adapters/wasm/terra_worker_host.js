@@ -103,7 +103,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       common.invariant(this.pendingTerrain && this.pendingTerrain.id === message.workId,
         'Stale terrain production continuation')
       common.invariant(Number.isSafeInteger(message.heightCreditBytes) && message.heightCreditBytes >= 0 &&
-        message.heightCreditBytes <= 32 * 1024 * 1024, 'Terrain continuation requires height credit')
+        message.heightCreditBytes <= 0xffffffff, 'Terrain continuation requires height credit')
       return this.terrainSlice(message.heightCreditBytes)
     }
     if (message.type === 'terrain-cancel') {
@@ -301,7 +301,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       common.invariant(allowed.includes(message.method), 'Unsupported Worker method')
       const recordProduction = ['loadManifest', 'submitRecord'].includes(message.method)
       if (recordProduction) common.invariant(Number.isSafeInteger(message.recordCreditBytes) && message.recordCreditBytes >= 0 &&
-        message.recordCreditBytes <= 16 * 1024 * 1024, 'Worker record production requires credit')
+        message.recordCreditBytes <= 0xffffffff, 'Worker record production requires credit')
       if (message.method === 'loadManifest') {
         this.abi.discardTerrainWork(); this.pendingTerrain = null
         this.clearPartitions()

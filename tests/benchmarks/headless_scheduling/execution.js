@@ -9,18 +9,22 @@ const {LocalTerrainExecution}=require('../../../adapters/wasm/local_terrain_exec
 const {cameraSnapshot}=require('../../../sdk/js/camera/terra_camera_snapshot')
 const {deriveFrameBudget,terrainResourceBudget,validateManifest}=require('../../../sdk/js/core/terra_globe_common')
 const {TIANDITU_TEXTURE}=require('../../../sdk/js/imagery/terra_imagery_profiles')
+const {createResourcePolicy}=require('../../../sdk/js/resources/resource_policy')
+const {meshCutBytes}=require('../../../sdk/js/resources/mesh_coordinates')
+const {cameraForPose,verifySnapshot}=require('./camera')
 
 // Actual production executors with an explicit CPU-only consumer. Acceptance
 // releases the old logical cut; it does not simulate a renderer/GPU receipt.
 // Images are nominally available. No texture uploads or image budget claims.
-async function run({wasm,worker,config,poses,records,signal,capacity,onStage}) {
-  assert.strictEqual(capacity,'production','The actual C ABI accepts at most 16MiB of terrain mesh capacity')
+async function run({wasm,worker,config,poses,records,signal,capacity,resourceOptions={},onStage}) {
+  assert.strictEqual(capacity,'production','Execution must use an explicit production resource policy')
   const viewport={...config.viewport,fovRadians:config.verticalFovRadians}
   const frameBudget=deriveFrameBudget(viewport,{}, {terrainPixelError:config.terrainPixelError,
     verticalFovRadians:config.verticalFovRadians})
-  const budget=terrainResourceBudget(config.patchDimension,frameBudget,{
+  const policy=createResourcePolicy(resourceOptions,frameBudget)
+  const budget=terrainResourceBudget(config.patchDimension,{...frameBudget,...policy},{
     maximumChangeCount:config.maximumTopologyChanges,maximumPriorityUpdateCount:256,maximumElapsedMs:4})
-  const ledger=new ResourceLedger(config.maximumManagedBytes)
+  const ledger=new ResourceLedger(policy.maximumResourceBytes)
   const frames=new MeshFrames(ledger,'benchmark-logical-cut')
   const manifest=validateManifest({...records.manifest,textures:[TIANDITU_TEXTURE]},TIANDITU_TEXTURE.id)
   const imagery={descriptor:manifest.texture,targetPixelError:config.imageryPixelError,
@@ -37,7 +41,7 @@ async function run({wasm,worker,config,poses,records,signal,capacity,onStage}) {
     }
   }
   let camera,revision=0,execution
-  const result={backend:worker?'worker':'direct',capacity,terrainBudget:budget,
+  const result={backend:worker?'worker':'direct',capacity,resourcePolicy:policy,terrainBudget:budget,
     maximumManagedBytes:ledger.maximumBytes,stages:[],complete:false}
   const stop=()=>{try{if(execution)execution.destroy()}finally{owner.destroy()}}
   signal.addEventListener('abort',stop,{once:true})
@@ -70,7 +74,7 @@ async function run({wasm,worker,config,poses,records,signal,capacity,onStage}) {
   }
   try {
     owner.setResourceLedger(ledger)
-    await owner.loadManifest(manifest)
+    await owner.loadManifest(manifest,policy.maximumTerrainMeshBytes)
     owner.setViewport(viewport.width,viewport.height,viewport.fovRadians)
     if(!worker)execution=new LocalTerrainExecution(owner,frames,manifest,view)
     for(const pose of poses) {
@@ -78,11 +82,10 @@ async function run({wasm,worker,config,poses,records,signal,capacity,onStage}) {
       const stage={id:pose.id,status:'running',turns:0,recordRequests:0,recordWallMs:0,
         maximumStepWallMs:0,maximumTopologyChanges:0,imageryCalls:0,maximumImageryCallWallMs:0}
       result.stages.push(stage)
-      camera={longitudeDegrees:pose.target.longitudeDegrees,latitudeDegrees:pose.target.latitudeDegrees,
-        targetHeightMeters:pose.target.heightMeters,distance:pose.rangeMeters,
-        tiltRadians:pose.tiltDegrees*Math.PI/180,yawRadians:pose.headingDegrees*Math.PI/180}
+      camera=cameraForPose(pose)
       ++revision
       owner.setGlobeTarget(camera.longitudeDegrees,camera.latitudeDegrees);owner.setCamera(camera)
+      stage.cameraCheck=verifySnapshot(config,pose,owner.getCameraSnapshot())
       if(execution)execution.observeView()
       let stable=0,packet,priorIdentity
       try {
@@ -108,6 +111,7 @@ async function run({wasm,worker,config,poses,records,signal,capacity,onStage}) {
         assert(stable>=2,'Terrain did not settle within the turn guard')
         stage.terrainTargetMet=stage.terrain.achievedLodError<=frameBudget.lodThreshold*1.001
         stage.terrainKeys=packet.draws.map(d=>[d.key.level,d.key.i,d.key.j,d.key.k,d.fragment].join('/')).sort()
+        stage.publishedCutMeshBytes=meshCutBytes(packet.draws)
         let settled
         for(let n=0;n<4096;++n) {
           check(deadline)

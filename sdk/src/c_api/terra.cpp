@@ -205,8 +205,9 @@ struct terra_context {
   std::uint32_t planar_level = 0U;
   std::uint64_t sequence = 0U;
   bool incremental_updates = false;
-  terra::frame::record_storage record_storage{16U * 1024U * 1024U};
-  std::uint32_t record_work_limit = 16U * 1024U * 1024U;
+  std::size_t terrain_mesh_capacity = 16U * 1024U * 1024U;
+  terra::frame::record_storage record_storage{terrain_mesh_capacity};
+  std::uint32_t record_work_limit = static_cast<std::uint32_t>(terrain_mesh_capacity);
   std::vector<terra_loaded_record> loaded_records;
   std::vector<terra_request_v1> failed_records;
   std::vector<terra_request_v1> requests;
@@ -229,17 +230,17 @@ struct terra_context {
   terra_update_state_v2 update_state{};
   terra::frame::lod_resource_state terrain_resources;
   std::uint64_t record_revision = 1U;
-  terra::frame::height_storage height_storage{32U * 1024U * 1024U};
+  terra::frame::height_storage height_storage{2U * terrain_mesh_capacity};
   height_map heights;
   std::unique_ptr<terra_terrain_work> terrain_work;
   terra::frame::lod_cut height_active_cut;
   bool height_active_refine_leaves = true;
-  std::uint32_t height_work_limit = 32U * 1024U * 1024U;
+  std::uint32_t height_work_limit = static_cast<std::uint32_t>(2U * terrain_mesh_capacity);
   std::uint32_t height_work_builds = UINT32_MAX;
   std::set<terra_patch_key_v1, patch_key_less> procedural_details;
   std::set<terra_patch_key_v1, patch_key_less> confirmed_no_data;
   terra::frame::record_storage::handle zero_detail;
-  std::size_t terrain_mesh_budget = 16U * 1024U * 1024U;
+  std::size_t terrain_mesh_budget = terrain_mesh_capacity;
   std::uint64_t height_revision = 1U;
   std::map<terra_patch_key_v1, std::uint8_t, patch_key_less> height_refinements;
   std::map<terra_patch_key_v1, std::uint64_t, patch_key_less> height_last_used;
@@ -264,7 +265,6 @@ struct terra_context {
 
 namespace {
 
-constexpr std::size_t maximum_cached_surface_bytes = 16U * 1024U * 1024U;
 constexpr std::size_t maximum_cached_surface_count = 512U;
 
 terra_status fail(const terra_context* context, terra_status status,
@@ -565,8 +565,8 @@ void prune_height_cache(terra_context& context,
       context.height_last_used[height.first] = context.sequence + 1U;
     }
   }
-  const std::size_t cache_budget = 32U * 1024U * 1024U -
-      std::min<std::size_t>(32U * 1024U * 1024U, incoming_bytes);
+  const auto maximum = context.height_storage.maximum_bytes();
+  const std::size_t cache_budget = maximum - std::min(maximum, incoming_bytes);
   while (bytes > cache_budget) {
     auto oldest = context.heights.end();
     std::uint64_t oldest_sequence = UINT64_MAX;
@@ -675,6 +675,7 @@ std::size_t reclaimable_surface_bytes(const terra_mesh_resource& resource) {
 
 bool prune_surface_cache(terra_context& context,
                          const terra_mesh_resource& incoming) {
+  const auto maximum_cached_surface_bytes = context.terrain_mesh_capacity;
   const auto incoming_bytes = [&]() {
     return (incoming.mesh.positions_xyz.capacity() +
         (context.cached_texture_references.count(incoming.texture_uv.get()) ? 0U
@@ -1795,6 +1796,24 @@ terra_context* terra_create(void) {
 
 void terra_destroy(terra_context* context) { delete context; }
 
+terra_status terra_configure_terrain_capacity(terra_context* context, std::uint32_t bytes) {
+  if (!context || !bytes || bytes > UINT32_MAX / 2U)
+    return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid terrain capacity");
+  if (context->terrain_mesh_capacity == bytes) return succeed(context);
+  if (context->manifest_loaded)
+    return fail(context, TERRA_STATUS_INVALID_STATE, "terrain capacity is fixed at creation");
+  TERRA_C_API_TRY {
+    terra::frame::record_storage records(bytes);
+    terra::frame::height_storage heights(2U * bytes);
+    context->record_storage = std::move(records);
+    context->height_storage = std::move(heights);
+    context->record_work_limit = std::min(context->record_work_limit, bytes);
+    context->height_work_limit = std::min(context->height_work_limit, 2U * bytes);
+    context->terrain_mesh_capacity = context->terrain_mesh_budget = bytes;
+    return succeed(context);
+  } TERRA_C_API_CATCH(context, "unable to configure terrain capacity")
+}
+
 terra_status terra_set_record_work_limit(terra_context* context, std::uint32_t bytes) {
   if (!context || bytes > context->record_storage.maximum_bytes())
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid decoded output credit");
@@ -2080,7 +2099,7 @@ terra_status terra_no_data_record(terra_context* context,
 }
 
 terra_status terra_set_terrain_mesh_budget(terra_context* context, std::uint32_t bytes) {
-  if (!context || !context->manifest_loaded || bytes > 16U * 1024U * 1024U)
+  if (!context || !context->manifest_loaded || bytes > context->terrain_mesh_capacity)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid terrain mesh budget");
   const auto dimension = context->manifest.patch_dimension;
   const std::size_t fragment = (dimension + 1U) * (dimension + 2U) / 2U * 5U * sizeof(float);
@@ -2125,7 +2144,7 @@ bool detail_height_ready(const terra_context& context, const terra_patch_key_v1&
 static terra_status update_frame(terra_context* context, float lod_threshold,
                                  const terra::frame::lod_update_budget* budget,
                                  terra_update_state_v2* progress = nullptr,
-                                 std::size_t maximum_mesh_bytes = 64U * 1024U * 1024U,
+                                 std::size_t maximum_mesh_bytes = 0U,
                                  terra_mesh_plan_v1* prepared = nullptr) {
   if (context == nullptr || !std::isfinite(lod_threshold) ||
       lod_threshold <= 0.0F) {
@@ -2136,6 +2155,8 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     return fail(context, TERRA_STATUS_INVALID_STATE,
                 "manifest and viewport are required before update");
   }
+  if (!maximum_mesh_bytes) maximum_mesh_bytes = static_cast<std::size_t>(
+      std::min<std::uint64_t>(UINT32_MAX, std::uint64_t(context->terrain_mesh_capacity) * 4U));
   TERRA_C_API_TRY {
     if (context->terrain_work) {
       const auto& work = *context->terrain_work;
@@ -2311,7 +2332,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
               : (found->second.has_fragment(0U) ? 0U : 1U) + (found->second.has_fragment(1U) ? 0U : 1U));
         }
         prune_height_cache(*context, cut, incoming, refine_leaf_heights(*work));
-        if (context->height_cache_bytes + incoming > 32U * 1024U * 1024U) {
+        if (context->height_cache_bytes + incoming > context->height_storage.maximum_bytes()) {
           return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "terrain height capacity exceeded");
         }
       }
@@ -3091,21 +3112,27 @@ static terra_status step_terrain(terra_context* context, float lod_threshold,
   if (context != nullptr && context->manifest_loaded) {
     const std::size_t dimension = context->manifest.patch_dimension;
     const std::size_t vertex_count = (dimension + 1U) * (dimension + 2U) / 2U;
-    const std::size_t height_nodes = (32U * 1024U * 1024U) / (2U * vertex_count * sizeof(std::int32_t));
-    const std::size_t capacity = std::max<std::size_t>(8U, height_nodes > 136U ? height_nodes - 136U : 8U);
+    const std::size_t height_nodes = context->height_storage.maximum_bytes() / (2U * vertex_count * sizeof(std::int32_t));
+    // Retain roots plus the conservative child frontier of one mutation batch.
+    // This is selection headroom; the actual decoder/refinement peak is still
+    // quoted and admitted before allocation, including retained old readers.
+    const std::size_t batch = std::max<std::size_t>(32U, budget->maximum_change_count);
+    const std::size_t headroom = 8U + 4U * std::min<std::size_t>(batch, 65536U);
+    const std::size_t capacity = std::max<std::size_t>(8U, height_nodes > headroom ? height_nodes - headroom : 8U);
     value.maximum_visible_mesh_bytes = context->terrain_mesh_budget;
     const std::size_t root_bytes = 8U * (dimension + 1U) * (dimension + 1U) * sizeof(std::int32_t);
-    value.maximum_split_count = (16U * 1024U * 1024U - std::min<std::size_t>(16U * 1024U * 1024U, root_bytes)) /
+    const auto record_bytes = context->record_storage.maximum_bytes();
+    value.maximum_split_count = (record_bytes - std::min(record_bytes, root_bytes)) /
         (dimension * dimension * sizeof(std::int32_t));
-    value.maximum_split_count = value.maximum_split_count > 32U ? value.maximum_split_count - 32U : 1U;
-    if (16U * vertex_count * 5U * sizeof(float) > 16U * 1024U * 1024U) {
+    value.maximum_split_count = value.maximum_split_count > batch ? value.maximum_split_count - batch : 1U;
+    if (16U * vertex_count * 5U * sizeof(float) > context->terrain_mesh_capacity) {
       return fail(context, TERRA_STATUS_RESOURCE_LIMIT, "terrain root meshes exceed capacity");
     }
     value.maximum_node_count = value.maximum_node_count == 0U ? capacity
         : std::min(capacity, value.maximum_node_count);
   }
   return update_frame(context, lod_threshold, &value, progress,
-      budget->maximum_mesh_bytes ? budget->maximum_mesh_bytes : 64U * 1024U * 1024U, prepared);
+      budget->maximum_mesh_bytes, prepared);
 }
 
 terra_status terra_update_step(terra_context* context, float lod_threshold,
@@ -3531,7 +3558,7 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
 
 terra_status terra_set_height_work_limit(terra_context* context, std::uint32_t bytes,
                                         std::uint32_t maximum_builds) {
-  if (!context || bytes > 32U * 1024U * 1024U || !maximum_builds)
+  if (!context || bytes > context->height_storage.maximum_bytes() || !maximum_builds)
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid height production window");
   context->height_work_limit = bytes;
   context->height_work_builds = maximum_builds;

@@ -552,7 +552,7 @@ class TerraGlobeRuntime {
       this.abi && typeof this.abi[name] === 'function',
       `Terra ABI is missing ${name}`))
     this.abi.setResourceLedger(this.resourceLedger)
-    await this.abi.loadManifest(this.manifest)
+    await this.abi.loadManifest(this.manifest, this.resourcePolicy.maximumTerrainMeshBytes)
     this.abi.setViewport(this.budget.physicalWidth, this.budget.physicalHeight,
       this.fovRadians)
     this.configureAbi()
@@ -617,7 +617,7 @@ class TerraGlobeRuntime {
         try {
           next = await this.createWorker(old.wasmBytes)
           next.setResourceLedger(this.resourceLedger)
-          await next.loadManifest(this.manifest)
+          await next.loadManifest(this.manifest, this.resourcePolicy.maximumTerrainMeshBytes)
           break
         } catch (failure) {
           if (next) next.destroy()

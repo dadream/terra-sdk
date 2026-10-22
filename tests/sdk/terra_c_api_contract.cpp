@@ -473,6 +473,34 @@ int main(int argc, char** argv) {
     return 2;
   }
   try {
+    {
+      std::unique_ptr<terra_context, decltype(&terra_destroy)> capacity(terra_create(), terra_destroy);
+      require(bool(capacity), "capacity context allocation failed");
+      const std::uint32_t mesh = 32U * 1024U * 1024U;
+      require(terra_configure_terrain_capacity(capacity.get(), 0U) == TERRA_STATUS_INVALID_ARGUMENT &&
+          terra_configure_terrain_capacity(capacity.get(), UINT32_MAX) == TERRA_STATUS_INVALID_ARGUMENT,
+          "invalid capacity was accepted");
+      require(terra_configure_terrain_capacity(capacity.get(), mesh) == TERRA_STATUS_OK &&
+          terra_set_record_work_limit(capacity.get(), mesh) == TERRA_STATUS_OK &&
+          terra_set_height_work_limit(capacity.get(), 2U * mesh, 1U) == TERRA_STATUS_OK,
+          "instance capacity did not reach record/height production");
+      require(terra_set_record_work_limit(capacity.get(), mesh + 1U) == TERRA_STATUS_INVALID_ARGUMENT &&
+          terra_set_height_work_limit(capacity.get(), 2U * mesh + 1U, 1U) == TERRA_STATUS_INVALID_ARGUMENT,
+          "production accepted credit beyond the configured ceiling");
+      auto manifest = globe_manifest();
+      require(terra_load_terrain_manifest(capacity.get(), &manifest) == TERRA_STATUS_OK &&
+          terra_set_terrain_mesh_budget(capacity.get(), mesh) == TERRA_STATUS_OK,
+          "configured terrain mesh ceiling was ignored");
+      require(terra_configure_terrain_capacity(capacity.get(), mesh) == TERRA_STATUS_OK &&
+          terra_configure_terrain_capacity(capacity.get(), mesh / 2U) == TERRA_STATUS_INVALID_STATE &&
+          terra_set_terrain_mesh_budget(capacity.get(), mesh + 1U) == TERRA_STATUS_INVALID_ARGUMENT,
+          "live terrain capacity was changed");
+      require(terra_load_terrain_manifest(capacity.get(), &manifest) == TERRA_STATUS_OK &&
+          terra_set_terrain_mesh_budget(capacity.get(), mesh) == TERRA_STATUS_OK &&
+          terra_set_record_work_limit(capacity.get(), mesh) == TERRA_STATUS_OK &&
+          terra_set_height_work_limit(capacity.get(), 2U * mesh, 1U) == TERRA_STATUS_OK,
+          "manifest reset discarded the configured capacity");
+    }
     require(terra_abi_version() == TERRA_C_API_VERSION,
             "ABI version changed");
     require(terra_sizeof_terrain_manifest_v3() == sizeof(terra_terrain_manifest_v3) &&

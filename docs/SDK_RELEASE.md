@@ -1,7 +1,13 @@
 # Terra SDK Release Guide
 
-Current source requires C ABI46 and Worker protocol47. Browser and Worker assets
-must be rebuilt together. Worker47 adds prepaid resident terrain-index ownership
+Current source requires C ABI47 and Worker protocol48. Browser, Worker and Wasm
+must be rebuilt together. The immutable terrain capacity now reaches Native
+selection, decoded records, reconstructed heights and derived topology limits.
+Manifest reset and Worker recovery retain that instance policy. Defaults remain
+16 MiB selected terrain and 168 MiB managed payload; larger explicit terrain
+limits do not bypass the shared ledger or guarantee joint GPU capacity.
+
+Worker47 introduced prepaid resident terrain-index ownership
 and actual release receipts. Direct execution shares its admitted host strip;
 Worker execution funds separate producer and receiver strips. Mesh, frame and
 GPU borrowers retain their sources until completion. This covers resident JS

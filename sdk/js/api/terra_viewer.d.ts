@@ -268,8 +268,11 @@ export interface ViewerCreateOptions {
   maximumImageryBytes?: number
   /** Positive safe integer limit for selected terrain positions and unique UV
    * layouts. Defaults to 16 MiB for every initial viewport;
-   * maximum 16 MiB. Must hold the manifest's root coverage. Fixed at creation.
-   * The retained geometry cache quota is twice this amount. A handoff can
+   * at most 2147483647 bytes. Must hold the manifest's root coverage. Fixed at
+   * creation. Also sets the native decoded-record ceiling; the height and
+   * retained geometry ceilings are twice this amount; the native publication
+   * ceiling is four times this amount, capped at uint32. These are local ceilings,
+   * not reservations or an increase of maximumResourceBytes. A handoff can
    * temporarily retain its exact outgoing display beyond that local quota;
    * all old and new native/host/GPU allocations remain charged inside
    * maximumResourceBytes until their ownership receipts release them.

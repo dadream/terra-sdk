@@ -76,8 +76,9 @@ class FakeAbi {
     this.destroyed = false
   }
 
-  loadManifest(value) {
+  loadManifest(value, capacityBytes) {
     this.loadedManifest = value
+    this.terrainCapacityBytes = capacityBytes
   }
 
   beginHeightQuery() { return {id: 1} }
@@ -348,7 +349,7 @@ function testGeographicCamera() {
 }
 
 async function testResourceBudgetOwnership() {
-  for (const maximumResourceBytes of [undefined, 96 * 1024 * 1024]) {
+  for (const maximumResourceBytes of [undefined, 96 * 1024 * 1024, 168 * 1024 * 1024]) {
     const abi = new FakeAbi()
     abi.getRequests = () => []
     const meshLimits = []
@@ -358,7 +359,8 @@ async function testResourceBudgetOwnership() {
       return prepare(threshold, budget)
     }
     const maximumImageryBytes = maximumResourceBytes === undefined ? undefined : 60 * 1024 * 1024
-    const maximumTerrainMeshBytes = maximumResourceBytes === undefined ? undefined : 12 * 1024 * 1024
+    const maximumTerrainMeshBytes = maximumResourceBytes === undefined ? undefined :
+      (maximumResourceBytes === 96 * 1024 * 1024 ? 12 : 32) * 1024 * 1024
     const maximumPartitionBytes = maximumResourceBytes === undefined ? undefined : 10 * 1024 * 1024
     const {runtime, renderer} = await createRuntime({abi, maximumResourceBytes, maximumImageryBytes,
       maximumTerrainMeshBytes, maximumPartitionBytes,
@@ -375,6 +377,10 @@ async function testResourceBudgetOwnership() {
       const initialShares = [2 * (maximumTerrainMeshBytes || 16 * 1024 * 1024),
         maximumPartitionBytes || 16 * 1024 * 1024, 48 * 1024 * 1024]
       assert(Object.isFrozen(runtime.resourcePolicy))
+      assert.strictEqual(abi.terrainCapacityBytes, initialShares[0] / 2)
+      assert.deepStrictEqual(runtime.resourcePolicy.terrainCapacity, {
+        meshBytes:initialShares[0]/2, recordBytes:initialShares[0]/2, heightBytes:initialShares[0],
+        publicationBytes:2*initialShares[0]})
       assert.deepStrictEqual(shares(), initialShares, 'Application resource shares were ignored')
       assert.deepStrictEqual([renderer.options.geometryCacheBytes, renderer.options.partitionCacheBytes,
         renderer.options.textureCacheBytes], initialShares, 'Renderer started with different capacities')
@@ -413,7 +419,7 @@ async function testResourceBudgetOwnership() {
         /positive safe integer/)
   }
   assert.throws(() => new runtimeModule.TerraGlobeRuntime({canvas: canvas(),
-    maximumTerrainMeshBytes: 16 * 1024 * 1024 + 1}), /must not exceed 16 MiB/)
+    maximumTerrainMeshBytes: 0x80000000}), /uint32 height payload range/)
   let rendererCreated = false
   await assert.rejects(createRuntime({abi: new FakeAbi(), maximumTerrainMeshBytes: 1024,
     rendererFactory() { rendererCreated = true }}), /cannot hold root coverage/)

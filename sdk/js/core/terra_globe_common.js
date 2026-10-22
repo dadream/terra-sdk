@@ -1,4 +1,5 @@
 const { ResourceCache } = require('../resources/resource_cache')
+const {terrainCapacityPolicy} = require('../resources/terrain_capacity_policy')
 const FNV64_OFFSET_HIGH = 0xcbf29ce4
 const FNV64_OFFSET_LOW = 0x84222325
 const FNV64_PRIME_LOW = 0x1b3
@@ -479,7 +480,9 @@ function terrainResourceBudget(dimension, budget, options) {
   invariant(workingBytes >= 32 * meshBytes, 'Terrain capacity cannot hold root coverage')
   const value = Object.assign({}, options)
   value.maximumNodeCount = value.maximumNodeCount > 0 ? value.maximumNodeCount : 65536
-  value.meshBudgetBytes = Math.min(16 * 1024 * 1024, workingBytes)
+  value.meshBudgetBytes = workingBytes
+  if (value.maximumMeshBytes === undefined)
+    value.maximumMeshBytes = terrainCapacityPolicy(workingBytes).publicationBytes
   return value
 }
 

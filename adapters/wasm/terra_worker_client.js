@@ -1,4 +1,5 @@
 const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
+const {terrainCapacityPolicy} = require('../../sdk/js/resources/terrain_capacity_policy')
 const {runImageryGrants}=require('./imagery_grants')
 const {runHeightWork} = require('../../sdk/js/terrain/height_work')
 const common = require('../../sdk/js/core/terra_globe_common')
@@ -233,9 +234,13 @@ class TerrainWorkerClient {
     })
   }
 
-  loadManifest(manifest) {
+  loadManifest(manifest, capacityBytes = this.terrainCapacity && this.terrainCapacity.meshBytes) {
+    const capacity = terrainCapacityPolicy(capacityBytes)
     return this.produceRecord(4 * manifest.patchDimension * manifest.patchDimension,
-      'loadManifest', [manifest])
+      'loadManifest', [manifest, capacity.meshBytes]).then(result => {
+      this.terrainCapacity = capacity
+      return result
+    })
   }
 
   produceRecord(bytes, method, args) {

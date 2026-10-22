@@ -1,4 +1,5 @@
 const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
+const {terrainCapacityPolicy} = require('../../sdk/js/resources/terrain_capacity_policy')
 const {runHeightWork, runHeightSlice} = require('../../sdk/js/terrain/height_work')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 const wasmLoader = require('./terra_wasm')
@@ -585,7 +586,11 @@ class TerraAbi {
     }
   }
 
-  loadManifest(manifest, credit) {
+  loadManifest(manifest, capacityBytes = this.terrainCapacity && this.terrainCapacity.meshBytes, credit) {
+    const capacity = terrainCapacityPolicy(capacityBytes)
+    requireStatus(this.module.call('terra_configure_terrain_capacity', this.context, capacity.meshBytes),
+      'terra_configure_terrain_capacity')
+    this.terrainCapacity = capacity
     return this.produceRecord(4 * manifest.patchDimension * manifest.patchDimension, credit,
       () => this.loadManifestInput(manifest), true)
   }

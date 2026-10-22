@@ -28,7 +28,7 @@ async function runHeightWork(step, budget, discard, yieldWork) {
     result = await step(0)
     while (result && result.heightPending) {
       const bytes = result.heightWorkBytes
-      invariant(Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 32 * 1024 * 1024,
+      invariant(Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 0xffffffff,
         'Invalid native height production quote')
       if (yieldWork) await yieldWork()
       result = bytes ? await budget.tryRun(bytes, step,

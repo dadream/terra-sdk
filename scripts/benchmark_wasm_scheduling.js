@@ -6,6 +6,7 @@ const {run}=require('../tests/benchmarks/headless_scheduling/execution')
 const {Records,digest,datasetIdentity}=require('../tests/benchmarks/headless_scheduling/records')
 const {validate,route}=require('../tests/benchmarks/headless_scheduling/case')
 const {fingerprint}=require('./benchmark_headless_scheduling')
+const {verifyReferenceCamera}=require('../tests/benchmarks/headless_scheduling/camera')
 const root=path.resolve(__dirname,'..')
 
 async function main(argv=process.argv.slice(2)) {
@@ -14,23 +15,27 @@ async function main(argv=process.argv.slice(2)) {
   --backend both | direct | worker             Default both, sequential instances.
   --case <shared-case>                         Default reference case; global-contract also supported.
   --wasm <path>                               Default workspace_old/build/wasm/terra_sdk.wasm.
-  --records <records.json>                    Default versioned v3 offline pack; must contain v2 inputs.
+  --records <records.json>                    Default versioned v4 offline pack; must contain v2 inputs.
   --upstream <origin>                         Explicit bounded acquisition, not a timing sample.
+  --terrain-mesh-bytes <bytes>                Instance terrain selection/record ceiling; height is twice this.
+  --managed-bytes <bytes>                     Shared allocation ceiling; defaults to production policy.
 
 Real Wasm/Direct/Worker execution, actual mesh ownership and native surface model
 cache; explicit CPU logical-cut consumer. No renderer, FakeGL, downloads, decoder
 or GPU. Imagery target demand uses generous diagnostic guards. Terrain records
-arrive progressively from the verified offline v2 pack; this is NOT the frozen
-Native target input profile. Uses the current 16MiB terrain mesh/168MiB ledger
-policy; the C ABI also imposes height/record-derived topology ceilings. Reference
-supplies measured ground and poses. This entrypoint cannot bypass those ceilings.
+arrive progressively from the verified offline pack; this is NOT the frozen
+Native target input profile. Defaults to 16MiB terrain mesh/168MiB ledger; the
+instance capacity also governs record/height storage and derived topology limits.
+Reference supplies measured ground and poses. No allocation ceiling is bypassed.
 Process CPU includes Worker/host/fixture overhead; async call wall time includes
 cooperative yields. Neither is a frame time or the longest native call.
 Exit 2 collects precision/capacity limits; exit 1 is driver/data/cleanup failure.
-Production visual acceptance and the 168MiB joint GPU budget remain separate.`)
+Overrides use the same production policy as the public runtime. They do not
+change the case, error target or allocation accounting. Production visual
+acceptance and the joint GPU budget remain separate.`)
     return
   }
-  const options={},allowed=new Set(['output','reference','backend','case','wasm','records','upstream'])
+  const options={},allowed=new Set(['output','reference','backend','case','wasm','records','upstream','terrain-mesh-bytes','managed-bytes'])
   for(let i=0;i<argv.length;i+=2) {
     assert(argv[i].startsWith('--')&&allowed.has(argv[i].slice(2))&&argv[i+1],'Invalid option')
     const key=argv[i].slice(2);assert(!(key in options),'Duplicate option');options[key]=argv[i+1]
@@ -50,7 +55,7 @@ Production visual acceptance and the 168MiB joint GPU budget remain separate.`)
   const catalogue=path.join(root,fixture.directory,fixture.catalogue),pack=JSON.parse(fs.readFileSync(catalogue))
   assert.strictEqual(datasetIdentity(pack),fixture.datasetSha256)
   assert.strictEqual(reference.data.datasetSha256,fixture.datasetSha256,'Reference uses a different dataset')
-  const executionFixture=JSON.parse(fs.readFileSync(path.join(root,'testdata/benchmarks/taian-terrain-v3.json')))
+  const executionFixture=JSON.parse(fs.readFileSync(path.join(root,'testdata/benchmarks/taian-terrain-v4.json')))
   const inputCatalogue=options.records?path.resolve(options.records):
     path.join(root,executionFixture.directory,executionFixture.catalogue)
   {
@@ -65,8 +70,14 @@ Production visual acceptance and the 168MiB joint GPU budget remain separate.`)
   }
   const name=options.case||reference.case
   const poses=route(config,name,reference.ground.heightMeters)
+  const referenceCameraChecks=[]
+  for(const [backend,core] of Object.entries(reference.cores))for(const pose of reference.poses)
+    referenceCameraChecks.push({backend,...verifyReferenceCamera(config,pose,core.rows.find(row=>row.id===pose.id))})
   if(name===reference.case)assert.deepStrictEqual(poses,reference.poses,'Reference poses differ')
   const backend=options.backend||'both',capacity='production'
+  const resourceOptions={}
+  if(options['terrain-mesh-bytes'])resourceOptions.maximumTerrainMeshBytes=Number(options['terrain-mesh-bytes'])
+  if(options['managed-bytes'])resourceOptions.maximumResourceBytes=Number(options['managed-bytes'])
   assert(['direct','worker','both'].includes(backend))
   const wasmFile=path.resolve(options.wasm||path.join(root,'workspace_old/build/wasm/terra_sdk.wasm'))
   const source=()=>{
@@ -74,13 +85,13 @@ Production visual acceptance and the 168MiB joint GPU budget remain separate.`)
     // The older Native fingerprint deliberately lists only its own entrypoint.
     value.executionDriverSha256=digest(Buffer.concat([fs.readFileSync(__filename),
       fs.readFileSync(path.join(root,'tests/wasm/support/terrain_owner.js')),
-      fs.readFileSync(path.join(root,'testdata/benchmarks/taian-terrain-v3.json'))]));return value
+      fs.readFileSync(path.join(root,'testdata/benchmarks/taian-terrain-v4.json'))]));return value
   }
   const before=source(),wasm=fs.readFileSync(wasmFile)
   const report={schema:'terra.wasm-scheduling.v1',status:'running',case:name,configuration:config,poses,
     reference:{file:path.relative(root,path.resolve(options.reference)),sha256:digest(referenceBytes)},
     sourceSha256:before.sourceSha256,executionDriverSha256:before.executionDriverSha256,
-    wasmSha256:before.binarySha256,fixture,executionFixture,capacity,backends:[],
+    wasmSha256:before.binarySha256,fixture,executionFixture,capacity,resourceOptions,referenceCameraChecks,backends:[],
     acquisition:Boolean(options.upstream),timingEligible:!options.upstream,
     scope:'Progressive offline real executors, CPU logical consumer, nominal imagery demand; no GPU or visual acceptance',
     environment:{node:process.version,platform:process.platform,arch:process.arch,cpu:os.cpus()[0].model},
@@ -94,7 +105,7 @@ Production visual acceptance and the 168MiB joint GPU budget remain separate.`)
   try {
     records=new Records(root,output,config,{records:inputCatalogue,upstream:options.upstream});await records.connect(lifetime.signal)
     for(const worker of backend==='both'?[false,true]:[backend==='worker']) {
-      const result=await run({wasm,worker,config,poses,records,signal:lifetime.signal,capacity,
+      const result=await run({wasm,worker,config,poses,records,signal:lifetime.signal,capacity,resourceOptions,
         onStage:(stage,current)=>{
           report.current=current;save()
           console.log(`${current.backend} ${stage.id}: ${stage.status}, ${stage.turns} turns, ${stage.wallMs.toFixed(1)}ms`)
