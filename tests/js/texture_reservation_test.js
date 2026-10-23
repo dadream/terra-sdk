@@ -35,6 +35,7 @@ function testAvailabilityIndependentOfGeometry() {
 }
 
 async function main() {
+  testUploadSelection()
   testAvailabilityIndependentOfGeometry()
   testCoverageCapacityAccounting()
   testStableProductionProtection()
@@ -113,6 +114,47 @@ async function main() {
   assert.strictEqual(store.scheduler.stats().active, 0)
   assert.strictEqual(store.advanceTimer, null)
   console.log('Texture pre-decode admission, source cancellation and pinned-capacity backpressure passed')
+}
+
+function testUploadSelection() {
+  const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
+  const {descendantTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
+  const root={level:0,matrix:1,row:0,column:0}
+  const anchor=descendantTextureTile(root,7,63,49)
+  const leaves=Array.from({length:1024},(_,i)=>descendantTextureTile(anchor,5,i>>5,i%32))
+  const displayed=descendantTextureTile(root,3,0,0)
+  const renderer={canvas:{},gl:{deleteTexture(){}},options:{},requestRender(){},requestResources(){},
+    presentedTextures:new Map([[key(displayed),displayed]])}
+  const store=new TextureStore(renderer,{urlForTile:()=> 'unused',maximumBytes:16384,
+    maximumEntries:2048,estimatedTileBytes:4,transitionReserveEntries:8})
+  const asset=()=>({texture:{},width:1,height:1})
+  try {
+    store.cache.set(key(root),asset(),4);store.cache.set(key(displayed),asset(),4)
+    store.buildRequirementTree(leaves.map((texture,i)=>({texture,imageryPixelError:1.25*(i+1)})))
+    store.recomputeAvailability();store.refreshProtection()
+    const selected=Array.from(store.uploadKeys())
+    assert.strictEqual(selected.length,10,'Selection did not retain roots, actual display and two complete groups')
+    assert(selected.includes(key(root))&&selected.includes(key(displayed)))
+    const priority=store.pyramid.refinementPriority
+    let reads=0
+    store.pyramid.refinementPriority=function(...args){++reads;return priority.apply(this,args)}
+    for(let turn=0;turn<20;++turn)assert.deepStrictEqual(Array.from(store.uploadKeys()),selected)
+    assert.strictEqual(reads,0,'Upload polling reranked the network request frontier')
+
+    // Ready resources and a new view must replace the selection; it is not
+    // a memoized readiness answer or a second owner of cached payload.
+    for(const tile of leaves)if(selected.includes(key(tile)))store.cache.set(key(tile),asset(),4)
+    store.recomputeAvailability();store.refreshProtection()
+    const next=store.uploadKeys()
+    assert(selected.slice(2).every(id=>!next.has(id)),'Completed groups remained upload work')
+    assert.strictEqual(next.size,10)
+    store.buildRequirementTree([{texture:root}])
+    store.recomputeAvailability();store.refreshProtection()
+    assert.deepStrictEqual(Array.from(store.uploadKeys()),[key(root),key(displayed)])
+    store.setSource(()=> 'new-source',[{...root,column:1}])
+    assert(!store.uploadKeys().has(key(leaves[0])),'Source replacement kept old upload demand')
+  }finally{store.destroy()}
+  assert.strictEqual(store.cache.ledger.bytes,0)
 }
 
 function testCoverageCapacityAccounting() {

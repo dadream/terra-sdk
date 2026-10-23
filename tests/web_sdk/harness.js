@@ -631,6 +631,10 @@
       children.forEach(tile => store.cache.set(`1/1/${tile.row}/${tile.column}`,
         {image,texture:null,width:256,height:256},349524))
       store.scheduler.resume(); store.advance()
+      // This contract deliberately needs several upload receipts. Keep its
+      // small window explicit now that the default fits all four siblings.
+      const savedUploadBytes = renderer.options.uploadBudgetBytes
+      renderer.options.uploadBudgetBytes = 512 * 1024
       const beforeUploads = draws
       let partialUploads = 0, presentations = 0
       await waitFor('texture group upload without terrain redraw', () => {
@@ -646,6 +650,7 @@
       check('texture_upload_without_redraw', partialUploads > 0 && presentations === 1 &&
         children.every(tile => store.gpuReady(`1/1/${tile.row}/${tile.column}`)),
         JSON.stringify({partialUploads, presentations, terrainDraws:draws-beforeUploads}))
+      renderer.options.uploadBudgetBytes = savedUploadBytes
       await waitFor('partition fixture idle', () => {drive(false); return !renderer.pendingSubmission}, 10000)
       let finishPlan, finishPartition
       renderer.options.createPartitionPlanTask = () => ({cancel() {},
@@ -1132,7 +1137,7 @@
       history.numericPayloadBytes <= history.maximumNumericPayloadBytes,
       history ? `${history.views} views, ${history.numericPayloadBytes} numeric payload bytes` : 'Missing Worker history statistics')
     const upload = resources.transition.gpuSubmission, work = upload.budget
-    check(`${name}_upload_admission`, work && work.maximumBytes === 524288 && work.maximumObjects === 8 &&
+    check(`${name}_upload_admission`, work && work.maximumBytes === 2 * 1024 * 1024 && work.maximumObjects === 8 &&
       [work.bytes, work.objects, work.largestBytes, work.largestObjects, work.deferred]
         .every(value => Number.isSafeInteger(value) && value >= 0) &&
       work.bytes <= Math.max(work.maximumBytes, work.largestBytes) &&
@@ -1561,10 +1566,10 @@
       const p = settled.renderer.performance
       const warmup = cycle < viewsPerLap
       const name = warmup ? `warmup_${cycle}` : `replay_${cycle - viewsPerLap}`
-      check(`${name}_resource_policy`, runtime.budget.maximumResourceBytes === 512*1024*1024 &&
-        runtime.budget.geometryCacheBytes === 64*1024*1024 &&
+      check(`${name}_resource_policy`, runtime.budget.maximumResourceBytes === 768*1024*1024 &&
+        runtime.budget.geometryCacheBytes === 128*1024*1024 &&
         runtime.budget.partitionCacheBytes === 16*1024*1024 &&
-        runtime.budget.textureCacheBytes === 96*1024*1024,
+        runtime.budget.textureCacheBytes === 160*1024*1024,
       'Public resize changes resolution without rewriting instance resource shares')
       check(`${name}_capacity`, settled.renderer.geometry.bytes <= p.geometryCapacityBytes &&
         settled.renderer.textures.bytes <= p.textureCapacityBytes && p.partitionBytes <= p.partitionCapacityBytes,

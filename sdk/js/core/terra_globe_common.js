@@ -454,22 +454,25 @@ function deriveFrameBudget(viewport, capabilities, quality) {
       2 * Math.tan(verticalFovRadians / 2), 0.00001, 0.05),
     maximumConcurrentRequests: area > 700000 ? 3 : 5,
     uploadBudgetMs: area > 700000 ? 4 : 7,
-    // The finest oblique reference exceeds a 16 MiB terrain quota. Use the
-    // verified 32/512 MiB working/shared profile for
-    // every initial viewport; hosts can still request smaller explicit limits.
+    // The Beijing oblique view needs about 36 MiB of selected terrain, beyond
+    // the former 32 MiB quota. Local ceilings are not upfront allocations;
+    // retain independent shared admission and explicit smaller host limits.
     // Resize changes resolution/scheduling, not the instance's capacity policy.
-    maximumResourceBytes: 512 * 1024 * 1024,
+    // The measured orbit handoff exceeds 512 MiB while retaining old display
+    // owners. Admit that overlap without changing precision or early refunds.
+    maximumResourceBytes: 768 * 1024 * 1024,
     // Retained geometry cache quota. Selection uses half as its preferred
     // working quota; exact outgoing display overlap is separately admitted
     // against the shared limit, not refunded before a presentation receipt.
     geometryCacheBytes: 2 * defaultTerrainMeshBytes,
     partitionCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
-    // The measured oblique route needs about 70 MiB of resident images even
-    // at 960x640. Starting at 48 MiB serializes repeated grant/replan rounds.
+    // The Beijing oblique view needs 384 target images (about 128 MiB), plus
+    // coverage and replacement room. Starting at 96 MiB serializes share and
+    // plan revisions before that complete target can be admitted.
     // Use the calibrated preferred quota for every viewport; it is not an
     // allocation. Source-size accounting, explicit imagery ceilings and the
     // shared ledger still admit every actual producer and handoff.
-    textureCacheBytes: 96 * 1024 * 1024
+    textureCacheBytes: 160 * 1024 * 1024
   }
 }
 

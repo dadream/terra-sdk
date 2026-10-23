@@ -273,7 +273,10 @@ function drawSurface(renderer, force = true) {
   const changedPresentation = nextPresentedTextures.size !== renderer.presentedTextures.size ||
     Array.from(nextPresentedTextures.keys()).some(key => !renderer.presentedTextures.has(key))
   if (renderer.restoringPresentation) {
-    const restored = Array.from(renderer.presentedTextures.keys()).every(key => textures.gpuReady(key)) &&
+    // GPU images can finish before the resumable world footprint creates any
+    // UV jobs. Coverage draws are not a receipt for that restored fine cut.
+    const restored = !targetTerrainDraws.coveragePending &&
+      Array.from(renderer.presentedTextures.keys()).every(key => textures.gpuReady(key)) &&
       !renderer.partitionActive && !renderer.partitionQueue.length && !renderer.partitionUploads.length
     if (restored) renderer.restoringPresentation = false
     else renderer.presentedTextures.forEach((tile, key) => nextPresentedTextures.set(key, tile))

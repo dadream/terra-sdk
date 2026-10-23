@@ -4,8 +4,8 @@ Current source requires C ABI47 and Worker protocol48. Browser, Worker and Wasm
 must be rebuilt together. The immutable terrain capacity now reaches Native
 selection, decoded records, reconstructed heights and derived topology limits.
 Manifest reset and Worker recovery retain that instance policy. Defaults are
-32 MiB selected terrain and 512 MiB managed payload, calibrated with the canonical
-oblique route. The demo uses these public defaults. Explicit terrain limits do
+64 MiB selected terrain and 768 MiB managed payload, calibrated with the canonical
+routes and an additional live Beijing oblique view. The demo uses these public defaults. Explicit terrain limits do
 not bypass the shared ledger or guarantee joint GPU capacity.
 
 Display frames now borrow numeric descriptors from the prepared world cut.
@@ -35,9 +35,10 @@ window no longer splits an otherwise affordable target into repeated terrain
 publications. Actual capacity refusal still selects complete boundary groups;
 GPU uploads remain bounded and the old display stays owned until handoff.
 
-The preferred imagery quota is now 96 MiB for every initial viewport. The
-canonical oblique route needs over 70 MiB of resident images; starting small
-viewports at 48 MiB caused repeated grant/replan rounds. Quotas are not upfront
+The preferred imagery quota is now 160 MiB for every initial viewport. The
+Beijing 76.3-degree view needs 384 target images, about 128 MiB before support
+and replacement overhead. A measured orbit handoff exceeded 512 MiB of shared
+payload. Quotas are not upfront
 allocations, explicit imagery ceilings still apply, and the shared ledger owns
 each actual allocation. The offline joint benchmark records submitted physical
 image identities as well as visibility inputs. Coarse submitted images behind
@@ -47,6 +48,15 @@ matching frozen terrain and the same all-visible input. Other comparisons are
 reported as not comparable, with their raw differences retained.
 This capacity calibration does not complete rapid-motion latency or prove a
 minimum budget for every device, viewport or scene.
+
+Upload preparation consumes the selected complete image groups without
+re-ranking the request frontier. Protection shares ancestor lookups only within
+one synchronous pass; later receipts always observe fresh resource state.
+The default GPU byte window is 2 MiB, allowing a ready four-image 256px sibling
+group to share a batch. The eight-object limit, CPU deadline, single resource
+batch, actual memory admission and explicit smaller windows remain unchanged.
+This is submission throughput, independent of the 768 MiB residency envelope;
+indivisible larger assets still run alone under the existing rule.
 
 Installed display cuts prepare their UV geometry independently of bitmap
 availability. Complete mesh footprints and each publication group's own images
@@ -164,9 +174,9 @@ Evidence is under `viewer_verify_output/shared_imagery_20261017/`, now on the
 data disk through the original workspace mount. Old-copy cleanup is separately
 pending as described in `WORKSTATION_TEST_STORAGE.md`.
 
-## Reference-calibrated default capacities (2026-10-23)
+## Earlier reference capacity calibration (2026-10-23)
 
-Viewer defaults use a 32 MiB selected-terrain quota and a 512 MiB shared
+The earlier default used a 32 MiB selected-terrain quota and a 512 MiB shared
 managed-payload envelope for every initial viewport. The finest canonical
 oblique terrain needs more than the former 16 MiB quota. A 256 MiB joint limit
 passed earlier samples but hit its hard ceiling and exceeded the unchanged

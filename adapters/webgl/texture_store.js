@@ -154,7 +154,7 @@ class TextureStore {
     this.presentationKeys = new Set()
     this.frontierKeys = new Set()
     this.stagedKeys = new Set()
-    this.transitionGroupParents = new Set()
+    this.transitionGroups = new Map()
     this.blockedByCapacity = false
     this.blockedGroupCount = 0
     this.blockedTileCount = 0
@@ -537,7 +537,11 @@ class TextureStore {
       this.availabilityRevision=(this.availabilityRevision||0)+1
   }
 
-  presentationKeyFor(tile) {
+  presentationKeyFor(tile, resolution) {
+    if (resolution) {
+      const resolved = resolution.resolve(tile)
+      return resolved ? textureKeyString(resolved) : null
+    }
     for (let candidate = tile; candidate; candidate = parentTextureTile(candidate)) {
       const key = textureKeyString(candidate)
       if (this.availableKeys.has(key) && this.cache.has(key)) return key
@@ -561,14 +565,17 @@ class TextureStore {
     this.protectedKeys.clear()
     this.presentationKeys.clear()
     this.stagedKeys.clear()
-    this.transitionGroupParents.clear()
+    this.transitionGroups.clear()
     this.transitionReserved = 0
     this.currentRoots.forEach((tile, key) => this.protectedKeys.add(key))
     this.coverageKeys.forEach((key) => {
       if (this.availableKeys.has(key)) this.protectedKeys.add(key)
     })
+    // A synchronous protection pass observes one availability state. Shared
+    // ancestor paths need no repeated search; never retain this after the pass.
+    const resolution = new ImageryResolution(id => this.availableKeys.has(id) && this.cache.has(id))
     const protectPresentation = (tile) => {
-      const key = this.presentationKeyFor(tile)
+      const key = this.presentationKeyFor(tile, resolution)
       if (!key) return
       this.presentationKeys.add(key)
       this.protectedKeys.add(key)
@@ -584,7 +591,9 @@ class TextureStore {
     const capacity = this.transitionCapacity()
     this.frontierGroups().forEach((group) => {
       if (group.parentKey === null || this.transitionReserved + group.groupSize > capacity) return
-      this.transitionGroupParents.add(group.parentKey)
+      // Keep the selected complete groups in their admission order. Upload
+      // preparation consumes this selection, not another request-priority pass.
+      this.transitionGroups.set(group.parentKey, group.allChildren)
       this.transitionReserved += group.groupSize
       group.allChildren.forEach((tile, key) => {
         if (this.cache.has(key) && !this.availableKeys.has(key)) {
@@ -623,6 +632,15 @@ class TextureStore {
     }
   }
 
+  groupComplete(children) {
+    if (!children.size) return false
+    for (const key of children.keys()) {
+      if (!this.failed.has(key) && (!this.availableKeys.has(key) ||
+          this.requiresResident(key) && !this.cache.has(key))) return false
+    }
+    return true
+  }
+
   frontierGroups() {
     const groups = []
     // This pass is read-only. A fresh resolver per pass sees upload/retirement
@@ -631,15 +649,10 @@ class TextureStore {
       (this.availableKeys.has(id) || this.renderer.presentedTextures.has(id)) && this.gpuReady(id))
     this.resourceGroups().forEach(([parentKey, children]) => {
       if (!this.directTargets && !this.availableKeys.has(parentKey) && !this.failed.has(parentKey)) return
-      let complete = children.size > 0
-      for (const key of children.keys()) {
-        if (!this.failed.has(key) && (!this.availableKeys.has(key) ||
-            this.requiresResident(key) && !this.cache.has(key))) { complete = false; break }
-      }
       // Completed groups remain in the coverage/protection model, but are not
       // request work. Do not measure their screen-space priorities. Recheck
       // readiness each pass so retirement and retry reopen the exact group.
-      if (complete) return
+      if (this.groupComplete(children)) return
       const missing = new Map()
       let priority = Number.NEGATIVE_INFINITY
       let level = Number.POSITIVE_INFINITY
@@ -694,7 +707,7 @@ class TextureStore {
       const bootstrapping = group.parentKey === null
       group.children.forEach((tile, key) => this.frontierKeys.add(key))
       if (!bootstrapping &&
-        !this.transitionGroupParents.has(group.parentKey)) {
+        !this.transitionGroups.has(group.parentKey)) {
         // A queued request has no reservation. If re-ranking gives this
         // replacement slot to another group, withdraw only that metadata;
         // active producers keep their own admission and completion path.
@@ -983,9 +996,8 @@ class TextureStore {
     // Context recovery must restore the actual displayed cut, including fine
     // tiles retained beneath coarser planning targets. Keep uploads bounded.
     this.renderer.presentedTextures.forEach((tile, key) => keys.add(key))
-    this.frontierGroups().forEach(group => {
-      if (group.parentKey && !this.transitionGroupParents.has(group.parentKey)) return
-      ;(group.allChildren || group.children).forEach((tile, key) => keys.add(key))
+    this.transitionGroups.forEach(children => {
+      if (!this.groupComplete(children)) children.forEach((tile, key) => keys.add(key))
     })
     return keys
   }
@@ -1127,7 +1139,7 @@ class TextureStore {
     this.presentationKeys.clear()
     this.frontierKeys.clear()
     this.stagedKeys.clear()
-    this.transitionGroupParents.clear()
+    this.transitionGroups.clear()
     this.protectedKeys.clear()
     this.blockedByCapacity = false
     this.blockedGroupCount = 0
@@ -1233,7 +1245,7 @@ class TextureStore {
         highWaterBytes: this.demandHighWaterBytes, targets: this.demandKeys.size},
       targetCapacity: capacityPlan.targets,
       transitionCapacity: this.transitionCapacity(),
-      transitionGroups: this.transitionGroupParents.size,
+      transitionGroups: this.transitionGroups.size,
       transitionReserved: this.transitionReserved,
       protected: this.protectedKeys.size,
       limitedByCapacity: detailTargets > capacityPlan.targets || requiredImages > capacityPlan.steadyCapacity,

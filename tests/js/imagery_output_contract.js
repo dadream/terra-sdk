@@ -30,6 +30,9 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
     }})
   const Store = imageSource ? ImageTextureStore : EncodedTextureStore
   renderer = new Renderer(canvas, {mode: 'height', scheduledImagery: true, managedResources: true,
+    // tick() owns the resource clock so the refusal receipt is observed before
+    // independent installed-cut UV preparation starts on a later resource turn.
+    requestResources() {},
     textureTransitionMs: 0, textureDescriptor: descriptor, maximumTextureRequests: 1,
     urlForTile: tile => key(tile), createTextureStore: (r, options) => new Store(r, options),
     fetchTextures: url => {

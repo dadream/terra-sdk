@@ -454,10 +454,10 @@ class ProducedTextureStore extends TextureStore {
         this.requestGroups.set(key, new Map([[key, tile]]))
       }
     })
-    for (const group of this.frontierGroups()) {
-      if (group.parentKey === null || !this.transitionGroupParents.has(group.parentKey)) continue
-      group.allChildren.forEach((tile, key) => {
-        this.requestGroups.set(key, group.allChildren)
+    for (const children of this.transitionGroups.values()) {
+      if (this.groupComplete(children)) continue
+      children.forEach((tile, key) => {
+        this.requestGroups.set(key, children)
         wanted.add(key)
         // Protection must precede cache insertion: unrelated resource
         // admission can run before the next availability/advance callback.

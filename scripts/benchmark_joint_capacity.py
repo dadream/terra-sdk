@@ -17,8 +17,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("reference", "wasm", "tile", "browser", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--managed-bytes", type=int, default=536870912)
-    parser.add_argument("--terrain-mesh-bytes", type=int, default=33554432)
+    parser.add_argument("--managed-bytes", type=int, default=805306368)
+    parser.add_argument("--terrain-mesh-bytes", type=int, default=67108864)
     parser.add_argument("--pose-count", type=int, default=10)
     parser.add_argument("--sdk-defaults", action="store_true", help="Omit public capacity overrides; assert SDK defaults match the expected byte limits")
     parser.add_argument("--visibility", choices=("renderer", "all-visible"), default="renderer",

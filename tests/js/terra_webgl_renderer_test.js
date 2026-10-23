@@ -1663,6 +1663,7 @@ function testProjectionEnvelope() {
 }
 
 async function testUploadBudget() {
+  testCompleteImageUploadGroup()
   const {UploadBudget, GlSubmission} = require('../../adapters/webgl/gl_allocation')
   for (const limits of [[0, 8], [128, 0], [Infinity, 8], [128, 1.5]]) {
     assert.throws(() => new UploadBudget(...limits), /positive integers/)
@@ -1759,6 +1760,40 @@ async function testUploadBudget() {
     assert.strictEqual(renderer.textures.cache.stats().retainedEntries, 0)
   } finally { global.performance = performance; renderer.destroy() }
   assert.strictEqual(renderer.resourceLedger.stats().bytes, 0)
+}
+
+function testCompleteImageUploadGroup() {
+  const {UploadBudget,GlSubmission}=require('../../adapters/webgl/gl_allocation')
+  const gl=new AsyncGl(),renderer=new RawRenderer(new FakeCanvas(gl),{
+    mode:'height',urlForTile:()=> 'unused',textureCacheBytes:8*1024*1024,
+    requestRender(){},requestResources(){}})
+  renderer.textures.scheduler.pause()
+  const tiles=[0,1].flatMap(row=>[0,1].map(column=>({level:1,matrix:1,row,column})))
+  const ids=tiles.map(tile=>[tile.level,tile.matrix,tile.row,tile.column].join('/'))
+  const assets=tiles.map(()=>({image:{},width:256,height:256,texture:null}))
+  let batch
+  try {
+    for(let i=0;i<tiles.length;++i) {
+      renderer.textures.currentRoots.set(ids[i],tiles[i])
+      assert(renderer.textures.cache.set(ids[i],assets[i],611668))
+    }
+    batch=new GlSubmission(gl,null,new UploadBudget())
+    renderer.uploadBatch=batch
+    renderer.textures.processUploads(Infinity)
+    renderer.submissions.submit(batch);renderer.uploadBatch=null
+    assert.strictEqual(batch.items.length,4,'Default upload window split one ready 256px sibling group')
+    assert.strictEqual(batch.budget.bytes,4*349524,'The complete mipmapped images were not priced')
+    assert(batch.budget.bytes<=batch.budget.maximumBytes&&batch.budget.objects<=batch.budget.maximumObjects)
+    assert(!renderer.submissions.poll(()=>{}))
+    assert(assets.every(asset=>!asset.texture),'Unfinished uploads published images')
+    gl.complete();assert(renderer.submissions.poll(()=>{}))
+    assert(ids.every(id=>renderer.textures.gpuReady(id)))
+  }finally{
+    if(renderer.uploadBatch){batch.cancel();renderer.uploadBatch=null}
+    renderer.destroy()
+  }
+  assert.strictEqual(renderer.resourceLedger.bytes,0)
+  assert.strictEqual(gl.syncs.size,0)
 }
 
 function testBoundedGpuFrames() {
@@ -3218,6 +3253,19 @@ async function main() {
   presentationCanvas.emit('webglcontextrestored')
   assert.deepStrictEqual(Array.from(presentationRenderer.presentedTextures.keys()).sort(), displayedTiles,
     'Context recovery discarded the content ledger of the displayed fine cut')
+  const advanceWorld = presentationRenderer.worldDisplay.advance
+  presentationRenderer.worldDisplay.advance = () => {}
+  try {
+    await waitUntil('Context recovery did not upload the owned images and geometry', () => {
+      presentationRenderer.render()
+      return displayedTiles.every(id => presentationRenderer.textures.gpuReady(id)) &&
+        presentationRenderer.queuedGeometryCount === 0
+    })
+    assert(presentationRenderer.restoringPresentation,
+      'GPU image readiness retired fine presentation before its world footprint was prepared')
+    assert(displayedTiles.every(id => presentationRenderer.presentedTextures.has(id)),
+      'Coverage rendering discarded the pending restoration footprint')
+  } finally { presentationRenderer.worldDisplay.advance = advanceWorld }
   await waitUntil('Context recovery did not restore fine presentation', () => {
     presentationRenderer.render()
     return !presentationRenderer.restoringPresentation &&

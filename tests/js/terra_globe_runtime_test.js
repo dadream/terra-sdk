@@ -367,15 +367,15 @@ async function testResourceBudgetOwnership() {
       recordCacheBytes: 24 * 1024 * 1024,
       viewport: {width: 640, height: 360, devicePixelRatio: 1}})
     try {
-      const limit = maximumResourceBytes === undefined ? 512 * 1024 * 1024 : maximumResourceBytes
+      const limit = maximumResourceBytes === undefined ? 768 * 1024 * 1024 : maximumResourceBytes
       assert.strictEqual(runtime.resourceLedger.maximumBytes, limit)
       assert.strictEqual(renderer.options.resourceLedger, runtime.resourceLedger)
       assert.strictEqual(renderer.options.imageryShareMaximumBytes, maximumImageryBytes || limit)
       assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
       const shares = () => [runtime.budget.geometryCacheBytes, runtime.budget.partitionCacheBytes,
         runtime.budget.textureCacheBytes]
-      const initialShares = [2 * (maximumTerrainMeshBytes || 32 * 1024 * 1024),
-        maximumPartitionBytes || 16 * 1024 * 1024, 96 * 1024 * 1024]
+      const initialShares = [2 * (maximumTerrainMeshBytes || 64 * 1024 * 1024),
+        maximumPartitionBytes || 16 * 1024 * 1024, 160 * 1024 * 1024]
       assert(Object.isFrozen(runtime.resourcePolicy))
       assert.strictEqual(abi.terrainCapacityBytes, initialShares[0] / 2)
       assert.deepStrictEqual(runtime.resourcePolicy.terrainCapacity, {

@@ -3,7 +3,10 @@ const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 // Submission work, separate from resident-memory admission. A single larger
 // asset may run alone so a legal source tile/mesh cannot be starved forever.
 class UploadBudget {
-  constructor(maximumBytes = 512 * 1024, maximumObjects = 8) {
+  // Four ready 256px mipmapped siblings occupy about 1.34MiB. The default
+  // admits that group without four GPU fences; object/time bounds and actual
+  // resource credit remain independent limits on the work issued this turn.
+  constructor(maximumBytes = 2 * 1024 * 1024, maximumObjects = 8) {
     if (![maximumBytes, maximumObjects].every(value => Number.isSafeInteger(value) && value > 0)) {
       throw new Error('GPU upload limits must be positive integers')
     }

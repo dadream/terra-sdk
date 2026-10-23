@@ -300,12 +300,14 @@ also visible as `renderer.performance.partitionCpuBytes`.
 
 Set `maximumResourceBytes` in the viewer creation options to choose that shared
 managed-payload limit. It must be a positive safe integer; zero does not disable
-admission. The default is 512 MiB for every initial viewport, with a 32 MiB
-selected-terrain limit. The workstation globe demo uses these public defaults
-without a separate capacity override. This configuration completed the
-canonical ten-pose Tai'an oblique route within 30 seconds per pose, with terrain
-sets matching the Native reference. The finest imagery remained source-level
-limited. The 32/168 and final 32/256 MiB comparisons exceeded the deadline. See
+admission. The default is 768 MiB for every initial viewport, with a 64 MiB
+selected-terrain limit and a 160 MiB preferred imagery share. The workstation
+globe demo uses these public defaults without a separate capacity override.
+The Beijing 76.3-degree view needs about 36 MiB of selected terrain and 384 target
+images; an orbit handoff exceeded 512 MiB. The smaller 32/512 MiB profile passed
+the canonical Tai'an route but could not establish sufficient capacity for this
+additional view. Increasing capacity does not close the live oblique 30-second
+latency failure. The smaller profiles remain pressure evidence. See
 [capacity evidence](../SDK_MEASUREMENT_PIPELINE.md) for scope and remaining work.
 These are admission limits, not eager allocations
 or a guarantee that every view and device can meet the requested precision.
