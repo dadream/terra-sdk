@@ -45,6 +45,10 @@ camera, error targets, complete coverage, idle requests/terrain/partition/GPU
 work and250ms of unchanged presented identity. Capacity/data-limited endpoints
 do not pass. `postCreation` phase counters begin after viewer creation; the
 last complete plan timestamp can belong to a later model than earlier plans.
+It can also repeat a cached result. `firstCompleteForLastMeshMs` records the
+first accepted complete current-camera plan after the last mesh publication
+began; a plan supplied inside that publication may precede `lastMeshMs`.
+Neither timestamp alone measures exclusive computation or a critical path.
 RPC durations overlap with each other and with rendering; never sum them into
 a critical-path explanation.
 

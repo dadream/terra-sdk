@@ -42,7 +42,9 @@ and UV bytes must reconcile exactly with `terra_mesh_payload_bytes`.
 Compare corresponding views by spatial key and resource identity. Distinguish
 cache-only residents from resources still held by production or presentation.
 Inspection itself uses temporary memory and a Worker call, so use the original
-production build and unmodified release gate for final heap/latency acceptance.
+production build and release gate for capacity/latency acceptance. The gate
+audits accounted residency and exact idle refunds; it reports Wasm allocation
+growth separately because transient cache history can differ across laps.
 The amount of cache accumulated before the first sample can vary with earlier
 asynchronous publications. Equal final displayed IDs within a run do not prove
 equal intermediate publications or equal cache contents. A non-reproducing

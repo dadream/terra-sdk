@@ -47,12 +47,20 @@ async function main() {
       restores.push(() => {object[name] = original})
     }
     wrap(renderer, 'setMeshFrame', function(fn, args) {
+      report.postCreation.firstCompleteForLastMeshMs = null
       const value = fn.apply(this, args); ++report.postCreation.meshes
       report.postCreation.lastMeshMs = performance.now() - start; return value
     })
     wrap(renderer, 'setImageryPlan', function(fn, args) {
-      const value = fn.apply(this, args); ++report.postCreation.plans
-      if (args[1].quality.planningComplete) report.postCreation.lastCompletePlanMs = performance.now() - start
+      const value = fn.apply(this, args)
+      if (!value) return value
+      ++report.postCreation.plans
+      if (args[1].quality.planningComplete && args[1].quality.cameraCurrent !== false) {
+        const elapsed = performance.now() - start
+        report.postCreation.lastCompletePlanMs = elapsed
+        if (report.postCreation.firstCompleteForLastMeshMs == null)
+          report.postCreation.firstCompleteForLastMeshMs = elapsed
+      }
       return value
     })
     if (runtime.abi.isWorker) wrap(runtime.abi, 'send', function(fn, args) {

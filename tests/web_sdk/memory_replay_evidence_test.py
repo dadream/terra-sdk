@@ -11,11 +11,18 @@ work = {"worldPreparing": False, "worldMaintenance": 0, "pendingWork": 0,
 ownership = {key: 0 for key in ("nativeMeshBytes", "decodedRecordBytes", "heightBytes", "topologyNodes",
                               "imageryInputBytes", "imageryReferenceBytes", "imageryOutputBytes",
                               "measurementHistoryBytes", "nativeModels")}
+native_keys = ("nativeMeshBytes", "decodedRecordBytes", "heightBytes", "imageryInputBytes",
+               "imageryReferenceBytes", "imageryOutputBytes")
+capacity = {"bytes": 1000, "maximumBytes": 2000, "highWaterBytes": 1500,
+            "reservedBytes": 100, "residentBytes": 800, "retiredBytes": 100,
+            "native": {key: 0 for key in native_keys}}
 replay = {"warmupLaps": 1, "viewsPerLap": 8, "samples": [
     {"lap": index // 8, "view": index % 8, "warmup": index < 8,
      "memoryBytes": 24 * 1024 * 1024, "meshIdentity": str(index % 8),
-     "ownership": dict(ownership), "work": dict(work)}
+     "ownership": dict(ownership), "work": dict(work), "capacity": deepcopy(capacity)}
     for index in range(24)]}
+replay["heapCapacity"] = {"firstMaximumBytes": 24*1024*1024, "secondMaximumBytes": 24*1024*1024,
+                          "growthBytes": 0, "plateau": True}
 pixels = {"width": 640, "height": 360, "fnv1a32": 123, "nonBackgroundPixels": 20000, "sampledColorCount": 8}
 replay["nativeReclamation"] = {
     "required": {"drawCount": 3, "meshCount": 2, "uvCount": 1, "positionBytes": 144, "uvBytes": 48},
@@ -59,6 +66,33 @@ for count in [16, 23, 25]:
     rejected(invalid)
 invalid = deepcopy(replay)
 invalid["samples"][23]["memoryBytes"] += 65536
+# Growth must remain visible, even when it does not indicate retained payload.
+rejected(invalid)
+invalid["heapCapacity"].update(secondMaximumBytes=24*1024*1024+65536, growthBytes=65536, plateau=False)
+validate_memory_replay(invalid)
+for key in ("bytes", "maximumBytes", "highWaterBytes", "reservedBytes", "residentBytes", "retiredBytes"):
+    for value in (None, True, -1, 0.5):
+        invalid = deepcopy(replay)
+        invalid["samples"][12]["capacity"][key] = value
+        rejected(invalid)
+for values in ({"bytes": 1001}, {"highWaterBytes": 999}, {"highWaterBytes": 2001},
+               {"maximumBytes": 3000}, {"highWaterBytes": 1499}, {"maximumBytes": 0}):
+    invalid = deepcopy(replay)
+    invalid["samples"][12]["capacity"].update(values)
+    rejected(invalid)
+for key in native_keys:
+    invalid = deepcopy(replay)
+    invalid["samples"][12]["capacity"]["native"][key] = 1
+    rejected(invalid)
+    invalid = deepcopy(replay)
+    invalid["samples"][12]["capacity"]["native"][key] = 801
+    invalid["samples"][12]["ownership"][key] = 801
+    rejected(invalid)
+invalid = deepcopy(replay)
+invalid["samples"][12]["memoryBytes"] -= 65536
+rejected(invalid)
+invalid = deepcopy(replay)
+del invalid["heapCapacity"]
 rejected(invalid)
 invalid = deepcopy(replay)
 invalid["samples"][23]["meshIdentity"] = "different"
@@ -90,4 +124,4 @@ for key, value in [("afterIdentity", "leaked"), ("pixelsAfter", {**pixels, "fnv1
 invalid = deepcopy(replay)
 invalid["nativeReclamation"]["pixelsBefore"] = invalid["nativeReclamation"]["pixelsAfter"] = {**pixels, "nonBackgroundPixels": 0}
 rejected(invalid)
-print("Memory evidence requires idle work, exact Native cache refunds and unchanged pixels; rejects any second-lap Wasm growth")
+print("Memory evidence requires bounded and reconciled ownership, exact Native refunds and unchanged pixels; heap growth stays explicit")

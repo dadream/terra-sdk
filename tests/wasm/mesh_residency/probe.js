@@ -40,7 +40,7 @@ function install({TerraAbi}, {TerrainWorkerHost}) {
 
 function instrumentHarness(source) {
   const sample = '      memoryReplay.samples.push({lap:'
-  const end = "    check('replay_memory_plateau',"
+  const end = "    check('replay_managed_residency',"
   if (source.split(sample).length !== 2 || source.split(end).length !== 2)
     throw new Error('Web memory replay layout changed')
   return source.replace(sample, `      const nativeResidency = await runtime.abi.call('meshResidencyDiagnostic')

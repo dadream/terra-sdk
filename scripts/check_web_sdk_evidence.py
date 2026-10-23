@@ -133,6 +133,8 @@ def validate_memory_replay(replay):
     samples = replay.get("samples", [])
     if replay.get("warmupLaps") != 1 or replay.get("viewsPerLap") != 8 or len(samples) != 24:
         raise SystemExit("Memory replay requires one fixed warmup and two measured eight-view laps")
+    native_keys = ("nativeMeshBytes", "decodedRecordBytes", "heightBytes", "imageryInputBytes",
+                   "imageryReferenceBytes", "imageryOutputBytes")
     for index, sample in enumerate(samples):
         if (sample.get("lap") != index // 8 or sample.get("view") != index % 8
                 or sample.get("warmup") is not (index < 8)):
@@ -147,6 +149,21 @@ def validate_memory_replay(replay):
                 "imageryInputBytes", "imageryReferenceBytes", "imageryOutputBytes",
                 "measurementHistoryBytes", "nativeModels")):
             raise SystemExit("Memory replay native ownership snapshot is missing or invalid")
+        capacity = sample.get("capacity", {})
+        if (any(type(capacity.get(key)) is not int or capacity[key] < 0 for key in
+                ("bytes", "maximumBytes", "highWaterBytes", "reservedBytes", "residentBytes", "retiredBytes")) or
+            capacity["maximumBytes"] <= 0 or
+            capacity["bytes"] != sum(capacity[key] for key in ("reservedBytes", "residentBytes", "retiredBytes")) or
+            not capacity["bytes"] <= capacity["highWaterBytes"] <= capacity["maximumBytes"]):
+            raise SystemExit("Memory replay owned phases exceed capacity or disagree with the ledger")
+        native = capacity.get("native", {})
+        if (any(type(native.get(key)) is not int or native[key] != ownership[key] for key in native_keys) or
+            sum(native[key] for key in native_keys) > capacity["residentBytes"]):
+            raise SystemExit("Memory replay Native payload differs from resident credit")
+        if index and (capacity["maximumBytes"] != samples[index-1]["capacity"]["maximumBytes"] or
+                      capacity["highWaterBytes"] < samples[index-1]["capacity"]["highWaterBytes"] or
+                      memory < samples[index-1]["memoryBytes"]):
+            raise SystemExit("Memory replay reset its budget or allocation history")
         work = sample.get("work", {})
         if (work.get("worldPreparing") is not False or work.get("pendingRender") is not False
                 or any(type(work.get(key)) is not int or work[key] != 0 for key in
@@ -177,8 +194,12 @@ def validate_memory_replay(replay):
         pixels["width"] * pixels["height"] < pixels["nonBackgroundPixels"] or
         refund.get("pixelsAfter") != pixels):
         raise SystemExit("Native reclamation changed the presented cut or actual pixels")
-    if max(sample["memoryBytes"] for sample in second) > max(sample["memoryBytes"] for sample in first):
-        raise SystemExit("Memory replay Wasm allocation did not reach a plateau")
+    first_max = max(sample["memoryBytes"] for sample in first)
+    second_max = max(sample["memoryBytes"] for sample in second)
+    expected_heap = {"firstMaximumBytes": first_max, "secondMaximumBytes": second_max,
+                     "growthBytes": second_max-first_max, "plateau": second_max <= first_max}
+    if replay.get("heapCapacity") != expected_heap:
+        raise SystemExit("Memory replay omitted or misreported Wasm allocation growth")
 
 
 def validate_network_navigation(network, execution, faults):

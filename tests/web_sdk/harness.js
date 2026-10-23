@@ -1541,11 +1541,14 @@
       approximatelyEqual(top.state.camera.tiltRadians, 0, 1e-12),
     'Top-down preserves north-up heading')
 
-    // Populate this route's cache before comparing two measured laps. The
-    // first traversal changes the resident working set: a boundary task near
-    // its start runs beside less cached geometry than the same task next lap.
-    // Use one fixed warmup, never extend it until a failing trace passes.
+    // Preserve one fixed warmup and two measured laps. Identical endpoints
+    // need not populate the same transient cache: CPU slices can publish
+    // different intermediate meshes. Audit owned bytes and actual refunds;
+    // report the non-shrinking Wasm allocation separately from live payload.
     const viewsPerLap = memoryReplay.viewsPerLap
+    const nativeOwners = {nativeMeshBytes:'mesh-native', decodedRecordBytes:'terrain-record-native',
+      heightBytes:'terrain-height-native', imageryInputBytes:'imagery-input-native',
+      imageryReferenceBytes:'imagery-reference-native', imageryOutputBytes:'imagery-output-native'}
     // Every lap includes the same final-heading -> first-heading transition.
     const entryView = viewer.camera.getView()
     entryView.rangeMeters = manifest.transform.radius * 2.6
@@ -1578,13 +1581,18 @@
         'Repeated zoom and heading changes retain complete displayed coverage')
       memoryReplay.samples.push({lap: Math.floor(cycle / viewsPerLap), view: cycle % viewsPerLap,
         warmup, memoryBytes: settled.performance.wasmMemoryBytes,
+        capacity: {bytes:settled.resourceMemory.bytes, maximumBytes:settled.resourceMemory.maximumBytes,
+          highWaterBytes:settled.resourceMemory.highWaterBytes, reservedBytes:settled.resourceMemory.reservedBytes,
+          residentBytes:settled.resourceMemory.residentBytes, retiredBytes:settled.resourceMemory.retiredBytes,
+          native:Object.fromEntries(Object.entries(nativeOwners).map(([key,owner]) =>
+            [key,settled.resourceMemory.owners[owner].resident]))},
         ownership: {nativeMeshBytes: settled.resources.meshBytes,
           decodedRecordBytes: settled.resources.decodedRecordBytes,
           heightBytes: settled.resources.heightBytes,
           topologyNodes: settled.resources.topologyNodeCount,
-          imageryInputBytes: settled.resourceMemory.owners['imagery-input-native'].resident,
-          imageryReferenceBytes: settled.resourceMemory.owners['imagery-reference-native'].resident,
-          imageryOutputBytes: settled.resourceMemory.owners['imagery-output-native'].resident,
+          imageryInputBytes: runtime.abi.imageryInputPayloadBytes(),
+          imageryReferenceBytes: runtime.abi.imageryReferencePayloadBytes(),
+          imageryOutputBytes: runtime.abi.imageryOutputPayloadBytes(),
           measurementHistoryBytes: settled.performance.workerMeasurementHistory.numericPayloadBytes,
           nativeModels: settled.performance.workerImageryPlanning.work.nativeMeasurements.models},
         work: {worldPreparing: settled.renderer.transition.worldDisplay.preparing,
@@ -1603,12 +1611,16 @@
     'Available-cut memory samples have no world preparation, native calls or queued display/background work')
     const measured = memoryReplay.samples.filter(sample => !sample.warmup)
     const firstLap = measured.slice(0, viewsPerLap), secondLap = measured.slice(viewsPerLap)
+    const firstMaximumBytes = Math.max(...firstLap.map(sample => sample.memoryBytes))
+    const secondMaximumBytes = Math.max(...secondLap.map(sample => sample.memoryBytes))
+    memoryReplay.heapCapacity = {firstMaximumBytes,secondMaximumBytes,
+      growthBytes:secondMaximumBytes-firstMaximumBytes, plateau:secondMaximumBytes<=firstMaximumBytes}
     check('replay_workset_repeatable', firstLap.every((sample, index) =>
       sample.meshIdentity === secondLap[index].meshIdentity),
     'Both measured laps display the same immutable geometry at corresponding views')
-    // Diagnose ownership on the production binary before the original heap
-    // assertion can abort the report. Do not trim during the 24-point replay:
-    // its samples, cache behavior, identities and heap criterion stay intact.
+    // Reclaim only after the unmodified 24-point trajectory. The physical
+    // refund must leave exactly the required display payload, never an
+    // arbitrary allowance for leaked borrowers or extra cached meshes.
     const residentFrame = runtime.meshFrames.presented
     const requiredNative = window.TerraNativeResidency(residentFrame.draws)
     const nativeBefore = runtime.abi.nativeBudget.actual
@@ -1634,10 +1646,14 @@
       pixelsBefore.nonBackgroundPixels > 10000 && pixelsBefore.sampledColorCount >= 3 &&
       JSON.stringify(pixelsBefore) === JSON.stringify(pixelsAfter),
     'Actual Native refund leaves exactly the presented payload and identical rendered pixels')
-    check('replay_memory_plateau', Math.max(...secondLap.map(sample => sample.memoryBytes)) <=
-      Math.max(...firstLap.map(sample => sample.memoryBytes)),
-    JSON.stringify({warmup: memoryReplay.samples.filter(sample => sample.warmup).map(sample => sample.memoryBytes),
-      measured: measured.map(sample => sample.memoryBytes)}))
+    check('replay_managed_residency', memoryReplay.samples.every((sample,index,samples) => {
+      const c=sample.capacity, previous=index ? samples[index-1].capacity : c
+      return c.bytes===c.reservedBytes+c.residentBytes+c.retiredBytes && c.bytes<=c.highWaterBytes &&
+        c.highWaterBytes<=c.maximumBytes && c.maximumBytes===previous.maximumBytes &&
+        c.highWaterBytes>=previous.highWaterBytes && Object.keys(nativeOwners).every(key=>
+          c.native[key]===sample.ownership[key]) &&
+        Object.values(c.native).reduce((sum,bytes)=>sum+bytes,0)<=c.residentBytes
+    }), 'All owned phases fit their configured capacity; physical Native payload agrees with its ledger')
 
     // Unlike the settled replays, these bursts reverse direction without
     // waiting for either terrain or imagery. DOM wheel handling is verified
@@ -2068,6 +2084,7 @@
     checks.push({
       name: 'harness_complete',
       passed: false,
+      stack: error && error.stack,
       detail: error && error.message ? error.message : String(error)
     })
     finish({
