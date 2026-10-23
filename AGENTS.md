@@ -47,6 +47,11 @@ Historical memory limits are not fixed acceptance targets. Calibrate terrain
 selection and joint CPU/GPU handoff capacity together, keeping precision and
 route deadlines unchanged. Retain smaller profiles as explicit pressure tests;
 do not treat them as the required default or hide their failed results.
+Check bounded input/decode/upload workspaces as well as the global budget:
+spare global credit does not prove that a local stage has adequate capacity.
+Distinguish working-set shortages, temporary backpressure and network timeouts;
+increasing request concurrency alone does not establish sufficient throughput.
+Keep live network diagnostics separate from controlled capacity comparisons.
 
 ## Coding Rules
 
