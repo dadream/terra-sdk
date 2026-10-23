@@ -26,8 +26,9 @@ function prepare(options) {
   const referenceBytes = fs.readFileSync(options.reference), reference = JSON.parse(referenceBytes)
   for (const key of Object.keys(config))
     assert.deepStrictEqual(reference.configuration[key], config[key], 'Different reference configuration: ' + key)
-  assert(reference.case === 'taian-oblique-fixed-v1' && reference.sdkResourceMode === 'fixed' &&
-    reference.cores.sdk.complete, 'Require the complete canonical fixed-resource oblique reference')
+  assert(['taian-oblique-fixed-v1','taian-nadir-roundtrip-v1'].includes(reference.case) &&
+    reference.sdkResourceMode === 'fixed' && reference.cores.sdk.complete,
+    'Require a complete canonical fixed-resource oblique or nadir reference')
   assert.deepStrictEqual(reference.poses, route(config, reference.case, reference.ground.heightMeters))
   assert(Number.isInteger(options.poseCount) && options.poseCount > 0 &&
     options.poseCount <= reference.poses.length, 'Invalid route prefix length')
@@ -74,7 +75,7 @@ function prepare(options) {
     'sdk.js':Buffer.from(browserBundle(root)), 'terra_worker.js':Buffer.from(workerBundle(root)),
     'terra_sdk.wasm':fs.readFileSync(options.wasm), 'tile.png':fs.readFileSync(options.tile),
     'terrain.bin':payload, 'terrain.json':Buffer.from(JSON.stringify(fixture)),
-    'case.json':Buffer.from(JSON.stringify({config, poses, dataset, options,
+    'case.json':Buffer.from(JSON.stringify({case:reference.case, config, poses, dataset, options,
       canonicalPoseCount:reference.poses.length, acceptanceSeconds:30}))
   }
   // Require actual 256px PNG data rather than synthetic ready flags/FakeGL.

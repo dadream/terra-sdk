@@ -1,6 +1,65 @@
 # 地形与影像准备链路的性能检查
 
-## 当前节点：按实测校准默认容量（2026-10-23）
+## 当前节点：UV独立生产与完整俯视往返（2026-10-23）
+
+容量校准后的主线回到正常工作集下的调度。三点同输入对照发现，L12/76.3°
+地形与测量完成后仍有UV分区排队，最长7.435秒。`PartitionGroups.prepare()`
+要求同一网格上的全部目标图片先驻留，才开始生成该网格的UV输出；一个尚未
+下载、甚至已离开请求集合的相邻图片，会挡住不依赖图片内容的几何生产。
+
+现在已安装切面的UV生产仅借用不可变几何，仍为完整输出和串行工作空间预留
+额度；`PartitionPublication`继续要求完整网格UV以及各发布组自己的图片就绪。
+新图片的`prepareImagery()`联合准入保持。确定反例在旧模块上以“missing image
+blocked independent UV production”失败，修正后就绪组独立发布，缺图组不发布，
+最后归还全部额度。这里只采用此前隔离候选中的这一项，不恢复其他候选模块。
+
+| 相同三点路线的L12/76.3° | 原模块 | UV独立生产 |
+| --- | ---: | ---: |
+| 停稳耗时 | 18.092秒 | 18.227秒 |
+| 最长UV排队 | 7.435秒 | 0.900秒 |
+
+单次对照证明错误等待链缩短，不能宣称整体加速。三点均保持原精度、默认
+32/512MiB和30秒期限；数据为`scheduling_latency_20261023_control/`、
+`scheduling_latency_20261023_uv/`。完整渲染器合同通过，工程交付以本节点后续
+门禁及交付回执为准，不能由这张表代替发布验收。
+
+联合容量入口现接受冻结的俯视往返参考，仍校验完整规范路线、相机矩阵、真实
+地形记录哈希和原精度。`scheduling_latency_20261023_nadir/`在公开Worker/实际
+WebGL、一个持久实例、无中途清缓存条件下完成33点全球→L16→全球；最慢5.288秒，
+共享账本峰值335,868,962字节（约320.31MiB），全部地形集合匹配Native渐进参考。
+16组往返的地形、内部影像、目标图片、呈现图片集合全部一致，全球219片返回219片。
+L16仅图源最高级受限，其余32点达到目标；回收前后像素一致，销毁后账本为0，
+Worker及临时浏览器/服务均退出。此路线是逐点停稳，不是快速连续运动验收。
+
+复用入口（输出目录必须为新目录）：
+
+```bash
+python3 scripts/benchmark_joint_capacity.py \
+  --reference viewer_verify_output/imagery_target_20261022/final/nadir/report.json \
+  --wasm workspace_old/build/wasm/terra_sdk.wasm \
+  --tile viewer_verify_output/terrain_capacity_20261022/hardware/site/tile.png \
+  --browser viewer_verify_output/vertical_scale_20261016/hardware_chrome155/chromium.sh \
+  --output viewer_verify_output/nadir-capacity-new \
+  --sdk-defaults --pose-count 33 --observation-seconds 30 --reclaim-idle --port 18773
+```
+
+基准现保存渲染器阶段计时、世界切面构建计数和每5秒的等待链。主线程CPU采样
+见`scheduling_latency_20261023_profile_attached/`，包含三点全程及清理，只用于
+定位：世界切面推进累计采样约3.47秒，显示入口约4.13秒；两者不能相加推导
+Worker/GPU的独占耗时，也不能用带采样的路线作速度对比。一次额外CDP导航启动
+超时，已清理并保留于`…_profile/`；成功采样沿用原启动方式再附加探针。
+后续P2应围绕切面重复准备、发布频率与Worker/宿主等待链继续分析，不能把UV
+排队改善或者增加容量当作整个18秒问题已解决。真实图源、快移、设备和P0–P4
+继续开放；本轮没有恢复隔离候选的其他调度机制。
+
+工程节点统一完成23项baseline（含Native、真实Wasm/Worker、分发JS、viewer/nav3d）、
+SDK包及产品站点检查；Web369项通过，原24份堆回放均26,607,616字节，编译警告0。
+最终同版本十点倾角复核见`scheduling_latency_20261023_oblique_final/`：全部在
+30秒内，最慢16.376秒，地形集合匹配参考、回收前后像素不变、销毁账本归零。
+这不是多轮统计速度比较。提交、最终输入和本机18766交付记录为
+`uv_dependency_milestone_20261023/delivery.json`；不部署49，不执行preflight。
+
+## 前一节点：按实测校准默认容量（2026-10-23）
 
 用户明确：容量经测试不合理时需要增加，不能把历史预算当成不可改变的验收约束。
 本节点只交付容量校准：SDK默认地形选择由16MiB提高到32MiB，共享托管载荷由

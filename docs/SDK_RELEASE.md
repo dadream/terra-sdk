@@ -8,6 +8,15 @@ Manifest reset and Worker recovery retain that instance policy. Defaults are
 oblique route. The demo uses these public defaults. Explicit terrain limits do
 not bypass the shared ledger or guarantee joint GPU capacity.
 
+Installed display cuts prepare their UV geometry independently of bitmap
+availability. Complete mesh footprints and each publication group's own images
+remain required before display; future images still share output admission.
+The default-capacity offline benchmark now also supports the canonical 33-pose
+nadir roundtrip. Its stationary sets and precision are checked against the
+frozen Native reference; this does not certify rapid-motion latency or live
+imagery performance. See `docs/SDK_MEASUREMENT_PIPELINE.md` in the source
+repository for the measurements and remaining work.
+
 Worker47 introduced prepaid resident terrain-index ownership
 and actual release receipts. Direct execution shares its admitted host strip;
 Worker execution funds separate producer and receiver strips. Mesh, frame and

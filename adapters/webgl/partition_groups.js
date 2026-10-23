@@ -375,7 +375,6 @@ class PartitionGroups {
       Array.from(publication.pending.values()).find(ids => ids.has(first.geometry.key))
     const group = {rows: new Map(), required: new Set(), pending: new Map(), images: [],
       releases: [], generation: r.partitionGeneration, demand: Boolean(ids), task: null}
-    const imageIds = new Set()
     for (const id of ids || [first.geometry.key]) {
       const owner = r.geometry.entries.get(id)
       if (!owner) return false
@@ -384,19 +383,17 @@ class PartitionGroups {
       const row = {geometry: owner.value, owner, partitions: owner.value.partitions, cells: Array.from(new Map(cells.map(cell => [cell.key, cell])).values())}
       group.rows.set(id, row)
       row.cells.forEach(cell => group.required.add(id + ':' + cell.key))
-      draws.forEach(draw => { if (draw.imageryTarget) imageIds.add(key(draw.imageryTarget)) })
     }
-    for (const id of imageIds) {
-      const entry = r.textures.cache.entries.get(id)
-      if (!entry || !r.textures.gpuReady(id)) return false
-      group.images.push([id, entry])
-    }
+    // Installed-cut UV production needs immutable geometry, not image data.
+    // A shared mesh can contain independent image groups; waiting for every
+    // bitmap also blocks ready neighbours and may strand obsolete targets.
+    // PartitionPublication retains each group's image/readiness checks.
+    // prepareImagery still jointly funds future images and their UV outputs.
     // Reject obsolete metadata before borrowing resources: releasing an
     // invalid candidate must not manufacture an availability wakeup/retry.
     if (!this.valid(group)) return false
     this.current = group
     for (const [id, row] of group.rows) group.releases.push(r.geometry.retain(id), holdMeshes([row.geometry.resource]))
-    for (const [id] of group.images) group.releases.push(r.textures.cache.retain(id))
     // The task remains the single planning lane through cancellation receipts.
     group.task = {cancel() {}}
     this.price(group).catch(error => {

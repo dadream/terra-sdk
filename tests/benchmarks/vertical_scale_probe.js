@@ -84,8 +84,9 @@
       performance:pick(state.performance, ['frameCoordinator','workerImageryPlanning',
         'workerMeasurementHistory','nativeImageryBytes']),
       renderer:{quality:state.renderer.quality, draws:state.renderer.draws,
+        performance:state.renderer.performance,
         textures:pick(textures, ['active','queued','failed','blockedByFailure','state','targetMissing','stagedTiles','frontierTiles']),
-        transition:pick(state.renderer.transition, ['gpuSubmission','handoff','partitions','meshPreparation'])},
+        transition:pick(state.renderer.transition, ['gpuSubmission','handoff','partitions','meshPreparation','worldDisplay'])},
       error:state.error, contextLost:state.contextLost, paused:state.paused}
     return {configuration, sets, metrics, state:safeState}
   }

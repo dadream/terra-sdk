@@ -56,6 +56,41 @@ function fixture(limit) {
 }
 
 async function main() {
+  // Independent image groups share a mesh's atomic UV footprint. A missing
+  // image must delay its own publication, not geometry production or a ready
+  // neighbour. Keep the complete output reservation and cleanup contract.
+  {
+    const f=fixture(60),r=f.r,draws=f.add(1,'ready'),resident=[]
+    const missing={level:2,matrix:2,row:0,column:0}
+    draws[1].group='waiting';draws[1].imageryTarget=missing
+    try {
+      r.partitionPublication.prepare(draws)
+      f.groups.prepare()
+      assert.strictEqual(f.tasks.length,1,'A missing image blocked independent UV production')
+      const readyImage=key(draws[0].imageryTarget)
+      r.textures.cache.delete(readyImage)
+      assert(f.groups.valid(f.groups.current),'Image eviction invalidated a geometry-only UV task')
+      f.tasks[0].finish();await tick()
+      assert(!r.partitionPublication.ready('ready')&&!r.partitionPublication.ready('waiting'))
+      const geometry=r.geometry.get(1)
+      for(const cell of f.tasks[0].cells) {
+        const value=f.groups.take(1,[cell]);assert(value)
+        const lease=value.output.takeOutput(12);lease.mark('resident');resident.push(lease)
+        r.partitionReservedBytes-=12;r.partitionBytes+=12
+        geometry.partitions.set(cell.key,{byteSize:12,allocation:lease})
+        geometry.partitionPending.delete(cell.key);value.output.release()
+      }
+      f.groups.release()
+      assert(!r.partitionPublication.advance(),'UV completion published evicted images')
+      r.textures.cache.set(readyImage,{},0)
+      assert(r.partitionPublication.advance())
+      assert(r.partitionPublication.ready('ready'),'The ready world group waited for an unrelated image')
+      assert(!r.partitionPublication.ready('waiting'),'UV completion published a missing image')
+      r.textures.cache.set(key(missing),{},0)
+      assert(r.partitionPublication.advance()&&r.partitionPublication.ready('waiting'))
+    }finally{resident.forEach(lease=>lease.release());f.close()}
+  }
+
   // A retained handoff cell can share a mesh with an unrelated current cut.
   // An unadvanced publication group with no missing UVs must not price an
   // empty group repeatedly while the queued handoff cell never gets produced.

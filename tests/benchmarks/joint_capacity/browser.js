@@ -2,7 +2,7 @@
 
 const report = {schema:'terra.joint-capacity.v1', status:'running', steps:[], errors:[],
   sdkProductAccepted:false,
-  scope:'Canonical oblique route prefix, public Worker and actual WebGL. Verified offline terrain, nominal Tianditu grid and one local PNG; no live source or device performance acceptance.'}
+  scope:'Canonical route or prefix, public Worker and actual WebGL. Verified offline terrain, nominal Tianditu grid and one local PNG; no live source or device performance acceptance.'}
 const output = document.getElementById('report')
 let lastProgress = -Infinity
 function save(final = false) {
@@ -23,7 +23,7 @@ async function main() {
     file => fetch(file).then(response => file.endsWith('.bin') ? response.arrayBuffer() : response.json())))
   const {config, poses, dataset, options} = test, sdk = window.TerraWebSdk
   const ownership = window.TerraJointOwnership
-  report.options = options; report.canonicalPoseCount = test.canonicalPoseCount
+  report.case = test.case; report.options = options; report.canonicalPoseCount = test.canonicalPoseCount
   report.acceptanceSeconds = test.acceptanceSeconds; report.poses = poses
   dataset.textures[0].url_template = location.origin + '/tile.png?z={z}&x={x}&y={y}'
   terrain = window.TerraNavigationTerrain.create(catalogue, payload, sdk.common.fnv1a64)
@@ -76,7 +76,12 @@ async function main() {
         settled = stableAt !== null && performance.now() - stableAt >= 500
         const sample = {elapsedMs, quality:q, metrics:observation.metrics,
           reclamation:runtime.resourceLedger.reclamation.stats(), rpc:Array.from(runtime.abi.pending.values(), v => v.type)}
-        if (elapsedMs - lastSample >= 5000) {timeline.push(sample); lastSample = elapsedMs}
+        if (elapsedMs - lastSample >= 5000) {
+          timeline.push({...sample, performance:observation.state.performance,
+            rendererPerformance:observation.state.renderer.performance,
+            transition:observation.state.renderer.transition})
+          lastSample = elapsedMs
+        }
         if (!acceptanceSnapshot && elapsedMs >= 30000) acceptanceSnapshot = sample
         report.current = {id:pose.id, ...sample, cameraCheck}; save()
         if (settled) break
