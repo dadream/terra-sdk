@@ -39,4 +39,47 @@ module.exports = function verifyDependencies() {
   assert.strictEqual(publication.pending.size, 0)
   assert.strictEqual(publication.meshes.size, 0)
   assert(!publication.wanted('generation1:a',key(tile(4))), 'Cancelled presentation retained demand')
+  verifyReceiptScope()
+}
+
+function verifyReceiptScope() {
+  const geometry=new Map(), images=new Set(), visited=[]
+  const publication=new PartitionPublication(id=>{visited.push(id);return geometry.get(id)},
+    id=>images.has(id),draw=>draw.group)
+  const tile=column=>({level:9,matrix:9,row:0,column})
+  const draws=Array.from({length:512},(_,i)=>({geometryKey:'mesh:'+i,group:'group:'+i,
+    texture:tile(i),imageryTarget:tile(i),imageryClipCell:true}))
+  for(const draw of draws)geometry.set(draw.geometryKey,{partitions:new Map([[key(draw.texture),{}]])})
+  publication.prepare(draws)
+  visited.length=0
+  assert(!publication.needsAdvance())
+  assert(!publication.advance())
+  assert.strictEqual(visited.length,0,'Unchanged image waits rescanned terrain footprints')
+  images.add(key(tile(271)))
+  assert(publication.needsAdvance())
+  visited.length=0
+  assert(publication.advance()&&publication.ready('group:271'))
+  assert.deepStrictEqual(visited,['mesh:271'],'One image receipt rescanned unrelated mesh footprints')
+  assert.strictEqual(publication.pending.size,511)
+
+  // A retained image wait is not permanent proof that its previous UV still
+  // exists. Recheck the whole recovered group before acknowledging it.
+  const target=draws[18],part=key(target.texture)
+  geometry.get(target.geometryKey).partitions.delete(part)
+  images.add(part)
+  assert(!publication.advance()&&!publication.ready(target.group))
+  images.delete(part)
+  geometry.get(target.geometryKey).partitions.set(part,{})
+  assert(publication.needsAdvance())
+  assert(!publication.advance()&&!publication.ready(target.group))
+  images.add(part)
+  assert(publication.advance()&&publication.ready(target.group))
+
+  // Display and producer share the same publication state after adoption.
+  const adopted=new PartitionPublication(id=>geometry.get(id),id=>images.has(id),draw=>draw.group)
+  adopted.adopt(publication)
+  images.add(key(tile(19)))
+  assert(adopted.needsAdvance()&&adopted.advance())
+  assert(publication.ready('group:19')&&publication.states.get('group:19').ready)
+  assert(!publication.needsAdvance(),'Consumed dependency receipt woke another scan')
 }

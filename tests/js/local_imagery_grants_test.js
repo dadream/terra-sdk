@@ -3,10 +3,27 @@ const {LocalTerrainExecution}=require('../../adapters/wasm/local_terrain_executi
 const {LocalMeasurementDelivery}=require('../../adapters/wasm/measurement_delivery_local')
 const {NativePayloadBudget}=require('../../sdk/js/resources/native_payload_budget')
 const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {TerraAbi}=require('../../adapters/wasm/terra_abi')
 
 // Exercise the actual Direct adapter's grant dispatcher and response pump.
 // The fake native owner deliberately needs several host turns for one grant.
 async function verifyLocalImageryGrants() {
+  for(const kind of ['Input','References','Output']) {
+    const ledger=new ResourceLedger(100),budget=new NativePayloadBudget(ledger,'fixture',40)
+    const abi=Object.create(TerraAbi.prototype)
+    abi['imagery'+(kind==='References'?'Reference':kind)+'Budget']=budget
+    abi.observeImageryInput=()=>{}
+    try {
+      assert.throws(()=>abi['beginImagery'+kind](61),error=>error.status===9&&
+        error.capacityShortfallBytes===1&&error.capacityRevision===ledger.availabilityRevision)
+      assert.strictEqual(budget.credits.size,0)
+      assert.strictEqual(ledger.bytes,40)
+      const credit=abi['beginImagery'+kind](60)
+      assert.strictEqual(ledger.bytes,100,'Exact capacity did not admit the minimum')
+      credit.release();assert.strictEqual(ledger.bytes,40)
+    }finally{budget.close()}
+    assert.strictEqual(ledger.bytes,0)
+  }
   for(const kind of ['input','reference','output'])for(const outcome of ['complete','cancel','suspend','refuse','failed']) {
     const ledger=new ResourceLedger(1000),budget=new NativePayloadBudget(ledger,'fixture-'+kind,100)
     const budgetName=kind==='input'?'imageryInputBudget':kind==='reference'?'imageryReferenceBudget':'imageryOutputBudget'

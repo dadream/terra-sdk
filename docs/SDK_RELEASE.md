@@ -14,6 +14,17 @@ read from the live receipt. This reduces repeated host work without changing
 precision, memory policy or GPU completion rules. It does not yet establish
 lower end-to-end oblique or rapid-motion latency.
 
+Pending publication groups retain their first missing dependency. A recovered
+image or UV receipt rechecks only affected complete mesh footprints, including
+UVs that may have been evicted during an image wait. Completed bitmap decodes
+return the CPU lane immediately; their pixels remain charged to the existing
+bounded workspace and owned by the cache until upload completion or eviction.
+Only one decoder runs at a time. Upload rejection retains ready pixels, while
+cancellation after acceptance releases that upload's pixels independently.
+Measurement mirror refusals in Direct and Worker execution, and Direct ABI
+input refusals, now preserve the ledger's actual byte deficit for recovery.
+One-byte-short contracts retain cancellation receipts and exact-fit admission.
+
 Native measurement calls now prefer a 256 KiB temporary input grant, so common
 100 KiB projection phases and their metadata can share a funded batch. This
 does not preallocate memory or change the shared cap: exact minimum admission,

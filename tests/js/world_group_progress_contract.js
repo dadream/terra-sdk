@@ -13,7 +13,8 @@ module.exports=async function verifyWorldGroupProgress(Renderer) {
     parts.has=id=>{++reads;return has(id)}
     const publication=new PartitionPublication(()=>({partitions:parts}),()=>true,d=>d.group)
     publication.prepare([{geometryKey:'mesh',texture:child,imageryTarget:child,
-      imageryClipCell:true,group:'fine'}])
+      imageryClipCell:true,group:'fine'}, {geometryKey:'other',texture:root,imageryTarget:root,
+      imageryClipCell:true,group:'other'}])
     reads=0
     const work=publication.advanceWork()
     let next=work.next(),steps=1

@@ -442,7 +442,7 @@ async function main() {
     interrupted.processUploads(Infinity); await tick(); await completeDecode()
     interrupted.processUploads(Infinity); await tick(); await completeDecode()
     interrupted.processUploads(Infinity)
-    const cancelled = uploads.shift(), nextImage = interrupted.preparing.entry.value.image
+    const cancelled = uploads.shift(), nextImage = interrupted.cache.entries.get('0/1/0/0').value.image
     cancelled.cancel()
     assert.strictEqual(cancelled.image.closed, 1)
     assert.strictEqual(nextImage.closed, 0)
@@ -452,23 +452,37 @@ async function main() {
     assert.strictEqual(interrupted.stats().decodedBytes, 0)
     interrupted.destroy()
 
-    const backlog = makeStore()
+    const backlog = makeStore({tileSize:256,maximumBytes:8*1024*1024})
     const tiles = Array.from({length: 8}, (_,column) => ({level: 2, matrix: 3, row: 0, column}))
     backlog.sync(tiles.map(texture => ({texture})), [])
     for (let i = 0; i < 30 && backlog.cache.entries.size < 8; ++i) await tick()
     assert.strictEqual(backlog.cache.entries.size, 8, 'Completed assembly credit did not advance the remaining requests')
     assert.strictEqual(decodes.length, 0)
-    backlog.processUploads(Infinity); await tick(); await completeDecode(); backlog.processUploads(Infinity)
-    await tick(); await completeDecode()
+    backlog.processUploads(Infinity); await tick(); await completeDecode(false,256); backlog.processUploads(Infinity)
+    await tick(); await completeDecode(false,256)
     for (let i = 0; i < 5; ++i) { backlog.processUploads(Infinity); await tick() }
-    assert.strictEqual(decodes.length, 0, 'An upload stall decoded the remaining backlog')
-    assert.strictEqual(backlog.stats().decodedBytes, 2048)
-    assert.strictEqual(uploads.length, 1)
+    assert.strictEqual(decodes.length, 1, 'A completed bitmap blocked the next funded CPU decode')
+    // Hold the actual first GPU upload. The CPU may fill only its already
+    // funded workspace, with one active decoder and no new GPU submission.
+    for(let i=0;i<12;++i) {
+      assert(decodes.length<=1,'The cache started concurrent bitmap decoders')
+      if(decodes.length)await completeDecode(false,256)
+      backlog.prepareUploads();await tick()
+      if(!decodes.length)break
+    }
+    assert.strictEqual(uploads.length,1,'CPU lookahead submitted another GPU upload')
+    assert.strictEqual(decodes.length,0,'The decoder outran its funded workspace')
+    assert(backlog.stats().readyImages>=2,'Ready cache did not separate decode and upload clocks')
+    assert(backlog.stats().readyImages<tiles.length-1,'An unfunded bitmap queue decoded the whole backlog')
+    assert(backlog.stats().decodedBytes+backlog.inputBytes<=backlog.pipelineBytes())
+    assert(backlog.pipelineBytes()<=backlog.maximumPipelineBytes)
     for (let i = 0; i < 80 && tiles.some(tile => !backlog.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))); ++i) {
       if (uploads.length) uploads.shift().commit({id: 20+i})
       backlog.processUploads(Infinity); await tick()
-      if (decodes.length) await completeDecode()
-      assert(backlog.stats().decodedBytes <= 2048, 'Decode/upload overlap exceeded its bound')
+      if (decodes.length) await completeDecode(false,256)
+      assert(backlog.stats().decodedBytes+backlog.inputBytes<=backlog.pipelineBytes(),
+        'Decoded pixels exceeded their actual funded workspace')
+      assert(backlog.pipelineBytes()<=backlog.maximumPipelineBytes)
     }
     assert(tiles.every(tile => backlog.gpuReady([tile.level,tile.matrix,tile.row,tile.column].join('/'))))
     assert.strictEqual(backlog.stats().decodedBytes, 0)

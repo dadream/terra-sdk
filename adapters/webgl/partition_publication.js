@@ -14,7 +14,7 @@ class PartitionPublication {
   clear(keepHandoff = false) {
     this.meshes = new Map(); this.pending = new Map(); this.required = new Set()
     this.groupRows = new Map(); this.states = new Map()
-    this.waitingMeshes = new Map(); this.waitingImages = new Map()
+    this.waiting = new Map()
     if (!keepHandoff) this.handoff = new Set()
   }
 
@@ -57,7 +57,7 @@ class PartitionPublication {
   adopt(publication) {
     this.meshes=publication.meshes;this.pending=publication.pending;this.required=publication.required
     this.groupRows=publication.groupRows;this.states=publication.states
-    this.waitingMeshes=publication.waitingMeshes;this.waitingImages=publication.waitingImages
+    this.waiting=publication.waiting
   }
 
   ready(group) { return !this.pending.has(group) }
@@ -68,64 +68,67 @@ class PartitionPublication {
     return result.value
   }
 
+  dependencyReady(wait) {
+    if (!wait) return true // New or interrupted group has not been checked yet.
+    if (wait.image !== undefined) return this.imageReady(wait.image)
+    const geometry = this.geometry(wait.mesh)
+    return !!geometry && (wait.cell === null || geometry.partitions.has(wait.cell))
+  }
+
   needsAdvance() {
-    // Recheck actual blocked dependencies at the owner's complete task
-    // boundary. Unrelated cache churn and removals cannot improve a pending
-    // group and must not restart capacity-refused producers.
-    for(const [id,wait]of this.waitingMeshes) {
-      let active=false
-      for(const group of wait.groups)if(this.pending.has(group)){active=true;break}
-      if(!active)continue
-      const geometry=this.geometry(id)
-      if(geometry&&(wait.cell===null||geometry.partitions.has(wait.cell)))return true
-    }
-    for(const [group,id]of this.waitingImages)
-      if(this.pending.has(group)&&this.imageReady(id))return true
+    // A receipt for an unrelated group cannot satisfy this group's first
+    // missing dependency. Keep that wait until it really becomes available.
+    for (const group of this.pending.keys())
+      if (this.dependencyReady(this.waiting.get(group))) return true
     return false
   }
 
   *advanceWork() {
-    this.waitingMeshes=new Map();this.waitingImages=new Map()
     if (!this.pending.size) return false
-    const ready = new Set(),consumers=new Map()
-    for(const [group,meshes]of this.pending)for(const id of meshes) {
-      yield
-      if(!consumers.has(id))consumers.set(id,new Set())
-      consumers.get(id).add(group)
-    }
-    for (const [id, draws] of this.meshes) {
-      yield
-      if(!consumers.has(id))continue
-      const geometry = this.geometry(id)
-      // Replacing any world group needs the complete mesh UV footprint.
-      if(!geometry){this.waitingMeshes.set(id,{groups:consumers.get(id),cell:null});continue}
-      let complete=true
-      for(const draw of draws) {
-        yield
-        const cell=draw.imageryIndexCell||key(draw.texture)
-        if(draw.imageryClipCell&&!draw.imageryDirectClip&&!geometry.partitions.has(cell)) {
-          this.waitingMeshes.set(id,{groups:consumers.get(id),cell});complete=false;break
-        }
-      }
-      if(complete)ready.add(id)
-    }
+    // Only recovered/new groups need their full immutable mesh footprint
+    // checked. A single image receipt must not rescan every pending mesh.
+    // This task-local memo shares work among those groups, never across
+    // receipts: UVs may have been evicted while a group waited for its image.
+    const checked = new Map()
     let changed = false
     for (const [group, meshes] of this.pending) {
       yield
-      let complete=true
-      for(const id of meshes){yield;if(!ready.has(id)){complete=false;break}}
+      if (!this.dependencyReady(this.waiting.get(group))) continue
+      let wait = null
+      for (const id of meshes) {
+        yield
+        if (!checked.has(id)) {
+          const geometry = this.geometry(id)
+          let missing = geometry ? null : {mesh:id, cell:null}
+          if (geometry) for (const draw of this.meshes.get(id)) {
+            yield
+            if (!draw.imageryClipCell || draw.imageryDirectClip) continue
+            const cell = draw.imageryIndexCell || key(draw.texture)
+            if (!geometry.partitions.has(cell)) { missing = {mesh:id, cell}; break }
+          }
+          checked.set(id, missing)
+        }
+        wait = checked.get(id)
+        if (wait) break
+      }
       // UV remains atomic per mesh. Images belong to their own world group:
       // an unrelated future image cannot block an already funded coarsening.
-      if(complete)for(const draw of this.groupRows.get(group)) {
+      if (!wait) for (const draw of this.groupRows.get(group)) {
         yield
-        if(draw.imageryTarget&&!this.imageReady(key(draw.imageryTarget))) {
-          this.waitingImages.set(group,key(draw.imageryTarget));complete=false;break
+        if (draw.imageryTarget) {
+          const image = key(draw.imageryTarget)
+          if (!this.imageReady(image)) { wait = {image}; break }
         }
       }
-      if(complete){this.pending.delete(group);this.states.get(group).ready=true;changed=true}
+      if (wait) this.waiting.set(group, wait)
+      else {
+        this.pending.delete(group);this.waiting.delete(group)
+        this.states.get(group).ready=true;changed=true
+      }
     }
     return changed
   }
+
 }
 
 module.exports = {PartitionPublication}

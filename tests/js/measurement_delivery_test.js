@@ -136,8 +136,23 @@ module.exports=async function verifyMeasurementDelivery() {
     assert.strictEqual(refused.host.queue[0].work.buffers.length,0)
     refused.control();await refused.host.tick()
     assert.strictEqual(refused.received[0].error.status,9)
+    assert.strictEqual(refused.received[0].error.capacityShortfallBytes,1)
+    assert.strictEqual(refused.received[0].error.capacityRevision,refused.ledger.availabilityRevision)
     assert.strictEqual(refused.client.records.size,0)
   }finally{refused.close()}
+
+  // The same 176-byte publication is one byte short in either executor.
+  // Refusal must quote the deficit without allocating or retaining its rows.
+  const shortLedger=new ResourceLedger(175),shortLocal=new LocalMeasurementDelivery(shortLedger)
+  try {
+    await assert.rejects(shortLocal.publish({measurements:[measurement(1,1)]},[1],
+      {wait:async()=>{throw new Error('Unfunded rows were copied')}},()=>false),
+    error=>error.status===9&&error.capacityShortfallBytes===1&&
+      error.capacityRevision===shortLedger.availabilityRevision)
+    assert.strictEqual(shortLocal.active,null)
+    assert.strictEqual(shortLocal.receiver.stats().ownedBytes,0)
+  }finally{shortLocal.close()}
+  assert.strictEqual(shortLedger.bytes,0)
 
   const localLedger=new ResourceLedger(),local=new LocalMeasurementDelivery(localLedger)
   let turns=0,cancelled=false,resume

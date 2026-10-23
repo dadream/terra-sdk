@@ -276,9 +276,9 @@ class TerraAbi {
   beginImageryInput(bytes) {
     const budget = this.imageryInputBudget
     if (!budget) return {release() {}}
-    const credit = budget.begin(bytes)
+    const refusal = {}, credit = budget.begin(bytes, false, refusal)
     if (!credit) throw Object.assign(new Error('Imagery input capacity is occupied'),
-      {status:9, capacityRevision:budget.ledger.availabilityRevision})
+      {status:9, capacityShortfallBytes:refusal.shortfallBytes, capacityRevision:budget.ledger.availabilityRevision})
     return {release: () => { this.observeImageryInput(); budget.finish(credit) }}
   }
 

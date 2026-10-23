@@ -348,16 +348,17 @@ class ProducedTextureStore extends TextureStore {
   }
 
   uploadingAsset(key, entry) {
-    // The accepted upload has its own cache hold. Decode one next image while
-    // that GPU batch runs; a rejected upload keeps the ready slot occupied.
+    // A rejected attempt retains its ready pixels in the cache. Once accepted,
+    // only this upload's receipt may release them, independently of the decoder.
+    entry.value.uploadStaged = Boolean(entry.value.image)
     if (this.preparing && this.preparing.entry === entry) this.finishPreparation(this.preparing)
   }
 
   cancelledAsset(key, entry) {
-    // Rejection before staging leaves the ready slot intact. Once staging has
-    // taken ownership, a cancellation receipt drops its pixels instead of
-    // leaving an untracked decoded entry behind a newer view's decode slot.
-    if (this.preparing && this.preparing.entry === entry) return
+    // CPU completion no longer owns a ready slot. Distinguish rejection from
+    // cancellation using the accepted upload, never the current decode task.
+    if (!entry.value.uploadStaged) return
+    entry.value.uploadStaged = false
     const asset = entry.value
     if (asset.blob && asset.image) {
       this.releasePixels(asset)
@@ -389,8 +390,9 @@ class ProducedTextureStore extends TextureStore {
   prepareUploads(keys = this.uploadKeys()) {
     if (this.disposed || this.renderer.contextLost || this.scheduler.paused) return
     this.retireObsoleteInputs(keys)
-    // CPU preparation may run while an earlier draw waits for its GPU
-    // receipt. Keep exactly one decode/ready slot, charged before decoding.
+    // CPU preparation may run while earlier decoded pixels await uploading.
+    // Keep one active decoder; every ready/in-flight bitmap still owns exact
+    // credit in the same bounded workspace before any further decode starts.
     if (this.preparing) return
     for (const key of keys) {
       const entry = this.cache.entries.get(key)
@@ -520,10 +522,11 @@ class ProducedTextureStore extends TextureStore {
 
   stats() {
     const result = super.stats()
-    let encodedBytes = 0, decodedBytes = 0
+    let encodedBytes = 0, decodedBytes = 0, readyImages = 0
     for (const entry of [...this.cache.entries.values(), ...this.cache.retained]) {
       if (entry.value.blob) encodedBytes += entry.value.blob.size
       if (entry.value.image) decodedBytes += entry.value.width * entry.value.height * 4
+      if (entry.value.image && !entry.value.texture && !entry.value.uploading) ++readyImages
     }
     result.encodedBytes = encodedBytes
     result.pipelineBytes = this.pipelineBytes()
@@ -545,8 +548,9 @@ class ProducedTextureStore extends TextureStore {
       result.state = 'degraded'
     }
     result.decodedBytes = decodedBytes
+    result.readyImages = readyImages
     result.preparingImages = this.preparing && !this.preparing.ready ? 1 : 0
-    result.decodePhase = this.preparing ? this.preparing.ready ? 'upload' : 'decode' : 'idle'
+    result.decodePhase = this.preparing && !this.preparing.ready ? 'decode' : readyImages ? 'upload' : 'idle'
     return result
   }
 }

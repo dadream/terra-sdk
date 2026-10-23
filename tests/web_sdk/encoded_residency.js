@@ -74,7 +74,7 @@ window.verifyEncodedResidency = async function (sdk) {
     releaseDownloads()
     await until(() => store.cache.entries.size === 2, 'Encoded downloads did not complete')
     require(store.stats().decodedBytes === 0 && !store.preparing, 'Downloads ran the decoder ahead of uploads')
-    await until(() => { pump(); return store.preparing && store.preparing.ready },
+    await until(() => { pump(); return store.stats().decodedBytes >= 262144 },
       'Image decoding waited for an unrelated GPU draw receipt')
     for (let i = 0; i < 8; ++i) { pump(); await new Promise(resolve => setTimeout(resolve, 5)) }
     require(renderer.pendingSubmission === drawSubmission && !store.gpuReady(key) && !store.gpuReady(secondKey),

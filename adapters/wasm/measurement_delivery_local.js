@@ -21,10 +21,12 @@ class LocalMeasurementDelivery {
         work=this.sender.begin(value.measurements,retainedIds);pins=this.receiver.pin(work.quote().references)
       }
       if(work.bytes) {
-        credit=this.ledger.reserve('imagery-measurement-wire',work.bytes)
-        if(!credit){await this.ledger.reclamation.pending;if(!cancelled())credit=this.ledger.reserve('imagery-measurement-wire',work.bytes)}
+        const refusal={}
+        const reserve=()=>this.ledger.reserve('imagery-measurement-wire',work.bytes,[],[],[],refusal)
+        credit=reserve()
+        if(!credit){await this.ledger.reclamation.pending;if(!cancelled())credit=reserve()}
         if(!credit)throw Object.assign(new Error('Measurement mirror capacity is occupied'),
-          {status:9,capacityRevision:this.ledger.availabilityRevision})
+          {status:9,capacityShortfallBytes:refusal.shortfallBytes,capacityRevision:this.ledger.availabilityRevision})
       }
       if(cancelled())return {superseded:true}
       work.grant(work.bytes)

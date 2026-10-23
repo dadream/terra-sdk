@@ -26,15 +26,17 @@ class MeasurementDeliveryClient {
     const ledger=this.receiver.ledger,bytes=record.quote.bytes
     invariant(!bytes||ledger,'Measurement production requires a shared ledger')
     if(bytes) {
-      record.credit=ledger.reserve('imagery-measurement-wire',bytes)
+      const refusal={}
+      const reserve=()=>ledger.reserve('imagery-measurement-wire',bytes,[],[],[],refusal)
+      record.credit=reserve()
       if(!record.credit) {
         await ledger.reclamation.pending
         if(!record.active||this.retiring)return
-        record.credit=ledger.reserve('imagery-measurement-wire',bytes)
+        record.credit=reserve()
       }
       if(!record.credit) {
         record.failure=Object.assign(new Error('Measurement mirror capacity is occupied'),
-          {status:9,capacityRevision:ledger.availabilityRevision})
+          {status:9,capacityShortfallBytes:refusal.shortfallBytes,capacityRevision:ledger.availabilityRevision})
         this.callbacks.post({type:'measurement-cancel',workId:record.quote.id});return
       }
     }

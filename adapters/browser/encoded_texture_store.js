@@ -2,7 +2,8 @@ const { ProducedTextureStore } = require('../webgl/produced_texture_store')
 const { ResourceWaitQueue } = require('../../sdk/js/resources/resource_wait_queue')
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 
-// Fetch keeps bounded encoded inputs; one decoder feeds the shared uploader.
+// One decoder feeds the shared uploader through the funded cache. Completed
+// pixels retain their workspace credit, but no longer occupy the CPU lane.
 class EncodedTextureStore extends ProducedTextureStore {
   constructor(renderer, options) {
     super(renderer, options)
@@ -123,7 +124,10 @@ class EncodedTextureStore extends ProducedTextureStore {
       this.cache.delete(key)
       if (tile) this.requestFailed(key, tile, error, generation)
     }).finally(() => {
-      if (!task.ready) this.finishPreparation(task)
+      // The cache owns completed pixels and their exact decode credit until
+      // upload/eviction. Waiting for GPU acceptance here serializes the next
+      // CPU decode behind a different scheduler and completion clock.
+      this.finishPreparation(task)
       if (!this.disposed) {
         this.scheduleAdvance()
         this.renderer.requestResources()
