@@ -119,6 +119,7 @@ class FakeGl {
   uniform2f() { this.record('uniform2f', arguments) }
   activeTexture() { this.record('activeTexture', arguments) }
   enableVertexAttribArray() { this.record('enableVertexAttribArray', arguments) }
+  disableVertexAttribArray() { this.record('disableVertexAttribArray', arguments) }
   vertexAttribPointer() { this.record('vertexAttribPointer', arguments) }
   uniform3f() { this.record('uniform3f', arguments) }
   uniform4f() { this.record('uniform4f', arguments) }

@@ -245,6 +245,13 @@ function initializePrograms(renderer, providedGl) {
     throw new Error('WebGL context creation failed')
   }
   renderer.gl = gl
+  // A canvas can return the context used by a destroyed renderer. Deleting
+  // its buffers does not disable vertex arrays, so the first sky draw would
+  // inherit enabled inputs with no live buffer (INVALID_OPERATION). Establish
+  // the initial input state once, including when a context is restored.
+  for (let index = 0; index < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); ++index) {
+    gl.disableVertexAttribArray(index)
+  }
   renderer.asyncGpu = ['fenceSync', 'clientWaitSync', 'deleteSync', 'flush'].every(name => typeof gl[name] === 'function')
   const precision = gl.getShaderPrecisionFormat && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)
   renderer.sourceUvPartitions = !!gl.texStorage2D && !!precision && precision.precision >= 23

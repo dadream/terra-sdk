@@ -1334,6 +1334,8 @@
       catch(error) {networkNavigation=error.networkReport;throw error}
       finish({schema:'terra.web-sdk.evidence.v1',passed:true,checks,captures:[]});return
     }
+    const canvasReuse = await window.verifyCanvasReuse(sdk)
+    check('canvas_reuse_vertex_inputs', canvasReuse.length === 2, JSON.stringify(canvasReuse))
     const sourceUv = await window.verifySourceUvPartitions(sdk)
     check('source_uv_partitions', true, JSON.stringify(sourceUv))
     const gpuProgress = await window.verifyGpuProgress(sdk)
