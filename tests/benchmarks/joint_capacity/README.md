@@ -13,8 +13,8 @@ python3 scripts/benchmark_joint_capacity.py \
   --tile viewer_verify_output/terrain_capacity_20261022/hardware/site/tile.png \
   --browser viewer_verify_output/vertical_scale_20261016/hardware_chrome155/chromium.sh \
   --output viewer_verify_output/joint_capacity_NEW \
-  --managed-bytes 536870912 --terrain-mesh-bytes 33554432 \
-  --pose-count 8 --observation-seconds 60
+  --sdk-defaults --visibility renderer \
+  --pose-count 10 --observation-seconds 30
 ```
 
 Use an existing parent and a fresh output directory under the verified data
@@ -25,12 +25,12 @@ There is no fallback to a live terrain service. Port18766 is forbidden; the
 manual service remains running. Browser/profile and temporary server cleanup
 are mandatory even on failure/interruption.
 
-The default is the full ten-pose route, 168MiB shared budget and 30 seconds per
-pose. The explicit 32MiB terrain quota admits the known 25.9MB finest-oblique
-selection; the SDK's default remains unchanged. The example is a diagnostic
-prefix through L16/76.3 degrees with larger shared capacity. It preserves all
-earlier poses and their progressive data discovery. It is neither a different
-target reference nor evidence that a 512MiB default is appropriate.
+The defaults are ten poses, 512MiB shared capacity, 32MiB terrain selection and
+30 seconds per pose. `--sdk-defaults` omits public capacity overrides and checks
+the effective SDK policy; explicit smaller profiles remain pressure tests.
+The canonical nadir reference is also supported with `--pose-count 33`. Prefixes
+preserve the original poses and progressive data discovery. Capacity evidence
+applies to the measured route, viewport and precision, not every application.
 
 Every pose records the final sets, native progressive-reference differences,
 current camera matrix, precision, sampled bytes, ledger lifetime high-water,
@@ -61,6 +61,30 @@ Exit0 means collection and cleanup completed, even if convergence timed out.
 `routePrefixCompleted`, `fullRouteCompleted`, `withinOriginalDeadline`,
 per-pose `quality` and reference differences to assess the actual result.
 These records do not replace the separate industrial acceptance gate.
+
+`--visibility renderer` preserves production GPU occlusion and is the default.
+`--visibility all-visible` disables only the injected GPU visibility observer
+through the existing viewer factory option, for comparison with the headless
+oracle. Frustum/backface selection and terrain/imagery errors remain unchanged.
+The option is recorded in `case.json`, `inputs.json` and `report.json`; it is not
+a production optimization or a production-performance result.
+
+After each timed observation, `visibility.js` copies the scene and current
+observer evidence without requesting frames, queries, resets or reclamation.
+The comparator reuses the SDK evidence validator and checks that the planner
+acknowledged the same revision and hidden count. A hidden count alone, a stale
+proof or an unrecorded historical snapshot cannot prove comparable input.
+
+`reference-comparison.json` v2 keeps literal physical-image set differences,
+then reports whether each comparison is meaningful. The frozen oracle has no
+GPU depth occlusion. Exact image comparison requires an aligned settled camera,
+matching frozen terrain and no accepted GPU occlusion; other rows are
+`not-comparable`, never automatically passed or failed. Submitted images can
+include coarse coverage behind other terrain, so they are not a pixel-visible
+precision map. Even matching IDs do not prove visual correctness.
+`receipt.rawImageSetsMatch` is literal equality; `imageryReferenceMatches` is
+`null` if any row is not comparable. Historical files remain immutable and can
+be reanalyzed with the standalone `compare_reference.js` CLI.
 
 Run the small ownership negative contracts with:
 

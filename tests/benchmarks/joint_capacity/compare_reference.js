@@ -1,6 +1,37 @@
 'use strict'
 
 const assert = require('assert')
+const {hiddenResources} = require('../../../sdk/js/terrain/visibility_evidence')
+const {viewerOptions} = require('./visibility')
+
+function visibilityComparison(report, step) {
+  const policy = report.options && report.options.visibility
+  if (policy !== undefined) viewerOptions(policy)
+  const snapshot = step.visibility, quality = step.final.state?.renderer?.quality
+  const result = {policy:policy || 'unrecorded', status:'unrecorded',
+    reportedHidden:quality && quality.occludedMeshCount, validatedHidden:0}
+  // Old captures cannot prove an all-visible input from a count alone. Preserve
+  // their raw differences without upgrading them to an oracle verdict.
+  if (!snapshot || !quality || policy === undefined) return result
+  result.status = 'invalid-evidence'
+  if (typeof snapshot.observerEnabled !== 'boolean' ||
+      policy === 'all-visible' && snapshot.observerEnabled ||
+      !Number.isSafeInteger(quality.occludedMeshCount) || quality.occludedMeshCount < 0 ||
+      !Number.isSafeInteger(quality.visibilityRevision) || quality.visibilityRevision < 0) return result
+  if (!snapshot.evidence) {
+    if (quality.occludedMeshCount === 0 && quality.visibilityRevision === 0) result.status = 'all-visible'
+    return result
+  }
+  const {evidence, scene} = snapshot
+  if (!snapshot.observerEnabled || !scene || !Array.isArray(evidence.hidden)) return result
+  try {
+    result.validatedHidden = hiddenResources(evidence, scene.frame, scene.draws, scene.viewport).size
+  } catch (_) { return result }
+  if (!result.validatedHidden || result.validatedHidden !== evidence.hidden.length ||
+      quality.occludedMeshCount !== result.validatedHidden || quality.visibilityRevision !== evidence.revision) return result
+  result.status = 'gpu-occluded'
+  return result
+}
 
 function difference(actual, expected) {
   assert(Array.isArray(actual) && Array.isArray(expected), 'Missing reference set')
@@ -46,19 +77,33 @@ function compare(reference, report) {
     const expected = target.imagery.physicalKeys
     assert(expected.every(key => key.startsWith(source.id + '/')), 'Different reference image source')
     const sets = step.final.sets
+    const frozenTerrain = difference(sets.terrain, target.visibleKeys)
+    const presentedImages = difference(sets.presentedImages.map(key => physicalKey(key, source)), expected)
+    const visibility = visibilityComparison(report, step), reasons = []
+    if (!step.settled) reasons.push('not-settled')
+    const camera = step.cameraCheck
+    if (!camera || !Number.isFinite(camera.positionErrorMeters) || camera.positionErrorMeters > 1e-6 ||
+        !Number.isFinite(camera.projectionViewRelativeError) || camera.projectionViewRelativeError > 1e-10)
+      reasons.push('camera-not-aligned')
+    if (!frozenTerrain.matches) reasons.push('different-frozen-terrain')
+    if (visibility.status !== 'all-visible') reasons.push('visibility-' + visibility.status)
     return {id: step.id, settled: step.settled, withinOriginalDeadline: step.withinOriginalDeadline,
       terrain: difference(sets.terrain, progressive.visibleKeys),
-      frozenTerrain: difference(sets.terrain, target.visibleKeys),
-      presentedImages: difference(sets.presentedImages.map(key => physicalKey(key, source)), expected),
+      frozenTerrain, presentedImages,
+      imageComparison:{comparable:reasons.length === 0, reasons, visibility,
+        status:reasons.length ? 'not-comparable' : presentedImages.matches ? 'match' : 'mismatch'},
       measuredPixelError: step.final.metrics.imageryError,
       referencePixelError: target.imagery.maximumPixelError}
   })
   assert(steps.length > 0, 'No collected poses')
-  return {schema: 'terra.joint-reference-comparison.v1', case: report.case,
-    scope: 'Collected stationary poses: progressive Native terrain and frozen Native imagery. Frozen terrain differences are reported separately; matching sets do not certify latency, live sources or visual quality.',
+  const comparable = steps.every(step => step.imageComparison.comparable)
+  return {schema: 'terra.joint-reference-comparison.v2', case: report.case,
+    scope: 'Raw submitted image identities are not visible pixel coverage. Compare with the frozen all-visible Native oracle only for settled aligned poses with matching frozen terrain and no GPU occlusion. Matching sets do not certify latency, live sources or visual quality.',
     fullRouteCompleted: report.fullRouteCompleted === true,
     allTerrainSetsMatch: steps.every(step => step.terrain.matches),
-    allPresentedImageSetsMatch: steps.every(step => step.presentedImages.matches), steps}
+    allPresentedImageSetsMatch: steps.every(step => step.presentedImages.matches),
+    allImageComparisonsComparable:comparable,
+    allImageReferencesMatch:comparable ? steps.every(step => step.presentedImages.matches) : null, steps}
 }
 
 if (require.main === module) {

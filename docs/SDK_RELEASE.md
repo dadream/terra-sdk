@@ -12,9 +12,12 @@ The preferred imagery quota is now 96 MiB for every initial viewport. The
 canonical oblique route needs over 70 MiB of resident images; starting small
 viewports at 48 MiB caused repeated grant/replan rounds. Quotas are not upfront
 allocations, explicit imagery ceilings still apply, and the shared ledger owns
-each actual allocation. The offline joint benchmark also compares presented
-physical image identities with the Native reference: a terminal quality flag
-and maximum pixel error alone did not detect coarse regions in the old result.
+each actual allocation. The offline joint benchmark records submitted physical
+image identities as well as visibility inputs. Coarse submitted images behind
+GPU-occluding terrain do not prove a visible precision failure. The frozen
+Native oracle has no GPU occlusion; exact set verdicts require aligned cameras,
+matching frozen terrain and the same all-visible input. Other comparisons are
+reported as not comparable, with their raw differences retained.
 This capacity calibration does not complete rapid-motion latency or prove a
 minimum budget for every device, viewport or scene.
 

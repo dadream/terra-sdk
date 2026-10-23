@@ -87,29 +87,38 @@ assert.deepStrictEqual(comparePixels({bytes:Uint8Array.from([10,20,30,255,1,2,3,
   {changedBytes:2, changedPixels:2, maximumDifference:20})
 console.log('Joint capacity ownership contracts passed')
 
-// Maximum error and source-level limitation can agree while a whole distant
-// region remains coarser than the oracle. Require identities, not just counts
-// or the renderer's terminal quality flag, and keep discovery/frozen geometry
-// differences visible instead of silently treating them as the same input.
+// Equal maximum errors/counts cannot prove identical resource demand. Exact
+// image comparisons also require the same geometry and visibility inputs;
+// submitted depth-occluded draws are not visible precision failures.
 const {compare:compareReference, physicalKey} = require('./joint_capacity/compare_reference')
 const source = {id:'fixture', kind:'global-geodetic', matrix_level_offset:1,
   minimum_level:0, maximum_level:2, level_zero_columns:2, level_zero_rows:1}
 const sourceSchema = {...source}; delete sourceSchema.id
 const reference = {case:'case', imageryProfile:{source}, cores:{sdk:{
   discoveryRows:[{id:'pose', visibleKeys:['mesh']}],
-  rows:[{id:'pose', visibleKeys:['mesh','frozen-addition'], imagery:{status:'ready',
+  rows:[{id:'pose', visibleKeys:['mesh'], imagery:{status:'ready',
     maximumPixelError:2.23, physicalKeys:['fixture/3/0/0','fixture/3/0/1']}}]}}}
-const report = {schema:'terra.joint-capacity.v1', case:'case', fullRouteCompleted:true,
-  steps:[{id:'pose', settled:true, withinOriginalDeadline:true, final:{
+const report = {schema:'terra.joint-capacity.v1', case:'case', fullRouteCompleted:true, options:{visibility:'renderer'},
+  steps:[{id:'pose', settled:true, withinOriginalDeadline:true,
+    cameraCheck:{positionErrorMeters:0, projectionViewRelativeError:0},
+    visibility:{observerEnabled:true, evidence:null}, final:{
+    state:{renderer:{quality:{occludedMeshCount:0, visibilityRevision:0}}},
     configuration:{imageryId:'fixture', source:sourceSchema}, metrics:{imageryError:2.23},
     sets:{terrain:['mesh'], presentedImages:['2/3/0/1','2/3/0/0']}}}]}
 const matching = compareReference(reference, report)
 assert(matching.allTerrainSetsMatch && matching.allPresentedImageSetsMatch)
-assert(!matching.steps[0].frozenTerrain.matches)
+assert.strictEqual(matching.allImageReferencesMatch, true)
+const differentGeometry = structuredClone(reference)
+differentGeometry.cores.sdk.rows[0].visibleKeys.push('frozen-addition')
+const differentInput = compareReference(differentGeometry, report)
+assert(!differentInput.steps[0].frozenTerrain.matches)
+assert.strictEqual(differentInput.allImageReferencesMatch, null)
+assert(differentInput.steps[0].imageComparison.reasons.includes('different-frozen-terrain'))
 const coarse = structuredClone(report)
 coarse.steps[0].final.sets.presentedImages = ['1/2/0/0']
 assert.strictEqual(compareReference(reference, coarse).allPresentedImageSetsMatch, false,
   'Equal maximum error hid a coarser physical image set')
+assert.strictEqual(compareReference(reference, coarse).allImageReferencesMatch, false)
 const wrongTile = structuredClone(report)
 wrongTile.steps[0].final.sets.presentedImages[0] = '2/3/0/2'
 assert.strictEqual(compareReference(reference, wrongTile).allPresentedImageSetsMatch, false,
@@ -118,4 +127,53 @@ const wrongSource = structuredClone(report); wrongSource.steps[0].final.configur
 assert.throws(() => compareReference(reference, wrongSource), /Different imagery/)
 for (const key of ['2/2/0/0','2/3/4/0','2/3/0/8','2/3/0/-1','2/3/0/00'])
   assert.throws(() => physicalKey(key, source), /identity/)
-console.log('Joint capacity reference identity and coarse-image negative contracts passed')
+
+const {visibilityMembers} = require('../../sdk/js/terrain/visibility_evidence')
+const {read:readVisibility, viewerOptions} = require('./joint_capacity/visibility')
+assert.strictEqual(readVisibility({renderer:{current:null}}), null, 'Keep initial-frame timeout evidence')
+const frame = {projectionView:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1], cameraPosition:[0,0,10]}
+const draws = [{geometryKey:'mesh', resourceId:7, firstIndex:0, indexCount:3, flags:0, origin:[0,0,0]}]
+const evidence = {schema:'terra.terrain-visibility.v2', revision:3,
+  projectionView:frame.projectionView, cameraPosition:frame.cameraPosition,
+  members:visibilityMembers(draws), hidden:[7], viewport:[960,640]}
+const auditRuntime = {renderer:{current:{frame, draws}, canvas:{width:960,height:640},
+  visibility:{valid:() => true, evidence,
+    snapshot:() => {throw new Error('Observation must not mutate visibility')}}}}
+const occluded = structuredClone(coarse)
+occluded.steps[0].visibility = readVisibility(auditRuntime)
+occluded.steps[0].final.state.renderer.quality = {occludedMeshCount:1, visibilityRevision:3}
+const hiddenResult = compareReference(reference, occluded)
+assert.strictEqual(hiddenResult.allPresentedImageSetsMatch, false, 'Keep the literal difference')
+assert.strictEqual(hiddenResult.allImageReferencesMatch, null, 'GPU occlusion is neither a set pass nor a failure')
+assert.strictEqual(hiddenResult.steps[0].imageComparison.visibility.status, 'gpu-occluded')
+for (const mutate of [
+  value => {value.steps[0].visibility.scene.frame.cameraPosition[2]++},
+  value => {value.steps[0].visibility.scene.frame.projectionView[0]++},
+  value => {value.steps[0].visibility.scene.draws[0].indexCount++},
+  value => {value.steps[0].visibility.scene.viewport.width++},
+  value => {value.steps[0].visibility.evidence.hidden = [99]},
+  value => {value.steps[0].visibility.evidence.hidden.push(7)},
+  value => {value.steps[0].final.state.renderer.quality.visibilityRevision++},
+  value => {value.steps[0].final.state.renderer.quality.occludedMeshCount++},
+  value => {value.steps[0].visibility.evidence = null},
+  value => {value.options.visibility = 'all-visible'}
+]) {
+  const stale = structuredClone(occluded); mutate(stale)
+  const result = compareReference(reference, stale)
+  assert.strictEqual(result.steps[0].imageComparison.visibility.status, 'invalid-evidence')
+  assert.strictEqual(result.allImageReferencesMatch, null)
+}
+assert.strictEqual(evidence.hidden.length, 1, 'Recorded snapshots must not mutate the renderer')
+assert.strictEqual(frame.cameraPosition[2], 10)
+const unrecorded = structuredClone(report); delete unrecorded.steps[0].visibility
+assert.strictEqual(compareReference(reference, unrecorded).allImageReferencesMatch, null,
+  'Matching identities without comparable inputs must not become an oracle pass')
+const unaligned = structuredClone(report); unaligned.steps[0].cameraCheck.positionErrorMeters = 10
+assert(compareReference(reference, unaligned).steps[0].imageComparison.reasons.includes('camera-not-aligned'))
+const control = structuredClone(report); control.options.visibility = 'all-visible'
+control.steps[0].visibility.observerEnabled = false
+assert.strictEqual(compareReference(reference, control).allImageReferencesMatch, true)
+assert.deepStrictEqual(viewerOptions('renderer'), {})
+assert.deepStrictEqual(viewerOptions('all-visible'), {createTerrainVisibility:null})
+assert.throws(() => viewerOptions('unknown'), /visibility policy/)
+console.log('Joint capacity reference identity, visibility and incompatible-input contracts passed')

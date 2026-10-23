@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--terrain-mesh-bytes", type=int, default=33554432)
     parser.add_argument("--pose-count", type=int, default=10)
     parser.add_argument("--sdk-defaults", action="store_true", help="Omit public capacity overrides; assert SDK defaults match the expected byte limits")
+    parser.add_argument("--visibility", choices=("renderer", "all-visible"), default="renderer",
+                        help="Keep SDK GPU occlusion, or explicitly disable it for comparison with the all-visible Native oracle")
     parser.add_argument("--observation-seconds", type=int, default=30)
     parser.add_argument("--reclaim-idle", action="store_true", help="After primary samples, audit actual idle refunds and unchanged pixels")
     parser.add_argument("--port", type=int, default=18767)
@@ -33,7 +35,7 @@ def main():
     options = {key: str(getattr(args, key).absolute()) for key in ("reference", "wasm", "tile", "output")}
     options.update(managedBytes=args.managed_bytes, terrainMeshBytes=args.terrain_mesh_bytes,
                    poseCount=args.pose_count, observationSeconds=args.observation_seconds, reclaimIdle=args.reclaim_idle,
-                   useSdkDefaults=args.sdk_defaults)
+                   useSdkDefaults=args.sdk_defaults, visibility=args.visibility)
     subprocess.run(["node", str(root / "tests/benchmarks/joint_capacity/prepare.js"), json.dumps(options)], check=True)
     inputs = json.loads((output / "inputs.json").read_text())
     server = client = None
@@ -80,7 +82,9 @@ def main():
                         str(args.reference.absolute()), str(output / "report.json"), str(comparison_path)], check=True)
         comparison = json.loads(comparison_path.read_text())
         receipt["terrainReferenceMatches"] = comparison["allTerrainSetsMatch"]
-        receipt["imageryReferenceMatches"] = comparison["allPresentedImageSetsMatch"]
+        receipt["rawImageSetsMatch"] = comparison["allPresentedImageSetsMatch"]
+        receipt["imageryReferenceComparable"] = comparison["allImageComparisonsComparable"]
+        receipt["imageryReferenceMatches"] = comparison["allImageReferencesMatch"]
         receipt["collected"] = True
         receipt["withinOriginalDeadline"] = report["withinOriginalDeadline"]
         receipt["fullRouteCompleted"] = report["fullRouteCompleted"]

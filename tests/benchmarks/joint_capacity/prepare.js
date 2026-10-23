@@ -8,9 +8,11 @@ const {cameraForPose, verifyReferenceCamera} = require('../headless_scheduling/c
 const {cameraSnapshot} = require('../../../sdk/js/camera/terra_camera_snapshot')
 const {TIANDITU_TEXTURE} = require('../../../sdk/js/imagery/terra_imagery_profiles')
 const {browserBundle, workerBundle} = require('../../../scripts/sdk_modules')
+const {viewerOptions} = require('./visibility')
 const root = path.resolve(__dirname, '../../..')
 
 function prepare(options) {
+  viewerOptions(options.visibility)
   const config = validate(require('../../../testdata/benchmarks/taian-scheduling-v1.json'))
   const descriptor = require('../../../testdata/benchmarks/taian-terrain-v4.json')
   const output = path.resolve(options.output), mount = path.join(root, 'viewer_verify_output')
@@ -85,10 +87,11 @@ function prepare(options) {
     probe:'tests/benchmarks/vertical_scale_probe.js', quality:'tests/benchmarks/vertical_scale.js',
     presentation:'tests/web_sdk/canvas_presentation.js', residency:'tests/web_sdk/native_residency.js',
     readback:'tests/web_sdk/readback.js', reclamation:'tests/benchmarks/joint_capacity/reclamation.js',
-    ownership:'tests/benchmarks/joint_capacity/ownership.js', experiment:'tests/benchmarks/joint_capacity/browser.js'}))
+    ownership:'tests/benchmarks/joint_capacity/ownership.js', visibility:'tests/benchmarks/joint_capacity/visibility.js',
+    experiment:'tests/benchmarks/joint_capacity/browser.js'}))
     assets[name + '.js'] = fs.readFileSync(path.join(root, file))
   assets['index.html'] = Buffer.from('<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body><pre id="report" hidden></pre>' +
-    ['sdk','terrain','probe','quality','presentation','residency','readback','reclamation','ownership','experiment'].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
+    ['sdk','terrain','probe','quality','presentation','residency','readback','reclamation','ownership','visibility','experiment'].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
   const site = path.join(output, 'site'); fs.mkdirSync(site, {recursive:true})
   for (const [name, bytes] of Object.entries(assets)) fs.writeFileSync(path.join(site, name), bytes)
   fs.writeFileSync(path.join(output, 'inputs.json'), JSON.stringify({options,

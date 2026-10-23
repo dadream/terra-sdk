@@ -22,7 +22,7 @@ async function main() {
   const [test, catalogue, payload] = await Promise.all(['case.json','terrain.json','terrain.bin'].map(
     file => fetch(file).then(response => file.endsWith('.bin') ? response.arrayBuffer() : response.json())))
   const {config, poses, dataset, options} = test, sdk = window.TerraWebSdk
-  const ownership = window.TerraJointOwnership
+  const ownership = window.TerraJointOwnership, visibility = window.TerraJointVisibility
   report.case = test.case; report.options = options; report.canonicalPoseCount = test.canonicalPoseCount
   report.acceptanceSeconds = test.acceptanceSeconds; report.poses = poses
   dataset.textures[0].url_template = location.origin + '/tile.png?z={z}&x={x}&y={y}'
@@ -35,6 +35,7 @@ async function main() {
       workerUrl:location.origin + '/terra_worker.js', initialView:poses[0], viewport:config.viewport,
       verticalFovRadians:config.verticalFovRadians, terrainPixelError:config.terrainPixelError,
       imageryPixelError:config.imageryPixelError,
+      ...visibility.viewerOptions(options.visibility),
       ...(options.useSdkDefaults ? {} : {maximumTerrainMeshBytes:options.terrainMeshBytes,
         maximumResourceBytes:options.managedBytes}),
       onDiagnostic(kind, detail) {
@@ -92,6 +93,7 @@ async function main() {
       const step = {id:pose.id, settled, durationMs, withinOriginalDeadline:settled && durationMs <= 30000,
         acceptanceSnapshot, cameraCheck, quality:q, sampledPeakBytes:peak, final:observation,
         ownership:snapshot, evictionClosure:ownership.analyze(snapshot), nativeRequired,
+        visibility:visibility.read(runtime),
         timeline, referenceComparison:{nodes:observation.metrics.terrainNodes, referenceNodes:pose.reference.nodes,
           extra:keys.filter(key => !reference.includes(key)), missing:reference.filter(key => !keys.includes(key))}}
       report.steps.push(step); save()
