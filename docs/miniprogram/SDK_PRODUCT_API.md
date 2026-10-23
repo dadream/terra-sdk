@@ -309,6 +309,17 @@ the canonical Tai'an route but could not establish sufficient capacity for this
 additional view. Increasing capacity does not close the live oblique 30-second
 latency failure. The smaller profiles remain pressure evidence. See
 [capacity evidence](../SDK_MEASUREMENT_PIPELINE.md) for scope and remaining work.
+
+`maximumTextureRequests` defaults to 8 (integer values are clamped to 1..8),
+independently of terrain requests and viewport size. On the browser adapter,
+the encoded input window follows that concurrency: for 256px tiles, eight
+requests allow at most 8 MiB of encoded/assembly input and an 8.5 MiB shared
+input/decode pipeline. This is an on-demand ceiling inside the existing ledger,
+not preallocated memory. Smaller explicit memory limits still impose real
+backpressure. Decoding remains serial and GPU upload budgets are unchanged;
+this option does not promise eight simultaneous HTTP connections or hardware
+decoders. Platform image APIs retain their separately bounded pixel admission.
+
 These are admission limits, not eager allocations
 or a guarantee that every view and device can meet the requested precision.
 The limits are fixed at creation. Resizing, changing a cache share or increasing

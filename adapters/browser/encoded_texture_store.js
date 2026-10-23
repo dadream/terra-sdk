@@ -22,12 +22,24 @@ class EncodedTextureStore extends ProducedTextureStore {
     this.decodeBytes = this.tileSize * this.tileSize * 4
     this.decodeOverlapBytes = this.decodeBytes
     this.encodedLimit = Math.max(65536, this.decodeBytes * 2)
-    // Two worst-case body/assembly envelopes; all downloaded and retained
-    // inputs share this bound, independent of cache size or request count.
+    // Match body capacity to the admitted network concurrency. A fixed pair
+    // silently serializes larger request pools even with ample shared credit.
     this.inputEnvelopeBytes = this.encodedLimit * 2
-    this.maximumInputBytes = this.inputEnvelopeBytes * 2
-    this.maximumPipelineBytes = this.maximumInputBytes + 2 * this.decodeBytes
+    this.configurePipeline()
     this.estimatedTileBytes = this.resourceBytes(this.tileSize, this.tileSize)
+  }
+
+  configurePipeline() {
+    this.maximumInputBytes = this.inputEnvelopeBytes * Math.max(2, this.scheduler.maximumConcurrent)
+    this.maximumPipelineBytes = this.maximumInputBytes + 2 * this.decodeBytes
+  }
+
+  setMaximumConcurrent(value) {
+    super.setMaximumConcurrent(value)
+    // These are ceilings, not reservations. A reduction never refunds inputs
+    // still owned by readers/decoders; new input waits for their receipts.
+    this.configurePipeline()
+    this.inputCapacityChanged()
   }
 
   validateImage(image, tileSize) {

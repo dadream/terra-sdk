@@ -354,6 +354,11 @@ class TextureStore {
 
   releaseDemand() { this.forecastTargets = null; this.demandCredit.trim(); this.protectDemand(new Set()) }
 
+  setMaximumConcurrent(value) {
+    this.scheduler.maximumConcurrent = Math.max(1, Math.floor(value))
+    this.scheduler.pump()
+  }
+
   setPreferredBytes(bytes) {
     if (this.resourceShare) {
       this.resourceShare.setPreferred(bytes)

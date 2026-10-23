@@ -362,14 +362,18 @@ async function testResourceBudgetOwnership() {
     const maximumTerrainMeshBytes = maximumResourceBytes === undefined ? undefined :
       (maximumResourceBytes === 96 * 1024 * 1024 ? 12 : 32) * 1024 * 1024
     const maximumPartitionBytes = maximumResourceBytes === undefined ? undefined : 10 * 1024 * 1024
+    const maximumTextureRequests = maximumResourceBytes === undefined ? undefined :
+      (maximumResourceBytes === 96 * 1024 * 1024 ? 1 : 8)
     const {runtime, renderer} = await createRuntime({abi, maximumResourceBytes, maximumImageryBytes,
-      maximumTerrainMeshBytes, maximumPartitionBytes,
+      maximumTerrainMeshBytes, maximumPartitionBytes, maximumTextureRequests, maximumTerrainRequests: 1,
       recordCacheBytes: 24 * 1024 * 1024,
       viewport: {width: 640, height: 360, devicePixelRatio: 1}})
     try {
       const limit = maximumResourceBytes === undefined ? 768 * 1024 * 1024 : maximumResourceBytes
       assert.strictEqual(runtime.resourceLedger.maximumBytes, limit)
       assert.strictEqual(renderer.options.resourceLedger, runtime.resourceLedger)
+      assert.strictEqual(renderer.options.maximumTextureRequests, maximumTextureRequests || 8,
+        'Terrain concurrency rewrote independent imagery concurrency')
       assert.strictEqual(renderer.options.imageryShareMaximumBytes, maximumImageryBytes || limit)
       assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
       const shares = () => [runtime.budget.geometryCacheBytes, runtime.budget.partitionCacheBytes,
@@ -390,6 +394,8 @@ async function testResourceBudgetOwnership() {
       assert.strictEqual(renderer.options.additionalResourceBytes, undefined,
         'Renderer still owns the total via a record-cache allowance')
       runtime.resize({width: 1600, height: 900, devicePixelRatio: 2})
+      assert.strictEqual(renderer.budgets[renderer.budgets.length - 1].maximumTextureRequests,
+        maximumTextureRequests || 8, 'Viewport silently reduced imagery concurrency')
       assert.strictEqual(runtime.resourceLedger.maximumBytes, limit, 'Resize silently raised the total limit')
       assert.strictEqual(runtime.budget.maximumResourceBytes, limit)
       assert.deepStrictEqual(shares(), initialShares, 'Resize silently changed the resource policy')
@@ -630,12 +636,12 @@ async function testSuccessfulLoadAndControls() {
   result.runtime.resize({ width: 1600, height: 900, devicePixelRatio: 2 })
   assert.strictEqual(result.runtime.scheduler.maximumConcurrent, 3)
   assert(result.renderer.budgets.length >= 2)
-  assert.strictEqual(result.runtime.maximumTextureRequests, 4)
-  assert.strictEqual(result.renderer.options.maximumTextureRequests, 3)
+  assert.strictEqual(result.runtime.maximumTextureRequests, 8)
+  assert.strictEqual(result.renderer.options.maximumTextureRequests, 8)
   assert.strictEqual(result.renderer.options.terrainBoundImagery, false)
   assert.strictEqual(result.renderer.options.maximumTextureEntries, undefined)
   assert.strictEqual(result.renderer.budgets[
-    result.renderer.budgets.length - 1].maximumTextureRequests, 3)
+    result.renderer.budgets.length - 1].maximumTextureRequests, 8)
   assert.strictEqual(result.renderer.budgets[
     result.renderer.budgets.length - 1].maximumTextureEntries, undefined)
   assert.strictEqual(result.runtime.retryFailed(), false)

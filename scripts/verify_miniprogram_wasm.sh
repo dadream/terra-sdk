@@ -194,6 +194,8 @@ set +e
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/encoded_texture_store_test.js
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+    "${WASM_IMAGE}" node tests/benchmarks/imagery_pipeline_test.js
+  docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/image_texture_store_test.js
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/imagery_group_admission_test.js

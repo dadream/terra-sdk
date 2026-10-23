@@ -303,8 +303,7 @@ class TerraWebGlRenderer {
     }
     if (Number.isFinite(value.maximumTextureRequests) &&
       value.maximumTextureRequests > 0) {
-      this.textures.scheduler.maximumConcurrent = Math.max(1,
-        Math.floor(value.maximumTextureRequests))
+      this.textures.setMaximumConcurrent(value.maximumTextureRequests)
     }
     if (this.current) {
       this.rebuildImageryDraws()

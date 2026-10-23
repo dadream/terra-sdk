@@ -282,7 +282,7 @@ class TerraGlobeRuntime {
     this.maximumTextureRequests = Number.isInteger(
       this.options.maximumTextureRequests)
       ? clamp(this.options.maximumTextureRequests, 1, 8)
-      : this.maximumTerrainRequests
+      : 8
     this.maximumTerrainRetries = Number.isInteger(
       this.options.maximumTerrainRetries)
       ? clamp(this.options.maximumTerrainRetries, 0, 5)
@@ -515,8 +515,7 @@ class TerraGlobeRuntime {
       atmosphereEnabled: this.atmosphere.enabled &&
         this.manifest.transform === 'cylindrical',
       planetRadius: this.manifest.radius,
-      maximumTextureRequests: Math.max(1, Math.min(
-        this.maximumTextureRequests, this.budget.maximumConcurrentRequests)),
+      maximumTextureRequests: this.maximumTextureRequests,
       maximumTextureRetries: this.options.maximumTextureRetries,
       textureRetryDelayMs: this.options.textureRetryDelayMs
     }
@@ -798,8 +797,8 @@ class TerraGlobeRuntime {
         maximumTextureEntries: this.budget.maximumTextureEntries,
         uploadBudgetMs: this.budget.uploadBudgetMs,
         devicePixelRatio: this.budget.devicePixelRatio,
-        maximumTextureRequests: Math.max(1, Math.min(
-          this.maximumTextureRequests, this.budget.maximumConcurrentRequests))
+        // Network/body admission is independent of the viewport's CPU budget.
+        maximumTextureRequests: this.maximumTextureRequests
       })
     }
   }

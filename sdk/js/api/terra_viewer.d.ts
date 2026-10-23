@@ -253,6 +253,11 @@ export interface ViewerCreateOptions {
   atmosphere?: AtmosphereOptions
   terrainNavigation?: TerrainNavigationOptions
   minimumTerrainClearanceMeters?: number
+  /** Concurrent imagery requests, clamped to 1..8; defaults to 8. Independent
+   * of terrain request concurrency and viewport size. The browser encoded-body
+   * workspace scales with this count, but each allocation still requires
+   * admission inside maximumResourceBytes. Does not change GPU upload timing. */
+  maximumTextureRequests?: number
   /** Shared managed-payload limit in bytes; a positive safe integer. Defaults
    * to 768 MiB for every initial viewport. Fixed at creation;
    * resizing and cache share changes do not enlarge it. Not a process/GPU-driver
