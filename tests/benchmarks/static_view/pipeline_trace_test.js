@@ -10,7 +10,7 @@ async function main() {
     targetDesired:new Map([['tile',{}]]),
     buildRequirementTree(draws) {this.targetDesired=new Map(draws.map(d=>[[d.texture.level,d.texture.matrix,d.texture.row,d.texture.column].join('/'),d.texture]))},
     scheduler:{active:new Map(), queued:new Map()}, cache:{entries:new Map([['tile',entry]])},
-    pipelineBytes:() => 0, inputBytes:0,
+    pipelineBytes:() => 0, inputBytes:0, maximumInputBytes:100,maximumPipelineBytes:120,inputHighWaterBytes:10,
     reserveRequest() {return admitted ? reservation : null}, requestAsset() {return request},
     preparations:new Map(),
     prepareAsset(key, value) {this.preparations.set(value, {entry:value}); return false},
@@ -18,7 +18,7 @@ async function main() {
   const submissions = {batches:[], uploading:false,
     submit(batch) {this.batches.push(batch)},
     poll(callback) {callback(this.batches.shift()); return 'completed'}}
-  const group = {future:new Map([['tile',{}]])}
+  const group = {future:new Map([['tile',{}]]),pending:new Map(),task:{}}
   const record = {goalRevision:1, aliases:new Set()}
   const world = {records:[record], stats:{builds:0}, now:() => time,
     signature:() => String(record.goalRevision), demandPrepared:() => Boolean(world.installed), targetState:() => 'waiting',
@@ -27,11 +27,16 @@ async function main() {
     install(job, result) {this.installed = result; return 'installed'}, closeJob() {this.job = null}}
   const renderer = {textures:store, submissions, presentedTextures:new Map(),
     advanceResources() {}, prepareResources() {return true}, renderDraws:[],
-    cameraVersion:1, current:{frame:{sequence:1}},
+    cameraVersion:1, current:{frame:{sequence:1}},resourceLedger:{bytes:200,maximumBytes:1000},
+    partitionBytes:30,partitionReservedBytes:40,partitionCpuBytes:10,partitionCapacityBytes:100,
     setImageryPlan(sequence, plan) {this.current.imageryPlan=plan;this.renderDraws=plan.draws;store.buildRequirementTree(plan.draws);return true},
     partitionQueue:[], partitionUploads:[], worldDisplay:world,
-    partitionGroups:{prepareImagery() {this.current = group; return 'waiting'},
-      price() {return 'priced'}, fund(value) {value.pool = {}; return 'funded'}},
+    partitionGroups:{prepareImagery() {this.refresh();world.targetState(new Map());this.current = group; return 'waiting'},
+      refresh() {return 'refreshed'},release(value=this.current) {if(this.current===value)this.current=null;return 'released'},
+      price() {return 'priced'}, fund(value) {
+        if(value.refuseFunding)return 'refused'
+        value.pool = {output:{bytes:30}}; return 'funded'
+      }},
     uploadTexture(image, width, height, publish, cancel) {
       if (rejectUpload) {cancel(); return false}
       uploaded = publish; cancelled = cancel; return true
@@ -63,7 +68,11 @@ async function main() {
   assert.strictEqual(submissions.poll(() => ++completion), 'completed')
   time = 8; renderer.presentedTextures.set('tile', {})
   assert.strictEqual(renderer.renderSurface(), 'drawn')
-  renderer.partitionGroups.prepareImagery(); renderer.partitionGroups.price(group); renderer.partitionGroups.fund(group)
+  renderer.meshOutputPlan={accepted:false}
+  assert.strictEqual(renderer.partitionGroups.prepareImagery(),'waiting')
+  renderer.meshOutputPlan.accepted=true
+  assert.strictEqual(renderer.partitionGroups.prepareImagery(),'waiting')
+  renderer.partitionGroups.price(group); renderer.partitionGroups.fund(group)
   assert.strictEqual(renderer.prepareResources(),true)
   assert.strictEqual(world.start(record),true)
   assert.strictEqual(world.advanceWork(8),'advanced')
@@ -81,6 +90,15 @@ async function main() {
   assert.strictEqual(probe.trace.attempts[0].refused.preparation,1)
   assert.strictEqual(probe.trace.groups[0].fundedMs,8)
   assert.strictEqual(probe.trace.samples[0].gpu,1)
+  assert.strictEqual(probe.trace.samples[0].meshOutputAccepted,true)
+  assert.strictEqual(probe.trace.samples[0].managedMaximumBytes,1000)
+  assert.strictEqual(probe.trace.samples[0].partitionCapacityBytes,100)
+  assert.strictEqual(probe.trace.samples[0].inputHighWaterBytes,10)
+  assert.deepStrictEqual(probe.trace.samples[0].groupState,{kind:'imagery',phase:'pricing',funded:true,
+    pendingOutputs:0,outputBytes:30,workspaceBytes:0,workspaceAvailableBytes:0})
+  const admission=probe.trace.work['imageAdmission:0']
+  assert.deepStrictEqual([admission.private_waiting,admission.handoff_waiting,admission.world_waiting],[1,1,2])
+  assert.strictEqual(admission.waiting_with_imagery_pricing,1,'Observation must use the actual post-refresh group')
   assert.strictEqual(probe.trace.images[0].bitmapCalledMs,3)
   assert.strictEqual(probe.trace.images[0].bitmapObservedMs,3.5)
   assert.strictEqual(probe.trace.images[0].demandId,0)
@@ -104,6 +122,20 @@ async function main() {
   assert.strictEqual(probe.trace.work['world:0'].wallMs,.25)
   assert.deepStrictEqual(probe.trace.goals,[{timeMs:8.25,before:2,after:2,added:0,removed:0,
     sameOrder:false,preview:true,complete:false}])
+  assert.strictEqual(renderer.partitionGroups.release(group),'released')
+  assert.strictEqual(probe.trace.groups[0].releaseRequestedMs,8.25)
+  assert.strictEqual(probe.trace.groups[0].releasedMs,undefined,'Cancellation request was reported as an ownership receipt')
+  group.task=null;time=8.5
+  assert.strictEqual(renderer.partitionGroups.release(group),'released')
+  assert.strictEqual(probe.trace.groups[0].releasedMs,8.5)
+  const short={refuseFunding:true,pending:new Map([['mesh:uv',15]])}
+  assert.strictEqual(renderer.partitionGroups.fund(short),'refused')
+  assert.strictEqual(probe.trace.groups[1].partitionShortfallBytes,10,
+    'Local output and minimum producer workspace must be included despite shared-budget headroom')
+  assert.strictEqual(probe.trace.groups[1].unfunded,1)
+  renderer.partitionCapacityBytes=200
+  assert.strictEqual(renderer.partitionGroups.fund(short),'refused')
+  assert.strictEqual(probe.trace.groups[1].partitionShortfallBytes,10,'A later attempt hid an earlier local shortage')
   probe.close(); probe.close()
   assert.deepStrictEqual([store.reserveRequest,renderer.uploadTexture,submissions.poll], originals)
   assert.strictEqual(host.createImageBitmap,originalBitmap)

@@ -44,7 +44,8 @@ async function main() {
     check(Boolean(runtime.abi.isWorker) === (backend === 'worker'), 'Wrong execution backend')
     report.effectiveCapacity = {...config.expectedCapacity, ...options.capacity}
     for (const [key, value] of Object.entries(report.effectiveCapacity))
-      check(runtime.resourcePolicy[key] === value, 'SDK default capacity changed: ' + key)
+      check(runtime.resourcePolicy[key === 'maximumPartitionBytes' ? 'partitionCacheBytes' : key] === value,
+        'SDK effective capacity differs from the requested/default value: ' + key)
     const extension = gl.getExtension('WEBGL_debug_renderer_info')
     report.renderer = gl.getParameter(extension ? extension.UNMASKED_RENDERER_WEBGL : gl.RENDERER)
     report.createdMs = performance.now() - start

@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--observation-seconds", type=int, default=60)
     parser.add_argument("--managed-bytes", type=int)
     parser.add_argument("--terrain-mesh-bytes", type=int)
+    parser.add_argument("--partition-bytes", type=int, help="Public UV capacity override for controlled comparisons")
     parser.add_argument("--trace-pipeline", action="store_true")
     parser.add_argument("--decode-tasks", choices=(1, 4), type=int,
                         help="Diagnostic cap on browser decoders; not a public SDK option")
@@ -38,7 +39,8 @@ def main():
     if args.decode_tasks is not None:
         options["decodeTasks"] = args.decode_tasks
     for key, value in (("maximumResourceBytes", args.managed_bytes),
-                       ("maximumTerrainMeshBytes", args.terrain_mesh_bytes)):
+                       ("maximumTerrainMeshBytes", args.terrain_mesh_bytes),
+                       ("maximumPartitionBytes", args.partition_bytes)):
         if value is not None:
             options["capacity"][key] = value
     subprocess.run(["node", str(root / "tests/benchmarks/static_view/prepare.js"), json.dumps(options)], check=True)

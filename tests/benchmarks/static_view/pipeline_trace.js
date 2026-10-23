@@ -27,11 +27,21 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     })
   }
   const groupRow = group => {
-    if (!group || !group.future || groups.has(group)) return groups.get(group)
-    const row = append('groups', {keys:Array.from(group.future.keys()), startedMs:now()})
+    if (!group || groups.has(group)) return groups.get(group)
+    const row = append('groups', {kind:group.future?'imagery':'display',
+      keys:group.future?Array.from(group.future.keys()):[], startedMs:now()})
     if (row) groups.set(group, row)
     return row
   }
+  const groupState = group => group ? {
+    kind:group.future?'imagery':'display',
+    phase:group.task?(group.selection?'selection':'pricing'):
+      group.pending&&group.pending.size?'outputs':'receipts',
+    funded:Boolean(group.pool), pendingOutputs:group.pending?group.pending.size:0,
+    outputBytes:group.pool?group.pool.output.bytes:0,
+    workspaceBytes:group.workspace?group.workspace.bytes:0,
+    workspaceAvailableBytes:group.workspace?group.workspace.availableBytes:0
+  } : null
   const work = (name, start) => {
     const key = name + ':' + Math.floor(start / 1000)
     const row = trace.work[key] || (trace.work[key] = {name, second:Math.floor(start / 1000), count:0, wallMs:0, maxMs:0})
@@ -116,8 +126,10 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     return result
   })
   const world = renderer.worldDisplay
+  let admission = null
   wrap(world, 'targetState', function(fn, args) {
     const start=now(), result=fn.apply(this,args), row=work('worldAdmission',start)
+    if(admission)admission.world=result
     if(result==='ready'&&args[0]) {
       const record=this.records.find(value=>value.aliases.has(renderer.renderDraws))
       if(!this.demandPrepared(record))row.scopedReady=(row.scopedReady||0)+1
@@ -236,8 +248,32 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     return result
   })
   wrap(renderer.partitionGroups, 'prepareImagery', function(fn, args) {
-    const result = fn.apply(this, args)
-    groupRow(this.current)
+    const start=now(),previous=admission,plan=renderer.meshOutputPlan
+    const call=admission={privatePlan:Boolean(plan&&!plan.accepted),handoff:Boolean(plan&&plan.accepted)}
+    let result
+    try {result=fn.apply(this,args);groupRow(this.current);return result}
+    finally {
+      const row=work('imageAdmission',start),state=result||'error'
+      row[state]=(row[state]||0)+1
+      if(call.privatePlan)row['private_'+state]=(row['private_'+state]||0)+1
+      if(call.handoff)row['handoff_'+state]=(row['handoff_'+state]||0)+1
+      if(call.world)row['world_'+call.world]=(row['world_'+call.world]||0)+1
+      // These are overlapping observations, not exclusive critical-path
+      // causes. Inspect the state after the real refresh, without querying or
+      // advancing readiness a second time from the observer.
+      if(state==='waiting'&&call.current&&call.current===this.current) {
+        const label='waiting_with_'+call.group.kind+'_'+call.group.phase
+        row[label]=(row[label]||0)+1
+      }
+      if(state==='waiting'&&call.active)row.waiting_with_uv_producer=(row.waiting_with_uv_producer||0)+1
+      if(state==='waiting'&&call.uploads)row.waiting_with_uv_upload=(row.waiting_with_uv_upload||0)+1
+      admission=previous
+    }
+  })
+  wrap(renderer.partitionGroups, 'refresh', function(fn, args) {
+    const result=fn.apply(this,args)
+    if(admission)Object.assign(admission,{current:this.current,group:groupState(this.current),
+      active:Boolean(renderer.partitionActive),uploads:renderer.partitionUploads.length})
     return result
   })
   wrap(renderer.partitionGroups, 'price', function(fn, args) {
@@ -245,8 +281,25 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     return fn.apply(this, args)
   })
   wrap(renderer.partitionGroups, 'fund', function(fn, args) {
-    const result = fn.apply(this, args), row = groupRow(args[0])
-    if (row && args[0].pool) row.fundedMs = now()
+    const result = fn.apply(this, args), group=args[0], row = groupRow(group)
+    if (row && group.pool) row.fundedMs = now()
+    else if(row) {
+      const sizes=Array.from(group.pending.values()),bytes=sizes.reduce((a,b)=>a+b,0),minimum=sizes.reduce((a,b)=>Math.max(a,b),0)
+      row.unfunded=(row.unfunded||0)+1
+      row.partitionShortfallBytes=Math.max(row.partitionShortfallBytes||0,bytes+minimum-renderer.partitionCapacityBytes,
+        renderer.partitionBytes+renderer.partitionReservedBytes+renderer.partitionCpuBytes+bytes+minimum-renderer.partitionCapacityBytes)
+      row.sharedShortfallBytes=Math.max(row.sharedShortfallBytes||0,
+        store.capacityPressure&&store.capacityPressure.shortfallBytes||0)
+    }
+    return result
+  })
+  wrap(renderer.partitionGroups, 'release', function(fn, args) {
+    const group=args[0]||this.current,row=groupRow(group)
+    if(row&&row.releaseRequestedMs===undefined) {
+      row.releaseRequestedMs=now();row.stateAtRelease=groupState(group)
+    }
+    const result=fn.apply(this,args)
+    if(row&&!group.task)row.releasedMs=now()
     return result
   })
   return {
@@ -264,7 +317,15 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
         partitions:renderer.partitionQueue.length, partitionUploads:renderer.partitionUploads.length,
         group:Boolean(renderer.partitionGroups.current), worldPreparing:Boolean(renderer.worldDisplay.job),
         worldDemandReady:world.demandPrepared(record), worldStats:{...world.stats},
-        meshOutputPlan:Boolean(renderer.meshOutputPlan), partitionActive:Boolean(renderer.partitionActive),
+        meshOutputPlan:Boolean(renderer.meshOutputPlan),
+        meshOutputAccepted:Boolean(renderer.meshOutputPlan&&renderer.meshOutputPlan.accepted),
+        partitionActive:Boolean(renderer.partitionActive),
+        groupState:groupState(renderer.partitionGroups.current),
+        managedBytes:renderer.resourceLedger.bytes,managedMaximumBytes:renderer.resourceLedger.maximumBytes,
+        partitionBytes:renderer.partitionBytes,partitionReservedBytes:renderer.partitionReservedBytes,
+        partitionCpuBytes:renderer.partitionCpuBytes,partitionCapacityBytes:renderer.partitionCapacityBytes,
+        maximumInputBytes:store.maximumInputBytes,maximumPipelineBytes:store.maximumPipelineBytes,
+        inputHighWaterBytes:store.inputHighWaterBytes,
         renderRequested:renderer.renderRequested, resourcesRequested:renderer.resourcesRequested,
         inputBytes:store.inputBytes, pipelineBytes:store.pipelineBytes(),
         uploads:renderer.submissions.uploading, display:renderer.submissions.batches.some(batch => batch.drawn)})

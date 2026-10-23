@@ -70,6 +70,8 @@ if should_run "${RUN_VERTICAL_SCALE_CONTRACT}"; then
   run_step node tests/benchmarks/headless_scheduling_test.js
   run_step node tests/benchmarks/joint_capacity_test.js
   run_step node tests/benchmarks/imagery_pipeline_test.js
+  run_step node tests/benchmarks/static_view/pipeline_trace_test.js
+  run_step python3 -B tests/benchmarks/static_view/analyze_capacity_test.py
 fi
 
 if should_run "${RUN_BUILD}"; then
