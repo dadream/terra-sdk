@@ -215,7 +215,7 @@ class LocalTerrainExecution {
         try{result=await this.preparation.prepareImagery(surface,message)}catch(error){cleanup.capture(error)}
         if(interrupted()&&!this.destroyed&&grant)
           cleanup.run(()=>this.preparation.cancelImageryInputGrant(grant.id))
-        cleanup.run(()=>{receipt=finishImageryGrant(this.preparation,message)})
+        cleanup.run(()=>{receipt=finishImageryGrant(this.preparation,message,result)})
         cleanup.run(()=>this.abi.observeImageryInput())
         cleanup.finish()
         if(result&&result.preparationWork&&this.preparation.measurementBatch)

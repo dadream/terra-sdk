@@ -40,6 +40,7 @@ async function main() {
         maximumResourceBytes:options.managedBytes}),
       onDiagnostic(kind, detail) {
         if (['frame_callback_failed','imagery_refresh_failed','runtime_refresh_failed',
+          'terrain_worker_failed','terrain_advance_failed',
           'webgl_allocation_failed','webgl_context_restore_failed'].includes(kind)) report.errors.push({kind, detail})
       }})
     const runtime = viewer.runtime, gl = runtime.renderer.gl, extension = gl.getExtension('WEBGL_debug_renderer_info')
@@ -65,6 +66,10 @@ async function main() {
           observation.configuration.viewport.physicalHeight === config.viewport.height, 'Viewport differs')
         peak = Math.max(peak, observation.metrics.managedBytes)
         check(peak <= options.managedBytes, 'Joint managed budget exceeded')
+        if (runtime.lastError) {
+          const error = runtime.lastError
+          report.runtimeError = {message:error.message || String(error), stack:error.stack, status:error.status}
+        }
         check(!runtime.lastError && !report.errors.length, 'Runtime failed')
         terrain.assertComplete()
         const actual = runtime.abi.getCameraSnapshot(), expected = pose.expectedCamera

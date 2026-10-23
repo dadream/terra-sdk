@@ -30,13 +30,14 @@ module.exports = async function () {
           ++completed
           return {draws, levels: new Set(), quality: {planningComplete: true, meetsTarget: true}}
         } finally {++released}
-      })())
+      })(), 8, () => now)
     }
   }
   host.imageryJob = {coarsening: false, exact: new Set(), precise: new Map(), releaseMeshes() {}}
   const slice = () => host.planImagery(packet, message)
   try {
-    while (!host.imageryTask) await slice()
+    for (let i=0; i<100 && !host.imageryTask; ++i) await slice()
+    assert(host.imageryTask, 'Input fixture did not suspend within its slice limit')
     const first = host.imageryTask
     let result = await slice()
     assert(result.pending && !result.imageryPlan && host.imageryTask === first && starts === 1,
@@ -46,7 +47,8 @@ module.exports = async function () {
     result = await slice()
     assert(result.pending && released === 1 && starts === 2 && !completed,
       'Changed admission reused an unfinished input or leaked its scratch')
-    while (result.pending || result.continuation || !result.imageryPlan) result = await slice()
+    for (let i=0; i<100 && (result.pending || result.continuation || !result.imageryPlan); ++i) result = await slice()
+    assert(!result.pending && !result.continuation && result.imageryPlan, 'Input fixture did not settle')
     assert(result.imageryPlan.quality.planningComplete && completed === 1 && released === 2)
     assert.strictEqual(host.imageryTask, null)
     assert.strictEqual((await slice()).imageryPlan, result.imageryPlan,

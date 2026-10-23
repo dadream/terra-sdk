@@ -32,8 +32,18 @@ async function runImageryGrants(owner,message,request,interrupted,release) {
 
 // Returning from a CPU slice does not end an unfinished grant. The host RPC
 // pump and the Direct adapter use the same receipt predicate before refunding.
-function finishImageryGrant(owner,message) {
-  owner.finishMeasurementGrant()
+function finishImageryGrant(owner,message,value) {
+  const pool=owner.measurementBatch&&owner.measurementBatch.pool
+  if(message.inputGrant&&pool&&pool.id===message.inputGrant.id) {
+    // The grant belongs to this streamed operation, not its individual CPU
+    // slices or an interleaved control request. It remains charged while the
+    // worker yields locally. Returning a quote/result must close permission
+    // before the client can reconcile the actual native ownership receipt.
+    const continuing=message.stream&&!message.cancelled&&owner.measurementInputWorkspace===pool&&
+      value&&!value.superseded&&!value.candidateReady&&!imageryWorkKind(value)&&
+      (value.pending||value.continuation)
+    if(!continuing)owner.finishMeasurementGrant()
+  }
   return Boolean(message.inputGrant&&owner.inputReceipted(message.inputGrant.id)||
     message.referenceGrant&&(!owner.imageryReferenceWorkspace||
       owner.imageryReferenceWorkspace.id!==message.referenceGrant.id||owner.imageryReferenceWorkspace.finished)||

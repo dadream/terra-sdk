@@ -72,6 +72,7 @@ function testMeasurementHistory() {
 }
 
 async function main() {
+  await require('./imagery_stream_receipt_test')()
   require('./borrowed_mesh_test')()
   require('./measurement_rows_test')()
   await require('./measurement_transport_test')()

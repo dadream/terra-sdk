@@ -1,14 +1,15 @@
 const {invariant}=require('../core/terra_globe_common')
 
-// Several synchronous allocations may share one bounded host-call grant.
+// Several synchronous allocations may share one bounded production grant.
 // Spend quoted bytes conservatively; frees never replenish its permission.
 // Closing ends permission, while the RPC receipt retires the actual credit.
 class ImageryInputBatch {
   // Native projection commonly quotes about 100KiB for one phase, followed
-  // by smaller metadata phases. Keep room for a few such phases in the same
-  // bounded call. This is optional credit, not preallocated memory: admission
-  // still falls back to the exact minimum and the call refunds unused bytes.
-  constructor(create,preferredBytes=262144) {
+  // by smaller metadata phases. Several meshes can progress on the Worker
+  // across bounded CPU turns before asking the main thread for another grant.
+  // Optional room never evicts extra cache: minimum admission still applies,
+  // and the stream's terminal receipt refunds unused permission.
+  constructor(create,preferredBytes=1048576) {
     invariant(typeof create==='function'&&Number.isSafeInteger(preferredBytes)&&preferredBytes>0,
       'Invalid imagery input batch')
     this.create=create;this.preferredBytes=preferredBytes;this.active=0;this.used=0

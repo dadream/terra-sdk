@@ -25,7 +25,7 @@ There is no fallback to a live terrain service. Port18766 is forbidden; the
 manual service remains running. Browser/profile and temporary server cleanup
 are mandatory even on failure/interruption.
 
-The defaults are ten poses, 512MiB shared capacity, 32MiB terrain selection and
+The defaults are ten poses, 768MiB shared capacity, 64MiB terrain selection and
 30 seconds per pose. `--sdk-defaults` omits public capacity overrides and checks
 the effective SDK policy; explicit smaller profiles remain pressure tests.
 The canonical nadir reference is also supported with `--pose-count 33`. Prefixes
@@ -61,6 +61,8 @@ Exit0 means collection and cleanup completed, even if convergence timed out.
 `routePrefixCompleted`, `fullRouteCompleted`, `withinOriginalDeadline`,
 per-pose `quality` and reference differences to assess the actual result.
 These records do not replace the separate industrial acceptance gate.
+Runtime failures retain the underlying error and terrain/Worker diagnostics;
+a generic collection failure alone must not hide the producer that failed.
 
 `--visibility renderer` preserves production GPU occlusion and is the default.
 `--visibility all-visible` disables only the injected GPU visibility observer

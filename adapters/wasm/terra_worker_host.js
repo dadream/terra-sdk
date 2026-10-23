@@ -431,6 +431,14 @@ function install(scope, options) {
   deliveries=new MeasurementDeliveryHost({
     quote:(message,mirrorWork)=>scope.postMessage(ownership({id:message.id,mirrorWork})),
     publish:(message,value,progress,mirrorReceipt)=>{
+      // A streamed CPU reply may wait in the mirror queue before cancellation
+      // turns it into a terminal reply. End its producer permission here too,
+      // before the client can refund the input credit from this receipt.
+      if(!progress) {
+        const grant=message.inputGrant||message.referenceGrant||message.outputGrant
+        if(value.superseded&&grant)host.cancelImageryInputGrant(grant.id)
+        if(finishImageryGrant(host,message,value))value.inputReceipt=true
+      }
       const packet=ownership({id:message.id,value,progress,mirrorReceipt})
       scope.postMessage(packet,transferList(value));publishedInput=packet.imageryInputBytes
     },
@@ -481,9 +489,9 @@ function install(scope, options) {
           host.cancelImageryInputGrant((message.inputGrant || message.referenceGrant || message.outputGrant).id)
         value = {superseded: true}
       }
-      // Permission belongs to this host call, never to a future request. All
-      // funded allocations returned before these receipts are serialized.
-      const allocationReceipt=finishImageryGrant(host,message)
+      // Bounded CPU continuations keep their stream's credit. A terminal
+      // reply closes permission before its native ownership is serialized.
+      const allocationReceipt=finishImageryGrant(host,message,value)
       if(value&&value.preparationWork&&host.measurementBatch)
         value.preparationWork.measurementCredits=host.measurementBatch.stats()
       if (allocationReceipt && value) value.inputReceipt = true

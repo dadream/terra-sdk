@@ -96,8 +96,9 @@ class NativePayloadBudget {
   observe(bytes) {
     const funded = this.resident && this.resident.bytes +
       Array.from(this.credits).reduce((sum, credit) => sum + credit.bytes, 0)
-    invariant(this.resident && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= funded,
-      'Native payload allocation exceeded its credit')
+    if (!this.resident || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > funded)
+      throw new Error('Native payload allocation exceeded its credit: ' + this.owner +
+        ' reported=' + bytes + ' funded=' + funded)
     this.actual = bytes
     if (bytes < this.resident.bytes) this.resident.resize(bytes)
   }

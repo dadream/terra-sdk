@@ -43,7 +43,7 @@ module.exports = async function verifyCandidateProjection() {
         finished=true
         return {draws, levels:new Set(), quality:{planningComplete:true, meetsTarget:true, coverageGuaranteed:true}}
       } finally {if(!finished) cancelled.push(ids)}
-    })())
+    })(), 8, () => now)
   }}
   const request = (sequence, planId) => ({...view,type:'imagery',viewRevision:1,sequence,planId,imagery})
   const until = async (message, condition) => {
