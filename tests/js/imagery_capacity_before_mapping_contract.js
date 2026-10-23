@@ -7,7 +7,8 @@ module.exports = function verifyCapacityBeforeMapping(makeStore, gpu) {
   const tile = {level: 1, matrix: 1, row: 0, column: 0}, id = '1/1/0/0'
   const children = new Map([[id, tile]])
   let prices = 0
-  store.renderer.partitionGroups = {prepareImagery() { ++prices; return 'waiting' }}
+  store.renderer.partitionGroups = {refresh() {},imageryRunnable:()=>true,
+    prepareImagery() { ++prices; return 'waiting' }}
   try {
     store.desired.set(id, tile); store.requestGroups.set(id, children)
     const count = Math.floor((store.requestedMaximumBytes + store.replacementHeadroomBytes() - envelope) / gpu)

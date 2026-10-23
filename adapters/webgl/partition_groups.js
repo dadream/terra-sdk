@@ -128,6 +128,20 @@ class PartitionGroups {
     this.refused.set(name, next)
   }
 
+  // Read-only queue hint, never an admission receipt. Refresh once on the
+  // resource wake before ranking requests; prepareImagery still revalidates
+  // complete footprints and obtains real credit at dispatch.
+  imageryRunnable(children) {
+    if (!children) return false
+    const name = Array.from(children.keys()).sort().join('|'), r = this.renderer
+    if (this.prepared.has(name)) return true
+    if (this.current) {
+      if (this.current.futureName === name) return Boolean(this.current.pool)
+      if (!this.complete()) return false
+    }
+    return Boolean(r.current && !r.meshOutputPlan && !r.partitionActive && !r.partitionUploads.length)
+  }
+
   // Synchronous request admission waits for a bounded asynchronous UV price.
   // Only this lane can promise an unclaimed footprint. A later input borrows
   // its already-funded image destination and the shared serial workspace.

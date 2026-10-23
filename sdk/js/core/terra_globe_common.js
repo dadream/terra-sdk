@@ -330,9 +330,10 @@ class RequestScheduler {
     this.paused = false
   }
 
-  enqueue(key, start, priority) {
+  enqueue(key, start, priority, eligible) {
     const queued = {
       start,
+      eligible,
       priority: Number.isFinite(Number(priority)) ? Number(priority) : 0
     }
     const active = this.active.get(key)
@@ -388,11 +389,16 @@ class RequestScheduler {
       let key = null
       let next = null
       this.queued.forEach((candidate, candidateKey) => {
+        // A dependency can change after enqueueing. Keep waiting metadata in
+        // priority order without occupying a producer slot or creating an
+        // immediately completed request. Owners pump after a real wake event.
+        if (candidate.eligible && !candidate.eligible()) return
         if (!next || candidate.priority > next.priority) {
           key = candidateKey
           next = candidate
         }
       })
+      if (!next) break
       this.queued.delete(key)
       let started
       try {

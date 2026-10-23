@@ -64,6 +64,7 @@ async function main() {
   const gpu = textureByteSize(16,16)
   try {
     require('./imagery_request_selection_contract')(makeStore)
+    await require('./imagery_admission_wait_contract')(makeStore,tick)
     await require('./resource_wait_queue_test')()
     await require('./encoded_input_stages_test')()
     await require('./imagery_share_progress_contract')(makeStore, tile, gpu, tick)

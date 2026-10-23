@@ -762,7 +762,12 @@ class TextureStore {
       this.admissionBlocked.clear()
       this.admissionSignature = admission
     }
+    // Parked queue entries own no payload. Another producer may have supplied
+    // their image, or their demand may have expired before a dependency woke.
+    for (const key of this.scheduler.queued.keys())
+      if (!this.isWanted(key) || this.cache.has(key) || this.failed.has(key)) this.scheduler.queued.delete(key)
     this.scheduleFrontier()
+    this.scheduler.pump()
     this.blockedByCapacity = this.blockedByCapacity || this.admissionBlocked.size > 0
     if (previous.size !== this.availableKeys.size ||
         Array.from(previous).some(key => !this.availableKeys.has(key))) this.renderer.requestRender()
@@ -925,7 +930,7 @@ class TextureStore {
         // Decode may finish after cancellation. Its promise closes late images;
         // the reservation stays charged until that work actually stops.
       }}
-    }, priority)
+    }, priority, () => this.requestEligible(key))
   }
 
   requestFailed(key, tile, error, generation) {

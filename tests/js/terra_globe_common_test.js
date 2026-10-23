@@ -142,6 +142,7 @@ async function testSchedulerCameraRevisionAndPause() {
 }
 
 async function main() {
+  await require('./request_admission_wait_contract')()
   await testSchedulerPriority()
   await testSchedulerCameraRevisionAndPause()
   const hello = bytes('hello')

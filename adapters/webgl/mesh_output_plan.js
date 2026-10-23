@@ -479,6 +479,7 @@ class MeshOutputPlan {
     if (r.meshOutputPlan === this) r.meshOutputPlan = null
     if (r.forecastOutputPlan && r.forecastOutputPlan !== this) r.forecastOutputPlan.release()
     r.forecastOutputPlan = this
+    r.partitionGroups.wakeImagery()
     this.retiringGeometry.clear()
     this.releaseImages.splice(0).forEach(release => release())
     this.heldImages.clear()
@@ -520,6 +521,7 @@ class MeshOutputPlan {
     this.retiringGeometry.clear()
     if (r.meshOutputPlan === this) {
       r.meshOutputPlan = null
+      r.partitionGroups.wakeImagery()
       // Cancellation/replacement can still need a display update. Only the
       // presented receipt wakes preparation beyond a completed fixed footprint.
       if (active) r.requestRender()

@@ -319,7 +319,10 @@ class ProducedTextureStore extends TextureStore {
     if (!super.requestEligible(key) || this.cache.has(key) || this.failed.has(key)) return false
     if (this.desired.has(key) && !this.currentRoots.has(key) &&
         !this.requestGroups.has(key)) return false
-    return !this.inputBlocked.has(key) && !this.preparationWaiting.has(key)
+    if (this.inputBlocked.has(key) || this.preparationWaiting.has(key)) return false
+    const groups = this.renderer.partitionGroups
+    return !groups || this.recovering || this.currentRoots.has(key) || this.groupAdmission.pending.has(key) ||
+      groups.imageryRunnable(this.requestGroups.get(key))
   }
 
   needsCapacityRetry() {
@@ -331,6 +334,15 @@ class ProducedTextureStore extends TextureStore {
   }
 
   dependenciesChanged() { this.preparationWaiting.clear() }
+
+  advance() {
+    if (this.disposed || this.scheduler.paused) return
+    // Reconcile cancelled/completed ownership before using read-only queue
+    // hints. A stale group must not park all requests until one of those very
+    // requests happens to enter prepareImagery and refresh it.
+    if (this.renderer.partitionGroups) this.renderer.partitionGroups.refresh()
+    super.advance()
+  }
 
   sync(draws, retainedDraws, coarsening = false) {
     this.dependenciesChanged()
