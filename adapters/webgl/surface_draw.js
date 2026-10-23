@@ -77,7 +77,11 @@ function drawSurface(renderer, force = true) {
     let oldBinding = binding, alpha = 1
     if (binding.resolvedTile && !(draw.flags & DRAW_FLAG_COVERAGE)) {
       const prior=presentation.previous(draw.texture)
-      const ready=draw.imageryReady!==false
+      // World cuts retain the publication receipt, not a per-frame copy of
+      // its boolean. A missing receipt on a prepared row stays unready;
+      // ordinary coverage descriptors have no publication dependency.
+      const ready=!('imageryPublicationState' in draw)||
+        Boolean(draw.imageryPublicationState&&draw.imageryPublicationState.ready)
       let target=binding.resolvedTile
       if(!ready&&!prior) {
         const source=draw.sourceTexture||draw.texture

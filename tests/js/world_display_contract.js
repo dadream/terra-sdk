@@ -67,6 +67,21 @@ module.exports=async function verifyWorldDisplay(Renderer=TerraWebGlRenderer) {
       assert.strictEqual(count,1,`World footprint has a hole or overlap at ${u},${v}`)
     }
     assert(cut.rows.some(d=>key(d.imageryTarget)===key(child)),'Ready local detail was discarded')
+    const preparedRow=cut.rows.find(d=>key(d.texture)===key(child))
+    Object.freeze(preparedRow)
+    const readChild=()=>r.worldDisplay.read(r.displaySurface.renderDraws).find(d=>key(d.texture)===key(child))
+    assert.strictEqual(readChild(),preparedRow,'Stable display rebuilt an already-owned numeric descriptor')
+    // Publication is live evidence, not a boolean copied into the prepared
+    // descriptor. Both a withheld receipt and its completion must be observed
+    // without replacing that descriptor or changing its numeric footprint.
+    const state=preparedRow.imageryPublicationState,resolve=r.presentation.resolve,readiness=[]
+    r.presentation.resolve=function(cell,target,ready,allowed){if(key(cell)===key(child))readiness.push(allowed);return resolve.call(this,cell,target,ready,allowed)}
+    try {
+      state.ready=false;r.render()
+      state.ready=true;r.render()
+      assert.deepStrictEqual(readiness,[false,true],'Borrowed descriptors lost live publication readiness')
+      assert.strictEqual(readChild(),preparedRow)
+    } finally {state.ready=true;r.presentation.resolve=resolve}
     // A committed ordinary source-UV cell may lose its cached index before
     // the background successor completes. Its original mesh is already a
     // valid highp triangle superset; keep the exact image on that same cell.
@@ -78,6 +93,8 @@ module.exports=async function verifyWorldDisplay(Renderer=TerraWebGlRenderer) {
     assert(retained&&retained.imageryDirectClip&&!retained.imageryIndexCell&&
       !retained.imagerySourceCoverage&&key(retained.imageryTarget)===key(child),
     'Committed fine cell fell back to root imagery while its UV successor was preparing')
+    assert.notStrictEqual(retained,preparedRow,'Temporary UV fallback mutated the prepared descriptor')
+    assert(!preparedRow.imageryDirectClip,'Temporary fallback leaked into the persistent footprint')
     r.render()
     assert.strictEqual(r.qualityStats.coverageSubmitted,0)
     r.requestResources()

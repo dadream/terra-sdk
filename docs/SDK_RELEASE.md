@@ -8,6 +8,12 @@ Manifest reset and Worker recovery retain that instance policy. Defaults are
 oblique route. The demo uses these public defaults. Explicit terrain limits do
 not bypass the shared ledger or guarantee joint GPU capacity.
 
+Display frames now borrow numeric descriptors from the prepared world cut.
+Only temporary UV fallbacks copy a descriptor; image publication readiness is
+read from the live receipt. This reduces repeated host work without changing
+precision, memory policy or GPU completion rules. It does not yet establish
+lower end-to-end oblique or rapid-motion latency.
+
 The preferred imagery quota is now 96 MiB for every initial viewport. The
 canonical oblique route needs over 70 MiB of resident images; starting small
 viewports at 48 MiB caused repeated grant/replan rounds. Quotas are not upfront

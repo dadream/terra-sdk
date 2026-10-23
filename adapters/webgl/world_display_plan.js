@@ -559,14 +559,16 @@ class WorldDisplayPlan {
           const originalClip=missingPart&&r.sourceUvPartitions&&d.imageryClipCell&&
             d.imageryCellScale<=r.sourceUvScale()
           if(missingPart&&!originalClip){missing=true;continue}
-          const row=Object.assign({},d)
-          if(originalClip){row.imageryDirectClip=true;row.imageryIndexCell=undefined}
+          // Prepared numeric descriptors are already owned by the selected
+          // cut. Borrow them across display frames; copying every property of
+          // every cell on each fade frame needlessly reconstructs this cut.
+          let row=d
+          if(originalClip)row=Object.assign({},d,{imageryDirectClip:true,imageryIndexCell:undefined})
           // A source-UV ancestor is an optional triangle superset. If it was
           // retired, the already resident original mesh provides that same
           // safe highp clip without allocating another partition.
           if(row.imageryDirectClip&&row.imageryIndexCell&&!geometry.partitions.has(row.imageryIndexCell))
-            row.imageryIndexCell=undefined
-          row.imageryReady=Boolean(d.imageryPublicationState&&d.imageryPublicationState.ready)
+            row=Object.assign({},row,{imageryIndexCell:undefined})
           rows.push(row)
         }
       }
