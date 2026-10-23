@@ -254,7 +254,7 @@ export interface ViewerCreateOptions {
   terrainNavigation?: TerrainNavigationOptions
   minimumTerrainClearanceMeters?: number
   /** Shared managed-payload limit in bytes; a positive safe integer. Defaults
-   * to 168 MiB for every initial viewport. Fixed at creation;
+   * to 512 MiB for every initial viewport. Fixed at creation;
    * resizing and cache share changes do not enlarge it. Not a process/GPU-driver
    * memory ceiling. Enabled globe terrain navigation reserves one reusable
    * default query workspace inside this total. Insufficient capacity is
@@ -267,7 +267,7 @@ export interface ViewerCreateOptions {
    * share never refunds displayed images before their replacement receipts. */
   maximumImageryBytes?: number
   /** Positive safe integer limit for selected terrain positions and unique UV
-   * layouts. Defaults to 16 MiB for every initial viewport;
+   * layouts. Defaults to 32 MiB for every initial viewport;
    * at most 2147483647 bytes. Must hold the manifest's root coverage. Fixed at
    * creation. Also sets the native decoded-record ceiling; the height and
    * retained geometry ceilings are twice this amount; the native publication

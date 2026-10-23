@@ -26,6 +26,8 @@ async function main() {
       const result=await run({wasm,worker,config,poses,records,signal:lifetime.signal,capacity:'production',
         resourceOptions:{maximumTerrainMeshBytes:meshBytes}})
       results.push(result)
+      assert.strictEqual(result.maximumManagedBytes,config.maximumManagedBytes,
+        'Execution ignored the explicit historical case capacity')
       assert.strictEqual(result.terrainBudget.meshBudgetBytes,meshBytes)
       assert.deepStrictEqual(result.resourcePolicy.terrainCapacity,
         {meshBytes,recordBytes:meshBytes,heightBytes:2*meshBytes,publicationBytes:4*meshBytes})

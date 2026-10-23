@@ -1,5 +1,5 @@
 const { ResourceCache } = require('../resources/resource_cache')
-const {terrainCapacityPolicy} = require('../resources/terrain_capacity_policy')
+const {terrainCapacityPolicy, defaultTerrainMeshBytes} = require('../resources/terrain_capacity_policy')
 const FNV64_OFFSET_HIGH = 0xcbf29ce4
 const FNV64_OFFSET_LOW = 0x84222325
 const FNV64_PRIME_LOW = 0x1b3
@@ -454,15 +454,15 @@ function deriveFrameBudget(viewport, capabilities, quality) {
       2 * Math.tan(verticalFovRadians / 2), 0.00001, 0.05),
     maximumConcurrentRequests: area > 700000 ? 3 : 5,
     uploadBudgetMs: area > 700000 ? 4 : 7,
-    // The fixed-error globe references exceed an 8 MiB terrain quota even at
-    // small viewports. Use the verified 16/168 MiB working/shared profile for
+    // The finest oblique reference exceeds a 16 MiB terrain quota. Use the
+    // verified 32/512 MiB working/shared profile for
     // every initial viewport; hosts can still request smaller explicit limits.
     // Resize changes resolution/scheduling, not the instance's capacity policy.
-    maximumResourceBytes: 168 * 1024 * 1024,
+    maximumResourceBytes: 512 * 1024 * 1024,
     // Retained geometry cache quota. Selection uses half as its preferred
     // working quota; exact outgoing display overlap is separately admitted
     // against the shared limit, not refunded before a presentation receipt.
-    geometryCacheBytes: 32 * 1024 * 1024,
+    geometryCacheBytes: 2 * defaultTerrainMeshBytes,
     partitionCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
     // The image adapter derives resident count from source pixel size and
     // its actual CPU/GPU ownership. Initial viewport area chooses the byte pool.

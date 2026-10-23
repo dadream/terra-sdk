@@ -445,13 +445,13 @@ void terra_destroy(terra_context* context);
 /* Immutable instance capacity, configured before loading terrain. Selected
  * mesh and decoded-record ceilings are mesh_bytes; height ceiling is twice
  * mesh_bytes; default publication ceiling is four times mesh_bytes (uint32
- * capped). Default: 16/16/32/64 MiB. These are not allocation grants: work
+ * capped). Default: 32/32/64/128 MiB. These are not allocation grants: work
  * credit and managed joint admission remain required. Repeating the same
  * capacity is valid; changing it after manifest load is rejected. */
 terra_status terra_configure_terrain_capacity(terra_context* context, uint32_t mesh_bytes);
 
 /* Host-funded decoded output per production call. Native hosts start with the
- * 16 MiB pool limit; managed adapters set exact credit and close it after use. */
+ * 32 MiB pool limit; managed adapters set exact credit and close it after use. */
 terra_status terra_set_record_work_limit(terra_context* context, uint32_t bytes);
 uint32_t terra_record_payload_bytes(const terra_context* context);
 terra_status terra_trim_record_cache(terra_context* context, uint32_t maximum_bytes);

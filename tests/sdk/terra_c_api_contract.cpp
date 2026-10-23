@@ -476,7 +476,12 @@ int main(int argc, char** argv) {
     {
       std::unique_ptr<terra_context, decltype(&terra_destroy)> capacity(terra_create(), terra_destroy);
       require(bool(capacity), "capacity context allocation failed");
-      const std::uint32_t mesh = 32U * 1024U * 1024U;
+      const std::uint32_t default_mesh = 32U * 1024U * 1024U;
+      require(terra_set_record_work_limit(capacity.get(), default_mesh) == TERRA_STATUS_OK &&
+          terra_set_height_work_limit(capacity.get(), 2U * default_mesh, 1U) == TERRA_STATUS_OK &&
+          terra_set_record_work_limit(capacity.get(), default_mesh + 1U) == TERRA_STATUS_INVALID_ARGUMENT,
+          "native default terrain capacity differs from the public profile");
+      const std::uint32_t mesh = 2U * default_mesh;
       require(terra_configure_terrain_capacity(capacity.get(), 0U) == TERRA_STATUS_INVALID_ARGUMENT &&
           terra_configure_terrain_capacity(capacity.get(), UINT32_MAX) == TERRA_STATUS_INVALID_ARGUMENT,
           "invalid capacity was accepted");

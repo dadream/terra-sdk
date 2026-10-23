@@ -122,7 +122,7 @@ SDK keeps 32 topology changes/256 priority updates per step.
 CPU counters exclude host IPC wait; desktop data decoding is separated from total
 call CPU. Maximum call CPU includes its inline decode. Wall time includes fixture
 transport. Acquisition runs are not performance samples. Data ownership is fixture
-and core accounting, not a production 168MiB joint-memory proof. Texture/image and
+and core accounting, not a production joint-memory proof. Texture/image and
 Wasm/Worker stages remain separate required work.
 
 Default is offline. An uncaptured record fails. Full Tai'an routes first sample real
@@ -171,7 +171,9 @@ or diagnostic-only; 1 means driver/data failure. No browser or service is starte
   const frameBudget=deriveFrameBudget({width:config.viewport.width,height:config.viewport.height,
     devicePixelRatio:config.viewport.devicePixelRatio},{maxTextureSize:2048},
     {terrainPixelError:config.terrainPixelError,verticalFovRadians:config.verticalFovRadians})
-  const policy=createResourcePolicy({},frameBudget)
+  // The versioned case owns its historical capacity; changing SDK defaults
+  // must not silently rewrite that reference or prevent replaying it.
+  const policy=createResourcePolicy({maximumResourceBytes:config.maximumManagedBytes},frameBudget)
   const terrainBudget=terrainResourceBudget(config.patchDimension,{...frameBudget,...policy},{})
   assert(policy.maximumResourceBytes===config.maximumManagedBytes,'Case shared capacity differs from SDK policy')
   config.benchmarkMeshBytes=capacityProfile==='production'?terrainBudget.meshBudgetBytes:0

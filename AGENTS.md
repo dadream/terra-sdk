@@ -39,6 +39,15 @@ and update the local service together at the milestone acceptance point. Keep
 the current manual service running during implementation. This cadence changes
 when completion gates run, not their acceptance requirements.
 
+## Capacity Calibration
+
+User instruction recorded on 2026-10-23: increase capacity when benchmark
+evidence shows the current settings cannot hold the required working set.
+Historical memory limits are not fixed acceptance targets. Calibrate terrain
+selection and joint CPU/GPU handoff capacity together, keeping precision and
+route deadlines unchanged. Retain smaller profiles as explicit pressure tests;
+do not treat them as the required default or hide their failed results.
+
 ## Coding Rules
 
 All C++ targets require at least C++14 with compiler extensions disabled.

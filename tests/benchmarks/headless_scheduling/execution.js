@@ -21,7 +21,7 @@ async function run({wasm,worker,config,poses,records,signal,capacity,resourceOpt
   const viewport={...config.viewport,fovRadians:config.verticalFovRadians}
   const frameBudget=deriveFrameBudget(viewport,{}, {terrainPixelError:config.terrainPixelError,
     verticalFovRadians:config.verticalFovRadians})
-  const policy=createResourcePolicy(resourceOptions,frameBudget)
+  const policy=createResourcePolicy({maximumResourceBytes:config.maximumManagedBytes,...resourceOptions},frameBudget)
   const budget=terrainResourceBudget(config.patchDimension,{...frameBudget,...policy},{
     maximumChangeCount:config.maximumTopologyChanges,maximumPriorityUpdateCount:256,maximumElapsedMs:4})
   const ledger=new ResourceLedger(policy.maximumResourceBytes)

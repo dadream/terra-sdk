@@ -3,9 +3,10 @@
 Current source requires C ABI47 and Worker protocol48. Browser, Worker and Wasm
 must be rebuilt together. The immutable terrain capacity now reaches Native
 selection, decoded records, reconstructed heights and derived topology limits.
-Manifest reset and Worker recovery retain that instance policy. Defaults remain
-16 MiB selected terrain and 168 MiB managed payload; larger explicit terrain
-limits do not bypass the shared ledger or guarantee joint GPU capacity.
+Manifest reset and Worker recovery retain that instance policy. Defaults are
+32 MiB selected terrain and 512 MiB managed payload, calibrated with the canonical
+oblique route. The demo uses these public defaults. Explicit terrain limits do
+not bypass the shared ledger or guarantee joint GPU capacity.
 
 Worker47 introduced prepaid resident terrain-index ownership
 and actual release receipts. Direct execution shares its admitted host strip;
@@ -114,20 +115,33 @@ Evidence is under `viewer_verify_output/shared_imagery_20261017/`, now on the
 data disk through the original workspace mount. Old-copy cleanup is separately
 pending as described in `WORKSTATION_TEST_STORAGE.md`.
 
-## Reference-calibrated default capacities (2026-10-17)
+## Reference-calibrated default capacities (2026-10-23)
 
-Viewer defaults now use a 16 MiB selected-terrain quota and a 168 MiB shared
-managed-payload envelope for every initial viewport. Fixed-error references for
-the vertical and oblique fixtures require more than the former 8 MiB small-view
-terrain quota. The new defaults match the working profile already exercised by
-those trajectories; they are allocation limits, not eager reservations or a
-guarantee of target precision for arbitrary terrain, views or devices.
+Viewer defaults use a 32 MiB selected-terrain quota and a 512 MiB shared
+managed-payload envelope for every initial viewport. The finest canonical
+oblique terrain needs more than the former 16 MiB quota. A 256 MiB joint limit
+passed earlier samples but hit its hard ceiling and exceeded the unchanged
+30-second deadline at the finest oblique pose in the final capacity-only replay.
+A 32/512 MiB replay completed all ten poses within that deadline, peaking at
+383,759,823 managed bytes (about 366 MiB); its slowest pose took 21.86 seconds.
+All terrain sets match the progressive reference; L12 meets the image target
+and L16 is limited only by the source maximum level. This is capacity
+calibration, not industrial interaction-latency or mobile-device acceptance.
+See [preparation evidence](SDK_MEASUREMENT_PIPELINE.md) for the final default-entry
+checks and historical failures. A scheduling continuation candidate failed the
+unchanged memory plateau gate and is preserved separately from this change.
 
-Explicit application limits and limited-quality reporting remain supported.
-Resize cannot increase an instance's limits. Initial imagery and partition
-preferences retain their existing viewport policy, and imagery growth still
-requires a grant inside the fixed shared envelope. Historical default values in
-the dated entries below describe those earlier increments.
+JS, Worker and Native use the same default terrain capacity. Native record,
+height and publication ceilings derive as 32/64/128 MiB; retained geometry is
+64 MiB. These are limits, not eager allocations. Every managed allocation still
+needs credit within the shared envelope, including old/new display overlap.
+Explicit application limits and limited-quality reporting remain supported;
+resize cannot increase an instance's limits. Initial imagery and partition
+preferences retain their existing viewport policy. The demo has no separate
+capacity override. Historical values below describe their dated increments;
+168/256 MiB remain explicit pressure profiles, not required full-quality targets.
+The managed limit is not a browser-process/GPU-driver memory ceiling or a
+capacity guarantee for arbitrary views, resolutions or devices.
 
 ## Shared boundary admission (ABI43)
 

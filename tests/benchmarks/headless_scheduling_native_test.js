@@ -10,6 +10,8 @@ const run=spawnSync(process.execPath,[path.join(root,'scripts/benchmark_headless
 assert.strictEqual(run.status,0,run.stderr+'\n'+run.stdout)
 const report=JSON.parse(fs.readFileSync(path.join(output,'report.json')))
 assert.strictEqual(report.status,'complete')
+assert.strictEqual(report.productionResourcePolicy.maximumResourceBytes,report.configuration.maximumManagedBytes,
+  'A changed SDK default overwrote the versioned case capacity')
 assert(report.completeBoth&&report.allTargetsMet&&report.sameBackendSets&&report.sameRoundtripSets&&report.inputsUnchanged)
 assert.deepStrictEqual(report.cleanup,{nativeProcessesClosed:true,activeRequests:0,liveSockets:0,testBrowsers:0,testServices:0})
 assert.strictEqual(report.network.requests,0)

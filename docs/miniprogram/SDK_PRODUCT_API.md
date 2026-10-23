@@ -300,14 +300,12 @@ also visible as `renderer.performance.partitionCpuBytes`.
 
 Set `maximumResourceBytes` in the viewer creation options to choose that shared
 managed-payload limit. It must be a positive safe integer; zero does not disable
-admission. The default is 168 MiB for every initial viewport, with a 16 MiB
-selected-terrain limit. These defaults do not establish sufficient capacity for
-the complete oblique reference. The workstation globe demo explicitly uses
-`maximumTerrainMeshBytes: 32 * 1024 * 1024` and
-`maximumResourceBytes: 256 * 1024 * 1024`: that configuration completed the
+admission. The default is 512 MiB for every initial viewport, with a 32 MiB
+selected-terrain limit. The workstation globe demo uses these public defaults
+without a separate capacity override. This configuration completed the
 canonical ten-pose Tai'an oblique route within 30 seconds per pose, with terrain
 sets matching the Native reference. The finest imagery remained source-level
-limited. A 32/168 MiB comparison still exceeded the deadline. See
+limited. The 32/168 and final 32/256 MiB comparisons exceeded the deadline. See
 [capacity evidence](../SDK_MEASUREMENT_PIPELINE.md) for scope and remaining work.
 These are admission limits, not eager allocations
 or a guarantee that every view and device can meet the requested precision.

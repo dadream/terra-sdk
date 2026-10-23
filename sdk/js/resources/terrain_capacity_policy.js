@@ -1,6 +1,6 @@
 const {finiteResourceLimit} = require('./resource_ledger')
 
-const defaultTerrainMeshBytes = 16 * 1024 * 1024
+const defaultTerrainMeshBytes = 32 * 1024 * 1024
 
 // Selection/cache ceilings, not reservations. Every allocation still needs
 // the shared ledger's grant. Native derives the same record/height ceilings

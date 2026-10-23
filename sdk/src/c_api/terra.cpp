@@ -205,7 +205,7 @@ struct terra_context {
   std::uint32_t planar_level = 0U;
   std::uint64_t sequence = 0U;
   bool incremental_updates = false;
-  std::size_t terrain_mesh_capacity = 16U * 1024U * 1024U;
+  std::size_t terrain_mesh_capacity = 32U * 1024U * 1024U;
   terra::frame::record_storage record_storage{terrain_mesh_capacity};
   std::uint32_t record_work_limit = static_cast<std::uint32_t>(terrain_mesh_capacity);
   std::vector<terra_loaded_record> loaded_records;

@@ -1561,8 +1561,8 @@
       const p = settled.renderer.performance
       const warmup = cycle < viewsPerLap
       const name = warmup ? `warmup_${cycle}` : `replay_${cycle - viewsPerLap}`
-      check(`${name}_resource_policy`, runtime.budget.maximumResourceBytes === 168*1024*1024 &&
-        runtime.budget.geometryCacheBytes === 32*1024*1024 &&
+      check(`${name}_resource_policy`, runtime.budget.maximumResourceBytes === 512*1024*1024 &&
+        runtime.budget.geometryCacheBytes === 64*1024*1024 &&
         runtime.budget.partitionCacheBytes === 16*1024*1024 &&
         runtime.budget.textureCacheBytes === 48*1024*1024,
       'Public resize changes resolution without rewriting instance resource shares')

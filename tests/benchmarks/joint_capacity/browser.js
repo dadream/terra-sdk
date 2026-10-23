@@ -34,13 +34,18 @@ async function main() {
       serviceOrigin:'https://terrain.example', wasmUrl:location.origin + '/terra_sdk.wasm',
       workerUrl:location.origin + '/terra_worker.js', initialView:poses[0], viewport:config.viewport,
       verticalFovRadians:config.verticalFovRadians, terrainPixelError:config.terrainPixelError,
-      imageryPixelError:config.imageryPixelError, maximumTerrainMeshBytes:options.terrainMeshBytes,
-      maximumResourceBytes:options.managedBytes,
+      imageryPixelError:config.imageryPixelError,
+      ...(options.useSdkDefaults ? {} : {maximumTerrainMeshBytes:options.terrainMeshBytes,
+        maximumResourceBytes:options.managedBytes}),
       onDiagnostic(kind, detail) {
         if (['frame_callback_failed','imagery_refresh_failed','runtime_refresh_failed',
           'webgl_allocation_failed','webgl_context_restore_failed'].includes(kind)) report.errors.push({kind, detail})
       }})
     const runtime = viewer.runtime, gl = runtime.renderer.gl, extension = gl.getExtension('WEBGL_debug_renderer_info')
+    report.effectiveCapacity = {terrainMeshBytes:runtime.resourcePolicy.maximumTerrainMeshBytes,
+      managedBytes:runtime.resourcePolicy.maximumResourceBytes}
+    check(report.effectiveCapacity.terrainMeshBytes === options.terrainMeshBytes &&
+      report.effectiveCapacity.managedBytes === options.managedBytes, 'Effective SDK capacities differ from the expected profile')
     report.renderer = extension ? gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
     check(runtime.abi.worker, 'Public entry did not use Worker')
     const read = () => window.TerraVerticalScaleProbe.read(viewer)

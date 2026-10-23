@@ -660,10 +660,6 @@
       interaction: { inertiaEnabled: true }
     }
     if (isGlobe) {
-      // Explicit workstation validation profile; these are admission limits,
-      // not allocations or a change to the SDK's constrained default profile.
-      options.maximumTerrainMeshBytes = 32 * 1024 * 1024
-      options.maximumResourceBytes = 256 * 1024 * 1024
       options.initialTarget = {
         longitudeDegrees: 116.4074,
         latitudeDegrees: 39.9042
