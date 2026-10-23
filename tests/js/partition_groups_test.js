@@ -3,6 +3,8 @@ const {PartitionGroups} = require('../../adapters/webgl/partition_groups')
 const {PartitionPublication} = require('../../adapters/webgl/partition_publication')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
+const {MeshOutputPlan} = require('../../adapters/webgl/mesh_output_plan')
 const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
 const {ImageryFootprintCache} = require('./reference/imagery_footprint_cache')
 const {ImageryGroupAdmission} = require('../../sdk/js/imagery/imagery_group_admission')
@@ -312,6 +314,54 @@ async function main() {
   assert.strictEqual(transfer.groups.current, null,
     'Unfunded output was accepted merely because its predecessor had the same cell')
   transfer.close()
+
+  // A borrowed terrain destination can enter production while another cell's
+  // asynchronous price is pending. take() removes it from pending, but its
+  // real input/output leases still fund the same immutable destination.
+  for (const replacement of [false, true]) {
+    const f = fixture(60), r = f.r, draws = f.add(1, 'in-flight')
+    const borrowedKey = key(draws[0].texture), ownKey = key(draws[1].texture)
+    const diagnostics = [], producers = [], claims = []
+    r.onDiagnostic = (kind, value) => diagnostics.push({kind, value})
+    const producer = () => {
+      const plan = Object.create(MeshOutputPlan.prototype)
+      Object.assign(plan, {closed:false, pending:new Map([['1:' + borrowedKey,12]]),
+        rows:new Map([[1,{prices:new Map([[borrowedKey,12]])}]]),
+        pool:OutputTransaction.reserve(r.resourceLedger,12,12,'terrain-input','terrain-output')})
+      assert(plan.pool); producers.push(plan); return plan
+    }
+    const initial = r.forecastOutputPlan = producer()
+    r.partitionPublication.prepare(draws); r.partitionQueue[0].cells.shift()
+    try {
+      f.groups.prepare()
+      assert.deepStrictEqual(f.tasks[0].cells.map(c => c.key), [ownKey])
+      const group = f.groups.current
+      let active = initial
+      if (replacement) {
+        active = r.meshOutputPlan = producer()
+        initial.closed = true; initial.pool.release(); r.forecastOutputPlan = null
+        assert(f.groups.valid(group), 'Funded successor did not inherit the borrowed destination')
+      }
+      const claimed = active.take(1,[{key:borrowedKey}]); claims.push(claimed.output)
+      assert(!active.has(1,borrowedKey))
+      assert.strictEqual(r.resourceLedger.bytes,24,'Taking output refunded its live producer')
+      f.tasks[0].finish(); await tick()
+      assert.deepStrictEqual(diagnostics,[], 'Claimed borrowed output lost its price during admission')
+      assert.strictEqual(f.groups.current,group)
+      assert(group.pool,'Independent UV output did not obtain its destination')
+      assert.deepStrictEqual(Array.from(group.pending),[['1:' + ownKey,12]])
+      assert.strictEqual(group.borrowedOutputs.get('1:' + borrowedKey).plan,active)
+      assert.strictEqual(r.resourceLedger.bytes,48,'In-flight output was charged twice')
+      // Retirement without a resident result invalidates the dependency, but
+      // must not release the producer's separately claimed output early.
+      active.closed = true; active.pool.release(); f.groups.refresh()
+      assert.strictEqual(f.groups.current,null)
+      assert.strictEqual(r.resourceLedger.bytes,24)
+    } finally {
+      producers.forEach(p => {p.closed=true;p.pool.release()})
+      claims.forEach(output => output.release()); f.close()
+    }
+  }
 
   // Pricing uses borrowed native/host geometry. Cancellation and cache
   // deletion cannot release that memory before the actual task receipt.

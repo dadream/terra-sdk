@@ -482,10 +482,19 @@ class PartitionGroups {
   fund(group) {
     const r = this.renderer, keep = [], pending = new Map()
     const prices = group.allPrices || group.pending
+    const borrowed = group.borrowedOutputs
     group.borrowedOutputs = new Map()
     for (const [id, row] of group.rows) for (const cell of row.cells) {
       const part = row.geometry.partitions.get(cell.key), label = id + ':' + cell.key
       if (part) { if (part.allocation) keep.push(part.allocation); continue }
+      // Async pricing can span take(): that removes a funded destination from
+      // the terrain plan's pending map while its producer still owns it. Keep
+      // the existing loan through the receipt instead of repricing it as new.
+      const dependency = borrowed && borrowed.get(label)
+      if (dependency && this.outputAvailable(dependency)) {
+        group.borrowedOutputs.set(label, dependency)
+        continue
+      }
       const plan = this.meshFor(id, cell.key)
       if (plan) group.borrowedOutputs.set(label, {plan, geometry:row.geometry, cell:cell.key})
       else pending.set(label, prices.get(label))
