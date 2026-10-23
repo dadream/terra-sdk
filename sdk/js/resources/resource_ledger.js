@@ -84,9 +84,12 @@ class ResourceLedger {
         continue
       }
       const owners = lease.reclaimWith && lease.reclaimWith()
-      if (!owners || !owners.length) continue
+      // Every owner on this reachable graph must be releasable. A pinned or
+      // unbound leaf disproves the target immediately; unrelated siblings
+      // cannot repair it. Rootless cycles still use the closure below.
+      if (!owners || !owners.length) return false
       const unique = new Set(owners)
-      if (Array.from(unique).some(owner => !this.leases.has(owner))) continue
+      if (Array.from(unique).some(owner => !this.leases.has(owner))) return false
       remaining.set(lease, unique.size)
       for (const owner of unique) {
         if (!dependents.has(owner)) dependents.set(owner, [])

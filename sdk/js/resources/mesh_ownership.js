@@ -7,14 +7,17 @@ function ownPayload(resource, lease, bytes, dispose = () => {}) {
     dispose()
     throw new Error('Payload differs from its reservation')
   }
-  let references = 1, retired = false
+  let references = 1, retired = false, unbound = 0
   const borrowers = new Set(),dependents=new Set()
   lease.reclaimWith = () => {
-    if (!retired || !borrowers.size) return null
-    const owners = Array.from(borrowers, borrower => borrower.owner)
-    return owners.every(Boolean) ? owners : null
+    if (!retired || !borrowers.size || unbound) return null
+    return Array.from(borrowers, borrower => borrower.owner)
   }
-  const changed = () => { if (lease.reclaimWith() && lease.availabilityChanged) lease.availabilityChanged() }
+  // A live query already disproves reclamation. Do not materialize all owner
+  // edges just to discover it, or build the same edge list again in the ledger.
+  const changed = () => {
+    if (retired && borrowers.size && !unbound && lease.availabilityChanged) lease.availabilityChanged()
+  }
   const release = () => {
     if(--references!==0)return
     const cleanup=new Cleanup(),callbacks=Array.from(dependents)
@@ -34,12 +37,21 @@ function ownPayload(resource, lease, bytes, dispose = () => {}) {
       if (!references) throw new Error('Mesh payload has been released')
       ++references
       const borrower = {owner: null}
-      borrowers.add(borrower)
+      borrowers.add(borrower); ++unbound
       let held = true
       const done = () => {
-        if (held) { held = false; borrowers.delete(borrower); release(); changed() }
+        if (held) {
+          held = false; borrowers.delete(borrower)
+          if (!borrower.owner) --unbound
+          release(); changed()
+        }
       }
-      done.ownedBy = owner => { if (held) { borrower.owner = owner; changed() } }
+      done.ownedBy = owner => {
+        if (held) {
+          unbound += Number(!owner) - Number(!borrower.owner)
+          borrower.owner = owner; changed()
+        }
+      }
       return done
     },
     retire() {

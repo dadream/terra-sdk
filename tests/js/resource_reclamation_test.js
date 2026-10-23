@@ -3,6 +3,45 @@ const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
 const {ownPayload, ownMesh, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
 
+// Every reachable owner is required. A pinned leaf must reject immediately,
+// without expanding an unrelated large sibling graph on each loan return.
+{
+  const ledger = new ResourceLedger(16), target = ledger.reserve('target',4)
+  const sibling = ledger.reserve('sibling',4), pinned = ledger.reserve('pinned',4)
+  const root = ledger.reserve('root',4)
+  let visits = 0
+  target.reclaimWith = () => [sibling,pinned]
+  sibling.reclaimWith = () => {++visits;return [root]}
+  root.reclaimable = () => true
+  assert.strictEqual(ledger.canReclaim(target),false)
+  assert.strictEqual(visits,0,'A known pinned owner still expanded unrelated dependencies')
+  pinned.reclaimable = () => true
+  assert.strictEqual(ledger.canReclaim(target),true)
+  assert.strictEqual(visits,1)
+  for (const lease of [target,sibling,pinned,root]) lease.release()
+  assert.strictEqual(ledger.bytes,0)
+}
+
+// Binding/revocation updates reclamation eligibility without dropping loans.
+// Duplicate returns/bindings after return cannot corrupt the unbound count.
+{
+  const ledger = new ResourceLedger(8), lease = ledger.reserve('payload',4)
+  const root = ledger.reserve('eviction-root',4), payload = ownPayload({},lease,4)
+  root.reclaimable = () => true
+  const a = payload.ownership.hold(), b = payload.ownership.hold()
+  a.ownedBy(root); payload.ownership.retire()
+  assert.strictEqual(lease.reclaimWith(),null)
+  b.ownedBy(root); assert.strictEqual(ledger.canReclaim(lease),true)
+  a.ownedBy(null); assert.strictEqual(lease.reclaimWith(),null)
+  a(); a(); a.ownedBy(root)
+  assert.strictEqual(ledger.canReclaim(lease),true)
+  b.ownedBy(undefined); assert.strictEqual(lease.reclaimWith(),null)
+  b.ownedBy(root); b.ownedBy(root)
+  assert.deepStrictEqual(lease.reclaimWith(),[root])
+  b(); root.release()
+  assert.strictEqual(ledger.bytes,0)
+}
+
 function mesh(ledger) {
   const lease = ledger.reserve('mesh-host', 60)
   return {lease, resource: ownPayload({positions: new Float32Array(9), textureUv: new Float32Array(6)}, lease, 60)}

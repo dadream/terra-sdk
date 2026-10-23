@@ -730,12 +730,18 @@ class TextureStore {
         const queued = this.scheduler.queued.get(key)
         if (queued) queued.priority = priority
         if (!this.scheduler.active.has(key) &&
-          !queued && !this.retryTimers.has(key)) {
+          !queued && !this.retryTimers.has(key) && this.requestEligible(key)) {
           unscheduled.push({ key, tile })
         }
       })
-      unscheduled.sort((left, right) =>
-        this.refinementPriority(right.tile) - this.refinementPriority(left.tile))
+      // Rank only runnable requests. Waiting producers retain their frontier
+      // and protection, but cannot consume another ancestor walk on each GPU
+      // receipt. This synchronous sort has no readiness mutations: measure
+      // each candidate once, then discard these scores before admission.
+      if (unscheduled.length > 1) {
+        for (const item of unscheduled) item.score = this.refinementPriority(item.tile)
+        unscheduled.sort((left, right) => right.score - left.score)
+      }
       unscheduled.forEach(({ key, tile }) => {
         this.schedule(key, tile, priority)
       })
@@ -860,8 +866,11 @@ class TextureStore {
   cancelledAsset() {}
   uploadedAsset() {}
 
+  requestEligible(key) { return !this.disposed && !this.admissionBlocked.has(key) }
+
   schedule(key, tile, priority) {
-    if (this.disposed || this.admissionBlocked.has(key)) return
+    // Admission of an earlier sibling may change eligibility after selection.
+    if (!this.requestEligible(key)) return
     const generation = this.generation
     this.scheduler.enqueue(key, () => {
       // Reserve decoded-image and mipmapped GPU capacity before starting I/O.

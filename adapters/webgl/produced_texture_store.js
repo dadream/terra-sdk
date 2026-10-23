@@ -314,11 +314,11 @@ class ProducedTextureStore extends TextureStore {
     if (!this.inputJobs && !this.cache.reservations.size) super.requestBlocked(key)
   }
 
-  schedule(key, tile, priority) {
-    if (this.cache.has(key) || this.failed.has(key)) return
+  requestEligible(key) {
+    if (!super.requestEligible(key) || this.cache.has(key) || this.failed.has(key)) return false
     if (this.desired.has(key) && !this.currentRoots.has(key) &&
-        !this.requestGroups.has(key)) return
-    if (!this.inputBlocked.has(key) && !this.preparationWaiting.has(key)) super.schedule(key, tile, priority)
+        !this.requestGroups.has(key)) return false
+    return !this.inputBlocked.has(key) && !this.preparationWaiting.has(key)
   }
 
   needsCapacityRetry() {
