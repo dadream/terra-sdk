@@ -11,13 +11,15 @@ const {createReplacementTask} = require('./reference/surface_replacement')
 // groups. Interrupt AFTER one group is submitted, including while receipts or
 // world preparation are suspended. Plain arrays/atomic replacement miss this
 // ownership boundary: use the real copy plan, shared UV and frame receipts.
+// An additional boundary prepares a distinct successor before the display is
+// locked. Exercise a display turn without an intervening resource turn too.
 module.exports = async function verifyPartialMeshRetention() {
   const previous = Object.getOwnPropertyDescriptor(global, 'performance')
   let clock = 1000, sliced = false, tested = 0
   Object.defineProperty(global, 'performance', {configurable:true,
     value:{now:() => (clock += sliced ? 0.25 : 0)}})
   try {
-    for (const slices of [false, true]) for (const mode of ['height', 'texture']) {
+    for (const preparedBeforeHold of [false, true]) for (const slices of [false, true]) for (const mode of ['height', 'texture']) {
       sliced = slices
       for (const delay of [0, 1, 4]) {
         let turn = 0, sequence = 0, replies = [], failures = [], partials = 0
@@ -28,7 +30,7 @@ module.exports = async function verifyPartialMeshRetention() {
         canvas.width = canvas.height = 64
         const renderer = new TerraWebGlRenderer(canvas, {
           mode, scheduledImagery:true, terrainBoundImagery:false, managedResources:true,
-          maximumResourceBytes:4 * 1048576, geometryCacheBytes:540, partitionCacheBytes:100000,
+          maximumResourceBytes:4 * 1048576, geometryCacheBytes:preparedBeforeHold ? 1800 : 540, partitionCacheBytes:100000,
           uploadBudgetObjects:1, requestResources() {}, requestRender() {}, textureTransitionMs:0,
           onPresented:id => receipts.present(id).catch(error => failures.push(error)),
           onSurfaceSubmitted:(value, partial) => {
@@ -39,6 +41,7 @@ module.exports = async function verifyPartialMeshRetention() {
         })
         const frames = receipts.frames = new MeshFrames(renderer.resourceLedger)
         const coarse = [[[0,0],[1,0],[0,1]], [[2,2],[3,2],[2,3]]]
+        if (preparedBeforeHold) coarse.push([[4,4],[5,4],[4,5]])
         const fine = coarse.flatMap(([a,b,c]) => {
           const middle = a.map((value, axis) => (value + b[axis]) / 2)
           return [[a,middle,c], [middle,b,c]]
@@ -82,12 +85,16 @@ module.exports = async function verifyPartialMeshRetention() {
           if (mode === 'texture') renderer.setImageryPlan(sequence, {draws:renderer.current.draws, levels:new Map(),
             quality:{planningComplete:true, cameraCurrent:true, targetPixelError:1.25}}, [])
         }
-        const step = async () => {
+        const step = async (display = true) => {
           clock += 20; ++turn
           const completed = replies.filter(value => value.turn <= turn)
           replies = replies.filter(value => value.turn > turn)
           completed.forEach(value => value.resolve())
-          gl.complete(); renderer.advanceResources(); renderer.render(false)
+          gl.complete(); renderer.advanceResources()
+          const held = renderer.heldCandidate
+          if (display) renderer.render(false)
+          if (held) assert.strictEqual(renderer.displaySurface, held.surface,
+            'A prepared successor replaced the frozen display before its retention receipt')
           await Promise.resolve(); await Promise.resolve()
           if (failures.length) throw failures[0]
           for (const value of [renderer.current, renderer.displaySurface && renderer.displaySurface.current]) {
@@ -103,13 +110,33 @@ module.exports = async function verifyPartialMeshRetention() {
         try {
           publish(false)
           await wait(() => !frames.candidate, 'Bootstrap did not reach presentation')
-          for (let cycle = 0; cycle < 12; ++cycle) {
+          const cycles = preparedBeforeHold ? 1 : 12
+          for (let cycle = 0; cycle < cycles; ++cycle) {
             publish(cycle % 2 === 0)
             await wait(() => renderer.replacement && renderer.replacement.committed.size > 0 &&
-              renderer.displaySurface.current !== renderer.current, 'No genuine mixed display was submitted')
+              renderer.displaySurface.current !== renderer.current, 'No genuine mixed display was submitted: ' +
+              JSON.stringify({preparedBeforeHold,mode,slices,delay,cycle}))
             assert(frames.candidate, 'Fixture already completed the full candidate')
+            if (preparedBeforeHold) {
+              const ahead = () => renderer.preparedSurfaceSource === renderer.current &&
+                renderer.preparedSurface &&
+                renderer.preparedSurface.current !== renderer.displaySurface.current
+              for (let attempt = 0; attempt < 100 && !ahead(); ++attempt) await step(false)
+              assert(ahead(), 'Fixture did not prepare a second independent group before locking display: ' +
+                JSON.stringify({mode,slices,delay,cycle,committed:[...renderer.replacement.committed],
+                  proposed:[...renderer.replacement.proposed],queued:renderer.uploadQueue.length,
+                  prepared:renderer.preparedSurface&&renderer.preparedSurface.current.draws.map(d=>d.resourceId),
+                  display:renderer.displaySurface.current.draws.map(d=>d.resourceId)}))
+            }
             const held = renderer.holdCandidate(sequence)
             assert(held, 'Submitted partial candidate could not be held')
+            if (preparedBeforeHold) {
+              // The display clock may run before the next background turn.
+              // An explicit readback uses exactly this already-prepared state.
+              gl.complete(); renderer.render(true)
+              assert.strictEqual(renderer.displaySurface, held.surface,
+                'The display clock published a prepared successor during a retention hold')
+            }
             let done = false
             receipts.retain(sequence, held.draws).then(() => { done = true })
             await wait(() => done, 'Partial ownership receipt did not complete')
@@ -123,7 +150,7 @@ module.exports = async function verifyPartialMeshRetention() {
           publish(false)
           await wait(() => !frames.candidate && renderer.submittedSequence === sequence,
             'Interrupted handoffs did not recover to a complete successor')
-          assert(partials >= 12)
+          assert(partials >= cycles)
           ++tested
         } finally {
           receipts.clear(); frames.clear(); renderer.destroy()
@@ -137,8 +164,8 @@ module.exports = async function verifyPartialMeshRetention() {
     if (previous) Object.defineProperty(global, 'performance', previous)
     else delete global.performance
   }
-  assert.strictEqual(tested, 12)
-  console.log('Partial mesh retention: sliced preparation, shared UV, delayed receipts, interruption and recovery passed')
+  assert.strictEqual(tested, 24)
+  console.log('Partial mesh retention: prepared successors, frozen display, shared UV, delayed receipts, interruption and recovery passed')
 }
 
 if (require.main === module) module.exports().catch(error => {console.error(error); process.exitCode = 1})

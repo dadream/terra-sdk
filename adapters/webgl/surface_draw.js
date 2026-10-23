@@ -12,7 +12,11 @@ function drawSurface(renderer, force = true) {
   selectDepthPrograms(renderer, renderer.current.frame)
   const {gl, uniforms, attributes, textures, presentation} = renderer
   const current = renderer.current
-  const surface = renderer.preparedSurfaceSource===current?renderer.preparedSurface:renderer.displaySurface
+  // Retention acknowledges this exact submitted cut. A prepared successor may
+  // already exist when the hold begins, and the display clock can run before
+  // background preparation observes the hold. Keep that successor private.
+  const surface = renderer.heldCandidate ? renderer.heldCandidate.surface :
+    renderer.preparedSurfaceSource===current?renderer.preparedSurface:renderer.displaySurface
   const viewFrame = current.frame
   const relative = rowMajorToWebGlMatrix(
     relativeProjectionView(viewFrame.projectionView,
