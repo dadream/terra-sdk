@@ -4,11 +4,12 @@
 // Disposable memo data was already reclaimable before admission, so dropping
 // or recreating it must not manufacture another attempt.
 function capacityCheckpoint(ledger) {
-  return {bytes:ledger.bytes-ledger.disposableBytes,revision:ledger.availabilityRevision}
+  return {bytes:ledger.bytes-ledger.disposableBytes,revision:ledger.availabilityRevision,
+    eligibility:ledger.eligibilityRevision}
 }
 
 function capacityRefusalRevision(ledger,before) {
-  return ledger.bytes-ledger.disposableBytes<before.bytes
+  return ledger.bytes-ledger.disposableBytes<before.bytes || ledger.eligibilityRevision!==before.eligibility
     ?before.revision:ledger.availabilityRevision
 }
 

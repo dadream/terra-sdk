@@ -36,6 +36,7 @@ class DisplayTarget {
     } catch (error) { this.destroy(); throw error }
     finally { shaders.forEach(shader => gl.deleteShader(shader)) }
     this.unregister = renderer.resourceLedger.reclamation.register({
+      owner: 'display-target',
       revision: () => this.pending || this.current || this.retired.values().next().value || null,
       reclaim: () => this.reclaim()
     })

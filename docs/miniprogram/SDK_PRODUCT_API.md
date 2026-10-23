@@ -301,14 +301,26 @@ also visible as `renderer.performance.partitionCpuBytes`.
 Set `maximumResourceBytes` in the viewer creation options to choose that shared
 managed-payload limit. It must be a positive safe integer; zero does not disable
 admission. The default is 168 MiB for every initial viewport, with a 16 MiB
-selected-terrain limit. Fixed-error globe references exceeded the former 8 MiB
-small-viewport terrain quota; the current defaults match the verified vertical
-and oblique working profile. These are admission limits, not eager allocations
+selected-terrain limit. These defaults do not establish sufficient capacity for
+the complete oblique reference. The workstation globe demo explicitly uses
+`maximumTerrainMeshBytes: 32 * 1024 * 1024` and
+`maximumResourceBytes: 256 * 1024 * 1024`: that configuration completed the
+canonical ten-pose Tai'an oblique route within 30 seconds per pose, with terrain
+sets matching the Native reference. The finest imagery remained source-level
+limited. A 32/168 MiB comparison still exceeded the deadline. See
+[capacity evidence](../SDK_MEASUREMENT_PIPELINE.md) for scope and remaining work.
+These are admission limits, not eager allocations
 or a guarantee that every view and device can meet the requested precision.
 The limits are fixed at creation. Resizing, changing a cache share or increasing
 the record cache does not increase the total. Imagery may obtain a larger share
 only through admission inside this envelope. Applications can select smaller
 explicit limits at creation; insufficient capacity remains limited quality.
+
+`resourceMemory.reclamation.providers` reports bounded per-provider counters
+for attempts, returned bytes, empty receipts and failures. Requests continue
+across providers between pressure events; a productive cache at the head cannot
+permanently prevent old mesh, record or height caches from being inspected.
+Counters describe actual receipts, not capacity available before a producer ends.
 
 The low-level WebGL adapter consumes a caller-owned `resourceLedger` without
 changing its limit. Configure that ledger at its owner; supplying both it and

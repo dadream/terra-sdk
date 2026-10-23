@@ -19,6 +19,7 @@ class ResourceLedger {
     this.highWaterBytes = 0
     this.revision = 0
     this.availabilityRevision = 0
+    this.eligibilityRevision = 0
     this.clock = 0
     this.reclaimedBytes = 0
     this.dependentReclaimedBytes = 0
@@ -29,7 +30,9 @@ class ResourceLedger {
     // An unchanged memo -> work -> memo probe restores already reclaimable
     // capacity; it must not manufacture another producer retry epoch.
     this.memoClaims = new WeakMap()
-    this.reclamation = new ResourceReclamation(() => this.available())
+    // Completion releases waiters, but a no-op receipt does not change which
+    // payloads are eligible. Real refunds are accounted by their lease receipts.
+    this.reclamation = new ResourceReclamation(() => this.available(true))
   }
 
   size(bytes) {
@@ -38,8 +41,11 @@ class ResourceLedger {
   }
 
   subscribe(callback) { this.listeners.add(callback); return () => this.listeners.delete(callback) }
-  available() {
+  available(refundOnly = false) {
     ++this.revision; ++this.availabilityRevision
+    // A transaction may return only its own scratch credit. Eligibility and
+    // limit changes remain meaningful even without a net payload reduction.
+    if (!refundOnly) ++this.eligibilityRevision
     // Wake consumers after the whole cache/admission mutation. Synchronous
     // observers could otherwise allocate between eviction and reservation.
     if (this.notificationPending || !this.listeners.size) return
@@ -309,7 +315,7 @@ class ResourceLedger {
         if (disposable) ledger.disposableBytes += delta
         ledger.highWaterBytes = Math.max(ledger.highWaterBytes, ledger.bytes)
         ++ledger.revision
-        if (delta < 0 && !disposable) ledger.available()
+        if (delta < 0 && !disposable) ledger.available(true)
         return true
       },
       split(value, nextPhase = lease.phase, nextOwner = lease.owner) {
@@ -339,7 +345,7 @@ class ResourceLedger {
         ledger.account(owner, lease.phase, -bytes, -1)
         ledger.bytes -= bytes; lease.bytes = 0
         if (disposable) ledger.disposableBytes -= bytes
-        if (bytes && !disposable) ledger.available()
+        if (bytes && !disposable) ledger.available(true)
         else ++ledger.revision
         return true
       }

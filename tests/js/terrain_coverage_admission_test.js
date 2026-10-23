@@ -6,14 +6,15 @@ const installGeometry = require('./reference/geometry_payload')
 const costBatch = require('./reference/mesh_cost_batch')
 
 module.exports = async function verifyTerrainCoverage(Renderer, canvas) {
-  for (const unavailable of [null, 'matrix', 'image', 'upload', 'source', 'coverage', 'unsubmitted', 'pause']) {
+  for (const unavailable of [null, 'empty', 'matrix', 'image', 'upload', 'source', 'coverage', 'unsubmitted', 'pause']) {
     const ledger = new ResourceLedger(16384)
     const r = new Renderer(canvas, {resourceLedger:ledger, urlForTile:()=>'',
       textureDescriptor:{matrix_level_offset:unavailable==='matrix'?1:0},
       geometryCacheBytes:2048, partitionCacheBytes:2048,
       meshPartitionWorkspaceBytes:()=>0,
       createMeshPartitionPlanTask(id, rows, onRows) {
-        return costBatch(rows,onRows,({cells})=>cells.map(cell=>({key:cell.key,bytes:6})))
+        return costBatch(rows,onRows,({cells})=>cells.map((cell,index)=>
+          ({key:cell.key,bytes:unavailable==='empty'&&index===0?0:6})))
       }})
     const root={level:0,matrix:unavailable==='matrix'?1:0,row:0,column:0}, leaf=child(root,1,0,0)
     const old={resourceId:1,textureResourceId:4294967297,texture:{...root,matrix:0},vertexCount:3,
@@ -40,10 +41,19 @@ module.exports = async function verifyTerrainCoverage(Renderer, canvas) {
       assert(plan.preparedWorld&&plan.preparedWorld.result.cuts.size===1,
         'Actual terrain publication omitted its paid display successor')
       assert.strictEqual(ledger.stats().owners['display-cut'].resident,plan.attempt.worldCutBytes)
+      if(unavailable==='empty') {
+        const cut=plan.preparedWorld.result.cuts.get('mesh:2')
+        assert.strictEqual(plan.attempt.emptyCoverageCells,1)
+        assert.strictEqual(cut.rows.length,3,'A proven empty UV cell retained a display payload')
+        assert(cut.rows.every(draw=>plan.rows.get('mesh:2').prices.get(r.partitionCell(draw).key)>0),
+          'Pruning discarded a nonempty UV cell')
+        assert.strictEqual(plan.attempt.worldCutBytes,512+3*768+256)
+        assert(outputs.hasResidentCoverage(),'Pruning empty cells lost the complete coverage proof')
+      }
       if(unavailable==='source')++r.textures.generation
       if(unavailable==='pause')r.setPaused(true)
       const bytes=ledger.bytes
-      assert.strictEqual(outputs.hasResidentCoverage(),unavailable===null||unavailable==='matrix',
+      assert.strictEqual(outputs.hasResidentCoverage(),unavailable===null||unavailable==='matrix'||unavailable==='empty',
         'Resident coverage requires complete geometry, submitted display and live uploaded images: '+unavailable)
       assert.strictEqual(ledger.bytes,bytes,'Coverage proof allocated unpriced image payload')
       if(unavailable==='image') {

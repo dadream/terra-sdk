@@ -203,7 +203,7 @@ class MeshOutputPlan {
     this.releasePreparedWorld()
     const sourceDraws=terrainSourceDraws({draws:packet.draws.map(draw=>Object.assign({},draw,
       {geometryKey:this.geometryKey(draw)}))},r.options.textureDescriptor)
-    const handoverFootprint=this.draws(sourceDraws)
+    let handoverFootprint=this.draws(sourceDraws)
     if(packet.frame)for(const row of handoverFootprint) {
       let state
       for(let tile=row.texture;tile&&!state;tile=parentTextureTile(tile))state=this.states.get(key(tile))
@@ -364,6 +364,18 @@ class MeshOutputPlan {
         invariant(stopped || cursor === batch.length, 'Incomplete prepared UV batch')
       }
       current.state = 'priced'
+      // New meshes had no resident hull when their fixed footprint was made.
+      // Exact UV prices now prove which clipped cells contain no triangles.
+      // Empty cells need neither a display row nor publication ownership; keep
+      // unknown/unclipped/direct cells, whose coverage uses another proof.
+      const beforePruning = handoverFootprint.length
+      handoverFootprint = handoverFootprint.filter(draw => {
+        const priced = this.rows.get(draw.geometryKey)
+        return !draw.imageryClipCell || draw.imageryDirectClip || !priced ||
+          priced.prices.get(r.partitionCell(draw).key) !== 0
+      })
+      current.emptyCoverageCells = beforePruning - handoverFootprint.length
+      this.handoverFootprint = handoverFootprint
       if(packet.frame&&handoverFootprint.length) {
         // Price and prepare the mandatory display successor BEFORE native,
         // host and GPU materialization. Its transient work shares the same

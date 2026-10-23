@@ -33,6 +33,7 @@ class LocalTerrainExecution {
     this.preparation = new ImageryPreparation({abi, manifest, quotedCredit:true,
       holdSurface:surface=>holdNativeSurface(abi,surface),beforeWork:yieldWork,yieldWork})
     this.unregisterMeasurementReclaimer=frames.ledger.reclamation.register({
+      owner:'completed-measurement-inputs',
       revision:()=>measurementCacheRevision(this.preparation,this.measurementDelivery),
       reclaim:needed=>this.destroyed?0:this.reclaimMeasurementInputs(needed).released
     })

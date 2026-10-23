@@ -21,7 +21,7 @@ class NativeMeasurementProduction {
     if(!ledger||this.ledger===ledger)return
     invariant(!this.ledger,'Native measurement ledger cannot change while models are owned')
     this.ledger=ledger
-    this.unregister=ledger.reclamation.register({revision:()=>this.revision,reclaim:async needed=>{
+    this.unregister=ledger.reclamation.register({owner:'native-surface-models',revision:()=>this.revision,reclaim:async needed=>{
       const before=this.abi.imageryInputPayloadBytes()
       for(let round=0;round<128&&!this.closed;++round) {
         const value=this.trim(Math.max(0,needed-(before-this.abi.imageryInputPayloadBytes())))

@@ -15,6 +15,7 @@ class NativePayloadBudget {
     this.resident.mark('resident')
     this.unsubscribe = ledger.subscribe(() => this.queue.wake())
     this.unregister = provider && ledger.reclamation.register({
+      owner,
       revision: provider.revision,
       reclaim: needed => this.resident && this.actual ? provider.trim(needed) : 0,
       failed: provider.failed

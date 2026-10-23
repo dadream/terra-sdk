@@ -1,5 +1,6 @@
 const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
 const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
+const {capacityCheckpoint,capacityRefusalRevision}=require('../../sdk/js/resources/capacity_refusal')
 const {meshCutBytes} = require('../../sdk/js/resources/mesh_coordinates')
 const {createResourcePolicy} = require('../../sdk/js/resources/resource_policy')
 const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
@@ -2132,6 +2133,9 @@ class TerraGlobeRuntime {
 
   async advanceTerrain(recover = false) {
     const started = monotonicNow(), workRevision = this.terrainWorkRevision
+    const before = recover && this.meshCapacityBlocked &&
+      this.meshCapacityRevision === this.resourceLedger.availabilityRevision
+      ? capacityCheckpoint(this.resourceLedger) : null
     this.refreshing = true
     let continueModel = false, capacityFailure = false
     const viewRevision = this.cameraRevision
@@ -2194,6 +2198,11 @@ class TerraGlobeRuntime {
       }
     } finally {
       recordTiming(this.performanceStats.modelAdvance, monotonicNow() - started)
+      // Coarsening can allocate and return private height work without freeing
+      // any previously occupied payload. Consume that self-refund only when no
+      // real wake was already pending; topology/input continuations still run.
+      if (before && !capacityFailure && this.meshCapacityBlocked)
+        this.meshCapacityRevision = capacityRefusalRevision(this.resourceLedger, before)
       this.refreshing = false
       this.retryMeshCapacity()
       // A settled model parks while presentation is blocked. A new camera,

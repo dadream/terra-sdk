@@ -24,6 +24,7 @@ function check(ledger) {
 }
 
 async function main() {
+  await require('./reclamation_fairness_contract')()
   // Numerical work can be parked without another copy, then claimed before
   // reattaching payloads. Revoked handles and late reclaim callbacks cannot
   // release the new owner; the independent ownership oracle checks each step.
@@ -176,7 +177,7 @@ async function main() {
   const live = ledger.reserve('native', 5)
   let complete, wakes = 0
   const unlisten = ledger.subscribe(() => ++wakes)
-  const unregister = ledger.reclamation.register({revision: () => 0, reclaim: async () => {
+  const unregister = ledger.reclamation.register({owner:'fixture-native',revision: () => 0, reclaim: async () => {
     await new Promise(resolve => { complete = resolve })
     live.release()
     return 5
@@ -195,8 +196,12 @@ async function main() {
   await request
   assert.strictEqual(check(ledger).reclamation.pending, false)
   assert.strictEqual(check(ledger).reclamation.reclaimedBytes, 5)
+  assert.deepStrictEqual(check(ledger).reclamation.providers,[{owner:'fixture-native',attempts:1,
+    failures:0,reclaimedBytes:5,emptyReceipts:0,lastRequestedBytes:5,lastReleasedBytes:5}])
   assert.strictEqual(pending.reclamation.pending, true, 'An earlier reclamation snapshot changed')
+  assert.strictEqual(pending.reclamation.providers[0].attempts,0,'A provider snapshot changed after its receipt')
   unlisten(); unregister()
+  assert.deepStrictEqual(check(ledger).reclamation.providers,[])
 
   // Query cost depends on the small set of owners, not the number of tiles or
   // allocations. Include changes between reads, so revision-only memoization

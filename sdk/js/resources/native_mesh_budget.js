@@ -11,6 +11,7 @@ class NativeMeshBudget {
     this.actual = bytes
     this.credit = null
     this.unregister = provider && ledger.reclamation.register({
+      owner: 'mesh-native',
       revision: provider.revision,
       reclaim: needed => this.resident && this.actual ? provider.trim(needed) : 0,
       failed: provider.failed

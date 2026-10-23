@@ -29,6 +29,16 @@ code-change commit. SDK release changes also require
 `verify_sdk_release.sh`; DevTools/Android/iOS acceptance is the repository
 owner's final manual step and does not block automated engineering progress.
 
+## Milestone Verification Cadence
+
+User instruction recorded on 2026-10-23: prioritize completing a coherent
+implementation milestone. During development, use focused checks tied to the
+changed behavior; do not repeatedly run the full gates or redeploy the local
+manual service after each small change. Run the applicable full gates, commit,
+and update the local service together at the milestone acceptance point. Keep
+the current manual service running during implementation. This cadence changes
+when completion gates run, not their acceptance requirements.
+
 ## Coding Rules
 
 All C++ targets require at least C++14 with compiler extensions disabled.

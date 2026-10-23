@@ -7,8 +7,9 @@ const {produceMeshCandidate}=require('../../adapters/wasm/mesh_candidate_product
 // disposer can release a predecessor which the private quote was borrowing.
 // Refunding the quote itself, or an already disposable memo, is different.
 module.exports=async()=>{
-  for(const execution of ['candidate','direct'])for(const kind of ['temporary','predecessor','memo']) {
+  for(const execution of ['candidate','direct'])for(const kind of ['temporary','predecessor','memo','no-op']) {
     const ledger=new ResourceLedger(1000),frames=new MeshFrames(ledger)
+    const unregister=kind==='no-op'&&ledger.reclamation.register({revision:()=>0,reclaim:async()=>0})
     const display=ledger.reserve('presented-owner',380)
     let previous
     previous=kind==='memo'?ledger.reserveDisposable('optional',100,()=>previous.release()):
@@ -51,7 +52,7 @@ module.exports=async()=>{
           kind==='predecessor'?'Last-disposer refund was lost':'Private or memo refund manufactured a retry')
         return true
       })
-    } finally {previous.release();display.release();frames.clear()}
+    } finally {if(unregister)unregister();previous.release();display.release();frames.clear()}
     assert.strictEqual(ledger.bytes,0)
     assert.strictEqual(ledger.disposableBytes,0)
   }

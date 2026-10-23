@@ -85,6 +85,7 @@ async function main() {
     await require('./terrain_empty_receipt_contract')(wasmBytes)
     await require('./terrain_world_admission_contract')(wasmBytes)
     await require('./native_imagery_recovery_contract')(wasmBytes)
+    await require('./ordered_handoff_contract')(wasmBytes)
     await require('./completed_measurement_cache_contract')(wasmBytes)
     await client.loadManifest(manifest)
     oracle.loadManifest(manifest)
