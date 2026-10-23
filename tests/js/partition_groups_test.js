@@ -56,6 +56,36 @@ function fixture(limit) {
 }
 
 async function main() {
+  // A global display dependency can outlive many GPU receipts. Each queued
+  // image group must wait without rescanning the same terrain on every wake.
+  {
+    const f=fixture(65536),r=f.r,draws=f.add(1,'waiting',1)
+    const tile=draws[0].texture,children=new Map([[key(tile),tile]])
+    let state='waiting',lookups=0,reservations=0
+    r.mode='texture';r.current={};r.renderDraws=draws
+    r.textures.desired=children;r.textures.failed=new Set()
+    r.worldDisplay={targetState:()=>state}
+    const has=r.geometry.entries.has.bind(r.geometry.entries)
+    r.geometry.entries.has=id=>{++lookups;return has(id)}
+    const reserve=()=>{++reservations;return false}
+    try {
+      for(let i=0;i<128;++i)
+        assert.strictEqual(f.groups.prepareImagery(children,reserve),state)
+      assert.strictEqual(lookups,0,'Unprepared world demand repeatedly scanned terrain inputs')
+      assert.strictEqual(reservations,0,'Unprepared world demand started image admission')
+      state='blocked'
+      assert.strictEqual(f.groups.prepareImagery(children,reserve),'blocked')
+      assert.strictEqual(lookups,1)
+      r.geometry.delete(1)
+      assert.strictEqual(f.groups.prepareImagery(children,reserve),'waiting',
+        'World capacity pressure misclassified a missing geometry dependency')
+      state='ready'
+      assert.strictEqual(f.groups.prepareImagery(children,reserve),'waiting')
+      assert.strictEqual(lookups,3,'World readiness bypassed the group geometry dependency')
+      assert.strictEqual(f.groups.pricing.footprintSelections,0)
+      assert.strictEqual(reservations,0)
+    } finally {f.close()}
+  }
   // Independent image groups share a mesh's atomic UV footprint. A missing
   // image must delay its own publication, not geometry production or a ready
   // neighbour. Keep the complete output reservation and cleanup contract.

@@ -161,18 +161,21 @@ class PartitionGroups {
     }
     if (this.refused.get(name) === this.admissionKey()) return 'blocked'
     if (!r.current || r.meshOutputPlan || r.partitionActive || r.partitionUploads.length) return 'waiting'
+    // Images cannot outrun their complete target-display metadata. The world
+    // topology is funded before promising image/UV continuation to the group.
+    // Check this common dependency before scanning every terrain input for
+    // each queued group. GPU receipts may wake admission while it still waits.
+    const state=r.mode==='texture'&&r.worldDisplay?r.worldDisplay.targetState():'ready'
+    if(state==='waiting')return state
     // The last submitted terrain may still contain independent old groups.
     // Only this image group's immutable inputs must exist; waiting for the
     // whole new surface can wait on the very images/UVs being admitted here.
     // Missing inputs are a data dependency, not a failed capacity quote. Wait
     // without starting/refunding metadata; GPU commits already wake admission.
     if (!this.inputsReady(children)) return 'waiting'
-    // Images cannot outrun their complete target-display metadata. The world
-    // topology is funded before promising image/UV continuation to the group.
-    if(r.mode==='texture'&&r.worldDisplay) {
-      const state=r.worldDisplay.targetState()
-      if(state!=='ready')return state
-    }
+    // A missing geometry producer is still a dependency even if world
+    // metadata also lacks capacity. Preserve that priority over coarsening.
+    if(state!=='ready')return state
     const group = this.current = {rows: new Map(), required: new Set(), pending: new Map(), images: [],
       releases: [], generation: r.partitionGeneration, demand: false, task: null, probeStamp: this.admissionKey(),
       future: new Map(children), futureName: name, source: store.generation, reserve,
