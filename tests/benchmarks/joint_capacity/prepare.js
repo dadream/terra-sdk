@@ -83,10 +83,11 @@ function prepare(options) {
   for (const [name, file] of Object.entries({terrain:'tests/web_sdk/navigation_terrain.js',
     probe:'tests/benchmarks/vertical_scale_probe.js', quality:'tests/benchmarks/vertical_scale.js',
     presentation:'tests/web_sdk/canvas_presentation.js', residency:'tests/web_sdk/native_residency.js',
+    readback:'tests/web_sdk/readback.js', reclamation:'tests/benchmarks/joint_capacity/reclamation.js',
     ownership:'tests/benchmarks/joint_capacity/ownership.js', experiment:'tests/benchmarks/joint_capacity/browser.js'}))
     assets[name + '.js'] = fs.readFileSync(path.join(root, file))
   assets['index.html'] = Buffer.from('<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body><pre id="report" hidden></pre>' +
-    ['sdk','terrain','probe','quality','presentation','residency','ownership','experiment'].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
+    ['sdk','terrain','probe','quality','presentation','residency','readback','reclamation','ownership','experiment'].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
   const site = path.join(output, 'site'); fs.mkdirSync(site, {recursive:true})
   for (const [name, bytes] of Object.entries(assets)) fs.writeFileSync(path.join(site, name), bytes)
   fs.writeFileSync(path.join(output, 'inputs.json'), JSON.stringify({options,

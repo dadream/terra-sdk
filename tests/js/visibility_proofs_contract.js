@@ -60,13 +60,20 @@ module.exports = function () {
   assert(check() && holds===0 && renders>0 && wakes>0,'A finished proof failed to release its mesh or wake presentation')
   assert(coversVisibility(required,empty,new Set(),()=>check() === true))
   const noop=()=>{}
+  const enabled=new Set()
   const observer=Object.assign(Object.create(TerrainVisibility.prototype), {
-    renderer:r,gl:{colorMask:noop,depthMask:noop,enable:noop,disable:noop,useProgram:noop},
+    renderer:r,gl:{CULL_FACE:'cull',colorMask:noop,depthMask:noop,
+      isEnabled:value=>enabled.has(value),enable:value=>enabled.add(value),disable:value=>enabled.delete(value),useProgram:noop},
     owner:r.current,version:r.cameraVersion,width:r.canvas.width,height:r.canvas.height,
     proofs:p,scope:required,pending:[],draws:[draw],index:1,hiddenKeys:new Set(),
     hiddenIds:new Set(),publishedIds:new Set(),reset(){throw Error('Completed offscreen proof restarted the actual observer')}
   })
   observer.observe({current:r.current},false,[])
+  assert(!enabled.has('cull'),'Background visibility observation enabled face culling for the next sky draw')
+  enabled.add('cull')
+  observer.observe({current:r.current},false,[])
+  assert(enabled.has('cull'),'Visibility observation disabled terrain face culling')
+  enabled.delete('cull')
   assert(observer.done && !observer.invalidated)
   assert.strictEqual(observer.scope.size,0,'Completed sweep retained its obsolete coverage dependency')
   const known=p.results

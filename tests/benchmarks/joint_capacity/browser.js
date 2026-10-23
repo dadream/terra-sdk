@@ -106,6 +106,29 @@ async function main() {
         sameSets:JSON.stringify(beforeSets) === JSON.stringify(afterObservation.sets),
         quality:quality(afterObservation),
         note:'Native mesh cache only; no claim that all remaining shared allocations are required or that pixels were compared'}
+      if (options.reclaimIdle) {
+        const capture = async () => {
+          let result
+          await window.TerraReadback(runtime.renderer, {accept:() => {
+            const width = canvas.width, height = canvas.height, bytes = new Uint8Array(width * height * 4)
+            gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes)
+            let hash = 0x811c9dc5
+            const colors = new Set()
+            for (let i = 0; i < bytes.length; ++i) {hash ^= bytes[i]; hash = Math.imul(hash, 0x01000193)}
+            for (let i = 0; i < bytes.length; i += 212) colors.add(bytes.subarray(i, i + 3).join(','))
+            result = {bytes, summary:{width, height, fnv1a32:hash >>> 0, sampledColorCount:colors.size}}
+            return true
+          }})
+          return result
+        }
+        report.idleReclamation = await window.TerraJointReclamation.run({runtime,
+          snapshot:() => ownership.read(runtime), analyze:ownership.analyze,
+          observation:read, quality, capture, waitIdle:async () => {
+            const started = performance.now()
+            while (!terminal(quality(read())) && performance.now() - started < 2000) await sleep(20)
+            return performance.now() - started
+          }, publish:value => {report.idleReclamation = value}})
+      }
     }
     report.status = 'collected'
   } finally {

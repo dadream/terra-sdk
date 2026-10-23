@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--terrain-mesh-bytes", type=int, default=33554432)
     parser.add_argument("--pose-count", type=int, default=10)
     parser.add_argument("--observation-seconds", type=int, default=30)
+    parser.add_argument("--reclaim-idle", action="store_true", help="After primary samples, audit actual idle refunds and unchanged pixels")
     parser.add_argument("--port", type=int, default=18767)
     args = parser.parse_args()
     output = args.output.absolute()
@@ -30,7 +31,7 @@ def main():
         check.bind(("127.0.0.1", args.port))
     options = {key: str(getattr(args, key).absolute()) for key in ("reference", "wasm", "tile", "output")}
     options.update(managedBytes=args.managed_bytes, terrainMeshBytes=args.terrain_mesh_bytes,
-                   poseCount=args.pose_count, observationSeconds=args.observation_seconds)
+                   poseCount=args.pose_count, observationSeconds=args.observation_seconds, reclaimIdle=args.reclaim_idle)
     subprocess.run(["node", str(root / "tests/benchmarks/joint_capacity/prepare.js"), json.dumps(options)], check=True)
     inputs = json.loads((output / "inputs.json").read_text())
     server = client = None

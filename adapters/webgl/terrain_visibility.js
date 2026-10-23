@@ -185,6 +185,10 @@ class TerrainVisibility {
     // a later cache eviction would make an already-proved old loss uncertain
     // again, despite no further change to the submitted surface.
     this.scope = coverage
+    // Resource-clock observations can run after the terrain pass has disabled
+    // culling. Restore the caller's state, including early query/ready exits;
+    // enabling it unconditionally clips the next counter-clockwise sky draw.
+    const cullingEnabled = gl.isEnabled(gl.CULL_FACE)
     try {
       // observe() runs only after the preceding shared GPU submission completed.
       // Query availability is still explicit; a delayed/failed query is unknown.
@@ -266,7 +270,8 @@ class TerrainVisibility {
     } finally {
       gl.colorMask(true, true, true, true); gl.depthMask(true)
       if (masked) { gl.enable(gl.DEPTH_TEST); gl.stencilMask(255) }
-      gl.enable(gl.CULL_FACE)
+      if (cullingEnabled) gl.enable(gl.CULL_FACE)
+      else gl.disable(gl.CULL_FACE)
       if (stencilEnabled) gl.enable(gl.STENCIL_TEST)
       else gl.disable(gl.STENCIL_TEST)
       gl.useProgram(r.program)

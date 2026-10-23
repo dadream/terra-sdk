@@ -53,4 +53,36 @@ assert(!writes[0].includes('ownership'))
 clock = 100; observer.save(); assert.strictEqual(writes.length, 1)
 clock = 1000; observer.save(); assert.strictEqual(writes.length, 2)
 observer.save(true); assert(writes[2].length > 2000000)
+
+const {validate:validateRefund, comparePixels} = require('./joint_capacity/reclamation')
+const ready = {current:true, covered:true, terrainMet:true, imageryMet:true, busy:[], reasons:[], terminal:'ready'}
+const refund = {sameFrame:true, sameSets:true, samePixels:true,
+  controlComparison:{changedBytes:0, changedPixels:0, maximumDifference:0},
+  beforeQuality:ready, afterQuality:ready,
+  beforePixels:{width:960, height:640, fnv1a32:123, sampledColorCount:4},
+  afterPixels:{width:960, height:640, fnv1a32:123, sampledColorCount:4},
+  stages:[{owner:'imagery-input-native', ownerBeforeBytes:100, ownerAfterBytes:30, releasedBytes:70},
+    {owner:'synchronous-closure', requestedBytes:50, releasedBytes:50}]}
+validateRefund(refund)
+for (const mutate of [
+  value => {value.sameFrame = false}, value => {value.sameSets = false},
+  value => {value.samePixels = false}, value => {++value.afterPixels.fnv1a32},
+  value => {value.controlComparison.changedBytes = 1},
+  value => {value.beforePixels.sampledColorCount = 1},
+  value => {value.afterQuality.busy = ['imagery']},
+  value => {value.afterQuality.terrainMet = false},
+  value => {value.afterQuality.reasons = ['terrain-budget']},
+  value => {value.stages[0].ownerAfterBytes = 31},
+  value => {value.stages[1].releasedBytes = 49}
+]) {
+  const changed = structuredClone(refund); mutate(changed)
+  assert.throws(() => validateRefund(changed))
+}
+const sourceLimited = structuredClone(refund)
+for (const key of ['beforeQuality','afterQuality'])
+  sourceLimited[key] = {...ready, terminal:'data-limited', reasons:['source-level']}
+validateRefund(sourceLimited)
+assert.deepStrictEqual(comparePixels({bytes:Uint8Array.from([10,20,30,255,1,2,3,255])},
+  {bytes:Uint8Array.from([10,40,30,255,2,2,3,255])}),
+  {changedBytes:2, changedPixels:2, maximumDifference:20})
 console.log('Joint capacity ownership contracts passed')

@@ -72,7 +72,7 @@ window.verifyTerrainVisibility = async function (sdk) {
       // The first visible occluder is already present. Adding the last mesh
       // must not cancel the first query batch or discard its hidden result.
       observer.observe({current:r.current},true,(i ? draws : draws.slice(0,-1)).map(draw=>[draw,false]))
-      check(gl.isEnabled(gl.STENCIL_TEST) && gl.getParameter(gl.DEPTH_WRITEMASK) &&
+      check(gl.isEnabled(gl.STENCIL_TEST) && !gl.isEnabled(gl.CULL_FACE) && gl.getParameter(gl.DEPTH_WRITEMASK) &&
         gl.getParameter(gl.COLOR_WRITEMASK).every(Boolean),'Visibility changed draw state')
       check(live.size<=8,'Visibility query queue exceeded one bounded batch')
       if(observer.snapshot() && earlyIndex===undefined) {

@@ -67,3 +67,28 @@ Run the small ownership negative contracts with:
 ```bash
 node tests/benchmarks/joint_capacity_test.js
 ```
+
+Add `--reclaim-idle` to audit the remaining Native imagery inputs/references,
+decoded records, heights and mesh cache, followed by the synchronous eviction
+closure. This happens only after all requested primary samples have settled.
+It keeps the runtime active, the current cut and all declared ownership rules;
+it does not pause the viewer or delete protected renderer resources.
+
+The audit records actual per-owner receipts, two bounded passes, unchanged
+frame/set identity, and real framebuffer bytes. A submitted readback frame
+can still have its GPU/frame-clock receipt pending: allow up to two seconds
+for that specific work to complete before requiring idle again. This does not
+extend primary convergence deadlines. Two submissions before reclamation
+check that the control image itself is stable. Native and synchronous stages
+also record pixel differences; the final image must match byte for byte.
+
+`fixedPoint` describes the two refund passes, not a mathematical minimum.
+Readback can recreate the disposable `display-commands` cache between passes,
+so a nonzero second synchronous refund need not indicate a leak. The full
+snapshots keep that allocation visible. Actual retained bytes demonstrate a
+sufficient residency for that settled cut under the current policy, including
+navigation progress reserves. They do not prove the minimum capacity, the
+capacity needed by other views, or the extra space required by a transition.
+
+Any pixel/control/receipt failure remains a failed diagnostic with the partial
+audit in `report.json`; it cannot be treated as a successful capacity proof.
