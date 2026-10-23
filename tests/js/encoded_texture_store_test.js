@@ -69,6 +69,20 @@ async function main() {
     require('./imagery_share_pressure_contract')(makeStore)
     require('./imagery_demand_reservation_contract')(makeStore)
     require('./imagery_capacity_before_mapping_contract')(makeStore, gpu)
+    // A larger SDK preference does not allocate that pool or override an
+    // application's smaller imagery ceiling, even with ample shared credit.
+    const explicitLimit = 2 * 65536 + 8 * gpu
+    const explicitCeiling = makeStore({maximumBytes: 96 * 1024 * 1024,
+      maximumShareBytes: explicitLimit, sharedMaximumBytes: 512 * 1024 * 1024,
+      maximumEntries: 100})
+    assert.strictEqual(explicitCeiling.resourceShare.bytes, explicitLimit)
+    assert.strictEqual(explicitCeiling.cache.maximumBytes, explicitLimit)
+    assert.strictEqual(explicitCeiling.renderer.resourceLedger.bytes, 0,
+      'A preferred imagery quota eagerly allocated resident images')
+    assert.strictEqual(explicitCeiling.resourceShare.grow(gpu), false,
+      'The larger shared envelope bypassed the explicit imagery ceiling')
+    explicitCeiling.destroy()
+
     // Growth is a funded response to a complete, capacity-limited plan. It
     // must not repeatedly grow from a stale plan or while a terrain group owns
     // preparation, and a smaller application ceiling still wins.

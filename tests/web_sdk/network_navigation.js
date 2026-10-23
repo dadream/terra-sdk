@@ -123,6 +123,12 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
       url:'https://network-fixture.invalid/'+id+'/{z}/{x}/{y}.png',texture:{maximum_level:17}})
     viewer.imagery.setSource(source('network-a'))
     for(const name of window.TerraNavigationScenarios.names) {
+      // Exercise funded growth explicitly, rather than requiring the SDK's
+      // calibrated default to be too small. This private fixture changes only
+      // the preferred share; the real global ledger and all receipts remain.
+      const preferredImageryBytes = name === 'oblique' ? 48 * 1024 * 1024 :
+        runtime.resourcePolicy.textureCacheBytes
+      runtime.renderer.textures.setPreferredBytes(preferredImageryBytes)
       let result
       const presentedPhases = []
       try { result=await window.TerraNavigationScenarios.run(viewer,name,{durationMs:3000,
@@ -135,6 +141,8 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
         result=error.report
       }
       result.networkOutcome=outcome(result)
+      result.imageryCapacityProfile={sdkPreferredBytes:runtime.resourcePolicy.textureCacheBytes,
+        scenarioPreferredBytes:preferredImageryBytes,explicitPressure:name==='oblique'}
       result.canvasPresentation={schema:'terra.canvas-presentation.v1',phases:presentedPhases}
       result.comparison.environment=faults ? 'offline keyed faults; streamed synthetic PNG' :
         'offline keyed terrain; streamed synthetic PNG without injected faults'
@@ -149,7 +157,7 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
         JSON.stringify({outcome:result.networkOutcome,durationMs:result.settlement.durationMs,
           error:result.settlement.final.quality.resolvedMaxPixelError}))
       // Preserve capacity-limited classification for failure evidence, but it
-      // no longer satisfies the default-budget imagery precision regression.
+      // no longer satisfies the selected profile's imagery precision regression.
       check('network_'+name+'_imagery_target',result.networkOutcome==='target-met',
         JSON.stringify({error:result.settlement.final.quality.resolvedMaxPixelError,
           share:result.settlement.final.textures.resourceShare}))
@@ -175,7 +183,8 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
           gate.resumptions>before.resumptions&&gate.reason===null&&
           gate.planningWaits>before.planningWaits,JSON.stringify({before,final:gate}))
         const share = result.settlement.final.textures.resourceShare
-        check('network_oblique_plans_before_images',share && share.grantsBeforeImagesReady > 0,
+        check('network_oblique_plans_before_images',share && share.preferredBytes===preferredImageryBytes &&
+          share.grantsBeforeImagesReady > 0,
           JSON.stringify(share))
       }
     }

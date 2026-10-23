@@ -8,6 +8,16 @@ Manifest reset and Worker recovery retain that instance policy. Defaults are
 oblique route. The demo uses these public defaults. Explicit terrain limits do
 not bypass the shared ledger or guarantee joint GPU capacity.
 
+The preferred imagery quota is now 96 MiB for every initial viewport. The
+canonical oblique route needs over 70 MiB of resident images; starting small
+viewports at 48 MiB caused repeated grant/replan rounds. Quotas are not upfront
+allocations, explicit imagery ceilings still apply, and the shared ledger owns
+each actual allocation. The offline joint benchmark also compares presented
+physical image identities with the Native reference: a terminal quality flag
+and maximum pixel error alone did not detect coarse regions in the old result.
+This capacity calibration does not complete rapid-motion latency or prove a
+minimum budget for every device, viewport or scene.
+
 Installed display cuts prepare their UV geometry independently of bitmap
 availability. Complete mesh footprints and each publication group's own images
 remain required before display; future images still share output admission.

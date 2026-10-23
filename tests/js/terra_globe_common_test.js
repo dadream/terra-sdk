@@ -273,7 +273,7 @@ async function main() {
     (2.5 / 600 * 2 * Math.tan(Math.PI / 6))) < 1e-12)
   assert(!Object.prototype.hasOwnProperty.call(coarseBudget, 'maximumTextureEntries'),
     'Viewport imposed a source-independent image count')
-  assert.strictEqual(coarseBudget.textureCacheBytes, 48 * 1024 * 1024)
+  assert.strictEqual(coarseBudget.textureCacheBytes, 96 * 1024 * 1024)
   assert.strictEqual(coarseBudget.maximumResourceBytes, 512 * 1024 * 1024)
   assert.strictEqual(coarseBudget.geometryCacheBytes, 64 * 1024 * 1024)
 

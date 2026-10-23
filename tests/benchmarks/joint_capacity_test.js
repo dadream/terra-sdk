@@ -86,3 +86,36 @@ assert.deepStrictEqual(comparePixels({bytes:Uint8Array.from([10,20,30,255,1,2,3,
   {bytes:Uint8Array.from([10,40,30,255,2,2,3,255])}),
   {changedBytes:2, changedPixels:2, maximumDifference:20})
 console.log('Joint capacity ownership contracts passed')
+
+// Maximum error and source-level limitation can agree while a whole distant
+// region remains coarser than the oracle. Require identities, not just counts
+// or the renderer's terminal quality flag, and keep discovery/frozen geometry
+// differences visible instead of silently treating them as the same input.
+const {compare:compareReference, physicalKey} = require('./joint_capacity/compare_reference')
+const source = {id:'fixture', kind:'global-geodetic', matrix_level_offset:1,
+  minimum_level:0, maximum_level:2, level_zero_columns:2, level_zero_rows:1}
+const sourceSchema = {...source}; delete sourceSchema.id
+const reference = {case:'case', imageryProfile:{source}, cores:{sdk:{
+  discoveryRows:[{id:'pose', visibleKeys:['mesh']}],
+  rows:[{id:'pose', visibleKeys:['mesh','frozen-addition'], imagery:{status:'ready',
+    maximumPixelError:2.23, physicalKeys:['fixture/3/0/0','fixture/3/0/1']}}]}}}
+const report = {schema:'terra.joint-capacity.v1', case:'case', fullRouteCompleted:true,
+  steps:[{id:'pose', settled:true, withinOriginalDeadline:true, final:{
+    configuration:{imageryId:'fixture', source:sourceSchema}, metrics:{imageryError:2.23},
+    sets:{terrain:['mesh'], presentedImages:['2/3/0/1','2/3/0/0']}}}]}
+const matching = compareReference(reference, report)
+assert(matching.allTerrainSetsMatch && matching.allPresentedImageSetsMatch)
+assert(!matching.steps[0].frozenTerrain.matches)
+const coarse = structuredClone(report)
+coarse.steps[0].final.sets.presentedImages = ['1/2/0/0']
+assert.strictEqual(compareReference(reference, coarse).allPresentedImageSetsMatch, false,
+  'Equal maximum error hid a coarser physical image set')
+const wrongTile = structuredClone(report)
+wrongTile.steps[0].final.sets.presentedImages[0] = '2/3/0/2'
+assert.strictEqual(compareReference(reference, wrongTile).allPresentedImageSetsMatch, false,
+  'Equal image counts hid different physical identities')
+const wrongSource = structuredClone(report); wrongSource.steps[0].final.configuration.imageryId = 'other'
+assert.throws(() => compareReference(reference, wrongSource), /Different imagery/)
+for (const key of ['2/2/0/0','2/3/4/0','2/3/0/8','2/3/0/-1','2/3/0/00'])
+  assert.throws(() => physicalKey(key, source), /identity/)
+console.log('Joint capacity reference identity and coarse-image negative contracts passed')

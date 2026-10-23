@@ -464,9 +464,12 @@ function deriveFrameBudget(viewport, capabilities, quality) {
     // against the shared limit, not refunded before a presentation receipt.
     geometryCacheBytes: 2 * defaultTerrainMeshBytes,
     partitionCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
-    // The image adapter derives resident count from source pixel size and
-    // its actual CPU/GPU ownership. Initial viewport area chooses the byte pool.
-    textureCacheBytes: area > 700000 ? 96 * 1024 * 1024 : 48 * 1024 * 1024
+    // The measured oblique route needs about 70 MiB of resident images even
+    // at 960x640. Starting at 48 MiB serializes repeated grant/replan rounds.
+    // Use the calibrated preferred quota for every viewport; it is not an
+    // allocation. Source-size accounting, explicit imagery ceilings and the
+    // shared ledger still admit every actual producer and handoff.
+    textureCacheBytes: 96 * 1024 * 1024
   }
 }
 

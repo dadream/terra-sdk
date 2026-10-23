@@ -75,6 +75,12 @@ def main():
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         if receipt["exitCode"] != 0 or report["status"] != "collected":
             raise RuntimeError("Capacity diagnostic failed")
+        comparison_path = output / "reference-comparison.json"
+        subprocess.run(["node", str(root / "tests/benchmarks/joint_capacity/compare_reference.js"),
+                        str(args.reference.absolute()), str(output / "report.json"), str(comparison_path)], check=True)
+        comparison = json.loads(comparison_path.read_text())
+        receipt["terrainReferenceMatches"] = comparison["allTerrainSetsMatch"]
+        receipt["imageryReferenceMatches"] = comparison["allPresentedImageSetsMatch"]
         receipt["collected"] = True
         receipt["withinOriginalDeadline"] = report["withinOriginalDeadline"]
         receipt["fullRouteCompleted"] = report["fullRouteCompleted"]
