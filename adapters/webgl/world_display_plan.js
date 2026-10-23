@@ -9,6 +9,7 @@ const {PartitionPublication} = require('./partition_publication')
 const {imageryDrawWork} = require('./imagery_draws')
 const {terrainSourceDraws,completeWorldInputs,captureWorldView} = require('./world_display_inputs')
 const {coarseningCutRows} = require('./world_coarsening_cut')
+const {WorldDemandIndex} = require('./world_demand_index')
 const {monotonicNow}=require('../../sdk/js/diagnostics/timing')
 
 const tileCopy=t=>t&&({level:t.level,matrix:t.matrix,row:t.row,column:t.column})
@@ -29,6 +30,7 @@ function sameInputs(a,b) {
   return a===b||a.length===b.length&&a.every((d,i)=>sourceKey(d)===sourceKey(b[i])&&
     key(d.texture)===key(b[i].texture)&&!!d.imageryCapacityCoarsened===!!b[i].imageryCapacityCoarsened)
 }
+const inputKey=d=>sourceKey(d)+':'+key(d.texture)+':'+Number(!!d.imageryCapacityCoarsened)
 function copyRow(d) {
   const row={}
   for(const name of ['geometryKey','resourceId','textureResourceId','workerGeneration','flags',
@@ -89,26 +91,33 @@ class WorldDisplayPlan {
     }).sort()
     return 'pressure:'+roots.join('|')+':'+targets.join('|')
   }
-  demandSignature(record) {
+  demandSignature(record, goalRevision = record&&record.goalRevision||0) {
     const r=this.renderer
     const plan=this.meshPlanFor(record)
     const quality=r.current&&r.current.imageryPlan&&r.current.imageryPlan.quality||{}
     return [r.plannedCameraVersion,r.plannedCameraVersion===r.cameraVersion,
       r.partitionGeneration,r.mode,
       !!quality.coarsening,!!quality.planningComplete,r.options.imageryPixelError||1.25,
-      this.pressureStamp||0,record&&record.goalRevision||0,
+      this.pressureStamp||0,goalRevision,
       plan?plan.planId:0,
       r.presentationBridges.map(key).join('|')].join(':')
   }
   signature(record) {
     return this.demandSignature(record)+':'+this.renderer.presentation.settledCoarseningRevision
   }
-  demandPrepared(record) {
+  demandPrepared(record, members) {
     // A completed fade can compact an already complete UV layout. Until that
     // successor is ready, the finer paid footprint still funds the same image
     // demand. Camera, source, goals, pressure and mesh handoff keep their proof.
-    return Boolean(record&&record.aliases.has(this.renderer.renderDraws)&&this.valid(record)&&record.publication&&
-      record.demandStamp===this.demandSignature(record))
+    if(!record||!record.aliases.has(this.renderer.renderDraws)||!this.valid(record)||!record.publication)return false
+    if(record.demandStamp===this.demandSignature(record))return true
+    // A different region's refinement cannot revoke an unchanged image group's
+    // paid complete mesh footprint. Camera/source/pressure/handoff changes do
+    // revoke it. Keep row order within a mesh; independent meshes may reorder.
+    if(!members||record.demandContext!==this.demandSignature(record,0))return false
+    const index=record.demandIndex
+    return Boolean(index&&index.complete&&index.revision===record.goalRevision&&
+      Array.from(members).every(id=>!index.badMeshes.has(id)&&record.cuts.has(id)))
   }
   request(draws) {
     if(!draws||!draws.length)return null
@@ -181,11 +190,12 @@ class WorldDisplayPlan {
     const sources=new Set()
     for(const draws of used)for(const draw of draws)sources.add(draw.geometryKey)
     for(const [id,entry]of this.entries)if(!r.geometryPinnedKeys.has(id)||!sources.has(id))this.releaseEntry(id,entry)
-    // Equivalent goals need no new installation, but a waiter parked before
-    // collection still needs the receipt that this resource turn checked them.
+    // Collection can restore the complete receipt or enable a scoped index.
+    // Wake a waiter parked before these goals reached the resource clock.
     if(checkedGoals&&r.textures.preparationWaiting&&r.textures.preparationWaiting.size) {
       const record=this.records.find(value=>value.aliases.has(r.renderDraws))
-      if(this.demandPrepared(record))r.partitionGroups.wakeImagery()
+      if(this.demandPrepared(record)||record&&record.publication&&this.valid(record)&&
+          record.demandContext===this.demandSignature(record,0))r.partitionGroups.wakeImagery()
     }
   }
   valid(record) {
@@ -200,6 +210,7 @@ class WorldDisplayPlan {
     if(!credit){record.refusedAt=r.resourceLedger.availabilityRevision+':'+stamp;++this.stats.refused;return false}
     const job={record,draws:record.draws,sourceDraws:record.sourceDraws,
       credit,used:1024,releases:[],stamp,demandStamp:this.demandSignature(record),
+      demandContext:this.demandSignature(record,0),
       camera:r.cameraVersion,source:r.textures.generation,
       meshPlan:this.meshPlanFor(record)}
     const account=bytes=>{
@@ -231,6 +242,14 @@ class WorldDisplayPlan {
   }
   *buildCuts(job,rows,presentation,handover,account) {
     const r=this.renderer,sources=new Map(),incoming=new Map(),priors=new Map(),reused=new Map()
+    const goals=new Map()
+    for(const draw of job.draws||[]) {
+      yield
+      const value=inputKey(draw)
+      account(128+value.length*2)
+      if(!goals.has(draw.geometryKey))goals.set(draw.geometryKey,[])
+      goals.get(draw.geometryKey).push(value)
+    }
     for(const draw of job.sourceDraws) {
       yield
       if(draw.flags&1)continue
@@ -299,7 +318,7 @@ class WorldDisplayPlan {
         yield;account(64);ancestors.add(key(t))
       }
       cuts.set(id,this.ownCut(job,id,items,sources.get(id),
-        items.filter(d=>ancestors.has(key(d.imageryTarget||d.texture))),handover,account,reused.get(id)))
+        items.filter(d=>ancestors.has(key(d.imageryTarget||d.texture))),handover,account,reused.get(id),goals.get(id)))
     }
     if(coarsePublication)for(const [id,items]of coarsePublication.meshes) {
       yield
@@ -307,20 +326,21 @@ class WorldDisplayPlan {
     }
     return {cuts,coarseCuts,publication,coarsePublication,handover,rows:stored}
   }
-  ownCut(job,id,rows,sources,coarsening,handover,account,reused) {
+  ownCut(job,id,rows,sources,coarsening,handover,account,reused,goals) {
     // A reused numerical payload has one physical owner. New publications pay
     // their own lists/groups and borrow the original payload directly, avoiding
     // an accumulating chain of previous publications.
     const payload=reused&&(reused.payload||reused)
-    const bytes=512+rows.length*(payload?128:768)+sources.size*(payload?64:256)
+    const bytes=512+rows.length*(payload?128:768)+sources.size*(payload?64:256)+
+      (goals?goals.reduce((sum,value)=>sum+64+value.length*2,64):0)
     if(job.used<bytes)account(bytes-job.used)
-    const cut={id,rows,sources,camera:job.camera,coarsening,pressure:handover.size>0,version:++this.serial}
+    const cut={id,rows,sources,goals,camera:job.camera,coarsening,pressure:handover.size>0,version:++this.serial}
     const lease=job.takeCredit?job.takeCredit(bytes):job.credit.split(bytes,'resident','display-cut')
     const close=payload&&payload.ownership.hold()
     if(payload)cut.payload=payload
     this.residentBytes+=bytes
     job.residentBytes=(job.residentBytes||0)+bytes
-    const owned=ownPayload(cut,lease,bytes,()=>{if(close)close();cut.rows=[];this.residentBytes-=bytes})
+    const owned=ownPayload(cut,lease,bytes,()=>{if(close)close();cut.rows=[];cut.goals=null;this.residentBytes-=bytes})
     job.used=Math.max(0,job.used-bytes);job.outputs.add(owned)
     return owned
   }
@@ -355,6 +375,20 @@ class WorldDisplayPlan {
     const r=this.renderer,work=[]
     if(this.job)work.push({job:this.job,task:this.job.task})
     for(const record of this.records)if(record.publication) {
+      const scoped=record.aliases.has(r.renderDraws)&&this.valid(record)&&
+        record.demandStamp!==this.demandSignature(record)&&record.demandContext===this.demandSignature(record,0)
+      if(record.demandIndex&&(!scoped||record.demandIndex.revision!==record.goalRevision)) {
+        record.demandIndex.close();record.demandIndex=null
+      }
+      const indexStamp=()=>record.goalRevision+':'+r.resourceLedger.availabilityRevision
+      if(scoped&&!record.demandIndex&&record.indexRefusedAt!==indexStamp()) {
+        record.demandIndex=new WorldDemandIndex(record,r.resourceLedger,inputKey,this.now)
+        if(!record.demandIndex.task) {
+          record.demandIndex.close();record.demandIndex=null;record.indexRefusedAt=indexStamp()
+        }
+      }
+      if(record.demandIndex&&!record.demandIndex.complete)
+        work.push({record,index:record.demandIndex,task:record.demandIndex.task})
       const needed=record.uvPending!==0||!record.readinessChecked||
         [record.publication,record.coarsePublication].some(value=>value&&value.needsAdvance())
       if(!record.maintenance&&needed)record.maintenance=new CooperativeTask(this.maintain(record),Infinity,this.now)
@@ -368,7 +402,8 @@ class WorldDisplayPlan {
     for(let offset=0;offset<work.length;++offset) {
       if(advanced&&this.now()>=deadline)break
       const index=(first+offset)%work.length,item=work[index]
-      if(item.job?this.job!==item.job:item.record.closed||item.record.maintenance!==item.task)continue
+      if(item.job?this.job!==item.job:item.record.closed||
+          (item.index?item.record.demandIndex!==item.index:item.record.maintenance!==item.task))continue
       this.workCursor=index+1;advanced=true
       // Even when preceding admission consumed the window, one checkpoint
       // makes progress. The task itself stops at this same deadline.
@@ -387,9 +422,16 @@ class WorldDisplayPlan {
         if(error.status===9){record.refusedAt=r.resourceLedger.availabilityRevision+':'+this.signature(record);++this.stats.refused}
         else throw error
       }
+      else if(item.index)try {
+        if(item.task.step(deadline).done)r.partitionGroups.wakeImagery()
+      }catch(error) {
+        item.index.close();item.record.demandIndex=null
+        if(error.status!==9)throw error
+        item.record.indexRefusedAt=item.record.goalRevision+':'+r.resourceLedger.availabilityRevision
+      }
       else if(item.task.step(deadline).done)item.record.maintenance=null
     }
-    if(this.job||this.records.some(record=>record.maintenance))r.requestResources()
+    if(this.job||this.records.some(record=>record.maintenance||record.demandIndex&&!record.demandIndex.complete))r.requestResources()
   }
   *maintain(record) {
     const r=this.renderer,publications=[record.publication,record.coarsePublication].filter(Boolean)
@@ -448,11 +490,13 @@ class WorldDisplayPlan {
   }
   install(job,result) {
     const record=job.record,r=this.renderer
+    if(record.demandIndex){record.demandIndex.close();record.demandIndex=null}
     if(record.maintenance){record.maintenance.cancel();record.maintenance=null}
     for(const cut of record.cuts.values())cut.ownership.retire()
     for(const cut of (record.coarseCuts||new Map()).values())cut.ownership.retire()
     record.cuts=result.cuts;record.publication=result.publication;record.rows=result.rows;record.stamp=job.stamp
     record.demandStamp=job.demandStamp
+    record.demandContext=job.demandContext
     record.coarseCuts=result.coarseCuts;record.coarsePublication=result.coarsePublication
     record.uvPending=record.cuts.size;record.readinessChecked=false
     for(const cut of record.cuts.values())cut.uvComplete=false
@@ -493,7 +537,7 @@ class WorldDisplayPlan {
   }
   *imageGroupRows(members,children,reserve,releases) {
     const record=this.records.find(value=>value.aliases.has(this.renderer.renderDraws))
-    if(!this.demandPrepared(record))return null
+    if(!this.demandPrepared(record,members))return null
     const rows=[]
     for(const id of members) {
       const cut=record.cuts.get(id)
@@ -511,10 +555,14 @@ class WorldDisplayPlan {
   targetPrepared() {
     return this.targetState()==='ready'
   }
-  targetState() {
+  targetState(children) {
     const record=this.request(this.renderer.renderDraws)
     if(!record)return 'waiting'
     if(this.demandPrepared(record))return 'ready'
+    const index=record.demandIndex
+    if(children&&record.aliases.has(this.renderer.renderDraws)&&this.valid(record)&&
+        record.demandContext===this.demandSignature(record,0)&&index&&index.revision===record.goalRevision&&
+        index.allows(children))return 'ready'
     const stamp=this.signature(record)
     return record.refusedAt===this.renderer.resourceLedger.availabilityRevision+':'+stamp?'blocked':'waiting'
   }
@@ -607,6 +655,7 @@ class WorldDisplayPlan {
     entry.close()
   }
   releaseRecord(record) {
+    if(record.demandIndex){record.demandIndex.close();record.demandIndex=null}
     if(this.job&&this.job.record===record)this.closeJob(true)
     if(record.maintenance)record.maintenance.cancel()
     const publication=this.renderer.partitionPublication
@@ -627,8 +676,11 @@ class WorldDisplayPlan {
     if(this.renderer.partitionPublication)this.renderer.partitionPublication.clear()
   }
   snapshot() {
+    const indexBytes=this.records.reduce((sum,record)=>sum+(record.demandIndex&&record.demandIndex.credit
+      ?record.demandIndex.credit.bytes:0),0)
     return Object.assign({},this.stats,{records:this.records.length,submittedSources:this.entries.size,
-      preparing:Boolean(this.job),bytes:this.residentBytes+(this.job?this.job.credit.bytes:0)})
+      preparing:Boolean(this.job),demandIndexBytes:indexBytes,
+      bytes:this.residentBytes+(this.job?this.job.credit.bytes:0)+indexBytes})
   }
 }
 

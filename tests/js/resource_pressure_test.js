@@ -150,6 +150,7 @@ async function verifyImageryPressureFeedback() {
 
 async function main() {
   require('./imagery_continuation_demand_contract')()
+  require('./imagery_demand_stability_contract')()
   await verifyUnfundedScheduledPressure()
   await verifyImageryPressureFeedback()
   // A fully admitted spatial cut can continue terrain before its final imagery

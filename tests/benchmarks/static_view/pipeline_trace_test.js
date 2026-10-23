@@ -17,9 +17,16 @@ async function main() {
     submit(batch) {this.batches.push(batch)},
     poll(callback) {callback(this.batches.shift()); return 'completed'}}
   const group = {future:new Map([['tile',{}]])}
+  const record = {goalRevision:1, aliases:new Set()}
+  const world = {records:[record], stats:{builds:0}, now:() => time,
+    signature:() => String(record.goalRevision), demandPrepared:() => Boolean(world.installed), targetState:() => 'waiting',
+    start(value) {this.job = {record:value, draws:[{}], sourceDraws:[{}], stamp:this.signature()}; ++this.stats.builds; return true},
+    advanceWork() {time += .25; return 'advanced'},
+    install(job, result) {this.installed = result; return 'installed'}, closeJob() {this.job = null}}
   const renderer = {textures:store, submissions, presentedTextures:new Map(),
-    advanceResources() {},
-    partitionQueue:[], partitionUploads:[], worldDisplay:{},
+    advanceResources() {}, prepareResources() {return true}, renderDraws:[],
+    setImageryPlan(sequence, plan) {this.renderDraws=plan.draws;return true},
+    partitionQueue:[], partitionUploads:[], worldDisplay:world,
     partitionGroups:{prepareImagery() {this.current = group; return 'waiting'},
       price() {return 'priced'}, fund(value) {value.pool = {}; return 'funded'}},
     uploadTexture(image, width, height, publish, cancel) {
@@ -54,6 +61,15 @@ async function main() {
   time = 8; renderer.presentedTextures.set('tile', {})
   assert.strictEqual(renderer.renderSurface(), 'drawn')
   renderer.partitionGroups.prepareImagery(); renderer.partitionGroups.price(group); renderer.partitionGroups.fund(group)
+  assert.strictEqual(renderer.prepareResources(),true)
+  assert.strictEqual(world.start(record),true)
+  assert.strictEqual(world.advanceWork(8),'advanced')
+  ++record.goalRevision
+  assert.strictEqual(world.install(world.job,{rows:[{},{}]}),'installed')
+  world.closeJob(false)
+  const a={geometryKey:'a',origin:[0,0,0],texture:{level:0,row:0,column:0}},b={...a,geometryKey:'b'}
+  renderer.renderDraws=[a,b]
+  assert.strictEqual(renderer.setImageryPlan(1,{draws:[b,a],quality:{measurementPending:true}}),true)
   probe.sample()
   assert.deepStrictEqual(probe.trace.images.map(row => [row.requestMs,row.bodyMs,row.decodeStartMs,
     row.decodedMs,row.uploadMs,row.gpuMs,row.displayMs]), [[1,2,3,4,6,7,8]])
@@ -64,6 +80,12 @@ async function main() {
   assert.strictEqual(probe.trace.samples[0].gpu,1)
   assert.strictEqual(probe.trace.images[0].bitmapCalledMs,3)
   assert.strictEqual(probe.trace.images[0].bitmapObservedMs,3.5)
+  assert.deepStrictEqual(probe.trace.worlds,[{startedMs:8,goalRevision:1,draws:1,sources:1,stamp:'1',
+    installedMs:8.25,currentStamp:'2',currentGoalRevision:2,rows:2,closedMs:8.25,cancelled:false}])
+  assert.strictEqual(probe.trace.work['world:0'].exhausted,1)
+  assert.strictEqual(probe.trace.work['world:0'].wallMs,.25)
+  assert.deepStrictEqual(probe.trace.goals,[{timeMs:8.25,before:2,after:2,added:0,removed:0,
+    sameOrder:false,preview:true,complete:false}])
   probe.close(); probe.close()
   assert.deepStrictEqual([store.reserveRequest,renderer.uploadTexture,submissions.poll], originals)
   assert.strictEqual(host.createImageBitmap,originalBitmap)

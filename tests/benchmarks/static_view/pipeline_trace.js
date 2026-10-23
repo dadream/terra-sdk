@@ -4,10 +4,11 @@
 // payload ownership; no additional timers, GPU queries, requests or retries.
 function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'object' ? window : null) {
   const trace = {schema:'terra.static-pipeline.v1', limit:4096, truncated:false,
-    images:[], attempts:[], batches:[], groups:[], samples:[], work:{}}
+    images:[], attempts:[], batches:[], groups:[], worlds:[], goals:[], samples:[], work:{}}
   const restores = [], reservations = new WeakMap(), assets = new WeakMap(), images = new WeakMap()
   const attempts = new Map(), latest = new Map(), batches = new WeakMap(), groups = new WeakMap()
   const blobs = new WeakMap()
+  const worlds = new WeakMap()
   const store = renderer.textures
   let closed = false
   const append = (name, row) => {
@@ -35,6 +36,7 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     const row = trace.work[key] || (trace.work[key] = {name, second:Math.floor(start / 1000), count:0, wallMs:0, maxMs:0})
     const duration = now() - start
     ++row.count; row.wallMs += duration; row.maxMs = Math.max(row.maxMs, duration)
+    return row
   }
   if (bitmapHost && typeof bitmapHost.createImageBitmap === 'function') {
     wrap(bitmapHost, 'createImageBitmap', function(fn, args) {
@@ -49,6 +51,67 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
   wrap(renderer, 'advanceResources', function(fn, args) {
     const start = now()
     try {return fn.apply(this, args)} finally {work('resources', start)}
+  })
+  wrap(renderer, 'prepareResources', function(fn, args) {
+    const start = now()
+    try {return fn.apply(this, args)} finally {work(args[0] ? 'prepareDisplay' : 'prepareResources', start)}
+  })
+  const tileId = tile => tile && [tile.level,tile.matrix,tile.row,tile.column].join('/')
+  const drawId = d => [d.geometryKey,tileId(d.sourceTexture||d.texture),d.textureResourceId||0,
+    d.resourceId||0,d.firstIndex,d.indexCount,d.vertexCount,d.flags||0,...d.origin,
+    tileId(d.texture),!!d.imageryCapacityCoarsened].join(':')
+  wrap(renderer, 'setImageryPlan', function(fn, args) {
+    const before = this.renderDraws.map(drawId), result = fn.apply(this, args)
+    if (!result) return result
+    const after = this.renderDraws.map(drawId), counts = new Map()
+    for (const id of before) counts.set(id,(counts.get(id)||0)+1)
+    let added = 0
+    for (const id of after) {
+      if (counts.get(id)) counts.set(id,counts.get(id)-1)
+      else ++added
+    }
+    append('goals', {timeMs:now(), before:before.length, after:after.length, added,
+      removed:Array.from(counts.values()).reduce((a,b)=>a+b,0),
+      sameOrder:before.length===after.length&&before.every((id,i)=>id===after[i]),
+      preview:Boolean(args[1].quality.measurementPending), complete:Boolean(args[1].quality.planningComplete)})
+    return result
+  })
+  const world = renderer.worldDisplay
+  wrap(world, 'targetState', function(fn, args) {
+    const start=now(), result=fn.apply(this,args), row=work('worldAdmission',start)
+    if(result==='ready'&&args[0]) {
+      const record=this.records.find(value=>value.aliases.has(renderer.renderDraws))
+      if(!this.demandPrepared(record))row.scopedReady=(row.scopedReady||0)+1
+    }
+    return result
+  })
+  wrap(world, 'start', function(fn, args) {
+    const result = fn.apply(this, args), job = this.job
+    if (result && job) {
+      const row = append('worlds', {startedMs:now(), goalRevision:job.record.goalRevision,
+        draws:job.draws.length, sources:job.sourceDraws.length, stamp:job.stamp})
+      if (row) worlds.set(job, row)
+    }
+    return result
+  })
+  wrap(world, 'advanceWork', function(fn, args) {
+    const start = now(), allowance = Math.max(0, args[0] - this.now())
+    try {return fn.apply(this, args)} finally {
+      const row = work('world', start)
+      row.allowanceMs = (row.allowanceMs || 0) + allowance
+      row.exhausted = (row.exhausted || 0) + Number(allowance === 0)
+    }
+  })
+  wrap(world, 'install', function(fn, args) {
+    const job = args[0], row = worlds.get(job)
+    if (row) Object.assign(row, {installedMs:now(), currentStamp:this.signature(job.record),
+      currentGoalRevision:job.record.goalRevision, rows:args[1].rows.length})
+    return fn.apply(this, args)
+  })
+  wrap(world, 'closeJob', function(fn, args) {
+    const row = worlds.get(this.job)
+    if (row) Object.assign(row, {closedMs:now(), cancelled:Boolean(args[0])})
+    return fn.apply(this, args)
   })
   wrap(store, 'reserveRequest', function(fn, args) {
     const key = args[0]
@@ -151,11 +214,14 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
         const asset = entry.value
         ++counts[asset.texture ? 'gpu' : asset.uploading ? 'uploading' : asset.image ? 'ready' : 'encoded']
       }
+      const record = world.records.find(value => value.aliases.has(renderer.renderDraws))
       append('samples', {timeMs:now(), ...counts, decoding:store.preparations.size,
         requests:store.scheduler.active.size, queued:store.scheduler.queued.size,
         waitingPreparation:store.preparationWaiting.size, waitingInput:store.inputBlocked.size,
         partitions:renderer.partitionQueue.length, partitionUploads:renderer.partitionUploads.length,
         group:Boolean(renderer.partitionGroups.current), worldPreparing:Boolean(renderer.worldDisplay.job),
+        worldDemandReady:world.demandPrepared(record), worldStats:{...world.stats},
+        meshOutputPlan:Boolean(renderer.meshOutputPlan), partitionActive:Boolean(renderer.partitionActive),
         renderRequested:renderer.renderRequested, resourcesRequested:renderer.resourcesRequested,
         inputBytes:store.inputBytes, pipelineBytes:store.pipelineBytes(),
         uploads:renderer.submissions.uploading, display:renderer.submissions.batches.some(batch => batch.drawn)})

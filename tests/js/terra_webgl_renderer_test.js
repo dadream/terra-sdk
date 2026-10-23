@@ -2597,6 +2597,7 @@ async function main() {
   await require('./world_demand_receipt_contract')(RawRenderer)
   await require('./world_goal_residency_contract')(RawRenderer)
   await require('./world_display_alias_contract')(RawRenderer)
+  await require('./world_group_demand_contract')(RawRenderer)
   await require('./terrain_publication_clock_contract')(RawRenderer)
   await require('./camera_surface_witness_contract')(RawRenderer)
   await require('./world_group_progress_contract')(RawRenderer)

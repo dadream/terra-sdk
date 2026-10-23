@@ -23,7 +23,11 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
   plan.draws.forEach(draw => {
     if (!resources.has(draw.geometryKey)) return
     if (!incoming.has(draw.geometryKey)) incoming.set(draw.geometryKey, [])
-    incoming.get(draw.geometryKey).push(draw)
+    // Measurement previews propose coverage while the core is working. Only
+    // a fitted core cut establishes durable demand for this camera epoch.
+    incoming.get(draw.geometryKey).push(Object.assign({},draw,{imageryDemandView:
+      current&&!preview&&plan.quality.spatialCut===true&&Number.isInteger(options.viewRevision)
+        ?options.viewRevision:undefined}))
   })
   if (preview && current) incoming.forEach((draws, key) => {
     if (meetsTarget(draws)) incoming.set(key, draws.map(draw => Object.assign({}, draw,
@@ -42,7 +46,9 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
     let keep = !candidates
     if (preview && candidates) {
       const finer = candidates.every(d => draws.every(old => d.texture.level >= old.texture.level))
-      keep = !current || !finer && !((!sameView || plan.quality.coarsening) && meetsTarget(candidates))
+      const fitted = sameView&&Number.isInteger(options.viewRevision)&&draws.every(draw=>
+        draw.imageryDemandView===options.viewRevision&&draw.imageryPixelError!==undefined)
+      keep = fitted || !current || !finer && !((!sameView || plan.quality.coarsening) && meetsTarget(candidates))
     } else if (!current && candidates) {
       // A late fitted result can advance an unfulfilled region, but must not
       // resurrect oversampling after current-view coverage already meets SSE.
@@ -56,8 +62,16 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
       measured.set(draws[0].resourceId, previousMeasurements.get(draws[0].resourceId))
     }
   })
-  const planned = new Set(incoming.keys()), draws = Array.from(incoming.values()).flat()
-  targets.forEach(draw => { if (!planned.has(draw.geometryKey)) draws.push(options.rootDraw(draw)) })
+  // A partial measurement's arrival order is not a new spatial topology.
+  // Preserve terrain order between meshes and the core's row order within one.
+  const planned = new Set(incoming.keys()), draws = [], emitted = new Set()
+  targets.forEach(draw => {
+    if(!planned.has(draw.geometryKey))draws.push(options.rootDraw(draw))
+    else if(!emitted.has(draw.geometryKey)) {
+      emitted.add(draw.geometryKey)
+      for(const row of incoming.get(draw.geometryKey))draws.push(row)
+    }
+  })
   const covered = current && !retainedIds.size &&
     targets.every(draw => options.scheduledImagery
       ? measured.has(draw.resourceId) && (planned.has(draw.geometryKey) || hidden(draw.resourceId))

@@ -161,11 +161,9 @@ class PartitionGroups {
     }
     if (this.refused.get(name) === this.admissionKey()) return 'blocked'
     if (!r.current || r.meshOutputPlan || r.partitionActive || r.partitionUploads.length) return 'waiting'
-    // Images cannot outrun their complete target-display metadata. The world
-    // topology is funded before promising image/UV continuation to the group.
-    // Check this common dependency before scanning every terrain input for
-    // each queued group. GPU receipts may wake admission while it still waits.
-    const state=r.mode==='texture'&&r.worldDisplay?r.worldDisplay.targetState():'ready'
+    // Price from paid complete mesh footprints. Unrelated image goals may
+    // still be refining; only this group's sources must have current receipts.
+    const state=r.mode==='texture'&&r.worldDisplay?r.worldDisplay.targetState(children):'ready'
     if(state==='waiting')return state
     // The last submitted terrain may still contain independent old groups.
     // Only this image group's immutable inputs must exist; waiting for the

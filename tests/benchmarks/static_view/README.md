@@ -73,7 +73,13 @@ Add `--trace-pipeline` to record request/body completion, decoder admission,
 the actual `createImageBitmap` call and its observed result, upload admission,
 GPU completion and first submitted use of each image. The `pipeline` report
 also records actual upload batch contents, image/UV group preparation and
-100ms queue samples. It installs observation wrappers after viewer creation;
+100ms queue samples. `worlds` records each display preparation's captured and
+installed goal versions; `goals` distinguishes changed input rows from ordering
+alone. World work records the remaining host deadline and exhausted entries;
+`worldAdmission.scopedReady` counts queries admitted while the complete world
+receipt is still stale, not distinct images or completed downloads. These fields
+separate waiting for numerical preparation from network and decoder waits.
+It installs observation wrappers after viewer creation;
 startup work before installation is outside this trace. It adds no timers,
 GPU queries, requests, ownership holds or retries, and restores all methods
 before teardown. Each event collection has a4096-row cap; reject truncated

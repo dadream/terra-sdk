@@ -1424,7 +1424,7 @@ class TerraWebGlRenderer {
     const measurementsCurrent = this.current.measurementCameraVersion === this.cameraVersion
     const merged = mergeImageryDemand(targets, previous, plan,
       this.current.workerMeasurements || new Map(), measurements, {
-        sameView, measurementsCurrent, scheduledImagery: this.options.scheduledImagery,
+        sameView, viewRevision:this.cameraVersion, measurementsCurrent, scheduledImagery: this.options.scheduledImagery,
         tileSize: (this.options.textureDescriptor || {}).tile_size || 256,
         hidden: id => Boolean(this.visibility && this.visibility.hidden(id)),
         rootDraw: draw => this.rootImageryDraw(draw)
