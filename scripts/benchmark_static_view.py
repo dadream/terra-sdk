@@ -23,6 +23,9 @@ def main():
     parser.add_argument("--observation-seconds", type=int, default=60)
     parser.add_argument("--managed-bytes", type=int)
     parser.add_argument("--terrain-mesh-bytes", type=int)
+    parser.add_argument("--trace-pipeline", action="store_true")
+    parser.add_argument("--decode-tasks", choices=(1, 4), type=int,
+                        help="Diagnostic cap on browser decoders; not a public SDK option")
     parser.add_argument("--port", type=int, default=18767)
     args = parser.parse_args()
     if not 1 <= args.repetitions <= 5 or not 1024 <= args.port <= 65535 or args.port == 18766:
@@ -31,7 +34,9 @@ def main():
         check.bind(("127.0.0.1", args.port))
     output = args.output.absolute()
     options = {key: str(getattr(args, key).absolute()) for key in ("wasm", "tile", "output")}
-    options.update(observationSeconds=args.observation_seconds, capacity={})
+    options.update(observationSeconds=args.observation_seconds, capacity={}, tracePipeline=args.trace_pipeline)
+    if args.decode_tasks is not None:
+        options["decodeTasks"] = args.decode_tasks
     for key, value in (("maximumResourceBytes", args.managed_bytes),
                        ("maximumTerrainMeshBytes", args.terrain_mesh_bytes)):
         if value is not None:

@@ -2,8 +2,8 @@ const { ProducedTextureStore } = require('../webgl/produced_texture_store')
 const { ResourceWaitQueue } = require('../../sdk/js/resources/resource_wait_queue')
 const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
 
-// One decoder feeds the shared uploader through the funded cache. Completed
-// pixels retain their workspace credit, but no longer occupy the CPU lane.
+// Bounded asynchronous decoders feed the shared uploader through the funded
+// cache. Completed pixels retain credit until their actual upload receipt.
 class EncodedTextureStore extends ProducedTextureStore {
   constructor(renderer, options) {
     super(renderer, options)
@@ -30,6 +30,10 @@ class EncodedTextureStore extends ProducedTextureStore {
   }
 
   configurePipeline() {
+    // One four-child replacement can prepare together instead of serializing
+    // browser callback latency. Smaller request profiles remain equally bounded.
+    // This count grants no memory: every task still takes its pixel credit.
+    this.maximumPreparationTasks = Math.min(4, this.scheduler.maximumConcurrent)
     this.maximumInputBytes = this.inputEnvelopeBytes * Math.max(2, this.scheduler.maximumConcurrent)
     this.maximumPipelineBytes = this.maximumInputBytes + 2 * this.decodeBytes
   }
@@ -117,13 +121,13 @@ class EncodedTextureStore extends ProducedTextureStore {
   prepareAsset(key, entry) {
     const asset = entry.value
     if (asset.image) return true
-    if (this.preparing || !asset.blob) return false
+    if (this.preparations.has(entry) || this.preparations.size >= this.maximumPreparationTasks || !asset.blob) return false
     const workspace = asset.input.workspace
     asset.decodeCredit = workspace.take(asset.width * asset.height * 4)
     if (!asset.decodeCredit) return false
     const release = this.cache.retain(key), generation = this.generation
     const task = {key, entry, release, cancelled: false, ready: false}
-    this.preparing = task
+    this.preparations.set(entry, task)
     const current = () => !task.cancelled && generation === this.generation && this.cache.entries.get(key) === entry
     task.promise = Promise.resolve().then(() => createImageBitmap(asset.blob)).then(image => {
       if (!current()) { image.close(); return }
@@ -137,8 +141,8 @@ class EncodedTextureStore extends ProducedTextureStore {
       if (tile) this.requestFailed(key, tile, error, generation)
     }).finally(() => {
       // The cache owns completed pixels and their exact decode credit until
-      // upload/eviction. Waiting for GPU acceptance here serializes the next
-      // CPU decode behind a different scheduler and completion clock.
+      // upload/eviction. Free only this decoder's slot; out-of-order completion
+      // must not release a different decoder or an accepted GPU upload.
       this.finishPreparation(task)
       if (!this.disposed) {
         this.scheduleAdvance()

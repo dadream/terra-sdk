@@ -35,6 +35,12 @@ async function main() {
           report.errors.push({kind, detail})
       }})
     const runtime = viewer.runtime, renderer = runtime.renderer, gl = renderer.gl
+    report.decoderTasks = {configured:renderer.textures.maximumPreparationTasks}
+    if (options.decodeTasks !== undefined) {
+      check(options.decodeTasks <= renderer.textures.maximumPreparationTasks, 'Diagnostic cap exceeds the configured decoder count')
+      renderer.textures.maximumPreparationTasks = options.decodeTasks
+    }
+    report.decoderTasks.effective = renderer.textures.maximumPreparationTasks
     check(Boolean(runtime.abi.isWorker) === (backend === 'worker'), 'Wrong execution backend')
     report.effectiveCapacity = {...config.expectedCapacity, ...options.capacity}
     for (const [key, value] of Object.entries(report.effectiveCapacity))
@@ -72,10 +78,14 @@ async function main() {
         ++row.count; row.wallMs += performance.now() - before; return value
       })
     })
+    const pipeline = options.tracePipeline ? window.TerraStaticPipeline.installPipelineTrace(
+      renderer, () => performance.now() - start) : null
+    if (pipeline) report.pipeline = pipeline.trace
     try {
       let stable = null, last = -1000, identity = null
       for (;;) {
         await sleep(100); terrain.assertComplete()
+        if (pipeline) pipeline.sample()
         const state = viewer.getState(), q = window.TerraVerticalScaleBenchmark.quality(state)
         check(!runtime.lastError && !report.errors.length, 'Runtime failure')
         check(JSON.stringify(state.view) === JSON.stringify(config.view), 'Camera changed')
@@ -102,7 +112,10 @@ async function main() {
       report.final = window.TerraVerticalScaleProbe.read(viewer)
       report.quality = window.TerraVerticalScaleBenchmark.quality(report.final.state)
       report.status = 'collected'
-    } finally {restores.reverse().forEach(restore => restore())}
+    } finally {
+      if (pipeline) pipeline.close()
+      restores.reverse().forEach(restore => restore())
+    }
   } finally {
     if (viewer) {
       viewer.destroy()

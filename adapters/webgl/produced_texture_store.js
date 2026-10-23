@@ -17,7 +17,8 @@ class ProducedTextureStore extends TextureStore {
     super(renderer, options)
     this.resourceBytes = textureByteSize
     this.cache.owner = 'imagery-gpu'
-    this.preparing = null
+    this.preparations = new Map()
+    this.maximumPreparationTasks = 1
     this.inputBytes = 0
     this.inputJobs = 0
     this.inputHighWaterBytes = 0
@@ -167,7 +168,7 @@ class ProducedTextureStore extends TextureStore {
         pressure.maximumBytes !== this.requestedMaximumBytes || pressure.generation !== this.generation ||
         pressure.camera !== r.cameraVersion || r.plannedCameraVersion !== r.cameraVersion ||
         pressure.ownedBytes !== this.cache.ledger.bytes || this.cache.ledger.reclamation.pending ||
-        this.inputJobs || this.cache.reservations.size || this.preparing ||
+        this.inputJobs || this.cache.reservations.size || this.preparations.size ||
         resourceSubmissionPending(r) || r.meshOutputPlan || r.heldCandidate || r.geometryPublicationPending ||
         r.partitionActive || r.partitionUploads && r.partitionUploads.length ||
         r.partitionQueue && r.partitionQueue.length || r.partitionGroups && r.partitionGroups.current ||
@@ -366,7 +367,8 @@ class ProducedTextureStore extends TextureStore {
     // A rejected attempt retains its ready pixels in the cache. Once accepted,
     // only this upload's receipt may release them, independently of the decoder.
     entry.value.uploadStaged = Boolean(entry.value.image)
-    if (this.preparing && this.preparing.entry === entry) this.finishPreparation(this.preparing)
+    const task = this.preparations.get(entry)
+    if (task && task.ready) this.finishPreparation(task)
   }
 
   cancelledAsset(key, entry) {
@@ -381,12 +383,11 @@ class ProducedTextureStore extends TextureStore {
   }
 
   finishPreparation(task) {
-    if (this.preparing === task) this.preparing = null
+    if (this.preparations.get(task.entry) === task) this.preparations.delete(task.entry)
     task.release()
   }
 
   retireObsoleteInputs(keys) {
-    const task = this.preparing
     // Unsubmitted obsolete inputs must not fill the bounded pipeline while
     // the current view waits for admission. In-flight decoders retain their
     // retired entry until completion, just like submitted uploads.
@@ -395,10 +396,12 @@ class ProducedTextureStore extends TextureStore {
     }
     // An obsolete prepared image must not monopolize the lane. An in-flight
     // GPU submission owns another hold and keeps its input until its receipt.
-    if (task && task.ready && !keys.has(task.key) && task.entry.holds === 1) {
-      const asset = task.entry.value
-      this.releasePixels(asset)
-      this.finishPreparation(task)
+    for (const task of this.preparations.values()) {
+      if (task.ready && !keys.has(task.key) && task.entry.holds === 1) {
+        const asset = task.entry.value
+        this.releasePixels(asset)
+        this.finishPreparation(task)
+      }
     }
   }
 
@@ -406,14 +409,14 @@ class ProducedTextureStore extends TextureStore {
     if (this.disposed || this.renderer.contextLost || this.scheduler.paused) return
     this.retireObsoleteInputs(keys)
     // CPU preparation may run while earlier decoded pixels await uploading.
-    // Keep one active decoder; every ready/in-flight bitmap still owns exact
-    // credit in the same bounded workspace before any further decode starts.
-    if (this.preparing) return
+    // A bounded set can await the browser together. Every ready/in-flight
+    // bitmap still owns exact credit before any further decode starts.
+    if (this.preparations.size >= this.maximumPreparationTasks) return
     for (const key of keys) {
       const entry = this.cache.entries.get(key)
       if (!entry || entry.value.texture || entry.value.uploading || entry.value.image) continue
       this.prepareAsset(key, entry)
-      if (this.preparing) break
+      if (this.preparations.size >= this.maximumPreparationTasks) break
     }
   }
 
@@ -518,9 +521,9 @@ class ProducedTextureStore extends TextureStore {
     this.groupAdmission.retain(new Set(), this.scheduler.queued)
     if (this.workspace) this.workspace.retire()
     this.workspace = null
-    if (this.preparing) {
-      this.preparing.cancelled = true
-      if (this.preparing.ready) this.finishPreparation(this.preparing)
+    for (const task of this.preparations.values()) {
+      task.cancelled = true
+      if (task.ready) this.finishPreparation(task)
     }
     super.clear()
   }
@@ -563,8 +566,8 @@ class ProducedTextureStore extends TextureStore {
     }
     result.decodedBytes = decodedBytes
     result.readyImages = readyImages
-    result.preparingImages = this.preparing && !this.preparing.ready ? 1 : 0
-    result.decodePhase = this.preparing && !this.preparing.ready ? 'decode' : readyImages ? 'upload' : 'idle'
+    result.preparingImages = Array.from(this.preparations.values()).filter(task => !task.ready).length
+    result.decodePhase = result.preparingImages ? 'decode' : readyImages ? 'upload' : 'idle'
     return result
   }
 }

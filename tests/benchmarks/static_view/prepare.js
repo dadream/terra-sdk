@@ -16,6 +16,7 @@ function prepare(options) {
     options.observationSeconds <= 120, 'Observation must be bounded at 30..120 seconds')
   for (const value of Object.values(options.capacity))
     assert(Number.isSafeInteger(value) && value > 0, 'Capacity must be a positive integer')
+  assert(options.decodeTasks === undefined || [1,4].includes(options.decodeTasks), 'Invalid diagnostic decoder cap')
   const caseFile = path.join(root, 'testdata/benchmarks/beijing-oblique-v1.json')
   const config = JSON.parse(fs.readFileSync(caseFile))
   const catalogue = path.resolve(path.dirname(caseFile), config.terrain)
@@ -45,10 +46,11 @@ function prepare(options) {
     tile.readUInt32BE(16) === 256 && tile.readUInt32BE(20) === 256, 'Expected a real 256px PNG')
   for (const [name, file] of Object.entries({terrain:'tests/web_sdk/navigation_terrain.js',
     presentation:'tests/web_sdk/canvas_presentation.js', probe:'tests/benchmarks/vertical_scale_probe.js',
-    quality:'tests/benchmarks/vertical_scale.js', experiment:'tests/benchmarks/static_view/browser.js'}))
+    quality:'tests/benchmarks/vertical_scale.js', pipeline:'tests/benchmarks/static_view/pipeline_trace.js',
+    experiment:'tests/benchmarks/static_view/browser.js'}))
     assets[name + '.js'] = fs.readFileSync(path.join(root, file))
   assets['index.html'] = Buffer.from('<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body><pre id="report" hidden></pre>' +
-    ['sdk','terrain','presentation','probe','quality','experiment'].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
+    ['sdk','terrain','presentation','probe','quality','pipeline','experiment'].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
   fs.mkdirSync(path.join(output, 'site'))
   for (const [name, bytes] of Object.entries(assets)) fs.writeFileSync(path.join(output, 'site', name), bytes)
   fs.writeFileSync(path.join(output, 'inputs.json'), JSON.stringify({options, configuration:config,

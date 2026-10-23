@@ -11,7 +11,7 @@ async function verifyUnfundedScheduledPressure() {
   const {RequestScheduler} = require('../../sdk/js/core/terra_globe_common')
   const ledger = new ResourceLedger(100), held = ledger.reserve('display',100)
   const store = Object.create(ProducedTextureStore.prototype), observed = []
-  Object.assign(store,{generation:1,inputJobs:0,admissionBlocked:new Set(),
+  Object.assign(store,{generation:1,inputJobs:0,admissionBlocked:new Set(),preparations:new Map(),
     cache:new ResourceCache({ledger}),scheduler:new RequestScheduler(2),
     failed:new Map(),desired:new Map([['leaf',{}]]),currentRoots:new Set(['leaf']),
     inputBlocked:new Set(),preparationWaiting:new Set(),groupCapacityBlocked:new Set(),
@@ -41,7 +41,7 @@ async function verifyImageryPressureFeedback() {
   const {ProducedTextureStore} = require('../../adapters/webgl/produced_texture_store')
   const ledger = new ResourceLedger(100), held = ledger.reserve('display', 100)
   const notified = [], repriced = [], store = Object.create(ProducedTextureStore.prototype)
-  Object.assign(store, {generation: 1, inputJobs: 0, admissionBlocked: new Set(),
+  Object.assign(store, {generation: 1, inputJobs: 0, admissionBlocked: new Set(), preparations: new Map(),
     scheduleAdvance() {repriced.push(true)}, cache: {ledger, reservations: new Map()},
     scheduler: {active: new Map()}, targetDesired: new Map([['leaf', {}]]), gpuReady: () => false,
     renderer: {cameraVersion: 1, plannedCameraVersion: 1,

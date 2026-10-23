@@ -66,3 +66,35 @@ Runtime/input/cleanup errors fail the command. Every sample closes its viewer,
 producer, browser/profile and temporary server; frozen asset hashes are checked
 again after collection. This benchmark does not replace Tai'an's independent
 desktop reference, moving-camera tests, pixel validation or device acceptance.
+
+## Optional imagery pipeline trace
+
+Add `--trace-pipeline` to record request/body completion, decoder admission,
+the actual `createImageBitmap` call and its observed result, upload admission,
+GPU completion and first submitted use of each image. The `pipeline` report
+also records actual upload batch contents, image/UV group preparation and
+100ms queue samples. It installs observation wrappers after viewer creation;
+startup work before installation is outside this trace. It adds no timers,
+GPU queries, requests, ownership holds or retries, and restores all methods
+before teardown. Each event collection has a4096-row cap; reject truncated
+traces as incomplete evidence. The focused observer contract is:
+
+```bash
+node tests/benchmarks/static_view/pipeline_trace_test.js
+```
+
+`bitmapCalledMs..bitmapObservedMs` includes browser scheduling and delivery to
+the main thread. It is not exclusive decoding CPU time. `work` aggregates
+synchronous renderer/resource callback wall time by second. Per-image waits
+overlap with one another and with these callbacks; do not add their sums to
+explain elapsed scenario time. Rejected upload attempts are distinct from an
+accepted upload and its GPU receipt. Superseded images can have no display
+timestamp; compare the final spatial sets separately.
+
+`--decode-tasks 1` or `4` optionally caps the current browser decoder count
+after creation for a controlled comparison. This is a benchmark-only internal
+override, not a public SDK setting or added capacity. Reports record both the
+configured and effective count; the override cannot exceed the configured
+ceiling. Use fresh processes in alternating order with identical SDK assets,
+view, precision, memory budgets and deadline. An improvement in one queue does
+not by itself establish end-to-end improvement or product acceptance.

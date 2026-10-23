@@ -43,7 +43,7 @@ module.exports=async function({Renderer,AsyncGl,FakeCanvas,publishFrame,frame,dr
               'Observation deferral stopped necessary uploads without a display clock: '+JSON.stringify({
                 resources:renderer.resourcesRequested,pending:!!renderer.pendingSubmission,
                 budget:renderer.lastUploadBudget,desired:Array.from(store.desired.keys()),
-                keys:Array.from(store.uploadKeys()),preparing:!!store.preparing,
+                keys:Array.from(store.uploadKeys()),preparing:store.stats().preparingImages||0,
                 asset:store.cache.entries.get(key(tile))&&store.cache.entries.get(key(tile)).value,
                 group:!!renderer.partitionGroups.current,priority:renderer.cameraSubmissionPriority}))
             assert.strictEqual(observations,0)

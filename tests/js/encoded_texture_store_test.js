@@ -772,7 +772,7 @@ async function main() {
     replaced.setSource(() => 'https://replacement.invalid', [])
     assert.strictEqual(oldImage.closed, 0)
     assert.strictEqual(replaced.cache.bytes, owned)
-    assert.strictEqual(replaced.preparing, null)
+    assert.strictEqual(replaced.preparations.size, 0)
     submitted.cancel()
     assert.strictEqual(oldImage.closed, 1)
     assert.strictEqual(replaced.cache.bytes, 0)
@@ -783,7 +783,7 @@ async function main() {
     invalid.processUploads(Infinity); await tick(); await completeDecode(false,32)
     assert(invalid.failed.has(key), 'Invalid dimensions did not enter the failure policy')
     assert.strictEqual(invalid.cache.bytes, 0)
-    assert.strictEqual(invalid.preparing, null)
+    assert.strictEqual(invalid.preparations.size, 0)
     invalid.destroy()
 
     const dying = makeStore()
@@ -793,6 +793,7 @@ async function main() {
     assert(dying.cache.bytes > 0, 'Destroy refunded a running decoder')
     await completeDecode()
     assert.strictEqual(dying.cache.bytes, 0)
+    await require('./parallel_decode_contract')(makeStore, {decodes, uploads, tick})
     assert(wakeups > 0)
   } finally {
     stores.forEach(store => store.destroy())
@@ -805,7 +806,7 @@ async function main() {
     }
   }
   assert(images.every(image => image.closed === 1), 'Decoded images survived teardown')
-  assert(stores.every(store => store.renderer.resourceLedger.bytes === 0 && !store.preparing &&
+  assert(stores.every(store => store.renderer.resourceLedger.bytes === 0 && !store.preparations.size &&
     store.inputBytes === 0 && store.inputJobs === 0 && store.workspaces.size === 0))
   console.log('Encoded imagery admission, fence lifetime, scheduled recovery, pressure, cancellation and failure passed')
 }
