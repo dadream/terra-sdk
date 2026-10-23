@@ -14,6 +14,16 @@ read from the live receipt. This reduces repeated host work without changing
 precision, memory policy or GPU completion rules. It does not yet establish
 lower end-to-end oblique or rapid-motion latency.
 
+Native measurement calls now prefer a 256 KiB temporary input grant, so common
+100 KiB projection phases and their metadata can share a funded batch. This
+does not preallocate memory or change the shared cap: exact minimum admission,
+bounded CPU slices and refunds at the call receipt remain in effect.
+
+Terrain targets are admitted against their full memory cost. A GPU upload
+window no longer splits an otherwise affordable target into repeated terrain
+publications. Actual capacity refusal still selects complete boundary groups;
+GPU uploads remain bounded and the old display stays owned until handoff.
+
 The preferred imagery quota is now 96 MiB for every initial viewport. The
 canonical oblique route needs over 70 MiB of resident images; starting small
 viewports at 48 MiB caused repeated grant/replan rounds. Quotas are not upfront

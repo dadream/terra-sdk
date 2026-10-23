@@ -4,7 +4,11 @@ const {invariant}=require('../core/terra_globe_common')
 // Spend quoted bytes conservatively; frees never replenish its permission.
 // Closing ends permission, while the RPC receipt retires the actual credit.
 class ImageryInputBatch {
-  constructor(create,preferredBytes=65536) {
+  // Native projection commonly quotes about 100KiB for one phase, followed
+  // by smaller metadata phases. Keep room for a few such phases in the same
+  // bounded call. This is optional credit, not preallocated memory: admission
+  // still falls back to the exact minimum and the call refunds unused bytes.
+  constructor(create,preferredBytes=262144) {
     invariant(typeof create==='function'&&Number.isSafeInteger(preferredBytes)&&preferredBytes>0,
       'Invalid imagery input batch')
     this.create=create;this.preferredBytes=preferredBytes;this.active=0;this.used=0

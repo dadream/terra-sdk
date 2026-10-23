@@ -20,6 +20,7 @@ async function verify(bytes,worker) {
   // Constant from construction. This includes native measurement continuations;
   // it is not a claim about the global minimum or a transition-only ledger edit.
   const maximumResourceBytes=3*1024*1024,commandHeadroom=8192
+  const successorMeshes=4
   let runtime,competitor,armed=false,requestCount=0,blockedAt,observations
   const receipts=[],quotes=[],diagnostics=[]
   const present=abi.presentFrame.bind(abi)
@@ -55,14 +56,15 @@ async function verify(bytes,worker) {
       viewport:{width:640,height:360,devicePixelRatio:1},
       onDiagnostic:(kind,detail)=>diagnostics.push({kind,detail}),
       rendererFactory(canvas,options) {
-        // An upload window selects whole independent native boundary groups.
-        // The shared resource policy above remains unchanged in every phase.
+        // This target fits the shared capacity. The two-object GPU window
+        // still slices uploads, but must not split its terrain successor.
+        // mesh_group_contract covers real capacity refusals and local cuts.
         const r=new TerraWebGlRenderer(canvas,{...options,uploadBudgetObjects:2})
         const accept=r.setMeshFrame.bind(r)
         r.setMeshFrame=(frame,draws,...args)=>{
           const plan=r.meshOutputPlan,paid=plan&&plan.preparedWorld
           accept(frame,draws,...args)
-          if(armed&&!competitor&&draws.length===3) {
+          if(armed&&!competitor&&draws.length===successorMeshes) {
             armed=false
             blockedAt={sequence:frame.sequence,paid:Boolean(paid),
               worldBytes:plan&&plan.attempt.worldCutBytes,workPeak:plan&&plan.attempt.worldWorkPeakBytes}
@@ -101,12 +103,13 @@ async function verify(bytes,worker) {
     }
     armed=true
     await level(1)
-    const handoffMs=await wait(()=>receipts.some(value=>value.meshes===3&&value.whileCompeting),
-      'A paid local display successor waited for another whole-world allocation')
-    assert(blockedAt&&blockedAt.paid&&blockedAt.worldBytes>0,'Local output omitted display-cut admission')
+    const handoffMs=await wait(()=>receipts.some(value=>value.meshes===successorMeshes&&value.whileCompeting),
+      'A paid display successor waited for another whole-world allocation')
+    assert(blockedAt&&blockedAt.paid&&blockedAt.worldBytes>0,'Output omitted display-cut admission')
     assert(runtime.renderer.worldDisplay.stats.prepaidInstalls>0,'Paid display successor was not adopted')
     assert.strictEqual(runtime.renderer.stats().quality.missingCount,0)
-    assert(receipts.some(value=>value.meshes===3&&value.submitted),'Local acknowledgement preceded real drawing')
+    assert(receipts.some(value=>value.meshes===successorMeshes&&value.submitted),'Acknowledgement preceded real drawing')
+    assert(!receipts.some(value=>value.meshes===3),'Upload window split a funded target')
     competitor.release();competitor=null
     const fineMs=await wait(()=>ready(4),'Fine precision did not resume after the actual refund')
     const transitions=[]
@@ -136,7 +139,7 @@ async function verify(bytes,worker) {
 module.exports=async bytes=>{
   const result=[]
   for(const worker of [false,true])result.push(await verify(bytes,worker))
-  console.log('Wasm/Worker paid world handoff, real local receipts and constant-budget round trips',JSON.stringify(result))
+  console.log('Wasm/Worker paid world handoff, funded full receipts and constant-budget round trips',JSON.stringify(result))
   return result
 }
 module.exports.verify=verify

@@ -5,6 +5,28 @@ const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
 const {NativePayloadBudget}=require('../../sdk/js/resources/native_payload_budget')
 
 module.exports=function() {
+  // Recorded Native projection phases on the canonical oblique route: the
+  // common 101888-byte allocation already exceeds the old 64KiB preference.
+  // Two meshes' payload and metadata should share an available call grant,
+  // instead of adding a host/Worker round trip at each small phase boundary.
+  let ordinaryPool,serial=0,grants=0
+  const ordinary=new ImageryInputBatch(()=>ordinaryPool=new ImageryInputWorkspace(++serial))
+  const phases=[101888,10968,4160,101888,10968,4160]
+  for(const bytes of phases) {
+    const stage=ordinary.stage()
+    let credit=stage.reserve(bytes)
+    if(!credit) {
+      const quote=ordinaryPool.quote();++grants
+      assert(ordinaryPool.grant({id:quote.id,bytes:quote.preferredBytes}))
+      credit=stage.reserve(bytes)
+    }
+    assert(credit);credit.release()
+  }
+  assert.strictEqual(grants,1,'Ordinary Native measurement phases repeated host grants')
+  assert.strictEqual(ordinary.stats().spentGrantBytes,phases.reduce((sum,n)=>sum+n,0))
+  ordinary.finishGranted()
+  assert.strictEqual(ordinary.stats().heldGrantBytes,0,'A completed call retained optional credit')
+
   let id=0
   const pools=[],batch=new ImageryInputBatch(()=>{
     const pool=new ImageryInputWorkspace(++id);pools.push(pool);return pool

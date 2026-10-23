@@ -8,8 +8,8 @@ const costBatch = require('./reference/mesh_cost_batch')
 const allocationQuote = require('./reference/mesh_allocation_quote')
 
 module.exports = async function verifyProductionGroups(Renderer, canvas) {
-  // Every complete target fits memory. Byte and object windows independently
-  // select two safe groups before pricing the unrelated third successor.
+  // Every complete target fits memory. A smaller GPU byte/object window must
+  // not turn that target into several independently prepared terrain frames.
   for (const [bytes, objects] of [[180,100], [10000,6]]) {
     // Keep the former fixture total explicit; the renderer no longer owns it.
     const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), priced = [], selected = []
@@ -51,59 +51,63 @@ module.exports = async function verifyProductionGroups(Renderer, canvas) {
           return {...packet,draws:ids.map(draw),nativePlan:{...packet.nativePlan,
             additionalBytes:ids.filter(id=>id>10).length*60}}
         },async()=>{++scans;return proof})
-      assert.deepStrictEqual(selected,[[0,1]],'Production did not batch whole groups in one upload window')
-      assert(!priced.includes(14) && !priced.includes(15),'Unselected detail blocked local publication')
-      assert(priced.includes(4),'Unchanged geometry skipped proof of newly exposed imagery coverage')
-      assert.deepStrictEqual(result.packet.draws.map(d=>d.resourceId).sort((a,b)=>a-b),[4,11,12,13])
+      assert.deepStrictEqual(selected,[],'GPU work window split a memory-funded terrain target')
+      assert.strictEqual(scans,0,'Upload window forced an unnecessary native boundary selection')
+      assert(after.every(d=>priced.includes(d.resourceId)),'Full target omitted a destination price')
+      assert.deepStrictEqual(result.packet.draws.map(d=>d.resourceId),[11,12,13,14,15])
       assert(result.outputs.valid())
       assert(ledger.bytes < ledger.maximumBytes,'Fixture did not leave room for full production')
       assert(before.every(d=>r.geometry.has('mesh:'+d.resourceId)),'Preparation released old display')
-      const heavy={...packet,draws:packet.draws.map(d=>d.resourceId===11?{...d,vertexCount:10000}:d)}
-      const ordered=[1,0,2].map(index=>({index,group:proof.groups[index]}))
-      assert.deepStrictEqual(r.meshOutputPlan.productionGroups(heavy,ordered),[0],
-        'Oversized coarsening blocked an independent group that fits the window')
-      assert.deepStrictEqual(r.meshOutputPlan.productionGroups(heavy,ordered.slice(0,1)),[1],
-        'An indivisible oversized group could never progress')
     } finally {
       if(result){result.outputs.release();result.credit.release()}
       r.destroy()
     }
     assert.strictEqual(ledger.bytes,0)
   }
-  await verifyFullFallback()
+  await verifyCapacityFallback()
 }
 
-async function verifyFullFallback() {
-  for (const mode of ['workspace-refused','indivisible','destinations-refused']) {
+async function verifyCapacityFallback() {
+  for (const mode of ['full-fitting','full-refused','first-group-refused','all-refused']) {
     const ledger=new ResourceLedger(1000), frames=new MeshFrames(ledger), selected=[]
     const draw=resourceId=>({resourceId, textureResourceId: 4294967296 + resourceId,vertexCount:3,firstIndex:0,indexCount:0})
     const packet={draws:[3,4].map(draw),frame:{coverageComplete:true},
       nativePlan:{additionalBytes:120,residentBytes:0,reclaimableBytes:0,maximumBytes:1000},
       replacementPlan:{atomic:true,groups:[{before:[1,2],after:[3,4]}]}}
     frames.presented={draws:[1,2].map(draw),frame:{coverageComplete:true}}
-    let nativeIds=[3,4], admitted, releases=0
-    frames.prepareOutputs=()=>({needsLocalProduction:()=>true,
-      productionGroups:(packet,groups)=>[groups[0].index],
+    let nativeIds=[3,4], admitted, releases=0,scans=0
+    const pressure=mode==='full-fitting'?null:ledger.reserve('unrelated-owner',900)
+    frames.prepareOutputs=()=>({
       admit:async (value,bytes)=>{
         assert.deepStrictEqual(value.draws.map(d=>d.resourceId),nativeIds,'Pricing stale native selection')
-        if(value.draws.some(d=>d.resourceId<3))return null
-        return {credit:ledger.reserve('mesh-transfer',bytes),valid:()=>true,release(){++releases}}
+        if(mode==='all-refused'||mode==='first-group-refused'&&nativeIds.includes(3)&&nativeIds.includes(2))return null
+        const credit=ledger.reserve('mesh-transfer',bytes)
+        return credit?{credit,valid:()=>true,release(){++releases}}:null
       },release(){++releases}})
     try {
-      admitted=await frames.admitProduction(packet,()=>0,(n,acquire)=>acquire(),async indices=>{
+      const operation=frames.admitProduction(packet,()=>0,(n,acquire)=>acquire(),async indices=>{
         selected.push(indices)
         nativeIds=[indices.includes(0)?3:1,indices.includes(1)?4:2]
-        return {...packet,draws:nativeIds.map(draw)}
+        return {...packet,draws:nativeIds.map(draw),nativePlan:{...packet.nativePlan,
+          additionalBytes:nativeIds.filter(id=>id>2).length*60}}
       },async()=>{
-        if(mode==='workspace-refused')throw Object.assign(Error('No boundary workspace'),{status:9})
-        return {groups:mode==='indivisible'?[{before:[1,2],after:[3,4]}]:
-          [{before:[1],after:[3]},{before:[2],after:[4]}]}
+        ++scans
+        assert.notStrictEqual(mode,'full-fitting','An admitted full cut demanded a boundary workspace')
+        return {groups:[{before:[1],after:[3]},{before:[2],after:[4]}]}
       })
-      assert.deepStrictEqual(admitted.packet.draws.map(d=>d.resourceId),[3,4])
-      assert.deepStrictEqual(selected,mode==='destinations-refused'?[[0],[1],[0,1]]:[])
-      assert.strictEqual(releases,0,'Successful output ownership was released during selection')
+      if(mode==='all-refused')await assert.rejects(operation,error=>error.status===9)
+      else {
+        admitted=await operation
+        assert.deepStrictEqual(admitted.packet.draws.map(d=>d.resourceId),
+          mode==='full-fitting'?[3,4]:mode==='first-group-refused'?[1,4]:[3,2])
+        assert.strictEqual(releases,0,'Successful output ownership was released during selection')
+      }
+      assert.strictEqual(scans,mode==='full-fitting'?0:1)
+      assert.deepStrictEqual(selected,mode==='full-fitting'?[]:mode==='full-refused'?[[0]]:[[0],[1]])
+      assert.deepStrictEqual(frames.presented.draws.map(d=>d.resourceId),[1,2],'Admission changed the displayed cut')
     } finally {
       if(admitted){admitted.outputs.release();admitted.credit.release()}
+      if(pressure)pressure.release()
     }
     assert.strictEqual(ledger.bytes,0)
     assert.strictEqual(releases,1)

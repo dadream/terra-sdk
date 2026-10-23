@@ -192,11 +192,10 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         await abi.setPlanarLevel(1)
         await present(await read())
       }
-      // A renderer's production window can request local progress even when
-      // the entire target fits. Use the real Native boundary proof and receipts.
+      // A renderer can fund its complete successor independently of GPU work
+      // slicing. Real capacity pressure below still requires seam groups;
+      // an affordable target must not sample boundaries merely for uploads.
       frames.prepareOutputs = () => ({
-        needsLocalProduction: () => true,
-        productionGroups: (packet, groups) => groups.slice(0, 1).map(group => group.index),
         admit: async (packet, bytes) => {
           if (gpuOutputs) return frames.reserveOutputs(packet, bytes)
           const credit = frames.ledger.reserve('mesh-transfer', bytes)
@@ -204,10 +203,11 @@ module.exports = async function verifyMeshGroups(abi, worker, ledger, gpuOutputs
         }, release() {}
       })
       await abi.setPlanarLevel(0)
+      const beforeFunded = boundaryRuns
       const local = await read()
-      assert(!local.replacementPlan.atomic, 'Large production did not request the real boundary proof')
-      assert.strictEqual(local.draws.length, flat ? 3 : 2,
-        'Production window split a seam dependency or waited for independent groups')
+      assert(local.replacementPlan.atomic, 'Funded complete production was split for an upload window')
+      assert.strictEqual(boundaryRuns,beforeFunded,'Funded output sampled unnecessary native boundaries')
+      assert.strictEqual(local.draws.length,2,'Funded production left an unnecessary intermediate cut')
       await verifyProof(local); await present(local)
       const scanned = boundaryRuns
       const remaining = await read()

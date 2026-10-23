@@ -163,32 +163,11 @@ class MeshFrames {
         const credit = await tryReserve(mixed)
         return credit ? {packet: mixed, credit, outputs} : null
       }
-      let selectedBeforeFull = false
-      if (canMix && preparation && preparation.needsLocalProduction && preparation.needsLocalProduction(packet)) {
-        try { await refineGroups() }
-        catch (error) {
-          // A funded full production path may still fit when the additional
-          // boundary workspace cannot. Refusal is not a false local proof.
-          if (error.status !== 9) throw error
-        }
-        if (groups) {
-          const indices = preparation.productionGroups(packet, groups)
-          if (indices.length && indices.length < groups.length) {
-            selectedBeforeFull = true
-            const admitted = await tryGroups(indices)
-            if (admitted) { transferred = true; return admitted }
-            for (const {index} of groups) {
-              if (indices.length === 1 && indices[0] === index) continue
-              const admitted = await tryGroups([index])
-              if (admitted) { transferred = true; return admitted }
-            }
-            // Trial selection mutates the native prepared cut. Restore the
-            // complete target before pricing it as the last production path.
-            packet = await select(groups.map(item => item.index).sort((a, b) => a - b))
-            packet.replacementPlan = proof
-          }
-        }
-      }
+      // A GPU upload window limits work per resource turn, not the size of a
+      // funded terrain target. Re-selecting the whole cut for every upload
+      // window repeats boundary/imagery preparation and blocks model progress.
+      // Admit the complete target first; actual capacity refusal, rather than
+      // a preferred upload quantum, is what requires a smaller boundary group.
       let credit = await tryReserve(packet)
       // A complete successor can publish atomically without a seam-group
       // proof. If that optional workspace cannot fit, still price the actual
@@ -198,7 +177,7 @@ class MeshFrames {
       if (!credit && canMix && stage && stage.bytes && packet.replacementPlan.atomic)
         credit = await tryReserve(packet, false)
       if (credit) { transferred = true; return {packet, credit, outputs} }
-      if (canMix && !selectedBeforeFull) {
+      if (canMix) {
         if (!groups) await refineGroups()
         for (const {index} of groups) {
           const admitted = await tryGroups([index])

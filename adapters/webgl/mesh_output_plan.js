@@ -2,7 +2,6 @@ const {textureKeyString: key, invariant} = require('../../sdk/js/core/terra_glob
 const {parentTextureTile, descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
 const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
-const {UploadBudget} = require('./gl_allocation')
 const {meshPartitionSource} = require('./mesh_partition_source')
 const {intersectsCell} = require('../../sdk/js/terrain/terra_surface_plan')
 const {geometryRequests} = require('./geometry_cache')
@@ -87,49 +86,6 @@ class MeshOutputPlan {
       r.textures.gpuReady(id) && this.holdImage(id))
   }
 
-  productionWindow() {
-    return new UploadBudget(this.renderer.options.uploadBudgetBytes, this.renderer.options.uploadBudgetObjects)
-  }
-
-  geometryCost(draws) {
-    const missing = new Map(Array.from(geometryRequests(draws, this.geometryKey))
-      .filter(([key]) => !this.renderer.geometry.has(key)))
-    return {bytes: Array.from(missing.values()).reduce((sum, bytes) => sum + bytes, 0), objects: missing.size}
-  }
-
-  needsLocalProduction(packet) {
-    const cost = this.geometryCost(packet.draws)
-    // This is only a known upload-work lower bound. UV prices and all actual
-    // memory destinations are still checked after selecting a complete cut.
-    const window = this.productionWindow(), requested = !window.fits(cost.bytes, cost.objects, false)
-    this.production = {requested, bytes: cost.bytes, objects: cost.objects,
-      maximumBytes: window.maximumBytes, maximumObjects: window.maximumObjects}
-    return requested
-  }
-
-  productionGroups(packet, groups) {
-    const draws = new Map(packet.draws.map(draw => [draw.resourceId, draw]))
-    const window = this.productionWindow(), selected = []
-    for (const {group, index} of groups) {
-      const cost = this.geometryCost(group.after.map(id => draws.get(id)))
-      // Coarsening has priority among groups which fit. An oversized first
-      // group must not block independent work that can publish this window.
-      if (!window.fits(cost.bytes, cost.objects, false)) continue
-      window.take(cost.bytes, cost.objects)
-      selected.push(index)
-    }
-    // When none fit, one indivisible group still progresses alone. Its seam
-    // dependency cannot be split merely to meet a preferred work window.
-    if (!selected.length && groups.length) {
-      const {group, index} = groups[0], cost = this.geometryCost(group.after.map(id => draws.get(id)))
-      window.take(cost.bytes, cost.objects)
-      selected.push(index)
-    }
-    this.production = Object.assign({}, this.production, {groups: groups.length,
-      preferredGroups: selected.length, preferredBytes: window.bytes, preferredObjects: window.objects})
-    return selected.sort((a, b) => a - b)
-  }
-
   draws(draws) {
     const work=this.drawsWork(draws);let result
     do{result=work.next()}while(!result.done)
@@ -197,7 +153,7 @@ class MeshOutputPlan {
     const current = this.attempt = stats.last = {planId: this.planId,
       meshes: new Set(packet.draws.map(this.geometryKey)).size,
       producerBytes, knownPartitionBytes: 0, pricedMeshes: 0, residentMeshes: 0, sampledMeshes: 0,
-      batches: 0, progressSlices: 0, production: this.production, state: 'checking'}
+      batches: 0, progressSlices: 0, state: 'checking'}
     ++stats.attempts
     this.capacityShortfallBytes = 0
     this.releasePreparedWorld()
