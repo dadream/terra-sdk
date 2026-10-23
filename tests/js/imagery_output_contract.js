@@ -91,6 +91,32 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
     renderer.setImageryPlan(1, plan(fine), measured)
     await until(() => prices.length === 1 && !renderer.pendingSubmission, 'Prospective UV price did not start')
     assert.strictEqual(requests.length, 0, 'Image request raced its UV price')
+    // The UV producer is deliberately suspended. Unrelated measurement
+    // refunds cannot satisfy that dependency or reopen every image request.
+    const prepare = renderer.partitionGroups.prepareImagery
+    const advance = store.advance
+    let attempts = 0, passes = 0
+    renderer.partitionGroups.prepareImagery = function (...args) {
+      ++attempts
+      return prepare.apply(this, args)
+    }
+    store.advance = function (...args) { ++passes; return advance.apply(this, args) }
+    try {
+      await tick(); await tick()
+      const waitingAttempts = attempts, waitingPasses = passes
+      for (let i = 0; i < 16; ++i) {
+        const scratch = renderer.resourceLedger.reserve('measurement-scratch', 64)
+        assert(scratch); scratch.release()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        renderer.advanceResources()
+        // Even another availability pass must preserve a dependency wait.
+        store.advance()
+      }
+      assert.strictEqual(attempts, waitingAttempts,
+        'Unrelated refunds repeatedly reopened a suspended imagery dependency')
+      assert.strictEqual(passes - waitingPasses, 16,
+        'Unrelated refunds rebuilt imagery availability instead of only waking refused admission')
+    } finally { renderer.partitionGroups.prepareImagery = prepare; store.advance = advance }
     const cancelled = renderer.partitionGroups.current
     renderer.setImageryPlan(1, plan(fine.slice()), measured)
     assert.strictEqual(renderer.partitionGroups.current, cancelled, 'Equivalent demand discarded the prepared footprint')
@@ -123,7 +149,6 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
     assert.strictEqual(renderer.partitionReservedBytes + renderer.partitionCpuBytes, 0)
     assert(store.gpuReady(key(source)), 'Refusal evicted the submitted old image')
     renderer.resourceLedger.setLimit(before + completeBytes)
-    store.advance()
     await until(() => requests.length === 1, 'One complete affordable group did not start')
     await until(() => renderer.partitionGroups.prepared.size === 1,
       'Ready UV output held the production lane while its image input was outstanding')

@@ -203,6 +203,8 @@ class TerraWebGlRenderer {
         this.options.textureDescriptor)
     })
     this.releaseMemoryListener = this.resourceLedger.subscribe(() => {
+      // Observe admission on the resource clock: an asynchronous refusal may
+      // arrive after this refund notification but before the next work turn.
       this.resourceAdmissionDirty = true
       if (!this.destroyed && !this.paused) this.requestResources()
     })
@@ -1666,9 +1668,11 @@ class TerraWebGlRenderer {
   prepareResources(publish = false) {
     if (!publish&&this.mode === 'texture') this.textures.growShare()
     if (!publish&&this.visibility && this.visibility.proofs) this.visibility.proofs.advance()
-    if (!publish&&this.resourceAdmissionDirty) {
+    if (!publish&&(this.resourceAdmissionDirty || this.resourceReceiptDirty)) {
+      const advance = this.resourceReceiptDirty || this.textures.needsCapacityRetry()
       this.resourceAdmissionDirty = false
-      this.textures.advance()
+      this.resourceReceiptDirty = false
+      if (advance) this.textures.advance()
     }
     // CPU preparation does not depend on a previous GPU receipt. Its own
     // active/ready slots and output credit bound work ahead of the upload lane.
@@ -1682,10 +1686,11 @@ class TerraWebGlRenderer {
           recordTiming(this.performanceStats[batch.drawn ? 'drawSubmissionWait' : 'resourceSubmissionWait'],
             monotonicNow() - batch.startedAt)
           if (!batch.drawn) {
+            this.textures.dependenciesChanged()
             if (publish) {
               // The display consumes completed receipts, never a preparation
               // turn. Availability/frontier work resumes on the work clock.
-              this.resourceAdmissionDirty = true
+              this.resourceReceiptDirty = true
               this.resourcesRequested = true
               this.wakeResources()
             } else {

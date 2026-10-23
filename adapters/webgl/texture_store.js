@@ -767,6 +767,10 @@ class TextureStore {
     }, 0)
   }
 
+  needsCapacityRetry() { return this.admissionBlocked.size > 0 }
+
+  dependenciesChanged() {}
+
   sync(draws, retainedDraws, coarsening = false) {
     this.admissionBlocked.clear()
     const previous = new Map(this.desired)

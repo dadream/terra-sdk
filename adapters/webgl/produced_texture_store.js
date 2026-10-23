@@ -321,6 +321,21 @@ class ProducedTextureStore extends TextureStore {
     if (!this.inputBlocked.has(key) && !this.preparationWaiting.has(key)) super.schedule(key, tile, priority)
   }
 
+  needsCapacityRetry() {
+    const groups = this.renderer.partitionGroups
+    // A UV quote can refuse asynchronously before a queued image observes it.
+    // That parked producer also needs real capacity events to resume.
+    return super.needsCapacityRetry() || this.groupCapacityBlocked.size > 0 ||
+      Boolean(groups && (groups.refused.size || groups.quotes.size))
+  }
+
+  dependenciesChanged() { this.preparationWaiting.clear() }
+
+  sync(draws, retainedDraws, coarsening = false) {
+    this.dependenciesChanged()
+    super.sync(draws, retainedDraws, coarsening)
+  }
+
   assetBytes(asset) {
     return this.resourceBytes(asset.width, asset.height) +
       (!asset.input && asset.image ? asset.width * asset.height * 4 : 0)
@@ -441,9 +456,8 @@ class ProducedTextureStore extends TextureStore {
   }
 
   protectRequests() {
-    // Topology publication, a GPU receipt or changed demand can unblock the
-    // single preparation lane. Merely queueing requests owns no resource.
-    this.preparationWaiting.clear()
+    // A capacity refund does not complete a suspended terrain/UV dependency.
+    // Demand, publication and actual GPU receipts wake those waits explicitly.
     this.requestGroups.clear()
     const wanted = new Set(this.currentRoots.keys())
     for (const demand of this.candidateDemands) for (const key of demand.pendingKeys) wanted.add(key)
