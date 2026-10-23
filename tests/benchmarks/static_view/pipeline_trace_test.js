@@ -7,6 +7,8 @@ async function main() {
   const reservation = {}, asset = {blob:{}, input:{}}, entry = {value:asset}
   const request = {promise:new Promise(resolve => {finish = resolve}), abort() {return 'aborted'}}
   const store = {preparationWaiting:new Set(['tile']), inputBlocked:new Set(),
+    targetDesired:new Map([['tile',{}]]),
+    buildRequirementTree(draws) {this.targetDesired=new Map(draws.map(d=>[[d.texture.level,d.texture.matrix,d.texture.row,d.texture.column].join('/'),d.texture]))},
     scheduler:{active:new Map(), queued:new Map()}, cache:{entries:new Map([['tile',entry]])},
     pipelineBytes:() => 0, inputBytes:0,
     reserveRequest() {return admitted ? reservation : null}, requestAsset() {return request},
@@ -25,7 +27,8 @@ async function main() {
     install(job, result) {this.installed = result; return 'installed'}, closeJob() {this.job = null}}
   const renderer = {textures:store, submissions, presentedTextures:new Map(),
     advanceResources() {}, prepareResources() {return true}, renderDraws:[],
-    setImageryPlan(sequence, plan) {this.renderDraws=plan.draws;return true},
+    cameraVersion:1, current:{frame:{sequence:1}},
+    setImageryPlan(sequence, plan) {this.current.imageryPlan=plan;this.renderDraws=plan.draws;store.buildRequirementTree(plan.draws);return true},
     partitionQueue:[], partitionUploads:[], worldDisplay:world,
     partitionGroups:{prepareImagery() {this.current = group; return 'waiting'},
       price() {return 'priced'}, fund(value) {value.pool = {}; return 'funded'}},
@@ -80,6 +83,21 @@ async function main() {
   assert.strictEqual(probe.trace.samples[0].gpu,1)
   assert.strictEqual(probe.trace.images[0].bitmapCalledMs,3)
   assert.strictEqual(probe.trace.images[0].bitmapObservedMs,3.5)
+  assert.strictEqual(probe.trace.images[0].demandId,0)
+  assert.strictEqual(probe.trace.images[0].target,true)
+  assert.deepStrictEqual(probe.trace.demands[0].added,[['tile',0]])
+  assert.strictEqual(probe.trace.demands[1].preview,true)
+  assert.deepStrictEqual(probe.trace.demands[1].removed,['tile'])
+  const observed=probe.trace.demands.length
+  store.buildRequirementTree(renderer.renderDraws)
+  assert.strictEqual(probe.trace.demands.length,observed,'Equivalent requirements created extra trace versions')
+  // A fitted mesh can coexist with a preview on the same physical image.
+  const fitted={...a,imageryDemandView:1,imageryPixelError:1.2}
+  store.buildRequirementTree([fitted,b])
+  assert.strictEqual(probe.trace.demands[2].added[0][1],3)
+  probe.trace.demandKeyLimit=probe.trace.demandKeys
+  store.buildRequirementTree([])
+  assert(probe.trace.truncated,'Demand metadata was allowed to grow without a bound')
   assert.deepStrictEqual(probe.trace.worlds,[{startedMs:8,goalRevision:1,draws:1,sources:1,stamp:'1',
     installedMs:8.25,currentStamp:'2',currentGoalRevision:2,rows:2,closedMs:8.25,cancelled:false}])
   assert.strictEqual(probe.trace.work['world:0'].exhausted,1)

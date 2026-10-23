@@ -4,7 +4,8 @@
 // payload ownership; no additional timers, GPU queries, requests or retries.
 function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'object' ? window : null) {
   const trace = {schema:'terra.static-pipeline.v1', limit:4096, truncated:false,
-    images:[], attempts:[], batches:[], groups:[], worlds:[], goals:[], samples:[], work:{}}
+    images:[], attempts:[], batches:[], groups:[], worlds:[], goals:[], demands:[],
+    demandKeys:0, demandKeyLimit:65536, samples:[], work:{}}
   const restores = [], reservations = new WeakMap(), assets = new WeakMap(), images = new WeakMap()
   const attempts = new Map(), latest = new Map(), batches = new WeakMap(), groups = new WeakMap()
   const blobs = new WeakMap()
@@ -57,6 +58,44 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     try {return fn.apply(this, args)} finally {work(args[0] ? 'prepareDisplay' : 'prepareResources', start)}
   })
   const tileId = tile => tile && [tile.level,tile.matrix,tile.row,tile.column].join('/')
+  let demand = null, demandContext = null, demandTargets = new Map(), demandTruncated = false
+  const has = (values, key) => Boolean(values && values.has(key))
+  const recordDemand = draws => {
+    if (closed || demandTruncated) return
+    const current = renderer.current || {}, plan = current.imageryPlan || {}, quality = plan.quality || {}
+    const context = {camera:renderer.cameraVersion, plannedCamera:renderer.plannedCameraVersion,
+      source:store.generation, sequence:current.frame && current.frame.sequence, planRevision:plan.revision,
+      preview:quality.measurementPending===true, complete:quality.planningComplete===true,
+      fitted:quality.spatialCut===true, demandReady:quality.demandReady===true,
+      refinable:quality.refinableMeasurementCount, rebuilding:quality.rebuilding===true,
+      maxError:quality.measuredMaxPixelError, targetError:quality.targetPixelError}
+    // Preserve per-target proof even when a preview keeps another mesh's
+    // fitted rows. No geometry, image data or measurement regions are retained.
+    const targets = new Map(Array.from(store.targetDesired || [], ([key]) => [key,0]))
+    for (const draw of draws || []) {
+      const key = tileId(draw.texture)
+      if (!targets.has(key)) continue
+      const fitted = Number.isInteger(renderer.cameraVersion) && draw.imageryDemandView===renderer.cameraVersion &&
+        draw.imageryPixelError!==undefined
+      const coverage = Number.isInteger(renderer.cameraVersion) && draw.imageryDemandView===renderer.cameraVersion &&
+        draw.imageryCoverageBound
+      targets.set(key, targets.get(key) | (fitted?1:coverage?4:2))
+    }
+    const added = [], removed = []
+    for (const [key, flags] of targets) if (demandTargets.get(key)!==flags) added.push([key,flags])
+    for (const key of demandTargets.keys()) if (!targets.has(key)) removed.push(key)
+    const signature = JSON.stringify(context)
+    if (signature===demandContext && !added.length && !removed.length) return
+    if (trace.demandKeys+added.length+removed.length > trace.demandKeyLimit || trace.demands.length>=trace.limit) {
+      trace.truncated=demandTruncated=true;demand=null;demandTargets.clear();return
+    }
+    demand=append('demands',{id:trace.demands.length,timeMs:now(),...context,added,removed,targets:targets.size})
+    trace.demandKeys+=added.length+removed.length;demandTargets=targets;demandContext=signature
+  }
+  wrap(store, 'buildRequirementTree', function(fn, args) {
+    const result=fn.apply(this,args);recordDemand(args[0]);return result
+  })
+  recordDemand(renderer.renderDraws)
   const drawId = d => [d.geometryKey,tileId(d.sourceTexture||d.texture),d.textureResourceId||0,
     d.resourceId||0,d.firstIndex,d.indexCount,d.vertexCount,d.flags||0,...d.origin,
     tileId(d.texture),!!d.imageryCapacityCoarsened].join(':')
@@ -131,7 +170,11 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     return result
   })
   wrap(store, 'requestAsset', function(fn, args) {
-    const row = append('images', {key:reservations.get(args[1]), requestMs:now()})
+    const key=reservations.get(args[1])
+    const row = append('images', {key, requestMs:now(), demandId:demand&&demand.id,
+      target:has(store.targetDesired,key), targetFlags:demandTargets.get(key),
+      coverage:has(store.coverageKeys,key), root:has(store.currentRoots,key), forecast:has(store.forecastTargets,key),
+      candidate:Boolean(store.candidateDemands&&Array.from(store.candidateDemands).some(value=>value.pendingKeys.has(key)))})
     if (row) latest.set(row.key, row)
     const result = fn.apply(this, args)
     if (row) result.promise.then(asset => {
@@ -215,7 +258,7 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
         ++counts[asset.texture ? 'gpu' : asset.uploading ? 'uploading' : asset.image ? 'ready' : 'encoded']
       }
       const record = world.records.find(value => value.aliases.has(renderer.renderDraws))
-      append('samples', {timeMs:now(), ...counts, decoding:store.preparations.size,
+      append('samples', {timeMs:now(), demandId:demand&&demand.id, ...counts, decoding:store.preparations.size,
         requests:store.scheduler.active.size, queued:store.scheduler.queued.size,
         waitingPreparation:store.preparationWaiting.size, waitingInput:store.inputBlocked.size,
         partitions:renderer.partitionQueue.length, partitionUploads:renderer.partitionUploads.length,

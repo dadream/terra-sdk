@@ -27,6 +27,35 @@ module.exports=function(merge=mergeImageryDemand) {
   const next=step(current,fitted([row(1,3,true),row(0,2,true)]))
   assert.deepStrictEqual(next.draws.map(draw=>draw.texture.level),[2,3],
     'A newer fitted core cut could not replace the retained goals')
+  // Fitted does not mean final: tighter measurements can prove that an old
+  // oversampled cut is no longer needed before the whole new plan completes.
+  const coarse=preview([row(0,0)])
+  const update=pixelsPerUv=>[{resourceId:1,visible:true,pixelsPerUv}]
+  const tightened=merge(targets,initial,coarse,measurements,update(100),options)
+  assert.deepStrictEqual(tightened.plan.draws.map(draw=>draw.texture.level),[0,1],
+    'A current-view precision proof could not retire provisional fine demand')
+  assert(tightened.plan.draws[0].imageryCoverageBound)
+  assert.strictEqual(tightened.plan.quality.planningComplete,false)
+  assert.strictEqual(tightened.plan.quality.demandReady,false)
+  assert.strictEqual(tightened.measurements.get(1).pixelsPerUv,100,
+    'Retaining another mesh discarded a completed local measurement')
+  for(const bound of [Infinity,350]) {
+    const unsafe=merge(targets,initial,coarse,measurements,update(bound),options)
+    assert.strictEqual(unsafe.plan.draws[0].texture.level,1,'Unproven coarse demand replaced fitted detail')
+  }
+  const stale=merge(targets,initial,{...coarse,quality:{...coarse.quality,cameraCurrent:false}},
+    measurements,update(100),options)
+  assert.strictEqual(stale.plan.draws[0].texture.level,1,'An old view supplied a coarse precision proof')
+  let descending=step(null,fitted([row(0,3,true),row(1,3,true)]))
+  for(const [level,bound] of [[2,800],[1,400],[0,100]]) {
+    descending=merge(targets,descending,preview([row(0,level)]),measurements,update(bound),options).plan
+    assert.strictEqual(descending.draws[0].texture.level,level,'Successive tighter proofs stopped after the first coarse cut')
+    descending=merge(targets,descending,preview([row(0,level+1)]),measurements,update(bound),options).plan
+    assert.strictEqual(descending.draws[0].texture.level,level,'A speculative finer preview replaced proven coarse demand')
+  }
+  const nextView=merge(targets,descending,preview([row(0,2)]),measurements,update(Infinity),
+    {...options,viewRevision:2,sameView:false}).plan
+  assert.strictEqual(nextView.draws[0].texture.level,2,'A prior-view coverage proof blocked new-view demand')
   // The first preview of another camera may retain useful old detail. A later
   // preview in that camera must not mistake those old rows for its own proof.
   const changed={...options,sameView:false,viewRevision:2}

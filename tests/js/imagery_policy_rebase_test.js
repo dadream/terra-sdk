@@ -43,7 +43,7 @@ module.exports = async function verifyImageryPolicyRebase() {
             return {draws,levels:new Set(),quality:{planningComplete:true,meetsTarget:false,
               limitedByTextureBudget:true,maximumTextureCount:options.maximumTextures,testPixelRatio:options.devicePixelRatio}}
           } finally {if(!done)cancelled.push(options[policy])}
-        })())
+        })(),Infinity,()=>now)
       }}
       const until=async(message,predicate)=>{
         for(let i=0;i<100;++i){const value=await host.handle(message);if(predicate(value))return value}

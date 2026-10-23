@@ -86,6 +86,7 @@ async function main() {
   await require('./candidate_group_reselection_test')()
   await require('./stage_credit_test')()
   await require('./imagery_measurement_demand_test')()
+  await require('./imagery_normalization_order_test')()
   await require('./imagery_rebuild_demand_test')()
   await require('./imagery_priced_demand_test')()
   await require('./imagery_input_scheduling_test')()

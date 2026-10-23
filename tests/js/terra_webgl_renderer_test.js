@@ -411,11 +411,21 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     renderer.setImageryPlan(1, {draws: [renderer.rootImageryDraw(renderer.current.draws[0])],
       levels: new Set(), quality: {measurementPending: true, planningComplete: false,
         cameraCurrent: true, targetPixelError: 1.25}},
-      [{resourceId: 51, pixelsPerUv: 1, visible: true, centerDistance: 0}])
+      [{resourceId: 51, pixelsPerUv: 1024, visible: true, centerDistance: 0}])
     assert.deepStrictEqual(Array.from(renderer.textures.targetDesired.keys()).sort(), stableDemand,
-      'A same-view measurement preview cancelled already planned imagery demand')
+      'A preview without coarse precision proof cancelled fitted imagery demand')
     assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv, 1024,
       'A preview replaced the measurement supporting the retained precision cut')
+    const provenCoarse=renderer.rootImageryDraw(renderer.current.draws[0])
+    renderer.setImageryPlan(1, {draws:[provenCoarse],levels:new Set(),quality:{
+      measurementPending:true,planningComplete:false,cameraCurrent:true,targetPixelError:1.25}},
+    [{resourceId:51,pixelsPerUv:1,visible:true,centerDistance:0}])
+    assert.deepStrictEqual(Array.from(renderer.textures.targetDesired.keys()),
+      [require('../../sdk/js/core/terra_globe_common').textureKeyString(provenCoarse.texture)],
+      'A current coarse SSE proof left obsolete fine images in the request target')
+    assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv,1)
+    assert(!renderer.current.imageryPlan.quality.planningComplete,
+      'A local coarse proof marked the whole imagery plan complete')
     renderer.setImageryPlan(1, {draws: preciseDraws, levels: new Set(), quality: {
       planningComplete: true, spatialCut: true, cameraCurrent: true, targetPixelError: 1.25}},
       [{resourceId: 51, pixelsPerUv: 768, visible: true, centerDistance: 0}])

@@ -377,7 +377,7 @@ class ImageryPreparation {
         imagery.maximumDraws, imagery.targetPixelError, imagery.resetHistory, imagery.terrainBound,
         imagery.visibility, imagery.refineBounds]])
     if (imagery && !imagery.terrainBound) {
-      const same = signature === this.planningSignature
+      let same = signature === this.planningSignature
       const admission = JSON.stringify([signature, imagery])
       const workSignature = JSON.stringify([signature, {...imagery, admissionRevision:undefined}])
       const admissionChanged = admission !== this.admissionSignature
@@ -388,10 +388,29 @@ class ImageryPreparation {
       }
       const descriptor = imagery.descriptor
       let sourceDraws = this.imagerySourceDraws, measured = this.imageryMeasurements
+      // A published stationary surface must normalize these bounds anyway.
+      // Finish each mesh's required tiers before fitting another texture cut;
+      // otherwise loose/tight passes each publish transient oversampling and
+      // repeat Native input/UV fitting for the same immutable surface. Private
+      // terrain still needs its early fitted coverage to unblock publication.
+      const normalizeBounds=Boolean(imagery.refineBounds&&!epoch.planId)
       const measurementSignature = JSON.stringify([camera,frame.projectionView,
         viewport, descriptor, imagery.devicePixelRatio])
       if (this.measurementJob || measurementSignature !== this.measurementSignature ||
-          meshIdentity !== this.measurementMeshIdentity) {
+          meshIdentity !== this.measurementMeshIdentity || normalizeBounds&&measured&&
+          Array.from(measured.values()).some(value=>value.refinable)) {
+        if(normalizeBounds&&same) {
+          // A private fitted cut may publish before Native refinement finishes.
+          // Tightening its measurements changes input, even with the same view
+          // and mesh. A continuation would silently resume the old loose input.
+          this.planningSignature=null;same=false
+          const task=this.imageryTask,fit=this.partitionFit
+          this.imageryTask=this.partitionFit=null
+          const cleanup=new Cleanup()
+          if(task)cleanup.run(()=>task.task.cancel())
+          if(fit)cleanup.run(()=>fit.work.return())
+          cleanup.finish()
+        }
         if (!this.measurementJob || this.measurementJob.signature !== measurementSignature) {
           if (this.measurementJob) for (const key of ['work', 'boundsWork']) {
             if (this.measurementJob[key]) this.measurementJob[key].return()
@@ -475,10 +494,16 @@ class ImageryPreparation {
         if (job.boundsIndex < sourceDraws.length || expired()) return {pending: true}
         while (job.index < sourceDraws.length) {
           const draw = sourceDraws[job.index], id = draw.resourceId
+          const existing=measured.get(id)
+          if(normalizeBounds&&existing&&existing.refinable) {
+            if(!existing.conservative)epoch.precise.set(id,existing)
+            epoch.exact.add(id);measured.delete(id)
+          }
           if (measured.has(id)) { ++job.index; continue }
           // A finite upper bound can drive the Native SSE pyramid directly.
           // Infinite near-plane bounds still need exact clipping.
           const bound = job.bounds.get(id)
+          if(normalizeBounds&&bound&&bound.refinable)epoch.exact.add(id)
           if (!epoch.exact.has(id) && Number.isFinite(bound.pixelsPerUv)) {
             measured.set(id, bound); ++job.index
             if (expired()) return {pending: true}
@@ -498,9 +523,15 @@ class ImageryPreparation {
             return {pending:true,inputWork:this.measurementInputWorkspace.quote()}
           }
           if (next.done) {
-            measured.set(id, Object.assign(next.value, { bounds: model.bounds, hull: model.hull }))
-            if (epoch.precise.has(id)) epoch.precise.set(id, null)
-            job.work = null; ++job.index
+            const value=Object.assign(next.value,{bounds:model.bounds,hull:model.hull})
+            measured.set(id,value)
+            job.work=null
+            if(normalizeBounds&&value.refinable) {
+              epoch.exact.add(id);epoch.precise.set(id,value)
+            } else {
+              if(epoch.precise.has(id))epoch.precise.set(id,null)
+              ++job.index
+            }
           }
           if (expired()) {
             if (measured.size >= (job.publishedCount || 0) + 4) {

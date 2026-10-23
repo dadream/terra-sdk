@@ -97,6 +97,32 @@ explain elapsed scenario time. Rejected upload attempts are distinct from an
 accepted upload and its GPU receipt. Superseded images can have no display
 timestamp; compare the final spatial sets separately.
 
+`demands` records immutable target changes after the actual requirement tree
+has been built. Each request points to a demand version, with current-camera
+fitted (bit1), provisional (bit2), or whole-mesh coverage proof (bit4) flags;
+several meshes can contribute flags to one physical image. It also records
+root, coverage, candidate and forecast roles. A preview can retain fitted rows,
+and a fitted cut can still use loose measurements: neither label alone proves
+that a request belongs to final precision. Target deltas have an additional
+65,536-key total limit. Overflow invalidates the trace instead of silently
+attributing requests to a stale version.
+
+For a settled report, compare observed requests with the final spatial cut:
+
+```bash
+python3 tests/benchmarks/static_view/analyze_demand.py \
+  viewer_verify_output/static_view_NEW/worker-1/report.json \
+  --output viewer_verify_output/static_view_NEW/demand-analysis.json
+```
+
+This offline command refuses truncated or unsettled evidence and existing
+output files. It distinguishes final targets, their ancestors, descendants
+finer than the final cut, and other keys. Non-final requests can legitimately
+provide intermediate coverage. `drawObserved` means submitted drawing intent,
+not a confirmed GPU/display receipt; requests before observer installation
+are outside the analysis. Compare final terrain, internal imagery and physical
+image sets before interpreting request or duration differences.
+
 `--decode-tasks 1` or `4` optionally caps the current browser decoder count
 after creation for a controlled comparison. This is a benchmark-only internal
 override, not a public SDK setting or added capacity. Reports record both the

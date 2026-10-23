@@ -23,15 +23,16 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
   plan.draws.forEach(draw => {
     if (!resources.has(draw.geometryKey)) return
     if (!incoming.has(draw.geometryKey)) incoming.set(draw.geometryKey, [])
-    // Measurement previews propose coverage while the core is working. Only
-    // a fitted core cut establishes durable demand for this camera epoch.
+    // Measurement previews propose coverage while the core is working. A
+    // fitted core cut or the whole-mesh proof below can establish demand.
     incoming.get(draw.geometryKey).push(Object.assign({},draw,{imageryDemandView:
       current&&!preview&&plan.quality.spatialCut===true&&Number.isInteger(options.viewRevision)
         ?options.viewRevision:undefined}))
   })
   if (preview && current) incoming.forEach((draws, key) => {
     if (meetsTarget(draws)) incoming.set(key, draws.map(draw => Object.assign({}, draw,
-      {imageryCoverageBound: true})))
+      {imageryCoverageBound: true, imageryDemandView:Number.isInteger(options.viewRevision)
+        ?options.viewRevision:undefined})))
   })
   if (previous && !previous.quality.provisional) previous.draws.forEach(draw => {
     if (!resources.has(draw.geometryKey) ||
@@ -46,9 +47,14 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
     let keep = !candidates
     if (preview && candidates) {
       const finer = candidates.every(d => draws.every(old => d.texture.level >= old.texture.level))
-      const fitted = sameView&&Number.isInteger(options.viewRevision)&&draws.every(draw=>
-        draw.imageryDemandView===options.viewRevision&&draw.imageryPixelError!==undefined)
-      keep = fitted || !current || !finer && !((!sameView || plan.quality.coarsening) && meetsTarget(candidates))
+      const proved = sameView&&Number.isInteger(options.viewRevision)&&draws.every(draw=>
+        draw.imageryDemandView===options.viewRevision&&(draw.imageryPixelError!==undefined||draw.imageryCoverageBound))
+      // A fitted cut may still use loose bounds. Keep it against speculative
+      // finer previews, but let a current whole-mesh SSE proof retire excess
+      // demand immediately. Unrelated measurements need not finish first.
+      const coarseProof=current&&!finer&&meetsTarget(candidates)
+      keep = proved ? !coarseProof : !current || !finer &&
+        !((!sameView || plan.quality.coarsening) && coarseProof)
     } else if (!current && candidates) {
       // A late fitted result can advance an unfulfilled region, but must not
       // resurrect oversampling after current-view coverage already meets SSE.
