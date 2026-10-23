@@ -212,6 +212,13 @@ class LocalTerrainExecution {
           return {superseded:true}
         }
         const cleanup=new Cleanup();let receipt
+        if (!message.planId) {
+          // Match the Worker's stream pump: the shared preparation retains
+          // member progress and decides whether this published cut can adopt
+          // the latest surface under its measured view.
+          surface=this.frames.candidate||this.frames.presented||surface
+          message.sequence=surface.frame.sequence
+        }
         try{result=await this.preparation.prepareImagery(surface,message)}catch(error){cleanup.capture(error)}
         if(interrupted()&&!this.destroyed&&grant)
           cleanup.run(()=>this.preparation.cancelImageryInputGrant(grant.id))

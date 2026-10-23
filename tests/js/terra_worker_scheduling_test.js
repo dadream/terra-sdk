@@ -83,6 +83,7 @@ async function main() {
   await require('./partition_plan_batch_contract')()
   await require('./imagery_settlement_test')()
   await require('./candidate_projection_continuation_test')()
+  await require('./published_projection_continuation_test')()
   await require('./candidate_group_reselection_test')()
   await require('./stage_credit_test')()
   await require('./imagery_measurement_demand_test')()

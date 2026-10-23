@@ -138,6 +138,19 @@ class ImageryPreparation {
         this.imageryJob.result.updateState.modelRevision !== result.updateState.modelRevision))) {
       this.adoptImageryCandidate(result, message)
     }
+    if (this.imageryJob && !message.planId && !this.imageryJob.planId &&
+        this.imageryJob.viewRevision === message.viewRevision &&
+        result.frame.decisionsComplete === true &&
+        !result.updateState.pendingMeshGroups && !result.updateState.pendingPriorityUpdateCount &&
+        (this.imageryJob.result.frame.sequence !== result.frame.sequence ||
+         this.imageryJob.result.meshIdentity !== result.meshIdentity)) {
+      // Once terrain decisions settle, continue measurements of surviving
+      // members on the published cut instead of fitting retired terrain first.
+      // While topology is still changing, finish an immutable cut so repeated
+      // publications cannot starve native fitting. Private candidates keep
+      // their separate progress protection above and below.
+      this.adoptImageryCandidate(result, message)
+    }
     const range = Math.max(0.1, Number(message.camera.distance) || 0)
     const scale = range * Math.tan((message.viewport.fovRadians || Math.PI / 3) / 2) /
       Math.max(1, message.viewport.height)
@@ -228,9 +241,8 @@ class ImageryPreparation {
       this.imageryScale = scale
     }
     const job = this.imageryJob
-    // Finish this immutable cut through terrain publications. Retargeting an
-    // active measurement on every new mesh can starve refinement forever.
-    // The next epoch adopts new terrain; major view changes still cancel above.
+    // Small camera changes retain the immutable projection. Settled same-view
+    // terrain retains member work while replacing only the obsolete cut input.
     let plan
     try {
       // Direct execution needs a host turn after ownership, including across

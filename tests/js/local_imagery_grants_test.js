@@ -42,6 +42,8 @@ async function verifyLocalImageryGrants() {
       clearPlanning(){++clearCount;prepared.cursor=null;work.finished=true;budget.observe(100)},
       async prepareImagery(surface,message) {
         ++calls
+        assert.strictEqual(surface,execution.frames.presented,'Direct stream kept the superseded published surface')
+        assert.strictEqual(message.sequence,surface.frame.sequence,'Direct stream reported an obsolete sequence')
         if(!message[kind+'Grant'])return {pending:true,[kind+'Work']:{id:1,bytes:400}}
         assert.strictEqual(message[kind+'Grant'].bytes,400)
         assert.strictEqual(ledger.bytes,1000,'Native stage began without its complete grant')
@@ -72,6 +74,7 @@ async function verifyLocalImageryGrants() {
         if(outcome==='cancel')execution.cancelImagery()
         if(outcome==='suspend')execution.suspendImagery()
         assert.strictEqual(ledger.bytes,1000,'Cancellation intent refunded a live stage')
+        execution.frames.presented={frame:{sequence:2}}
         let next=resume;resume=null;next();await flush()
         if(outcome==='cancel'||outcome==='suspend') {
           assert(settled,'Suspended imagery waited for another producer turn')
