@@ -7,6 +7,9 @@ module.exports = function verifySelection(makeStore) {
   const store = makeStore({maximumBytes:16*1024*1024, maximumEntries:1024, maximumConcurrent:8,
     prefetchAncestors:true})
   store.scheduler.paused = true
+  // Isolate ranking of final sibling requests; sparse cold coverage is
+  // exercised separately by sparse_coverage_ladder_contract.
+  store.pyramid.coverageLevelStep=Infinity
   const root = {level:0, matrix:1, row:0, column:0}
   const leaves = Array.from({length:384}, (_, i) => ({level:8, matrix:9,
     row:Math.floor((i%4)/2), column:2*Math.floor(i/4)+(i%2)}))

@@ -65,6 +65,10 @@ module.exports=function(merge=mergeImageryDemand) {
   assert(newPreview.draws.every(draw=>draw.texture.level===2),'Old-camera fitted rows blocked current coverage preview')
   const seeded=step(null,preview([row(0,1)]))
   const growing=step(seeded,preview([row(1,2)]))
+  assert.strictEqual(growing.draws.find(draw=>draw.resourceId===1).texture.level,1,
+    'A later partial measurement withdrew useful in-flight coverage from an unchanged mesh')
+  assert.strictEqual(growing.quality.planningComplete,false)
+  assert.strictEqual(growing.quality.demandReady,false)
   assert.strictEqual(growing.draws.find(draw=>draw.resourceId===2).texture.level,2,
     'Stable fitted demand prevented a previously unmeasured mesh from progressing')
   console.log('Imagery demand stability: current fitted goals survive repeated previews, new fitted cuts replace them, stale-camera detail and initial coverage keep progressing')

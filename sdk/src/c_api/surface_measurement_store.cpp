@@ -75,11 +75,11 @@ std::uint32_t surface_measurement_store::measurement_bytes(){return sizeof(measu
 std::size_t surface_measurement_store::allocated_bytes()const{return budget_.work_bytes()+budget_.resident_bytes();}
 surface_measurement_store::model_record* surface_measurement_store::model(std::uint32_t id)const {
   if(!id)return nullptr;
-  auto* value=models_[(id-1U)%limit].get();return value&&value->id==id?value:nullptr;
+  auto* value=models_[(id-1U)%models_.size()].get();return value&&value->id==id?value:nullptr;
 }
 surface_measurement_store::measurement_record* surface_measurement_store::measurement(std::uint32_t id)const {
   if(!id)return nullptr;
-  auto* value=measurements_[(id-1U)%limit].get();return value&&value->id==id?value:nullptr;
+  auto* value=measurements_[(id-1U)%measurements_.size()].get();return value&&value->id==id?value:nullptr;
 }
 terra_status surface_measurement_store::open_model(frame::surface_source source,imagery::node_key anchor,
     std::uint32_t resource,std::uint32_t plan,std::uint32_t reuse,std::uint32_t maximum,std::uint32_t& id) {
@@ -92,7 +92,7 @@ terra_status surface_measurement_store::open_model(frame::surface_source source,
   auto* created=new(std::nothrow) model_record(key,resource,plan,anchor,std::move(source),budget_,
     previous?previous->value.layout():frame::surface_layout());
   if(!created)return TERRA_STATUS_RESOURCE_LIMIT;
-  created->charge=std::move(credit);models_[(key-1U)%limit].reset(created);id=key;return TERRA_STATUS_OK;
+  created->charge=std::move(credit);models_[(key-1U)%models_.size()].reset(created);id=key;return TERRA_STATUS_OK;
 }
 terra_status surface_measurement_store::step_model(std::uint32_t id,std::uint32_t maximum,double milliseconds,
     std::uint32_t quote,std::uint32_t grant,terra_surface_work_v1& output) {
@@ -145,7 +145,7 @@ terra_status surface_measurement_store::open_measurement(std::uint32_t session,c
   record->view=request.view_revision;record->source=request.source_revision;record->anchor=source->anchor;
   record->projection=request;record->whole=count==0U;
   begin_output(record->progress,key);
-  measurements_[(key-1U)%limit]=std::move(record);id=key;return TERRA_STATUS_OK;
+  measurements_[(key-1U)%measurements_.size()]=std::move(record);id=key;return TERRA_STATUS_OK;
 }
 terra_status surface_measurement_store::step_measurement(std::uint32_t id,frame::imagery_controller& controller,
     std::uint32_t session,std::uint32_t maximum,double milliseconds,std::uint32_t quote,std::uint32_t grant,terra_surface_work_v1& output) {
@@ -190,11 +190,11 @@ std::shared_ptr<const frame::imagery_surface_input> surface_measurement_store::i
 }
 bool surface_measurement_store::close_model(std::uint32_t id) {
   if(!model(id))return false;
-  models_[(id-1U)%limit].reset();return true;
+  models_[(id-1U)%models_.size()].reset();return true;
 }
 bool surface_measurement_store::close_measurement(std::uint32_t id) {
   if(!measurement(id))return false;
-  measurements_[(id-1U)%limit].reset();return true;
+  measurements_[(id-1U)%measurements_.size()].reset();return true;
 }
 void surface_measurement_store::close_session(std::uint32_t session) {
   for(auto& value:measurements_)if(value&&value->session==session)value.reset();

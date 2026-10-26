@@ -379,7 +379,7 @@ async function testResourceBudgetOwnership() {
       const shares = () => [runtime.budget.geometryCacheBytes, runtime.budget.partitionCacheBytes,
         runtime.budget.textureCacheBytes]
       const initialShares = [2 * (maximumTerrainMeshBytes || 64 * 1024 * 1024),
-        maximumPartitionBytes || 16 * 1024 * 1024, 160 * 1024 * 1024]
+        maximumPartitionBytes || 16 * 1024 * 1024, 256 * 1024 * 1024]
       assert(Object.isFrozen(runtime.resourcePolicy))
       assert.strictEqual(abi.terrainCapacityBytes, initialShares[0] / 2)
       assert.deepStrictEqual(runtime.resourcePolicy.terrainCapacity, {

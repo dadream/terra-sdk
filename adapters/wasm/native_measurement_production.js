@@ -2,6 +2,7 @@ const {invariant}=require('../../sdk/js/core/terra_globe_common')
 const {Cleanup}=require('../../sdk/js/runtime/cleanup')
 const {TASK_WAIT}=require('../../sdk/js/runtime/cooperative_task')
 const {NativeMeasurementLoans}=require('./native_surface_measurement')
+const {monotonicNow}=require('../../sdk/js/diagnostics/timing')
 
 const modelKey=Symbol('native surface model')
 
@@ -12,7 +13,8 @@ class NativeMeasurementProduction {
   constructor(abi,workspace) {
     this.abi=abi;this.workspace=workspace;this.entries=new Set();this.layouts=new Map()
     this.loans=new NativeMeasurementLoans();this.pending=new Set();this.deferred=[]
-    this.revision=0;this.counts={modelsBuilt:0,layoutReuses:0,measurements:0,refinements:0,bounds:0,reclaimedModels:0}
+    this.revision=0;this.counts={modelsBuilt:0,layoutReuses:0,measurements:0,refinements:0,bounds:0,reclaimedModels:0,
+      modelMs:0,measureMs:0,ownershipMs:0}
     this.registration={close:()=>this.destroy()};abi.nativeSurfaceOwners.add(this.registration)
     this.bindLedger()
   }
@@ -99,7 +101,8 @@ class NativeMeasurementProduction {
     }
     try {
       while(!entry.value) {
-        const next=entry.task.step()
+        const started=monotonicNow(),next=entry.task.step()
+        this.counts.modelMs+=monotonicNow()-started
         if(next.done) {
           entry.value=next.value;entry.task=null;++this.counts.modelsBuilt;++this.revision
           if(entry.value.reusedLayout)++this.counts.layoutReuses
@@ -120,7 +123,8 @@ class NativeMeasurementProduction {
       task=this.abi.createNativeSurfaceMeasurementTask(entry.value,context,{...options,inputWorkspace:this.workspace,
         previous:options.previous&&options.previous.regions})
       for(;;) {
-        const next=task.step()
+        const started=monotonicNow(),next=task.step()
+        this.counts.measureMs+=monotonicNow()-started
         if(next.done) {
           const value=next.value;this.pending.add(value.regions);++this.counts.measurements
           if(options.previous)++this.counts.refinements
@@ -130,7 +134,12 @@ class NativeMeasurementProduction {
         yield next.waiting?TASK_WAIT:undefined
       }
     }catch(error) {
-      if(error.status===5)Object.assign(error,{nativeStatus:5,status:9})
+      if(error.status===5) {
+        const owners=Array.from(this.abi.nativeSurfaceOwners).filter(value=>value.id)
+        const measurements=owners.filter(value=>value.session).length
+        error.message+=' (live Native models='+ (owners.length-measurements)+', measurements='+measurements+')'
+        Object.assign(error,{nativeStatus:5,status:9})
+      }
       throw error
     }finally {
       if(entry)--entry.users
@@ -139,11 +148,13 @@ class NativeMeasurementProduction {
   }
   defer(release){this.deferred.push(release)}
   settle(values) {
+    const started=monotonicNow()
     const cleanup=new Cleanup()
     cleanup.run(()=>this.loans.replace(Array.from(values,value=>value&&value.regions)))
     const rows=Array.from(this.pending),releases=this.deferred.splice(0);this.pending.clear()
     for(const row of rows)cleanup.run(()=>row.close())
     for(const release of releases)cleanup.run(release)
+    this.counts.ownershipMs+=monotonicNow()-started
     cleanup.finish()
   }
   trim(needed,maximum=32) {

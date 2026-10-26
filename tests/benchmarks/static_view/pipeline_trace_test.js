@@ -44,8 +44,14 @@ async function main() {
   const originals = [store.reserveRequest, renderer.uploadTexture, submissions.poll]
   let bitmapReady
   const bitmap = new Promise(resolve => {bitmapReady = resolve})
-  const host = {createImageBitmap() {return bitmap}}, originalBitmap = host.createImageBitmap
+  let headersReady
+  const response = new Promise(resolve=>{headersReady=resolve})
+  const host = {createImageBitmap() {return bitmap},fetch(){return response}}, originalBitmap = host.createImageBitmap,
+    originalFetch=host.fetch
   const probe = installPipelineTrace(renderer, () => time, host)
+  assert.strictEqual(host.fetch('/image?private=value'),response,'Transport tracing changed fetch identity')
+  headersReady({status:200});await response
+  assert.deepStrictEqual(probe.trace.transport,[{path:'/image',requestedMs:0,headersMs:0,status:200}])
   assert.strictEqual(store.reserveRequest('tile'), null)
   admitted = true; time = 1
   assert.strictEqual(store.reserveRequest('tile'), reservation)
@@ -94,6 +100,7 @@ async function main() {
   assert.strictEqual(probe.trace.samples[0].managedMaximumBytes,1000)
   assert.strictEqual(probe.trace.samples[0].partitionCapacityBytes,100)
   assert.strictEqual(probe.trace.samples[0].inputHighWaterBytes,10)
+  assert.strictEqual(probe.trace.samples[0].waitingBodies,0)
   assert.deepStrictEqual(probe.trace.samples[0].groupState,{kind:'imagery',phase:'pricing',funded:true,
     pendingOutputs:0,outputBytes:30,workspaceBytes:0,workspaceAvailableBytes:0})
   const admission=probe.trace.work['imageAdmission:0']
@@ -139,6 +146,7 @@ async function main() {
   probe.close(); probe.close()
   assert.deepStrictEqual([store.reserveRequest,renderer.uploadTexture,submissions.poll], originals)
   assert.strictEqual(host.createImageBitmap,originalBitmap)
+  assert.strictEqual(host.fetch,originalFetch)
   time = 9; cancelled()
   assert.strictEqual(rejected,2, 'Closing observation suppressed an owned callback')
   assert.strictEqual(probe.trace.images[0].cancelledUploadMs,5, 'Closed observation still recorded work')

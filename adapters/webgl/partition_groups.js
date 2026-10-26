@@ -139,7 +139,8 @@ class PartitionGroups {
       if (this.current.futureName === name) return Boolean(this.current.pool)
       if (!this.complete()) return false
     }
-    return Boolean(r.current && !r.meshOutputPlan && !r.partitionActive && !r.partitionUploads.length)
+    return Boolean(r.current && !(r.meshOutputPlan && r.meshOutputPlan.accepted) &&
+      !r.partitionActive && !r.partitionUploads.length)
   }
 
   // Synchronous request admission waits for a bounded asynchronous UV price.
@@ -174,7 +175,12 @@ class PartitionGroups {
       else return 'waiting'
     }
     if (this.refused.get(name) === this.admissionKey()) return 'blocked'
-    if (!r.current || r.meshOutputPlan || r.partitionActive || r.partitionUploads.length) return 'waiting'
+    // A private successor has not replaced current geometry. Its background
+    // preparation must not starve the current surface's image lane. The
+    // accepted handoff still parks this lane until its mesh inputs arrive;
+    // per-group ownership, footprint pricing and shared credit follow below.
+    if (!r.current || r.meshOutputPlan && r.meshOutputPlan.accepted ||
+        r.partitionActive || r.partitionUploads.length) return 'waiting'
     // Price from paid complete mesh footprints. Unrelated image goals may
     // still be refining; only this group's sources must have current receipts.
     const state=r.mode==='texture'&&r.worldDisplay?r.worldDisplay.targetState(children):'ready'

@@ -257,7 +257,7 @@ async function main() {
   assert.strictEqual(budget.maximumConcurrentRequests, 3)
   assert(!Object.prototype.hasOwnProperty.call(budget, 'maximumTextureEntries'),
     'Viewport imposed a source-independent image count')
-  assert.strictEqual(budget.textureCacheBytes, 160 * 1024 * 1024)
+  assert.strictEqual(budget.textureCacheBytes, 256 * 1024 * 1024)
   assert.strictEqual(budget.maximumResourceBytes, 768 * 1024 * 1024)
   assert.strictEqual(budget.geometryCacheBytes, 128 * 1024 * 1024)
   assert.strictEqual(budget.terrainPixelError, 1.25)
@@ -274,7 +274,7 @@ async function main() {
     (2.5 / 600 * 2 * Math.tan(Math.PI / 6))) < 1e-12)
   assert(!Object.prototype.hasOwnProperty.call(coarseBudget, 'maximumTextureEntries'),
     'Viewport imposed a source-independent image count')
-  assert.strictEqual(coarseBudget.textureCacheBytes, 160 * 1024 * 1024)
+  assert.strictEqual(coarseBudget.textureCacheBytes, 256 * 1024 * 1024)
   assert.strictEqual(coarseBudget.maximumResourceBytes, 768 * 1024 * 1024)
   assert.strictEqual(coarseBudget.geometryCacheBytes, 128 * 1024 * 1024)
 

@@ -1605,7 +1605,7 @@ class TerraGlobeRuntime {
             ? this.resourceLedger.availabilityRevision : error.capacityRevision, camera:revision, source}
           const recovering = this.recoverSharedCapacity({kind:'imagery-input',
             sequence:surface.frame.sequence, keys:['imagery-input'], shortfallBytes:error.capacityShortfallBytes})
-          this.diagnostic('imagery_input_capacity', {bytes:this.abi.imageryInputPayloadBytes(),
+          this.diagnostic('imagery_input_capacity', {message:error.message, bytes:this.abi.imageryInputPayloadBytes(),
             shortfallBytes:error.capacityShortfallBytes, recovering})
           return
         }

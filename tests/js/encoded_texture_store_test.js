@@ -9,8 +9,18 @@ async function main() {
   const saved = {Blob: global.Blob, AbortController: global.AbortController, createImageBitmap: global.createImageBitmap}
   if (!global.Blob) global.Blob = class { constructor(chunks) { this.size = chunks.reduce((n,c) => n+c.byteLength,0) } }
   if (!global.AbortController) global.AbortController = class {
-    constructor() { this.signal = {aborted: false} }
-    abort() { this.signal.aborted = true }
+    constructor() {
+      this.listeners = new Set()
+      this.signal = {aborted: false,
+        addEventListener: (type, listener) => { if (type === 'abort') this.listeners.add(listener) },
+        removeEventListener: (type, listener) => { if (type === 'abort') this.listeners.delete(listener) }}
+    }
+    abort() {
+      if (this.signal.aborted) return
+      this.signal.aborted = true
+      for (const listener of this.listeners) listener()
+      this.listeners.clear()
+    }
   }
   const decodes = [], images = [], stores = [], uploads = []
   let requests = 0, cancelledBodies = 0, oversized = false, wakeups = 0, bodyBytes = 100
@@ -65,6 +75,8 @@ async function main() {
   try {
     require('./imagery_request_selection_contract')(makeStore)
     await require('./imagery_admission_wait_contract')(makeStore,tick)
+    await require('./encoded_source_overlap_contract')(makeStore,tick)
+    await require('./sparse_coverage_ladder_contract')(makeStore,tick)
     await require('./resource_wait_queue_test')()
     await require('./encoded_input_stages_test')()
     await require('./imagery_share_progress_contract')(makeStore, tile, gpu, tick)

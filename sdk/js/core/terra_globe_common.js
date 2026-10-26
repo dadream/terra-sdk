@@ -472,13 +472,16 @@ function deriveFrameBudget(viewport, capabilities, quality) {
     // against the shared limit, not refunded before a presentation receipt.
     geometryCacheBytes: 2 * defaultTerrainMeshBytes,
     partitionCacheBytes: area > 700000 ? 32 * 1024 * 1024 : 16 * 1024 * 1024,
-    // The Beijing oblique view needs 384 target images (about 128 MiB), plus
-    // coverage and replacement room. Starting at 96 MiB serializes share and
-    // plan revisions before that complete target can be admitted.
+    // Beijing's 384 target images need about 128 MiB. Sparse coverage and
+    // old/new display overlap exhausted the former 160 MiB share with 40
+    // targets still missing, despite spare shared credit. Fund that overlap.
+    // The live handoff also retains ~223 MiB of GPU images plus bounded
+    // encoded (8 MiB), producer (8.5 MiB) and group destinations. A 224 MiB
+    // share starves early input; 256 MiB includes that measured continuation.
     // Use the calibrated preferred quota for every viewport; it is not an
     // allocation. Source-size accounting, explicit imagery ceilings and the
     // shared ledger still admit every actual producer and handoff.
-    textureCacheBytes: 160 * 1024 * 1024
+    textureCacheBytes: 256 * 1024 * 1024
   }
 }
 

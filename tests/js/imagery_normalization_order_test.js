@@ -42,8 +42,9 @@ module.exports=async function() {
         }
         assert(value.imageryPlan&&!value.pending&&!value.continuation,'Normalized demand did not finish')
         assert.strictEqual(value.imageryPlan.quality.refinableMeasurementCount,0)
-        assert.strictEqual(cuts.length,privateCandidate?2:1,
-          'Settled public demand fitted transient bounds before finishing required measurements')
+        assert(cuts[0].every(Boolean),'Global coverage waited for whole-view exact measurement')
+        assert.strictEqual(cuts.length,2,
+          'Global normalization must follow one fitted coverage cut without fitting every exact tier')
         assert(cuts[cuts.length-1].every(value=>!value),'Published refinement resumed Native with obsolete measurement input')
         assert.deepStrictEqual(visits.filter(row=>row[1]!=='bound'),
           [[0,'loose'],[0,'tight'],[1,'loose'],[1,'tight']],
@@ -54,6 +55,6 @@ module.exports=async function() {
       } finally {host.clearPlanning()}
     }
   } finally {surface.surfaceMeasurements=original}
-  console.log('Imagery normalization: finish required tiers per published mesh, preserve private coverage, reuse settled results')
+  console.log('Imagery normalization: price global coverage first, finish exact tiers per mesh, reuse settled results')
 }
 if(require.main===module)module.exports().catch(error=>{console.error(error);process.exitCode=1})

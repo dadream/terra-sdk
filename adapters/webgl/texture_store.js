@@ -658,6 +658,15 @@ class TextureStore {
       // request work. Do not measure their screen-space priorities. Recheck
       // readiness each pass so retirement and retry reopen the exact group.
       if (this.groupComplete(children)) return
+      // A cold sparse ladder completes its local coverage predecessor first.
+      // Already downloaded finer input may skip a slow optional predecessor.
+      // This only offers the group; complete GPU/UV pricing remains mandatory.
+      if(this.pyramid.coverageParents.size&&!parentKey.startsWith('coarsen:')&&
+          Array.from(children.keys()).some(key=>{
+            const predecessor=this.pyramid.coverageParents.get(key)
+            return !this.gpuReady(key)&&predecessor&&!this.failed.has(predecessor)&&
+              !this.gpuReady(predecessor)&&!this.coverageInputReady(key)
+          }))return
       const missing = new Map()
       let priority = Number.NEGATIVE_INFINITY
       let level = Number.POSITIVE_INFINITY
@@ -870,6 +879,8 @@ class TextureStore {
   uploadingAsset() {}
   cancelledAsset() {}
   uploadedAsset() {}
+
+  coverageInputReady() { return false }
 
   requestEligible(key) { return !this.disposed && !this.admissionBlocked.has(key) }
 

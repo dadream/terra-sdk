@@ -30,9 +30,11 @@ module.exports=async function(makeStore,tick) {
     assert.strictEqual(starts,0)
     assert(tiles.every(t=>store.frontierKeys.has(key(t))), 'Parking dropped target demand')
     assert.deepStrictEqual(Array.from(store.protectedKeys).sort(),protectedKeys)
-    r.meshOutputPlan=null;groups.wakeImagery()
+    // A private successor is not the displayed surface's dependency. Keep
+    // current, fully owned inputs loading while that successor is prepared.
+    r.meshOutputPlan={accepted:false};groups.wakeImagery()
     for(let n=0;n<40&&!starts;++n){groups.advanceSelection();await tick()}
-    assert(starts>0,'Handoff completion did not resume paid image requests')
+    assert(starts>0,'A private terrain successor starved paid imagery for the current surface')
     assert.strictEqual(r.resourceLedger.stats().overBudgetBytes,0)
   } finally {groups.clear();store.destroy();await tick();await tick()}
   assert.strictEqual(r.resourceLedger.bytes,0,'Queued or active image work survived destruction')

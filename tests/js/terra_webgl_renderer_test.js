@@ -363,14 +363,26 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       // No request/decode event may be needed to publish after the last fade.
       // All images are resident; silence incidental cache wake-ups here.
       const sync = renderer.textures.sync
+      const advance = renderer.advanceResources
+      const residentImages = canvas.images.length
       renderer.textures.sync = () => {}
-      renderer.render(false)
-      assert.strictEqual(renderer.presentation.active, 0)
-      assert(renderer.renderRequested, 'Completed texture fade did not wake pending terrain publication')
-      renderer.render(false)
-      renderer.textures.sync = sync
-      assert.strictEqual(renderer.displaySurface.current, renderer.current,
-        'Coarse geometry did not take over after old-mesh texture handover')
+      try {
+        // Draws can precede the next background preparation slice. Completing
+        // a fade must wake publication, not synchronously finish its world cut
+        // within an assumed two calls on every host/clock resolution.
+        renderer.advanceResources = () => {}
+        renderer.render(false)
+        assert.strictEqual(renderer.presentation.active, 0)
+        assert(renderer.renderRequested, 'Completed texture fade did not wake pending terrain publication')
+        renderer.render(false)
+        renderer.advanceResources = advance
+        await waitUntil('Coarse geometry did not take over after old-mesh texture handover', () => {
+          renderer.render(false)
+          return renderer.displaySurface.current === renderer.current
+        })
+        assert.strictEqual(canvas.images.length, residentImages,
+          'Resident handover started another image request to wake publication')
+      } finally { renderer.advanceResources = advance; renderer.textures.sync = sync }
       assert.strictEqual(renderer.geometry.get(nextTarget.geometryKey).partitions.size, 0,
         'The new coarse mesh reconstructed the retiring fine texture cells')
       if (nestedGoals) {
@@ -2648,6 +2660,10 @@ async function main() {
   await require('./display_receipt_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await require('./partition_upload_publication_contract')({Renderer: RawRenderer,
     AsyncGl, FakeCanvas, frame, draw, publishFrame, stagePartitionJob, settle})
+  require('./retired_geometry_cleanup_contract')(RawRenderer)
+  require('./resident_imagery_coverage_contract')(RawRenderer)
+  require('./coverage_images_contract')(RawRenderer)
+  require('./coverage_cell_bounds_contract')()
   await testReplacementPreparation()
   await require('./mixed_measurement_ownership_contract')({Renderer,FakeGl,FakeCanvas,frame,replacementPresentation,settle})
   await testRetiredCandidateDestinations()

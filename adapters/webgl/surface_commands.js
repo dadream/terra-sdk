@@ -23,7 +23,7 @@ class SurfaceCommands {
       ...r.heightRange, Number(r.debugOptions.textureState), Number(r.atmosphereEnabled),
       id(r.atmosphere), id(r.atmosphereProgram), id(r.atmosphereBuffer), id(r.atmosphereTexture),
       r.planetRadius, id(r.overlays), id(r.overlayBuffer), id(r.overlayProgram)].forEach(emit)
-    for (const {draw, geometry, part, binding, oldBinding, alpha} of commands) {
+    for (const {draw, geometry, part, binding, oldBinding, alpha, scissor} of commands) {
       // Match the shader at the two exact endpoints only. Keep both samplers
       // for every intermediate blend, and keep the new binding's debug state:
       // diagnostic colors can change even while its image has zero weight.
@@ -38,6 +38,7 @@ class SurfaceCommands {
         id(oldColor.texture), oldColor.scale, oldColor.offsetX, oldColor.offsetY,
         alpha === 0 ? 1 : alpha,
         binding.kind === 'exact' ? 0 : binding.kind === 'fallback' ? 1 : 2].forEach(emit)
+      ;(scissor||[-1,-1,-1,-1]).forEach(emit)
     }
   }
 

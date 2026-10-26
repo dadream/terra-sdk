@@ -4,9 +4,10 @@ const {execFileSync} = require('child_process')
 const {Records, digest, datasetIdentity} = require('../headless_scheduling/records')
 const {browserBundle, workerBundle} = require('../../../scripts/sdk_modules')
 const {TIANDITU_TEXTURE} = require('../../../sdk/js/imagery/terra_imagery_profiles')
+const {readSnapshot} = require('./snapshot')
 const root = path.resolve(__dirname, '../../..')
 
-function prepare(options) {
+function prepare(options, scene = {}) {
   const mount = path.join(root, 'viewer_verify_output'), output = path.resolve(options.output)
   execFileSync('mountpoint', ['-q', mount])
   assert(output.startsWith(mount + path.sep) && !fs.existsSync(output), 'Use a new directory on the data mount')
@@ -17,7 +18,7 @@ function prepare(options) {
   for (const value of Object.values(options.capacity))
     assert(Number.isSafeInteger(value) && value > 0, 'Capacity must be a positive integer')
   assert(options.decodeTasks === undefined || [1,4].includes(options.decodeTasks), 'Invalid diagnostic decoder cap')
-  const caseFile = path.join(root, 'testdata/benchmarks/beijing-oblique-v1.json')
+  const caseFile = path.join(root, scene.caseFile || 'testdata/benchmarks/beijing-oblique-v1.json')
   const config = JSON.parse(fs.readFileSync(caseFile))
   const catalogue = path.resolve(path.dirname(caseFile), config.terrain)
   const pack = JSON.parse(fs.readFileSync(catalogue))
@@ -44,16 +45,20 @@ function prepare(options) {
   const tile = assets['tile.png']
   assert(tile.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) &&
     tile.readUInt32BE(16) === 256 && tile.readUInt32BE(20) === 256, 'Expected a real 256px PNG')
-  for (const [name, file] of Object.entries({terrain:'tests/web_sdk/navigation_terrain.js',
+  const snapshot = options.sdkSnapshot ? readSnapshot(options.sdkSnapshot, assets['terra_sdk.wasm']) : null
+  if (snapshot) Object.assign(assets, snapshot.assets)
+  const scripts = {terrain:'tests/web_sdk/navigation_terrain.js',
     presentation:'tests/web_sdk/canvas_presentation.js', probe:'tests/benchmarks/vertical_scale_probe.js',
     quality:'tests/benchmarks/vertical_scale.js', pipeline:'tests/benchmarks/static_view/pipeline_trace.js',
-    experiment:'tests/benchmarks/static_view/browser.js'}))
+    ...scene.scripts, experiment:scene.browserFile || 'tests/benchmarks/static_view/browser.js'}
+  for (const [name, file] of Object.entries(scripts))
     assets[name + '.js'] = fs.readFileSync(path.join(root, file))
   assets['index.html'] = Buffer.from('<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body><pre id="report" hidden></pre>' +
-    ['sdk','terrain','presentation','probe','quality','pipeline','experiment'].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
+    ['sdk',...Object.keys(scripts)].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
   fs.mkdirSync(path.join(output, 'site'))
   for (const [name, bytes] of Object.entries(assets)) fs.writeFileSync(path.join(output, 'site', name), bytes)
   fs.writeFileSync(path.join(output, 'inputs.json'), JSON.stringify({options, configuration:config,
+    sdkSnapshot:snapshot && snapshot.provenance,
     commit:execFileSync('git', ['rev-parse','HEAD'], {cwd:root, encoding:'utf8'}).trim(),
     sourceDiff:execFileSync('git', ['diff','--stat'], {cwd:root, encoding:'utf8'}),
     assets:Object.fromEntries(Object.entries(assets).map(([name, bytes]) => [name, {bytes:bytes.length, sha256:digest(bytes)}]))}, null, 2) + '\n')

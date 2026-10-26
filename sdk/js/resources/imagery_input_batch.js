@@ -5,11 +5,13 @@ const {invariant}=require('../core/terra_globe_common')
 // Closing ends permission, while the RPC receipt retires the actual credit.
 class ImageryInputBatch {
   // Native projection commonly quotes about 100KiB for one phase, followed
-  // by smaller metadata phases. Several meshes can progress on the Worker
-  // across bounded CPU turns before asking the main thread for another grant.
+  // by smaller metadata phases. The fixed oblique path consumes about550MiB
+  // of cumulative permission while retaining only tens of MiB: a1MiB grant
+  // added over500 host round trips. This window funds multiple bounded CPU
+  // turns; it changes neither their time limits nor cancellation checkpoints.
   // Optional room never evicts extra cache: minimum admission still applies,
   // and the stream's terminal receipt refunds unused permission.
-  constructor(create,preferredBytes=1048576) {
+  constructor(create,preferredBytes=8*1024*1024) {
     invariant(typeof create==='function'&&Number.isSafeInteger(preferredBytes)&&preferredBytes>0,
       'Invalid imagery input batch')
     this.create=create;this.preferredBytes=preferredBytes;this.active=0;this.used=0

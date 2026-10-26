@@ -1574,7 +1574,7 @@
       check(`${name}_resource_policy`, runtime.budget.maximumResourceBytes === 768*1024*1024 &&
         runtime.budget.geometryCacheBytes === 128*1024*1024 &&
         runtime.budget.partitionCacheBytes === 16*1024*1024 &&
-        runtime.budget.textureCacheBytes === 160*1024*1024,
+        runtime.budget.textureCacheBytes === 256*1024*1024,
       'Public resize changes resolution without rewriting instance resource shares')
       check(`${name}_capacity`, settled.renderer.geometry.bytes <= p.geometryCapacityBytes &&
         settled.renderer.textures.bytes <= p.textureCapacityBytes && p.partitionBytes <= p.partitionCapacityBytes,

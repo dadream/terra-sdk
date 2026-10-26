@@ -39,6 +39,17 @@ and update the local service together at the milestone acceptance point. Keep
 the current manual service running during implementation. This cadence changes
 when completion gates run, not their acceptance requirements.
 
+## Current Milestone Scope
+
+User instruction recorded on 2026-10-26: finish the current goal for Web only,
+focusing on rapid global-to-near-ground-and-back zoom and high-tilt interaction.
+Use three milestones: freeze executable acceptance, fix the measured critical
+path, then perform consolidated gates/commit/local deployment. Keep CBDAM,
+the unified imagery model, precision, coverage and cleanup requirements. Broader
+P0-P4 platform/product work is deferred and must not prevent closing this scoped
+goal once its acceptance and delivery are complete. Do not deploy to49 or run
+preflight. Preserve the18766 manual service during development.
+
 ## Capacity Calibration
 
 User instruction recorded on 2026-10-23: increase capacity when benchmark

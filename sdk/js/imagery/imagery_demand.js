@@ -36,7 +36,10 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
   })
   if (previous && !previous.quality.provisional) previous.draws.forEach(draw => {
     if (!resources.has(draw.geometryKey) ||
-        draw.imageryPixelError === undefined && !draw.imageryCoverageBound) return
+        draw.imageryPixelError === undefined && !draw.imageryCoverageBound && draw.texture.level === 0) return
+    // Partial camera measurements are not replacement demand for untouched
+    // meshes. Preserve their useful pending coverage as well as fitted rows;
+    // its missing precision proof still prevents final/demandReady admission.
     if (!retained.has(draw.geometryKey)) retained.set(draw.geometryKey, [])
     retained.get(draw.geometryKey).push(draw)
   })
@@ -72,7 +75,8 @@ function mergeImageryDemand(targets, previous, plan, previousMeasurements, updat
   // Preserve terrain order between meshes and the core's row order within one.
   const planned = new Set(incoming.keys()), draws = [], emitted = new Set()
   targets.forEach(draw => {
-    if(!planned.has(draw.geometryKey))draws.push(options.rootDraw(draw))
+    if(!planned.has(draw.geometryKey))draws.push(!hidden(draw.resourceId)&&options.coverageDraw
+      ?options.coverageDraw(draw):options.rootDraw(draw))
     else if(!emitted.has(draw.geometryKey)) {
       emitted.add(draw.geometryKey)
       for(const row of incoming.get(draw.geometryKey))draws.push(row)

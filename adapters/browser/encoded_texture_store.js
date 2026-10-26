@@ -1,13 +1,20 @@
 const { ProducedTextureStore } = require('../webgl/produced_texture_store')
 const { ResourceWaitQueue } = require('../../sdk/js/resources/resource_wait_queue')
-const { monotonicNow } = require('../../sdk/js/diagnostics/timing')
+const {requestEncodedImage}=require('./encoded_image_request')
+const {EncodedSourceCache}=require('./encoded_source_cache')
 
 // Bounded asynchronous decoders feed the shared uploader through the funded
 // cache. Completed pixels retain credit until their actual upload receipt.
 class EncodedTextureStore extends ProducedTextureStore {
   constructor(renderer, options) {
     super(renderer, options)
+    // An eightfold linear resolution step skips two source levels, providing
+    // useful cold coverage and reusable overviews for a rapid reverse zoom.
+    this.pyramid.coverageLevelStep=3
     this.inputQueue = new ResourceWaitQueue()
+    this.sourceCache = new EncodedSourceCache(renderer.resourceLedger,()=>{
+      if(!this.disposed){this.updatePipelineLimit();this.scheduleAdvance()}
+    },bytes=>this.reserveSourceInput(bytes))
     this.releaseInputListener = renderer.resourceLedger.subscribe(() => this.inputQueue.wake())
   }
 
@@ -15,6 +22,8 @@ class EncodedTextureStore extends ProducedTextureStore {
   // while bodies borrow the shared serial continuation only before reading.
   initialInputBytes() { return 0 }
   inputCapacityChanged() { if (this.inputQueue) this.inputQueue.wake() }
+
+  pipelineBytes() {return super.pipelineBytes()+(this.sourceCache?this.sourceCache.bytes:0)}
 
   configureDimensions() {
     const descriptor = this.renderer.options.textureDescriptor
@@ -53,69 +62,79 @@ class EncodedTextureStore extends ProducedTextureStore {
   }
 
   requestAsset(url, reservation) {
-    const {tileSize, encodedLimit} = this
-    const controller = new AbortController()
-    let timedOut = false, waiting = null, timer = null, remainingMs = 15000, startedAt = 0
-    const stopTimer = () => {
-      if (timer !== null) {
-        remainingMs = Math.max(0, remainingMs - (monotonicNow() - startedAt))
-        clearTimeout(timer); timer = null
-      }
+    const {tileSize,encodedLimit}=this
+    const source=this.sourceCache.take(url)
+    let waiting
+    const acquire=()=>waiting=this.inputQueue.wait(()=>this.startInput(reservation.input))
+    const request=typeof this.renderer.options.fetchTextures==='function'?this.renderer.options.fetchTextures:fetch
+    const task=source||requestEncodedImage(request,url,encodedLimit,acquire)
+    const promise=task.promise.then(async blob=>{
+      if(source){await acquire().promise;waiting=null}
+      const input=reservation.input
+      input.resize(blob.size);input.transferred=true
+      return {blob,input,image:null,texture:null,width:tileSize,height:tileSize,url}
+    }).finally(()=>{if(source)source.release()})
+    return {promise,abort:()=>{task.abort();if(waiting)waiting.cancel()}}
+  }
+
+  requestEligible(key) {
+    if(!super.requestEligible(key))return false
+    const source=this.sourceCache
+    if(!source||!source.active)return true
+    const tile=this.desired.get(key)
+    return source.active+this.scheduler.active.size<this.scheduler.maximumConcurrent||
+      Boolean(tile&&source.has(this.urlForTile(tile)))
+  }
+
+  coverageInputReady(key) {
+    const tile=this.desired.get(key)
+    return Boolean(tile&&this.sourceCache&&this.sourceCache.ready(this.urlForTile(tile)))
+  }
+
+  reserveSourceInput(bytes) {
+    const cache=this.cache,ledger=cache.ledger
+    const maximumBytes=this.requestedMaximumBytes-super.pipelineBytes()-this.sourceCache.bytes-bytes
+    if(maximumBytes<=0)return null
+    // Idle cached history can fund current input, just as it funds ordinary
+    // image production. Use the cache's actual pin/eviction rules atomically;
+    // optional prefetch cannot reclaim unrelated producers or displayed data.
+    const victims=cache.makeRoom(null,cache.bytes+cache.reservedBytes,
+      cache.entries.size+cache.retained.size+cache.reservations.size,new Set(),{maximumBytes})
+    if(!victims)return null
+    const released=victims.reduce((sum,lease)=>sum+lease.bytes,0)
+    if(ledger.maximumBytes&&ledger.bytes-released+bytes>ledger.maximumBytes)return null
+    return ledger.reserve('imagery-encoded-source',bytes,victims)
+  }
+
+  scheduleFrontier() {
+    super.scheduleFrontier()
+    const source=this.sourceCache,r=this.renderer
+    if(!source||!r.options.scheduledImagery||!r.current||this.disposed||this.scheduler.paused)return
+    const wanted=new Map(),retained=new Set()
+    for(const [key,tile]of this.targetDesired) {
+      if(this.currentRoots.has(key)||this.cache.has(key)||this.failed.has(key))continue
+      const url=this.urlForTile(tile);retained.add(url)
+      if(!this.scheduler.active.has(key)&&!this.cache.reservations.has(key))wanted.set(url,tile)
     }
-    const abort = () => { stopTimer(); controller.abort(); if (waiting) waiting.cancel() }
-    const startTimer = () => {
-      startedAt = monotonicNow()
-      timer = setTimeout(() => { timedOut = true; abort() }, remainingMs)
+    source.retain(retained)
+    const maximumBytes=Math.min(this.maximumInputBytes,Math.max(0,this.requestedMaximumBytes-super.pipelineBytes()))
+    const request=typeof r.options.fetchTextures==='function'?r.options.fetchTextures:fetch
+    for(const url of wanted.keys()) {
+      if(source.active+this.scheduler.active.size>=this.scheduler.maximumConcurrent)break
+      source.start(url,this.inputEnvelopeBytes,maximumBytes,()=>
+        requestEncodedImage(request,url,this.encodedLimit,()=>({promise:Promise.resolve()})))
     }
-    startTimer()
-    const request = typeof this.renderer.options.fetchTextures === 'function' ? this.renderer.options.fetchTextures : fetch
-    const promise = Promise.resolve().then(() => request(url, {signal: controller.signal})).then(async response => {
-      stopTimer()
-      if (!response.ok) {
-        if (response.body) await response.body.cancel().catch(() => {})
-        throw Object.assign(new Error(`Texture returned HTTP ${response.status}`), {status: response.status})
-      }
-      if (!response.body || typeof response.body.getReader !== 'function') throw new Error('Texture response requires a readable body')
-      // A response has not become SDK-owned image bytes yet. Do not pull the
-      // stream until the complete bounded body/assembly envelope is acquired.
-      try {
-        if (controller.signal.aborted) throw new Error('Texture request cancelled')
-        waiting = this.inputQueue.wait(() => this.startInput(reservation.input))
-        await waiting.promise
-        waiting = null
-        if (controller.signal.aborted) throw new Error('Texture request cancelled')
-        // Waiting for SDK credit is local backpressure, not a network timeout.
-        startTimer()
-      } catch (error) {
-        await response.body.cancel().catch(() => {})
-        throw error
-      }
-      const reader = response.body.getReader(), chunks = []
-      let size = 0, complete = false
-      try {
-        for (;;) {
-          const next = await reader.read()
-          if (controller.signal.aborted) throw Object.assign(new Error('Texture request cancelled'), {name: 'AbortError'})
-          if (next.done) { complete = true; break }
-          size += next.value.byteLength
-          if (size > encodedLimit) throw new Error('Encoded texture exceeds the bounded tile input')
-          chunks.push(next.value)
-        }
-      } finally {
-        if (!complete) await reader.cancel().catch(() => {})
-        reader.releaseLock()
-      }
-      return new Blob(chunks, {type: response.headers.get('content-type') || ''})
-    }).then(blob => {
-      const input = reservation.input
-      input.resize(blob.size)
-      input.transferred = true
-      return {blob, input, image: null, texture: null, width: tileSize, height: tileSize, url}
-    }).catch(error => {
-      if (timedOut) throw new Error('Texture image request timed out')
-      throw error
-    }).finally(stopTimer)
-    return {promise, abort}
+    this.updatePipelineLimit()
+  }
+
+  setSource(urlForTile,coverageTiles) {
+    super.setSource(urlForTile,coverageTiles)
+    if(this.sourceCache)this.sourceCache.clear()
+  }
+
+  setPaused(paused) {
+    super.setPaused(paused)
+    if(paused&&this.sourceCache)this.sourceCache.clear()
   }
 
   prepareAsset(key, entry) {
@@ -154,11 +173,13 @@ class EncodedTextureStore extends ProducedTextureStore {
 
   destroy() {
     super.destroy()
+    this.sourceCache.destroy()
     this.releaseInputListener()
   }
 
   stats() {
-    return Object.assign(super.stats(), {waitingBodies: this.inputQueue.pending.length})
+    return Object.assign(super.stats(), {waitingBodies: this.inputQueue.pending.length,
+      encodedSource:this.sourceCache.stats()})
   }
 }
 

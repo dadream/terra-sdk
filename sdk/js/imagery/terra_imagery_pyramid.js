@@ -16,11 +16,14 @@ class ImageryPyramid {
     this.children = new Map()
     this.priorities = new Map()
     this.roots = new Map()
+    this.coverageParents = new Map()
+    this.coverageLevelStep = options && options.coverageLevelStep || Infinity
   }
 
   begin() {
     this.revision += 1
     this.desired.clear(); this.children.clear(); this.priorities.clear(); this.roots.clear()
+    this.coverageParents.clear()
   }
 
   addPath(tile, priority, ancestors, direct, resident, pixelError) {
@@ -30,8 +33,21 @@ class ImageryPyramid {
       while (ancestor) { path.unshift(ancestor); ancestor = parent(ancestor) }
     }
     if (direct && path.length > 2) {
-      const ready = path.slice(1, -1).reverse().find(node => resident(common.textureKeyString(node)))
-      path = ready ? [path[0], ready, tile] : [path[0], tile]
+      const ready = path.slice(1,Number.isFinite(this.coverageLevelStep)?path.length:-1)
+        .reverse().find(node => resident(common.textureKeyString(node)))
+      const selected=[path[0]]
+      if(ready)selected.push(ready)
+      // Sparse coverage bounds the resolution jump during a cold request.
+      // Resident detail skips missing ancestors; final demand stays the leaf.
+      let level=(ready||path[0]).level
+      let next=(Math.floor(level/this.coverageLevelStep)+1)*this.coverageLevelStep
+      while(next<tile.level) {
+        level=next
+        selected.push(path[level-path[0].level])
+        next+=this.coverageLevelStep
+      }
+      if(!ready||ready.level!==tile.level)selected.push(tile)
+      path=selected
     }
     path.forEach((node, index) => {
       const key = common.textureKeyString(node)
@@ -45,6 +61,7 @@ class ImageryPyramid {
       if (!index) this.roots.set(key, entry.tile)
       else {
         const parentKey = common.textureKeyString(path[index - 1])
+        if(direct&&Number.isFinite(this.coverageLevelStep))this.coverageParents.set(key,parentKey)
         if (!this.children.has(parentKey)) this.children.set(parentKey, new Map())
         this.children.get(parentKey).set(key, entry.tile)
       }

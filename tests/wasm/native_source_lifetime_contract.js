@@ -17,6 +17,11 @@ module.exports=async function({abi,frames,execution,packet,imagery,budget,presen
   assert.strictEqual(frozen.frame.sequence,packet.frame.sequence)
   abi.setPlanarLevel(0)
   const next=await execution.step(1,budget,{viewRevision:1})
+  // Settled same-view publications now adopt surviving work (covered by
+  // published_projection_continuation_test). Keep this successor unsettled
+  // so this independent lifetime fixture actually resumes its retired source.
+  const decisionsComplete=next.frame.decisionsComplete
+  next.frame.decisionsComplete=false
   present(next)
   assert(next.draws.every(draw=>!oldIds.has(draw.resourceId)),'Fixture did not replace the frozen Native sources')
   assert([...oldIds].every(id=>!frames.resources.has(id)),'Frozen host cut was still owned by the display frames')
@@ -40,5 +45,5 @@ module.exports=async function({abi,frames,execution,packet,imagery,budget,presen
     assert.strictEqual(abi.nativeCall('terra_acquire_mesh_resource',abi.context,stale),2,
       'Completed numeric evidence still pinned its old Native mesh source')
     console.log('Direct frozen source: host retirement, Native cache pressure, canonical completion and source release passed')
-  }finally{if(result)releaseMeasurements(result.measurements)}
+  }finally{next.frame.decisionsComplete=decisionsComplete;if(result)releaseMeasurements(result.measurements)}
 }

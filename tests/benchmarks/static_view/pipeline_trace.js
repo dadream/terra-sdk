@@ -4,7 +4,7 @@
 // payload ownership; no additional timers, GPU queries, requests or retries.
 function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'object' ? window : null) {
   const trace = {schema:'terra.static-pipeline.v1', limit:4096, truncated:false,
-    images:[], attempts:[], batches:[], groups:[], worlds:[], goals:[], demands:[],
+    images:[], transport:[], attempts:[], batches:[], groups:[], worlds:[], goals:[], demands:[],
     demandKeys:0, demandKeyLimit:65536, samples:[], work:{}}
   const restores = [], reservations = new WeakMap(), assets = new WeakMap(), images = new WeakMap()
   const attempts = new Map(), latest = new Map(), batches = new WeakMap(), groups = new WeakMap()
@@ -56,6 +56,15 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
       const result = fn.apply(this, args)
       if (row) result.then(() => {if (!closed) row.bitmapObservedMs = now()},
         () => {if (!closed) row.bitmapFailedMs = now()})
+      return result
+    })
+  }
+  if (bitmapHost && typeof bitmapHost.fetch === 'function') {
+    wrap(bitmapHost, 'fetch', function(fn, args) {
+      const row=append('transport',{path:String(args[0]).split('?')[0],requestedMs:now()})
+      const result=fn.apply(this,args)
+      if(row)result.then(response=>{if(!closed){row.headersMs=now();row.status=response.status}},
+        error=>{if(!closed){row.failedMs=now();row.failure=error.name||'Error'}})
       return result
     })
   }
@@ -314,6 +323,9 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
       append('samples', {timeMs:now(), demandId:demand&&demand.id, ...counts, decoding:store.preparations.size,
         requests:store.scheduler.active.size, queued:store.scheduler.queued.size,
         waitingPreparation:store.preparationWaiting.size, waitingInput:store.inputBlocked.size,
+        waitingBodies:store.inputQueue?store.inputQueue.pending.length:0,
+        inputWorkspaceBytes:store.workspace?store.workspace.bytes:0,
+        inputWorkspaceAvailableBytes:store.workspace?store.workspace.availableBytes:0,
         partitions:renderer.partitionQueue.length, partitionUploads:renderer.partitionUploads.length,
         group:Boolean(renderer.partitionGroups.current), worldPreparing:Boolean(renderer.worldDisplay.job),
         worldDemandReady:world.demandPrepared(record), worldStats:{...world.stats},

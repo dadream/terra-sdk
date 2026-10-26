@@ -617,13 +617,27 @@ class WorldDisplayPlan {
           // safe highp clip without allocating another partition.
           if(row.imageryDirectClip&&row.imageryIndexCell&&!geometry.partitions.has(row.imageryIndexCell))
             row=Object.assign({},row,{imageryIndexCell:undefined})
+          // An unfinished cut can map a fine terrain mesh to a root image.
+          // Its original UVs already support every resident source ancestor;
+          // improving that whole-mesh fallback needs no successor partition.
+          if(r.options.scheduledImagery&&!r.terrainBoundImagery&&
+              (r.plannedCameraVersion!==r.cameraVersion||!r.current.imageryPlan||
+              r.current.imageryPlan.quality.planningComplete!==true)&&!row.imageryClipCell&&row.sourceTexture&&
+              (row.imageryTarget||row.texture).level<row.sourceTexture.level) {
+            const cover=r.residentImageryDraw(Object.assign({},row,{texture:row.sourceTexture}))
+            if(cover.texture.level>(row.imageryTarget||row.texture).level)
+              row=Object.assign(cover,{texture:cover.sourceTexture,imageryTarget:cover.texture,
+                imageryCellScale:1,imageryCellOffsetX:0,imageryCellOffsetY:0,imageryHandover:true,
+                imageryResidentCoverage:true})
+          }
           rows.push(row)
         }
       }
       if(!next||missing) {
         ++this.stats.sourceFallbacks
         const draw=bases.get(id),source=draw.sourceTexture||draw.texture
-        const base=r.rootImageryDraw(Object.assign({},draw,{texture:source}))
+        const base=r.residentImageryDraw(Object.assign({},draw,{texture:source}))
+        base.imageryResidentCoverage=base.texture.level>0
         base.imagerySourceCoverage=true;base.imageryDirectClip=false;base.imageryIndexCell=undefined;rows.push(base)
         rows.coveragePending=true
       }

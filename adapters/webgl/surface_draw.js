@@ -8,6 +8,7 @@ const {selectDepthPrograms} = require('./surface_programs')
 
 function drawSurface(renderer, force = true) {
   renderer.surfaceDrawn = false
+  renderer.coverageImages.endFrame()
   if (renderer.checkContextLoss()) return renderer.drawStats
   selectDepthPrograms(renderer, renderer.current.frame)
   const {gl, uniforms, attributes, textures, presentation} = renderer
@@ -47,8 +48,8 @@ function drawSurface(renderer, force = true) {
       (!current.imageryPlan || current.imageryPlan.quality.planningComplete === false) ||
     !renderer.currentSelectionReady() || (!surface.useGeometryCoverage &&
     (renderer.plannedCameraVersion !== renderer.cameraVersion || surface.current !== current))
-  const geometryCoverageDraws = surface.useGeometryCoverage || previewCoverage
-    ? (surface.geometryCoverageDraws || []) : []
+  const geometryCoverageDraws = renderer.coverageImages.read(surface.useGeometryCoverage || previewCoverage
+    ? surface.geometryCoverageDraws || [] : [])
   const imageryCoverageDraws = renderer.mode === 'texture' &&
     !targetTexturesReady ? (surface.coverageDraws || []) : []
   let submitted = 0
@@ -71,6 +72,9 @@ function drawSurface(renderer, force = true) {
     if (!geometry || !geometry.positionBuffer || !geometry.uvBuffer) {
       continue
     }
+    const scissor=typeof gl.scissor==='function'&&draw.imageryResidentCoverage
+      ?renderer.coverageImages.scissor(draw,viewFrame):null
+    if(scissor&&(!scissor[2]||!scissor[3]))continue
     const part = renderer.mode === 'texture' && draw.imageryClipCell && (!draw.imageryDirectClip || draw.imageryIndexCell)
       ? renderer.partitionForDraw(geometry, draw) : null
     if (part && part.vertexCount === 0 && part.indexCount === 0) continue
@@ -79,7 +83,7 @@ function drawSurface(renderer, force = true) {
       textureTileContains(draw.imageryTarget, draw.texture) ? draw.imageryTarget : draw.texture, false)
     let binding = candidate.resolvedTile ? textures.binding(draw.texture, candidate.resolvedTile) : candidate
     let oldBinding = binding, alpha = 1
-    if (binding.resolvedTile && !(draw.flags & DRAW_FLAG_COVERAGE)) {
+    if (binding.resolvedTile && !(draw.flags & DRAW_FLAG_COVERAGE) && !draw.imageryResidentCoverage) {
       const prior=presentation.previous(draw.texture)
       // World cuts retain the publication receipt, not a per-frame copy of
       // its boolean. A missing receipt on a prepared row stays unready;
@@ -119,12 +123,14 @@ function drawSurface(renderer, force = true) {
         binding.resolvedLevel, oldBinding.resolvedLevel)
       maximumResolvedError = Math.max(maximumResolvedError,
         renderer.measureTextureDraw(draw, Math.min(binding.resolvedLevel, oldBinding.resolvedLevel)))
-      if (binding.resolvedTile) nextPresentedTextures.set(
-        tileKey(binding.resolvedTile), binding.resolvedTile)
+      if (binding.resolvedTile) {
+        if(draw.imageryResidentCoverage)renderer.coverageImages.use(binding.resolvedTile)
+        else nextPresentedTextures.set(tileKey(binding.resolvedTile), binding.resolvedTile)
+      }
     } else {
       maximumResolvedError = Number.POSITIVE_INFINITY
     }
-    commands.push({draw, geometry, part, binding, oldBinding, alpha})
+    commands.push({draw, geometry, part, binding, oldBinding, alpha, scissor})
     submitted += 1
     submittedDraws.push([draw, Boolean(part || draw.imageryDirectClip)])
     if (draw.flags & DRAW_FLAG_COVERAGE) geometryCoverageDrawCount += 1
@@ -176,7 +182,7 @@ function drawSurface(renderer, force = true) {
     }
     let visibilityObserved = false
     const observedDraws = []
-    for (const {draw, geometry, part, binding, oldBinding, alpha} of commands) {
+    for (const {draw, geometry, part, binding, oldBinding, alpha, scissor} of commands) {
       if (!visibilityObserved && draw.flags & DRAW_FLAG_COVERAGE) {
         visibilityObserved = true
         if (observer) observer.observe(surface, (previewCoverage || retained) && stencil, observedDraws)
@@ -185,12 +191,13 @@ function drawSurface(renderer, force = true) {
         // Fill only newly exposed pixels. A coarse root must never overwrite
         // detailed terrain or create z-fighting during camera-only motion.
         gl.stencilFunc(gl.EQUAL, 0, 255)
-        gl.stencilOp(gl.KEEP, gl.KEEP, draw.imagerySourceCoverage?gl.INCR:gl.KEEP)
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR)
       } else if (retained && (draw.flags & DRAW_FLAG_COVERAGE)) {
         gl.stencilFunc(gl.ALWAYS, 0, 255)
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, geometry.positionBuffer)
+      if(scissor){gl.enable(gl.SCISSOR_TEST);gl.scissor(...scissor)}
       gl.enableVertexAttribArray(attributes.position)
       gl.vertexAttribPointer(attributes.position, 3, gl.FLOAT, false, 0, 0)
       gl.bindBuffer(gl.ARRAY_BUFFER, geometry.uvBuffer)
@@ -237,6 +244,7 @@ function drawSurface(renderer, force = true) {
         gl.drawElements(gl.TRIANGLE_STRIP, draw.indexCount, gl.UNSIGNED_SHORT, draw.firstIndex * 2)
       }
       observedDraws.push([draw, Boolean(part || draw.imageryDirectClip)])
+      if(scissor)gl.disable(gl.SCISSOR_TEST)
     }
     if (!visibilityObserved && observer) observer.observe(surface, (previewCoverage || retained) && stencil, submittedDraws)
     if (retained) {

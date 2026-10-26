@@ -14,6 +14,20 @@ const {ownNativeMeasurements,releaseNativeMeasurements}=require('./native_surfac
 const {parentTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
 const {TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
 const {Cleanup} = require('../../sdk/js/runtime/cleanup')
+const {outsideFrustumBox}=require('../../sdk/js/terrain/frustum_bounds')
+const {transform}=require('../../sdk/js/math/projection')
+
+function measurementPriority(draw,model,context) {
+  const origin=draw.origin||[0,0,0]
+  let priority=Infinity
+  for(const block of model.blocks||[]) {
+    if(outsideFrustumBox(block.minimum,block.maximum,origin,context.planes))continue
+    const point=block.minimum.map((v,i)=>(v+block.maximum[i])/2+origin[i])
+    const p=transform(context.matrix,point)
+    if(p[3]>0)priority=Math.min(priority,Math.hypot(p[0]/p[3],p[1]/p[3]))
+  }
+  return priority
+}
 
 function exportMeasurements(measured) {
   return Array.from(measured, ([resourceId, m]) => ({resourceId,
@@ -208,7 +222,7 @@ class ImageryPreparation {
         settlementRebased = true
         this.imagerySettledRebases = (this.imagerySettledRebases || 0) + 1
       }
-      this.clearPlanning()
+      this.clearPlanning('projection-changed')
     }
     if (this.imageryJob) {
       // Freeze projection, not admission policy. A resumed request may carry
@@ -220,6 +234,7 @@ class ImageryPreparation {
     }
     if (!this.imageryJob) {
       this.checkView(message)
+      this.workStats.jobs = (this.workStats.jobs || 0) + 1
       // Finish one bounded snapshot across pointer changes and terrain
       // publications. Its immutable resources live only until this job ends.
       this.imageryJob = {
@@ -274,7 +289,10 @@ class ImageryPreparation {
             this.latestViewRevision > message.viewRevision) break
       } while (await this.yieldWork() !== false)
       if (plan.imageryPlan) job.published = true
-      if (!plan.pending && !plan.continuation) this.clearImageryJob()
+      if (!plan.pending && !plan.continuation) {
+        this.workStats.completedJobs = (this.workStats.completedJobs || 0) + 1
+        this.clearImageryJob()
+      }
       if (plan.imageryPlan) plan.imageryPlan.quality.coarsening = job.coarsening
       const m = this.measurementJob, bounds = m && m.boundsIndex < m.draws.length
       return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
@@ -305,7 +323,7 @@ class ImageryPreparation {
       visibility:undefined, refineBounds:undefined, admissionRevision:undefined})
     if (job.viewRevision !== message.viewRevision ||
         demand(job.message.imagery) !== demand(message.imagery)) {
-      this.clearPlanning()
+      this.clearPlanning(job.viewRevision !== message.viewRevision ? 'candidate-view' : 'candidate-policy')
       return
     }
     const changed = job.result.meshIdentity !== result.meshIdentity
@@ -400,12 +418,19 @@ class ImageryPreparation {
       }
       const descriptor = imagery.descriptor
       let sourceDraws = this.imagerySourceDraws, measured = this.imageryMeasurements
-      // A published stationary surface must normalize these bounds anyway.
-      // Finish each mesh's required tiers before fitting another texture cut;
-      // otherwise loose/tight passes each publish transient oversampling and
-      // repeat Native input/UV fitting for the same immutable surface. Private
-      // terrain still needs its early fitted coverage to unblock publication.
-      const normalizeBounds=Boolean(imagery.refineBounds&&!epoch.planId)
+      // Planar streaming retains its established normalization order. Global
+      // cuts first price conservative spatial coverage, then continue exact
+      // measurement through the fitted-cut refinement path below. A whole-view
+      // barrier otherwise postpones image production until every visible mesh
+      // has finished exact measurement.
+      // A continuing old-camera snapshot only needs its first safe fitted cut.
+      // Tightening already-passing bounds for that obsolete view can occupy
+      // the whole interval between rapid zoom rebases. The latest view still
+      // normalizes fully; unmet-error refinements remain mandatory below.
+      const currentProjection=!this.latestView||epoch.viewRevision===undefined||epoch.viewRevision===this.latestViewRevision
+      const normalizeBounds=Boolean(imagery.refineBounds&&
+        (descriptor.kind!=='global-geodetic'||epoch.coverageFitIdentity===meshIdentity)&&
+        !epoch.planId&&currentProjection)
       const measurementSignature = JSON.stringify([camera,frame.projectionView,
         viewport, descriptor, imagery.devicePixelRatio])
       if (this.measurementJob || measurementSignature !== this.measurementSignature ||
@@ -424,6 +449,7 @@ class ImageryPreparation {
           cleanup.finish()
         }
         if (!this.measurementJob || this.measurementJob.signature !== measurementSignature) {
+          this.workStats.measurementPasses = (this.workStats.measurementPasses || 0) + 1
           if (this.measurementJob) for (const key of ['work', 'boundsWork']) {
             if (this.measurementJob[key]) this.measurementJob[key].return()
           }
@@ -466,13 +492,30 @@ class ImageryPreparation {
             const id = name === 'work' ? job.resourceId : job.boundsResourceId
             if (job[name] && !job.draws.some(draw => draw.resourceId === id)) {job[name].return(); job[name] = null}
           }
-          if (job.work) job.draws.sort((a,b) => Number(b.resourceId === job.resourceId) - Number(a.resourceId === job.resourceId))
+          // Bounds/preview work follows the camera, but Native fitting retains
+          // the canonical terrain order. A scheduling priority must not reorder
+          // the persistent pyramid input or change its continuation history.
+          if(descriptor.kind!=='global-geodetic'&&job.work)
+            job.draws.sort((a,b)=>Number(b.resourceId===job.resourceId)-Number(a.resourceId===job.resourceId))
+          const order=new Map(job.draws.map((draw,index)=>[draw.resourceId,{index,
+            // Global navigation benefits from central coverage first. Keep
+            // the planar producer's established streaming order, including
+            // its small-budget model/measurement reuse contract.
+            score:descriptor.kind==='global-geodetic'?measurementPriority(draw,modelFor(draw),job.context):0}]))
+          const priority=active=>job.draws.slice().sort((a,b)=>
+            Number(b.resourceId===active)-Number(a.resourceId===active)||
+              order.get(a.resourceId).score-order.get(b.resourceId).score||
+              order.get(a.resourceId).index-order.get(b.resourceId).index)
+          job.boundsDraws=descriptor.kind==='global-geodetic'
+            ?priority(job.boundsWork&&job.boundsResourceId):job.draws
+          job.workDraws=descriptor.kind==='global-geodetic'
+            ?priority(job.work&&job.resourceId):job.draws
         }
         sourceDraws = job.draws
         // The box/derivative bound never scans triangles. It can safely release
         // oversampled imagery and start coverage I/O before exact measurement.
         while (job.boundsIndex < sourceDraws.length) {
-          const draw = sourceDraws[job.boundsIndex], id = draw.resourceId
+          const draw = job.boundsDraws[job.boundsIndex], id = draw.resourceId
           // Exact work already owns this immutable projection's next result.
           // Its preceding bound cannot affect selection again; remeasuring it
           // on each loose/tight continuation only repeats native production.
@@ -500,12 +543,12 @@ class ImageryPreparation {
             job.bounds.size >= (job.boundsPublished || 0) + 4)) {
           job.boundsDirty = false; job.boundsPublished = job.bounds.size
           const bounded = new Map([...job.bounds, ...measured])
-          const preview = measurementPreview(sourceDraws, bounded, imagery)
+          const preview = measurementPreview(job.boundsDraws, bounded, imagery)
           return this.partialImagery(preview, bounded)
         }
         if (job.boundsIndex < sourceDraws.length || expired()) return {pending: true}
         while (job.index < sourceDraws.length) {
-          const draw = sourceDraws[job.index], id = draw.resourceId
+          const draw = job.workDraws[job.index], id = draw.resourceId
           const existing=measured.get(id)
           if(normalizeBounds&&existing&&existing.refinable) {
             if(!existing.conservative)epoch.precise.set(id,existing)
@@ -547,7 +590,7 @@ class ImageryPreparation {
           }
           if (expired()) {
             if (measured.size >= (job.publishedCount || 0) + 4) {
-              const preview = measurementPreview(sourceDraws, measured, imagery)
+              const preview = measurementPreview(job.workDraws, measured, imagery)
               job.publishedCount = measured.size
               if (preview.draws.length) {
                 return this.partialImagery(preview, measured)
@@ -624,12 +667,13 @@ class ImageryPreparation {
       // tighter measurements, for published surfaces as well as candidates.
       plan.quality.demandReady = plan.quality.spatialCut === true &&
         plan.quality.coverageGuaranteed === true && !plan.quality.rebuilding
+      if(plan.quality.demandReady)epoch.coverageFitIdentity=meshIdentity
       plan.quality.refinableMeasurementCount = new Set(plan.draws
         .filter(draw => (measure(draw) || {}).refinable).map(draw => draw.resourceId)).size
       // Tighten blocking regions first, in every navigation mode. If they still
       // fail, measurementRefinements also checks passing bounds: their excess
       // demand can occupy shared quota. A safe cut needs no whole-view scan.
-      const refinements=surfacePlan.measurementRefinements(plan,measure,imagery.refineBounds)
+      const refinements=surfacePlan.measurementRefinements(plan,measure,imagery.refineBounds&&currentProjection)
       if(refinements.length) {
         // This complete, fitted native cut already has safe coverage. A
         // terrain continuation may admit it now, while tighter projection
@@ -728,9 +772,14 @@ class ImageryPreparation {
     cleanup.finish()
   }
 
-  clearPlanning() {
+  clearPlanning(reason = 'cancelled') {
     if(this.clearingPlanning)return
     this.clearingPlanning=true
+    if(this.imageryJob) {
+      this.workStats.resets = (this.workStats.resets || 0) + 1
+      this.workStats.lastReset = {reason, viewRevision:this.imageryJob.viewRevision,
+        modelRevision:this.imageryJob.result&&this.imageryJob.result.updateState&&this.imageryJob.result.updateState.modelRevision}
+    }
     const cleanup=new Cleanup(),measurement=this.measurementJob
     this.measurementJob = null
     this.imagerySourceDraws = null

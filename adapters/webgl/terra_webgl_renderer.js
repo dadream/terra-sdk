@@ -34,6 +34,7 @@ const { textureTileContains, parentTextureTile, globalCoverageTextureTiles, text
 const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
 
 const DRAW_FLAG_COVERAGE = 1
+const {CoverageImages}=require('./coverage_images')
 
 function geometryKey(draw) {
   if (draw.resourceId && draw.workerGeneration !== undefined) return `mesh:${draw.workerGeneration}:${draw.resourceId}`
@@ -167,6 +168,7 @@ class TerraWebGlRenderer {
     this.resourceLedger = this.options.resourceLedger || new ResourceLedger(finiteResourceLimit(
       this.options.maximumResourceBytes === undefined ? 64 * 1024 * 1024 : this.options.maximumResourceBytes))
     this.surfaceCommands = new SurfaceCommands(this.resourceLedger)
+    this.coverageImages = new CoverageImages(this)
     this.partitionCpuBytes = 0
     this.geometry = new GeometryCache({
       ledger: this.resourceLedger, owner: 'geometry-gpu',
@@ -384,6 +386,7 @@ class TerraWebGlRenderer {
   }
 
   setImagerySource(textureDescriptor, urlForTile) {
+    this.coverageImages.clear()
     invariant(textureDescriptor &&
       typeof urlForTile === 'function',
       'Imagery texture descriptor and URL resolver are required')
@@ -431,8 +434,24 @@ class TerraWebGlRenderer {
       imageryCellOffsetY: t.offsetY, imageryClipCell: false})
   }
 
+  residentImageryDraw(draw) {
+    const coverage=this.rootImageryDraw(draw),source=coverage.sourceTexture
+    // New terrain can reuse a resident ancestor even when it left the last
+    // visible image cut. This is an already paid, whole-mesh mapping, not a
+    // new request or a current-view precision proof. Ordinary publication
+    // owns/pins it before display; pending uploads never qualify here.
+    for(let tile=source;tile&&tile.level>0;tile=parentTextureTile(tile)) {
+      if(!this.textures.gpuReady(tileKey(tile)))continue
+      const t=textureCellTransform(source,tile)
+      return Object.assign(coverage,{texture:tile,imageryCellScale:t.scale,
+        imageryCellOffsetX:t.offsetX,imageryCellOffsetY:t.offsetY})
+    }
+    return coverage
+  }
+
   setPaused(paused) {
     this.paused = Boolean(paused)
+    if(this.paused)this.coverageImages.clear()
     if(this.paused)this.cameraSubmissionPriority.clear()
     if (this.paused && this.visibility && this.visibility.proofs) this.visibility.proofs.clear()
     if (this.paused) this.cancelResourcesCallback()
@@ -857,7 +876,7 @@ class TerraWebGlRenderer {
     if (!part) return
     geometry.partitions.delete(key)
     this.worldDisplay.partitionReleased(geometry.key,key)
-    if (!this.contextLost) {
+    if (this.gl && !this.contextLost) {
       if (part.positionBuffer) this.gl.deleteBuffer(part.positionBuffer)
       if (part.uvBuffer) this.gl.deleteBuffer(part.uvBuffer)
       if (part.indexBuffer) this.gl.deleteBuffer(part.indexBuffer)
@@ -946,7 +965,7 @@ class TerraWebGlRenderer {
       devicePixelRatio: this.options.devicePixelRatio || 1
     }, invertMatrix4(this.current.frame.projectionView))
     const provisional = this.options.scheduledImagery && !this.terrainBoundImagery && !this.current.imageryPlan ? {
-      draws: targetDraws.map(draw => this.rootImageryDraw(draw)),
+      draws: targetDraws.map(draw => this.residentImageryDraw(draw)),
       levels: new Map(), quality: { targetPixelError: this.options.imageryPixelError || 1.25,
         measuredMaxPixelError: Infinity, desiredDrawCount: targetDraws.length,
         provisional: true, planningComplete: false, spatialCut: false }
@@ -1427,7 +1446,8 @@ class TerraWebGlRenderer {
         sameView, viewRevision:this.cameraVersion, measurementsCurrent, scheduledImagery: this.options.scheduledImagery,
         tileSize: (this.options.textureDescriptor || {}).tile_size || 256,
         hidden: id => Boolean(this.visibility && this.visibility.hidden(id)),
-        rootDraw: draw => this.rootImageryDraw(draw)
+        rootDraw: draw => this.rootImageryDraw(draw),
+        coverageDraw: draw => this.residentImageryDraw(draw)
       })
     this.current.imageryPlan = merged.plan
     this.current.workerMeasurements = merged.measurements
@@ -1745,6 +1765,7 @@ class TerraWebGlRenderer {
     const started=monotonicNow()
     this.partitionGroups.advanceSelection()
     const ready=this.prepareResources()
+    this.coverageImages.advance(started+1)
     this.worldDisplay.advance(started+4)
     if (!ready) return
     if(this.asyncGpu&&this.resourcesRequested&&this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()&&
@@ -1814,8 +1835,9 @@ class TerraWebGlRenderer {
       }
       if (this.asyncGpu && !this.contextLost) {
         if (this.surfaceDrawn) this.submitDisplay()
+        else this.coverageImages.endFrame()
         if(this.resourcesRequested)this.requestResources()
-      }
+      } else this.coverageImages.endFrame()
       return this.surfaceDrawn ? result : null
     } finally { this.recordRender(startedAt) }
   }
@@ -1824,6 +1846,7 @@ class TerraWebGlRenderer {
     const batch = new GlSubmission(this.gl)
     try {
       this.indices.hold(batch)
+      this.coverageImages.submit(batch)
       if (this.visibility && this.visibility.target) this.visibility.target.submit(batch)
       this.submissions.submit(batch, true)
       this.wakeResources(16)
@@ -2226,6 +2249,7 @@ class TerraWebGlRenderer {
     }
     if (this.contextLost) return
     this.contextLost = true
+    this.coverageImages.clear()
     this.cameraSubmissionPriority.clear()
     this.textures.releaseDemand()
     this.cancelResourcesCallback()
@@ -2246,6 +2270,7 @@ class TerraWebGlRenderer {
       // The browser already destroyed these handles. Clearing CPU ownership
       // must not pass handles from the lost generation into the new context.
       this.geometry.clear()
+      this.releaseRetiredGeometryBuffers()
       this.contextLost = false
       this.partitionBudgetLimited = false
       this.geometryBudgetLimited = false
@@ -2276,19 +2301,31 @@ class TerraWebGlRenderer {
   disposeGeometry(value) {
     if (value && value.releaseUv) value.releaseUv()
     if (value && value.releaseMesh) value.releaseMesh()
-    if (!value || !this.gl) {
-      return
-    }
+    this.disposeGeometryBuffers(value)
+  }
+
+  releaseRetiredGeometryBuffers() {
+    // Cancellation receipts may still borrow CPU geometry. Rendering and GPU
+    // submissions have stopped; dispose these handles in their own context
+    // generation, while leaving the reader's CPU lifetime intact.
+    for (const entry of this.geometry.retained) this.disposeGeometryBuffers(entry.value)
+  }
+
+  disposeGeometryBuffers(value) {
+    if (!value) return
     if (value.kind !== 'uv') this.releasePartitions(value)
-    if (value.positionBuffer && !this.contextLost) {
+    if (value.positionBuffer && this.gl && !this.contextLost) {
       this.gl.deleteBuffer(value.positionBuffer)
     }
-    if (value.kind === 'uv' && value.uvBuffer && !this.contextLost) {
+    if (value.kind === 'uv' && value.uvBuffer && this.gl && !this.contextLost) {
       this.gl.deleteBuffer(value.uvBuffer)
     }
+    value.positionBuffer = null
+    if (value.kind === 'uv') value.uvBuffer = null
   }
 
   destroy() {
+    this.coverageImages.clear()
     this.cameraSubmissionPriority.clear()
     this.cancelResourcesCallback()
     this.worldDisplay.clear()
@@ -2311,6 +2348,7 @@ class TerraWebGlRenderer {
     this.clearPartitionWork()
     this.textures.destroy()
     this.geometry.clear()
+    this.releaseRetiredGeometryBuffers()
     this.meshHolds.forEach(release => release())
     this.meshHolds.clear()
     this.clearGeometryUploads()

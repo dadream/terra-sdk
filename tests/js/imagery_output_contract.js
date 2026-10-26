@@ -61,6 +61,9 @@ module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanv
   try {
     const source = {level: 2, matrix: 2, row: 0, column: 0}
     const store = renderer.textures
+    // This contract isolates destination/decoder admission while UV pricing
+    // is suspended. Encoded-only warming has its own ownership/overlap contract.
+    if (store.sourceCache) store.sourceCache.start = () => false
     const seed = tile => store.cache.set(key(tile), {texture: gl.createTexture(), width: 16, height: 16}, store.requestBytes())
     globalCoverageTextureTiles(descriptor).concat(source).forEach(seed)
     const draws = [101,102].map(resourceId => Object.assign(draw(0), {resourceId, textureResourceId: 4294967296+resourceId, texture: source,

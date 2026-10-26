@@ -35,10 +35,14 @@ class surface_measurement_store {
  private:
   struct model_record;struct measurement_record;
   template<class T>struct charged_delete{void operator()(T* value)const;};
-  static constexpr std::size_t limit=4096U;
+  // Projection handles include the published snapshot, incoming bounds/exact
+  // rows and transport/history loans. The Web oblique route can retain more
+  // than 4096 simultaneously despite ample byte credit. Reserve bounded index
+  // room for that overlap; each actual record/payload still needs caller credit.
+  static constexpr std::size_t model_limit=4096U,measurement_limit=16384U;
   core::payload_budget budget_;
-  std::array<std::unique_ptr<model_record,charged_delete<model_record>>,limit> models_;
-  std::array<std::unique_ptr<measurement_record,charged_delete<measurement_record>>,limit> measurements_;
+  std::array<std::unique_ptr<model_record,charged_delete<model_record>>,model_limit> models_;
+  std::array<std::unique_ptr<measurement_record,charged_delete<measurement_record>>,measurement_limit> measurements_;
   std::uint32_t next_model_=1U,next_measurement_=1U;
   model_record* model(std::uint32_t id)const;
   measurement_record* measurement(std::uint32_t id)const;
