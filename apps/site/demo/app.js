@@ -3,6 +3,7 @@
 
   const sdk = window.TerraWebSdk
   const i18n = window.TerraSiteI18n
+  const viewerStatus = window.TerraViewerStatus
   const canvas = document.getElementById('terra-canvas')
   const mode = document.body.dataset.mode
   const isGlobe = mode === 'globe'
@@ -13,6 +14,26 @@
   const sdkOrigin = publicHttp ? 'http://127.0.0.1' : window.location.origin
   const elements = {
     mode: document.getElementById('mode-label'),
+    workspaceTitle: document.getElementById('workspace-title'),
+    workspaceToggle: document.getElementById('workspace-toggle'),
+    workspaceContent: document.getElementById('workspace-content'),
+    flightDestination: document.getElementById('flight-destination'),
+    flightStart: document.getElementById('flight-start'),
+    flightStop: document.getElementById('flight-stop'),
+    flightStatus: document.getElementById('flight-status'),
+    flightPercent: document.getElementById('flight-percent'),
+    flightProgress: document.getElementById('flight-progress'),
+    flightPhases: document.getElementById('flight-phases'),
+    compass: document.getElementById('compass-needle'),
+    viewMode: document.getElementById('view-mode-label'),
+    cameraHeightLabel: document.getElementById('camera-height-label'),
+    cameraHeight: document.getElementById('camera-height'),
+    centerLabel: document.getElementById('center-label'),
+    center: document.getElementById('center-position'),
+    groundHeight: document.getElementById('ground-height'),
+    scaleReadout: document.getElementById('scale-readout'),
+    scaleLabel: document.getElementById('scale-label'),
+    scaleRule: document.getElementById('scale-rule'),
     runtime: document.getElementById('runtime-status'),
     frame: document.getElementById('frame-status'),
     attribution: document.getElementById('attribution'),
@@ -52,10 +73,21 @@
     interactionMode: 'move',
     gestureMode: 'move',
     debugVisible: false,
+    flightTracking: false,
+    flightPhase: 'ready',
+    flightProgress: 0,
     diagnosticsTimer: null,
     environmentFrame: null,
     resizeObserver: null,
     destroyed: false
+  }
+
+  const destinations = {
+    paris: { coordinate: [2.2945, 48.8584, 0], label: 'paris' },
+    beijing: { coordinate: [116.5623, 40.7486, 0], label: 'beijing' },
+    suzhou: { coordinate: [120.6321, 31.3240, 0], label: 'suzhou' },
+    singapore: { coordinate: [103.8607, 1.2834, 0], label: 'singapore' },
+    'new-york': { coordinate: [-73.9857, 40.7484, 0], label: 'newYork' }
   }
 
   function text(key) {
@@ -64,8 +96,10 @@
 
   function updateStaticLabels() {
     if (state.scenarioPhase) elements.scenarioStatus.textContent = text('demo.scenario.' + state.scenarioPhase)
+    elements.workspaceTitle.textContent = text(isGlobe ? 'demo.workspace' : 'demo.workspace.planar')
     elements.mode.textContent = isGlobe
       ? text('demo.globe') : text('demo.planar')
+    elements.cameraHeightLabel.textContent = text(isGlobe ? 'demo.cameraHeight' : 'demo.cameraRange')
     const resetLabel = text(isGlobe ? 'demo.globe' : 'demo.reset')
     elements.reset.textContent = resetLabel
     elements.reset.title = resetLabel
@@ -154,6 +188,7 @@
   function command(id, callback) {
     document.getElementById(id).addEventListener('click', () => {
       if (!state.viewer) return
+      stopManualFlight()
       try {
         Promise.resolve(callback(state.viewer)).catch(error => {
           if (!['camera_walk_cancelled', 'terrain_query_cancelled'].includes(error.code)) showError(error)
@@ -267,6 +302,94 @@
     updateEnvironmentControls()
   }
 
+  function stopManualFlight() {
+    if (!state.flightTracking) return
+    state.flightTracking = false
+    state.flightPhase = 'stopped'
+    if (state.viewer) state.viewer.camera.stopMotion()
+    renderFlight()
+  }
+
+  function renderFlight(motion) {
+    if (state.flightTracking && motion) {
+      if (motion.mode === 'flying') {
+        state.flightPhase = ['ascend', 'cruise', 'descend', 'direct', 'arc'].includes(motion.phase)
+          ? motion.phase : 'direct'
+        state.flightProgress = Math.round(Math.max(0, Math.min(1, motion.progress || 0)) * 100)
+        state.flightStaged = motion.path === 'staged'
+      } else {
+        state.flightTracking = false
+        state.flightPhase = motion.reason === 'flying_complete' ? 'arrived' : 'stopped'
+        if (state.flightPhase === 'arrived') state.flightProgress = 100
+      }
+    }
+    let label = text('demo.flight.' + state.flightPhase)
+    if (state.flightPhase === 'arrived' && state.flightDestination) {
+      label += ' · ' + text('demo.destination.' + state.flightDestination.label)
+    }
+    elements.flightStatus.textContent = label
+    elements.flightPercent.textContent = state.flightPhase === 'ready' ? '' : state.flightProgress + '%'
+    elements.flightProgress.value = state.flightProgress
+    elements.flightPhases.hidden = !state.flightStaged
+    const eyeMode = state.viewer && state.viewer.camera.getView().schema === 'terra.eye-view.v1'
+    elements.flightStart.disabled = !state.viewer || Boolean(eyeMode) || Boolean(state.scenarioController) || state.flightTracking
+    elements.flightStop.disabled = !state.flightTracking
+  }
+
+  function wireFlight() {
+    const setWorkspaceVisible = visible => {
+      elements.workspaceContent.hidden = !visible
+      elements.workspaceToggle.setAttribute('aria-expanded', visible ? 'true' : 'false')
+    }
+    setWorkspaceVisible(!window.matchMedia('(max-width: 720px)').matches)
+    if (!isGlobe) document.querySelector('.interaction-settings').open = true
+    elements.workspaceToggle.addEventListener('click', () =>
+      setWorkspaceVisible(elements.workspaceContent.hidden))
+    elements.flightStart.addEventListener('click', () => {
+      if (!state.viewer || state.scenarioController || state.flightTracking) return
+      const destination = destinations[elements.flightDestination.value]
+      if (!destination) return
+      try {
+        state.viewer.camera.flyTo(destination.coordinate, {
+          path: 'auto', rangeMeters: 14000, tiltDegrees: 45, headingDegrees: 0
+        })
+        state.flightDestination = destination
+        state.flightProgress = 0
+        state.flightTracking = true
+        renderFlight(state.viewer.camera.getMotionState())
+      } catch (error) { showError(error) }
+    })
+    elements.flightStop.addEventListener('click', stopManualFlight)
+    renderFlight()
+  }
+
+  function updateMapStatus(current, view) {
+    const english = i18n && i18n.language === 'en'
+    const eyeMode = view.schema === 'terra.eye-view.v1'
+    const altitude = isGlobe
+      ? (current.cameraGround && current.cameraGround.eyeHeightMeters)
+      : view.rangeMeters
+    const ground = current.cameraGround && current.cameraGround.terrainSampleAvailable
+      ? current.cameraGround.terrainHeightMeters : null
+    elements.cameraHeight.textContent = viewerStatus.distance(altitude, english)
+    elements.centerLabel.textContent = text(eyeMode ? 'demo.eyePosition' : 'demo.center')
+    elements.center.textContent = viewerStatus.center(view)
+    elements.groundHeight.textContent = viewerStatus.distance(ground, english)
+    elements.compass.style.transform = `rotate(${-Number(view.headingDegrees || 0)}deg)`
+    const topView = !eyeMode && Math.abs(view.tiltDegrees || 0) < 1
+    const viewAction = text(topView ? 'demo.view.tilt' : 'demo.view.top')
+    elements.viewMode.textContent = viewAction
+    document.getElementById('top-down').title = viewAction
+    document.getElementById('top-down').setAttribute('aria-label', viewAction)
+    const scale = viewerStatus.scale(view, current.radiusMeters, coordinate => state.viewer.project(coordinate))
+    elements.scaleReadout.hidden = !scale
+    if (scale) {
+      elements.scaleReadout.title = text('demo.scale')
+      elements.scaleLabel.textContent = '≈ ' + viewerStatus.distance(scale.meters, english)
+      elements.scaleRule.style.width = Math.round(scale.pixels) + 'px'
+    }
+  }
+
   function wireControls() {
     let orbitView = null, enterController = null
     const leaveGround = () => {
@@ -303,7 +426,11 @@
     command('pan-down', (viewer) => viewer.camera.panBy({ xPixels: 0, yPixels: 64 }))
     command('zoom-out', (viewer) => viewer.camera.zoomBy(1.28))
     command('zoom-in', (viewer) => viewer.camera.zoomBy(0.78))
-    command('top-down', (viewer) => viewer.camera.topDown())
+    command('top-down', (viewer) => {
+      const view = viewer.camera.getView()
+      if (Math.abs(view.tiltDegrees || 0) < 1) viewer.camera.setTilt(45)
+      else viewer.camera.topDown()
+    })
     command('tilt-45', (viewer) => viewer.camera.setTilt(45))
     command('rotate-left', (viewer) => viewer.camera.orbitBy({
       headingDegrees: -15, tiltDegrees: 0
@@ -363,6 +490,7 @@
     canvas.addEventListener('pointerdown', (event) => {
       if (!state.viewer) return
       event.preventDefault()
+      stopManualFlight()
       canvas.setPointerCapture(event.pointerId)
       pointers.set(event.pointerId, point(event))
       if (pointers.size === 1) {
@@ -392,6 +520,7 @@
     canvas.addEventListener('wheel', (event) => {
       if (!state.viewer) return
       event.preventDefault()
+      stopManualFlight()
       if (state.viewer.camera.getView().schema === 'terra.eye-view.v1') return
       const rect = canvas.getBoundingClientRect()
       const scale = Math.max(0.75, Math.min(1.33,
@@ -435,6 +564,8 @@
     for (const id of ['zoom-in', 'zoom-out', 'top-down', 'tilt-45', 'observe-sun'])
       document.getElementById(id).disabled = eyeMode
     const target = view.target || view.position || {}
+    updateMapStatus(current, view)
+    renderFlight(current.cameraMotion)
     const presentationFrame = rendererPerformance.render &&
       rendererPerformance.render.count
     elements.frame.textContent = `${text('demo.frame')} ${presentationFrame || 0} · ` +
@@ -571,8 +702,10 @@
 
   async function runScenario(name) {
     if (!state.viewer || state.scenarioController) return null
+    stopManualFlight()
     const controller = new AbortController()
     state.scenarioController = controller
+    renderFlight()
     elements.scenarioRun.disabled = true
     elements.scenarioStop.disabled = false
     elements.scenarioReport.disabled = true
@@ -594,6 +727,7 @@
       throw error
     } finally {
       state.scenarioController = null
+      renderFlight()
       elements.scenarioRun.disabled = false
       elements.scenarioStop.disabled = true
     }
@@ -635,6 +769,7 @@
   async function main() {
     installCanvasAdapter()
     wireControls()
+    wireFlight()
     wireEnvironmentControls()
     wireScenarios()
     wirePointerInteraction()
@@ -678,6 +813,7 @@
       if (!state.viewer) return
       if (document.hidden) {
         if (state.scenarioController) state.scenarioController.abort()
+        stopManualFlight()
         state.viewer.pause()
       }
       else state.viewer.resume()

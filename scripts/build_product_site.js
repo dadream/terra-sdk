@@ -50,6 +50,7 @@ const copies = [
   ['apps/site/site.js', 'site.js'],
   ['apps/site/demo/styles.css', 'demo/styles.css'],
   ['apps/site/demo/app.js', 'demo/app.js'],
+  ['apps/site/demo/viewer_status.js', 'demo/viewer_status.js'],
   ['apps/site/demo/navigation_scenarios.js', 'demo/navigation_scenarios.js'],
   ['apps/site/services/index.html', 'services/index.html'],
   ['apps/site/docs/quickstart/index.html', 'docs/quickstart/index.html'],
@@ -66,6 +67,7 @@ const assetRevision = crypto.createHash('sha256')
   .update(fs.readFileSync(path.join(output, 'site.js')))
   .update(fs.readFileSync(path.join(output, 'styles.css')))
   .update(fs.readFileSync(path.join(output, 'demo/app.js')))
+  .update(fs.readFileSync(path.join(output, 'demo/viewer_status.js')))
   .update(fs.readFileSync(path.join(output, 'demo/navigation_scenarios.js')))
   .update(fs.readFileSync(path.join(output, 'demo/styles.css')))
   .update(fs.readFileSync(bundlePath))

@@ -42,6 +42,17 @@ interactive Globe and Planar demos, service reference, quickstart, downloads,
 licensing page, browser SDK bundle, and verified Wasm artifact. Download links
 are generated from the SDK release manifest and point to GitHub Releases.
 
+The globe demo provides an interactive flight to a choice of destinations, with
+stop control and the current camera-motion phase. Long flights use the SDK's
+ascend, cruise and descend path; nearby flights use the appropriate direct or
+arc path. Dragging or using the navigation controls stops an active flight. The
+right-bottom controls provide globe reset, top-down/tilted views, north-up and
+zoom. The status bar displays the view center, actual camera altitude and the
+available terrain sample beneath the camera. Its scale is an approximation at
+the view center; unavailable values are shown as a dash. The flight panel can be
+collapsed and starts collapsed on narrow screens. Existing diagnostics and
+conditioned navigation scenarios remain available through the debug control.
+
 ## Pre-Filing Access
 
 Until domain filing permits normal public HTTPS access, the deployed site is

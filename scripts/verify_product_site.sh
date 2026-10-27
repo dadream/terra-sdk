@@ -20,5 +20,11 @@ docker run --rm \
   -v "${ROOT_DIR}:/workspace:ro" \
   -w /workspace \
   "${WASM_IMAGE}" \
+  node tests/web_sdk/viewer_status_test.js
+docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -v "${ROOT_DIR}:/workspace:ro" \
+  -w /workspace \
+  "${WASM_IMAGE}" \
   node scripts/check_product_site.js \
     "/workspace/${OUTPUT_DIR#"${ROOT_DIR}/"}"

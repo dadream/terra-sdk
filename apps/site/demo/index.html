@@ -12,44 +12,76 @@
   <main class="viewer-shell" data-i18n-aria-label="demo.viewer.__TERRA_DEMO_MODE__" aria-label="Terra 地形查看器">
     <canvas id="terra-canvas"></canvas>
     <header class="viewer-header">
-      <a class="viewer-brand" href="/" target="_top">Terra SDK</a>
-      <span id="mode-label">__TERRA_DEMO_MODE__</span>
-      <span id="runtime-status" role="status">初始化中</span>
-      <code id="frame-status">帧 -</code>
+      <a class="viewer-brand" href="/" target="_top" aria-label="Terra SDK">
+        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span class="brand-copy"><strong>Terra</strong><small>GLOBE LAB</small></span>
+      </a>
+      <span class="header-divider" aria-hidden="true"></span>
+      <div class="header-title"><strong id="workspace-title" data-i18n="demo.workspace">地球测试工作台</strong><span id="mode-label">__TERRA_DEMO_MODE__</span></div>
+      <div class="runtime-badge"><span class="runtime-dot" aria-hidden="true"></span><span id="runtime-status" role="status">初始化中</span></div>
+      <code id="frame-status" hidden>帧 -</code>
+      <div class="viewer-tools" data-i18n-aria-label="demo.controls" aria-label="地形控制">
+        <label class="imagery-control" for="imagery-profile">
+          <span data-i18n="demo.imagery">影像</span>
+          <select id="imagery-profile">
+            <option value="blue-marble">Blue Marble</option>
+            <option data-i18n="demo.tianditu" value="tianditu-img-c">天地图</option>
+          </select>
+        </label>
+        <button id="environment-toggle" data-i18n="demo.environment" data-i18n-title="demo.toggleEnvironment" type="button" aria-expanded="false" aria-controls="environment-panel" title="大气与雾">环境</button>
+        <button id="debug-toggle" data-i18n="demo.debug" data-i18n-title="demo.toggleDebug" type="button" aria-pressed="false" title="切换诊断信息">调试</button>
+      </div>
     </header>
-    <div class="viewer-tools" data-i18n-aria-label="demo.controls" aria-label="地形控制">
-      <div class="segmented" role="group" data-i18n-aria-label="demo.pointer" aria-label="指针模式">
-        <button id="mode-move" data-i18n="demo.move" type="button" aria-pressed="true">平移</button>
-        <button id="mode-look" data-i18n="demo.look" type="button" aria-pressed="false">视角</button>
-      </div>
-      <div class="tool-group" role="group" data-i18n-aria-label="demo.pan" aria-label="平移控制">
-        <button id="pan-left" type="button" data-i18n-title="demo.pan.left" data-i18n-aria-label="demo.pan.left" title="向左平移" aria-label="向左平移">←</button>
-        <button id="pan-up" type="button" data-i18n-title="demo.pan.up" data-i18n-aria-label="demo.pan.up" title="向上平移" aria-label="向上平移">↑</button>
-        <button id="pan-down" type="button" data-i18n-title="demo.pan.down" data-i18n-aria-label="demo.pan.down" title="向下平移" aria-label="向下平移">↓</button>
-        <button id="pan-right" type="button" data-i18n-title="demo.pan.right" data-i18n-aria-label="demo.pan.right" title="向右平移" aria-label="向右平移">→</button>
-      </div>
-      <div class="tool-group" role="group" data-i18n-aria-label="demo.zoom" aria-label="缩放控制">
-        <button id="zoom-out" type="button" data-i18n-title="demo.zoom.out" data-i18n-aria-label="demo.zoom.out" title="缩小" aria-label="缩小">−</button>
-        <button id="zoom-in" type="button" data-i18n-title="demo.zoom.in" data-i18n-aria-label="demo.zoom.in" title="放大" aria-label="放大">+</button>
-      </div>
-      <div class="tool-group" role="group" data-i18n-aria-label="demo.view" aria-label="视角控制">
-        <button id="top-down" data-i18n="demo.top" data-i18n-title="demo.top" type="button" title="俯视">俯视</button>
-        <button id="tilt-45" type="button" title="45°">45°</button>
-        <button id="rotate-left" type="button" data-i18n-title="demo.rotate.left" data-i18n-aria-label="demo.rotate.left" title="逆时针旋转" aria-label="逆时针旋转">↺</button>
-        <button id="rotate-right" type="button" data-i18n-title="demo.rotate.right" data-i18n-aria-label="demo.rotate.right" title="顺时针旋转" aria-label="顺时针旋转">↻</button>
-        <button id="north-up" type="button" data-i18n-title="demo.north" title="北向上">N</button>
-      </div>
-      <button id="reset-view" data-i18n-title="demo.globe" type="button" title="全球">全球</button>
-      <button id="debug-toggle" data-i18n="demo.debug" data-i18n-title="demo.toggleDebug" type="button" aria-pressed="false" title="切换诊断信息">调试</button>
-      <button id="environment-toggle" data-i18n="demo.environment" data-i18n-title="demo.toggleEnvironment" type="button" aria-expanded="false" aria-controls="environment-panel" title="大气与雾">环境</button>
-      <label class="imagery-control" for="imagery-profile">
-        <span data-i18n="demo.imagery">影像</span>
-        <select id="imagery-profile">
-          <option value="blue-marble">Blue Marble</option>
-          <option data-i18n="demo.tianditu" value="tianditu-img-c">天地图</option>
+
+    <aside class="workspace-panel" aria-label="测试项目" data-i18n-aria-label="demo.tests">
+      <button id="workspace-toggle" class="workspace-heading" type="button" aria-expanded="true" aria-controls="workspace-content">
+        <span class="workspace-heading-icon" aria-hidden="true">◉</span>
+        <span class="workspace-heading-copy"><strong data-i18n="demo.tests">测试项目</strong><small data-i18n="demo.tests.subtitle">相机与交互</small></span>
+        <span class="workspace-chevron" aria-hidden="true">⌃</span>
+      </button>
+      <div id="workspace-content" class="workspace-content">
+        <div class="flight-card">
+        <div class="section-kicker"><span>01</span><span data-i18n="demo.flight.kicker">CAMERA FLIGHT</span></div>
+        <h1 data-i18n="demo.flight.title">飞行动画</h1>
+        <p class="section-description" data-i18n="demo.flight.description">选择目的地，体验从当前位置平滑飞越地球。</p>
+        <label class="field-label" for="flight-destination" data-i18n="demo.flight.destination">目的地</label>
+        <select id="flight-destination">
+          <option value="paris" data-i18n="demo.destination.paris">巴黎 · 埃菲尔铁塔</option>
+          <option value="beijing" data-i18n="demo.destination.beijing">北京 · 长城</option>
+          <option value="suzhou" data-i18n="demo.destination.suzhou">苏州 · 古典园林</option>
+          <option value="singapore" data-i18n="demo.destination.singapore">新加坡 · 滨海湾</option>
+          <option value="new-york" data-i18n="demo.destination.newYork">纽约 · 曼哈顿</option>
         </select>
-      </label>
-    </div>
+        <div class="flight-actions">
+          <button id="flight-start" class="primary-button" type="button" disabled><span aria-hidden="true">↗</span><span data-i18n="demo.flight.start">飞往目的地</span></button>
+          <button id="flight-stop" type="button" data-i18n="demo.flight.stop" disabled>停止</button>
+        </div>
+        <div class="flight-progress" aria-live="polite"><span id="flight-status" data-i18n="demo.flight.ready">准备就绪</span><span id="flight-percent"></span></div>
+        <progress id="flight-progress" value="0" max="100" data-i18n-aria-label="demo.flight.progress" aria-label="飞行进度"></progress>
+        <div class="flight-phases" id="flight-phases" aria-hidden="true"><span data-i18n="demo.flight.ascend">抬升</span><span data-i18n="demo.flight.cruise">巡航</span><span data-i18n="demo.flight.descend">下降</span></div>
+        </div>
+        <details class="interaction-settings">
+          <summary data-i18n="demo.interaction">交互与视角</summary>
+          <div class="settings-row"><span data-i18n="demo.pointer">指针模式</span><div class="segmented" role="group" data-i18n-aria-label="demo.pointer" aria-label="指针模式">
+            <button id="mode-move" data-i18n="demo.move" type="button" aria-pressed="true">平移</button><button id="mode-look" data-i18n="demo.look" type="button" aria-pressed="false">视角</button>
+          </div></div>
+          <div class="settings-row"><span data-i18n="demo.pan">平移控制</span><div class="tool-group" role="group" data-i18n-aria-label="demo.pan" aria-label="平移控制">
+            <button id="pan-left" type="button" data-i18n-title="demo.pan.left" data-i18n-aria-label="demo.pan.left" title="向左平移" aria-label="向左平移">←</button><button id="pan-up" type="button" data-i18n-title="demo.pan.up" data-i18n-aria-label="demo.pan.up" title="向上平移" aria-label="向上平移">↑</button><button id="pan-down" type="button" data-i18n-title="demo.pan.down" data-i18n-aria-label="demo.pan.down" title="向下平移" aria-label="向下平移">↓</button><button id="pan-right" type="button" data-i18n-title="demo.pan.right" data-i18n-aria-label="demo.pan.right" title="向右平移" aria-label="向右平移">→</button>
+          </div></div>
+          <div class="settings-row"><span data-i18n="demo.view">视角控制</span><div class="tool-group" role="group" data-i18n-aria-label="demo.view" aria-label="视角控制">
+            <button id="rotate-left" type="button" data-i18n-title="demo.rotate.left" data-i18n-aria-label="demo.rotate.left" title="逆时针旋转" aria-label="逆时针旋转">↺</button><button id="rotate-right" type="button" data-i18n-title="demo.rotate.right" data-i18n-aria-label="demo.rotate.right" title="顺时针旋转" aria-label="顺时针旋转">↻</button><button id="tilt-45" type="button" data-i18n-title="demo.tilt" data-i18n-aria-label="demo.tilt" title="倾斜 45°" aria-label="倾斜 45°">45°</button>
+          </div></div>
+          <p class="interaction-hint" data-i18n="demo.interaction.hint">拖动平移 · 滚轮缩放 · Shift + 拖动旋转</p>
+        </details>
+      </div>
+    </aside>
+
+    <nav class="navigation-tools" data-i18n-aria-label="demo.navigation" aria-label="地图导航">
+      <button id="reset-view" class="nav-button globe-button" data-i18n-title="demo.globe" type="button" title="全球">全球</button>
+      <button id="top-down" class="nav-button view-button" data-i18n-title="demo.top" data-i18n-aria-label="demo.top" type="button" title="俯视" aria-label="俯视"><span id="view-mode-label">俯视</span></button>
+      <button id="north-up" class="nav-button compass-button" data-i18n-title="demo.north" data-i18n-aria-label="demo.north" type="button" title="北向上" aria-label="北向上"><span class="compass-needle" id="compass-needle" aria-hidden="true"><span>N</span><i></i></span></button>
+      <div class="zoom-group" role="group" data-i18n-aria-label="demo.zoom" aria-label="缩放控制"><button id="zoom-in" type="button" data-i18n-title="demo.zoom.in" data-i18n-aria-label="demo.zoom.in" title="放大" aria-label="放大">+</button><span aria-hidden="true"></span><button id="zoom-out" type="button" data-i18n-title="demo.zoom.out" data-i18n-aria-label="demo.zoom.out" title="缩小" aria-label="缩小">−</button></div>
+    </nav>
     <section id="environment-panel" class="environment-panel" hidden>
       <header>
         <strong data-i18n="demo.environment">环境</strong>
@@ -104,10 +136,19 @@
     </div>
     <pre id="debug-panel" class="debug-panel" hidden></pre>
     <div id="error-banner" class="error-banner" role="alert" hidden></div>
-    <div id="attribution" class="attribution"></div>
+    <footer class="status-bar" data-i18n-aria-label="demo.statusBar" aria-label="地图状态">
+      <div id="attribution" class="attribution"></div>
+      <div class="status-readouts">
+        <div id="scale-readout" class="scale-readout" hidden><span id="scale-label"></span><span id="scale-rule" class="scale-rule"></span></div>
+        <div><span id="camera-height-label" data-i18n="demo.cameraHeight">相机高度</span> <strong id="camera-height">—</strong></div>
+        <div><span id="center-label" data-i18n="demo.center">中心</span> <strong id="center-position">—</strong></div>
+        <div id="ground-readout"><span data-i18n="demo.groundHeight">相机下地形</span> <strong id="ground-height">—</strong></div>
+      </div>
+    </footer>
   </main>
   <script src="/site.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/assets/terra_browser_bundle.js?rev=__TERRA_ASSET_REVISION__"></script>
+  <script src="/demo/viewer_status.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/demo/navigation_scenarios.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/demo/app.js?rev=__TERRA_ASSET_REVISION__"></script>
 </body>
