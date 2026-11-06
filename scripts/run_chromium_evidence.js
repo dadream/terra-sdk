@@ -293,6 +293,13 @@ async function main() {
       if (!loaded) throw new Error('Evidence page did not finish loading before driver injection')
       await expressionValue(connection, fs.readFileSync(options['driver-file'], 'utf8'), 'driver injection')
     }
+    if (options['input-driver']) {
+      await require(require('path').resolve(options['input-driver']))({
+        call: (method, params) => connection.call(method, params),
+        evaluate: expression => expressionValue(connection, expression, 'trusted input driver'),
+        deadline
+      })
+    }
     let status = '', lastProgressAt = 0
     while (Date.now() < deadline) {
       try {

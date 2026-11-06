@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 
 
@@ -37,8 +38,18 @@ def assess(report, config):
     require(len(endpoints) == len(motions) + 1, "Not all endpoints observed")
     for index, phase in enumerate(movement):
         require(index < len(motions) and phase.get("status") == "complete" and
-                0 < phase.get("durationMs", 0) <= motions[index]["durationMs"] + 1000,
+                max(1, motions[index]["durationMs"] - 100) <= phase.get("durationMs", 0) <= motions[index]["durationMs"] + 1000,
                 "Motion watchdog failed: " + str(index))
+    if config["id"] == "beijing-oblique-reverse-v1":
+        headings = [row.get("view", {}).get("headingDegrees") for row in report.get("samples", [])
+                    if row.get("phase") == "motion"]
+        start = config["view"]["headingDegrees"]
+        far = config["motion"]["headingDegrees"]
+        valid = bool(headings) and all(isinstance(h, (float, int)) and math.isfinite(h) for h in headings)
+        require(valid and max(headings) >= start + .9 * (far - start) and
+                abs(headings[-1] - start) < 1e-6 and
+                any(b < a for a, b in zip(headings, headings[1:])),
+                "Reverse trajectory was not observed")
     for index, phase in enumerate(endpoints):
         limit = config.get("sourceLimits", {}).get(str(index - 1)) if index else None
         limited = phase.get("status") == "source-limited" and limit is not None
@@ -62,12 +73,12 @@ def assess(report, config):
                 m["imageryError"] <= (limit["maximumPixelError"] if limited else 1.25) * 1.001 and
                 not state.get("resources", {}).get("limitedByCapacity", True),
                 "Endpoint precision or capacity failed: " + str(index))
-    if config["id"] == "taian-rapid-zoom-v1" and len(endpoints) == 3:
+    if config["id"] in ("taian-rapid-zoom-v1", "beijing-oblique-reverse-v1") and len(endpoints) == len(motions) + 1:
         first = endpoints[0].get("final", {}).get("sets", {})
         last = endpoints[-1].get("final", {}).get("sets", {})
         require(bool(first) and first.keys() == last.keys() and
                 all(set(value) == set(last[key]) for key, value in first.items()),
-                "Global roundtrip changed converged sets")
+                "Roundtrip changed converged sets")
     return {"passed": not failures, "failures": failures,
             "endpointMs": [p.get("durationMs") for p in endpoints],
             "endpointStates": [p.get("status") for p in endpoints],
@@ -80,6 +91,7 @@ def inspect(folder, live=False):
     receipt = json.loads((folder / "receipt.json").read_text())
     inputs = json.loads((folder / "inputs.json").read_text())
     names = {"beijing-oblique-flight-v1": "beijing-oblique-flight-v1.json",
+             "beijing-oblique-reverse-v1": "beijing-oblique-reverse-v1.json",
              "taian-rapid-zoom-v1": "taian-rapid-zoom-v1.json"}
     config = json.loads((root / "testdata/benchmarks" / names[inputs["configuration"]["id"]]).read_text())
     rows = []

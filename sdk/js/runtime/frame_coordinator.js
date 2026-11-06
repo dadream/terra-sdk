@@ -20,10 +20,11 @@ class FrameCoordinator {
     this.paused = false
     this.destroyed = false
     this.pendingCameraAt = null
+    this.pendingInputAt = null
     this.lastSubmittedAt = null
     this.continuous = false
     this.metrics = {}
-    for (const name of ['animation', 'input', 'queue', 'frameWait', 'submit', 'notify', 'frame', 'continuousInterval', 'cameraToSubmit', 'workQueue']) {
+    for (const name of ['animation', 'input', 'queue', 'frameWait', 'submit', 'notify', 'frame', 'continuousInterval', 'cameraToSubmit', 'inputToSubmit', 'inputToApply', 'workQueue', 'workTask']) {
       this.metrics[name] = new TimingSeries()
     }
   }
@@ -43,6 +44,13 @@ class FrameCoordinator {
 
   markCamera() {
     if (!this.paused && !this.destroyed && this.pendingCameraAt === null) this.pendingCameraAt = this.now()
+  }
+
+  markInput(timestamp) {
+    const now = this.now()
+    if (this.paused || this.destroyed || !Number.isFinite(timestamp) || timestamp < 0 || timestamp > now) return
+    this.metrics.inputToApply.record(now - timestamp)
+    this.pendingInputAt = this.pendingInputAt === null ? timestamp : Math.min(this.pendingInputAt, timestamp)
   }
 
   invalidate() {
@@ -115,6 +123,10 @@ class FrameCoordinator {
             this.metrics.continuousInterval.record(submittedAt - this.lastSubmittedAt)
           }
           this.lastSubmittedAt = submittedAt
+          if (this.pendingInputAt !== null) {
+            this.metrics.inputToSubmit.record(this.now() - this.pendingInputAt)
+            this.pendingInputAt = null
+          }
           if (cameraAt !== null) {
             this.metrics.cameraToSubmit.record(this.now() - cameraAt)
             this.pendingCameraAt = null
@@ -160,7 +172,9 @@ class FrameCoordinator {
           if (this.work.get(key) !== job) continue
           this.work.delete(key)
           this.metrics.workQueue.record(this.now() - job.queuedAt)
-          this.invoke(job.callback, this.now())
+          const workStarted = this.now()
+          this.invoke(job.callback, workStarted)
+          this.metrics.workTask.record(this.now() - workStarted)
           if (this.now() - started >= 4) break
         }
       } finally {
@@ -174,6 +188,7 @@ class FrameCoordinator {
     this.paused = Boolean(paused)
     this.lastSubmittedAt = null
     this.pendingCameraAt = null
+    this.pendingInputAt = null
     this.continuous = false
     if (this.paused) {
       if (this.frameHandle !== null) this.options.cancelFrame(this.frameHandle.handle)
@@ -198,6 +213,7 @@ class FrameCoordinator {
     for (const series of Object.values(this.metrics)) series.reset()
     this.lastSubmittedAt = null
     this.pendingCameraAt = null
+    this.pendingInputAt = null
     this.continuous = false
   }
 

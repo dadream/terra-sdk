@@ -113,7 +113,7 @@
   function syncControls() {
     const last = state.fixture ? state.fixture.pois.length - 1 : -1
     const motionMode = state.motion.mode
-    const moving = motionMode !== 'idle' && motionMode !== 'route-paused'
+    const moving = motionMode !== 'idle' && !state.motion.paused
     const selected = state.currentIndex >= 0
     controls.previous.disabled = !selected || state.currentIndex === 0 || moving
     controls.next.disabled = state.currentIndex >= last || moving
@@ -123,7 +123,7 @@
     controls.routePlay.disabled = !selected || state.currentIndex >= last ||
       moving
     controls.routePause.disabled = motionMode !== 'route-playing'
-    controls.routePlay.textContent = motionMode === 'route-paused'
+    controls.routePlay.textContent = state.motion.paused
       ? '继续路线' : '沿路线'
     controls.orbitClockwise.setAttribute('aria-pressed',
       motionMode === 'orbiting' && state.orbitDirection === 'clockwise'
@@ -235,7 +235,7 @@
   }
 
   function playRoute() {
-    if (state.motion.mode === 'route-paused') {
+    if (state.motion.paused) {
       state.viewer.camera.resumeMotion()
       return
     }
@@ -803,8 +803,8 @@
       state.motion.mode === 'route-playing', 2000)
     controls.routePause.click()
     await waitFor('路线播放暂停', () =>
-      state.motion.mode === 'route-paused', 1000)
-    check('route_pause', state.motion.mode === 'route-paused',
+      state.motion.paused, 1000)
+    check('route_pause', state.motion.paused,
       state.motion.mode)
     await delay(200)
     controls.routePlay.click()

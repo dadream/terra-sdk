@@ -435,7 +435,12 @@ class ImageryPreparation {
         viewport, descriptor, imagery.devicePixelRatio])
       if (this.measurementJob || measurementSignature !== this.measurementSignature ||
           meshIdentity !== this.measurementMeshIdentity || normalizeBounds&&measured&&
-          Array.from(measured.values()).some(value=>value.refinable)) {
+          result.draws.some(draw=>!(draw.flags&1)&&measured.has(draw.resourceId)&&
+            measured.get(draw.resourceId).refinable)) {
+        // Retained resources can include cached measurements for patches that
+        // no longer contribute to this cut. Only current imagery members can
+        // require normalization; restarting for an inactive loose bound would
+        // cancel every multi-slice native rebuild without ever refining it.
         if(normalizeBounds&&same) {
           // A private fitted cut may publish before Native refinement finishes.
           // Tightening its measurements changes input, even with the same view

@@ -9,6 +9,7 @@ const ground = require('../terrain/terra_ground')
 const { TerraInteractionController } = require(
   '../interaction/terra_interaction_controller')
 const { TerraCameraMotionController } = require('../camera/terra_camera_motion')
+const { sceneState } = require('../runtime/scene_state')
 
 const MAXIMUM_POIS = 256
 const MAXIMUM_ROUTE_POINTS = 2048
@@ -263,7 +264,7 @@ class TerraViewer {
         radius: this.runtime.manifest.radius,
         verticalFovRadians: this.runtime.fovRadians,
         onState: (state) => {
-          this.setQualityActivity('motion', state.mode !== 'idle')
+          this.setQualityActivity('motion', state.mode !== 'idle' && !state.paused)
           this.events.emit('cameramotion', state)
         }
       }))
@@ -292,6 +293,7 @@ class TerraViewer {
           view: this.camera.getView()
         }, detail))
       },
+      onInputApplied: time => this.runtime.frameClock.markInput(time),
       onTap: (point) => this.handleTap(point)
       }))
     this.interaction = {
@@ -302,6 +304,8 @@ class TerraViewer {
       end: (packet) => viewerCall('invalid_interaction', () =>
         this.interactionController.end(packet)),
       cancel: () => this.interactionController.cancel(),
+      wheel: (packet) => viewerCall('invalid_interaction', () =>
+        this.interactionController.wheel(packet)),
       setOptions: (value) => viewerCall('invalid_interaction', () =>
         this.interactionController.setOptions(value))
     }
@@ -805,7 +809,7 @@ class TerraViewer {
   }
 
   getState() {
-    return Object.assign({}, this.runtime.state(), {
+    const state = Object.assign({}, this.runtime.state(), {
       schema: 'terra.viewer-state.v1',
       mode: this.mode,
       featureCount: this.pois.length,
@@ -816,6 +820,12 @@ class TerraViewer {
         ? this.motionController.state() : null,
       paused: this.paused
     })
+    state.scene = sceneState(state)
+    return state
+  }
+
+  getSceneState() {
+    return this.getState().scene
   }
 
   on(type, listener) {

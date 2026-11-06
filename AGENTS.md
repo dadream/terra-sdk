@@ -41,6 +41,13 @@ when completion gates run, not their acceptance requirements.
 
 ## Current Milestone Scope
 
+User instruction recorded on 2026-11-06: the current workstream tests and
+strengthens SDK terrain/imagery scheduling and rendering, interaction response,
+and flight control. Keep the Web application a thin SDK consumer. Follow the
+capability plan in `docs/SDK_GLOBE_CAPABILITIES.md`; distinguish baseline collection,
+functional acceptance, continuous visual/performance acceptance and delivery.
+This supersedes the completed 2026-10-26 milestone's scope restriction below.
+
 User instruction recorded on 2026-10-26: finish the current goal for Web only,
 focusing on rapid global-to-near-ground-and-back zoom and high-tilt interaction.
 Use three milestones: freeze executable acceptance, fix the measured critical

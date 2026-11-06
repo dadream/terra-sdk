@@ -1,0 +1,67 @@
+const {monotonicNow} = require('../../sdk/js/diagnostics/timing')
+
+// Optional DOM binding. Gesture semantics live in the portable interaction
+// controller; an application supplies only its canvas, viewer and UI callback.
+function bindInteraction(viewer, canvas, options = {}) {
+  const now = options.now || monotonicNow, pointers = new Map(), listeners = []
+  let closed = false
+  const listen = (type, handler, settings) => {
+    canvas.addEventListener(type, handler, settings)
+    listeners.push(() => canvas.removeEventListener(type, handler, settings))
+  }
+  const time = event => Number.isFinite(event.timeStamp) && event.timeStamp >= 0 && event.timeStamp <= now()
+    ? event.timeStamp : now()
+  const point = event => {
+    const rect = canvas.getBoundingClientRect()
+    return {id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top}
+  }
+  const packet = event => ({pointers: [...pointers.values()], timeMs: time(event)})
+  const start = () => { if (options.onStart) options.onStart() }
+  listen('pointerdown', event => {
+    if (closed || pointers.size >= 2) return
+    event.preventDefault(); start()
+    canvas.setPointerCapture(event.pointerId)
+    pointers.set(event.pointerId, point(event))
+    if (pointers.size === 1) viewer.interaction.begin({...packet(event),
+      mode: event.button === 2 || event.shiftKey ? 'look' : options.mode ? options.mode() : 'move'})
+    else viewer.interaction.update(packet(event))
+  })
+  listen('pointermove', event => {
+    if (!pointers.has(event.pointerId)) return
+    pointers.set(event.pointerId, point(event)); viewer.interaction.update(packet(event))
+  })
+  const release = id => {
+    pointers.delete(id)
+    if (canvas.hasPointerCapture && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id)
+  }
+  listen('pointerup', event => {
+    if (!pointers.has(event.pointerId)) return
+    // Include the release position even when the host omitted its final move.
+    const previous = pointers.get(event.pointerId), final = point(event)
+    if (previous.x !== final.x || previous.y !== final.y) {
+      pointers.set(event.pointerId, final); viewer.interaction.update(packet(event))
+    }
+    release(event.pointerId); viewer.interaction.end(packet(event))
+  })
+  const cancel = () => {
+    for (const id of [...pointers.keys()]) release(id)
+    viewer.interaction.cancel()
+  }
+  listen('pointercancel', cancel)
+  listen('lostpointercapture', event => { if (pointers.has(event.pointerId)) cancel() })
+  listen('contextmenu', event => event.preventDefault())
+  listen('wheel', event => {
+    event.preventDefault()
+    if (viewer.camera.getView().schema === 'terra.eye-view.v1') return
+    start()
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.getBoundingClientRect().height : 1
+    viewer.interaction.wheel({deltaPixels: event.deltaY * unit, anchor: point(event), timeMs: time(event)})
+  }, {passive: false})
+  return {destroy() {
+    if (closed) return
+    closed = true
+    listeners.forEach(remove => remove())
+    cancel()
+  }}
+}
+module.exports = {bindInteraction}

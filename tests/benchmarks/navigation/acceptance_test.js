@@ -53,3 +53,11 @@ assert.strictEqual(unapproved.observe(30000,sourceState,sourceQuality),'timeout'
 const wrongSource=new SettledWindow(zoom,route[0].view,sameView,zoom.sourceLimits[0])
 sourceState.renderer.quality.resolvedMaxPixelError=2
 assert.strictEqual(wrongSource.observe(30000,sourceState,sourceQuality),'timeout')
+
+const reverse = require('../../../testdata/benchmarks/beijing-oblique-reverse-v1.json')
+const {reverseView} = require('./scenarios')
+assert.deepStrictEqual(endpoint(reverse), reverse.view)
+assert.strictEqual(reverseView(reverse.view, reverse.motion.headingDegrees, .5).headingDegrees, 158.5)
+assert.deepStrictEqual(reverseView(reverse.view, reverse.motion.headingDegrees, 1), reverse.view)
+assert.deepStrictEqual(reverseView(reverse.view, reverse.motion.headingDegrees, .25),
+  reverseView(reverse.view, reverse.motion.headingDegrees, .75))

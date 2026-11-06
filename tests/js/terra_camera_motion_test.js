@@ -143,8 +143,6 @@ function testLongDistanceFlightUsesStagedPath() {
   assert(value.camera.view.rangeMeters >= raisedRange)
   assert.strictEqual(value.camera.view.tiltDegrees, 0)
   value.clock.tick(300)
-  assert.strictEqual(value.controller.state().phase, 'cruise')
-  value.clock.tick(200)
   assert.strictEqual(value.controller.state().phase, 'descend')
   assert.strictEqual(value.camera.view.target.longitudeDegrees, 116.4074)
   value.clock.tick(200)
@@ -154,20 +152,12 @@ function testLongDistanceFlightUsesStagedPath() {
   assert.strictEqual(value.camera.view.tiltDegrees, 45)
 }
 
-function testLongFramesCannotSkipStagedPhases() {
+function testLongFramesFollowDeclaredDuration() {
   const value = create()
-  value.controller.flyTo([116.4074, 39.9042, 0], {
-    durationMs: 900,
-    rangeMeters: 12000,
-    tiltDegrees: 45
-  })
-  value.clock.tick(0)
-  for (let index = 0; index < 5; ++index) value.clock.tick(1000)
-  const phases = value.states.map((state) => state.phase).filter(Boolean)
-  assert(phases.indexOf('ascend') >= 0)
-  assert(phases.indexOf('cruise') > phases.indexOf('ascend'))
-  assert(phases.indexOf('descend') > phases.indexOf('cruise'))
+  value.controller.flyTo([116.4074, 39.9042, 0], {durationMs: 900})
+  value.clock.tick(1000)
   assert.strictEqual(value.controller.state().mode, 'idle')
+  assert.strictEqual(value.camera.view.target.longitudeDegrees, 116.4074)
 }
 
 function testNearFlightStaysDirectAndAntipodalIsFinite() {
@@ -193,7 +183,8 @@ function testRoutePauseAndResume() {
   value.clock.tick(400)
   const pausedLongitude = value.camera.view.target.longitudeDegrees
   assert.strictEqual(value.controller.pause(), true)
-  assert.strictEqual(value.controller.state().mode, 'route-paused')
+  assert.strictEqual(value.controller.state().mode, 'route-playing')
+  assert.strictEqual(value.controller.state().paused, true)
   value.clock.tick(500)
   assert.strictEqual(value.camera.view.target.longitudeDegrees,
     pausedLongitude)
@@ -236,7 +227,7 @@ function testMotionOptionsAreValidatedSynchronously() {
 function main() {
   testFlyToCompletesAtTarget()
   testLongDistanceFlightUsesStagedPath()
-  testLongFramesCannotSkipStagedPhases()
+  testLongFramesFollowDeclaredDuration()
   testNearFlightStaysDirectAndAntipodalIsFinite()
   testOrbitDirectionAndStop()
   testRoutePauseAndResume()

@@ -31,17 +31,30 @@ function sameInputs(a,b) {
     key(d.texture)===key(b[i].texture)&&!!d.imageryCapacityCoarsened===!!b[i].imageryCapacityCoarsened)
 }
 const inputKey=d=>sourceKey(d)+':'+key(d.texture)+':'+Number(!!d.imageryCapacityCoarsened)
-function copyRow(d) {
+function copyRow(d,layout) {
   const row={}
   for(const name of ['geometryKey','resourceId','textureResourceId','workerGeneration','flags',
     'fragment','vertexCount','firstIndex','indexCount','imageryCellScale',
     'imageryCellOffsetX','imageryCellOffsetY','imageryClipCell','imageryDirectClip',
     'imageryHandover','imageryCapacityCoarsened'])if(d[name]!==undefined)row[name]=d[name]
-  row.origin=Array.from(d.origin)
-  if(d.key)row.key={level:d.key.level,i:d.key.i,j:d.key.j,k:d.key.k}
-  for(const name of ['texture','sourceTexture','imageryTarget'])row[name]=tileCopy(d[name])
+  row.origin=layout?layout.origin:Array.from(d.origin)
+  if(d.key)row.key=layout?layout.key:{level:d.key.level,i:d.key.i,j:d.key.j,k:d.key.k}
+  for(const name of ['texture','sourceTexture','imageryTarget'])row[name]=layout?layout[name]:tileCopy(d[name])
   row.imageryIndexCell=d.imageryIndexCell
   return row
+}
+// A handoff can change row order, readiness and binding policy while retaining
+// the same immutable coordinates. Share those values, never the mutable
+// publication state or handoff flags. Match by footprint, not array position.
+function matchingLayout(prior,items) {
+  if(prior.rows.length!==items.length)return null
+  const identity=d=>sourceKey(d)+':'+key(d.texture)
+  const indexed=new Map(prior.rows.map(row=>[identity(row),row]))
+  if(indexed.size!==items.length)return null
+  const rows=items.map(draw=>indexed.get(identity(draw)))
+  return rows.every((row,i)=>row&&JSON.stringify(row.key)===JSON.stringify(items[i].key)&&
+    ['texture','sourceTexture','imageryTarget'].every(name=>
+      Boolean(row[name])===Boolean(items[i][name])&&(!row[name]||key(row[name])===key(items[i][name]))))?rows:null
 }
 function sameFootprint(left,right,presentation) {
   return left.length===right.length&&left.every((a,i)=>{
@@ -241,7 +254,7 @@ class WorldDisplayPlan {
     return yield* this.buildCuts(job,rows,presentation,handover,account)
   }
   *buildCuts(job,rows,presentation,handover,account) {
-    const r=this.renderer,sources=new Map(),incoming=new Map(),priors=new Map(),reused=new Map()
+    const r=this.renderer,sources=new Map(),incoming=new Map(),priors=new Map(),reused=new Map(),layouts=new Map()
     const goals=new Map()
     for(const draw of job.draws||[]) {
       yield
@@ -274,11 +287,17 @@ class WorldDisplayPlan {
             prior.rows.every(row=>row.imageryPublicationState&&row.imageryPublicationState.ready)&&
             prior.sources.size===keys.size&&Array.from(keys).every(value=>prior.sources.has(value))&&
             sameFootprint(prior.rows,items,presentation))reused.set(id,prior)
+        // Borrow layout only across a terrain handoff. Ordinary refinements
+        // compact to their own payload instead of retaining old metadata.
+        if(job.shareLayout&&!reused.has(id)&&prior.sources.size===keys.size&&Array.from(keys).every(value=>prior.sources.has(value))) {
+          const rows=matchingLayout(prior,items)
+          if(rows)layouts.set(id,rows)
+        }
       }
       if(reused.has(id))for(const row of prior.rows){yield;stored.push(row)}
-      else for(const draw of items) {
+      else for(const [index,draw] of items.entries()) {
         yield;account(896)
-        const row=copyRow(draw)
+        const row=copyRow(draw,layouts.has(id)&&layouts.get(id)[index])
         row.imageryGroup=presentation.group(row.texture,row.imageryTarget||row.texture)
         stored.push(row)
       }
@@ -318,7 +337,8 @@ class WorldDisplayPlan {
         yield;account(64);ancestors.add(key(t))
       }
       cuts.set(id,this.ownCut(job,id,items,sources.get(id),
-        items.filter(d=>ancestors.has(key(d.imageryTarget||d.texture))),handover,account,reused.get(id),goals.get(id)))
+        items.filter(d=>ancestors.has(key(d.imageryTarget||d.texture))),handover,account,reused.get(id),goals.get(id),
+        layouts.has(id)?prior:null))
     }
     if(coarsePublication)for(const [id,items]of coarsePublication.meshes) {
       yield
@@ -326,18 +346,24 @@ class WorldDisplayPlan {
     }
     return {cuts,coarseCuts,publication,coarsePublication,handover,rows:stored}
   }
-  ownCut(job,id,rows,sources,coarsening,handover,account,reused,goals) {
+  ownCut(job,id,rows,sources,coarsening,handover,account,reused,goals,sharedLayout) {
     // A reused numerical payload has one physical owner. New publications pay
     // their own lists/groups and borrow the original payload directly, avoiding
     // an accumulating chain of previous publications.
     const payload=reused&&(reused.payload||reused)
-    const bytes=512+rows.length*(payload?128:768)+sources.size*(payload?64:256)+
+    const layoutSource=sharedLayout&&(sharedLayout.payload||sharedLayout)
+    const layout=layoutSource&&(layoutSource.layoutPayload||layoutSource)
+    // Metadata clones pay for their own rows; only coordinate/tile objects are
+    // borrowed. Exact row reuse must retain the metadata owner as well.
+    const bytes=512+rows.length*(payload?128:layout?384:768)+sources.size*(payload||layout?64:256)+
       (goals?goals.reduce((sum,value)=>sum+64+value.length*2,64):0)
     if(job.used<bytes)account(bytes-job.used)
     const cut={id,rows,sources,goals,camera:job.camera,coarsening,pressure:handover.size>0,version:++this.serial}
     const lease=job.takeCredit?job.takeCredit(bytes):job.credit.split(bytes,'resident','display-cut')
-    const close=payload&&payload.ownership.hold()
+    const close=(payload||layout)&&(payload||layout).ownership.hold()
+    if(close&&close.ownedBy)close.ownedBy(lease)
     if(payload)cut.payload=payload
+    if(layout)cut.layoutPayload=layout
     this.residentBytes+=bytes
     job.residentBytes=(job.residentBytes||0)+bytes
     const owned=ownPayload(cut,lease,bytes,()=>{if(close)close();cut.rows=[];cut.goals=null;this.residentBytes-=bytes})

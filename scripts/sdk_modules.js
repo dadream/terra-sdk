@@ -80,6 +80,7 @@ function stageModules(root, output, platform = 'all') {
       interaction: miniprogramEntries.interaction, transport: miniprogramEntries.transport })
   const entries = platform === 'all' ? allEntries : miniprogramEntries
   const files = Array.from(moduleGraph(root, entries).keys()).concat('sdk/js/api/terra_viewer.d.ts')
+  if (platform === 'all') files.push('adapters/browser/terra_viewer.d.ts')
   // These two generated trees belong to this graph. Retire removed modules
   // for either platform without a growing list of former entry names. Wasm,
   // licenses and other separately staged assets remain outside these trees.

@@ -16,6 +16,7 @@ void (async function () {
     await until(() => window.__terraProductDemo && window.__terraProductDemo.viewer.getState().frame &&
       window.__terraProductDemo.viewer.getState().frame.drawCount > 0, 60000, 'terrain rendering')
     const demo = window.__terraProductDemo, viewer = demo.viewer
+    assert(viewer.getSceneState().schema === 'terra.scene-state.v1', 'public scene contract unavailable')
     const embed = new URLSearchParams(location.search).get('embed') === '1'
     if (embed) {
       assert(getComputedStyle(document.querySelector('.workspace-panel')).display === 'none', 'embedded workspace visible')
@@ -55,6 +56,8 @@ void (async function () {
         await until(() => element('center-label').textContent === '中心', 5000, 'orbit-view status')
         element('debug-toggle').click()
         assert(!element('debug-panel').hidden && !element('scenario-controls').hidden, 'diagnostic scenarios unavailable')
+        assert(document.querySelector('option[value="oblique-reverse"]'), 'reverse scenario unavailable')
+        assert(element('scene-readiness').textContent.includes(':'), 'scene readiness status missing')
         element('debug-toggle').click()
         element('environment-toggle').click()
         assert(!element('environment-panel').hidden, 'environment settings unavailable')
@@ -68,6 +71,11 @@ void (async function () {
           element('flight-start').click()
           await until(() => viewer.camera.getMotionState().mode === 'flying', 3000, 'flight start')
           await wait(500)
+          assert(viewer.camera.pauseMotion(), 'flight pause unavailable')
+          const pausedView = JSON.stringify(viewer.camera.getView())
+          await wait(250)
+          assert(JSON.stringify(viewer.camera.getView()) === pausedView, 'paused flight moved')
+          assert(viewer.camera.resumeMotion(), 'flight resume unavailable')
           element('flight-stop').click()
           assert(viewer.camera.getMotionState().mode === 'idle', 'flight did not stop')
           assert(element('flight-status').textContent.includes('停止'), 'stopped flight status missing')
@@ -84,6 +92,7 @@ void (async function () {
             return motion.reason === 'flying_complete'
           }, 30000, 'flight completion')
           await until(() => element('flight-status').textContent.includes('已到达'), 5000, 'arrival status')
+          assert(viewer.getSceneState().camera.arrived, 'camera arrival was not exposed by the SDK')
           const target = viewer.camera.getView().target
           assert(near(target.longitudeDegrees, 2.2945, .01) && near(target.latitudeDegrees, 48.8584, .01), 'flight endpoint mismatch')
           assert(phases.has('ascend') && phases.has('cruise') && phases.has('descend'), 'staged flight phases missing: ' + [...phases])

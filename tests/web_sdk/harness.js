@@ -1326,11 +1326,13 @@
     check('canvas_presentation_contract', presentationContract.restored, JSON.stringify(presentationContract))
     const wasm = await instantiateWasm()
     if(['#network','#network-local','#network-local-normal'].includes(location.hash)) {
-      const [index,data]=await Promise.all([fetch('fixtures/navigation-terrain.json'),fetch('fixtures/navigation-terrain.bin')])
+      const [index,data,reverse]=await Promise.all([fetch('fixtures/navigation-terrain.json'),
+        fetch('fixtures/navigation-terrain.bin'),fetch('fixtures/oblique-reverse.json')])
+      check('network_fixture_fetch',index.ok&&data.ok&&reverse.ok,`${index.status}/${data.status}/${reverse.status}`)
       try { networkNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,
-        execution:location.hash==='#network' ? 'worker' : 'local',
+        execution:location.hash==='#network' ? 'worker' : 'direct',
         faults:location.hash!=='#network-local-normal',
-        catalogue:await index.json(),payload:await data.arrayBuffer(),check}) }
+        catalogue:await index.json(),payload:await data.arrayBuffer(),reverseConfiguration:await reverse.json(),check}) }
       catch(error) {networkNavigation=error.networkReport;throw error}
       finish({schema:'terra.web-sdk.evidence.v1',passed:true,checks,captures:[]});return
     }
@@ -1943,6 +1945,11 @@
     }))
     // Public application trajectories run on actual display callbacks. Never
     // invoke renderer.render() or rewrite internal planner state in these cases.
+    const reverseResponse = await fetch('fixtures/oblique-reverse.json')
+    check('navigation_reverse_configuration', reverseResponse.ok, `HTTP ${reverseResponse.status}`)
+    const reverseConfiguration = await reverseResponse.json()
+    check('navigation_reverse_terrain_identity', catalogue.supplementIdentity === reverseConfiguration.terrainIdentity,
+      JSON.stringify({base: catalogue.baseFixtureSha256, supplement: catalogue.supplementIdentity, payload: catalogue.sha256}))
     let navigationError = null
     for (const name of window.TerraNavigationScenarios.names) {
       const presentation = window.TerraCanvasPresentation.mount(canvas, {width:640,height:360,devicePixelRatio:1})
@@ -1950,7 +1957,9 @@
         let evidence
         const presentedPhases = []
         try {
-          evidence = await window.TerraNavigationScenarios.run(viewer, name, {durationMs:1800,
+          const configuration = name === 'oblique-reverse' ? reverseConfiguration : undefined
+          evidence = await window.TerraNavigationScenarios.run(viewer, name, {configuration,
+            durationMs:configuration ? configuration.motion.durationMs : 1800,
             onPhase:phase=>presentedPhases.push({phase,...presentation.inspect()})})
         } finally {
           // Even a seemingly successful coarse fallback cannot validate a
@@ -1963,6 +1972,7 @@
         evidence.canvasPresentation={schema:'terra.canvas-presentation.v1',phases:presentedPhases}
         check(`navigation_${name}_canvas_presented`,presentedPhases.length===4,JSON.stringify(evidence.canvasPresentation))
         evidence.comparison.environment = 'offline-keyed-terrain; synthetic-geographic-imagery'
+        evidence.comparison.scope = 'public navigation API integration; 640x360 retained-cache fixture; not the controlled performance benchmark'
         check(`navigation_${name}_frames`, evidence.performance.runtime.frameCoordinator.submit.count >= 4,
           JSON.stringify(evidence.performance.runtime.frameCoordinator.frame))
         check(`navigation_${name}_coverage`, evidence.blankSamples === 0 && evidence.missingSamples === 0,
@@ -2070,13 +2080,13 @@
       scope: '6m sampled CBDAM ground following; not swept collision or device FPS acceptance'}
     viewer.destroy()
     viewer=null;runtime=null
-    try { networkNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,
+    try { networkNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,reverseConfiguration,
       payload:navigationPayload,check}) }
     catch(error) {networkNavigation=error.networkReport;throw error}
-    try {localNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,
+    try {localNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,reverseConfiguration,
       payload:navigationPayload,execution:'direct',check:(name,...args)=>check('local_'+name,...args)})}
     catch(error) {localNavigation=error.networkReport;throw error}
-    try {localNavigationNoFaults=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,
+    try {localNavigationNoFaults=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,reverseConfiguration,
       payload:navigationPayload,execution:'direct',faults:false,check:(name,...args)=>check('local_normal_'+name,...args)})}
     catch(error) {localNavigationNoFaults=error.networkReport;throw error}
     finish(report)

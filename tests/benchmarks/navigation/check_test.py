@@ -42,6 +42,29 @@ class Acceptance(unittest.TestCase):
         for report in cases:
             self.assertFalse(checker.assess(report, self.config)["passed"])
 
+    def test_reverse_requires_both_legs_and_equal_endpoint_sets(self):
+        config = json.loads((ROOT / "testdata/benchmarks/beijing-oblique-reverse-v1.json").read_text())
+        report = copy.deepcopy(self.report)
+        report["configuration"] = config
+        start, far = config["view"]["headingDegrees"], config["motion"]["headingDegrees"]
+        report["samples"] = [{"phase": "motion", "view": {"headingDegrees": heading}}
+                             for heading in (start, far, start)]
+        for phase in (report["phases"][0], report["phases"][-1]):
+            phase["final"]["sets"] = {"terrain": ["a", "b"], "imagery": ["image"]}
+        self.assertTrue(checker.assess(report, config)["passed"])
+        no_motion = copy.deepcopy(report)
+        no_motion["samples"] = report["samples"][:1]
+        self.assertIn("Reverse trajectory was not observed", checker.assess(no_motion, config)["failures"])
+        for corrupt in (float('inf'), float('nan')):
+            invalid = copy.deepcopy(report)
+            invalid["samples"][1]["view"]["headingDegrees"] = corrupt
+            self.assertIn("Reverse trajectory was not observed", checker.assess(invalid, config)["failures"])
+        shortened = copy.deepcopy(report)
+        shortened["phases"][1]["durationMs"] = 100
+        self.assertIn("Motion watchdog failed: 0", checker.assess(shortened, config)["failures"])
+        report["phases"][-1]["final"]["sets"]["terrain"] = ["a", "c"]
+        self.assertIn("Roundtrip changed converged sets", checker.assess(report, config)["failures"])
+
 
 if __name__ == "__main__":
     unittest.main()

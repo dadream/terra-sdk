@@ -336,7 +336,7 @@ class MeshOutputPlan {
         // Price and prepare the mandatory display successor BEFORE native,
         // host and GPU materialization. Its transient work shares the same
         // stage peak; resident cuts remain charged through the real receipt.
-        worldJob={sourceDraws,releases:[],used:0,outputs:new Set(),camera:r.cameraVersion}
+        worldJob={sourceDraws,releases:[],used:0,outputs:new Set(),camera:r.cameraVersion,shareLayout:true}
         const account=bytes=>{
           worldJob.used+=bytes;worldWorkBytes=worldJob.used
           current.worldWorkPeakBytes=Math.max(current.worldWorkPeakBytes||0,worldWorkBytes)

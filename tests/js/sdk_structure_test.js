@@ -63,9 +63,15 @@ try {
   stageModules(root, temporary)
   assert(!fs.existsSync(obsolete), 'All-platform staging retained a removed SDK module')
   assert.strictEqual(fs.readFileSync(retained, 'utf8'), 'separately built Wasm')
+  const browserApi = require(path.join(temporary, browserExports.viewer))
+  assert.strictEqual(typeof browserApi.bindInteraction, 'function')
+  assert(fs.existsSync(path.join(temporary, 'adapters/browser/terra_viewer.d.ts')),
+    'Browser package lost its platform-specific type entry')
+  assert.strictEqual(typeof browserApi.TerraViewer.prototype.getSceneState, 'function')
   const loadedBefore = new Set(Object.keys(require.cache))
   const exported = require(temporary)
   assert.strictEqual(typeof exported.TerraViewer.create, 'function')
+  assert.strictEqual(exported.bindInteraction, undefined, 'Mini Program advertised a browser-only binding')
   assert.strictEqual(typeof exported.createWmtsImagerySource, 'function')
   for (const file of Object.keys(require.cache)) {
     if (!loadedBefore.has(file)) {
@@ -79,6 +85,8 @@ try {
   const coreFiles = JSON.parse(fs.readFileSync(path.join(temporary, 'miniprogram_files.json')))
   assert(!fs.existsSync(path.join(temporary, workerExports.worker)), 'Mini Program staging kept a Worker-only module')
   assert(!fs.existsSync(path.join(temporary, 'terra_worker.js')), 'Mini Program staging kept a Web Worker asset')
+  assert(!fs.existsSync(path.join(temporary, 'adapters/browser/terra_viewer.d.ts')),
+    'Mini Program staging kept browser DOM declarations')
   const listJs = folder => fs.readdirSync(folder).flatMap(name => {
     const file = path.join(folder, name)
     return fs.statSync(file).isDirectory() ? listJs(file) : file.endsWith('.js') ? [path.relative(temporary, file)] : []

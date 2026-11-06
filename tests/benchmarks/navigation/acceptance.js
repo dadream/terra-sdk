@@ -6,13 +6,13 @@
   function legs(config) {
     let previous=config.view
     return (config.motions||[config.motion]).map((motion,index)=>{
-      if(!motion||!['direct-flight','log-zoom'].includes(motion.kind)||
+      if(!motion||!['direct-flight','log-zoom','oblique-reverse'].includes(motion.kind)||
           !Number.isFinite(motion.durationMs)||motion.durationMs<=0||motion.durationMs>8000)
         throw Error('Invalid fixed navigation motion')
       if(motion.kind==='log-zoom'&&(!Number.isInteger(motion.samples)||motion.samples<2||motion.samples>256))
         throw Error('Invalid fixed zoom samples')
       const view={...previous,...motion.view,target:{...previous.target,...(motion.view||{}).target}}
-      if(motion.headingDegrees!==undefined)view.headingDegrees=motion.headingDegrees
+      if(motion.headingDegrees!==undefined&&motion.kind!=='oblique-reverse')view.headingDegrees=motion.headingDegrees
       if(!(view.rangeMeters>0))throw Error('Invalid navigation range')
       const result={index,motion,from:previous,view};previous=view;return result
     })

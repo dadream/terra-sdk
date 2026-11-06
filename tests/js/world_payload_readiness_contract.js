@@ -16,15 +16,16 @@ module.exports=function verifyWorldPayloadReadiness() {
   const geometry={key:source.geometryKey,partitions:new Map([[key(tile),{}]])}
   const renderer={geometry:{get:()=>geometry,entries:new Map()},textures:{gpuReady:id=>ready.has(id)}}
   const world=new WorldDisplayPlan(renderer)
-  function build() {
-    const job={sourceDraws:[source],camera:1,releases:[],used:1024,
+  function build(rows=[draw],shareLayout=false) {
+    const job={sourceDraws:[source],camera:1,releases:[],used:1024,shareLayout,
       credit:ledger.reserve('fixture-world-work',16384)}
     jobs.push(job)
     const account=bytes=>{job.used+=bytes;assert(job.used<=job.credit.bytes)}
-    const work=world.buildCuts(job,[draw],new ImageryPresentation(0),new Map(),account)
+    const work=world.buildCuts(job,rows,new ImageryPresentation(0),new Map(),account)
     let step
     do{step=work.next()}while(!step.done)
-    job.result=step.value;return job.result.cuts.get(source.geometryKey)
+    job.result=step.value;job.credit.release()
+    return job.result.cuts.get(source.geometryKey)
   }
   try {
     const pending=build()
@@ -40,6 +41,34 @@ module.exports=function verifyWorldPayloadReadiness() {
     const reused=build()
     assert(reused.rows.every((row,i)=>row===successor.rows[i]),'Ready immutable payload was unnecessarily copied')
     assert.strictEqual(reused.payload,successor.payload||successor)
+    world.commit(new Map([[source.geometryKey,reused]]))
+    Object.freeze(reused.rows[0].origin);Object.freeze(reused.rows[0].texture)
+    const handoff=build([{...draw,imageryHandover:true}],true)
+    assert.notStrictEqual(handoff.rows[0],reused.rows[0],'Handoff metadata was aliased')
+    assert.strictEqual(handoff.rows[0].origin,reused.rows[0].origin,'Unchanged coordinate payload was copied')
+    assert.strictEqual(handoff.rows[0].texture,reused.rows[0].texture,'Unchanged tile payload was copied')
+    assert.strictEqual(handoff.rows[0].imageryHandover,true)
+    assert(!reused.rows[0].imageryHandover,'New handoff policy mutated the submitted predecessor')
+    assert.notStrictEqual(handoff.rows[0].imageryPublicationState,reused.rows[0].imageryPublicationState)
+    assert(handoff.layoutPayload,'Layout sharing lost its physical owner')
+    world.commit(new Map([[source.geometryKey,handoff]]))
+    const sameHandoff=build([{...draw,imageryHandover:true}])
+    assert.strictEqual(sameHandoff.payload,handoff,'Exact reuse must keep the metadata owner, not only its coordinates')
+    // Retirement can happen before the new display. All shared metadata and
+    // coordinates remain owned until the final borrower releases them.
+    handoff.ownership.retire()
+    assert.strictEqual(sameHandoff.rows[0].imageryHandover,true)
+    const secondTile={...tile,column:1}
+    ready.add(key(secondTile));geometry.partitions.set(key(secondTile),{})
+    const second={...draw,texture:secondTile,imageryTarget:secondTile,imageryCellOffsetX:-1}
+    const expanded=build([draw,second])
+    world.commit(new Map([[source.geometryKey,expanded]]))
+    const reversed=build([{...second,imageryHandover:true},{...draw,imageryHandover:true}],true)
+    assert.strictEqual(reversed.rows[0].texture,expanded.rows[1].texture,'Reordering defeated immutable tile sharing')
+    assert.strictEqual(reversed.rows[1].texture,expanded.rows[0].texture)
+    world.commit(new Map([[source.geometryKey,reversed]]))
+    const compacted=build([draw,second])
+    assert(!compacted.layoutPayload&&!compacted.payload,'Ordinary refinement retained handoff-only metadata')
   } finally {
     for(const job of jobs) {
       for(const close of job.releases)close()

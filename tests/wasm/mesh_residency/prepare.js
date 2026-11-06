@@ -19,7 +19,7 @@ for (const match of page.matchAll(/<script src="([^"]+)"/g)) {
   const file = match[1]
   if (file.startsWith('generated/') || file === 'harness.js') continue
   const source = file === 'navigation_scenarios.js'
-    ? path.join(root, 'apps/site/demo', file) : path.join(root, 'tests/web_sdk', file)
+    ? path.join(root, 'tests/benchmarks/navigation/scenarios.js') : path.join(root, 'tests/web_sdk', file)
   if (!fs.existsSync(path.join(fixture, file)) ||
       !fs.readFileSync(path.join(fixture, file)).equals(fs.readFileSync(source))) stale()
 }

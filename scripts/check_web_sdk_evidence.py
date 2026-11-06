@@ -202,12 +202,34 @@ def validate_memory_replay(replay):
         raise SystemExit("Memory replay omitted or misreported Wasm allocation growth")
 
 
+def validate_reverse_navigation(reverse):
+    declared = json.loads((Path(__file__).resolve().parents[1] /
+                           "testdata/benchmarks/beijing-oblique-reverse-v1.json").read_text())
+    duration = declared["motion"]["durationMs"]
+    start = declared["view"]["headingDegrees"]
+    turn = declared["motion"]["headingDegrees"]
+    samples = reverse.get("samples", [])
+    finite = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if (reverse.get("declaredCase") != declared or reverse.get("requestedDurationMs") != duration
+            or not finite(reverse.get("durationMs")) or reverse["durationMs"] < duration
+            or not all(finite(sample.get("timeMs")) and 0 <= sample["timeMs"] <= reverse["durationMs"]
+                       and finite(sample.get("view", {}).get("headingDegrees"))
+                       and start <= sample["view"]["headingDegrees"] <= turn for sample in samples)
+            or not close(reverse.get("finalView", {}).get("headingDegrees", float("inf")), start, 1e-6)
+            or not any(sample["timeMs"] < duration / 2 and
+                       sample["view"]["headingDegrees"] > start + .9 * (turn - start) for sample in samples)
+            or not any(sample["timeMs"] > duration / 2 and
+                       sample["view"]["headingDegrees"] > start + .9 * (turn - start) for sample in samples)):
+        raise SystemExit("Reverse navigation did not execute both legs of its declared trajectory")
+
+
 def validate_network_navigation(network, execution, faults):
     if network.get("schema") != "terra.network-navigation.v1" or not network.get("passed"):
         raise SystemExit("Network navigation evidence is missing or failed")
     scenarios = network.get("scenarios", [])
-    if [item.get("scenario") for item in scenarios] != ["flight", "oblique", "roam"]:
+    if [item.get("scenario") for item in scenarios] != ["flight", "oblique", "roam", "oblique-reverse"]:
         raise SystemExit("Network navigation scenario set is incomplete")
+    validate_reverse_navigation(scenarios[-1])
     for item in scenarios:
         validate_canvas_presentation(item)
         settlement = item.get("settlement", {})
@@ -268,10 +290,11 @@ def main():
     validate_memory_replay(report.get("memoryReplay", {}))
 
     navigation = report.get("navigationScenarios", [])
-    if [item.get("scenario") for item in navigation] != ["flight", "oblique", "roam"]:
+    if [item.get("scenario") for item in navigation] != ["flight", "oblique", "roam", "oblique-reverse"]:
         raise SystemExit("Presented navigation scenario set is incomplete")
     for item in navigation:
         validate_canvas_presentation(item)
+    validate_reverse_navigation(navigation[-1])
     validate_network_navigation(report.get("networkNavigation", {}), "worker", True)
     validate_network_navigation(report.get("localNavigation", {}), "direct", True)
     validate_network_navigation(report.get("localNavigationNoFaults", {}), "direct", False)

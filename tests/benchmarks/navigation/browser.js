@@ -6,7 +6,7 @@ const output=document.getElementById('report'),sleep=ms=>new Promise(resolve=>se
 const check=(value,message)=>{if(!value)throw Error(message)}
 const save=final=>{output.textContent=JSON.stringify(final?report:{status:report.status,phase:report.phase,
   samples:report.samples.length,last:report.samples[report.samples.length-1]})}
-let viewer,presentation,terrain,pipeline,animation=null,closeVisual,captureEndpoint
+let viewer,presentation,terrain,pipeline,inputBinding,animation=null,closeVisual,captureEndpoint
 const origin=performance.now(),now=()=>performance.now()-origin
 async function main() {
   const [test,catalogue,payload]=await Promise.all(['case.json','terrain.json','terrain.bin'].map(
@@ -51,6 +51,7 @@ async function main() {
     check(!state.resourceMemory.overBudgetBytes,'Managed capacity exceeded')
     if(pipeline)pipeline.sample()
     const row={timeMs:now(),phase:report.phase,view:state.view,quality:q,
+      scene:state.scene,
       sequence:state.frame&&state.frame.sequence,decisionsComplete:state.frame&&state.frame.decisionsComplete,
       modelRevision:selection.presentedModelRevision,
       terrainNodes:resources.topologyNodeCount,terrainRequests:requests.active,
@@ -107,6 +108,9 @@ async function main() {
           report.errors.push({kind,detail})
       }})
     Object.assign(report.phases[0],{status:'ready',durationMs:now()-report.phases[0].startMs})
+    let trustedMoves=0
+    canvas.addEventListener('pointermove',event=>{if(event.isTrusted)++trustedMoves})
+    if(options.trustedInput) inputBinding=sdk.viewer.bindInteraction(viewer,canvas,{mode:()=> 'look'})
     const runtime=viewer.runtime,renderer=runtime.renderer,gl=renderer.gl
     check(Boolean(runtime.abi.isWorker)===(backend==='worker'),'Wrong execution backend')
     report.effectiveCapacity={...config.expectedCapacity,...options.capacity}
@@ -162,12 +166,16 @@ async function main() {
       const row=phase('motion'),target=leg.view.target,motion=leg.motion
       row.leg=leg.index;row.kind=motion.kind
       let zoomDone=false,zoomError,lastZoom=-1
-      if(motion.kind==='log-zoom') {
+      if(options.trustedInput) {
+        const rect=canvas.getBoundingClientRect()
+        window.__terraInputProbe={ready:true,done:false,durationMs:motion.durationMs,
+          x:rect.left+100,y:rect.top+rect.height/2,distance:(motion.headingDegrees-leg.from.headingDegrees)/.25}
+      } else if(motion.kind==='log-zoom'||motion.kind==='oblique-reverse') {
         const tick=()=>{
           animation=null
           try {
             const progress=Math.min(motion.samples,Math.floor((now()-row.startMs)/motion.durationMs*motion.samples))/motion.samples
-            if(progress!==lastZoom)viewer.camera.setView(window.TerraNavigationAcceptance.zoomView(leg.from,leg.view,progress))
+            if(progress!==lastZoom)viewer.camera.setView(motion.kind==='oblique-reverse' ? window.TerraNavigationScenarios.reverseView(leg.from,motion.headingDegrees,progress) : window.TerraNavigationAcceptance.zoomView(leg.from,leg.view,progress))
             lastZoom=progress
             zoomDone=progress===1
             if(!zoomDone)animation=requestAnimationFrame(tick)
@@ -180,13 +188,18 @@ async function main() {
       for(;;) {
         if(zoomError)throw zoomError
         const {state}=sample(),elapsed=now()-row.startMs
-        if(motion.kind==='log-zoom'?zoomDone:state.cameraMotion.mode==='idle'&&state.cameraMotion.progress===1) {
+        if(options.trustedInput ? window.__terraInputProbe.done : motion.kind!=='direct-flight'?zoomDone:state.cameraMotion.mode==='idle'&&state.cameraMotion.progress===1) {
           check(window.TerraVerticalScaleBenchmark.sameView(state.view,leg.view),
             'Public flight did not reach the declared endpoint')
           Object.assign(row,{status:'complete',durationMs:elapsed,endpoint:state.view});break
         }
         check(elapsed<=motion.durationMs+1000,'Public flight exceeded its animation watchdog')
         await sleep(100)
+      }
+      if(options.trustedInput) {
+        row.trustedPointerMoves=trustedMoves
+        row.inputDelivery=window.__terraInputProbe.delivery
+        check(trustedMoves>20, 'Trusted browser input did not reach the SDK binding')
       }
       report.motionPerformance=viewer.diagnostics.snapshot()
       row.performance=report.motionPerformance
@@ -197,6 +210,11 @@ async function main() {
       .every(p=>['ready','source-limited'].includes(p.status)&&p.durationMs<=config.acceptanceMs)
     report.motionExecuted=report.phases.filter(p=>p.name==='motion'&&p.status==='complete').length===legs.length
     report.performance=viewer.diagnostics.snapshot()
+    if (typeof viewer.getSceneState === 'function') {
+      report.scene=viewer.getSceneState()
+      const finalQuality=window.TerraVerticalScaleBenchmark.quality(viewer.getState())
+      check(report.scene.ready === (finalQuality.terminal==='ready'), 'Public scene readiness disagrees with independent oracle')
+    }
     report.status='collected'
   } catch(error) {
     report.status='failed';report.error=error.stack||String(error)
@@ -205,6 +223,7 @@ async function main() {
     report.cleanupErrors=[]
     const clean=operation=>{try{operation()}catch(error){report.cleanupErrors.push(error.stack||String(error))}}
     if(animation!==null)clean(()=>cancelAnimationFrame(animation))
+    if(inputBinding)clean(()=>inputBinding.destroy())
     if(closeVisual)clean(closeVisual)
     if(pipeline)clean(()=>pipeline.close())
     if(viewer) {

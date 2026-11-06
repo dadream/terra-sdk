@@ -7,6 +7,7 @@ const coverage=d=>Boolean(d.flags&DRAW_FLAG_COVERAGE)||d.imagerySourceCoverage
 const {selectDepthPrograms} = require('./surface_programs')
 
 function drawSurface(renderer, force = true) {
+  const planStarted = monotonicNow()
   renderer.surfaceDrawn = false
   renderer.coverageImages.endFrame()
   if (renderer.checkContextLoss()) return renderer.drawStats
@@ -142,6 +143,8 @@ function drawSurface(renderer, force = true) {
   const needsVisibility = observer && (!observer.needsDraw || observer.needsDraw(surface))
   const redraw = force || renderer.debugOptions.webglErrors || needsVisibility ||
     !renderer.surfaceCommands.matches(renderer, plan)
+  renderer.performanceStats.drawPlan.record(monotonicNow() - planStarted)
+  const commandsStarted = monotonicNow()
   if (redraw) {
     renderer.surfaceDrawn = true
     const target = observer && observer.target
@@ -260,6 +263,8 @@ function drawSurface(renderer, force = true) {
     if (observer && observer.resume) observer.resume(surface, submittedDraws)
     submitted = renderer.drawStats.submitted
   }
+  renderer.performanceStats.drawCommands.record(monotonicNow() - commandsStarted)
+  const commitStarted = monotonicNow()
   // A submission receipt records issued commands, not GPU completion. WebGL
   // retains resources referenced by queued commands after delete*. Context
   // loss and explicit debug validation must not publish the proposed cut.
@@ -354,6 +359,7 @@ function drawSurface(renderer, force = true) {
     }
     renderer.notifyPresented()
   }
+  renderer.performanceStats.drawCommit.record(monotonicNow() - commitStarted)
   return renderer.drawStats
 }
 

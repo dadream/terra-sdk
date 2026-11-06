@@ -6,12 +6,14 @@
 
 // Keep the strict trajectory result intact. A network lifecycle check can also
 // finish at an explicitly capacity-limited endpoint, but cannot call it target
-// precision or forgive outstanding work. The original 30s failure is retained.
+// precision or forgive outstanding work. Use the SDK settlement contract;
+// completion of observation does not change the report's functional acceptance.
 function outcome(report) {
-  const end = report.settlement
-  if (report.status === 'complete' && end && end.status === 'stable' && end.final.quality.targetMet)
-    return 'target-met'
-  if (report.status !== 'failed' || report.failedPhase !== 'settlement' || !end || end.status !== 'timeout') return null
+  const end = report.settlement, scene = end && end.final && end.final.scene
+  if (report.status !== 'complete' || !end || end.status !== 'stable' || !scene || !scene.settled ||
+      scene.waitingReasons.length || end.pendingReasons.length) return null
+  if (scene.ready) return scene.status === 'ready' && end.targetReady && end.final.quality.targetMet ? 'target-met' : null
+  if (scene.status !== 'capacity-limited' || end.targetReady !== false) return null
   const limited = s => {
     const q=s.quality||{}, t=s.textures||{}
     return q.covered && q.quiescent && q.cameraCurrent && q.planningComplete && q.terrainSelectionCurrent &&
@@ -21,16 +23,10 @@ function outcome(report) {
       q.missingCount===0 && t.targetMissing===0 && t.active===0 && t.queued===0 &&
       s.memory && s.memory.overBudgetBytes===0
   }
-  const reason = reasons => reasons && reasons.length===1 && reasons[0]==='imagery-target'
-  const identity = s => JSON.stringify([s.view,s.selection,s.quality.feasiblePixelError])
-  if (!reason(end.pendingReasons) || !limited(end.final)) return null
-  const samples=(end.samples||[]).filter(s=>s.timeMs>=end.durationMs-1000)
-  if (!samples.length || end.durationMs-samples[0].timeMs<250 || !samples.every(s=>
-    reason(s.pendingReasons)&&limited(s.state)&&identity(s.state)===identity(end.final))) return null
-  return 'capacity-limited'
+  return limited(end.final) ? 'capacity-limited' : null
 }
 
-async function verify({sdk, wasm, manifest, catalogue, payload, check, execution='worker', faults=true}) {
+async function verify({sdk, wasm, manifest, catalogue, payload, reverseConfiguration, check, execution='worker', faults=true}) {
   const network = new window.TerraNetworkReplay.NetworkReplay(faults ? {} : {rule:(kind,key) => ({
     latencyMs:key.includes('network-teardown') ? 200 : 0,chunkDelayMs:0,chunkBytes:65536,fail:false})})
   const terrain = window.TerraNavigationTerrain.create(catalogue, payload, sdk.common.fnv1a64)
@@ -55,7 +51,7 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
   const blob=await new Promise(resolve=>tile.toBlob(resolve,'image/png'))
   if(!blob) throw new Error('PNG fixture encoding failed')
   const bytes=new Uint8Array(await blob.arrayBuffer());report.imageBytes=bytes.length
-  let viewer, presentation
+  let viewer, presentation, nativeProgress
   const waitFor=async(predicate,label)=>{
     const deadline=performance.now()+5000
     while(performance.now()<deadline){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,20))}
@@ -63,7 +59,9 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
   }
   function captureDisplayFailure(beforeRestore) {
     if(!viewer||!viewer.runtime.renderer)return
-    const r=viewer.runtime.renderer,world=r.worldDisplay,plan=r.meshOutputPlan
+    const runtime=viewer.runtime,r=runtime.renderer,world=r.worldDisplay,plan=r.meshOutputPlan
+    const execution=runtime.localExecution,preparation=execution&&execution.preparation,job=preparation&&preparation.imageryJob
+    const activeMembers=new Set(job?job.result.draws.filter(draw=>!(draw.flags&1)).map(draw=>draw.resourceId):[])
     const key=tile=>tile&&[tile.level,tile.matrix,tile.row,tile.column].join('/')
     const rowState=row=>{
       const entry=r.geometry.entries.get(row.geometryKey),geometry=entry&&entry.value
@@ -77,6 +75,27 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
     // onPhase('failed') runs before the scenario restores the original view.
     // Outer catch alone observes that newer view and loses the failed stamp.
     report.failedDisplay={capturedBeforeViewRestore:beforeRestore,
+      scheduling:{refreshing:runtime.refreshing,refreshPending:runtime.refreshPending,
+        imageryRefreshing:runtime.imageryRefreshing,imageryRefreshPending:runtime.imageryRefreshPending,
+        imageryContinuation:runtime.imageryContinuationTimer!==null,candidateEvaluating:runtime.candidateEvaluating,
+        imageryCapacity:runtime.imageryCapacityWait||null,presentingSequence:runtime.presentingSequence,
+        localPlanning:execution&&execution.planning,localTurnPending:Boolean(execution&&execution.turn.pending),
+        measurementDelivery:Boolean(execution&&execution.measurementDelivery.active),
+        nativeProgress,
+        preparationWork:preparation&&{...preparation.workStats},
+        taskActive:Boolean(preparation&&preparation.imageryTask),
+        measurementActive:Boolean(preparation&&preparation.measurementJob),
+        partitionActive:Boolean(preparation&&preparation.partitionFit),
+        normalized:preparation&&preparation.imageryMeasurements&&{
+          count:preparation.imageryMeasurements.size,
+          refinable:Array.from(preparation.imageryMeasurements.values()).filter(value=>value.refinable).length,
+          inactiveRefinable:Array.from(preparation.imageryMeasurements).filter(([id,value])=>
+            value.refinable&&!activeMembers.has(id)).length},
+        imageryJob:job&&{planId:job.planId,viewRevision:job.viewRevision,
+          sequence:job.result.frame.sequence,modelRevision:job.result.updateState.modelRevision},
+        lastPlan:preparation&&preparation.lastImageryPlan&&preparation.lastImageryPlan.quality,
+        currentPlan:r.current&&r.current.imageryPlan&&r.current.imageryPlan.quality,
+        pendingQuality:r.pendingQualityStats,preparedQuality:r.preparedSurface&&r.preparedSurface.quality},
       meshPlanId:plan?plan.planId:null,
       meshPlanAccepted:Boolean(plan&&plan.accepted),meshPlanValid:Boolean(plan&&plan.valid()),
       forecastPlanId:r.forecastOutputPlan?r.forecastOutputPlan.planId:null,
@@ -116,6 +135,21 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
       viewport:{width:640,height:360,devicePixelRatio:1},
       initialTarget:{longitudeDegrees:116.4074,latitudeDegrees:39.9042}})
     const runtime=viewer.runtime
+    if(execution==='direct') {
+      // Bounded failure evidence distinguishes restarted input from a native
+      // continuation or a grant wait without per-frame logging.
+      const planner=runtime.abi.getImageryPlanner(),call=planner.call.bind(planner)
+      nativeProgress={calls:{},lastStep:null,inputs:0}
+      planner.call=(name,...args)=>{
+        nativeProgress.calls[name]=(nativeProgress.calls[name]||0)+1
+        const result=call(name,...args)
+        if(name==='terra_commit_imagery_input')++nativeProgress.inputs
+        if(name==='terra_step_imagery')nativeProgress.lastStep={
+          referenceBytes:args[3],outputBytes:args[4],
+          done:runtime.abi.module.refreshMemory().dataView.getUint32(args[5],true)}
+        return result
+      }
+    }
     report.execution=execution;report.faults=faults
     check('navigation_execution',execution==='worker' ? runtime.abi.isWorker :
       !runtime.abi.isWorker && Boolean(runtime.localExecution),execution)
@@ -131,7 +165,9 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
       runtime.renderer.textures.setPreferredBytes(preferredImageryBytes)
       let result
       const presentedPhases = []
-      try { result=await window.TerraNavigationScenarios.run(viewer,name,{durationMs:3000,
+      const configuration = name === 'oblique-reverse' ? reverseConfiguration : undefined
+      try { result=await window.TerraNavigationScenarios.run(viewer,name,{configuration,
+        durationMs:configuration ? configuration.motion.durationMs : 3000,
         onPhase:phase=>{
           presentedPhases.push({phase,...presentation.inspect()})
           if(phase==='failed')captureDisplayFailure(true)
@@ -146,6 +182,7 @@ async function verify({sdk, wasm, manifest, catalogue, payload, check, execution
       result.canvasPresentation={schema:'terra.canvas-presentation.v1',phases:presentedPhases}
       result.comparison.environment=faults ? 'offline keyed faults; streamed synthetic PNG' :
         'offline keyed terrain; streamed synthetic PNG without injected faults'
+      result.comparison.scope='public navigation API integration; 640x360 retained-cache fixture; not the controlled performance benchmark'
       report.scenarios.push(result)
       check('network_'+name+'_canvas_presented',presentedPhases.length===4,
         JSON.stringify(result.canvasPresentation))

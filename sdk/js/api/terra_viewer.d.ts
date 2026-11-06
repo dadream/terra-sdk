@@ -47,7 +47,7 @@ export interface WalkState {
 }
 
 export interface PointerValue {
-  id: string | number
+  id?: string | number
   x: number
   y: number
 }
@@ -55,6 +55,7 @@ export interface PointerValue {
 export interface PointerPacket {
   pointers: PointerValue[]
   timeMs: number
+  mode?: 'move' | 'look'
 }
 
 export interface PoiValue {
@@ -296,6 +297,17 @@ export interface ViewerCreateOptions {
 }
 
 export interface CameraApi {
+  flyTo(coordinate: [number, number] | [number, number, number], options?: FlyToOptions): void
+  showGlobe(options?: FlyToOptions): void
+  startOrbit(coordinate: [number, number] | [number, number, number], options?: {
+    rangeMeters?: number; tiltDegrees?: number; speedDegreesPerSecond?: number;
+    direction?: 'clockwise' | 'counterclockwise'}): void
+  playRoute(coordinates: Array<[number, number] | [number, number, number]>, options?: {
+    durationMs?: number; rangeMeters?: number; tiltDegrees?: number; lookAheadMeters?: number}): void
+  pauseMotion(): boolean
+  resumeMotion(): boolean
+  stopMotion(): boolean
+  getMotionState(): CameraMotionState | null
   getView(): ViewState
   getTerrainState(): CameraTerrainState
   retryTerrain(): void
@@ -331,6 +343,7 @@ export interface InteractionApi {
   update(packet: PointerPacket): void
   end(packet: PointerPacket): void
   cancel(): void
+  wheel(packet: {deltaPixels: number; anchor: ScreenPoint; timeMs: number}): void
   setOptions(options: InteractionOptions): void
 }
 
@@ -364,7 +377,13 @@ export interface FrameStatistics {
   frame: TimingStatistics
   continuousInterval: TimingStatistics
   cameraToSubmit: TimingStatistics
+  /** Oldest merged input to camera application and next draw submission.
+   * Host timestamp must use the SDK monotonic clock. Not screen presentation. */
+  inputToApply: TimingStatistics
+  inputToSubmit: TimingStatistics
   workQueue: TimingStatistics
+  /** Synchronous background invocation; excludes asynchronous continuations. */
+  workTask: TimingStatistics
 }
 
 export interface PerformanceSnapshot {
@@ -398,6 +417,10 @@ export interface PerformanceSnapshot {
   }
   renderer: null | {
     render: TimingStatistics
+    drawPlan: TimingStatistics
+    /** CPU command issue time, not GPU execution duration. */
+    drawCommands: TimingStatistics
+    drawCommit: TimingStatistics
     allocationValidation: TimingStatistics
     /** Completion observation of submissions containing draws (possibly also uploads).
      * Includes host scheduling; neither this nor resourceSubmissionWait is GPU execution time. */
@@ -449,7 +472,8 @@ export class TerraViewer {
   pickPoi(point: ScreenPoint): PickedPoi | null
   project(coordinate: [number, number] |
     [number, number, number]): Projection
-  getState(): object
+  getState(): ViewerState
+  getSceneState(): SceneState
   on(type: string, listener: (event: any) => void): Function
   off(type: string, listener: Function): boolean
   resize(viewport: ViewerCreateOptions['viewport']): void
@@ -473,3 +497,46 @@ export function createWmtsImagerySource(options: ImagerySourceOptions & {
   format?: string
   parameters?: Record<string, string | number>
 }): ImagerySource
+
+export interface FlyToOptions {
+  path?: 'auto' | 'direct' | 'arc' | 'staged'
+  durationMs?: number
+  /** Eye-to-target distance, not altitude. */
+  rangeMeters?: number
+  tiltDegrees?: number
+  headingDegrees?: number
+  nearDistanceMeters?: number
+  farDistanceMeters?: number
+}
+export interface CameraMotionState {
+  schema: 'terra.camera-motion-state.v2'
+  mode: 'idle' | 'flying' | 'orbiting' | 'route-playing'
+  paused: boolean
+  progress: number
+  reason: string
+  path?: string
+  phase?: string
+}
+export interface SceneState {
+  schema: 'terra.scene-state.v1'
+  status: 'loading' | 'refining' | 'ready' | 'source-limited' | 'capacity-limited' | 'degraded' | 'inactive' | 'failed'
+  ready: boolean
+  settled: boolean
+  camera: {mode: string; paused: boolean; progress: number; arrived: boolean; reason: string}
+  coverage: {available: boolean; current: boolean}
+  terrain: {targetMet: boolean; error?: number; target?: number}
+  imagery: {targetMet: boolean; errorPixels?: number; targetPixels?: number}
+  revisions: {desired?: number; prepared?: number; presented?: number; model?: number}
+  waitingReasons: string[]
+  limitationReasons: string[]
+  error: string | null
+}
+export interface ViewerState {
+  schema: 'terra.viewer-state.v1'
+  mode: ViewerMode
+  view: ViewState
+  scene: SceneState
+  cameraMotion: CameraMotionState | null
+  paused: boolean
+  [key: string]: unknown
+}

@@ -4,8 +4,6 @@ const DEFAULT_OPTIONS = {
   tiltEnabled: true,
   inertiaEnabled: true,
   deadZonePixels: 4,
-  maximumPanPixelsPerFrame: 96,
-  maximumOrbitDegreesPerFrame: 15,
   inertiaMinimumPixelsPerMs: 0.08,
   inertiaMaximumDurationMs: 320,
   inertiaDecayPerFrame: 0.84
@@ -27,7 +25,7 @@ function normalizePointers(pointers) {
     throw new Error('Interaction pointers must contain zero to two entries')
   }
   return pointers.map((pointer, index) => ({
-    id: pointer.id === undefined ? index : String(pointer.id),
+    id: String(pointer.id === undefined ? index : pointer.id),
     x: finite(pointer.x, 'Pointer X'),
     y: finite(pointer.y, 'Pointer Y')
   })).sort((left, right) => left.id.localeCompare(right.id))
@@ -93,8 +91,7 @@ class TerraInteractionController {
       value.mode !== 'look') {
       throw new Error('Interaction mode must be move or look')
     }
-    const numeric = ['deadZonePixels', 'maximumPanPixelsPerFrame',
-      'maximumOrbitDegreesPerFrame', 'inertiaMinimumPixelsPerMs',
+    const numeric = ['deadZonePixels', 'inertiaMinimumPixelsPerMs',
       'inertiaMaximumDurationMs', 'inertiaDecayPerFrame']
     numeric.forEach((name) => {
       if (value[name] !== undefined) {
@@ -103,10 +100,6 @@ class TerraInteractionController {
     })
     Object.assign(this.options, value)
     this.options.deadZonePixels = Math.max(0, this.options.deadZonePixels)
-    this.options.maximumPanPixelsPerFrame = Math.max(1,
-      this.options.maximumPanPixelsPerFrame)
-    this.options.maximumOrbitDegreesPerFrame = Math.max(1,
-      this.options.maximumOrbitDegreesPerFrame)
     this.options.inertiaMaximumDurationMs = clamp(
       this.options.inertiaMaximumDurationMs, 0, 1000)
     this.options.inertiaDecayPerFrame = clamp(
@@ -159,7 +152,8 @@ class TerraInteractionController {
       this.begin({ pointers, timeMs })
       return
     }
-    const elapsed = Math.max(1, timeMs - this.active.lastTime)
+    const elapsed = Math.max(1, timeMs - (this.active.moved ? this.active.lastTime : this.active.startedAt))
+    this.active.inputTimeMs = timeMs
     if (this.active.semantic === 'pinch') {
       this.updatePinch(pointers)
     } else {
@@ -170,7 +164,7 @@ class TerraInteractionController {
   }
 
   updateSingle(pointers, elapsed) {
-    const previous = this.active.lastPointers[0]
+    const previous = (this.active.moved ? this.active.lastPointers : this.active.startPointers)[0]
     const current = pointers[0]
     const dx = current.x - previous.x
     const dy = current.y - previous.y
@@ -193,7 +187,7 @@ class TerraInteractionController {
   }
 
   updatePinch(pointers) {
-    const previous = this.active.lastPointers
+    const previous = this.active.moved ? this.active.lastPointers : this.active.startPointers
     const previousDistance = distance(previous)
     const currentDistance = distance(pointers)
     const previousCenter = centroid(previous)
@@ -264,7 +258,19 @@ class TerraInteractionController {
     this.emit('camerasettle', {})
   }
 
-  queue(change) {
+  wheel(packet) {
+    this.requireActiveRuntime()
+    const delta = finite(packet.deltaPixels, 'Wheel delta')
+    const timeMs = finite(packet.timeMs, 'Interaction time')
+    const anchor = {x: finite(packet.anchor.x, 'Anchor X'), y: finite(packet.anchor.y, 'Anchor Y')}
+    if (!delta) return
+    this.cancelMotion()
+    if (this.camera.cancelAnimation) this.camera.cancelAnimation()
+    this.emit('interactionstart', {semantic: 'zoom'})
+    this.queue({zoomScale: Math.exp(clamp(delta * 0.001, -20, 20)), anchor}, timeMs)
+  }
+
+  queue(change, timeMs = this.active && this.active.inputTimeMs) {
     if (!this.pending) {
       this.pending = {
         xPixels: 0,
@@ -281,6 +287,7 @@ class TerraInteractionController {
     this.pending.anchor = change.anchor || this.pending.anchor
     this.pending.headingDegrees += change.headingDegrees || 0
     this.pending.tiltDegrees += change.tiltDegrees || 0
+    if (Number.isFinite(timeMs) && !Number.isFinite(this.pending.inputTimeMs)) this.pending.inputTimeMs = timeMs
     if (this.frameHandle === null) {
       this.frameHandle = this.requestFrame(() => {
         this.frameHandle = null
@@ -293,20 +300,11 @@ class TerraInteractionController {
     if (!this.pending) {
       return false
     }
+    this.cancelScheduledFrame()
     const change = this.pending
     this.pending = null
-    change.xPixels = clamp(change.xPixels,
-      -this.options.maximumPanPixelsPerFrame,
-      this.options.maximumPanPixelsPerFrame)
-    change.yPixels = clamp(change.yPixels,
-      -this.options.maximumPanPixelsPerFrame,
-      this.options.maximumPanPixelsPerFrame)
-    change.headingDegrees = clamp(change.headingDegrees,
-      -this.options.maximumOrbitDegreesPerFrame,
-      this.options.maximumOrbitDegreesPerFrame)
-    change.tiltDegrees = clamp(change.tiltDegrees,
-      -this.options.maximumOrbitDegreesPerFrame,
-      this.options.maximumOrbitDegreesPerFrame)
+    // Merge input without dropping displacement. Camera bounds constrain the
+    // resulting view; a display callback's frequency must not change intent.
     if (typeof this.camera.applyInteraction === 'function') {
       this.camera.applyInteraction(change)
     } else {
@@ -320,7 +318,11 @@ class TerraInteractionController {
         this.camera.orbitBy(change)
       }
     }
+    if (this.options.onInputApplied && Number.isFinite(change.inputTimeMs)) {
+      this.options.onInputApplied(change.inputTimeMs)
+    }
     this.emit('camerachange', {})
+    if (!this.active && !this.inertia) this.emit('camerasettle', {})
     return true
   }
 
@@ -332,29 +334,33 @@ class TerraInteractionController {
       return
     }
     const startedAt = this.now()
-    let previousTime = startedAt
-    this.inertia = { velocityX, velocityY, frame: null }
+    let previousAge = 0
+    const decay = this.options.inertiaDecayPerFrame
+    if (decay === 0) { this.emit('camerasettle', {}); return }
+    const rate = -Math.log(decay) / (1000 / 60)
+    const duration = Math.min(this.options.inertiaMaximumDurationMs,
+      this.options.inertiaMinimumPixelsPerMs > 0
+        ? Math.log(speed / this.options.inertiaMinimumPixelsPerMs) / rate : Infinity)
+    const inertia = this.inertia = { velocityX, velocityY, frame: null }
     const step = (timestamp) => {
-      if (!this.inertia) {
+      if (this.inertia !== inertia) {
         return
       }
       const now = Number.isFinite(timestamp) ? timestamp : this.now()
-      const elapsed = Math.max(1, Math.min(32, now - previousTime))
-      previousTime = now
-      const age = now - startedAt
-      if (age >= this.options.inertiaMaximumDurationMs ||
-        Math.hypot(this.inertia.velocityX, this.inertia.velocityY) <
-          this.options.inertiaMinimumPixelsPerMs) {
+      const age = clamp(now - startedAt, previousAge, duration)
+      const integrated = (Math.exp(-rate * previousAge) - Math.exp(-rate * age)) / rate
+      previousAge = age
+      this.queue({xPixels: velocityX * integrated, yPixels: velocityY * integrated}, null)
+      // Apply the final integral before declaring settlement. No tail is lost
+      // when a delayed frame crosses the inertia deadline.
+      this.flush()
+      // Camera/event listeners may cancel or replace the active inertia.
+      if (this.inertia !== inertia) return
+      if (age >= duration) {
         this.inertia = null
         this.emit('camerasettle', {})
         return
       }
-      this.queue({
-        xPixels: this.inertia.velocityX * elapsed,
-        yPixels: this.inertia.velocityY * elapsed
-      })
-      this.inertia.velocityX *= this.options.inertiaDecayPerFrame
-      this.inertia.velocityY *= this.options.inertiaDecayPerFrame
       this.inertia.frame = this.requestFrame(step)
     }
     this.inertia.frame = this.requestFrame(step)

@@ -65,7 +65,9 @@ const copies = [
   ['tests/web_sdk/source_uv_partitions.js', 'source_uv_partitions.js'],
   ['tests/web_sdk/readback.js', 'readback.js'],
   ['tests/web_sdk/native_residency.js', 'native_residency.js'],
-  ['apps/site/demo/navigation_scenarios.js', 'navigation_scenarios.js'],
+  ['tests/benchmarks/navigation/scenarios.js', 'navigation_scenarios.js'],
+  ['testdata/benchmarks/beijing-oblique-reverse-v1.json',
+    'fixtures/oblique-reverse.json'],
   ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',
     'generated/terra_sdk.wasm'],
   ['testdata/miniprogram/golden/globe_root_0_record.bin',
@@ -87,5 +89,32 @@ copies.forEach(([source, destination]) => {
   }
   fs.copyFileSync(sourcePath, path.join(output, destination))
 })
+
+// Keep every original fixture response and add the already captured navigation
+// pack used by the reverse benchmark. Unknown keys still fail during replay.
+const {Records, digest, datasetIdentity} = require('../tests/benchmarks/headless_scheduling/records')
+const reverse = JSON.parse(fs.readFileSync(path.join(fixtures, 'oblique-reverse.json')))
+const packFile = path.resolve(root, 'testdata/benchmarks', reverse.terrain)
+const pack = JSON.parse(fs.readFileSync(packFile))
+if (datasetIdentity(pack) !== reverse.terrainIdentity) throw new Error('Reverse terrain identity changed')
+const records = new Records(root, fixtures, {heightScale: 1 / 64}, {records: packFile})
+const cataloguePath = path.join(fixtures, 'navigation-terrain.json')
+const payloadPath = path.join(fixtures, 'navigation-terrain.bin')
+const catalogue = JSON.parse(fs.readFileSync(cataloguePath))
+const chunks = [fs.readFileSync(payloadPath)], known = new Set(catalogue.records.map(row => row.key.join('/')))
+let offset = chunks[0].length
+for (const [key, row] of records.records) {
+  if (known.has(key)) continue
+  const bytes = row.status === 404 ? Buffer.from(JSON.stringify({error: {code: 'patch_not_found'}})) :
+    fs.readFileSync(row.file).subarray(row.offset, row.offset + row.bytes)
+  if (row.status === 200 && digest(bytes) !== row.sha256) throw new Error('Reverse terrain bytes changed')
+  catalogue.records.push({key: row.key, status: row.status, offset, bytes: bytes.length, sha256: digest(bytes)})
+  chunks.push(bytes); offset += bytes.length
+}
+const payload = Buffer.concat(chunks)
+Object.assign(catalogue, {count: catalogue.records.length, bytes: payload.length, sha256: digest(payload),
+  baseFixtureSha256: records.fixtureSha256, supplementIdentity: reverse.terrainIdentity})
+fs.writeFileSync(payloadPath, payload)
+fs.writeFileSync(cataloguePath, JSON.stringify(catalogue))
 
 console.log(`Web SDK harness staged at ${output}`)

@@ -126,6 +126,11 @@ current headers, dependency graphs and this overview define the current surface.
 
 ## Public application boundary
 
+The current capability workstream and ownership map are documented in
+[`SDK_GLOBE_CAPABILITIES.md`](SDK_GLOBE_CAPABILITIES.md). The public scene state
+separates motion completion, displayed coverage and precision; browser input
+binding and deterministic scenario orchestration belong outside application UI.
+
 `sdk/js/api/terra_viewer.js` and its TypeScript declaration define the facade:
 creation/destruction, camera orbit/eye views, interactions, imagery selection,
 POIs/routes, screen projection and terrain queries. Host entries supply request,

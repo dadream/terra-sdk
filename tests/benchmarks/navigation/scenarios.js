@@ -4,11 +4,11 @@
 })(typeof self === 'undefined' ? this : self, function () {
   'use strict'
   const active = new WeakSet()
-  const names = ['flight', 'oblique', 'roam']
+  const names = ['flight', 'oblique', 'roam', 'oblique-reverse']
 
   function conditionSnapshot(state) {
     const renderer = state.renderer || {}, transition = renderer.transition || {}
-    return { view: state.view, frame: state.frame, quality: renderer.quality,
+    return { view: state.view, frame: state.frame, scene: state.scene, quality: renderer.quality,
       draws: renderer.draws, terrain: state.terrain, selection: state.terrainSelection,
       resources: state.resources, memory: state.resourceMemory,
       ground: state.cameraGround && state.cameraGround.demand,
@@ -23,29 +23,24 @@
   }
 
   function pendingReasons(state) {
-    const s = conditionSnapshot(state), q = s.quality || {}, reasons = []
-    if (state.error) throw new Error(state.error)
-    if (state.paused || state.contextLost) reasons.push('inactive-viewer')
-    if (!q.covered || !s.draws || !s.draws.submitted) reasons.push('coverage')
-    if (!q.targetMet) reasons.push('imagery-target')
-    if (!q.quiescent || !q.terrainSelectionCurrent) reasons.push('quality-work')
-    if (!s.selection || s.selection.desiredViewRevision !== s.selection.presentedViewRevision ||
-        s.selection.preparedViewRevision !== s.selection.presentedViewRevision) reasons.push('terrain-view')
-    if (!s.resources || s.resources.budgetExhausted || s.resources.pendingMeshGroups ||
-        s.resources.pendingPriorityUpdateCount) reasons.push('terrain-work')
-    if (!s.terrain || s.terrain.active || s.terrain.queued) reasons.push('terrain-requests')
-    if (s.ground && s.ground.active && (s.ground.pending || s.groundConstraintRevision !== s.ground.revision ||
-        ['eye', 'front'].some(role => s.ground[role] && s.ground[role].status === 'pending'))) reasons.push('ground-demand')
-    if (!s.gpu || s.gpu.pending) reasons.push('gpu-completion')
-    if (!s.handoff || s.handoff.phase !== 'presented') reasons.push('handoff')
-    if (!s.partitions || s.partitions.queuedCells || s.partitions.uploading || s.partitions.activeMs) reasons.push('partitions')
-    if (!s.work || s.work.pendingAnimations || s.work.pendingInputs || s.work.pendingWork || s.work.pendingRender) reasons.push('frame-work')
-    return reasons
+    if (!state.scene) throw new Error('SDK scene-state contract is missing')
+    if (state.scene.error) throw new Error(state.scene.error)
+    return state.scene.waitingReasons.slice()
+  }
+
+  function reverseView(base, heading, progress) {
+    const t = Math.max(0, Math.min(1, progress))
+    const leg = t <= .5 ? t * 2 : (1 - t) * 2
+    const eased = leg * leg * (3 - 2 * leg)
+    return Object.assign({}, base, {target: Object.assign({}, base.target),
+      headingDegrees: base.headingDegrees + (heading - base.headingDegrees) * eased})
   }
 
   async function run(viewer, name, options) {
     const value = options || {}
     if (!names.includes(name)) throw new Error('Unknown navigation scenario: ' + name)
+    if (name === 'oblique-reverse' && (!value.configuration ||
+        value.configuration.id !== 'beijing-oblique-reverse-v1')) throw new Error('Reverse scenario requires its versioned configuration')
     if (active.has(viewer)) throw new Error('A navigation scenario is already running')
     if (viewer.camera.getView().mode !== 'globe') throw new Error('Navigation scenarios require globe mode')
     const duration = value.durationMs === undefined ? 8000 : value.durationMs
@@ -70,6 +65,7 @@
     active.add(viewer)
     let frame = null, timeout = null, abort = null
     const report = { schema: 'terra.navigation-evidence.v4', scenario: name, status: 'running',
+      declaredCase: value.configuration || null,
       comparison: { environment: 'live-network', cache: 'retained',
         scope: 'conditioned-endpoints; motion workload and network are not fixed' },
       timingScope: 'bounded recent samples; metric count and windowCount disclose truncation', phaseTimeline: [],
@@ -84,7 +80,7 @@
       // This baseline deliberately records the currently supported orbit view.
       // It must not be presented as acceptance of a pedestrian-height camera.
       cameraModel: 'orbit', requestedDurationMs: duration }
-    const base = { schema: 'terra.view-state.v2', mode: 'globe',
+    const base = value.configuration ? value.configuration.view : { schema: 'terra.view-state.v2', mode: 'globe',
       target: { longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, heightMeters: 0 },
       rangeMeters: name === 'roam' ? 12000 : radius * (name === 'flight' ? 0.08 : 0.0015),
       headingDegrees: 14.5, tiltDegrees: name === 'oblique' ? 76.3 : 30 }
@@ -144,7 +140,7 @@
           result.status = 'stable'
           // Capacity-limited terrain can be idle but must never become a pass
           // for requested terrain precision just because the camera is stable.
-          result.targetReady = state.renderer.quality.ready === true
+          result.targetReady = state.scene.ready === true
           result.limitationReasons = state.renderer.quality.limitationReasons || []
           return true
         }
@@ -214,6 +210,8 @@
       let lastSample = -Infinity
       await observe(duration, elapsed => {
         const progress = Math.min(1, elapsed / duration)
+        if (name === 'oblique-reverse') viewer.camera.setView(reverseView(base,
+          value.configuration.motion.headingDegrees, progress))
         if (name === 'roam') viewer.camera.setView(Object.assign({}, base, {
           target: { longitudeDegrees: 116.5623 + Math.sin(progress * Math.PI * 2) * 0.5,
             latitudeDegrees: 40.74863 + Math.sin(progress * Math.PI) * 0.3, heightMeters: 0 },
@@ -233,6 +231,8 @@
       await condition('settlement')
       report.finalView = viewer.camera.getView()
       report.performanceAfterSettlement = viewer.diagnostics.snapshot()
+      report.acceptance = {functional: report.preparation.targetReady && report.settlement.targetReady &&
+        !report.blankSamples && !report.missingSamples, visual: false, performance: false}
       report.status = 'complete'
       phase('complete')
       return report
@@ -252,5 +252,5 @@
       if (value.restore !== false && !(signal && signal.aborted)) viewer.camera.setView(original)
     }
   }
-  return { names, run }
+  return { names, run, reverseView }
 })

@@ -57,6 +57,7 @@
           <button id="flight-stop" type="button" data-i18n="demo.flight.stop" disabled>停止</button>
         </div>
         <div class="flight-progress" aria-live="polite"><span id="flight-status" data-i18n="demo.flight.ready">准备就绪</span><span id="flight-percent"></span></div>
+        <div id="scene-readiness" class="section-description" role="status"></div>
         <progress id="flight-progress" value="0" max="100" data-i18n-aria-label="demo.flight.progress" aria-label="飞行进度"></progress>
         <div class="flight-phases" id="flight-phases" aria-hidden="true"><span data-i18n="demo.flight.ascend">抬升</span><span data-i18n="demo.flight.cruise">巡航</span><span data-i18n="demo.flight.descend">下降</span></div>
         </div>
@@ -125,6 +126,7 @@
       <button id="walk-stop" type="button" data-i18n="demo.walk.stop">停止行走</button>
       <button id="walk-exit" type="button" data-i18n="demo.walk.exit">退出地面</button>
       <select id="scenario-name" aria-label="测试轨迹" data-i18n-aria-label="demo.scenario.label">
+        <option value="oblique-reverse" data-i18n="demo.scenario.reverse">旋转—反向—停止</option>
         <option value="flight" data-i18n="demo.scenario.flight">跨地区飞行</option>
         <option value="oblique" data-i18n="demo.scenario.oblique">大倾角环视</option>
         <option value="roam" data-i18n="demo.scenario.roam">缩放漫游</option>

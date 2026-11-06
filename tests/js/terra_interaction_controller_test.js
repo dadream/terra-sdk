@@ -72,8 +72,8 @@ function testMoveDeadZoneAndFrameMerge() {
   assert.strictEqual(value.camera.changes.length, 0)
   value.clock.tick()
   assert.strictEqual(value.camera.changes.length, 1)
-  assert.strictEqual(value.camera.changes[0].xPixels, 28)
-  assert.strictEqual(value.camera.changes[0].yPixels, 14)
+  assert.strictEqual(value.camera.changes[0].xPixels, 30)
+  assert.strictEqual(value.camera.changes[0].yPixels, 15)
   value.controller.end({ pointers: [], timeMs: 40 })
   assert(value.events.some((event) => event.type === 'interactionstart'))
   assert(value.events.some((event) => event.type === 'interactionend'))
@@ -90,16 +90,15 @@ function testTapDoesNotActivateInteraction() {
   assert(value.events.some((event) => event.type === 'camerasettle'))
 }
 
-function testClampDropsOverflow() {
+function testMergedInputPreservesDisplacement() {
   const value = create({
-    inertiaEnabled: false,
-    maximumPanPixelsPerFrame: 20
+    inertiaEnabled: false
   })
   value.controller.begin({ pointers: [pointer(1, 0, 0)], timeMs: 0 })
   value.controller.update({ pointers: [pointer(1, 200, -200)], timeMs: 16 })
   value.clock.tick()
-  assert.strictEqual(value.camera.changes[0].xPixels, 20)
-  assert.strictEqual(value.camera.changes[0].yPixels, -20)
+  assert.strictEqual(value.camera.changes[0].xPixels, 200)
+  assert.strictEqual(value.camera.changes[0].yPixels, -200)
   value.controller.update({ pointers: [pointer(1, 201, -199)], timeMs: 32 })
   value.clock.tick()
   assert.strictEqual(value.camera.changes[1].xPixels, 1)
@@ -170,7 +169,7 @@ function testFiniteInertiaAndNewTouchCancellation() {
 function main() {
   testMoveDeadZoneAndFrameMerge()
   testTapDoesNotActivateInteraction()
-  testClampDropsOverflow()
+  testMergedInputPreservesDisplacement()
   testPinchAndPointerRestart()
   testLookAndCancel()
   testFiniteInertiaAndNewTouchCancellation()

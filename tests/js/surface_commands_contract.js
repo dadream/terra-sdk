@@ -19,6 +19,24 @@ module.exports = function () {
   cache.retain(r,plan)
   assert.strictEqual(cache.lease,lease,'Identical frames churned ledger ownership')
   assert.strictEqual(ledger.availabilityRevision,revision)
+  const storage = cache.values
+  for (let i = 0; i < 10; ++i) {
+    ++r.cameraVersion
+    cache.retain(r, plan)
+    assert(cache.matches(r, plan))
+    assert.strictEqual(cache.values, storage, 'Camera-only motion reallocated the command snapshot')
+    assert.strictEqual(cache.lease, lease, 'Camera-only motion replaced its unchanged memory charge')
+  }
+  // A different camera already disproves equality; draw payloads need not be read.
+  const commands = plan.commands
+  ++r.cameraVersion
+  // Observe iteration of the draw payload, independently of its array identity.
+  Object.defineProperty(plan, 'commands', {configurable: true, value: new Proxy(commands, {
+    get(target, key) { if (key === Symbol.iterator) throw Error('Draws visited after camera mismatch'); return target[key] }
+  })})
+  assert(!cache.matches(r, plan))
+  Object.defineProperty(plan, 'commands', {configurable: true, writable: true, value: commands})
+  cache.retain(r, plan)
   const changed = (object,key,value) => {
     const old=object[key];object[key]=value
     assert(!cache.matches(r,plan),key+' changed without invalidating GPU command equality')
@@ -88,8 +106,7 @@ module.exports = function () {
   assert(admitted && !cache.values,'Real work could not reclaim the optional snapshot')
   admitted.release();cache.clear();assert.strictEqual(ledger.bytes,0)
   const visit=cache.visit
-  let visits=0
-  cache.visit=function(...args){if (++visits===2) throw Error('Injected optional storage failure');return visit.apply(this,args)}
+  cache.visit=function(){throw Error('Injected optional storage failure')}
   cache.retain(r,plan)
   assert(!cache.values && !cache.lease && ledger.bytes===0,'Optional storage failure leaked credit or stopped publication')
   cache.visit=visit

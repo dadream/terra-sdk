@@ -71,7 +71,6 @@
   const state = {
     viewer: null,
     interactionMode: 'move',
-    gestureMode: 'move',
     debugVisible: false,
     flightTracking: false,
     flightPhase: 'ready',
@@ -453,7 +452,6 @@
       elements.scenarioControls.hidden = !state.debugVisible || !isGlobe
       elements.debugToggle.setAttribute('aria-pressed',
         state.debugVisible ? 'true' : 'false')
-      state.viewer.debug.setRendering({ textureState: state.debugVisible })
     })
     elements.imagery.addEventListener('change', () => {
       if (!state.viewer || !isGlobe) return
@@ -474,61 +472,9 @@
   }
 
   function wirePointerInteraction() {
-    const pointers = new Map()
-    const point = (event) => {
-      const rect = canvas.getBoundingClientRect()
-      return {
-        id: event.pointerId,
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top
-      }
-    }
-    const packet = () => ({
-      pointers: Array.from(pointers.values()),
-      timeMs: performance.now()
+    state.inputBinding = sdk.viewer.bindInteraction(state.viewer, canvas, {
+      mode: () => state.interactionMode, onStart: stopManualFlight
     })
-    canvas.addEventListener('pointerdown', (event) => {
-      if (!state.viewer) return
-      event.preventDefault()
-      stopManualFlight()
-      canvas.setPointerCapture(event.pointerId)
-      pointers.set(event.pointerId, point(event))
-      if (pointers.size === 1) {
-        state.gestureMode = event.button === 2 || event.shiftKey
-          ? 'look' : state.interactionMode
-        state.viewer.interaction.begin(Object.assign(packet(), {
-          mode: state.gestureMode
-        }))
-      } else {
-        state.viewer.interaction.update(packet())
-      }
-    })
-    canvas.addEventListener('pointermove', (event) => {
-      if (!state.viewer || !pointers.has(event.pointerId)) return
-      pointers.set(event.pointerId, point(event))
-      state.viewer.interaction.update(packet())
-    })
-    const end = (event) => {
-      if (!state.viewer || !pointers.has(event.pointerId)) return
-      pointers.delete(event.pointerId)
-      state.viewer.interaction.end(packet())
-      if (!pointers.size) state.gestureMode = state.interactionMode
-    }
-    canvas.addEventListener('pointerup', end)
-    canvas.addEventListener('pointercancel', end)
-    canvas.addEventListener('contextmenu', (event) => event.preventDefault())
-    canvas.addEventListener('wheel', (event) => {
-      if (!state.viewer) return
-      event.preventDefault()
-      stopManualFlight()
-      if (state.viewer.camera.getView().schema === 'terra.eye-view.v1') return
-      const rect = canvas.getBoundingClientRect()
-      const scale = Math.max(0.75, Math.min(1.33,
-        Math.exp(event.deltaY * 0.001)))
-      state.viewer.camera.zoomBy(scale, {
-        anchor: { x: event.clientX - rect.left, y: event.clientY - rect.top }
-      })
-    }, { passive: false })
   }
 
   function number(value, digits) {
@@ -572,30 +518,14 @@
       `${text('demo.patches')} ${frame.loadedRecordCount || 0} · ` +
       `${text('demo.draws')} ${frame.drawCount || 0} · ` +
       `${text('demo.textures')} ${textures.entries || 0}`
-    const coverageReady = Boolean(textures.coverageReady) &&
-      transition.coverageComplete !== false && quality.terrainSelectionCurrent !== false
-    const pending = (current.terrain && current.terrain.active || 0) +
-      (current.terrain && current.terrain.queued || 0) +
-      (textures.active || 0) + (textures.queued || 0)
-    const qualityState = quality.state || 'loading'
-    elements.runtime.textContent = current.error
-      ? text('demo.status.failed')
-      : (quality.ready
-          ? text('demo.status.ready')
-          : (qualityState === 'limited' ||
-              qualityState === 'blocked-capacity' ||
-              qualityState === 'degraded'
-            ? text('demo.status.limited')
-            : (qualityState === 'interacting' || qualityState === 'refining' ||
-                (coverageReady && pending > 0)
-              ? text('demo.status.refining')
-              : text('demo.status.loading'))))
-    if (quality.ready && frame.drawCount > 0) {
-      document.documentElement.dataset.terraStatus = 'ready'
-    } else {
-      document.documentElement.dataset.terraStatus = current.error ? 'failed'
-        : (qualityState === 'ready' ? 'refining' : qualityState)
-    }
+    const scene = current.scene
+    const label = scene.status === 'failed' ? 'failed' : scene.ready ? 'ready'
+      : ['capacity-limited', 'source-limited', 'degraded'].includes(scene.status) ? 'limited'
+      : scene.status === 'refining' ? 'refining' : 'loading'
+    elements.runtime.textContent = text('demo.status.' + label)
+    document.getElementById('scene-readiness').textContent = text('demo.scene.label') + ': ' +
+      text('demo.status.' + label)
+    document.documentElement.dataset.terraStatus = scene.status
     const targetText = isGlobe
       ? `${number(target.longitudeDegrees, 5)}, ${number(target.latitudeDegrees, 5)}`
       : `${number(target.x, 2)}, ${number(target.y, 2)}`
@@ -666,6 +596,10 @@
       `${text('demo.debug.frameClock')} ` +
         `${number(coordinator.frame && coordinator.frame.p95Ms, 1)}/${number(coordinator.frame && coordinator.frame.p99Ms, 1)}ms · ` +
         `${text('demo.debug.cameraSubmit')} ${number(coordinator.cameraToSubmit && coordinator.cameraToSubmit.p95Ms, 1)}ms`,
+      `${text('demo.debug.inputApply')} ${completion(coordinator.inputToApply)} · ` +
+        `${text('demo.debug.inputSubmit')} ${completion(coordinator.inputToSubmit)}`,
+      `${text('demo.debug.drawCpu')} ${completion(rendererPerformance.drawPlan)} / ` +
+        `${completion(rendererPerformance.drawCommands)} / ${completion(rendererPerformance.drawCommit)}`,
       `${text('demo.debug.performance')} ` +
         `${text('demo.debug.full')} ${number(runtimePerformance.fullUpdate && runtimePerformance.fullUpdate.lastMs, 2)}ms×` +
         `${runtimePerformance.fullUpdate ? runtimePerformance.fullUpdate.count : 0} ` +
@@ -711,8 +645,13 @@
     elements.scenarioReport.disabled = true
     state.scenarioResult = null
     try {
+      const configuration = name === 'oblique-reverse' ? await fetch('/demo/oblique-reverse.json',
+        {signal: controller.signal, cache: 'no-store'}).then(response => {
+          if (!response.ok) throw new Error('Scenario configuration unavailable')
+          return response.json()
+        }) : undefined
       const report = await window.TerraNavigationScenarios.run(state.viewer, name, {
-        signal: controller.signal,
+        signal: controller.signal, configuration,
         onPhase(phase) {
           state.scenarioPhase = phase
           elements.scenarioStatus.textContent = text('demo.scenario.' + phase)
@@ -762,6 +701,7 @@
       state.environmentFrame = null
     }
     if (state.resizeObserver) state.resizeObserver.disconnect()
+    if (state.inputBinding) state.inputBinding.destroy()
     if (state.viewer) state.viewer.destroy()
     state.viewer = null
   }
@@ -772,7 +712,6 @@
     wireFlight()
     wireEnvironmentControls()
     wireScenarios()
-    wirePointerInteraction()
     const requestedImagery = parameters.get('imagery') === 'tianditu-img-c'
       ? 'tianditu-img-c' : 'blue-marble'
     elements.imagery.value = requestedImagery
@@ -802,6 +741,7 @@
       options.atmosphere = environmentOptions()
     }
     state.viewer = await sdk.viewer.TerraViewer.create(options)
+    wirePointerInteraction()
     elements.attribution.textContent = imagery.attribution
     state.resizeObserver = new ResizeObserver(() => {
       if (state.viewer) state.viewer.resize(viewport())

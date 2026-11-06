@@ -18,6 +18,7 @@ const required = [
   'demo/app.js',
   'demo/viewer_status.js',
   'demo/navigation_scenarios.js',
+  'demo/oblique-reverse.json',
   'services/index.html',
   'docs/quickstart/index.html',
   'license/index.html',

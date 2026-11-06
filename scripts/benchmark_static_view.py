@@ -31,7 +31,8 @@ def main(scene="static_view"):
     parser.add_argument("--trace-pipeline", action="store_true")
     parser.add_argument("--sdk-snapshot", type=Path, help="Archived inputs.json; verifies JS hashes and identical Wasm")
     if navigation:
-        parser.add_argument("--case", choices=("oblique", "zoom"), default="oblique", dest="navigation_case")
+        parser.add_argument("--case", choices=("oblique", "zoom", "oblique-reverse"), default="oblique", dest="navigation_case")
+        parser.add_argument("--trusted-input", action="store_true", help="Drive the reverse case through browser input")
         parser.add_argument("--capture-terrain", help="Explicit bounded terrain acquisition; never an offline acceptance run")
         parser.add_argument("--live-imagery", action="store_true", help="Real Tianditu images through the fixed49 proxy; timing is not offline")
         parser.add_argument("--visual", action="store_true", help="Bounded submitted-canvas captures; do not use for timing comparison")
@@ -50,6 +51,9 @@ def main(scene="static_view"):
     options = {key: str(getattr(args, key).absolute()) for key in ("wasm", "tile", "output")}
     options.update(observationSeconds=args.observation_seconds, capacity={}, tracePipeline=args.trace_pipeline)
     if navigation:
+        if args.trusted_input and args.navigation_case != "oblique-reverse":
+            raise ValueError("Trusted input requires the frozen reverse case")
+        options["trustedInput"] = args.trusted_input
         options["navigationCase"] = args.navigation_case
         options["liveImagery"] = args.live_imagery
         options["visual"] = args.visual
@@ -121,12 +125,14 @@ def main(scene="static_view"):
                     timeout = args.observation_seconds + 45
                 print("Starting " + name, flush=True)
                 with (folder / "runner.log").open("w") as log:
+                    input_driver = ["--input-driver", str(root / "tests/web_sdk/globe_input_cdp.js")] \
+                        if options.get("trustedInput") else []
                     client = subprocess.Popen(["node", str(root / "scripts/run_chromium_evidence.js"),
                         "--browser", str(args.browser.absolute()), "--profile", str(folder / "profile"),
                         "--url", "http://127.0.0.1:%d/?backend=%s" % (args.port, backend),
                         "--dom-output", str(folder / "dom.html"), "--log-output", str(folder / "browser.log"),
                         "--progress-output", str(folder / "progress.json"), "--progress-element", "report",
-                        "--timeout", str(timeout), "--width", "1360", "--height", "1000"],
+                        "--timeout", str(timeout), "--width", "1360", "--height", "1000"] + input_driver,
                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                     code = client.wait(timeout=timeout + 30)
                 match = re.search(r'<pre id="report"[^>]*>(.*?)</pre>', (folder / "dom.html").read_text(), re.S)

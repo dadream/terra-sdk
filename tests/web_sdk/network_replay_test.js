@@ -48,19 +48,20 @@ async function main() {
   const a=new NetworkReplay(),b=new NetworkReplay()
   for(const key of ['/a','/b','/root/0']) for(const kind of ['terrain','imagery'])
     assert.deepStrictEqual(a.rule(kind,key,1),b.rule(kind,key,1))
-  const state={quality:{covered:true,quiescent:true,cameraCurrent:true,planningComplete:true,
+  const state={scene:{status:'capacity-limited',ready:false,settled:true,waitingReasons:[]},
+    quality:{covered:true,quiescent:true,cameraCurrent:true,planningComplete:true,
     terrainSelectionCurrent:true,state:'limited',limitedByTextureBudget:true,limitationReasons:['texture-budget'],
     targetMet:false,feasiblePixelError:1.4,resolvedMaxPixelError:1.4,targetPixelError:1.25,missingCount:0},
     textures:{targetMissing:0,active:0,queued:0},memory:{overBudgetBytes:0},selection:{presentedSequence:3}}
-  const result={status:'failed',failedPhase:'settlement',settlement:{status:'timeout',durationMs:30000,
-    pendingReasons:['imagery-target'],final:state,samples:[29000,29250,29500,29750].map(timeMs=>
-      ({timeMs,pendingReasons:['imagery-target'],state}))}}
+  const result={status:'complete',acceptance:{functional:false},settlement:{status:'stable',targetReady:false,
+    pendingReasons:[],final:state}}
   assert.strictEqual(outcome(result),'capacity-limited')
-  assert.strictEqual(result.status,'failed','Network acceptance must not rewrite strict precision failure')
-  for(const change of [r=>r.failedPhase='preparation',r=>r.settlement.samples=[],
+  assert.strictEqual(result.acceptance.functional,false,'Network classification must not rewrite strict precision failure')
+  for(const change of [r=>r.status='failed',r=>r.settlement.final.scene.settled=false,
     r=>r.settlement.final.quality.resolvedMaxPixelError=1.5,r=>r.settlement.final.quality.limitedByTextureBudget=false,
     r=>r.settlement.final.textures.targetMissing=1,r=>r.settlement.final.memory.overBudgetBytes=1,
-    r=>r.settlement.pendingReasons.push('ground-demand'),r=>r.settlement.samples[0].state.selection.presentedSequence=2]) {
+    r=>r.settlement.pendingReasons.push('ground'),r=>r.settlement.final.scene.waitingReasons.push('view'),
+    r=>r.settlement.targetReady=true,r=>r.settlement.final.scene.ready=true]) {
     const invalid=JSON.parse(JSON.stringify(result));change(invalid);assert.strictEqual(outcome(invalid),null)
   }
   console.log('Keyed network faults, out-of-order delivery, retry, streamed bodies and cancellation cleanup passed')

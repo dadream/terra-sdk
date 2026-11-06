@@ -196,7 +196,7 @@ class TerraCameraMotionController {
     this.frameId = null
     this.destroyed = false
     this.lastState = {
-      schema: 'terra.camera-motion-state.v1',
+      schema: 'terra.camera-motion-state.v2',
       mode: 'idle',
       progress: 0,
       paused: false,
@@ -209,13 +209,13 @@ class TerraCameraMotionController {
   }
 
   publish(mode, progress, paused, reason, detail) {
-    this.lastState = Object.assign({
-      schema: 'terra.camera-motion-state.v1',
+    this.lastState = Object.assign({}, detail || {}, {
+      schema: 'terra.camera-motion-state.v2',
       mode,
       progress: clamp(progress || 0, 0, 1),
       paused: Boolean(paused),
       reason: reason || ''
-    }, detail || {})
+    })
     if (this.onState) this.onState(this.state())
   }
 
@@ -229,17 +229,17 @@ class TerraCameraMotionController {
 
   tick() {
     if (!this.motion || this.motion.paused) return
+    const motion = this.motion
     const current = this.now()
-    if (this.motion.startedAt === null) {
-      this.motion.startedAt = current
-      this.motion.previousAt = current
-    }
-    const elapsed = Math.max(0, current - this.motion.startedAt)
-    const delta = Math.max(0, current - this.motion.previousAt)
-    this.motion.previousAt = current
-    const result = this.motion.step(elapsed, delta) || {}
-    this.publish(this.motion.mode, result.progress || 0, false, '',
-      Object.assign({}, this.motion.detail, result.detail || {}))
+    const elapsed = Math.max(0, current - motion.startedAt)
+    const delta = Math.max(0, current - motion.previousAt)
+    motion.previousAt = current
+    const result = motion.step(elapsed, delta) || {}
+    // Applications can stop, replace or pause motion in camera/state callbacks.
+    if (this.motion !== motion || motion.paused) return
+    this.publish(motion.mode, result.progress || 0, false, '',
+      Object.assign({}, motion.detail, result.detail || {}))
+    if (this.motion !== motion || motion.paused) return
     if (result.complete) {
       const mode = this.motion.mode
       this.motion = null
@@ -255,11 +255,12 @@ class TerraCameraMotionController {
     invariant(!this.destroyed,
       'Camera motion controller is destroyed')
     this.stop('replaced')
+    const startedAt = this.now()
     this.motion = {
       mode,
       step,
-      startedAt: null,
-      previousAt: null,
+      startedAt,
+      previousAt: startedAt,
       paused: false,
       pausedAt: null,
       detail: detail || {}
@@ -341,13 +342,8 @@ class TerraCameraMotionController {
       return
     }
 
-    let stagedProgress = 0
     this.start('flying', (elapsed) => {
-      const requestedProgress = clamp(elapsed / duration, 0, 1)
-      const linear = path === 'staged'
-        ? Math.min(requestedProgress, stagedProgress + 0.2)
-        : requestedProgress
-      if (path === 'staged') stagedProgress = linear
+      const linear = clamp(elapsed / duration, 0, 1)
       let target
       let height
       let heading
@@ -481,14 +477,13 @@ class TerraCameraMotionController {
   }
 
   pause() {
-    if (!this.motion || this.motion.mode !== 'route-playing' ||
-      this.motion.paused) return false
+    if (!this.motion || this.motion.paused) return false
     this.motion.paused = true
     this.motion.pausedAt = this.now()
     if (this.frameId !== null) this.cancelFrame(this.frameId)
     this.frameId = null
-    this.publish('route-paused', this.lastState.progress, true, 'paused',
-      this.motion.detail)
+    this.publish(this.motion.mode, this.lastState.progress, true, 'paused',
+      this.lastState)
     return true
   }
 
@@ -502,15 +497,19 @@ class TerraCameraMotionController {
     }
     this.motion.paused = false
     this.motion.pausedAt = null
-    this.motion.mode = 'route-playing'
-    this.publish('route-playing', this.lastState.progress, false, 'resumed',
-      this.motion.detail)
+    this.publish(this.motion.mode, this.lastState.progress, false, 'resumed',
+      this.lastState)
     this.schedule()
     return true
   }
 
   stop(reason) {
-    if (!this.motion) return false
+    if (!this.motion) {
+      if (reason === 'interaction' && this.lastState.reason === 'flying_complete') {
+        this.publish('idle', 0, false, reason)
+      }
+      return false
+    }
     if (this.frameId !== null) this.cancelFrame(this.frameId)
     this.frameId = null
     const progress = this.lastState.progress

@@ -1,15 +1,16 @@
 const assert = require('assert')
-const scenarios = require('../../apps/site/demo/navigation_scenarios')
+const {sceneState} = require('../../sdk/js/runtime/scene_state')
+const scenarios = require('../../tests/benchmarks/navigation/scenarios')
 
 function fixture() {
   let now = 0, next = 0, view = { mode: 'globe', target: {longitudeDegrees: 0, latitudeDegrees: 0}, rangeMeters: 12000000 }
   let phase
   const frames = new Map(), timers = new Map(), calls = [], phases = []
-  const state = {terrain: {active: 0, queued: 0}, resources: {budgetExhausted: false, pendingMeshGroups: 0, pendingPriorityUpdateCount: 0},
+  const state = {terrain: {active: 0, queued: 0}, resources: {budgetExhausted: false, achievedLodError: 1.2, requestedLodThreshold: 1.25, pendingMeshGroups: 0, pendingPriorityUpdateCount: 0},
     terrainSelection: {submitted: {submissions: 1, partialSubmissions: 0, meshRevision: 1}, desiredViewRevision: 1, preparedViewRevision: 1, presentedViewRevision: 1, presentedSequence: 1, presentedModelRevision: 1},
     work: {pendingAnimations: 0, pendingInputs: 0, pendingWork: 0, pendingRender: false},
     transition: {gpuSubmission: {pending: false}, handoff: {phase: 'presented'}, partitions: {queuedCells: 0, uploading: 0, activeMs: 0}},
-    quality: {covered: true, quiescent: true, terrainSelectionCurrent: true, ready: true, missingCount: 0, targetMet: true, resolvedMaxPixelError: 1.2, limitationReasons: []}}
+    quality: {covered: true, cameraCurrent: true, geometryTargetComplete: true, settled: true, targetPixelError: 1.25, quiescent: true, terrainSelectionCurrent: true, ready: true, missingCount: 0, targetMet: true, resolvedMaxPixelError: 1.2, limitationReasons: []}}
   const signal = { aborted: false, callbacks: new Set(),
     addEventListener(type, callback) { this.callbacks.add(callback) },
     removeEventListener(type, callback) { this.callbacks.delete(callback) },
@@ -23,14 +24,14 @@ function fixture() {
       startOrbit() { calls.push('orbit') }
     },
     diagnostics: { reset() { calls.push('reset') }, snapshot() { return { phase } } },
-    getState() { return JSON.parse(JSON.stringify({ radiusMeters: 6371000, datasetId: 'fixture', imageryId: 'fixture', view,
+    getState() { const result = JSON.parse(JSON.stringify({ radiusMeters: 6371000, datasetId: 'fixture', imageryId: 'fixture', view,
       budget: {physicalWidth: 640, physicalHeight: 360}, performance: {wasmMemoryBytes: 42, frameCoordinator: state.work},
       terrain: state.terrain, resources: state.resources, terrainSelection: state.terrainSelection,
       cameraGround: {demand: state.ground, appliedDemandRevision: state.appliedDemandRevision},
       renderer: {draws: {submitted: 4}, textures: {bytes: 21, reservedBytes: 5, pipelineBytes: 11},
-        quality: state.quality, transition: state.transition} })) }
+        quality: state.quality, transition: state.transition} })); result.scene = sceneState(result); return result }
   }
-  return { viewer, frames, timers, calls, phases, state, signal, options: { durationMs: 500, conditioningTimeoutMs: 1000, signal,
+  return { viewer, frames, timers, calls, phases, state, signal, options: { configuration: require('../../testdata/benchmarks/beijing-oblique-reverse-v1.json'), durationMs: 500, conditioningTimeoutMs: 1000, signal,
     now: () => now, requestFrame(callback) { const id = ++next; frames.set(id, callback); return id },
     cancelFrame(id) { frames.delete(id) }, setTimer(callback) { const id = ++next; timers.set(id, callback); return id },
     clearTimer(id) { timers.delete(id) }, onPhase(name) { phase = name; phases.push(name) } },
@@ -116,6 +117,7 @@ async function main() {
   const limited = fixture()
   limited.state.quality.ready = false
   limited.state.quality.limitationReasons = ['terrain-budget']
+  limited.state.resources.limitedByCapacity = true
   const reportPromise = scenarios.run(limited.viewer, 'roam', limited.options)
   await limited.until('complete')
   const report = await reportPromise

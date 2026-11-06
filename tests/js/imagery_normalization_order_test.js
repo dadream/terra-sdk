@@ -5,7 +5,8 @@ const {TerrainWorkerHost}=require('./reference/measurement_host_fixture')
 module.exports=async function() {
   const original=surface.surfaceMeasurements
   try {
-    for(const [privateCandidate,partial] of [[false,false],[true,false],[true,true]]) {
+    for(const [privateCandidate,partial,retainedInactive] of
+      [[false,false],[true,false],[true,true],[true,true,'flagged'],[true,true,'cached']]) {
       const host=new TerrainWorkerHost(),visits=[],cuts=[]
       let nativeInput
       const models=[{bounds:{},hull:[]},{bounds:{},hull:[]}]
@@ -17,16 +18,30 @@ module.exports=async function() {
         camera:{distance:1},viewport:{width:400,height:400}}
       const packet={frame:{sequence:1,projectionView:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
         draws,resources:new Map(models.map((model,i)=>[i+1,{model}])),updateState:{modelRevision:1},meshIdentity:'1,2'}
+      // A retained terrain resource can cease contributing to the current cut
+      // while its immutable measurement remains reusable in the cache.
+      if(retainedInactive) {
+        packet.resources.set(3,{model:{bounds:{},hull:[]}})
+        if(retainedInactive==='flagged')packet.draws.push({...draws[0],resourceId:3,flags:1})
+      }
+      let nativeRounds=0
       surface.surfaceMeasurements=function*(model,origin,context,bounds,tight) {
         visits.push([models.indexOf(model),bounds?'bound':tight?'tight':'loose'])
         return {pixelsPerUv:bounds?800:tight?100:400,visible:true,refinable:!tight,regions:[]}
       }
       host.abi={...require('./reference/imagery_task_fixture'),async planImageryAsync(source,measure,options) {
         // Native continuation resumes its committed input, not the current JS map.
-        if(!options.continuation)nativeInput=source.map(draw=>measure(draw).refinable)
+        if(!options.continuation) {
+          nativeInput=source.map(draw=>measure(draw).refinable)
+          nativeRounds=0
+        }
+        ++nativeRounds
+        if(retainedInactive&&!host.imageryMeasurements.has(3))
+          host.imageryMeasurements.set(3,{...measure(source[0]),refinable:true})
         cuts.push(nativeInput.slice())
+        const rebuilding=retainedInactive&&nativeInput.every(value=>!value)&&nativeRounds<3
         return {draws:source.map(draw=>({...draw,imageryPixelError:.5})),levels:new Set(),quality:{
-          planningComplete:!(partial&&cuts.length===1),coverageGuaranteed:true,spatialCut:true,targetPixelError:1.25,meetsTarget:true}}
+          rebuilding,planningComplete:!rebuilding&&!(partial&&cuts.length===1),coverageGuaranteed:true,spatialCut:true,targetPixelError:1.25,meetsTarget:true}}
       }}
       host.imageryJob={coarsening:false,planId:privateCandidate?7:0,message:{planId:privateCandidate?7:0},
         exact:new Set(),precise:new Map(),releaseMeshes(){}}
@@ -43,7 +58,7 @@ module.exports=async function() {
         assert(value.imageryPlan&&!value.pending&&!value.continuation,'Normalized demand did not finish')
         assert.strictEqual(value.imageryPlan.quality.refinableMeasurementCount,0)
         assert(cuts[0].every(Boolean),'Global coverage waited for whole-view exact measurement')
-        assert.strictEqual(cuts.length,2,
+        assert.strictEqual(cuts.length,retainedInactive?4:2,
           'Global normalization must follow one fitted coverage cut without fitting every exact tier')
         assert(cuts[cuts.length-1].every(value=>!value),'Published refinement resumed Native with obsolete measurement input')
         assert.deepStrictEqual(visits.filter(row=>row[1]!=='bound'),
@@ -55,6 +70,6 @@ module.exports=async function() {
       } finally {host.clearPlanning()}
     }
   } finally {surface.surfaceMeasurements=original}
-  console.log('Imagery normalization: price global coverage first, finish exact tiers per mesh, reuse settled results')
+  console.log('Imagery normalization: price coverage, finish exact tiers, retain inactive caches without restarting native continuations')
 }
 if(require.main===module)module.exports().catch(error=>{console.error(error);process.exitCode=1})
