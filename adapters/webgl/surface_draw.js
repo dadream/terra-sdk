@@ -309,12 +309,7 @@ function drawSurface(renderer, force = true) {
   // it once after completion; resident imagery may produce no further event.
   if (presentation.active || wasTransitioning && surface.current !== current) renderer.requestRender()
   renderer.presentedTextures = nextPresentedTextures
-  if (changedPresentation) {
-    textures.sync(renderer.geometryCoverageDraws.concat(renderer.renderDraws),
-      Array.from(nextPresentedTextures.values()).map(texture => ({ texture })),
-      Boolean(renderer.plannedCameraVersion === renderer.cameraVersion &&
-        renderer.current.imageryPlan && renderer.current.imageryPlan.quality.coarsening))
-  }
+  if (changedPresentation) renderer.requestPresentationResources()
   const coverageSubmitted = geometryCoverageDrawCount+imageryCoverageDrawCount
   if (coverageSubmitted > 0 || renderer.visibility && renderer.visibility.invalidated) {
     maximumResolvedError = Number.POSITIVE_INFINITY

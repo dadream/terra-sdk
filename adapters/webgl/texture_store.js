@@ -565,6 +565,15 @@ class TextureStore {
     return root
   }
 
+  protectPresented() {
+    const previousSize = this.protectedKeys.size
+    this.renderer.presentedTextures.forEach((tile, key) => {
+      if (this.cache.has(key)) this.protectedKeys.add(key)
+    })
+    if (this.protectedKeys.size !== previousSize)
+      this.protectionRevision = (this.protectionRevision || 0) + 1
+  }
+
   refreshProtection() {
     const previousProtection = new Set(this.protectedKeys)
     this.protectedKeys.clear()
@@ -621,10 +630,21 @@ class TextureStore {
     })
     this.updateProtectionCapacity(protectedBytes, protectedEntries)
     this.cache.evict()
-    if (previousProtection.size !== this.protectedKeys.size ||
-        Array.from(previousProtection).some(key => !this.protectedKeys.has(key))) {
+    let changed = previousProtection.size !== this.protectedKeys.size
+    let capacityAvailable = false
+    for (const key of previousProtection) {
+      if (this.protectedKeys.has(key)) continue
+      changed = true
+      const entry = this.cache.entries.get(key)
+      // An unpinned resident entry can fund another producer even when the
+      // local cache remains within its limit and evicts nothing. Other demand,
+      // candidate and reader owners must still approve actual reclamation.
+      if (entry && entry.lease.reclaimable()) capacityAvailable = true
+    }
+    if (changed) {
       this.protectionRevision = (this.protectionRevision || 0) + 1
     }
+    if (capacityAvailable) this.cache.ledger.available()
   }
 
   protectRequests() {}

@@ -63,6 +63,8 @@ class TerraWebGlRenderer {
     this.onDiagnostic = this.options.onDiagnostic || (() => {})
     this.onContextChange = this.options.onContextChange || (() => {})
     this.requestRenderCallback = this.options.requestRender || (() => {})
+    this.presentationResourcesPending = false
+    this.presentationPreparationDue = false
     this.requestResourcesCallback = this.options.requestResources || (delay => {
       const due = monotonicNow() + delay
       if (this.resourceTimer && this.resourceTimer.due <= due) return
@@ -418,6 +420,8 @@ class TerraWebGlRenderer {
       globalCoverageTextureTiles(textureDescriptor))
     this.displaySurface = null
     this.presentedTextures.clear()
+    this.presentationResourcesPending = false
+    this.presentationPreparationDue = false
     this.presentation.clear()
     this.presentationBridges = []
     this.restoringPresentation = false
@@ -438,18 +442,18 @@ class TerraWebGlRenderer {
   }
 
   residentImageryDraw(draw) {
-    const coverage=this.rootImageryDraw(draw),source=coverage.sourceTexture
+    const source=Object.assign({},draw.texture,{matrix:draw.texture.level+
+      (Number(this.options.textureDescriptor && this.options.textureDescriptor.matrix_level_offset)||0)})
     // New terrain can reuse a resident ancestor even when it left the last
     // visible image cut. This is an already paid, whole-mesh mapping, not a
     // new request or a current-view precision proof. Ordinary publication
     // owns/pins it before display; pending uploads never qualify here.
-    for(let tile=source;tile&&tile.level>0;tile=parentTextureTile(tile)) {
-      if(!this.textures.gpuReady(tileKey(tile)))continue
-      const t=textureCellTransform(source,tile)
-      return Object.assign(coverage,{texture:tile,imageryCellScale:t.scale,
-        imageryCellOffsetX:t.offsetX,imageryCellOffsetY:t.offsetY})
-    }
-    return coverage
+    let tile=source
+    while(tile.level>0 && !this.textures.gpuReady(tileKey(tile))) tile=parentTextureTile(tile)
+    const t=textureCellTransform(source,tile)
+    return Object.assign({},draw,{texture:tile,sourceTexture:source,
+      imageryCellScale:t.scale,imageryCellOffsetX:t.offsetX,
+      imageryCellOffsetY:t.offsetY,imageryClipCell:false})
   }
 
   setPaused(paused) {
@@ -1007,6 +1011,7 @@ class TerraWebGlRenderer {
         this.displaySurface.coverageDraws || [],
         this.displaySurface.renderDraws) : null
     const coarsening = result.quality.coarsening && this.plannedCameraVersion === this.cameraVersion
+    this.presentationResourcesPending = false
     this.textures.sync(this.geometryCoverageDraws.concat(
       this.coverageDraws, this.renderDraws), (retainedDraws || []).concat(
         Array.from(this.presentedTextures.values()).map(texture => ({ texture }))), Boolean(coarsening))
@@ -1681,6 +1686,15 @@ class TerraWebGlRenderer {
     this.wakeResources()
   }
 
+  requestPresentationResources() {
+    // Display ownership must be visible to eviction before yielding. Keep the
+    // previous protection until the work clock reconciles the latest demand;
+    // drawing itself must not rebuild the request tree or start producers.
+    this.textures.protectPresented()
+    this.presentationResourcesPending = true
+    this.requestResources()
+  }
+
   wakeResources(delay = 0) {
     if (!this.destroyed && !this.paused && !this.contextLost) this.requestResourcesCallback(delay)
   }
@@ -1765,28 +1779,46 @@ class TerraWebGlRenderer {
 
   advanceResources() {
     if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return
-    const started=monotonicNow()
-    this.partitionGroups.advanceSelection()
-    const ready=this.prepareResources()
-    this.coverageImages.advance(started+1)
-    this.worldDisplay.advance(started+4)
-    if (!ready) return
-    if(this.asyncGpu&&this.resourcesRequested&&this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()&&
-        this.presentedCameraVersion===this.cameraVersion) {
-      const now=monotonicNow()
-      if(this.resourcePresentationDeadline===undefined)this.resourcePresentationDeadline=started+16
-      if(now>=this.resourcePresentationDeadline) {
-        if(this.resourceDisplayOfferUntil===undefined)this.resourceDisplayOfferUntil=now+32
-        if(now<this.resourceDisplayOfferUntil) {
-          this.requestRenderCallback();this.wakeResources(this.resourceDisplayOfferUntil-now);return
+    // A reconciliation turn owes one ordinary preparation turn even when
+    // another display arrives before the host delivers the next callback.
+    if (this.presentationResourcesPending && !this.presentationPreparationDue) {
+      this.presentationResourcesPending = false
+      this.textures.sync(this.geometryCoverageDraws.concat(this.renderDraws),
+        Array.from(this.presentedTextures.values()).map(texture => ({texture})),
+        Boolean(this.plannedCameraVersion === this.cameraVersion &&
+          this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
+      this.presentationPreparationDue = true
+      this.requestResources()
+      return
+    }
+    this.presentationPreparationDue = false
+    try {
+      const started=monotonicNow()
+      this.partitionGroups.advanceSelection()
+      const ready=this.prepareResources()
+      this.coverageImages.advance(started+1)
+      this.worldDisplay.advance(started+4)
+      if (!ready) return
+      if(this.asyncGpu&&this.resourcesRequested&&this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()&&
+          this.presentedCameraVersion===this.cameraVersion) {
+        const now=monotonicNow()
+        if(this.resourcePresentationDeadline===undefined)this.resourcePresentationDeadline=started+16
+        if(now>=this.resourcePresentationDeadline) {
+          if(this.resourceDisplayOfferUntil===undefined)this.resourceDisplayOfferUntil=now+32
+          if(now<this.resourceDisplayOfferUntil) {
+            this.requestRenderCallback();this.wakeResources(this.resourceDisplayOfferUntil-now);return
+          }
         }
       }
+      if (this.resourcesRequested) this.updateGpuResources()
+      // An admitted producer can be waiting for a CPU/dependency receipt. When
+      // it issued no upload, a ready display need not wait for the merge timer.
+      if(!this.pendingSubmission&&this.renderRequested)this.resourcePresentationDeadline=0
+      if (this.renderRequested) this.requestRenderCallback()
+    } finally {
+      if (this.presentationResourcesPending && !this.destroyed && !this.paused &&
+          !this.contextLost && this.current) this.requestResources()
     }
-    if (this.resourcesRequested) this.updateGpuResources()
-    // An admitted producer can be waiting for a CPU/dependency receipt. When
-    // it issued no upload, a ready display need not wait for the merge timer.
-    if(!this.pendingSubmission&&this.renderRequested)this.resourcePresentationDeadline=0
-    if (this.renderRequested) this.requestRenderCallback()
   }
 
   needsPreparedDisplay() {
@@ -2328,6 +2360,8 @@ class TerraWebGlRenderer {
   }
 
   destroy() {
+    this.presentationResourcesPending = false
+    this.presentationPreparationDue = false
     this.coverageImages.clear()
     this.cameraSubmissionPriority.clear()
     this.cancelResourcesCallback()

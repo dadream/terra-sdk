@@ -1,6 +1,6 @@
 // Used only by the bounded Chromium runner, whose finally owns browser cleanup.
 // CDP dispatch enters the browser input path; the page verifies isTrusted.
-module.exports = async function ({call, evaluate, deadline, now = Date.now,
+module.exports = async function ({call, evaluate, deadline, onReady, now = Date.now,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms))}) {
   let probe
   while (now() < deadline) {
@@ -11,6 +11,7 @@ module.exports = async function ({call, evaluate, deadline, now = Date.now,
     await sleep(50)
   }
   if (!probe || !probe.ready || now() + probe.durationMs + 1000 > deadline) throw Error('Input deadline exhausted')
+  if (onReady) await onReady()
   let pressed = false
   try {
     await call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: probe.x, y: probe.y})

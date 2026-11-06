@@ -325,3 +325,214 @@ in each application. Continuous visual acceptance needs spatially varied imagery
 and independent presentation observations, separately from timed runs.
 These remaining items prevent declaring the full Globe capability workstream
 complete even when engineering/package gates pass.
+
+## Display work and resource reconciliation
+
+The next controlled experiment is recorded under
+`viewer_verify_output/globe_performance_20261106/`. The optional navigation
+collector flag `--cpu-profile` requires `--trusted-input` and captures the main
+thread only during the gesture, after preparation. Its receipt identifies
+profiling explicitly. Use these samples to locate work, not as timing acceptance
+or as a profile of the Worker/native core. The bounded runner still owns browser
+cleanup when profiling or input delivery fails.
+
+The diagnostic run found repeated root-image mappings in display selection and
+frustum-excluded blocks still entering the orientation calculation. Resident
+coverage now searches once for the nearest GPU-ready ancestor and builds only
+that mapping; matrix offsets, UVs, pending-upload exclusion and root recovery are
+unchanged. Live visibility rejects an outside block before its orientation test,
+without accepting any new precision proof or retaining another geometry cache.
+
+Display submission also used to rebuild the image request tree synchronously
+whenever its texture set changed. It now protects the actual submitted textures
+immediately, publishes the protection revision and wakes the existing resource
+queue. That queue reconciles the latest demand and displayed set, coalescing
+intermediate changes. Old protection remains conservative until reconciliation;
+normal candidate publication can absorb the pending update. Pausing and context
+loss preserve the pending work for recovery; a source change or destruction
+retires it. Pending reconciliation excludes ready, settled and quiescent status.
+This moves work between existing clocks, rather than claiming to eliminate the
+request tree or its capacity/ownership constraints.
+
+`presentation_resources_contract` withholds the resource clock while submitting
+real FakeGl draws. It checks that display cannot enter texture scheduling, new
+pins resist eviction, old pins retire on the resource turn, and coalesced work
+uses the latest demand. It also covers pending quality, newer candidate demand,
+pause, context loss, source replacement and teardown. Existing texture-pressure,
+GPU-receipt, WebGL and conservative surface tests remain applicable.
+
+The first candidate (`before` versus `after`, two repetitions per backend,
+without sampling or pipeline tracing) reduces mean draw commitment from
+4.43→2.16ms Worker and4.69→1.92ms Direct. Mean total rendering changes from
+17.33→14.53ms and17.08→14.14ms. Mean per-run input-to-submit P95 changes from
+91.35→83.45ms and101.50→96.60ms; these are averages of two independent
+percentiles, not a pooled percentile or a screen-presentation result.
+
+This candidate is **not an overall performance acceptance**: Worker endpoint
+convergence worsens from8.53/6.88s to10.48/10.42s. Its final image caches grow
+from516/489 to586/576 entries even though both versions end at the same384 image
+targets and383 presented images. The second Worker run produces103 additional
+partitions after motion. The independent reports preserve this cost together
+with unchanged precision, coverage, deadline and cleanup results. Roundtrip
+membership still fails identically in all runs. `worker-cost-review.json`
+separates extra production/retention from native CPU time and camera revisions.
+
+One scheduling concern is that moving reconciliation into preparation consumes
+the same four-millisecond host slice as world-cut work. Comparing an immediate
+reconciliation variant and a separate resource-turn variant is required before
+treating the drawing reduction as a successful scheduling change. Keep these
+experiments separate from engineering gates, and keep their source/asset hashes.
+
+The frozen A–B–B–A experiment retains the pure calculation optimizations in
+both variants: `ablation-cpu-*` restores immediate reconciliation, while
+`ablation-split-*` gives it a separate resource turn. Convergence is5.26/10.54s
+for immediate reconciliation and8.00/8.94s for separate turns. The immediate
+variant also reproduces a2.245s input-stage tail and100 additional uploads, so
+the first comparison does not establish that deferral caused all extra work.
+Two samples cannot separate this variability from a scheduling effect. The
+separate-turn variant averages14.26ms rendering versus16.52ms for immediate
+reconciliation, but remains an experiment: continuously changing presentation
+can keep it synchronizing without allowing ordinary resource work to run.
+
+The current scheduler therefore alternates a reconciliation turn with an owed
+preparation turn. New presentation updates keep their immediate protection but
+cannot displace that owed turn. Ordinary preparation retains its original1/4ms
+coverage/world deadlines; pending synchronization is rescheduled even when
+preparation returns early for GPU completion or display fairness. Lifecycle
+guards stop these wake-ups on pause, loss and destruction. The frozen
+`variants/fair-turn/fairness-report.json` records24 adversarial host turns with
+12 reconciliations and12 world/GPU-poll turns; its split-only negative control
+makes no world or background GPU-poll progress. This proves scheduling fairness,
+not compositor latency or continuous visual quality. Reconciliation itself is
+still synchronous work and is not claimed to have a hard4ms execution bound.
+
+The final frozen `fair-turn` run uses the same eight-second trusted-input route,
+precision, capacities, Wasm and hardware, with two repetitions per backend and
+no tracing or sampling. `fair-turn-independent-summary.json` and
+`fair-turn-independent-acceptance.json` preserve the measurements and failures:
+
+| Measurement | Worker before → fair turns | Direct before → fair turns |
+| --- | --- | --- |
+| Mean input-to-submit |60.50→55.59ms |68.74→66.12ms |
+| Mean per-run input-to-submit P95 |91.35→87.50ms |101.50→96.55ms |
+| Mean render CPU |17.33→14.82ms |17.08→15.00ms |
+| Mean draw commitment |4.43→2.18ms |4.69→2.01ms |
+| Final convergence, both runs |8.53/6.88→8.53/6.51s |7.89/8.95→8.01/9.12s |
+| Peak managed memory, both runs |557.9/516.7→536.9/509.1MB |537.8/504.9→503.9/505.6MB |
+
+Direct initial preparation also grows from18.25/20.10s to21.21/21.79s; this
+unfavorable observation remains part of the result. Two runs and the observed
+A–B–B–A variation cannot establish causality or a general throughput gain.
+Worker final image caches contain533/535 entries versus516/489 before, with
+76/22 additional settlement uploads versus48/28. Work moved off display still
+has production and retention costs.
+
+All four runs meet endpoint precision, coverage and the original30s deadlines,
+and close their browsers, temporary servers and profiles. Strict acceptance
+still fails roundtrip membership equality; each first and last set is identical
+to its corresponding before-change set. The50ms response target, compositor
+presentation and continuous visual quality remain unproven. These results
+support the display-path reduction and bounded background progress, not full
+Globe capability acceptance.
+
+The checked-in `presentation_resource_fairness_contract` uses the real
+`FrameCoordinator` with a virtual host clock. It requires an ordinary preparation
+turn after reconciliation even under continuously changing presentation, verifies
+the original preparation deadlines, and covers GPU/display early returns,
+exceptions and lifecycle cancellation. The companion ownership contract delivers
+display and resource clocks independently; readiness must remain false while
+presentation reconciliation is pending.
+
+### Capacity notification and ordering evidence
+
+The fair-turn full baseline passes, but its release attempt fails the ordered
+2MiB handoff contract. `ordered-fair-host-v1.log` reproduces an idle three-mesh
+display still using the previous two-mesh imagery plan, with a parked input
+capacity wait. `ordered-fair-capture-08.log` preserves a separate Worker failure:
+final four-mesh admission is3054 bytes short after its output envelope and the
+reclaimable command cache are included. Free ledger bytes alone do not fund the
+whole transaction. A retired display-cut allocation can still have legitimate
+layout/readers; the log does not establish a leak. Neither deadline nor budget
+has been relaxed, and neither failure is discarded by successful reruns.
+
+Investigation also finds a deterministic shared-capacity notification gap.
+`TextureStore.refreshProtection()` could remove the last display pin while a
+resident image remains below its local cache limit. The image becomes eligible
+for shared reclamation without a physical refund, but parked producers received
+no ledger notification. The new `texture_protection_availability_contract`
+fails on that exact condition before the fix. Reconciliation now notifies once
+when a previously protected, still-resident entry is actually reclaimable.
+Demand, candidate and reader ownership still prevent notification; unchanged
+protection and already evicted entries do not manufacture eligibility events.
+The contract retries a real refused allocation and requires zero retained bytes
+after teardown. Display, fairness and the full WebGL focused tests also pass.
+
+This independent defect is **not a demonstrated cause of both ordering
+failures**. Five corrected runs with capacity instrumentation and ten with
+additional cut-ownership instrumentation pass, but no three-mesh sample observes
+the new eligibility event. The ordering failures remain unexplained evidence;
+successful repetitions alone cannot certify their repair. Diagnostic preloaders
+and every failed/successful sample are retained under the evidence root, outside
+timed browser comparisons.
+
+The ordering test also had a demonstrable progress-path defect. Mesh admission
+can publish complete coverage without prepaying later current-view imagery
+precision (`mesh_candidate_production` and `MeshOutputPlan.hasResidentCoverage`).
+The latter input has an independent capacity transaction. When it is refused,
+`recoverSharedCapacity()` schedules coarsening through `refresh()`, but the test
+blocked that same entry point until precision completed. The test now lets
+recovery run, retires the interrupted ordering attempt, and can start a fresh
+attempt. Bypassing or yielding never counts as success: the original three-mesh
+precision observation still needs three consecutive samples, within the original
+3s attempt and30s outer deadlines and2MiB budget.
+
+`ordered_handoff_barrier_contract` deterministically rejects the old entry
+barrier and a variant that ignores recovery appearing while waiting. It also
+checks concurrent recovery, a fresh attempt, consecutive precision samples and
+host-task cleanup. `ordered-fair-barrier-v1.log` passes Direct/Worker with real
+recovery bypasses and49/45ms complete three-mesh observations. This repairs the
+test's artificial dependency; it does not claim that the separate3054-byte final
+handoff refusal has been explained or that all low-capacity schedules converge.
+
+### Final resource-notification candidate
+
+`fair-wake` repeats the same unprofiled hardware browser scenario twice per
+backend after the notification fix. Its independent checker still exits1 only
+for the same roundtrip membership differences, with verified input hashes,
+original precision/coverage/deadlines and complete cleanup. The observed
+before→candidate measurements are:
+
+| Measurement | Worker | Direct |
+| --- | --- | --- |
+| Mean input-to-submit |60.50→54.33ms |68.74→66.24ms |
+| Mean per-run input-to-submit P95 |91.35→82.05ms |101.50→95.55ms |
+| Mean render CPU |17.33→13.73ms |17.08→14.96ms |
+| Mean draw commitment |4.43→1.99ms |4.69→2.08ms |
+| Final convergence, both runs |8.53/6.88→8.38/6.44s |7.89/8.95→8.22/7.84s |
+
+The Worker memory peaks are576.48/507.11MB and final image caches549/494;
+the first peak is higher than either before sample. Direct peaks are505.88/510.48MB
+with509/471 cached images. Initial preparation is15.65/16.00s Worker and
+21.22/18.41s Direct. These costs do not improve monotonically, and two samples
+cannot establish a separate performance effect of the notification fix. The
+P95 figures remain means of per-run percentiles and submission measurements,
+not pooled percentiles or screen-presentation acceptance. Full original reports,
+strict failures and three-version comparisons are retained in
+`fair-wake-independent-{summary,acceptance,comparison}.json`.
+
+### Engineering verification of this milestone
+
+The final candidate passes the complete `scripts/verify_baseline.sh` and
+`scripts/verify_sdk_release.sh` gates. The release reuses the baseline's CMake
+build with `SDK_RELEASE_SKIP_BUILD=1`; both aggregate logs contain zero
+`warning:` matches. The Web release report passes400 checks with9 captures;
+native/Wasm contracts, desktop viewer/nav3d checks, SDK packaging and product
+site packaging also pass. Logs are `baseline-gate-fair-wake.log` and
+`release-gate-fair-wake.log`, with the Web report under `web-sdk-fair-wake/`.
+The gate process exits0 and closes its owned display and browser resources.
+
+This engineering result does not supersede the retained pressure failures or
+the failed strict roundtrip acceptance. Local delivery evidence belongs in
+`delivery-receipt.json` and `cleanup-control-plane.json` under the same evidence
+root; capability acceptance still requires the outstanding identity, response
+and continuous visual work above.

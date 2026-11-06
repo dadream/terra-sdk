@@ -101,7 +101,9 @@ module.exports = async function (Renderer = TerraWebGlRenderer) {
         r.worldDisplay.prepared(r.renderDraws)===record||r.displaySurface.current!==r.current);++n)await turn()
     const changed=r.worldDisplay.prepared(r.renderDraws)
     assert(changed&&changed!==record&&r.displaySurface.current===r.current,'Different terrain source reused an old world cut')
-    await turn()
+    // The handoff may first reconcile presentation ownership. Collection
+    // must receive the next ordinary resource turn, without another display.
+    for(let n=0;n<2&&!record.closed;++n){r.advanceResources();await Promise.resolve()}
     assert(record.closed,'Retired terrain source retained a world record')
     assert(changed.rows.some(row=>row.resourceId===3)&&!changed.rows.some(row=>row.resourceId===2))
   } finally {r.destroy();await new Promise(resolve=>setTimeout(resolve,0))}

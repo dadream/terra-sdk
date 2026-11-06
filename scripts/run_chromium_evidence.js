@@ -294,11 +294,26 @@ async function main() {
       await expressionValue(connection, fs.readFileSync(options['driver-file'], 'utf8'), 'driver injection')
     }
     if (options['input-driver']) {
-      await require(require('path').resolve(options['input-driver']))({
-        call: (method, params) => connection.call(method, params),
-        evaluate: expression => expressionValue(connection, expression, 'trusted input driver'),
-        deadline
-      })
+      let profiling = false
+      try {
+        await require(require('path').resolve(options['input-driver']))({
+          call: (method, params) => connection.call(method, params),
+          evaluate: expression => expressionValue(connection, expression, 'trusted input driver'),
+          deadline,
+          onReady: options['cpu-profile-output'] ? async () => {
+            await connection.call('Profiler.enable')
+            await connection.call('Profiler.setSamplingInterval', {interval:1000})
+            await connection.call('Profiler.start')
+            profiling = true
+          } : undefined
+        })
+      } finally {
+        if (profiling) {
+          const result = await connection.call('Profiler.stop')
+          fs.writeFileSync(options['cpu-profile-output'], JSON.stringify(result.profile))
+          await connection.call('Profiler.disable')
+        }
+      }
     }
     let status = '', lastProgressAt = 0
     while (Date.now() < deadline) {

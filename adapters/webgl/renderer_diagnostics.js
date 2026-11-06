@@ -27,7 +27,8 @@ function rendererStats(renderer, exactTimings) {
   const visibilityProofsPending = renderer.visibility && renderer.visibility.proofs ? renderer.visibility.proofs.pending.size : 0
   const measurementPending = renderer.mode === 'texture' && !renderer.terrainBoundImagery &&
     !renderer.interactionActive && qualityStats.refinableMeasurementCount > 0
-  const resourceStable = !renderer.presentation.active && textureStats.targetMissing === 0 &&
+  const presentationResourcesPending = Boolean(renderer.presentationResourcesPending)
+  const resourceStable = !presentationResourcesPending && !renderer.presentation.active && textureStats.targetMissing === 0 &&
     textureStats.stagedTiles === 0 && textureStats.frontierTiles === 0 &&
     geometryWorkComplete && qualityStats.planningComplete !== false && !visibilityProofsPending && !measurementPending
   const requestIdle = textureStats.active === 0 && textureStats.queued === 0
@@ -35,7 +36,7 @@ function rendererStats(renderer, exactTimings) {
     renderer.plannedCameraVersion === renderer.cameraVersion
   const targetMet = cameraCurrent && hasResolvedError && Number.isFinite(resolvedError) &&
     resolvedError <= qualityStats.targetPixelError * 1.001
-  const ready = renderer.currentSelectionReady() && !renderer.interactionActive && !renderer.presentation.active && !visibilityProofsPending && !measurementPending && qualityStats.planningComplete !== false &&
+  const ready = !presentationResourcesPending && renderer.currentSelectionReady() && !renderer.interactionActive && !renderer.presentation.active && !visibilityProofsPending && !measurementPending && qualityStats.planningComplete !== false &&
     covered &&
     geometryTargetComplete &&
     renderer.currentTargetGeometryReady() &&
@@ -88,6 +89,7 @@ function rendererStats(renderer, exactTimings) {
     covered,
     visibilityProofsPending,
     measurementPending,
+    presentationResourcesPending,
     resourceStable,
     requestIdle,
     quiescent: resourceStable && requestIdle && cameraCurrent && !renderer.interactionActive,

@@ -33,6 +33,7 @@ def main(scene="static_view"):
     if navigation:
         parser.add_argument("--case", choices=("oblique", "zoom", "oblique-reverse"), default="oblique", dest="navigation_case")
         parser.add_argument("--trusted-input", action="store_true", help="Drive the reverse case through browser input")
+        parser.add_argument("--cpu-profile", action="store_true", help="Profile the main thread during trusted input; diagnostic run, not timing evidence")
         parser.add_argument("--capture-terrain", help="Explicit bounded terrain acquisition; never an offline acceptance run")
         parser.add_argument("--live-imagery", action="store_true", help="Real Tianditu images through the fixed49 proxy; timing is not offline")
         parser.add_argument("--visual", action="store_true", help="Bounded submitted-canvas captures; do not use for timing comparison")
@@ -53,6 +54,8 @@ def main(scene="static_view"):
     if navigation:
         if args.trusted_input and args.navigation_case != "oblique-reverse":
             raise ValueError("Trusted input requires the frozen reverse case")
+        if args.cpu_profile and not args.trusted_input:
+            raise ValueError("CPU profiling requires trusted input")
         options["trustedInput"] = args.trusted_input
         options["navigationCase"] = args.navigation_case
         options["liveImagery"] = args.live_imagery
@@ -71,6 +74,7 @@ def main(scene="static_view"):
     subprocess.run(["node", str(root / "tests/benchmarks" / scene / "prepare.js"), json.dumps(options)], check=True)
     inputs = json.loads((output / "inputs.json").read_text())
     receipt = {"schema": "terra.navigation-collection.v1" if navigation else "terra.static-view-collection.v1",
+               "cpuProfile": bool(getattr(args, "cpu_profile", False)),
                "offline": not (options.get("terrainUpstream") or options.get("liveImagery")), "collected": False, "port": args.port,
                "collectorSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                "sdkProductAccepted": False, "runs": []}
@@ -127,6 +131,8 @@ def main(scene="static_view"):
                 with (folder / "runner.log").open("w") as log:
                     input_driver = ["--input-driver", str(root / "tests/web_sdk/globe_input_cdp.js")] \
                         if options.get("trustedInput") else []
+                    if navigation and args.cpu_profile:
+                        input_driver += ["--cpu-profile-output", str(folder / "motion.cpuprofile")]
                     client = subprocess.Popen(["node", str(root / "scripts/run_chromium_evidence.js"),
                         "--browser", str(args.browser.absolute()), "--profile", str(folder / "profile"),
                         "--url", "http://127.0.0.1:%d/?backend=%s" % (args.port, backend),

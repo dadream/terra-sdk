@@ -755,6 +755,10 @@ async function testCoarseGeometryAdmission(workLimited = false) {
     renderer.renderRequested = false
     renderer.advanceResources()
     assert.strictEqual(renderer.displaySurface, coveredSurface, 'Background work published ahead of the display clock')
+    // Coarse submission can owe a reconciliation turn before ordinary
+    // promotion. Deliver that one bounded continuation without drawing.
+    if (renderer.presentationPreparationDue) renderer.advanceResources()
+    assert.strictEqual(renderer.displaySurface, coveredSurface, 'Preparation continuation published ahead of display')
     assert(renderer.renderRequested && displayRequests > 0,
       'The last upload did not wake the same-frame coverage-to-target publication')
     renderer.render(false)
@@ -2656,6 +2660,9 @@ async function main() {
   await testPartitionPreparationWithoutRedraw()
   await testPartitionPreparationDuringGpuWait()
   await require('./background_resource_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
+  await require('./presentation_resources_contract')({Renderer: RawRenderer, FakeGl, FakeCanvas, frame})
+  await require('./texture_protection_availability_contract')(RawRenderer)
+  require('./presentation_resource_fairness_contract')(RawRenderer)
   await require('./camera_submission_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await require('./display_receipt_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await require('./partition_upload_publication_contract')({Renderer: RawRenderer,
@@ -3116,6 +3123,7 @@ async function main() {
   assert.strictEqual(capacityStats.quality.limitedByLevel, true)
   await loadAllImages(capacityCanvas)
   capacityRenderer.render()
+  capacityRenderer.advanceResources()
   const loadedCapacityStats = capacityRenderer.stats()
   assert.strictEqual(loadedCapacityStats.textures.targetMissing, 0)
   assert(loadedCapacityStats.textures.entries <=
@@ -3769,6 +3777,7 @@ async function main() {
   await settle()
   await settle()
   renderer.render()
+  renderer.advanceResources()
   assert.strictEqual(renderer.stats().textures.fallbackRatio, 0)
   assert.strictEqual(renderer.stats().quality.targetMet, true)
   assert.strictEqual(renderer.stats().quality.state, 'ready')

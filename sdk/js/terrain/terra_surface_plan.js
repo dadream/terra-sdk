@@ -51,9 +51,9 @@ function previewSurface(surface,origin,context) {
   origin=origin || [0,0,0]
   const regions=[]
   for(const block of surface.blocks) {
+    if(outsideFrustumBox(block.minimum,block.maximum,origin,context.planes)) continue
     if(blockFacing(block,origin,context)>0) continue
-    const outside=outsideFrustumBox(block.minimum,block.maximum,origin,context.planes)
-    if(!outside) regions.push({uv:block.uv,pixelsPerUv:Infinity})
+    regions.push({uv:block.uv,pixelsPerUv:Infinity})
   }
   return {pixelsPerUv:regions.length?Infinity:0,visible:regions.length>0,centerDistance:0,regions}
 }
