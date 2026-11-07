@@ -5,6 +5,7 @@ const { browserRequest } = require('./browser_request')
 const { createTextureStore } = require('./texture_store')
 const {createTerrainVisibility} = require('../webgl/terrain_visibility')
 const {createTaskTurn, setTask, clearTask} = require('./task_turn')
+const {createFrameScheduler} = require('./frame_scheduler')
 const {bindInteraction} = require('./interaction')
 
 // Platform creation belongs to the entry. The shared runtime owns scheduling
@@ -19,6 +20,7 @@ class TerraViewer extends api.TerraViewer {
       createTaskTurn,
       setTask,
       clearTask,
+      createFrameScheduler,
       createRuntime(value) {
         const Runtime = value.mode === 'globe' ? TerraGlobeRuntime : TerraPlanarRuntime
         return Runtime.create(value)

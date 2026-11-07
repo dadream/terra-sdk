@@ -240,6 +240,11 @@ class TerraGlobeRuntime {
     this.options = options || {}
     this.canvas = this.options.canvas
     invariant(this.canvas, 'A Mini Program canvas is required')
+    const createFrames=this.options.createFrameScheduler
+    invariant(createFrames===undefined||typeof createFrames==='function','Frame scheduler factory is invalid')
+    const frames=createFrames&&createFrames(this.canvas)
+    invariant(!createFrames||frames&&typeof frames.requestFrame==='function'&&
+      typeof frames.cancelFrame==='function','Frame scheduler requires request and cancellation callbacks')
     this.fovRadians = this.options.verticalFovRadians || DEFAULT_FOV_RADIANS
     this.terrainPixelError = this.options.terrainPixelError === undefined
       ? 1.25 : finiteNumber(this.options.terrainPixelError,
@@ -373,12 +378,14 @@ class TerraGlobeRuntime {
       cameraPreview: new TimingSeries()
     }
     this.frameClock = new FrameCoordinator({
+      displayClock: frames ? frames.kind==='browser-animation-frame'?'browser-animation-frame':'custom' :
+        this.canvas.requestAnimationFrame?'canvas-animation-frame':'timer-fallback',
       setTask: this.options.setTask,
       clearTask: this.options.clearTask,
-      requestFrame: callback => this.canvas.requestAnimationFrame
+      requestFrame: callback => frames ? frames.requestFrame(callback) : this.canvas.requestAnimationFrame
         ? this.canvas.requestAnimationFrame(callback)
         : setTimeout(() => callback(monotonicNow()), 16),
-      cancelFrame: handle => this.canvas.cancelAnimationFrame
+      cancelFrame: handle => frames ? frames.cancelFrame(handle) : this.canvas.cancelAnimationFrame
         ? this.canvas.cancelAnimationFrame(handle) : clearTimeout(handle),
       render: () => {
         if (!this.renderer || this.destroyed || this.paused) return false

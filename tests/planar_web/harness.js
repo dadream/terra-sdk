@@ -79,8 +79,6 @@
   }
 
   function installBrowserCanvasAdapter() {
-    canvas.requestAnimationFrame = (callback) =>
-      window.requestAnimationFrame(callback)
     canvas.createImage = () => new Image()
   }
 

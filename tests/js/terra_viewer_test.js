@@ -415,6 +415,7 @@ async function testResidentQueries() {
 
 async function main() {
   await require('./browser_request_contract')()
+  await require('./browser_frame_scheduler_contract')(viewerModule,FakePlanarRuntime)
   // The same facade can be installed in both hosts. Only the browser entry
   // supplies the Worker constructor; custom runtime factories see that policy.
   const mini = require('../../adapters/miniprogram/terra_viewer')

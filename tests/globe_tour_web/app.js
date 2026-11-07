@@ -74,8 +74,6 @@
   }
 
   function installCanvasAdapter() {
-    canvas.requestAnimationFrame = (callback) =>
-      window.requestAnimationFrame(callback)
     canvas.createImage = () => {
       const image = new Image()
       image.decoding = 'async'

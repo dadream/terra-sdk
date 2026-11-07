@@ -153,7 +153,6 @@
   function installBrowserCanvasAdapter() {
     const sourceProperty = Object.getOwnPropertyDescriptor(
       HTMLImageElement.prototype, 'src')
-    canvas.requestAnimationFrame = (callback) => window.requestAnimationFrame(callback)
     canvas.createImage = () => {
       const image = new Image()
       let requestedUrl = ''

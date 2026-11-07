@@ -363,6 +363,8 @@ export interface TimingStatistics {
 }
 
 export interface FrameStatistics {
+  /** Display callback host; this does not identify compositor presentation. */
+  displayClock: 'browser-animation-frame' | 'canvas-animation-frame' | 'timer-fallback' | 'custom'
   pendingAnimations: number
   pendingInputs: number
   pendingWork: number

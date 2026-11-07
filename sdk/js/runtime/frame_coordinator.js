@@ -202,7 +202,8 @@ class FrameCoordinator {
   }
 
   snapshot(exact = false) {
-    const result = { pendingAnimations: this.actors.animation.size, pendingInputs: this.actors.input.size,
+    const result = { displayClock: this.options.displayClock || 'custom',
+      pendingAnimations: this.actors.animation.size, pendingInputs: this.actors.input.size,
       pendingWork: this.work.size, pendingRender: this.pendingRender }
     const now = this.now()
     for (const [name, series] of Object.entries(this.metrics)) result[name] = series.snapshot(now, exact)

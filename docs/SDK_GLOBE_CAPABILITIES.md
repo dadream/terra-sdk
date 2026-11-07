@@ -15,6 +15,7 @@ Google Earth equivalence or completed performance acceptance.
 | Production | `adapters/wasm`, `sdk/js/resources`, `sdk/js/terrain` | Direct/Worker equivalence, funded production, reuse and ownership transfer |
 | Display | `adapters/webgl` | Geometry/image/UV readiness, coherent display, GPU submission and retirement |
 | Browser input | `adapters/browser/interaction.js` | DOM coordinates, wheel units, pointer capture, listener lifecycle |
+| Browser display clock | `adapters/browser/frame_scheduler.js` | Owning Window's native frame request/cancellation pair; no canvas patch |
 | Public status | `sdk/js/runtime/scene_state.js`, `sdk/js/api/terra_viewer.js` | Read-only quality, waiting reasons and camera state |
 | Test orchestration | `tests/benchmarks/navigation` | Fixed trajectories, conditioning, observations and independent acceptance |
 | Web application | `apps/site/demo` | Controls, localization, scenario selection and report download |
@@ -71,6 +72,13 @@ is not GPU execution, a submission is not compositor presentation, and overlappi
 stage sums are not an exclusive critical path. Missing input samples mean
 unmeasured, not zero latency.
 
+`frameCoordinator.displayClock` identifies `browser-animation-frame`,
+`canvas-animation-frame`, `timer-fallback` or an explicit `custom` platform
+scheduler. This records the display host, not compositor completion. The browser
+entry supplies the owning Window's native request/cancellation pair for a
+standard HTML canvas. Mini Program canvas callbacks and the low-level timer
+fallback retain their platform roles; neither requires DOM globals.
+
 ## Reproducible scenarios
 
 Existing oblique and zoom cases retain their precision, capacities and deadlines.
@@ -118,6 +126,14 @@ texture seams, continuous visual quality, real network performance, compositor
 latency or device support. A spatially varied imagery replay and independent
 continuous pixel oracle remain required. Live captures and screenshot readbacks
 must not be included in controlled timing comparisons.
+
+Clock correction on2026-11-08: older unpatched controlled navigation/static/joint
+fixtures used the low-level16ms timer fallback because HTML canvas has no frame
+methods. The manual application and the Web release harness supplied their own
+native-frame patches. Historical timing tables therefore describe the fallback
+SDK-entry path, not the manual application's native display clock. Those
+captures remain valid for their recorded functional/ownership checks and
+within-path comparisons; do not relabel them as native-browser product timing.
 
 ## Initial findings and acceptance
 
@@ -1190,3 +1206,89 @@ RGBA checks. All eight endpoint images have the same decoded hash,
 `functional-isolation-repaired.json`. This is a passing instrumented isolation
 case. It does not prove the earlier single-pixel cause resolved, ordinary
 streaming return equality, continuous visual quality or50ms visible response.
+
+## Browser display-clock ownership
+
+Evidence root: `viewer_verify_output/globe_dispatch_20261108/`, starting from
+`fadf728`. Fresh Worker/Direct CPU diagnostics reproduce input-to-apply P95 of
+68.2/74.1ms. The bounded dispatch observer then separates browser receipt,
+SDK application and command submission: received input waits 26.7/32.8ms on
+average before application, with only 5.6/7.2ms of observed synchronous background
+work inside that wait. The observer does not cover every asynchronous
+continuation and is excluded from performance acceptance.
+
+The apparent RAF callback timestamps in the first trace are actually timestamps
+made by the runtime's 16ms fallback timer. Standard HTML canvas has no frame
+methods; the browser entry previously did not supply a host scheduler. The
+manual application and release fixtures patched their canvases, while the
+controlled benchmark did not. `frame-source-proof.json` executes both archived
+and current browser creation policies through the real runtime constructor:
+the old policy requests one 16ms timer and no native frame; the new policy
+requests/cancels one native frame and leaves no handles. The original trace is
+retained; `dispatch-before-summary-v2.json` reclassifies its callback source.
+
+The browser adapter now binds request/cancellation from the canvas's owning
+Window. The shared runtime accepts that matched platform pair and keeps the
+portable coordinator independent of DOM APIs. Standard canvas objects are not
+modified. Application and Browser test-page frame patches are removed; their
+image adapters retain their separate responsibilities. Explicit platform
+schedulers must supply both callbacks. Mini Program keeps its existing canvas
+clock and the direct runtime retains its timer fallback. Diagnostic snapshots
+identify the chosen host.
+
+`browser_frame_scheduler_contract` fails on the former entry and passes on the
+repair. It exercises actual entry-policy propagation, owning-realm binding,
+zero-valued handles, background progress with display withheld, pause/resume,
+late cancelled callbacks, destruction, malformed hosts/pairs and explicit custom
+ownership. Pinned Node12 viewer/runtime/coordinator and package-isolation checks
+pass. The first host package-structure invocation hit sandbox `spawnSync EPERM`;
+its log is preserved, and the fixed-image check passes without a code workaround.
+
+The repaired diagnostic reduces received-to-applied queue means to 2.2/3.2ms.
+This supports the host-clock diagnosis, not a product latency claim. The fresh
+unprofiled comparison then collects three cold runs per backend/version:
+
+| Observation | Worker before→after | Direct before→after |
+| --- | ---: | ---: |
+| Mean input-to-apply | 43.12→17.40ms | 50.75→19.53ms |
+| Mean per-run input-to-apply P95 | 65.27→32.33ms | 73.70→33.37ms |
+| Mean input-to-submit | 57.29→28.89ms | 63.57→30.21ms |
+| Mean per-run input-to-submit P95 | 86.93→47.43ms | 93.80→48.00ms |
+| Initial preparation | 15.16→19.18s | 20.04→22.93s |
+| Final convergence | 7.47→8.92s | 7.00→9.53s |
+
+These are means of run summaries/percentiles, not pooled or visible-response
+percentiles. All 12 runs meet the original precision, capacity and 30s deadlines
+with clean teardown, identical initial memberships across versions and identical
+returned memberships across versions. Initial and returned memberships still
+differ under progressive metadata, so the independent strict check fails all 12
+only for `Roundtrip changed converged sets`. Only the staged SDK host bundle and
+declared snapshot/output paths differ; Wasm, Worker bundle, data and collector
+remain equal. `navigation-comparison.json` and `navigation-acceptance.json`
+retain the complete observations and scope.
+
+Default SDK consumers gain native frame delivery, while initial preparation and
+final convergence worsen in this comparison. The existing manual application
+already supplied native callbacks, so these figures do not demonstrate a
+corresponding manual-product speedup. Submission P95 below 50ms does not certify
+the 50ms visible-response target. Native browser performance now has a declared
+baseline; continuous presentation, source-varying imagery, normal return-set
+equality and historical failure causes remain open.
+
+Four fresh fixed-LOD-metadata replay runs (two per backend) pass independent
+source, Native-target and endpoint-pixel checks using the new host clock. All
+return to the 1371-surface Native visible target; every endpoint has decoded
+RGBA SHA-256 `1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+The private replay build remains counterfactual evidence, excluded from product
+timings and deployment. It does not explain the earlier isolated pixel variation.
+
+Fresh `verify_baseline.sh` and `verify_sdk_release.sh` pass with zero compiler
+warnings, 402 Web checks and nine captures. The public `FrameStatistics`
+declaration includes the host-clock enum; that declaration was added before the
+release/package phase, with the original gate snapshot and amendment retained.
+Planar and globe-tour page bundles also build. Production Wasm remains 500653
+bytes with SHA-256 `5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`;
+the C++ core, ABI and Worker protocol do not change. Gate cleanup closes all six
+owned collector groups and the browser/display runtime while preserving the
+existing manual service. Evidence and original failed checks remain under the
+declared evidence root.

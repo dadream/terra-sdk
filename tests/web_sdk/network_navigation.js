@@ -38,7 +38,6 @@ async function verify({sdk, wasm, manifest, catalogue, payload, reverseConfigura
       {latencyMs:0,chunkBytes:65536,chunkDelayMs:0,failures:'none',teardownProbeLatencyMs:200}, scenarios: [],
     runtimeFailures:{count:0,first:[]}}
   const canvas = document.createElement('canvas'); canvas.width=640;canvas.height=360
-  canvas.requestAnimationFrame = callback => requestAnimationFrame(callback)
   // Generate once, before the measured trajectory. Actual PNG bytes then pass
   // through Response.body and createImageBitmap; no Image.src replacement.
   const tile = document.createElement('canvas');tile.width=256;tile.height=256
