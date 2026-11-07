@@ -1621,6 +1621,13 @@ class TerraGlobeRuntime {
       this.imageryRefreshing = false
       this.imageryRefreshRequest = null
       if (this.imageryRefreshPending && !this.destroyed && !this.paused) this.refreshImagery()
+      // Final producer cleanup can return an older owner's credit before its
+      // rejection reaches us. Its notification has already run without this
+      // wait. Consume that real receipt once; self-refunds retain the current
+      // revision and stay parked instead of polling the same unfunded input.
+      if (this.imageryCapacityWait &&
+          this.imageryCapacityWait.availability !== this.resourceLedger.availabilityRevision)
+        this.scheduleImageryContinuation()
     }
   }
 

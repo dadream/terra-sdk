@@ -2405,6 +2405,7 @@ async function main() {
   testPlatformBackgroundDispatch()
   await require('./capacity_refusal_contract')()
   await require('./imagery_capacity_receipt_contract')()
+  await require('./imagery_capacity_wake_contract')({createRuntime,FakeAbi,settle})
   await require('./capacity_wake_contract')({createRuntime,FakeAbi,settle})
   await verifyLocalImageryGrants()
   await require('./imagery_terrain_resume_contract')({createRuntime,FakeAbi,settle})
