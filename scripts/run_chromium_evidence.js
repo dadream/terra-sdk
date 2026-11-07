@@ -233,6 +233,13 @@ async function main() {
   const browser = required(options, 'browser')
   const profile = required(options, 'profile')
   const targetUrl = required(options, 'url')
+  const localFixture = options['local-fixture'] === '1'
+  if (localFixture) {
+    const target = new URL(targetUrl)
+    if (!['http:', 'https:'].includes(target.protocol) ||
+        !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))
+      throw new Error('Local fixture requires a loopback HTTP URL')
+  }
   const domOutput = required(options, 'dom-output')
   const logOutput = required(options, 'log-output')
   const timeoutMilliseconds = Number(options.timeout || 120) * 1000
@@ -255,6 +262,7 @@ async function main() {
     '--disable-extensions',
     '--disable-background-networking',
     '--disable-component-update',
+    ...(localFixture ? ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]'] : []),
     '--enable-webgl',
     '--enable-unsafe-swiftshader',
     '--ignore-gpu-blocklist',

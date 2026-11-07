@@ -884,3 +884,90 @@ coverage pixel contract. Verified Wasm remains500653 bytes with SHA-256
 bounded UI/visual observations and complete process/socket cleanup are recorded
 under this iteration's `delivery-receipt.json`; engineering delivery does not
 waive the outstanding response, consistency or visual acceptance requirements.
+
+### Image binding reuse on the display clock
+
+The next iteration isolates redundant image binding work in the WebGL command
+planner. `TextureStore.get()` already returns a binding relative to its requested
+cell. Previously the display discarded that mapping, rebound the resolved tile,
+then rebound both presentation endpoints even when all three tiles were equal.
+A stable source cell therefore performed four asset-cache lookups and LRU
+updates in one synchronous command. This work runs alongside live-camera
+visibility and world-cut selection on the input-to-submit path.
+
+The planner now keeps that binding when the requested and drawn cells have the
+same level, matrix, row and column. Borrowing an ancestor lookup for a different
+cell still rebases its UVs. A settled presentation reuses the binding only when
+its resolved tile equals the submitted endpoint. Distinct fade endpoints retain
+their ordered lookups and both ownership pins, including a zero-weight endpoint.
+Reuse ends with the command: the next command/frame resolves physical residency
+again. This adds no retained index or image cache and changes no request policy,
+precision threshold, resource allowance, source format or public API.
+
+The draw-planner contract checks source/ancestor UV transforms, equal-coordinate
+descriptor copies, handoffs, fade startup and reversal, publication readiness,
+LRU order, endpoint pins, same-ID physical image replacement, immediate eviction,
+pending GPU images and missing-image fallback. Both successful and failed
+fixtures destroy the renderer and require zero retained managed bytes. The
+existing browser resident-coverage contract independently checks actual quadrant
+pixels for a borrowed ancestor. Evidence for this iteration is under
+`viewer_verify_output/globe_display_20261107/`; its controlled route observations
+remain separate from continuous visual and visible-response acceptance.
+
+The initial final-candidate collection completes four runs, then its third
+Worker preparation exceeds the original30s deadline. Its retained DOM narrows
+the state: terrain precision is met, imagery target coverage is0.4323 with7
+active/209 queued image requests, and no missing-image samples or runtime errors
+are reported. Runtime credit returns to zero and browser/server/profile cleanup
+completes. This batch remains failed; subsequent collection does not waive it.
+
+Independent bounded pipeline/NetLog diagnostics establish another source of
+variance in the fixture: an image request spends5400ms in
+`HTTP_CACHE_OPEN_OR_CREATE_ENTRY` before a roughly1ms local HTTP transaction.
+CDP's cache-disabled setting still allows an entry creation to take3406ms.
+These observations do not establish the original timeout's cause, because that
+attempt did not record NetLog. TCP connection setup is short in the recorded
+local requests, so no fixture HTTP server change is made.
+
+The offline fixture now installs native-fetch `cache: 'no-store'` in its HTML
+before loading SDK modules. Its transport, including the entry document, is
+archived and hashed with the other inputs. The wrapper preserves Request
+objects, headers, abort signals, caller options and returned promises. SDK image
+source caching, admission and ownership still use their original bounds. A
+loopback-only runner mode blocks external domain resolution; live acquisitions
+and product checks keep their existing paths. The final network diagnostic
+requires every image request's `DISABLE_CACHE` flag, zero image cache entry
+operations and zero external TCP attempts. This does not require Network event
+delivery or change the SDK's display/work clocks. The collector records its
+policy and browser-runner hash. Comparisons restart with both archived and
+candidate SDKs under this same declared policy; earlier/default-cache and
+instrumented prototype observations are retained separately.
+
+The no-store comparison collects all six cold runs per version with the same
+collector/runner, data, Wasm, capacity,8s trusted-input route,1.25px target and
+30s endpoint deadlines. It does not pool earlier observations. All12 collected
+runs converge within those deadlines, have no blank/missing samples and return
+managed credit to zero. The strict checker still rejects every run for
+`Roundtrip changed converged sets`; progressive native input is not a frozen Web
+replay. Means below average three run summaries per backend. P95 is the mean of
+run percentiles, not a pooled percentile or screen latency.
+
+| No-store comparison, old→candidate | Worker | Direct |
+| --- | ---: | ---: |
+| Mean render CPU |13.93→13.17ms |13.42→12.13ms |
+| Mean draw-plan CPU |10.48→9.73ms |10.15→9.00ms |
+| Mean input-to-submit |57.67→59.02ms |64.56→64.00ms |
+| Mean per-run input-to-submit P95 |88.70→85.97ms |97.97→92.17ms |
+| Initial preparation |15.85→15.74s |19.39→18.93s |
+| Final convergence |6.86→7.34s |6.99→6.90s |
+
+This establishes a bounded reduction in repeated binding work and observes
+lower render CPU; it does not establish an overall interaction-response gain.
+The separate sampled Worker diagnostic has160→152 render frames. Within the
+display stack, binding CPU is127.20→19.20ms and cache-get CPU226.97→132.40ms.
+World-cut read remains approximately5.17ms per sampled frame in both versions,
+so it is still a substantial display cost. Profiling changes scheduling and is
+not timing acceptance. The50ms visible-response target, original preparation
+failure causes, continuous visual/gray-region acceptance and strict return-set
+consistency remain open. Complete engineering gates and local deployment are
+recorded separately in this iteration's `delivery-receipt.json`.

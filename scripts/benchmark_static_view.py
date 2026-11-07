@@ -66,6 +66,8 @@ def main(scene="static_view"):
         options["sdkSnapshot"] = str(args.sdk_snapshot.absolute())
     if args.decode_tasks is not None:
         options["decodeTasks"] = args.decode_tasks
+    options["localFixture"] = not (options.get("terrainUpstream") or options.get("liveImagery"))
+    options["localFixturePolicy"] = "main-fetch-no-store-v1" if options["localFixture"] else None
     for key, value in (("maximumResourceBytes", args.managed_bytes),
                        ("maximumTerrainMeshBytes", args.terrain_mesh_bytes),
                        ("maximumPartitionBytes", args.partition_bytes)):
@@ -76,6 +78,9 @@ def main(scene="static_view"):
     receipt = {"schema": "terra.navigation-collection.v1" if navigation else "terra.static-view-collection.v1",
                "cpuProfile": bool(getattr(args, "cpu_profile", False)),
                "offline": not (options.get("terrainUpstream") or options.get("liveImagery")), "collected": False, "port": args.port,
+               "localFixture": options["localFixture"],
+               "localFixturePolicy": options["localFixturePolicy"],
+               "browserRunnerSha256": hashlib.sha256((root / "scripts/run_chromium_evidence.js").read_bytes()).hexdigest(),
                "collectorSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                "sdkProductAccepted": False, "runs": []}
     server = client = None
@@ -138,7 +143,8 @@ def main(scene="static_view"):
                         "--url", "http://127.0.0.1:%d/?backend=%s" % (args.port, backend),
                         "--dom-output", str(folder / "dom.html"), "--log-output", str(folder / "browser.log"),
                         "--progress-output", str(folder / "progress.json"), "--progress-element", "report",
-                        "--timeout", str(timeout), "--width", "1360", "--height", "1000"] + input_driver,
+                        "--timeout", str(timeout), "--width", "1360", "--height", "1000"] +
+                        (["--local-fixture", "1"] if options["localFixture"] else []) + input_driver,
                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                     code = client.wait(timeout=timeout + 30)
                 match = re.search(r'<pre id="report"[^>]*>(.*?)</pre>', (folder / "dom.html").read_text(), re.S)

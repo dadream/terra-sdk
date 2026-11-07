@@ -2644,6 +2644,7 @@ async function main() {
   await require('./partition_pipeline_contract')({Renderer, FakeGl, FakeCanvas})
   await require('./surface_publication_contract')({Renderer:RawRenderer, AsyncGl, FakeCanvas, frame, draw, publishFrame})
   require('./surface_commands_contract')()
+  require('./surface_binding_contract')(RawRenderer)
   await require('./terrain_publication_cadence_contract')({Renderer:RawRenderer,AsyncGl,FakeCanvas,frame,settle})
   require('./visibility_submission_contract')({Renderer: rendererModule.TerraWebGlRenderer,
     AsyncGl, FakeCanvas, publishFrame, frame, draw})

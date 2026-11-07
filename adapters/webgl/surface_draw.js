@@ -5,6 +5,8 @@ const {textureTileContains} = require('../../sdk/js/imagery/terra_texture_tiles'
 const DRAW_FLAG_COVERAGE = 1
 const coverage=d=>Boolean(d.flags&DRAW_FLAG_COVERAGE)||d.imagerySourceCoverage
 const {selectDepthPrograms} = require('./surface_programs')
+const sameTile=(a,b)=>a===b||Boolean(a&&b&&a.level===b.level&&a.matrix===b.matrix&&
+  a.row===b.row&&a.column===b.column)
 
 function drawSurface(renderer, force = true) {
   const planStarted = monotonicNow()
@@ -82,10 +84,16 @@ function drawSurface(renderer, force = true) {
     const part = renderer.mode === 'texture' && draw.imageryClipCell && (!draw.imageryDirectClip || draw.imageryIndexCell)
       ? renderer.partitionForDraw(geometry, draw) : null
     if (part && part.vertexCount === 0 && part.indexCount === 0) continue
-    const candidate = draw.imageryHandover && textures.binding(draw.texture, draw.imageryTarget) ||
-      textures.get(draw.imageryTarget &&
-      textureTileContains(draw.imageryTarget, draw.texture) ? draw.imageryTarget : draw.texture, false)
-    let binding = candidate.resolvedTile ? textures.binding(draw.texture, candidate.resolvedTile) : candidate
+    let binding = draw.imageryHandover && textures.binding(draw.texture, draw.imageryTarget)
+    if (!binding) {
+      const cell = draw.imageryTarget && textureTileContains(draw.imageryTarget, draw.texture)
+        ? draw.imageryTarget : draw.texture
+      binding = textures.get(cell, false)
+      // get() already maps from its requested cell. Rebase only when a world
+      // row borrows an ancestor's lookup for a different texture footprint.
+      if (binding.resolvedTile && !sameTile(cell, draw.texture))
+        binding = textures.binding(draw.texture, binding.resolvedTile)
+    }
     let oldBinding = binding, alpha = 1
     if (binding.resolvedTile && !(draw.flags & DRAW_FLAG_COVERAGE) && !draw.imageryResidentCoverage) {
       const prior=presentation.previous(draw.texture)
@@ -107,8 +115,13 @@ function drawSurface(renderer, force = true) {
       const state = presentation.resolve(draw.texture, target,
         tile => textures.gpuReady(tileKey(tile)),
         ready)
-      binding = textures.binding(draw.texture, state.b)
-      oldBinding = textures.binding(draw.texture, state.a)
+      // Reuse bindings only inside this command. No asset can be evicted or
+      // replaced between these synchronous lookups. Distinct fade endpoints
+      // still perform their ordered LRU touches; the next command/frame must
+      // resolve residency and UVs again.
+      const settled = sameTile(state.a, state.b)
+      if (!settled || !sameTile(binding.resolvedTile, state.b)) binding = textures.binding(draw.texture, state.b)
+      oldBinding = settled ? binding : textures.binding(draw.texture, state.a)
       alpha = state.alpha
       // Pin both ends even at alpha=0; the next upload pass may evict others.
       nextPresentedTextures.set(tileKey(state.a), state.a)

@@ -7,6 +7,19 @@ const {TIANDITU_TEXTURE} = require('../../../sdk/js/imagery/terra_imagery_profil
 const {readSnapshot} = require('./snapshot')
 const root = path.resolve(__dirname, '../../..')
 
+function fixtureDocument(scripts, localFixture) {
+  // This belongs to the fixture, before SDK module initialization. Keep its
+  // no-store policy in the archived inputs rather than relying on DevTools'
+  // read-only cache bypass, which can still wait for a disk-entry write.
+  const transport=localFixture?`<script>{
+    const request=globalThis.fetch
+    globalThis.fetch=(input,options)=>request.call(globalThis,input,
+      Object.assign({},options,{cache:'no-store'}))
+  }</script>`:''
+  return '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,">'+transport+
+    '</head><body><pre id="report" hidden></pre>'+scripts.map(name=>'<script src="'+name+'.js"></script>').join('')+'</body></html>'
+}
+
 function prepare(options, scene = {}) {
   const mount = path.join(root, 'viewer_verify_output'), output = path.resolve(options.output)
   execFileSync('mountpoint', ['-q', mount])
@@ -53,8 +66,7 @@ function prepare(options, scene = {}) {
     ...scene.scripts, experiment:scene.browserFile || 'tests/benchmarks/static_view/browser.js'}
   for (const [name, file] of Object.entries(scripts))
     assets[name + '.js'] = fs.readFileSync(path.join(root, file))
-  assets['index.html'] = Buffer.from('<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body><pre id="report" hidden></pre>' +
-    ['sdk',...Object.keys(scripts)].map(name => '<script src="' + name + '.js"></script>').join('') + '</body></html>')
+  assets['index.html'] = Buffer.from(fixtureDocument(['sdk',...Object.keys(scripts)], options.localFixture))
   fs.mkdirSync(path.join(output, 'site'))
   for (const [name, bytes] of Object.entries(assets)) fs.writeFileSync(path.join(output, 'site', name), bytes)
   fs.writeFileSync(path.join(output, 'inputs.json'), JSON.stringify({options, configuration:config,
@@ -64,4 +76,4 @@ function prepare(options, scene = {}) {
     assets:Object.fromEntries(Object.entries(assets).map(([name, bytes]) => [name, {bytes:bytes.length, sha256:digest(bytes)}]))}, null, 2) + '\n')
 }
 if (require.main === module) prepare(JSON.parse(process.argv[2]))
-module.exports = {prepare}
+module.exports = {prepare, fixtureDocument}
