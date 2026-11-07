@@ -129,11 +129,11 @@ void verify_paused_height_frontier(const std::vector<std::uint8_t>& root_record,
   auto viewport = default_viewport();
   require_status(terra_load_terrain_manifest(context, &manifest), TERRA_STATUS_OK, "height frontier manifest");
   require_status(terra_set_viewport(context, &viewport), TERRA_STATUS_OK, "height frontier viewport");
-  terra_update_budget_v2 budget{};
+  terra_update_budget_v3 budget{};
   budget.struct_size = sizeof(budget);
   budget.api_version = TERRA_UPDATE_API_VERSION;
   budget.maximum_priority_update_count = 65536U;
-  terra_update_state_v2 progress{};
+  terra_update_state_v3 progress{};
   progress.struct_size = sizeof(progress);
   const auto advance = [&]() {
     require_status(terra_advance_terrain(context, 0.0025F, &budget, &progress), TERRA_STATUS_OK,
@@ -240,7 +240,7 @@ void verify_readback(const terra_context* context, reader_t read,
 }
 
 void verify_height_ownership_readback(terra_context* context) {
-  terra_update_state_v2 before{};
+  terra_update_state_v3 before{};
   before.struct_size = sizeof(before);
   require_status(terra_get_update_state(context, &before), TERRA_STATUS_OK, "height ownership baseline");
   require(before.height_bytes > 0U, "height ownership fixture has no samples");
@@ -925,12 +925,12 @@ int main(int argc, char** argv) {
                        coverage_context, coverage_requests.data(),
                        coverage_requests.size(), &coverage_request_count),
                    TERRA_STATUS_OK, "get coverage requests");
-    terra_update_budget_v2 plan_budget{};
+    terra_update_budget_v3 plan_budget{};
     plan_budget.struct_size = sizeof(plan_budget);
     plan_budget.api_version = TERRA_UPDATE_API_VERSION;
     plan_budget.maximum_change_count = 2048U;
     plan_budget.maximum_priority_update_count = 65536U;
-    terra_mesh_plan_v1 stale_plan{};
+    terra_mesh_plan_v2 stale_plan{};
     stale_plan.struct_size = sizeof(stale_plan);
     std::size_t submitted_roots = 0U;
     for (const terra_request_v1& request : coverage_requests) {
@@ -946,7 +946,7 @@ int main(int argc, char** argv) {
         require_status(terra_prepare_mesh_frame(coverage_context, 0.005F, &plan_budget, &stale_plan),
                        TERRA_STATUS_OK, "prepare first root before further height arrival");
       } else if (submitted_roots == 2U) {
-        terra_update_state_v2 changed_model{};
+        terra_update_state_v3 changed_model{};
         changed_model.struct_size = sizeof(changed_model);
         require_status(terra_advance_terrain(coverage_context, 0.005F, &plan_budget, &changed_model),
                        TERRA_STATUS_OK, "prepare newly arrived root heights");
@@ -958,9 +958,9 @@ int main(int argc, char** argv) {
       }
     }
     require(submitted_roots == 8U, "coverage root count changed");
-    terra_mesh_plan_v1 plan{};
+    terra_mesh_plan_v2 plan{};
     plan.struct_size = sizeof(plan);
-    require(terra_sizeof_mesh_plan_v1() == sizeof(plan), "native plan layout differs");
+    require(terra_sizeof_mesh_plan_v2() == sizeof(plan), "native plan layout differs");
     require_status(terra_set_height_work_limit(coverage_context, 0U, 1U), TERRA_STATUS_OK,
                    "close height production");
     const auto before_heights = terra_height_payload_bytes(coverage_context);
@@ -977,7 +977,7 @@ int main(int argc, char** argv) {
     require_status(terra_prepare_mesh_frame(coverage_context, 0.005F, &plan_budget, &plan),
                    TERRA_STATUS_WORK_PENDING, "refuse short height credit");
     require(terra_height_payload_bytes(coverage_context) == before_heights, "short credit allocated heights");
-    terra_update_state_v2 wrong_operation{};
+    terra_update_state_v3 wrong_operation{};
     wrong_operation.struct_size = sizeof(wrong_operation);
     require_status(terra_advance_terrain(coverage_context, 0.005F, &plan_budget, &wrong_operation),
                    TERRA_STATUS_INVALID_STATE, "reject a different pending operation");
@@ -1084,7 +1084,7 @@ int main(int argc, char** argv) {
     require_status(terra_step_mesh_frame(coverage_context, plan.plan_id,
                        static_cast<std::uint32_t>(plan.additional_mesh_bytes - 1U), &production_complete),
                    TERRA_STATUS_CAPACITY_PENDING, "refuse insufficient native production credit");
-    terra_update_state_v2 refused{};
+    terra_update_state_v3 refused{};
     refused.struct_size = sizeof(refused);
     require_status(terra_get_update_state(coverage_context, &refused), TERRA_STATUS_OK,
                    "inspect refused production");
@@ -1180,12 +1180,12 @@ int main(int argc, char** argv) {
                     }) == 16,
             "global root coverage is incomplete");
 
-    require(terra_sizeof_update_budget_v2() == sizeof(terra_update_budget_v2) &&
-                terra_sizeof_update_state_v2() == sizeof(terra_update_state_v2) &&
+    require(terra_sizeof_update_budget_v3() == sizeof(terra_update_budget_v3) &&
+                terra_sizeof_update_state_v3() == sizeof(terra_update_state_v3) &&
                 terra_sizeof_mesh_resource_v3() == sizeof(terra_mesh_resource_v3) &&
                 terra_sizeof_frame_receipt_v2() == sizeof(terra_frame_receipt_v2),
             "incremental ABI size queries disagree with the native layouts");
-    terra_update_state_v2 update_state{};
+    terra_update_state_v3 update_state{};
     update_state.struct_size = sizeof(update_state);
     require_status(terra_get_update_state(coverage_context, &update_state),
                    TERRA_STATUS_OK, "get incremental update state");
@@ -1230,7 +1230,7 @@ int main(int argc, char** argv) {
     moved_camera.yaw_radians = 0.2;
     require_status(terra_set_camera(coverage_context, &moved_camera),
                    TERRA_STATUS_OK, "move camera for incremental update");
-    terra_update_budget_v2 update_budget{};
+    terra_update_budget_v3 update_budget{};
     update_budget.struct_size = sizeof(update_budget);
     update_budget.api_version = TERRA_UPDATE_API_VERSION;
     update_budget.maximum_change_count = 1U;
@@ -1241,7 +1241,7 @@ int main(int argc, char** argv) {
     update_budget.coarsening_only = 0U;
     require_status(terra_update_step(coverage_context, 0.005F, &update_budget),
                    TERRA_STATUS_OK, "resume a bounded camera update");
-    terra_update_state_v2 moving_state{};
+    terra_update_state_v3 moving_state{};
     moving_state.struct_size = sizeof(moving_state);
     require_status(terra_get_update_state(coverage_context, &moving_state),
                    TERRA_STATUS_OK, "get bounded camera update state");
@@ -1260,7 +1260,7 @@ int main(int argc, char** argv) {
     require_status(terra_get_frame(coverage_context, &pending_frame), TERRA_STATUS_OK,
                    "capture pending candidate before background model work");
     const auto pending_resources = resources;
-    terra_update_state_v2 progress{};
+    terra_update_state_v3 progress{};
     progress.struct_size = sizeof(progress);
     const auto* pending_position = terra_get_mesh_position_view(coverage_context,
         pending_resources.front().resource_id);
@@ -1276,7 +1276,7 @@ int main(int argc, char** argv) {
       background_priority_count += progress.priority_update_count;
     }
     require(background_priority_count > 0U, "held candidate prevented model priority progress");
-    terra_update_state_v2 published_state{};
+    terra_update_state_v3 published_state{};
     published_state.struct_size = sizeof(published_state);
     require_status(terra_get_update_state(coverage_context, &published_state), TERRA_STATUS_OK,
                    "read publication state after model advancement");

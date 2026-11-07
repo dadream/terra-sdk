@@ -136,6 +136,10 @@ set +e
     "${WASM_IMAGE}" \
     node tests/wasm/terra_worker_contract.js workspace_old/build/wasm/terra_sdk.wasm
 
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/wasm/terrain_input_receipt_contract.js \
+    workspace_old/build/wasm/terra_sdk.wasm
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \
@@ -411,6 +415,9 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
   tests/wasm/native_surface_measurement_contract.js workspace_old/package/miniprogram/wasm/terra_sdk.wasm
+docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+  "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
+  tests/wasm/terrain_input_receipt_contract.js workspace_old/package/miniprogram/wasm/terra_sdk.wasm
 for contract in globe_motion_timing globe_capabilities terra_interaction_controller terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
   terra_worker_scheduling terra_globe_runtime native_record_budget height_work_batch resource_ledger resource_cache resource_reclamation shared_mesh_coordinates native_mesh_budget resource_pressure height_queries ground_demands terrain_walk depth_encoding submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer region_compaction abi_teardown; do

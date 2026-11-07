@@ -536,3 +536,165 @@ the failed strict roundtrip acceptance. Local delivery evidence belongs in
 `delivery-receipt.json` and `cleanup-control-plane.json` under the same evidence
 root; capability acceptance still requires the outstanding identity, response
 and continuous visual work above.
+
+## Terrain input and publication identity
+
+The next iteration records selection inputs at the native LOD call boundary,
+then carries that receipt through preparation, group selection, transfer and
+commit. `modelRevision` and the camera epoch remain scheduling fields; neither
+is a complete input identity. A prepared operation keeps its original receipt
+when height reconstruction yields or another selection finishes in the
+background. Group reselection increments its own revision and records the
+actual output membership without relabeling the original selection.
+
+`viewer.getState().terrainSelection.resourceInputs` exposes
+`terra.terrain-input-diagnostics.v1` with three independent snapshots:
+
+- `consumed`: the latest observed **completed** selection. Pending height work
+  does not yet publish a new receipt. It may be newer than the accepted cut.
+- `accepted`: the candidate accepted by the runtime, with native plan/group
+  revision, sequence and terrain/coverage spatial summaries.
+- `presented`: the source cut confirmed by successful render commands or
+  verified reuse of earlier successful commands. `reusedCommands` identifies
+  the latter. Acceptance, GPU completion and compositor presentation are
+  distinct; this snapshot does not claim all source members produced pixels.
+
+`coverageOnly`, `terrainSubmitted` and `geometryCoverageSubmitted` describe the
+actual command path separately from source membership. Failed GL commands or
+context loss cannot advance the receipt. A retained or mixed source has its
+actual spatial membership, `mixed=true` and `singleInputIdentity=null`; the
+target selection must not be misrepresented as the sole origin of old and new
+members. Worker restart clears consumed/accepted observations while retaining
+the old displayed origin until a successor really submits. Public snapshots
+copy fixed-size scalar records and do not expose mutable frame/resource owners.
+
+The native input digest covers the **actual indexed** root/detail availability,
+unavailable details and height ranges. SHA-256 uses the NUL-terminated domain
+`terra.lod-input.v1`, four tagged sections and sorted unique signed spatial keys;
+height bounds retain binary64 precision with negative zero normalized. Spatial
+cut summaries use `terra.terrain-members.v1`, a count and sorted unique
+`[level,i,j,k,fragment]` tuples. Revisions, scan order and temporary resource IDs
+are not part of these content digests. Invalid diagnostics remain unavailable,
+not fabricated empty inputs. Planar selection has no globe LOD input digest.
+
+These summaries describe selection metadata and spatial membership, not record
+payloads, mesh samples, image pixels or an immutable source version. The source
+descriptor explicitly remains `contentIdentityStatus='unverified'`; an owner
+generation is only a lifetime identifier. Controlled comparisons still require
+the independently hashed dataset/build/configuration evidence. Input differences
+are diagnostic evidence and never waive the existing roundtrip equality check.
+
+The C ABI is48, with update API3 and versioned fixed-size receipt structures;
+the Worker protocol is49. In-repository consumers move together and reject
+mismatched versions. Native input summaries reuse the synchronized resource
+index; unchanged core cuts reuse their summaries. JS computes mixed membership
+at cut construction, and `state()` only copies existing summaries. Native
+diagnostic hashing follows the timed selection slice, so it does not alter
+that slice's topology decisions; it still consumes CPU and temporary memory.
+Direct/Worker decoding and changed-cut hashing must be measured rather than
+assumed free. No summary participates in LRU, request scheduling, capacity
+admission or the model's publication decision.
+
+Evidence for this iteration is collected under
+`viewer_verify_output/globe_input_identity_20261107/`. Canonical-vector and
+operation-lifetime contracts, the independent Native/Web encoders, and the
+unchanged navigation acceptance checks constrain the implementation. A digest
+alone is not a retained, replayable full-input snapshot, and this work does not
+complete frozen Web replay or continuous visual acceptance.
+
+The existing integration contracts also constrain repeated group trials. A
+caller can retain one native plan handle while selecting several alternatives;
+validation compares each successful result with that plan's latest version.
+The original packet remains immutable. The real Direct/Worker receipt contract
+requires revisions1→2→3 and rejects corrupted describe/materialize/commit
+responses. Completed Worker advances require their receipt and an explicit
+absence of a packet receipt. Their view matches the frozen reply, which can
+legitimately precede newer pointer input.
+
+### Imagery refusal cleanup found during integration
+
+The existing Worker suite records a Direct2MiB failure after its third terrain
+transition in `wasm-worker-v2.log` and `pressure-failure-v1.json`. Its displayed
+surface remains covered, but current imagery planning does not finish. This is
+retained separately from the earlier3054-byte final-handoff refusal.
+
+Investigation proves another notification defect with a deterministic
+counterexample: failed imagery planning can release pre-existing input or make it
+reclaimable during final cleanup, then stamp the refusal with the **post-cleanup**
+availability revision. A caller parking on that revision misses real progress.
+Direct and Worker imagery transactions now use the same whole-transaction
+capacity checkpoint as mesh production. An actual refund or new reclamation
+eligibility permits a retry; returning private scratch or an already optional
+memo does not create a retry loop. The contract uses real ledger admission and
+requires zero retained leases. `imagery-refusal-before.log` fails this condition;
+`imagery-refusal-after.log` passes all eight backend/ownership cases.
+
+The subsequent unchanged2MiB refinement/coarsening contract and complete Worker
+suite pass in `native-imagery-refund-fix.log` and `wasm-worker-refund-v3.log`,
+including measured precision and ordered handoff. These results establish the
+deterministic notification repair and the tested schedules. They do not explain
+the historical3054-byte failure or prove convergence of every capacity schedule.
+
+### Controlled browser observation
+
+`navigation-final` uses the original eight-second trusted-input reverse route,
+viewport, precision and30s endpoint deadlines with the final500653-byte Wasm
+(`5fd1e9cd…c8bc9`). One cold repetition per backend completes with endpoint
+precision/coverage, verified staged assets and complete browser/runtime/server
+cleanup. `navigation-final-acceptance.json` still fails only roundtrip membership
+equality. It independently verifies103/134 observed selection operations and
+26/35 accepted packets for Worker/Direct, plus each endpoint's actual source
+membership SHA-256.
+
+At each endpoint, consumed, accepted and displayed target receipts agree on the
+input content digest despite having distinct operation IDs. Across the route,
+both backends start with8 roots,1058 details and2586 height ranges; Worker ends
+with1193 details/2904 ranges and Direct with1169/2852. Both still change terrain
+membership1361→1371 and internal image membership428→432, with unchanged physical
+image targets/presented images. These observations prove the consumed metadata
+changed at the measured boundaries. They do not isolate which change produces
+each additional fragment or replace the still-required frozen-input Web replay.
+
+| Final observation | Worker | Direct |
+| --- | ---: | ---: |
+| Input-to-submit mean/P95 |57.64/86.30ms |63.81/99.80ms |
+| Mean render CPU |14.71ms |14.65ms |
+| Mean draw commitment |2.20ms |2.25ms |
+| Initial preparation |12.59s |22.62s |
+| Final convergence |7.38s |7.03s |
+
+This is submission timing with one repetition, not compositor latency or a
+general performance comparison. The earlier `navigation-v1` observation is also
+retained: preparation18.98/18.77s and input-to-submit P9585.80/101.60ms for
+Worker/Direct. Variation and intervening integration fixes preclude attributing
+these timing differences to hashing or the notification change. The50ms target
+and continuous visual acceptance remain incomplete.
+
+`native-core-final/report.json` independently checks every SDK row's canonical
+input and all/visible member summaries. All17 frozen-input poses meet the error
+target, use one input identity and return to identical first/last sets. The
+progressive SDK round meets precision but changes input and membership. The
+original desktop runtime again stops before completing its route; its target
+reference adapter completes with progressive membership differences. The
+comparison therefore exits diagnostically with status2 and remains
+`collected-incomplete`, with closed native processes and zero requests/sockets.
+Only the verified SDK frozen-input subset supports the consistency conclusion;
+this is not complete desktop or frozen-input Web acceptance.
+
+### Engineering verification and delivery record
+
+The final source passes complete `scripts/verify_baseline.sh` and
+`scripts/verify_sdk_release.sh` verification. The latter reuses the baseline
+CMake build with `SDK_RELEASE_SKIP_BUILD=1`. Aggregate logs
+`baseline-gate-final-v2.log` and `release-gate-final-v2.log` contain zero
+`warning:` matches; the Web release passes400 checks with9 captures. The gate
+process exits0 and closes its owned display/browser resources. The earlier
+`baseline-gate-final.log` failure is retained: a hand-written budget-test reply
+lacked required receipt metadata. Test callers now provide explicit protocol
+fields; production validation is not weakened. All43 registered standalone JS
+checks also pass in the repository's fixed Node/Wasm toolchain.
+
+Local service, deployed-asset and bounded UI checks are recorded separately in
+`delivery-receipt.json` and `cleanup-control-plane.json` under this iteration's
+evidence root. Engineering delivery and the strict navigation/visual capability
+acceptance remain distinct.

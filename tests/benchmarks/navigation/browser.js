@@ -54,6 +54,7 @@ async function main() {
       scene:state.scene,
       sequence:state.frame&&state.frame.sequence,decisionsComplete:state.frame&&state.frame.decisionsComplete,
       modelRevision:selection.presentedModelRevision,
+      resourceInputs:window.TerraVerticalScaleProbe.inputReceipts(state),
       terrainNodes:resources.topologyNodeCount,terrainRequests:requests.active,
       terrainQueued:requests.queued,targets:textures.targetDesired,
       imageRequests:textures.active,imageQueued:textures.queued,

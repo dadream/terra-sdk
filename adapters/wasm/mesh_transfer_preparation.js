@@ -4,6 +4,7 @@ const {prepareSurfaceSteps} = require('../../sdk/js/terrain/surface_preparation'
 const {surfaceIds} = require('../../sdk/js/terrain/surface_replacement')
 const {invariant} = require('../../sdk/js/core/terra_globe_common')
 const {indexPayloadBytes, ownIndices, holdIndices, bindMeshIndices} = require('../../sdk/js/resources/mesh_indices')
+const {copyPacketReceipt,samePacketReceipt,validateReselection}=require('./terrain_receipts')
 
 // Keep unfinished summaries private to this producer. Other Worker jobs can
 // continue reading the last complete surface between preparation slices.
@@ -65,7 +66,7 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds, shared
     }
     const transfer = {frame: Object.assign({}, packet.frame, {
       projectionView: packet.frame.projectionView.slice(), cameraPosition: packet.frame.cameraPosition.slice()}),
-    draws: packet.draws, replacementPlan: packet.replacementPlan,
+    draws:packet.draws,replacementPlan:packet.replacementPlan,packetReceipt:copyPacketReceipt(packet.packetReceipt),
     selectionViewRevision: message.viewRevision, requests: abi.getRequests(), additions, textureAdditions,
     // Direct execution shares its admitted host allocation. A Worker keeps
     // its producer strip and transfers a separately prepaid receiver copy.
@@ -77,6 +78,7 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds, shared
     return {transfer, get surface() {return surface}, release,
       reselect(next) {
         invariant(!closed, 'Mesh preparation was retired')
+        validateReselection(selected.packetReceipt,next.packetReceipt)
         const nextResources = new Map(next.draws.map(draw =>
           [draw.resourceId, surface.resources.get(draw.resourceId) || frames.resources.get(draw.resourceId)]))
         invariant(Array.from(nextResources.values()).every(resource => resource && resource.model),
@@ -91,6 +93,8 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds, shared
           draw.geometryKey = `mesh:${message.generation || 0}:${draw.resourceId}`
         })
         selected = next
+        transfer.packetReceipt = copyPacketReceipt(next.packetReceipt)
+        transfer.updateState = next.updateState
         surface = Object.assign({}, next, {indices, resources:nextResources, meshIdentity:surfaceIds(next.draws).join(',')})
       }, commit() {
         // Local execution adopts the credited host copies. Its temporary
@@ -98,12 +102,14 @@ function* transferSteps(abi, frames, packet, message, residentTextureIds, shared
         // unfinished imagery job can still own those immutable loans.
         invariant(!closed, 'Mesh preparation was retired')
         abi.commitMeshFrame(selected)
+        samePacketReceipt(transfer.packetReceipt,selected.updateState.packetReceipt)
         release()
         return selected.updateState
       }, accept() {
       if (closed) throw new Error('Mesh preparation was retired')
       const result = frames.adopt(Object.assign({}, selected, {indices, additions: Array.from(loans.values()), copiedBytes: 0}),
         candidate => { abi.commitMeshFrame(candidate); selected.nativePlan = null })
+      samePacketReceipt(transfer.packetReceipt,result.updateState.packetReceipt)
       adopted = true
       release()
       return result.updateState

@@ -1,7 +1,7 @@
 const assert = require('assert')
 const bench = require('./vertical_scale')
 const {csv, decodeHtml, argumentsMap} = require('../../scripts/benchmark_vertical_scale')
-const {read:readProbe} = require('./vertical_scale_probe')
+const {read:readProbe, inputReceipts} = require('./vertical_scale_probe')
 const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {ResourceShare} = require('../../sdk/js/resources/resource_share')
 
@@ -25,6 +25,24 @@ function verifyShareProbe() {
   state.renderer.textures.resourceShare=null
   assert.strictEqual(readProbe(viewer).metrics.textureMaximumShareBytes,100,'Fixed cache limit became optional growth')
   assert.strictEqual(ledger.bytes,0)
+  state.terrainSelection.resourceInputs={schema:'terra.terrain-input-diagnostics.v1',
+    consumed:{input:{digest:'original'}},accepted:null,presented:null}
+  runtime.renderer.displaySurface={current:{frame:{sequence:17},draws:[
+    {key:{level:2,i:-1,j:3,k:4},fragment:1,flags:0},
+    {key:{level:0,i:1,j:2,k:3},fragment:0,flags:1}]},renderDraws:[]}
+  runtime.renderer.presentedCameraVersion=23
+  runtime.renderer.drawStats={submitted:2}
+  state.renderer.quality.renderedDrawCount=2
+  state.renderer.quality.geometryCoverageSubmitted=1
+  const evidence=readProbe(viewer),copy=inputReceipts(state)
+  state.terrainSelection.resourceInputs.consumed.input.digest='later'
+  assert.strictEqual(evidence.resourceInputs.consumed.input.digest,'original')
+  assert.strictEqual(copy.consumed.input.digest,'original','Sample receipt aliases later public state')
+  assert.deepStrictEqual(evidence.sets.terrain,['2/-1/3/4/1'])
+  assert.deepStrictEqual(evidence.displayEvidence,{schema:'terra.display-membership.v1',sequence:17,
+    submittedCameraVersion:23,coverageKeys:['0/1/2/3/0'],useGeometryCoverage:false,
+    drawsSubmitted:2,terrainSubmitted:2,geometryCoverageSubmitted:1})
+  assert.deepStrictEqual(Object.keys(evidence.sets).sort(),['imagery','presentedImages','targetImages','terrain'])
 }
 
 function fixture(kind = 'ready') {

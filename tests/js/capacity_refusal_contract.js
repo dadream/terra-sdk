@@ -2,6 +2,7 @@ const assert=require('assert')
 const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
 const {MeshFrames}=require('../../sdk/js/terrain/terra_mesh_frames')
 const {produceMeshCandidate}=require('../../adapters/wasm/mesh_candidate_production')
+const {attachPacketReceipt}=require('./reference/terrain_receipt_fixture')
 
 // Exercise the real candidate's refusal/discard boundary. A last native
 // disposer can release a predecessor which the private quote was borrowing.
@@ -36,8 +37,8 @@ module.exports=async()=>{
       release(){}
     })
     try {
-      const describe=async()=>({nativePlan:{id:1,residentBytes:0,additionalBytes:0,
-        reclaimableBytes:0,maximumBytes:1000},draws:[],frame:{},updateState:{modelRevision:1},requests:[]})
+      const describe=async()=>attachPacketReceipt({nativePlan:{id:1,residentBytes:0,additionalBytes:0,
+        reclaimableBytes:0,maximumBytes:1000},draws:[],frame:{sequence:1},updateState:{modelRevision:1},requests:[]})
       const discard=()=>{disposed=true;if(kind==='predecessor')previous.release()}
       frames.describe=describe
       const operation=execution==='candidate'?produceMeshCandidate({generation:1,destroyed:false,

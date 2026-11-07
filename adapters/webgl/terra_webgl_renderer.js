@@ -15,6 +15,7 @@ const {PartitionPublication} = require('./partition_publication')
 const {partitionStagingBudget} = require('./partition_staging')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
 const { bindReplacementPlan } = require('../../sdk/js/terrain/surface_replacement')
+const {copyReceipt,retainedPacketReceipt} = require('../../sdk/js/terrain/terrain_input_diagnostics')
 const {drawSurface} = require('./surface_draw')
 const {submittedSurfaceWitness} = require('./surface_witness')
 const {SurfaceCommands} = require('./surface_commands')
@@ -1351,7 +1352,8 @@ class TerraWebGlRenderer {
       const surfaceDraws = draws.concat(coverage)
       const resources = new Map(surfaceDraws.map(draw => [draw.resourceId,
         current.meshResources.get(draw.resourceId) || displayed.current.meshResources.get(draw.resourceId)]))
-      plan.mixed = Object.assign({}, current, {draws: surfaceDraws, meshResources: resources})
+      plan.mixed = Object.assign({}, current, {draws: surfaceDraws, meshResources: resources,
+        packetReceipt: retainedPacketReceipt(current.packetReceipt, surfaceDraws)})
       plan.renderDraws=renderDraws
       // A prepared local cut can outlive the current projection map before
       // its first display. Own its numeric snapshot at this publication edge.
@@ -1560,6 +1562,8 @@ class TerraWebGlRenderer {
     const selectionFrame = frame
     const selectionCurrent = !presentation || presentation.selectionCurrent
     const replacementPlan = presentation && presentation.replacementPlan
+    const packetReceipt = presentation && presentation.packetReceipt
+      ? copyReceipt(presentation.packetReceipt) : null
     this.indices.accept(indices, outputs)
     if (presentation) frame = Object.assign({}, frame, presentation.camera)
     const previous = this.current
@@ -1590,6 +1594,7 @@ class TerraWebGlRenderer {
       previous.selectionCurrent = selectionCurrent
       previous.updateState = updateState
       previous.replacementPlan = replacementPlan
+      previous.packetReceipt = packetReceipt
       this.acceptCandidateImagery(frame, imageryPlan, outputs)
       // Mesh identity does not imply imagery identity. A background planner can
       // finish refinement on this same cut while terrain I/O is stalled.
@@ -1614,7 +1619,7 @@ class TerraWebGlRenderer {
     // Model identity owns geometry/visibility invalidation. Only a changed
     // projection or eye position invalidates the displayed camera epoch.
     if (!sameCamera) { this.textures.releaseDemand(); this.cameraVersion += 1 }
-    this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState,
+    this.current = { frame, selectionFrame, selectionCurrent, draws, meshResources, indices, updateState, packetReceipt,
       imageryPlan: retainPlan ? previous.imageryPlan : undefined, planningSignature,
       replacementPlan, workerMeasurements: knownMeasurements,
       measurementCameraVersion: measurementsCurrent || !imageryPlan && currentMeasurementUpdates && measurements && measurements.length

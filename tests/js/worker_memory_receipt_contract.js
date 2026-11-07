@@ -2,6 +2,7 @@ const assert=require('assert')
 const {TerrainWorkerClient}=require('../../adapters/wasm/terra_worker_client')
 const {WORKER_PROTOCOL}=require('../../adapters/wasm/worker_protocol')
 const {MeshFrames}=require('../../sdk/js/terrain/terra_mesh_frames')
+const {transportReply,selectionReceipt}=require('./reference/terrain_receipt_fixture')
 
 const header=memory=>({memoryBytes:memory.buffer.byteLength,nativeBytes:0,nativeRevision:0,
   recordBytes:0,heightBytes:0,imageryBytes:0,imageryInputBytes:0,imageryOutputBytes:0,indexBytes:0,
@@ -37,7 +38,8 @@ async function clientReceipts(Client) {
     client.requestTerrain=async()=>{
       const old=client.memoryBytes();memory.grow(1)
       client.receive({...header(memory),type:'native-ownership'})
-      return {memoryBytes:old}
+      return {memoryBytes:old,selectionViewRevision:0,progress:{packetReceipt:null,
+        selectionReceipt:selectionReceipt([],{ownerGeneration:client.receiptOwnerGeneration,selectionViewRevision:0})}}
     }
     await client.advanceTerrain(1,{})
     assert.strictEqual(client.memoryBytes(),memory.buffer.byteLength,'Old terrain result overwrote fresh memory')
@@ -71,7 +73,7 @@ async function meshReceipt(Client) {
         textureAdditions:[],indices:new Uint16Array(0),memoryBytes:memory.buffer.byteLength}
       else if(message.type==='commit-mesh'){memory.grow(1);value={updateState:{}}}
       else value=true
-      client.receive({...header(memory),id:message.id,value})
+      client.receive({...header(memory),id:message.id,value:transportReply(message,value,client.receiptOwnerGeneration)})
     })
   }}
   client=new Client(worker)
@@ -98,7 +100,7 @@ async function hostReceipts(install) {
     const id=next++;responses.set(id,resolve);scope.onmessage({data:{id,...message}})
   })
   try {
-    let reply=await send({type:'initialize',protocol:WORKER_PROTOCOL})
+    let reply=await send({type:'initialize',protocol:WORKER_PROTOCOL,generation:1})
     assert(!reply.error,reply.error)
     assert.strictEqual(reply.memoryBytes,memory.buffer.byteLength,'Worker initialization omitted memory ownership')
     reply=await send({type:'call',method:'computeAtmosphere',args:[false]})

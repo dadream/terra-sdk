@@ -11,6 +11,8 @@ const { WORKER_PROTOCOL } = require('./worker_protocol')
 const {MeasurementReceiver} = require('./measurement_transport')
 const {MeasurementDeliveryClient} = require('./measurement_delivery_client')
 const {releaseMeasurements} = require('../../sdk/js/terrain/measurement_rows')
+const {validatePacketReceipt,copyPacketReceipt,copySelectionReceipt}=require('./terrain_receipts')
+const {capacityCheckpoint,capacityRefusalRevision}=require('../../sdk/js/resources/capacity_refusal')
 let nextGeneration = 1
 
 class TerrainWorkerClient {
@@ -35,6 +37,7 @@ class TerrainWorkerClient {
       fatal:error=>{try{this.crash(error)}catch(failure){this.measurementFatalReportingError=failure}}
     })
     this.generation = nextGeneration++
+    this.receiptOwnerGeneration = this.generation
     worker.onmessage = event => this.receive(event.data)
     worker.onerror = event => {
       this.crash(new Error(event.message || 'Terrain Worker failed'))
@@ -54,7 +57,7 @@ class TerrainWorkerClient {
         bytes = await response.arrayBuffer()
       }
       client.wasmBytes = bytes.slice(0)
-      const ready = await client.send({ type: 'initialize', protocol: WORKER_PROTOCOL, bytes }, [bytes])
+      const ready = await client.send({type:'initialize',protocol:WORKER_PROTOCOL,bytes,generation:client.generation},[bytes])
       common.invariant(ready && ready.protocol === WORKER_PROTOCOL, 'Terrain Worker protocol mismatch')
       return client
     } catch (error) {
@@ -67,6 +70,7 @@ class TerrainWorkerClient {
 
   send(message, transfer, onProgress) {
     if (this.destroyed) return Promise.reject(new Error('Terrain Worker is destroyed'))
+    if(message.type==='initialize')message=Object.assign({},message,{generation:this.receiptOwnerGeneration})
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const timeout = () => {
@@ -364,6 +368,8 @@ class TerrainWorkerClient {
   // Internal results own a temporary measurement loan. Callers adopt then close
   // it with releaseMeasurements; progress loans close when the callback returns.
   async planImagery(sequence, imagery, onProgress, planId) {
+    const ledger=this.imageryInputBudget&&this.imageryInputBudget.ledger
+    const before=ledger&&capacityCheckpoint(ledger)
     const message = { stream: Boolean(onProgress), type: 'imagery', sequence, imagery, viewRevision: this.viewRevision,
       camera: Object.assign({}, this.camera, this.target), viewport: this.viewport,
       snapshot: this.getCameraSnapshot(), planId }
@@ -374,8 +380,8 @@ class TerrainWorkerClient {
         ()=>operation.interrupted,releaseMeasurements)
     } catch (error) {
       if (!this.destroyed) this.cancelImagery()
-      if (error.status === 9 && this.imageryInputBudget)
-        error.capacityRevision = this.imageryInputBudget.ledger.availabilityRevision
+      if (error.status === 9 && ledger)
+        error.capacityRevision = capacityRefusalRevision(ledger,before)
       throw error
     }finally{this.imageryOperations.delete(operation)}
   }
@@ -409,20 +415,35 @@ class TerrainWorkerClient {
   async step(threshold, budget, frames, imagery) {
     this.setResourceLedger(frames.ledger)
     const client = this
+    const packetReply = async value => {
+      try {
+        if (!value.superseded) validatePacketReceipt(value,this.receiptOwnerGeneration,true)
+        return value
+      } catch(error) {
+        // An untrusted descriptor cannot identify which native plan to retire.
+        // Close its producer and wait for the termination ownership receipt.
+        this.crash(error)
+        if(this.termination)await this.termination
+        throw error
+      }
+    }
     return produceMeshCandidate({
       generation:this.generation, nativeBudget:this.nativeBudget, indexBudget:this.indexBudget,
+      receiptOwnerGeneration:this.receiptOwnerGeneration,
       get destroyed() {return client.destroyed},
       describe:() => this.requestTerrain({type:'step', threshold, budget, viewRevision:this.viewRevision,
         camera:Object.assign({},this.camera,this.target), viewport:this.viewport, generation:this.generation,
-        residentIds:Array.from(frames.resources.keys()), needsIndices:!frames.indices, imagery}),
+        residentIds:Array.from(frames.resources.keys()), needsIndices:!frames.indices, imagery}).then(packetReply),
       reserveNativeWork:(...args) => this.reserveNativeWork(...args),
-      replacement:(planId, maximumBytes) => this.send({type:'replacement',planId,maximumBytes}),
-      select:(planId, groups) => this.send({type:'select-groups',planId,groups}),
+      replacement:(planId,maximumBytes,receipt) => this.send({type:'replacement',planId,maximumBytes,
+        packetReceipt:copyPacketReceipt(receipt)}),
+      select:(planId,groups,receipt) => this.send({type:'select-groups',planId,groups,
+        packetReceipt:copyPacketReceipt(receipt)}).then(packetReply),
       materialize:(packet, residentTextureIds) => this.send({type:'materialize',sequence:packet.sequence,
         planId:packet.nativePlan.id,maximumNativeBytes:packet.nativePlan.additionalBytes,
-        maximumIndexBytes:packet.indexProducerBytes,residentTextureIds}),
+        maximumIndexBytes:packet.indexProducerBytes,residentTextureIds,packetReceipt:copyPacketReceipt(packet.packetReceipt)}),
       forecast:(sequence, options, planId) => this.planImagery(sequence,options,()=>{},planId),
-      commit:planId => this.send({type:'commit-mesh',planId}),
+      commit:(planId,candidate) => this.send({type:'commit-mesh',planId,packetReceipt:copyPacketReceipt(candidate.packetReceipt)}),
       discardPlan:planId => this.send({type:'discard-plan',planId}),
       discardFrame:sequence => this.discardFrame(sequence)
     }, frames, imagery)
@@ -579,7 +600,19 @@ class TerrainWorkerClient {
 
   advanceTerrain(threshold, budget) {
     return this.requestTerrain({type: 'advance', threshold, budget, viewRevision: this.viewRevision,
-      camera: Object.assign({}, this.camera, this.target), viewport: this.viewport})
+      camera:Object.assign({},this.camera,this.target),viewport:this.viewport}).then(value => {
+      common.invariant(value && typeof value === 'object', 'Missing terrain progress reply')
+      if(!value.superseded) {
+        common.invariant(value.progress && value.progress.selectionReceipt &&
+          value.progress.packetReceipt === null && Number.isSafeInteger(value.selectionViewRevision) &&
+          value.selectionViewRevision >= 0, 'Missing completed terrain progress receipt')
+        const receipt=copySelectionReceipt(value.progress.selectionReceipt)
+        common.invariant(receipt.ownerGeneration===this.receiptOwnerGeneration &&
+          receipt.selectionViewRevision===value.selectionViewRevision,
+          'Terrain progress receipt belongs to another operation')
+      }
+      return value
+    })
   }
 
   destroy() {

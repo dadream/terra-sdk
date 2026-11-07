@@ -531,12 +531,78 @@ export interface SceneState {
   limitationReasons: string[]
   error: string | null
 }
+/** SHA-256 of sorted unique CBDAM spatial members, not mesh/sample bytes. */
+export interface TerrainMembershipDigest {
+  digest: string
+  count: number
+}
+export interface TerrainSelectionReceipt {
+  schema: 'terra.terrain-selection.v1'
+  ownerGeneration: number
+  controllerGeneration: number
+  selectionCallId: number
+  recordRevision: number
+  heightRevision: number
+  selectionViewRevision: number | null
+  requestedThreshold: number
+  planar: boolean
+  /** Null for planar or invalid input diagnostics; never a content identity. */
+  input: {
+    schema: 'terra.lod-input.v1'
+    digestAlgorithm: 'sha256'
+    digest: string
+    counts: {roots: number; details: number; unavailable: number; heightRanges: number}
+  } | null
+  coreAll: TerrainMembershipDigest | null
+  coreVisible: TerrainMembershipDigest | null
+}
+export interface TerrainPacketReceipt {
+  schema: 'terra.terrain-packet.v1'
+  selection: TerrainSelectionReceipt
+  planId: number
+  planSelectionRevision: number
+  sequence: number
+  pendingMeshGroups: number
+  mixed: boolean
+  terrain: TerrainMembershipDigest
+  coverage: TerrainMembershipDigest
+}
+export interface TerrainDisplayReceipt {
+  schema: 'terra.terrain-display.v1'
+  targetSelection: TerrainSelectionReceipt
+  sequence: number
+  planSelectionRevision: number
+  displayRevision: number
+  submittedCameraVersion: number
+  coverageOnly: boolean
+  terrainSubmitted: number
+  geometryCoverageSubmitted: number
+  /** True when an identical source/camera reuses earlier successful commands. */
+  reusedCommands: boolean
+  terrain: TerrainMembershipDigest
+  coverage: TerrainMembershipDigest
+  mixed: boolean
+  /** Null for mixed/retained sources or selection without globe inputs. */
+  singleInputIdentity: string | null
+}
+export interface TerrainInputDiagnostics {
+  schema: 'terra.terrain-input-diagnostics.v1'
+  /** An owner lifetime is not proof of immutable dataset content. */
+  source: {generation: number; contentIdentityStatus: 'unverified'}
+  /** Latest observed completed selection; pending height work has no new receipt. */
+  consumed: TerrainSelectionReceipt | null
+  /** Accepted candidate, independently of GPU upload or display. */
+  accepted: TerrainPacketReceipt | null
+  /** Source cut of successful commands; not a pixel/GPU completion oracle. */
+  presented: TerrainDisplayReceipt | null
+}
 export interface ViewerState {
   schema: 'terra.viewer-state.v1'
   mode: ViewerMode
   view: ViewState
   scene: SceneState
   cameraMotion: CameraMotionState | null
+  terrainSelection: {resourceInputs: TerrainInputDiagnostics; [key: string]: unknown}
   paused: boolean
   [key: string]: unknown
 }

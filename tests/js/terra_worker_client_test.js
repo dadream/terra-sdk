@@ -2,8 +2,11 @@ const assert = require('assert')
 const { MessageChannel } = require('worker_threads')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
+const {transportReply}=require('./reference/terrain_receipt_fixture')
 
 async function main() {
+  require('./terrain_input_receipt_contract')()
+  await require('./terrain_input_receipt_contract').advanceContract()
   await require('./mesh_index_ownership_contract')()
   await require('./worker_memory_receipt_contract')()
   require('./imagery_input_batch_test')()
@@ -48,11 +51,11 @@ async function main() {
   const failedMessages = []
   const receiver = new TerrainWorkerClient({terminate() {}, postMessage(message) {
     failedMessages.push(message)
-    Promise.resolve().then(() => receiver.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0,indexBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, value: message.type === 'step'
+    Promise.resolve().then(() => receiver.receive({recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0,indexBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, value: transportReply(message,message.type === 'step'
       ? {sequence: 7, draws: [], missing: [], nativePlan: {id: 9, residentBytes: 0,
         additionalBytes: 0, reclaimableBytes: 0, maximumBytes: 67108864}} : message.type === 'materialize'
       ? {frame: {sequence: 7}, draws: [], additions: [{resourceId: 1}], indices: new Uint16Array(3)}
-      : message.type === 'commit-mesh' ? {updateState: {}} : true}))
+      : message.type === 'commit-mesh' ? {updateState: {}} : true,receiver.receiptOwnerGeneration)}))
   }})
   try {
     await assert.rejects(receiver.step(1, {}, new MeshFrames()))
@@ -81,7 +84,7 @@ async function main() {
         'Mesh generation overlapped boundary scratch credit')
       Promise.resolve().then(() => workerClient.receive(message.type === 'replacement' && outcome === 'error'
         ? {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0,indexBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, error: 'boundary failed'}
-        : {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0,indexBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, value: message.type === 'step'
+        : {recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0,indexBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: 0, id: message.id, value: transportReply(message,message.type === 'step'
           ? {sequence: 1, frame: {coverageComplete: true}, replacementPlan: {atomic: true, groups: []},
             draws: outcome === 'copy-capacity' ? [{resourceId: 1, textureResourceId: 4294967297, vertexCount: 9, firstIndex: 0, indexCount: 3}] : [],
             missing: outcome === 'copy-capacity' ? [1] : [], boundaryBytes: 128, requests: [],
@@ -89,7 +92,7 @@ async function main() {
           : message.type === 'replacement' ? {groups: []}
           : message.type === 'materialize' ? {frame: {sequence: 1}, draws: [],
             additions: [], textureAdditions: [], indices: new Uint16Array(0)}
-          : message.type === 'commit-mesh' ? {updateState: {}} : true}))
+          : message.type === 'commit-mesh' ? {updateState: {}} : true,workerClient.receiptOwnerGeneration)}))
     }}
     workerClient = new TerrainWorkerClient(worker)
     try {

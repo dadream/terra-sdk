@@ -206,6 +206,20 @@ add_test(NAME terra_sdk_c_api_contract
         "${_terra_sdk_root3_record}" "${_terra_sdk_root3_detail_record}"
         "${_terra_sdk_child_detail_record}")
 
+add_executable(terra_sdk_input_identity terra_input_identity.cpp)
+target_link_libraries(terra_sdk_input_identity PRIVATE Terra::frame)
+target_compile_features(terra_sdk_input_identity PRIVATE cxx_std_14)
+add_executable(terra_sdk_c_api_input_identity terra_c_api_input_identity.cpp)
+target_link_libraries(terra_sdk_c_api_input_identity PRIVATE Terra::c_api)
+target_compile_features(terra_sdk_c_api_input_identity PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_input_identity PRIVATE -Wall -Wextra)
+    target_compile_options(terra_sdk_c_api_input_identity PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_input_identity COMMAND "$<TARGET_FILE:terra_sdk_input_identity>")
+add_test(NAME terra_sdk_c_api_input_identity COMMAND "$<TARGET_FILE:terra_sdk_c_api_input_identity>"
+    "${_terra_sdk_root0_record}")
+
 add_executable(terra_sdk_c_api_atmosphere terra_c_api_atmosphere.cpp)
 target_link_libraries(terra_sdk_c_api_atmosphere PRIVATE Terra::c_api)
 target_compile_features(terra_sdk_c_api_atmosphere PRIVATE cxx_std_14)
@@ -308,6 +322,7 @@ add_test(NAME terra_sdk_frame_region_compaction COMMAND "$<TARGET_FILE:terra_sdk
 
 add_custom_target(terra_sdk_frame_tests
     DEPENDS
+        terra_sdk_input_identity
         terra_sdk_frame_camera_golden
         terra_sdk_frame_imagery
         terra_sdk_frame_region_compaction
@@ -322,6 +337,7 @@ add_custom_target(terra_sdk_frame_tests
         terra_sdk_frame_packet)
 add_custom_target(terra_sdk_c_api_tests
     DEPENDS
+        terra_sdk_c_api_input_identity
         terra_sdk_c_api_atmosphere
         terra_sdk_c_api_contract
         terra_sdk_c_api_header

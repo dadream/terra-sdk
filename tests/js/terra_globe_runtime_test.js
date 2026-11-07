@@ -993,7 +993,8 @@ async function testPreparationModelProgress() {
     await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
     runtime.frameClock.work.clear()
     abi.advanceTerrain = () => ({modelRevision: model, topologyChangeCount: 0,
-      pendingPriorityUpdateCount: 0, budgetExhausted: false})
+      pendingPriorityUpdateCount: 0, budgetExhausted: false,
+      selectionReceipt: abi.makeTerrainSelectionReceipt(), packetReceipt: null})
     const idle = runtime.refresh()
     for (let i = 0; i < 20 && !(runtime.terrainPreparation && runtime.terrainPreparation.ran); ++i) await settle()
     assert(runtime.terrainPreparation && runtime.terrainPreparation.ran)
@@ -1308,7 +1309,8 @@ async function testMeshCapacityCoarsening() {
       'Recovery used the old display/configuration instead of the refused candidate')
     ++advances; ++model
     return {modelRevision: model, topologyChangeCount: advances === 1 ? 32 : 1,
-      pendingPriorityUpdateCount: 0, budgetExhausted: advances === 1, limitedByCapacity: true}
+      pendingPriorityUpdateCount: 0, budgetExhausted: advances === 1, limitedByCapacity: true,
+      selectionReceipt: abi.makeTerrainSelectionReceipt(), packetReceipt: null}
   }
   try {
     await runtime.refresh()
@@ -1728,7 +1730,9 @@ async function testCapacityReleasedDuringRecovery() {
   let release
   abi.advanceTerrain = () => new Promise(resolve => { release = () => resolve({
     selectionViewRevision: abi.viewRevision, requests: [], progress: {modelRevision: 1,
-      topologyChangeCount: 0, pendingPriorityUpdateCount: 0, budgetExhausted: false}}) })
+      topologyChangeCount: 0, pendingPriorityUpdateCount: 0, budgetExhausted: false,
+      selectionReceipt: abi.makeTerrainSelectionReceipt([], {selectionViewRevision: abi.viewRevision}),
+      packetReceipt: null}}) })
   try {
     const recovering = runtime.refresh()
     assert(runtime.refreshing)
@@ -2400,6 +2404,7 @@ async function testPartialMeshReceiptContinues() {
 async function main() {
   testPlatformBackgroundDispatch()
   await require('./capacity_refusal_contract')()
+  await require('./imagery_capacity_receipt_contract')()
   await require('./capacity_wake_contract')({createRuntime,FakeAbi,settle})
   await verifyLocalImageryGrants()
   await require('./imagery_terrain_resume_contract')({createRuntime,FakeAbi,settle})

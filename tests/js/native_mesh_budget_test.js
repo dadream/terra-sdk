@@ -4,6 +4,7 @@ const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
 const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {transportReply}=require('./reference/terrain_receipt_fixture')
 
 async function main() {
   const ledger = new ResourceLedger(100), native = new NativeMeshBudget(ledger, 40)
@@ -60,7 +61,9 @@ async function main() {
     const frames = new MeshFrames(new ResourceLedger(100))
     let client, trimReply, materializeReply, produced = 0, committed = 0, terminated = false
     const worker = {terminate() {terminated = true}, postMessage(message) {
-      const reply = (value, bytes, error) => client.receive({id: message.id, value, recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0,indexBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: bytes, error})
+      const reply = (value, bytes, error) => client.receive({id: message.id,
+        value:transportReply(message,value,client.receiptOwnerGeneration),
+        recordBytes: 0, heightBytes: 0, imageryBytes: 0, imageryOutputBytes:0,indexBytes:0, imageryReferenceRevision:0, imageryReferenceBytes: 0, imageryInputBytes: 0, memoryBytes:0,nativeRevision: 0, nativeBytes: bytes, error})
       if (message.type === 'step') Promise.resolve().then(() => reply({sequence: 1, draws: [], missing: [], requests: [],
         nativePlan: {id: 4, residentBytes: 80, additionalBytes: 40, reclaimableBytes: 60, maximumBytes: 200}}, 80))
       else if (message.type === 'trim-native') trimReply = () => reply(60, 20)

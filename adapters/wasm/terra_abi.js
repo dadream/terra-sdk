@@ -13,6 +13,9 @@ const {ImageryPlanner} = require('./imagery_planner')
 const {statusError, requireStatus} = require('./abi_status')
 const {terrainRecordBytes} = require('../../sdk/js/terrain/terrain_record')
 const {Cleanup,cleanupAfterError} = require('../../sdk/js/runtime/cleanup')
+const {copySelectionReceipt,copyPacketReceipt,bindStateReceipt,validatePacketReceipt,samePacketReceipt,
+  sameSelectionReceipt,validateReselection} = require('./terrain_receipts')
+let nextReceiptOwnerGeneration = 1
 const BOUNDARY = {
   bytes: 'terra_mesh_replacement_work_bytes', begin: 'terra_begin_mesh_replacement',
   step: 'terra_step_mesh_replacement', get: 'terra_get_mesh_replacement', end: 'terra_end_mesh_replacement'
@@ -84,6 +87,7 @@ function readDraw(view, offset) {
 
 class TerraAbi {
   constructor(module) {
+    this.receiptOwnerGeneration = nextReceiptOwnerGeneration++
     this.nativeRevision = 0
     this.imageryReferenceRevision = 0
     this.imageryPlanners = new Set()
@@ -284,9 +288,9 @@ class TerraAbi {
 
   readIncrementalLayout() {
     const sizes = {
-      budget: ['terra_sizeof_update_budget_v2', 40],
-      state: ['terra_sizeof_update_state_v2', 104],
-      plan: ['terra_sizeof_mesh_plan_v1', 368],
+      budget: ['terra_sizeof_update_budget_v3', 40],
+      state: ['terra_sizeof_update_state_v3', 368],
+      plan: ['terra_sizeof_mesh_plan_v2', 632],
       mesh: ['terra_sizeof_mesh_resource_v3', 112],
       receipt: ['terra_sizeof_frame_receipt_v2', 16],
       replacement: ['terra_sizeof_replacement_member_v1', 12],
@@ -717,6 +721,8 @@ class TerraAbi {
 
   readMeshPlan(pointer) {
     const view = this.module.refreshMemory().dataView
+    invariant(view.getUint32(pointer,true) === 632 && view.getUint32(pointer+4,true) === wasmLoader.TERRA_ABI_VERSION,
+      'Invalid native mesh plan layout')
     const nativePlan = {id: view.getUint32(pointer + 8, true),
       residentBytes: readU64(view, pointer + 16), additionalBytes: readU64(view, pointer + 24),
       reclaimableBytes: readU64(view, pointer + 32)}
@@ -724,12 +730,21 @@ class TerraAbi {
       const updateState = this.readUpdateState(pointer + 264, false)
       nativePlan.maximumBytes = updateState.maximumMeshBytes
       this.meshSelection = nativePlan
-      return {nativePlan, frame: this.readFrame(pointer + 40), updateState,
-        draws: this.getMeshResources(nativePlan.id)}
+      const packet = {nativePlan,frame:this.readFrame(pointer+40),updateState,
+        packetReceipt:copyPacketReceipt(updateState.packetReceipt),draws:this.getMeshResources(nativePlan.id)}
+      nativePlan.packetReceipt = copyPacketReceipt(packet.packetReceipt)
+      validatePacketReceipt(packet,this.receiptOwnerGeneration,true)
+      return packet
     } catch (error) { this.discardMeshPlan(nativePlan); throw error }
   }
 
   selectMeshGroups(plan, groups) {
+    const current = this.meshSelection
+    invariant(current && current.id === plan.id, 'Stale native mesh group plan')
+    // A caller can retain the plan handle while trying several funded groups.
+    // Compare each result with the latest successful version of that plan;
+    // the original packet remains an immutable observation of its old cut.
+    sameSelectionReceipt(current.packetReceipt.selection, plan.packetReceipt.selection)
     const pointer = this.alloc(this.incrementalLayout.plan + groups.length * 4)
     try {
       const view = this.module.refreshMemory().dataView
@@ -738,7 +753,9 @@ class TerraAbi {
       groups.forEach((id, i) => view.setUint32(ids + i * 4, id, true))
       requireStatus(this.nativeCall('terra_select_mesh_groups', this.context, plan.id,
         ids, groups.length, pointer), 'terra_select_mesh_groups')
-      return this.readMeshPlan(pointer)
+      const packet = this.readMeshPlan(pointer)
+      validateReselection(current.packetReceipt,packet.packetReceipt)
+      return packet
     } finally { this.free(pointer) }
   }
 
@@ -817,10 +834,14 @@ class TerraAbi {
   commitMeshFrame(packet) {
     const plan = packet.nativePlan
     invariant(plan && plan === this.meshSelection && plan.produced, 'Mesh publication is not prepared')
+    const receipt = validatePacketReceipt(packet,this.receiptOwnerGeneration)
     requireStatus(this.nativeCall('terra_commit_mesh_frame', this.context, plan.id), 'terra_commit_mesh_frame')
     packet.nativePlan = null
     this.meshSelection = null
-    packet.updateState = this.getUpdateState()
+    packet.updateState = bindStateReceipt(this.getUpdateState(),receipt.selection.ownerGeneration,
+      receipt.selection.selectionViewRevision)
+    samePacketReceipt(receipt,packet.updateState.packetReceipt)
+    packet.packetReceipt = copyPacketReceipt(packet.updateState.packetReceipt)
   }
 
   *meshProductionSteps(packet, maximumBytes) {
@@ -899,7 +920,7 @@ class TerraAbi {
     try {
       const view = this.module.refreshMemory().dataView
       view.setUint32(pointer, this.incrementalLayout.budget, true)
-      view.setUint32(pointer + 4, 2, true)
+      view.setUint32(pointer + 4, 3, true)
       view.setUint32(pointer + 8, changes, true)
       view.setUint32(pointer + 12, priorities, true)
       view.setFloat64(pointer + 16, milliseconds, true)
@@ -932,7 +953,9 @@ class TerraAbi {
 
   readUpdateState(pointer, published = true) {
     const view = this.module.refreshMemory().dataView
-    return {
+    invariant(view.getUint32(pointer,true) === 368 && view.getUint32(pointer+4,true) === 3,
+      'Invalid native terrain state layout')
+    const state = {
       sequence: readU64(view, pointer + 8),
       modelRevision: readU64(view, pointer + 16),
       meshBytes: readU64(view, pointer + 24),
@@ -954,6 +977,40 @@ class TerraAbi {
         ? this.module.call('terra_get_terrain_error', this.context) : null,
       noDataRecordCount: this.module.call('terra_get_no_data_count', this.context)
     }
+    state.selectionReceipt = this.readSelectionReceipt(view,pointer+104,state.requestedLodThreshold)
+    state.packetReceipt = this.readPacketReceipt(view,pointer+272,state.selectionReceipt,state.sequence,state.pendingMeshGroups)
+    return state
+  }
+
+  readSelectionReceipt(view, pointer, threshold) {
+    const callId = readU64(view,pointer+8), flags = view.getUint32(pointer+40,true)
+    if (!callId) return null
+    invariant(view.getUint32(pointer,true) === 168 && view.getUint32(pointer+4,true) === 1 && !(flags & ~7),
+      'Invalid native terrain selection receipt layout')
+    const sha = offset => Array.from(new Uint8Array(view.buffer,view.byteOffset+pointer+offset,32),
+      value => value.toString(16).padStart(2,'0')).join('')
+    return copySelectionReceipt({schema:'terra.terrain-selection.v1',ownerGeneration:this.receiptOwnerGeneration,
+      controllerGeneration:readU64(view,pointer+16),selectionCallId:callId,
+      recordRevision:readU64(view,pointer+24),heightRevision:readU64(view,pointer+32),
+      selectionViewRevision:null,requestedThreshold:threshold,planar:Boolean(flags & 4),
+      input:flags & 1 ? {schema:'terra.lod-input.v1',digestAlgorithm:'sha256',digest:sha(72),
+        counts:{roots:view.getUint32(pointer+44,true),details:view.getUint32(pointer+48,true),
+          unavailable:view.getUint32(pointer+52,true),heightRanges:view.getUint32(pointer+56,true)}} : null,
+      coreAll:flags & 2 ? {digest:sha(104),count:view.getUint32(pointer+60,true)} : null,
+      coreVisible:flags & 2 ? {digest:sha(136),count:view.getUint32(pointer+64,true)} : null})
+  }
+
+  readPacketReceipt(view,pointer,selection,sequence,pendingMeshGroups) {
+    const flags = view.getUint32(pointer+16,true)
+    if (!(flags & 1)) return null
+    invariant(view.getUint32(pointer,true) === 96 && view.getUint32(pointer+4,true) === 1 && !(flags & ~3),
+      'Invalid native terrain packet receipt layout')
+    const sha = offset => Array.from(new Uint8Array(view.buffer,view.byteOffset+pointer+offset,32),
+      value => value.toString(16).padStart(2,'0')).join('')
+    return copyPacketReceipt({schema:'terra.terrain-packet.v1',selection,sequence,pendingMeshGroups,
+      planId:view.getUint32(pointer+8,true),planSelectionRevision:view.getUint32(pointer+12,true),mixed:Boolean(flags & 2),
+      terrain:{digest:sha(32),count:view.getUint32(pointer+20,true)},
+      coverage:{digest:sha(64),count:view.getUint32(pointer+24,true)}})
   }
 
   getMeshResources(planId) {
@@ -1023,7 +1080,7 @@ class TerraAbi {
     try {
       const view = this.module.refreshMemory().dataView
       view.setUint32(pointer, this.incrementalLayout.receipt, true)
-      view.setUint32(pointer + 4, 2, true)
+      view.setUint32(pointer + 4, 3, true)
       view.setUint32(pointer + 8, sequence % 4294967296, true)
       view.setUint32(pointer + 12, Math.floor(sequence / 4294967296), true)
       const idPointer = pointer + this.incrementalLayout.receipt

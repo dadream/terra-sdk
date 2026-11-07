@@ -59,8 +59,9 @@ module.exports = async function () {
     assert.strictEqual(host.imageryJob.viewRevision, 41)
     assert.strictEqual(closed, 2)
     host.clearPlanning()
-    const surface={...host.frames.presented,frame:{...snapshot,sequence:2}}
-    host.pendingMesh={planId:7,prepared:{surface,accept() {
+    const attach=require('./reference/terrain_receipt_fixture').attachPacketReceipt
+    const surface=attach({...host.frames.presented,frame:{...snapshot,sequence:2}},{planId:7})
+    host.pendingMesh={planId:7,result:surface,prepared:{surface,accept() {
       host.frames.candidate=surface
       return surface.updateState
     }}}
@@ -75,7 +76,7 @@ module.exports = async function () {
     const request={...host.latestView,type:'imagery',sequence:2,viewRevision:41,imagery:{descriptor:{}}}
     const admitted=await host.handle({...request,planId:7})
     assert(admitted.candidateReady && admitted.continuation)
-    await host.handle({type:'commit-mesh',planId:7})
+    await host.handle({type:'commit-mesh',planId:7,packetReceipt:surface.packetReceipt})
     assert.strictEqual(continuation.planId,0)
     assert.strictEqual(continuation.message.planId,undefined)
     // Re-publishing the same immutable terrain while precision is incomplete
@@ -84,8 +85,8 @@ module.exports = async function () {
     const work = {return() { ++discarded }}
     host.measurementJob = {draws:[], measured:new Map(), work}
     for (let sequence=3; sequence<=6; ++sequence) {
-      const successor={...surface,frame:{...snapshot,sequence}}
-      host.pendingMesh={planId:sequence+10,prepared:{surface:successor,accept() {
+      const successor=attach({...surface,frame:{...snapshot,sequence}},{planId:sequence+10})
+      host.pendingMesh={planId:sequence+10,result:successor,prepared:{surface:successor,accept() {
         host.frames.candidate=successor
         return successor.updateState
       }}}
@@ -94,7 +95,7 @@ module.exports = async function () {
       assert.strictEqual(host.imageryJob,continuation,'An unchanged terrain publication restarted refinement')
       assert.strictEqual(host.measurementJob.work,work)
       assert.strictEqual(discarded,0)
-      await host.handle({type:'commit-mesh',planId:sequence+10})
+      await host.handle({type:'commit-mesh',planId:sequence+10,packetReceipt:successor.packetReceipt})
     }
     const finished=await host.handle({...request,sequence:6})
     assert(finished.imageryPlan.quality.planningComplete)

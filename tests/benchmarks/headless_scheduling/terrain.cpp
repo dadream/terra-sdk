@@ -78,6 +78,7 @@ struct observation {
   std::size_t in_frustum_vertices = 0U;
   bool cached_update_return = false;
   std::string resource_input;
+  std::string input_evidence;
   std::string terrain_observation;
   std::string imagery;
   std::vector<std::string> missing_inputs;
@@ -187,6 +188,7 @@ void write_result(const char* backend, const pose& p, const configuration& c,
   write_array(cut.coarsen_candidates);
   std::cout << ",\"missingInputKeys\":"; write_array(cut.missing_inputs);
   std::cout << ",\"resourceInput\":" << (cut.resource_input.empty() ? "null" : cut.resource_input);
+  std::cout << ",\"inputEvidence\":" << (cut.input_evidence.empty() ? "null" : cut.input_evidence);
   std::cout << ",\"terrainObservation\":" << (cut.terrain_observation.empty() ? "null" : cut.terrain_observation);
   std::cout << ",\"imagery\":" << (cut.imagery.empty() ? "null" : cut.imagery);
   if (!cut.visible_patches.empty()) write_mesh_payload(cut,c.dimension);
@@ -214,15 +216,9 @@ void write_result(const char* backend, const pose& p, const configuration& c,
   std::cout << '}' << std::endl;
 }
 
-observation observe_sdk(const terra::frame::lod_cut& cut, const data_source& data,
-                         const terra::frame::camera_snapshot* camera = nullptr, double radius = 0.0) {
-  observation result;
-  result.nodes = cut.node_count;
-  result.capacity_limited = cut.limited_by_capacity;
-  result.decoded_record_bytes = data.decoded_bytes;
-  if (camera) {
+std::string resource_input_json(const terra::frame::lod_resource_state& resources) {
     std::ostringstream input;
-    input << std::setprecision(17) << "{\"availableRoots\":[";
+    input << std::setprecision(17) << "{\"schema\":\"terra.lod-input.v1\",\"availableRoots\":[";
     const auto keys = [&](const std::vector<terra::frame::lod_detail_key>& values) {
       for (std::size_t i = 0U; i < values.size(); ++i) {
         if (i) input << ',';
@@ -231,19 +227,60 @@ observation observe_sdk(const terra::frame::lod_cut& cut, const data_source& dat
         input << ']';
       }
     };
-    keys(data.state.available_roots);
-    input << "],\"availableDetails\":["; keys(data.state.available_details);
+    keys(resources.available_roots);
+    input << "],\"availableDetails\":["; keys(resources.available_details);
+    input << "],\"unavailableDetails\":["; keys(resources.unavailable_details);
     input << "],\"heightRanges\":[";
-    for (std::size_t i = 0U; i < data.state.height_ranges.size(); ++i) {
+    for (std::size_t i = 0U; i < resources.height_ranges.size(); ++i) {
       if (i) input << ',';
-      const auto& value = data.state.height_ranges[i];
+      const auto& value = resources.height_ranges[i];
       input << '[' << value.key.level;
       for (auto coordinate : value.key.id) input << ',' << coordinate;
       input << ',' << value.minimum << ',' << value.maximum << ']';
     }
     input << "]}";
-    result.resource_input = input.str();
-  }
+    return input.str();
+}
+
+std::string digest_hex(const terra::core::digest256& digest) {
+  static const char hex[] = "0123456789abcdef";
+  std::string result;
+  for (auto byte : digest) { result.push_back(hex[byte >> 4U]); result.push_back(hex[byte & 15U]); }
+  return result;
+}
+
+std::string input_evidence_json(const terra::frame::lod_cut& cut,
+    const terra::frame::lod_update_budget& budget, std::uint64_t call, std::uint64_t controller,
+    std::uint64_t records, std::uint64_t heights) {
+  const auto& input = cut.resource_input;
+  require(input.valid && cut.core_all.valid && cut.core_visible.valid, "missing consumed input receipt");
+  std::ostringstream out;
+  out << std::setprecision(17) << "{\"schema\":\"terra.native-terrain-input-evidence.v1\",\"selectionCallId\":"
+      << call << ",\"controllerGeneration\":" << controller << ",\"recordRevision\":" << records
+      << ",\"heightRevision\":" << heights
+      << ",\"input\":{\"schema\":\"terra.lod-input.v1\",\"digestAlgorithm\":\"sha256\",\"digest\":\""
+      << digest_hex(input.digest) << "\",\"counts\":{\"roots\":" << input.roots
+      << ",\"details\":" << input.details << ",\"unavailable\":" << input.unavailable
+      << ",\"heightRanges\":" << input.height_ranges << "}},\"coreAll\":{\"digest\":\""
+      << digest_hex(cut.core_all.digest) << "\",\"count\":" << cut.core_all.count
+      << "},\"coreVisible\":{\"digest\":\"" << digest_hex(cut.core_visible.digest)
+      << "\",\"count\":" << cut.core_visible.count << "},\"budget\":{\"maximumChangeCount\":"
+      << budget.maximum_change_count << ",\"maximumPriorityUpdateCount\":" << budget.maximum_priority_update_count
+      << ",\"maximumRequestFrontierCount\":" << budget.maximum_request_frontier_count
+      << ",\"maximumElapsedMilliseconds\":" << budget.maximum_elapsed_milliseconds
+      << ",\"maximumNodeCount\":" << budget.maximum_node_count
+      << ",\"maximumVisibleMeshBytes\":" << budget.maximum_visible_mesh_bytes
+      << ",\"maximumSplitCount\":" << budget.maximum_split_count
+      << ",\"coarseningOnly\":" << (budget.coarsening_only ? "true" : "false") << "}}";
+  return out.str();
+}
+
+observation observe_sdk(const terra::frame::lod_cut& cut, const data_source& data,
+                         const terra::frame::camera_snapshot* camera = nullptr, double radius = 0.0) {
+  observation result;
+  result.nodes = cut.node_count;
+  result.capacity_limited = cut.limited_by_capacity;
+  result.decoded_record_bytes = data.decoded_bytes;
   for (const auto& patch : cut.patches) {
     if (patch.visible) {
       result.error = std::max(result.error, double(patch.priority));
@@ -283,6 +320,7 @@ class sdk_driver {
   data_source data_;
   terra::frame::lod_resource_state frozen_resources_;
   bool frozen_ = false;
+  std::uint64_t selection_serial_ = 0U, controller_generation_ = 1U;
   std::unique_ptr<imagery_driver> imagery_;
  public:
   explicit sdk_driver(const configuration& c) : config_(c) {
@@ -293,6 +331,7 @@ class sdk_driver {
     require(!frozen_ && data_.state.available_roots.size() == 8U, "cannot freeze an incomplete discovery phase");
     frozen_resources_ = data_.state;
     frozen_ = true;
+    ++controller_generation_;
     model_.clear();
     model_.configure(config_.radius, config_.dimension, 40U, 65536U);
     if (config_.imagery) imagery_.reset(new imagery_driver(imagery_config(config_)));
@@ -311,24 +350,39 @@ class sdk_driver {
     unsigned stable = 0U;
     std::vector<std::string> previous;
     for (std::size_t step = 1U; step <= 20000U; ++step) {
+      const auto& resources = frozen_ ? frozen_resources_ : data_.state;
+      const auto records_revision = resources.revision, heights_revision = resources.height_revision;
+      ++selection_serial_;
       const auto wall_start = clock_type::now();
       const auto cpu_start = cpu_ms();
-      const auto cut = model_.update_step(config_.threshold, camera, frozen_ ? frozen_resources_ : data_.state, budget);
+      const auto cut = model_.update_step(config_.threshold, camera, resources, budget);
       const double duration = cpu_ms() - cpu_start;
       m.cpu += duration; m.maximum_call_cpu = std::max(m.maximum_call_cpu, duration);
       m.maximum_call_wall = std::max(m.maximum_call_wall, elapsed(wall_start));
       require(cut.complete, "SDK topology safety limit reached");
+      const bool capacity_terminal = cut.limited_by_capacity && !cut.budget_exhausted &&
+          cut.pending_priority_update_count == 0U;
+      // receive() may replace the progressive metadata. Preserve an input
+      // snapshot before that mutation only on the terminal capacity path.
+      const auto capacity_input = capacity_terminal ? resource_input_json(resources) : std::string{};
+      const auto observe = [&](bool detailed, std::string snapshot = std::string{}) {
+        auto result = observe_sdk(cut, data_, detailed ? &camera : nullptr, config_.radius);
+        result.resource_input = std::move(snapshot);
+        result.input_evidence = input_evidence_json(cut, budget, selection_serial_, controller_generation_,
+                                                   records_revision, heights_revision);
+        return result;
+      };
       const auto data_start = cpu_ms();
       const bool changed = frozen_ ? false : data_.receive(cut);
       m.data_cpu += cpu_ms() - data_start;
       m.steps = step; m.changes += cut.change_count; m.priorities += cut.priority_update_count;
-      if (cut.limited_by_capacity && !cut.budget_exhausted && cut.pending_priority_update_count == 0U) {
-        const auto current = observe_sdk(cut,data_,&camera,config_.radius);
+      if (capacity_terminal) {
+        const auto current = observe(true, capacity_input);
         write_result("sdk-native",p,config_,camera,current,m,elapsed(start),"capacity-limited");
         return false;
       }
       if (cut.converged && !changed) {
-        const auto current = observe_sdk(cut, data_);
+        const auto current = observe(false);
         if (current.unverified_level_leaves) {
           write_result("sdk-native",p,config_,camera,current,m,elapsed(start),"safety-level-limited");
           return false;
@@ -336,7 +390,9 @@ class sdk_driver {
         stable = current.all == previous ? stable + 1U : 0U;
         previous = current.all;
         if (stable >= 2U) {
-          auto detailed = observe_sdk(cut, data_, &camera, config_.radius);
+          // No receive mutation occurred; this is the exact view passed above,
+          // including frozen_resources_ when measuring a fixed input route.
+          auto detailed = observe(true, resource_input_json(resources));
           const auto terrain_wall=elapsed(start);
           if (imagery_) {
             std::vector<std::pair<lod_patch,std::uint8_t>> fragments;
@@ -360,7 +416,7 @@ class sdk_driver {
       } else stable = 0U;
       if (frozen_ && !cut.converged && !cut.budget_exhausted &&
           cut.pending_priority_update_count == 0U && cut.change_count == 0U) {
-        auto current = observe_sdk(cut, data_, &camera, config_.radius);
+        auto current = observe(true, resource_input_json(resources));
         for (const auto& pending : cut.record_requests) {
           const auto& available = pending.kind == terra::frame::lod_record_kind::root ?
               frozen_resources_.available_roots : frozen_resources_.available_details;
@@ -376,7 +432,7 @@ class sdk_driver {
         }
       }
       if (elapsed(start) - (data_.transport_ms - transport_before) > 30000.0) {
-        write_result("sdk-native", p, config_, camera, observe_sdk(cut, data_), m,
+        write_result("sdk-native", p, config_, camera, observe(false), m,
                      elapsed(start), "timeout");
         return false;
       }

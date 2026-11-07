@@ -10,6 +10,7 @@ const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { TerraAbi, ABI_LAYOUT } = require('./terra_abi')
 const {LocalTerrainExecution} = require('./local_terrain_execution')
+const {bindStateReceipt,bindPacketReceipt} = require('./terrain_receipts')
 const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 const {Cleanup,cleanupAfterError} = require('../../sdk/js/runtime/cleanup')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
@@ -38,6 +39,7 @@ const { TerraWebGlRenderer } = require('../webgl/terra_webgl_renderer')
 const { MeshFrames } = require('../../sdk/js/terrain/terra_mesh_frames')
 const { MeshReceipts } = require('../../sdk/js/terrain/mesh_receipts')
 const {SubmittedTerrain} = require('../../sdk/js/terrain/submitted_terrain')
+const {TerrainInputDiagnostics,copyStateReceipts} = require('../../sdk/js/terrain/terrain_input_diagnostics')
 const ground = require('../../sdk/js/terrain/terra_ground')
 const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
 const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
@@ -349,6 +351,7 @@ class TerraGlobeRuntime {
     this.renderedSurface = null
     this.renderedSurfaceRevision = 0
     this.submittedTerrain = new SubmittedTerrain()
+    this.terrainInputDiagnostics = new TerrainInputDiagnostics()
     this.lastError = ''
     this.cameraAnimation = null
     this.cameraRefreshTimer = null
@@ -453,6 +456,8 @@ class TerraGlobeRuntime {
         this.submittedTerrain.submit(surface, partial)
         if (partial) this.meshReceipts.retain(surface.frame.sequence, surface.draws)
       },
+      onTerrainSelectionSubmitted: (packet, cameraVersion, coverageOnly, terrainSubmitted, geometryCoverageSubmitted, reusedCommands) =>
+        this.terrainInputDiagnostics.submit(packet, cameraVersion, coverageOnly, terrainSubmitted, geometryCoverageSubmitted, reusedCommands),
       createPartitionPlanTask: this.workerEnabled
         ? (id, cells, geometry) => partitionTask(true, id, cells, geometry) : null,
       createPartitionGroupPlanTask: rows => partitionGroupPlan(
@@ -631,6 +636,7 @@ class TerraGlobeRuntime {
       this.meshFrames.clear()
       this.terrainEpoch.clear()
       this.terrainProgress = null
+      this.terrainInputDiagnostics.restart()
       this.terrainModel.clear()
       this.terrainChanges = undefined
       this.meshRecovery = null
@@ -1731,6 +1737,8 @@ class TerraGlobeRuntime {
                 {imagery:this.renderMode !== 'height' && this.renderer.imageryPlanningOptions && this.renderer.imageryPlanningOptions()}))
               : await this.meshFrames.read(this.abi, selection.threshold, updateBudget)
             meshFrame.selectionViewRevision = selection.viewRevision
+            if (!this.localExecution) bindPacketReceipt(meshFrame,
+              this.abi.receiptOwnerGeneration, selection.viewRevision)
           } finally {
             if (!this.destroyed) this.applyAbiCamera(this.camera, viewport)
           }
@@ -1765,6 +1773,7 @@ class TerraGlobeRuntime {
       phaseStartedAt = monotonicNow()
       const presentation = {
         outputs: meshFrame.outputs,
+        packetReceipt: meshFrame.packetReceipt,
         replacementPlan: meshFrame.replacementPlan,
         camera: this.abi.getCameraSnapshot(),
         selectionCurrent: meshFrame.selectionViewRevision === (this.abi.isWorker ? this.abi.viewRevision : revision)
@@ -1792,6 +1801,7 @@ class TerraGlobeRuntime {
         throw error
       }
       this.lastSurface = {selectionViewRevision: meshFrame.selectionViewRevision, updateState: meshFrame.updateState}
+      this.terrainInputDiagnostics.accept(meshFrame.packetReceipt)
       this.lastFrame = Object.assign({}, frame, presentation.camera)
       if (draws.length === 0) this.presentMeshFrame(frame.sequence)
       if (this.scheduledImagery && this.renderer.setImageryPlan) this.imageryRefreshPending = true
@@ -1946,6 +1956,7 @@ class TerraGlobeRuntime {
     const epoch = this.terrainEpoch.active
     const viewRevision = packet.selectionViewRevision === undefined
       ? epoch ? epoch.viewRevision : this.cameraRevision : packet.selectionViewRevision
+    this.terrainInputDiagnostics.consume(packet.updateState.selectionReceipt, viewRevision)
     if (!this.abi.isWorker) this.terrainEpoch.finish(packet.updateState)
     let releaseDemand
     const surface = this.meshFrames.candidate || this.meshFrames.presented
@@ -2066,6 +2077,7 @@ class TerraGlobeRuntime {
     try {
       this.applyAbiCamera(selection.camera, selection.viewport)
       const progress = await this.abi.advanceTerrain(selection.threshold, budget)
+      bindStateReceipt(progress, this.abi.receiptOwnerGeneration, selection.viewRevision)
       this.terrainEpoch.finish(progress)
       return {progress, selectionViewRevision: selection.viewRevision, requests: this.abi.getRequests()}
     } finally { if (!this.destroyed) this.applyAbiCamera(this.camera, viewport) }
@@ -2087,6 +2099,7 @@ class TerraGlobeRuntime {
       if (this.destroyed || this.paused) return
       this.terrainProgress = {workerGeneration: this.abi.generation || 0,
         viewRevision: result.selectionViewRevision, progress: result.progress}
+      this.terrainInputDiagnostics.consume(result.progress.selectionReceipt, result.selectionViewRevision)
       this.syncTerrainRequests(result.requests)
       continuation = result.progress.pendingPriorityUpdateCount > 0 ||
         result.progress.budgetExhausted && budget.maximumChangeCount > 0 &&
@@ -2155,6 +2168,7 @@ class TerraGlobeRuntime {
       if (this.destroyed || this.paused) return
       this.terrainProgress = {workerGeneration: this.abi.generation || 0,
         viewRevision: result.selectionViewRevision, progress: result.progress}
+      this.terrainInputDiagnostics.consume(result.progress.selectionReceipt, result.selectionViewRevision)
       this.syncTerrainRequests(result.requests)
       continueModel = result.progress.pendingPriorityUpdateCount > 0 ||
         result.progress.budgetExhausted && budget.maximumChangeCount > 0 &&
@@ -2546,7 +2560,8 @@ class TerraGlobeRuntime {
       datasetId: this.manifest && this.manifest.datasetId,
       imageryId: this.manifest && this.manifest.texture.id,
       radiusMeters: this.manifest && this.manifest.radius,
-      terrainProgress: this.terrainProgress,
+      terrainProgress: this.terrainProgress && Object.assign({}, this.terrainProgress,
+        {progress: copyStateReceipts(this.terrainProgress.progress)}),
       frame: this.lastFrame && {
         sequence: this.lastFrame.sequence,
         decisionsComplete: this.lastFrame.decisionsComplete,
@@ -2563,10 +2578,12 @@ class TerraGlobeRuntime {
       view: this.camera && this.getView(),
       walk: this.walkController.state(),
       budget: this.budget,
-      resources: this.lastSurface ? Object.assign({}, this.lastSurface.updateState,
+      resources: this.lastSurface ? Object.assign(copyStateReceipts(this.lastSurface.updateState),
         this.abi && this.abi.nativeBudget ? {meshBytes: this.abi.nativeBudget.actual} : null) : null,
       resourceMemory: this.resourceLedger.stats(),
       terrainSelection: {
+        resourceInputs: this.terrainInputDiagnostics.snapshot(this.abi &&
+          (this.abi.receiptOwnerGeneration || this.abi.generation) || 0),
         model: this.terrainModel.stats(),
         demand: this.terrainDemand.stats(),
         capacity: this.terrainCapacity && this.terrainCapacity.stats(),

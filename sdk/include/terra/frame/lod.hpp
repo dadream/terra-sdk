@@ -3,6 +3,7 @@
 
 #include <terra/core/grid.hpp>
 #include <terra/frame/camera.hpp>
+#include <terra/frame/input_identity.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +43,9 @@ struct lod_record_request {
 };
 
 struct lod_cut {
+  // Actual indexed inputs consumed by this call, not post-production caches.
+  lod_input_receipt resource_input;
+  membership_receipt core_all, core_visible;
   bool complete = false;
   bool converged = false;
   std::size_t change_count = 0U;

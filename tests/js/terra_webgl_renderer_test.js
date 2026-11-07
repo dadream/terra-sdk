@@ -2637,6 +2637,8 @@ async function main() {
   testResourceLimitOwnership()
   await testUnchangedCandidateYield()
   require('./submitted_terrain_test').testSubmittedTerrain()
+  require('./terrain_input_diagnostics_test').run()
+  await require('./terrain_input_submission_contract')({Renderer:RawRenderer,FakeGl,FakeCanvas,frame})
   require('./partition_publication_contract')()
   await require('./partition_demand_contract')({Renderer, FakeGl, FakeCanvas, stagePartitionJob, settle})
   await require('./partition_pipeline_contract')({Renderer, FakeGl, FakeCanvas})

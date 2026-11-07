@@ -2,6 +2,7 @@ add_library(terra_core STATIC
     src/imagery/model.cpp
     src/imagery/adapter.cpp
     src/core/atmosphere.cpp
+    src/core/digest.cpp
     src/core/coordinate_transform.cpp
     src/core/grid.cpp
     src/core/metadata.cpp
@@ -9,6 +10,7 @@ add_library(terra_core STATIC
     src/core/payload_budget.cpp
     include/terra/core/coordinate_transform.hpp
     include/terra/core/atmosphere.hpp
+    include/terra/core/digest.hpp
     include/terra/core/grid.hpp
     include/terra/core/metadata.hpp
     include/terra/core/types.hpp
@@ -68,6 +70,7 @@ add_library(terra_frame STATIC
     src/frame/surface_measurement_cursor.hpp
     src/frame/frame_packet.cpp
     src/frame/lod.cpp
+    src/frame/input_identity.cpp
     src/frame/mesh.cpp
     src/frame/surface_replacement.cpp
     src/frame/surface_mesh.cpp
@@ -87,6 +90,7 @@ add_library(terra_frame STATIC
     include/terra/frame/surface_measurement.hpp
     include/terra/frame/frame_packet.hpp
     include/terra/frame/lod.hpp
+    include/terra/frame/input_identity.hpp
     include/terra/frame/mesh.hpp
     include/terra/frame/surface_replacement.hpp
     include/terra/frame/surface_mesh.hpp

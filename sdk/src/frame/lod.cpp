@@ -11,6 +11,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <new>
 #include <set>
 #include <utility>
 
@@ -566,6 +567,8 @@ struct cylindrical_lod_controller::implementation {
     std::set<resource_key> available_details;
     std::set<resource_key> unavailable_details;
     std::vector<lod_height_range> height_ranges;
+    bool identity_valid = true, identity_ready = false;
+    lod_input_receipt identity;
 
     resource_index() = default;
 
@@ -581,10 +584,81 @@ struct cylindrical_lod_controller::implementation {
       }
       for (const auto& range : resources.height_ranges) {
         if (std::isfinite(range.minimum) && std::isfinite(range.maximum) && range.minimum <= range.maximum) height_ranges.push_back(range);
+        else identity_valid = false;
       }
       std::sort(height_ranges.begin(), height_ranges.end(), [](const lod_height_range& a, const lod_height_range& b) {
         return a.key.level != b.key.level ? a.key.level < b.key.level : a.key.id < b.key.id;
       });
+    }
+
+    const lod_input_receipt& receipt() {
+      if (identity_ready) return identity;
+      identity_ready = true;
+      const auto limit = std::numeric_limits<std::uint32_t>::max();
+      if (available_roots.size() > limit || available_details.size() > limit ||
+          unavailable_details.size() > limit || height_ranges.size() > limit) return identity;
+      identity.roots = static_cast<std::uint32_t>(available_roots.size());
+      identity.details = static_cast<std::uint32_t>(available_details.size());
+      identity.unavailable = static_cast<std::uint32_t>(unavailable_details.size());
+      const lod_height_range* previous = nullptr;
+      for (const auto& range : height_ranges) {
+        if (previous && previous->key.level == range.key.level && previous->key.id == range.key.id) {
+          if (previous->minimum != range.minimum || previous->maximum != range.maximum) identity_valid = false;
+        } else ++identity.height_ranges;
+        previous = &range;
+      }
+      if (!identity_valid) return identity;
+      core::sha256 digest;
+      const char domain[] = "terra.lod-input.v1";
+      digest.append(domain, sizeof(domain));
+      const auto key = [&](std::size_t level, const core::grid_point& id) {
+        if (level > limit) identity_valid = false;
+        digest.uint32_le(static_cast<std::uint32_t>(level));
+        for (auto value : id) digest.uint32_le(static_cast<std::uint32_t>(value));
+      };
+      const auto section = [&](std::uint32_t tag, const std::set<resource_key>& values) {
+        digest.uint32_le(tag); digest.uint32_le(static_cast<std::uint32_t>(values.size()));
+        for (const auto& value : values) key(value.first, value.second);
+      };
+      section(1U, available_roots); section(2U, available_details); section(3U, unavailable_details);
+      digest.uint32_le(4U); digest.uint32_le(identity.height_ranges);
+      previous = nullptr;
+      for (const auto& range : height_ranges) {
+        if (previous && previous->key.level == range.key.level && previous->key.id == range.key.id) continue;
+        key(range.key.level, range.key.id);
+        digest.float64_le(range.minimum); digest.float64_le(range.maximum);
+        previous = &range;
+      }
+      if (identity_valid) { identity.valid = true; identity.digest = digest.finish(); }
+      return identity;
+    }
+
+    bool same_unavailable(const std::vector<lod_detail_key>& values) const {
+      if (values.empty()) return unavailable_details.empty();
+      if (values.size() < unavailable_details.size()) return false;
+      const auto equal = [](const lod_detail_key& a, const resource_key& b) {
+        return a.level == b.first && a.id == b.second;
+      };
+      // The C API publishes an ordered, unique vector. That common case needs
+      // no allocation. Other native callers may reorder or duplicate keys.
+      if (values.size() == unavailable_details.size() &&
+          std::equal(values.begin(), values.end(), unavailable_details.begin(), equal)) return true;
+      for (const auto& value : values) {
+        if (!unavailable_details.count(resource_key(value.level, value.id))) return false;
+      }
+#if !defined(TERRA_SDK_NO_EXCEPTIONS)
+      try {
+#endif
+        std::vector<resource_key> keys;
+        keys.reserve(values.size());
+        for (const auto& value : values) keys.emplace_back(value.level, value.id);
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        return keys.size() == unavailable_details.size() &&
+            std::equal(keys.begin(), keys.end(), unavailable_details.begin());
+#if !defined(TERRA_SDK_NO_EXCEPTIONS)
+      } catch (const std::bad_alloc&) { return false; }
+#endif
     }
 
     const lod_height_range* height_range(const resource_key& key) const {
@@ -1640,9 +1714,18 @@ struct cylindrical_lod_controller::implementation {
         classify(patch->second, state->second);
       }
     }
-    published_cut = make_cut(camera, resources, indexed_resources,
+    auto next_cut = make_cut(camera, resources, indexed_resources,
                              changes == 0U, changes,
                              budget.maximum_request_frontier_count);
+    if (next_cut.patches.size() == published_cut.patches.size() &&
+        std::equal(next_cut.patches.begin(), next_cut.patches.end(), published_cut.patches.begin(),
+          [](const lod_patch& a, const lod_patch& b) {
+            return a.level == b.level && a.id == b.id && a.fragment_mask == b.fragment_mask && a.visible == b.visible;
+          })) {
+      next_cut.core_all = published_cut.core_all;
+      next_cut.core_visible = published_cut.core_visible;
+    }
+    published_cut = std::move(next_cut);
     published_request_frontier_count = budget.maximum_request_frontier_count;
     unpublished_topology = false;
     published_cut.priority_update_count = priority_updates;
@@ -1659,6 +1742,46 @@ struct cylindrical_lod_controller::implementation {
     // must resume its retained refinement demand after publication succeeds.
     if (coarsening_only && !ready_refinements.empty()) published_cut.converged = false;
     return published_cut;
+  }
+
+  lod_cut describe(lod_cut cut, const lod_resource_state& resources) {
+    // Diagnostics run after the selection's timed slice. Never spend its
+    // topology/priority clock on hashing. Resource receipts reuse the actual
+    // synchronized index, even if a caller mutates vectors without revision.
+    if (resources_initialized) {
+      cut.resource_input = indexed_resources.receipt();
+      // Selection also reads this raw unavailable vector. If a caller changes
+      // it without advancing its revision, no single four-set input represents
+      // both the cached index and that view. Invalidate only this call's copy.
+      if (!indexed_resources.same_unavailable(resources.unavailable_details)) {
+        cut.resource_input.valid = false;
+        cut.resource_input.digest = {};
+      }
+    }
+    if (cut.complete && (!cut.core_all.valid || !cut.core_visible.valid)) {
+#if !defined(TERRA_SDK_NO_EXCEPTIONS)
+      try {
+#endif
+      std::vector<terrain_member> all, visible;
+      all.reserve(cut.patches.size() * 2U); visible.reserve(cut.patches.size() * 2U);
+      for (const auto& patch : cut.patches) for (std::uint32_t fragment = 0U; fragment < 2U; ++fragment) {
+        if (!patch.has_fragment(fragment)) continue;
+        terrain_member member{static_cast<std::uint32_t>(patch.level), patch.id, fragment};
+        all.push_back(member);
+        if (patch.visible) visible.push_back(member);
+      }
+      cut.core_all = terrain_membership(std::move(all));
+      cut.core_visible = terrain_membership(std::move(visible));
+      published_cut.core_all = cut.core_all;
+      published_cut.core_visible = cut.core_visible;
+#if !defined(TERRA_SDK_NO_EXCEPTIONS)
+      } catch (const std::bad_alloc&) {
+        // An unavailable diagnostic is not a failed or different LOD cut.
+        cut.core_all = {}; cut.core_visible = {};
+      }
+#endif
+    }
+    return cut;
   }
 };
 
@@ -1688,13 +1811,13 @@ lod_cut cylindrical_lod_controller::update(
   budget.maximum_priority_update_count =
       std::numeric_limits<std::size_t>::max();
   budget.maximum_elapsed_milliseconds = 0.0;
-  return implementation_->update_step(threshold, camera, resources, budget);
+  return implementation_->describe(implementation_->update_step(threshold, camera, resources, budget), resources);
 }
 
 lod_cut cylindrical_lod_controller::update_step(
     float threshold, const camera_snapshot& camera,
     const lod_resource_state& resources, const lod_update_budget& budget) {
-  return implementation_->update_step(threshold, camera, resources, budget);
+  return implementation_->describe(implementation_->update_step(threshold, camera, resources, budget), resources);
 }
 
 lod_cut select_procedural_cylindrical_lod(

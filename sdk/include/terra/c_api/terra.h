@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 47U
+#define TERRA_C_API_VERSION 48U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;
@@ -199,10 +199,10 @@ typedef struct terra_stats_v1 {
   uint64_t last_sequence;
 } terra_stats_v1;
 
-/* Incremental update record layout; independently versioned within ABI 24. */
-#define TERRA_UPDATE_API_VERSION 2U
+/* Incremental update record layout, including immutable diagnostic receipts. */
+#define TERRA_UPDATE_API_VERSION 3U
 
-typedef struct terra_update_budget_v2 {
+typedef struct terra_update_budget_v3 {
   uint32_t struct_size;
   uint32_t api_version;
   uint32_t maximum_change_count;
@@ -215,9 +215,41 @@ typedef struct terra_update_budget_v2 {
   uint32_t maximum_mesh_bytes;
   /* Only bounded threshold/capacity coarsening; pending refinement survives. */
   uint32_t coarsening_only;
-} terra_update_budget_v2;
+} terra_update_budget_v3;
 
-typedef struct terra_update_state_v2 {
+enum {
+  TERRA_SELECTION_INPUT_VALID = 1U,
+  TERRA_SELECTION_CORE_VALID = 2U,
+  TERRA_SELECTION_PLANAR = 4U,
+  TERRA_PACKET_MEMBERSHIP_VALID = 1U,
+  TERRA_PACKET_MIXED = 2U
+};
+
+/* SHA-256 metadata fingerprints, not source payload authentication. Counts
+ * describe unique canonical keys/fragments; generations and revisions are
+ * provenance, never substitutes for input_digest. A height continuation keeps
+ * its call ID; a later LOD call gets another even within the same camera epoch.
+ * Planar selection has CORE_VALID|PLANAR and no resource-input identity. */
+typedef struct terra_selection_receipt_v1 {
+  uint32_t struct_size, schema_version;
+  uint64_t selection_call_id, controller_generation;
+  uint64_t record_revision, height_revision;
+  uint32_t flags;
+  uint32_t roots_count, details_count, unavailable_count, height_ranges_count;
+  uint32_t core_all_count, core_visible_count, reserved;
+  uint8_t input_digest[32], core_all_digest[32], core_visible_digest[32];
+} terra_selection_receipt_v1;
+
+/* Actual prepared membership, including partial group reselection. Revision
+ * starts at one and advances after every successful select-groups operation.
+ * Empty/zero flags means model-only advancement, not an empty render packet. */
+typedef struct terra_packet_receipt_v1 {
+  uint32_t struct_size, schema_version, plan_id, selection_revision;
+  uint32_t flags, terrain_count, coverage_count, reserved;
+  uint8_t terrain_digest[32], coverage_digest[32];
+} terra_packet_receipt_v1;
+
+typedef struct terra_update_state_v3 {
   uint32_t struct_size;
   uint32_t api_version;
   uint64_t sequence;
@@ -247,7 +279,9 @@ typedef struct terra_update_state_v2 {
   uint32_t limited_by_capacity;
   /* Unselected boundary dependency groups still retaining old geometry. */
   uint32_t pending_mesh_group_count;
-} terra_update_state_v2;
+  terra_selection_receipt_v1 selection_receipt;
+  terra_packet_receipt_v1 packet_receipt;
+} terra_update_state_v3;
 
 /* One metadata-only prepared candidate with immutable height inputs. Background
  * advancement cannot invalidate it; discard, replacement, consumption and reset
@@ -256,7 +290,7 @@ typedef struct terra_update_state_v2 {
  * expose complete read-only views. They exclude metadata and height inputs.
  * Shared/retired height samples
  * are counted once in update_state.height_bytes and the existing height budget. */
-typedef struct terra_mesh_plan_v1 {
+typedef struct terra_mesh_plan_v2 {
   uint32_t struct_size;
   uint32_t api_version;
   uint32_t plan_id;
@@ -265,8 +299,8 @@ typedef struct terra_mesh_plan_v1 {
   uint64_t additional_mesh_bytes;
   uint64_t reclaimable_mesh_bytes;
   terra_frame_v1 frame;
-  terra_update_state_v2 state;
-} terra_mesh_plan_v1;
+  terra_update_state_v3 state;
+} terra_mesh_plan_v2;
 
 typedef struct terra_replacement_member_v1 {
   uint32_t group;
@@ -486,17 +520,17 @@ terra_status terra_retry_record(terra_context* context,
                                 uint32_t kind,
                                 const terra_patch_key_v1* key);
 terra_status terra_update(terra_context* context, float lod_threshold);
-size_t terra_sizeof_update_budget_v2(void);
-size_t terra_sizeof_update_state_v2(void);
+size_t terra_sizeof_update_budget_v3(void);
+size_t terra_sizeof_update_state_v3(void);
 size_t terra_sizeof_mesh_resource_v3(void);
 size_t terra_sizeof_frame_receipt_v2(void);
 terra_status terra_update_step(terra_context* context, float lod_threshold,
-                               const terra_update_budget_v2* budget);
-size_t terra_sizeof_mesh_plan_v1(void);
+                               const terra_update_budget_v3* budget);
+size_t terra_sizeof_mesh_plan_v2(void);
 /* Replaces an earlier unmaterialized plan, without publishing or allocating
  * position/UV arrays. New IDs are reserved and cannot expose array views yet. */
 terra_status terra_prepare_mesh_frame(terra_context* context, float lod_threshold,
-    const terra_update_budget_v2* budget, terra_mesh_plan_v1* plan);
+    const terra_update_budget_v3* budget, terra_mesh_plan_v2* plan);
 terra_status terra_get_prepared_mesh_resources(const terra_context* context,
     uint32_t plan_id, terra_mesh_resource_v3* resources, size_t capacity, size_t* count);
 #define TERRA_MESH_SAMPLE_LIMIT 1024U
@@ -583,7 +617,7 @@ terra_status terra_reuse_mesh_replacement(terra_context* context, uint32_t plan_
  * selection against the same original target; it does not produce arrays.
  * The returned plan reports the mixed candidate's actual production costs. */
 terra_status terra_select_mesh_groups(terra_context* context, uint32_t plan_id,
-    const uint32_t* groups, size_t count, terra_mesh_plan_v1* plan);
+    const uint32_t* groups, size_t count, terra_mesh_plan_v2* plan);
 size_t terra_sizeof_replacement_member_v1(void);
 /* Per-call height production window. Numeric payload remains charged separately
  * through its final reader. A zero byte grant permits discovery only. A finite
@@ -611,8 +645,8 @@ terra_status terra_discard_terrain_work(terra_context* context);
  * remain valid. progress reports model work; its memory counters are not filled.
  * terra_get_update_state continues to describe the published candidate. */
 terra_status terra_advance_terrain(terra_context* context, float lod_threshold,
-                                  const terra_update_budget_v2* budget,
-                                  terra_update_state_v2* progress);
+                                  const terra_update_budget_v3* budget,
+                                  terra_update_state_v3* progress);
 float terra_get_terrain_error(const terra_context* context);
 uint32_t terra_sizeof_terrain_sample_v1(void);
 /* Finest resident reconstructed height at u/v (degrees for cylindrical,
@@ -651,7 +685,7 @@ terra_status terra_get_height_query_region(const terra_context* context, uint32_
     terra_height_region_v1* region, int32_t* values, size_t capacity, size_t* count);
 uint32_t terra_get_no_data_count(const terra_context* context);
 terra_status terra_get_update_state(const terra_context* context,
-                                    terra_update_state_v2* state);
+                                    terra_update_state_v3* state);
 terra_status terra_get_mesh_resources(const terra_context* context,
                                       terra_mesh_resource_v3* resources,
                                       size_t capacity, size_t* count);

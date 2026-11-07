@@ -4,6 +4,8 @@ const {MeshCopyPlan, meshCutBytes} = require('../../sdk/js/resources/mesh_coordi
 const {changedReplacementGroups} = require('../../sdk/js/terrain/surface_replacement')
 const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 const {capacityCheckpoint,capacityRefusalRevision}=require('../../sdk/js/resources/capacity_refusal')
+const {copyPacketReceipt,validatePacketReceipt,validateReselection,validateTransfer,
+  samePacketReceipt,sameSelectionReceipt}=require('./terrain_receipts')
 
 // One candidate transaction for local and Worker execution. Adapters perform
 // native operations or RPC; ownership, admission and nested group selection
@@ -20,8 +22,19 @@ async function produceMeshCandidate(adapter, frames, imagery) {
 async function produceCandidate(adapter, frames, imagery) {
   let selected = await adapter.describe()
   if (selected.superseded) return selected
-  try { if (frames.onPreparation) frames.onPreparation(selected) }
+  let receipt
+  try {
+    receipt = validatePacketReceipt(selected,adapter.receiptOwnerGeneration)
+    if (frames.onPreparation) frames.onPreparation(selected)
+  }
   catch (error) { if (!adapter.destroyed) await adapter.discardPlan(selected.nativePlan.id); throw error }
+  const selectGroups = async (planId,groups) => {
+    const next = await adapter.select(planId,groups,receipt)
+    const nextReceipt = validatePacketReceipt(next,adapter.receiptOwnerGeneration)
+    validateReselection(receipt,nextReceipt)
+    receipt = nextReceipt
+    return next
+  }
   const target = selected
   let selectedGroups
   let native = selected.nativePlan
@@ -46,7 +59,7 @@ async function produceCandidate(adapter, frames, imagery) {
   const refine = async stageCredit => {
     let scratch
     try {
-      const calculate = credit => adapter.replacement(native.id, credit.bytes)
+      const calculate = credit => adapter.replacement(native.id,credit.bytes,receipt)
       if (stageCredit) {
         const proof = await calculate(stageCredit)
         boundaryBytes = 0
@@ -83,9 +96,10 @@ async function produceCandidate(adapter, frames, imagery) {
     }, (bytes, acquire) => adapter.reserveNativeWork('mesh-transfer', bytes, acquire),
     groups => {
       selectedGroups = groups
-      return adapter.select(native.id, groups)
+      return selectGroups(native.id,groups)
     }, refine, boundaryStage)
     selected = admitted.packet; reservation = admitted.credit; outputs = admitted.outputs; native = selected.nativePlan
+    samePacketReceipt(receipt,selected.packetReceipt)
   }
   catch (error) {
     if (copies) copies.release()
@@ -108,7 +122,7 @@ async function produceCandidate(adapter, frames, imagery) {
     // Nested subsets retain complete native seam groups and only discard
     // already produced members. No trial recreates an array released above.
     selectedGroups = groups.slice(0, Math.floor(groups.length / 2)).map(item => item.index).sort((a,b) => a-b)
-    const next = await adapter.select(native.id, selectedGroups)
+    const next = await selectGroups(native.id,selectedGroups)
     next.draws.forEach(draw => {draw.workerGeneration = adapter.generation})
     result = copies.reselect(result, next)
     selected = next; native = next.nativePlan
@@ -119,6 +133,7 @@ async function produceCandidate(adapter, frames, imagery) {
     adapter.nativeBudget.begin(reservation.split(native.additionalBytes, 'reserved', 'mesh-native'))
     copies.allocate(reservation)
     result = await adapter.materialize(selected, copies.residentTextureIds, copies)
+    validateTransfer(selected,result)
     copies.finishIndices()
     adapter.nativeBudget.finish()
     // Inherited display images and their complete new-mesh UV footprint can
@@ -167,7 +182,11 @@ async function produceCandidate(adapter, frames, imagery) {
         resource.textureUv, indices, draw.firstIndex, draw.indexCount)
     })
     const accepted = await adapter.commit(native.id,candidate)
+    samePacketReceipt(receipt,accepted.packetReceipt)
+    samePacketReceipt(receipt,accepted.updateState.packetReceipt)
+    sameSelectionReceipt(receipt.selection,accepted.updateState.selectionReceipt)
     candidate.updateState = accepted.updateState
+    candidate.packetReceipt = copyPacketReceipt(accepted.packetReceipt)
     candidate.updateState.workerGeneration = adapter.generation
     const frame = copies.commit()
     outputs = null

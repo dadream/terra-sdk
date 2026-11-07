@@ -63,7 +63,8 @@ module.exports=async function verifyImageryScratch(module) {
 
     const {TerrainWorkerHost}=require('../../adapters/wasm/terra_worker_host')
     const host=new TerrainWorkerHost({abi})
-    await host.handle({type:'initialize',protocol:require('../../adapters/wasm/worker_protocol').WORKER_PROTOCOL})
+    await host.handle({type:'initialize',protocol:require('../../adapters/wasm/worker_protocol').WORKER_PROTOCOL,
+      generation:abi.receiptOwnerGeneration})
     assert(host.measurementProduction&&abi.nativeSurfaceOwners.has(host.measurementProduction.registration),
       'Worker did not bind Native measurement production after delayed ABI initialization')
     host.clearPlanning()

@@ -32,6 +32,14 @@ for(const [name,core] of Object.entries(report.cores)) {
 assert.strictEqual(report.cores.desktop.rows[0].priorityUpdates,null,'Unavailable desktop counters were reported as zero')
 assert(report.cores.desktop.rows[1].cachedUpdateReturns>0,'Driver did not exercise the original desktop cached-return path')
 assert(report.cores.sdk.rows[0].priorityUpdates>0)
+for(const row of report.cores.sdk.rows) {
+  assert(row.inputEvidenceVerification.canonicalInput&&row.inputEvidenceVerification.allMembers&&
+    row.inputEvidenceVerification.visibleMembers,'Native consumed metadata/members were not independently verified')
+  assert(row.inputEvidence.input.counts.roots===8&&row.inputEvidence.input.counts.unavailable===0)
+  assert.strictEqual(row.inputEvidence.coreAll.count,row.allKeys.length)
+  assert.strictEqual(row.inputEvidence.coreVisible.count,row.visibleKeys.length)
+}
+assert.strictEqual(new Set(report.cores.sdk.rows.map(row=>row.inputEvidence.input.digest)).size,1)
 assert(report.cores.sdk.discoveryRows.length===2&&report.cores.sdk.frozenInputReceipt.heightRanges>8)
 assert.strictEqual(new Set(report.cores.sdk.rows.map(row=>row.resourceInput.sha256)).size,1,
   'The fixed-input profile changed LOD resources between measured poses')

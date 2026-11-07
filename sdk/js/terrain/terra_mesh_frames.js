@@ -7,6 +7,7 @@ const {indexPayloadBytes, holdIndices} = require('../resources/mesh_indices')
 const {runCreditStage} = require('../resources/stage_credit')
 const {MeasurementLoans,onMeasurementsReleased}=require('./measurement_rows')
 const {capacityCheckpoint,capacityRefusalRevision}=require('../resources/capacity_refusal')
+const {retainedPacketReceipt}=require('./terrain_input_diagnostics')
 
 // Each immutable resource owns a CPU copy or a loan from the native producer.
 // Keep the displayed cut until its replacement has actually reached the GPU.
@@ -241,7 +242,8 @@ class MeshFrames {
       resources.set(id, resource)
     })
     return {candidate, surface: Object.assign({}, candidate, {
-      draws: draws.slice(), meshIdentity: surfaceIds(draws).join(','), resources, additions: [], partial: true})}
+      draws: draws.slice(), meshIdentity: surfaceIds(draws).join(','), resources, additions: [], partial: true,
+      packetReceipt: retainedPacketReceipt(candidate.packetReceipt, draws)})}
   }
 
   commitRetention(prepared) {

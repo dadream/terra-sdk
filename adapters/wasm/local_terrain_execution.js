@@ -12,6 +12,7 @@ const {imageryWorkKind}=require('../../sdk/js/resources/imagery_input_workspace'
 const {runImageryGrants,finishImageryGrant}=require('./imagery_grants')
 const {capacityCheckpoint,capacityRefusalRevision}=require('../../sdk/js/resources/capacity_refusal')
 const {reclaimMeasurementInputs,measurementCacheRevision}=require('./completed_measurement_cache')
+const {bindPacketReceipt,copyPacketReceipt,samePacketReceipt}=require('./terrain_receipts')
 
 // In-process Wasm execution, including Mini Program environments without
 // Worker/MessageChannel. Uses the same candidate transaction as the Worker.
@@ -69,14 +70,16 @@ class LocalTerrainExecution {
     const abi = this.abi, frames = this.frames, execution = this
     const imagery = selection.imagery
     let packet, beforeIds, proof
-    const describe = value => Object.assign({}, value, {sequence:value.frame.sequence,
-      modelRevision:value.updateState.modelRevision, selectionViewRevision:selection.viewRevision,
-      requests:abi.getRequests()})
+    const describe = value => {
+      bindPacketReceipt(value,abi.receiptOwnerGeneration,selection.viewRevision)
+      return Object.assign({},value,{sequence:value.frame.sequence,
+        modelRevision:value.updateState.modelRevision,selectionViewRevision:selection.viewRevision,requests:abi.getRequests()})
+    }
     const nativeBudget = abi.setResourceLedger(frames.ledger)
     const before=capacityCheckpoint(frames.ledger)
     try {
       return await produceMeshCandidate({
-        generation:0, nativeBudget,
+        generation:0,receiptOwnerGeneration:abi.receiptOwnerGeneration,nativeBudget,
         get destroyed() {return execution.destroyed},
         describe:async () => {
           packet = await frames.describe(abi, threshold, budget)
@@ -102,6 +105,7 @@ class LocalTerrainExecution {
             'Late selection requires an unprepared mesh')
           }
           packet = abi.selectMeshGroups(packet.nativePlan, groups)
+          bindPacketReceipt(packet,abi.receiptOwnerGeneration,selection.viewRevision)
           packet.replacementPlan = selectReplacementGroups(proof, groups)
           if (this.prepared) {
             invariant(packet.nativePlan.additionalBytes === 0, 'Late selection requires new native allocation')
@@ -125,6 +129,7 @@ class LocalTerrainExecution {
         forecast:(sequence, options, planId) => this.planImagery(sequence, options, null, planId),
         commit:(planId,candidate) => {
           invariant(this.prepared && this.prepared.surface.nativePlan.id === planId, 'Stale local acceptance')
+          samePacketReceipt(this.prepared.surface.packetReceipt,candidate.packetReceipt)
           // A manifest reset can retire the derived cache before a geometry-
           // only update. The next imagery job initializes its new producer.
           const models=this.preparation.measurementProduction
@@ -132,7 +137,7 @@ class LocalTerrainExecution {
           const updateState = this.prepared.commit()
           this.preparation.publishImageryCandidate(planId)
           this.prepared = null
-          return {updateState}
+          return {updateState,packetReceipt:copyPacketReceipt(updateState.packetReceipt)}
         },
         discardPlan:planId => {
           this.preparation.discardImageryCandidate(planId)
@@ -157,6 +162,7 @@ class LocalTerrainExecution {
   async planImagery(sequence, imagery, onProgress, planId) {
     invariant(!this.planning, 'Local imagery preparation is already running')
     if (this.destroyed) return {superseded:true}
+    const before=capacityCheckpoint(this.frames.ledger)
     this.observeView()
     const view = this.view(), revision = this.cancelRevision
     const surface = planId ? this.prepared && this.prepared.surface : this.frames.candidate || this.frames.presented
@@ -188,7 +194,7 @@ class LocalTerrainExecution {
     } catch (error) {
       if(!this.destroyed)this.preparation.clearPlanning()
       if (error.superseded) return {superseded:true}
-      if(error.status===9)error.capacityRevision=this.frames.ledger.availabilityRevision
+      if(error.status===9)error.capacityRevision=capacityRefusalRevision(this.frames.ledger,before)
       throw error
     } finally {
       this.planning = false

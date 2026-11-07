@@ -145,7 +145,7 @@ struct terra_replacement_history {
 };
 
 struct terra_prepared_mesh_frame {
-  terra_mesh_plan_v1 description{};
+  terra_mesh_plan_v2 description{};
   terra_mesh_output output;
   std::vector<terra_patch_decision_v1> patches;
   std::uint64_t height_revision = 0U;
@@ -166,6 +166,7 @@ struct terra_prepared_mesh_frame {
 // Selection is immutable while height production yields for time or credit.
 // Payload belongs to height_storage; this work owns only its dependency cursor.
 struct terra_terrain_work {
+  terra_selection_receipt_v1 selection_receipt{};
   terra::frame::camera_snapshot snapshot;
   terra::frame::lod_cut cut;
   std::vector<terra::frame::record_storage::handle> inputs;
@@ -227,7 +228,8 @@ struct terra_context {
            terra_surface_key_less> live_surfaces;
   std::uint32_t next_mesh_id = 1U;
   std::uint64_t model_revision = 0U;
-  terra_update_state_v2 update_state{};
+  std::uint64_t selection_call_id = 0U, controller_generation = 0U;
+  terra_update_state_v3 update_state{};
   terra::frame::lod_resource_state terrain_resources;
   std::uint64_t record_revision = 1U;
   terra::frame::height_storage height_storage{2U * terrain_mesh_capacity};
@@ -264,6 +266,80 @@ struct terra_context {
 };
 
 namespace {
+
+static_assert(sizeof(terra_selection_receipt_v1) == 168U, "selection receipt ABI layout");
+static_assert(sizeof(terra_packet_receipt_v1) == 96U, "packet receipt ABI layout");
+static_assert(offsetof(terra_update_state_v3, selection_receipt) == 104U &&
+              offsetof(terra_update_state_v3, packet_receipt) == 272U &&
+              sizeof(terra_update_state_v3) == 368U, "update state ABI layout");
+static_assert(offsetof(terra_mesh_plan_v2, state) == 264U &&
+              sizeof(terra_mesh_plan_v2) == 632U, "mesh plan ABI layout");
+
+terra_selection_receipt_v1 selection_receipt(terra_context& context, const terra::frame::lod_cut& cut) {
+  terra_selection_receipt_v1 receipt{};
+  receipt.struct_size = sizeof(receipt); receipt.schema_version = 1U;
+  receipt.selection_call_id = ++context.selection_call_id;
+  receipt.controller_generation = context.controller_generation;
+  receipt.record_revision = context.terrain_resources.revision;
+  receipt.height_revision = context.terrain_resources.height_revision;
+  const auto& input = cut.resource_input;
+  if (input.valid) receipt.flags |= TERRA_SELECTION_INPUT_VALID;
+  receipt.roots_count = input.roots; receipt.details_count = input.details;
+  receipt.unavailable_count = input.unavailable; receipt.height_ranges_count = input.height_ranges;
+  std::copy(input.digest.begin(), input.digest.end(), receipt.input_digest);
+  auto all = cut.core_all, visible = cut.core_visible;
+  if (context.manifest.transform == TERRA_TRANSFORM_PLANAR) {
+    receipt.flags |= TERRA_SELECTION_PLANAR;
+#if !defined(TERRA_SDK_NO_EXCEPTIONS)
+    try {
+#endif
+      std::vector<terra::frame::terrain_member> all_members, visible_members;
+      for (const auto& patch : cut.patches) for (std::uint32_t f = 0U; f < 2U; ++f) if (patch.has_fragment(f)) {
+        terra::frame::terrain_member member{static_cast<std::uint32_t>(patch.level), patch.id, f};
+        all_members.push_back(member);
+        if (patch.visible) visible_members.push_back(member);
+      }
+      all = terra::frame::terrain_membership(std::move(all_members));
+      visible = terra::frame::terrain_membership(std::move(visible_members));
+#if !defined(TERRA_SDK_NO_EXCEPTIONS)
+    } catch (const std::bad_alloc&) { all = {}; visible = {}; }
+#endif
+  }
+  if (all.valid && visible.valid) receipt.flags |= TERRA_SELECTION_CORE_VALID;
+  receipt.core_all_count = all.count; receipt.core_visible_count = visible.count;
+  std::copy(all.digest.begin(), all.digest.end(), receipt.core_all_digest);
+  std::copy(visible.digest.begin(), visible.digest.end(), receipt.core_visible_digest);
+  return receipt;
+}
+
+void describe_packet_receipt(terra_prepared_mesh_frame& plan) {
+  auto& previous = plan.description.state.packet_receipt;
+  terra_packet_receipt_v1 receipt{};
+  receipt.struct_size = sizeof(receipt); receipt.schema_version = 1U;
+  receipt.plan_id = plan.description.plan_id;
+  receipt.selection_revision = previous.selection_revision + 1U;
+  if (plan.description.state.pending_mesh_group_count) receipt.flags |= TERRA_PACKET_MIXED;
+#if !defined(TERRA_SDK_NO_EXCEPTIONS)
+  try {
+#endif
+    std::vector<terra::frame::terrain_member> terrain, coverage;
+    terrain.reserve(plan.output.mesh_resources.size());
+    for (const auto& resource : plan.output.mesh_resources) {
+      const auto& draw = resource.draw;
+      (draw.flags & TERRA_DRAW_FLAG_COVERAGE ? coverage : terrain).push_back(
+          {draw.key.level, {{draw.key.i, draw.key.j, draw.key.k}}, draw.fragment});
+    }
+    const auto target = terra::frame::terrain_membership(std::move(terrain));
+    const auto roots = terra::frame::terrain_membership(std::move(coverage));
+    if (target.valid && roots.valid && receipt.selection_revision) receipt.flags |= TERRA_PACKET_MEMBERSHIP_VALID;
+    receipt.terrain_count = target.count; receipt.coverage_count = roots.count;
+    std::copy(target.digest.begin(), target.digest.end(), receipt.terrain_digest);
+    std::copy(roots.digest.begin(), roots.digest.end(), receipt.coverage_digest);
+#if !defined(TERRA_SDK_NO_EXCEPTIONS)
+  } catch (const std::bad_alloc&) { /* Diagnostics cannot change admission or publication. */ }
+#endif
+  previous = receipt;
+}
 
 constexpr std::size_t maximum_cached_surface_count = 512U;
 
@@ -1568,7 +1644,7 @@ void reset_runtime_state(terra_context& context) {
   context.live_surfaces.clear();
   context.output.mesh_resources.clear();
   context.model_revision = 0U;
-  context.update_state = terra_update_state_v2{};
+  context.update_state = terra_update_state_v3{};
   context.terrain_resources = terra::frame::lod_resource_state();
   context.heights.clear();
   context.procedural_details.clear();
@@ -1895,6 +1971,7 @@ terra_status terra_load_terrain_manifest(terra_context* context,
       context->globe_lod.configure(input.radius, input.patch_dimension);
     }
     context->manifest_loaded = true;
+    ++context->controller_generation;
     return succeed(context);
   }
   TERRA_C_API_CATCH(context, "unexpected manifest error")
@@ -2143,9 +2220,9 @@ bool detail_height_ready(const terra_context& context, const terra_patch_key_v1&
 
 static terra_status update_frame(terra_context* context, float lod_threshold,
                                  const terra::frame::lod_update_budget* budget,
-                                 terra_update_state_v2* progress = nullptr,
+                                 terra_update_state_v3* progress = nullptr,
                                  std::size_t maximum_mesh_bytes = 0U,
-                                 terra_mesh_plan_v1* prepared = nullptr) {
+                                 terra_mesh_plan_v2* prepared = nullptr) {
   if (context == nullptr || !std::isfinite(lod_threshold) ||
       lod_threshold <= 0.0F) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT,
@@ -2247,6 +2324,7 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
             : context->globe_lod.update_step(lod_threshold, snapshot, resources,
                                             *budget);
       }
+      work->selection_receipt = selection_receipt(*context, cut);
       if (!cut.complete) {
         return fail(context, TERRA_STATUS_RESOURCE_LIMIT,
                     "LOD selection exhausted its safety budget");
@@ -2354,9 +2432,10 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
         context->manifest.transform == TERRA_TRANSFORM_CYLINDRICAL &&
         context->terrain_resources.height_revision != context->height_revision;
     update_model_revision(*context, cut, loaded_records);
-    terra_update_state_v2 model_state{};
+    terra_update_state_v3 model_state{};
     model_state.struct_size = sizeof(model_state);
     model_state.api_version = TERRA_UPDATE_API_VERSION;
+    model_state.selection_receipt = work->selection_receipt;
     model_state.sequence = context->sequence;
     model_state.model_revision = context->model_revision;
     model_state.maximum_mesh_bytes = maximum_mesh_bytes;
@@ -2447,11 +2526,12 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
     }
     plan->patches = std::move(decisions);
     plan->height_revision = context->height_revision;
-    plan->description.struct_size = sizeof(terra_mesh_plan_v1);
+    plan->description.struct_size = sizeof(terra_mesh_plan_v2);
     plan->description.api_version = TERRA_C_API_VERSION;
     plan->description.plan_id = context->next_mesh_plan_id++;
     plan->description.state = model_state;
     plan->description.state.sequence = packet.sequence;
+    describe_packet_receipt(*plan);
     describe_mesh_costs(*context, *plan);
     context->prepared_mesh = std::move(plan);
     if (prepared) *prepared = context->prepared_mesh->description;
@@ -2475,12 +2555,12 @@ terra_status terra_update(terra_context* context, float lod_threshold) {
   return update_frame(context, lod_threshold, nullptr);
 }
 
-size_t terra_sizeof_update_budget_v2(void) {
-  return sizeof(terra_update_budget_v2);
+size_t terra_sizeof_update_budget_v3(void) {
+  return sizeof(terra_update_budget_v3);
 }
 
-size_t terra_sizeof_update_state_v2(void) {
-  return sizeof(terra_update_state_v2);
+size_t terra_sizeof_update_state_v3(void) {
+  return sizeof(terra_update_state_v3);
 }
 
 size_t terra_sizeof_mesh_resource_v3(void) {
@@ -3095,9 +3175,9 @@ terra_status terra_get_imagery_quality(const terra_context* context, std::uint32
 }
 
 static terra_status step_terrain(terra_context* context, float lod_threshold,
-                                 const terra_update_budget_v2* budget,
-                                 terra_update_state_v2* progress,
-                                 terra_mesh_plan_v1* prepared = nullptr) {
+                                 const terra_update_budget_v3* budget,
+                                 terra_update_state_v3* progress,
+                                 terra_mesh_plan_v2* prepared = nullptr) {
   if (!valid_input(budget) || budget->api_version != TERRA_UPDATE_API_VERSION ||
       !std::isfinite(budget->maximum_elapsed_milliseconds) ||
       budget->maximum_elapsed_milliseconds < 0.0 || budget->coarsening_only > 1U) {
@@ -3136,14 +3216,14 @@ static terra_status step_terrain(terra_context* context, float lod_threshold,
 }
 
 terra_status terra_update_step(terra_context* context, float lod_threshold,
-                               const terra_update_budget_v2* budget) {
+                               const terra_update_budget_v3* budget) {
   return step_terrain(context, lod_threshold, budget, nullptr);
 }
 
-size_t terra_sizeof_mesh_plan_v1(void) { return sizeof(terra_mesh_plan_v1); }
+size_t terra_sizeof_mesh_plan_v2(void) { return sizeof(terra_mesh_plan_v2); }
 
 terra_status terra_prepare_mesh_frame(terra_context* context, float threshold,
-    const terra_update_budget_v2* budget, terra_mesh_plan_v1* plan) {
+    const terra_update_budget_v3* budget, terra_mesh_plan_v2* plan) {
   if (!valid_input(plan)) return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid mesh plan output");
   return step_terrain(context, threshold, budget, nullptr, plan);
 }
@@ -3473,7 +3553,7 @@ terra_status terra_reuse_mesh_replacement(terra_context* context, std::uint32_t 
 }
 
 terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
-    const std::uint32_t* groups, std::size_t count, terra_mesh_plan_v1* description) {
+    const std::uint32_t* groups, std::size_t count, terra_mesh_plan_v2* description) {
   if (!current_mesh_plan(context, id)) return fail(context, TERRA_STATUS_INVALID_STATE, "stale mesh group plan");
   auto& plan = *context->prepared_mesh;
   if (!valid_input(description) || !count || !groups ||
@@ -3550,6 +3630,7 @@ terra_status terra_select_mesh_groups(terra_context* context, std::uint32_t id,
     plan.production_credit = 0U;
     plan.description.frame = frame;
     plan.description.state.pending_mesh_group_count = pending;
+    describe_packet_receipt(plan);
     describe_mesh_costs(*context, plan);
     *description = plan.description;
     return succeed(context);
@@ -3591,8 +3672,8 @@ terra_status terra_discard_terrain_work(terra_context* context) {
 }
 
 terra_status terra_advance_terrain(terra_context* context, float lod_threshold,
-                                  const terra_update_budget_v2* budget,
-                                  terra_update_state_v2* progress) {
+                                  const terra_update_budget_v3* budget,
+                                  terra_update_state_v3* progress) {
   if (!valid_input(progress)) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid terrain progress output");
   }
@@ -3801,7 +3882,7 @@ std::uint32_t terra_get_no_data_count(const terra_context* context) {
 }
 
 terra_status terra_get_update_state(const terra_context* context,
-                                    terra_update_state_v2* state) {
+                                    terra_update_state_v3* state) {
   if (context == nullptr || !valid_input(state)) {
     return fail(context, TERRA_STATUS_INVALID_ARGUMENT, "invalid update state");
   }

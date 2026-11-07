@@ -17,6 +17,7 @@ const {residentPartitionPlan} = require('./resident_partition_plan')
 const {Cleanup} = require('../../sdk/js/runtime/cleanup')
 const {reclaimMeasurementInputs}=require('./completed_measurement_cache')
 const {indexPayloadBytes} = require('../../sdk/js/resources/mesh_indices')
+const {bindStateReceipt,bindPacketReceipt,copyPacketReceipt,samePacketReceipt}=require('./terrain_receipts')
 
 function partitionWork(type) { return ['partition', 'partition-plan', 'mesh-partition-plan', 'partition-group-plan'].includes(type) }
 
@@ -40,6 +41,7 @@ class TerrainWorkerHost extends ImageryPreparation {
         projectionView:result.frame.projectionView.slice(), cameraPosition:result.frame.cameraPosition.slice()}) :
         {coverageComplete: result.frame.coverageComplete, omittedDrawCount: result.frame.omittedDrawCount},
       nativePlan: result.nativePlan,
+      packetReceipt:copyPacketReceipt(result.packetReceipt),
       indexProducerBytes: this.frames.indices ? 0 : indexPayloadBytes(result.draws),
       boundaryBytes: result.boundaryBytes, replacementPlan: result.replacementPlan,
       draws: result.draws, requests: this.abi.getRequests()}
@@ -60,11 +62,13 @@ class TerrainWorkerHost extends ImageryPreparation {
       if (value.heightPending) return Object.assign({}, value, {workId: pending.id})
       this.pendingTerrain = null
       if (message.type === 'advance') {
+        bindStateReceipt(value,this.abi.receiptOwnerGeneration,message.viewRevision)
         this.terrainEpoch.finish(value)
         return {progress: value, selectionViewRevision: message.viewRevision,
           requests: this.abi.getRequests()}
       }
       const result = this.frames.describePacket(this.abi, value)
+      bindPacketReceipt(result,this.abi.receiptOwnerGeneration,message.viewRevision)
       const displayed = this.frames.presented
       const beforeIds = displayed ? surfaceIds(displayed.draws) : []
       const boundaryBytes = result.replacementPlan && result.replacementPlan.atomic
@@ -84,9 +88,12 @@ class TerrainWorkerHost extends ImageryPreparation {
     common.invariant(!this.destroyed, 'Terrain Worker is destroyed')
     if (message.type === 'initialize') {
       common.invariant(message.protocol === WORKER_PROTOCOL, 'Terrain Worker protocol mismatch')
+      common.invariant(Number.isSafeInteger(message.generation) && message.generation > 0,
+        'Terrain Worker receipt generation is required')
       common.invariant(!this.abi, 'Terrain Worker is already initialized')
       const module = this.options.abi ? null : await loader.instantiateTerraWasmBytes(message.bytes)
       this.abi = this.options.abi || new (require('./terra_abi').TerraAbi)(module)
+      this.abi.receiptOwnerGeneration = message.generation
       this.initializeProduction()
       common.invariant(this.abi.incrementalLayout, 'Terrain Worker requires the incremental ABI')
       return { ready: true, protocol: WORKER_PROTOCOL }
@@ -129,6 +136,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       const pending = this.pendingMesh
       common.invariant(pending && pending.result.nativePlan.id === message.planId &&
         message.maximumBytes >= pending.result.boundaryBytes, 'Stale or uncredited boundary plan')
+      samePacketReceipt(pending.result.packetReceipt,message.packetReceipt)
       const task = this.abi.createReplacementTask(pending.result.nativePlan, pending.beforeIds, message.maximumBytes)
       try {
         const proof = await task.run(this.yieldWork)
@@ -142,6 +150,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       common.invariant(pending && pending.result.nativePlan.id === message.planId &&
         pending.result.replacementPlan && !pending.result.replacementPlan.atomic,
         'Stale mesh group selection')
+      samePacketReceipt(pending.result.packetReceipt,message.packetReceipt)
       if (!pending.proof) pending.proof = pending.result.replacementPlan
       if (pending.prepared) {
         const groups = new Set(message.groups)
@@ -151,6 +160,7 @@ class TerrainWorkerHost extends ImageryPreparation {
         'Late selection requires an unprepared mesh')
       }
       const result = this.abi.selectMeshGroups(pending.result.nativePlan, message.groups)
+      bindPacketReceipt(result,this.abi.receiptOwnerGeneration,pending.message.viewRevision)
       result.replacementPlan = selectReplacementGroups(pending.proof, message.groups)
       pending.result = result
       if (pending.prepared) {
@@ -175,6 +185,7 @@ class TerrainWorkerHost extends ImageryPreparation {
       common.invariant(pending && pending.result.frame.sequence === message.sequence &&
         pending.planId === message.planId && !pending.prepared,
         'Stale mesh transfer')
+      samePacketReceipt(pending.result.packetReceipt,message.packetReceipt)
       common.invariant(!pending.result.boundaryBytes || pending.result.replacementPlan,
         'A complete-cut or boundary proof must precede mesh production')
       common.invariant(Number.isSafeInteger(message.maximumNativeBytes) &&
@@ -204,10 +215,11 @@ class TerrainWorkerHost extends ImageryPreparation {
       const pending = this.pendingMesh
       common.invariant(pending && pending.planId === message.planId && pending.prepared,
         'Stale mesh acceptance')
+      samePacketReceipt(pending.result.packetReceipt,message.packetReceipt)
       const updateState = pending.prepared.accept()
       this.publishImageryCandidate(pending.planId)
       this.pendingMesh = null
-      return {updateState}
+      return {updateState,packetReceipt:copyPacketReceipt(updateState.packetReceipt)}
     }
     if (message.type === 'imagery') {
       const result = message.planId ? this.pendingMesh && this.pendingMesh.planId === message.planId &&

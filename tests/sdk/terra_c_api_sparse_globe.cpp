@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
         require_ok(terra_submit_record(context, request.kind, &request.key, root_bytes.data(), root_bytes.size()), "submit procedural root");
       } else require_ok(terra_no_data_record(context, &request.key), "confirm absent detail");
     }
-    terra_update_budget_v2 budget{};
+    terra_update_budget_v3 budget{};
     budget.struct_size = sizeof(budget);
     budget.api_version = TERRA_UPDATE_API_VERSION;
     budget.maximum_change_count = 4U;
@@ -166,7 +166,7 @@ int main(int argc, char** argv) {
       std::size_t count = 0U;
       require(terra_get_requests(context, nullptr, 0U, &count) == TERRA_STATUS_OK && count == 0U,
               "procedural descendants made network requests");
-      terra_update_state_v2 state{};
+      terra_update_state_v3 state{};
       state.struct_size = sizeof(state);
       require_ok(terra_get_update_state(context, &state), "read procedural state");
       refined = refined || state.topology_node_count > 8U;

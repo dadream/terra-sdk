@@ -14,16 +14,18 @@ const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
 
 // Exercise both production transfer phases in fixtures that focus on scheduling.
 async function publish(send, message, indexBudget) {
+  if(message.type==='initialize')message={...message,generation:1}
   const selected = await send(message)
   if (message.type !== 'step') return selected
   const indexCredit = indexBudget && indexBudget.begin(selected.indexProducerBytes)
   try {
-  if (selected.boundaryBytes) await send({type: 'replacement', planId: selected.nativePlan.id, maximumNativeBytes: selected.nativePlan.additionalBytes, maximumBytes: selected.boundaryBytes})
+  if (selected.boundaryBytes) await send({type:'replacement',planId:selected.nativePlan.id,packetReceipt:selected.packetReceipt,
+    maximumNativeBytes:selected.nativePlan.additionalBytes,maximumBytes:selected.boundaryBytes})
   for (let i = 0; i < 10000; ++i) {
     const result = await send({type: 'materialize', residentTextureIds: [], sequence: selected.sequence, planId: selected.nativePlan.id,
-      maximumNativeBytes: selected.nativePlan.additionalBytes, maximumIndexBytes: selected.indexProducerBytes})
+      packetReceipt:selected.packetReceipt,maximumNativeBytes:selected.nativePlan.additionalBytes,maximumIndexBytes:selected.indexProducerBytes})
     if (!result.pending) {
-      result.updateState = (await send({type:'commit-mesh', planId:selected.nativePlan.id})).updateState
+      result.updateState=(await send({type:'commit-mesh',planId:selected.nativePlan.id,packetReceipt:selected.packetReceipt})).updateState
       return result
     }
   }
@@ -197,7 +199,7 @@ async function main() {
     throw new Error('Worker fixture planning did not finish')
   }
   await assert.rejects(send({type: 'initialize', protocol: 'terra.worker.v22'}), /protocol mismatch/)
-  await send({ type: 'initialize', protocol: WORKER_PROTOCOL })
+  await send({type:'initialize',protocol:WORKER_PROTOCOL,generation:1})
   // Tests inject a ready ABI; production initializes this from loadManifest.
   await send({type: 'call', recordCreditBytes: 0, method: 'loadManifest', args: [{radius: 6378000}]})
   scope.onmessage({ data: { type: 'view', revision: 1 } })

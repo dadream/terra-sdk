@@ -25,6 +25,7 @@ module.exports = {
   },
   reuseReplacementPlan() { return null },
   setResourceLedger(ledger) {
+    require('./terrain_receipt_fixture').installReceiptFixture(this)
     if (!this.nativeBudget) this.nativeBudget = new NativeMeshBudget(ledger)
     if (this.nativeBudget.ledger !== ledger) throw new Error('Fixture changed native ledger')
     return this.nativeBudget

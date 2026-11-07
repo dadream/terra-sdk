@@ -322,7 +322,7 @@ int main(int argc, char** argv) {
     receipt.api_version = TERRA_UPDATE_API_VERSION;
     receipt.sequence = tilted.sequence;
     require_ok(terra_present_frame(context.get(), &receipt), "present fine planar cut");
-    terra_update_budget_v2 compact{};
+    terra_update_budget_v3 compact{};
     compact.struct_size = sizeof(compact);
     compact.api_version = TERRA_UPDATE_API_VERSION;
     for (const auto& mesh : previous_meshes)
@@ -332,11 +332,11 @@ int main(int argc, char** argv) {
     receipt.sequence = tilted.sequence;
     require_ok(terra_present_frame(context.get(), &receipt), "present compacted fine candidate");
     require_ok(terra_set_planar_level(context.get(), 0U), "prepare coarser planar cut");
-    terra_update_state_v2 published{}, prepared{};
+    terra_update_state_v3 published{}, prepared{};
     published.struct_size = sizeof(published);
     prepared.struct_size = sizeof(prepared);
     require_ok(terra_get_update_state(context.get(), &published), "read published model version");
-    terra_update_budget_v2 budget{};
+    terra_update_budget_v3 budget{};
     budget.struct_size = sizeof(budget);
     budget.api_version = TERRA_UPDATE_API_VERSION;
     budget.maximum_change_count = 32U;

@@ -65,6 +65,17 @@ async function verify(bytes,worker,observe) {
         worker,level,transitions,quality:runtime.renderer.stats().quality,
         capacity:runtime.state().terrainSelection.capacity,diagnostics:runtime.state().diagnostics,
         memory:runtime.resourceLedger.stats(),preparation:runtime.renderer.meshPreparationStats,
+        terrainInputs:runtime.terrainInputDiagnostics.snapshot(abi.receiptOwnerGeneration),
+        scheduling:{refreshing:runtime.refreshing,refreshPending:runtime.refreshPending,
+          candidateEvaluating:runtime.candidateEvaluating,meshRecovery:runtime.meshRecovery,
+          frameClock:runtime.frameClock.snapshot(),
+          availability:runtime.resourceLedger.availabilityRevision,eligibility:runtime.resourceLedger.eligibilityRevision,
+          current:runtime.renderer.current&&{sequence:runtime.renderer.current.frame.sequence,
+            meshes:runtime.renderer.current.draws.length},
+          candidate:runtime.meshFrames.candidate&&{sequence:runtime.meshFrames.candidate.frame.sequence,
+            meshes:runtime.meshFrames.candidate.draws.length},
+          presented:runtime.meshFrames.presented&&{sequence:runtime.meshFrames.presented.frame.sequence,
+            meshes:runtime.meshFrames.presented.draws.length}},
         imagery:{refreshing:runtime.imageryRefreshing,pending:runtime.imageryRefreshPending,
           waiting:runtime.imageryCapacityWait,planning:abi.imageryPlanning||runtime.localExecution&&runtime.localExecution.imageryPlanning}}))
     }

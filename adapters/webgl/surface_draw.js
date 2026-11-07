@@ -31,6 +31,9 @@ function drawSurface(renderer, force = true) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0))
     renderer.renderAtmosphere(relative, viewFrame.cameraPosition)
     renderer.submitDraws(null)
+    if (renderer.options.onTerrainSelectionSubmitted && !renderer.checkContextLoss() &&
+        (!renderer.debugOptions.webglErrors || gl.getError() === gl.NO_ERROR))
+      renderer.options.onTerrainSelectionSubmitted(null, renderer.cameraVersion)
     renderer.drawStats = {submitted: 0, queued: renderer.queuedGeometryCount}
     return renderer.drawStats
   }
@@ -287,6 +290,12 @@ function drawSurface(renderer, force = true) {
   renderer.submitDraws(renderedSurface(renderer.renderedSurface, surface.current, submittedDraws,
     Boolean(previewCoverage && stencil)))
   renderer.presentedCameraVersion = renderer.cameraVersion
+  // This observes the source cut of successful commands, not GPU completion
+  // or per-pixel visibility. Its precomputed receipt includes mixed ownership.
+  if (renderer.options.onTerrainSelectionSubmitted)
+    renderer.options.onTerrainSelectionSubmitted(surface.current.packetReceipt, renderer.cameraVersion,
+      Boolean(surface.useGeometryCoverage || targetTerrainDraws.coveragePending),
+      terrainSubmitted, geometryCoverageDrawCount, !redraw)
   const changedPresentation = nextPresentedTextures.size !== renderer.presentedTextures.size ||
     Array.from(nextPresentedTextures.keys()).some(key => !renderer.presentedTextures.has(key))
   if (renderer.restoringPresentation) {

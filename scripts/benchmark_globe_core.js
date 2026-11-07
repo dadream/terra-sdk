@@ -51,6 +51,9 @@ async function main() {
         return {phase: index ? 'frozen' : 'progressive', complete: true,
           resourceInput: {first: identity(first), last: identity(last),
             fixed: Boolean(identity(first)) && identity(first) === identity(last)},
+          consumedInput:backend==='sdk'?{first:first.inputEvidence,last:last.inputEvidence,
+            firstVerified:first.inputEvidenceVerification,lastVerified:last.inputEvidenceVerification,
+            fixed:first.inputEvidence.input.digest===last.inputEvidence.input.digest}:null,
           sameSets: Object.values(sets).every(s => !s.onlyFirst.length && !s.onlySecond.length), sets,
           targetsMet: round.every(row => row.status === 'ready' && row.targetMet === true)}
       })

@@ -5,6 +5,12 @@
   'use strict'
   const unique = values => [...new Set(values)].sort()
   const pick = (value, keys) => Object.fromEntries(keys.map(key => [key, value && value[key]]))
+  // Public receipts are fixed-size diagnostics. Keep each observation detached
+  // from future publications; never reconstruct an old selection from caches.
+  const inputReceipts = state => {
+    const value = state.terrainSelection && state.terrainSelection.resourceInputs
+    return value ? JSON.parse(JSON.stringify(value)) : null
+  }
   const histogram = keys => keys.reduce((result, key) => {
     const level = key.split('/')[0]; result[level] = (result[level] || 0) + 1; return result
   }, {})
@@ -35,6 +41,7 @@
     }
     const display = renderer.displaySurface
     const terrain = display ? display.current.draws.filter(draw => !(draw.flags & 1)) : []
+    const coverage = display ? display.current.draws.filter(draw => draw.flags & 1) : []
     const imagery = display ? display.renderDraws : []
     const terrainKey = draw => {
       if (!draw.key) throw new Error('Missing spatial terrain identity')
@@ -88,7 +95,17 @@
         textures:pick(textures, ['active','queued','failed','blockedByFailure','state','targetMissing','stagedTiles','frontierTiles']),
         transition:pick(state.renderer.transition, ['gpuSubmission','handoff','partitions','meshPreparation','worldDisplay'])},
       error:state.error, contextLost:state.contextLost, paused:state.paused}
-    return {configuration, sets, metrics, state:safeState}
+    return {configuration, sets, metrics, state:safeState, resourceInputs:inputReceipts(state),
+      // Independent spatial evidence from the submitted display source. Keep
+      // coverage separate without changing the four existing roundtrip sets.
+      displayEvidence:{schema:'terra.display-membership.v1',
+        sequence:display ? display.current.frame.sequence : null,
+        submittedCameraVersion:renderer.presentedCameraVersion,
+        useGeometryCoverage:Boolean(display && display.useGeometryCoverage),
+        drawsSubmitted:renderer.drawStats && renderer.drawStats.submitted,
+        terrainSubmitted:state.renderer.quality.renderedDrawCount,
+        geometryCoverageSubmitted:state.renderer.quality.geometryCoverageSubmitted,
+        coverageKeys:unique(coverage.map(terrainKey))}}
   }
-  return {read}
+  return {read, inputReceipts}
 })

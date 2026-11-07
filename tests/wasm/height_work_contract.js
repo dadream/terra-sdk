@@ -2,6 +2,16 @@ const assert = require('assert')
 const fs = require('fs'), path = require('path')
 const {TerraAbi} = require('../../adapters/wasm/terra_abi')
 
+function stateAcrossOwners(state, abi) {
+  const selection = value => {
+    assert.strictEqual(value.ownerGeneration, abi.receiptOwnerGeneration,
+      'Height state receipt lost its actual owner')
+    return Object.assign({}, value, {ownerGeneration: 0})
+  }
+  return Object.assign({}, state, {selectionReceipt: selection(state.selectionReceipt),
+    packetReceipt: Object.assign({}, state.packetReceipt, {selection: selection(state.packetReceipt.selection)})})
+}
+
 // Compare the actual published arrays with a batch producer. Smaller grants,
 // pauses and camera arrivals must change scheduling, never the selected result.
 module.exports = function verifyHeightWork(module) {
@@ -43,7 +53,8 @@ module.exports = function verifyHeightWork(module) {
         ++groupedTurns
       }
       assert.deepStrictEqual(group.frame, expected.frame, 'Height batches changed the frozen selection')
-      assert.deepStrictEqual(group.updateState, expected.updateState, 'Height batches changed model progress')
+      assert.deepStrictEqual(stateAcrossOwners(group.updateState, grouped), stateAcrossOwners(expected.updateState, batch),
+        'Height batches changed model progress')
       assert.deepStrictEqual(group.draws, expected.draws)
       grouped.materializeMeshFrame(group); grouped.commitMeshFrame(group)
       const oldFrame = sliced.getFrame()
@@ -72,7 +83,8 @@ module.exports = function verifyHeightWork(module) {
         }
       }
       assert.deepStrictEqual(actual.frame, expected.frame, 'Height slices changed the selected snapshot')
-      assert.deepStrictEqual(actual.updateState, expected.updateState, 'Height slices spent additional topology work')
+      assert.deepStrictEqual(stateAcrossOwners(actual.updateState, sliced), stateAcrossOwners(expected.updateState, batch),
+        'Height slices spent additional topology work')
       assert.deepStrictEqual(actual.draws, expected.draws)
       batch.materializeMeshFrame(expected); batch.commitMeshFrame(expected); sliced.materializeMeshFrame(actual); sliced.commitMeshFrame(actual)
       actual.draws.forEach((draw, i) => assert.deepStrictEqual(sliced.copyMeshResource(draw),

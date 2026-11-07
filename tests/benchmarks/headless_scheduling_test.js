@@ -5,6 +5,7 @@ require('./execution_comparison_test')
 const {validate,route,commandFor}=require('./headless_scheduling/case')
 const {compare,roundtrip}=require('./headless_scheduling/compare')
 const {datasetIdentity}=require('./headless_scheduling/records')
+const {inputSummary,memberSummary,validateNative}=require('./headless_scheduling/input_identity')
 const {cameraForPose,verifySnapshot,verifyReferenceCamera}=require('./headless_scheduling/camera')
 const {cameraSnapshot}=require('../../sdk/js/camera/terra_camera_snapshot')
 const reference=require('../../testdata/benchmarks/taian-oblique-camera-v1.json')
@@ -45,4 +46,25 @@ const pack={fixtureSha256:'base',manifestSha256:'metadata',records:[
   {key:[2,-1,0,2],status:404,bytes:0,sha256:null}]}
 assert.strictEqual(datasetIdentity(pack),datasetIdentity({...pack,records:pack.records.slice().reverse()}))
 assert.notStrictEqual(datasetIdentity(pack),datasetIdentity({...pack,records:[{...pack.records[0],sha256:'changed'},pack.records[1]]}))
+const emptyInputs={schema:'terra.lod-input.v1',availableRoots:[],availableDetails:[],unavailableDetails:[],heightRanges:[]}
+assert.strictEqual(inputSummary(emptyInputs).digest,'4f4f125696f329a36ad84234fdd5935a9482189fae889034faa60055548c1bdf')
+const consumed={...emptyInputs,availableRoots:[[0,1,-2,3],[0,1,-2,3]],
+  availableDetails:[[2,1,2,3],[1,3,2,1]],heightRanges:[[0,1,-2,3,-0,12.5]]}
+const reversed={...consumed,recordRevision:99,availableRoots:consumed.availableRoots.slice(0,1),
+  availableDetails:consumed.availableDetails.slice().reverse(),heightRanges:[[0,1,-2,3,0,12.5]]}
+assert.deepStrictEqual(inputSummary(consumed),inputSummary(reversed),'Canonical identity included order/revisions/-0')
+for(const changed of [{...consumed,unavailableDetails:[[3,1,2,3]]},
+  {...consumed,heightRanges:[[0,1,-2,3,0,13]]}])assert.notStrictEqual(inputSummary(consumed).digest,inputSummary(changed).digest)
+assert.throws(()=>inputSummary({...consumed,unavailableDetails:undefined}),/Missing resource section/)
+for(const heightRanges of [[[0,1,-2,3,NaN,13]],[[0,1,-2,3,14,13]],
+  [[0,1,-2,3,0,12],[0,1,-2,3,0,13]]])assert.throws(()=>inputSummary({...consumed,heightRanges}),/height/)
+assert.deepStrictEqual(memberSummary(['2/-1/3/-2147483648/1']),{count:1,
+  digest:'12ed476bc7bad7570f2e8e5459f62fbd13c703bef6a178ab432aaa6c92d8195f'})
+assert.deepStrictEqual(memberSummary([]),{count:0,digest:'5d9049d1dbf30f216952b6e7fdd2f10c1cd320d4fe73683c8e212670c73887d2'})
+const observed={status:'ready',resourceInput:consumed,allKeys:['2/-1/3/4/1'],visibleKeys:['2/-1/3/4/1']}
+observed.inputEvidence={schema:'terra.native-terrain-input-evidence.v1',selectionCallId:1,controllerGeneration:1,
+  input:inputSummary(consumed),coreAll:memberSummary(observed.allKeys),coreVisible:memberSummary(observed.visibleKeys)}
+assert(validateNative(observed).canonicalInput)
+assert.throws(()=>validateNative({...observed,resourceInput:{...consumed,unavailableDetails:[[3,1,2,3]]}}),/consumed input digest/)
+assert.throws(()=>validateNative({...observed,visibleKeys:[]}),/visible-cut receipt/)
 console.log('Headless scheduling cases: fixed 33-stage route, oblique input, precision/budget and comparison guards passed')

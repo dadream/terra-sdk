@@ -9,6 +9,7 @@ const {deriveFrameBudget,terrainResourceBudget}=require('../sdk/js/core/terra_gl
 const {createResourcePolicy}=require('../sdk/js/resources/resource_policy')
 const imagery=require('../tests/benchmarks/headless_scheduling/imagery')
 const {verifyReferenceCamera}=require('../tests/benchmarks/headless_scheduling/camera')
+const {validateNative}=require('../tests/benchmarks/headless_scheduling/input_identity')
 const root=path.resolve(__dirname,'..')
 const assert=(value,message)=>{if(!value)throw new Error(message)}
 
@@ -62,6 +63,7 @@ async function runBackend(binary,config,backend,commands,records,signal,onResult
       assert(ready,'Native output preceded initialization')
       if(event.type==='result'||event.type==='ground'||event.type==='camera'||event.type==='frozen') {
         assert(index<commands.length,'Unexpected native result')
+        if(event.type==='result'&&event.backend==='sdk-native')event.inputEvidenceVerification=validateNative(event)
         rows.push(event);++index
         if(onResult)await onResult(event)
         if(event.type!=='result'||event.status==='ready')send()
