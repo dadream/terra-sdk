@@ -698,3 +698,94 @@ Local service, deployed-asset and bounded UI checks are recorded separately in
 `delivery-receipt.json` and `cleanup-control-plane.json` under this iteration's
 evidence root. Engineering delivery and the strict navigation/visual capability
 acceptance remain distinct.
+
+## Resident image lookup and coverage bounds
+
+The next response experiment is recorded under
+`viewer_verify_output/globe_response_20261107/`, starting from `bb48790`.
+It changes SDK WebGL preparation/display code; the product application remains
+unchanged. The eight-second trusted-input reverse route retains the existing
+viewport,1.25px precision, capacity and30s endpoint deadlines.
+
+Display selection previously cloned a complete draw and computed its UV mapping
+before checking whether resident imagery could improve the existing whole-mesh
+fallback. It now resolves the nearest GPU-ready tile first, copying the draw
+only for an actual improvement. Already normalized immutable source tiles are
+borrowed; alternate matrix offsets still produce a separate normalized tile.
+Ordinary source fallback also passes its source explicitly instead of copying
+the input draw first. GPU readiness is queried live, without a retained lookup
+cache, and the selected cut's readiness/coarsening predicate runs once per
+candidate. Publication, visible regions, precision checks and partition-release
+handling remain live.
+
+Coverage-image preparation previously allocated and clipped polygons for every
+triangle, even when its UV bounds were wholly outside a small image cell. A
+scalar UV-box rejection now skips only separated triangles. Touching the
+existing expanded boundary still enters the original four-plane clipping.
+Clipped world bounds, optional polygons, screen-scissor policy, cooperative
+yield cadence and resource ownership remain unchanged. This introduces no
+retained spatial index or additional cache capacity.
+
+The resident coverage contract exercises matrix offsets0/1/3, frozen source and
+world descriptors, exact/ancestor/pending GPU images, explicit source mapping,
+newly ready ancestor recovery and immediate eviction at a stable camera.
+Recovery cannot invent a precision receipt. Coverage-bound contracts include a
+cell whose interior crosses triangles with all vertices outside, separated
+triangles with distant world coordinates, and an exact expanded-boundary touch.
+The existing complete renderer suite passes. An independent comparison against
+the previous implementation uses2048 triangles and65 cells: all returned
+bounds/polygons are identical. Nine alternating CPU runs have median
+23.11→3.48ms for that isolated workload; this is not browser latency.
+
+One main-thread CPU profile per version locates the intended changes: world-cut
+read time1.017→0.790s, coverage bounds364→45ms, and background resource work
+1.900→1.294s during the gesture. Total draw time changes2.228→2.101s while
+render count changes155→161. These sampled totals describe different progressive
+schedules; they are diagnostic evidence rather than a timing acceptance or a
+profile of Worker/native CPU. Their separate collector receipts record complete
+browser/runtime/server cleanup.
+
+The unprofiled comparison uses three cold runs per backend/version, alternating
+backend order. `navigation-comparison.json` verifies the same staged terrain,
+Wasm, PNG, scenario and collectors. Only the browser SDK bundle changes;
+`case.json` also records a different output-directory path. Reported means are
+means across runs, including the means of individual run percentiles.
+
+| Controlled observation, previous→candidate | Worker | Direct |
+| --- | ---: | ---: |
+| Mean input-to-submit |55.86→58.96ms |65.55→65.45ms |
+| Mean per-run input-to-submit P95 |85.87→89.07ms |100.03→95.20ms |
+| Mean render CPU |14.61→14.26ms |14.67→13.16ms |
+| Initial preparation |15.59→17.64s |19.45→19.88s |
+| Final convergence |7.89→6.81s |8.33→7.39s |
+
+This establishes reduced isolated clipping cost and lower observed rendering
+CPU, not an overall response improvement. Worker input waiting and initial
+preparation worsen in these observations. Sampled progressive world cuts and
+draw counts also differ. Full frozen-input Web replay is still needed to
+separate resource knowledge, asynchronous production and dispatch effects.
+Neither these measurements nor the CPU profiles meet the50ms visible-response
+target. The original strict navigation check remains required; its roundtrip
+membership failure must not be relabeled as successful functional acceptance.
+
+A further prototype omitted a resident parent image when all four prepared
+children were GPU-ready, restoring it immediately on eviction. Its functional
+contracts pass, but three runs per backend in `navigation-frontier` show no
+consistent gain over the retained candidate: mean render14.69/13.49ms and
+input-to-submit59.74/65.00ms for Worker/Direct. The extra per-frame lookup is
+withdrawn. Its patch, contract and measurements remain in the evidence directory;
+`final-sdk-identity.json` verifies that the final bundles match `navigation-after`
+exactly. All18 unprofiled runs retain only the known strict roundtrip-membership
+failure, with asset integrity, endpoint deadlines and cleanup verified.
+
+Complete `scripts/verify_baseline.sh` and `scripts/verify_sdk_release.sh` pass
+with zero `warning:` matches; release verification reuses the baseline CMake
+build. The Web gate passes400 checks and9 captures. Rebuilt Wasm remains500653
+bytes, SHA-256 `5fd1e9cd…c8bc9`, identical to the controlled comparison's input.
+The gate's captured systemd invocation and its final success/cleanup markers
+establish completion even after the successful transient unit is collected;
+an absent unit's default exit status alone is not accepted as evidence.
+Local deployment, exact asset identities, four bounded product-entry checks and
+the final process/socket audit are recorded in this iteration's
+`delivery-receipt.json` and `cleanup-control-plane.json`. These engineering gates
+do not change the outstanding capability acceptance above.

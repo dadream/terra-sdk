@@ -2,6 +2,45 @@ const assert=require('assert')
 const {FakeGl,FakeCanvas}=require('./support/webgl_fixture')
 const {descendantTextureTile,textureCellTransform}=require('../../sdk/js/imagery/terra_texture_tiles')
 const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
+const {ImageryPresentation}=require('../../sdk/js/imagery/terra_imagery_presentation')
+
+function verifyWorldFallback(r,root,source,ancestor,seed) {
+  const draw={geometryKey:'mesh:coverage',resourceId:1,texture:source,origin:[0,0,0],
+    firstIndex:0,indexCount:3,vertexCount:3}
+  const row={...draw,sourceTexture:source,imageryTarget:root,imageryClipCell:false,
+    imageryCellScale:1,imageryCellOffsetX:0,imageryCellOffsetY:0}
+  const world=r.worldDisplay,draws=[draw],get=r.geometry.get
+  const geometry={partitions:new Map()}
+  r.geometry.get=()=>geometry
+  r.options.scheduledImagery=true;r.terrainBoundImagery=false;r.plannedCameraVersion=-1
+  r.measureDraw=()=>({visible:true})
+  const job={sourceDraws:draws,camera:r.cameraVersion,releases:[],used:1024,
+    credit:r.resourceLedger.reserve('fixture-world-work',16384)}
+  try {
+    const work=world.buildCuts(job,[row],new ImageryPresentation(0),new Map(),bytes=>{
+      job.used+=bytes;assert(job.used<=job.credit.bytes)
+    })
+    let step;do{step=work.next()}while(!step.done)
+    const result=step.value,cut=result.cuts.get(draw.geometryKey),prepared=Object.freeze(cut.rows[0])
+    world.records.push({aliases:new Set([draws]),cuts:result.cuts,coarseCuts:result.coarseCuts,
+      publication:result.publication,coarsePublication:result.coarsePublication})
+    const read=()=>world.read(draws)[0]
+    assert.strictEqual(read(),prepared,'Unchanged resident fallback rebuilt its immutable descriptor')
+    seed(ancestor,true)
+    const finer=read()
+    assert.deepStrictEqual(finer.texture,source)
+    assert.deepStrictEqual(finer.sourceTexture,source)
+    assert.deepStrictEqual(finer.imageryTarget,ancestor,'A newly resident ancestor was hidden by the old world cut')
+    assert(finer.imageryResidentCoverage&&finer.imageryHandover)
+    assert.strictEqual(finer.imageryCellScale,1)
+    assert.strictEqual(finer.imageryCellOffsetX,0)
+    assert.strictEqual(finer.imageryCellOffsetY,0)
+    assert.strictEqual(finer.imageryPixelError,undefined,'Resident recovery invented a precision receipt')
+    assert.strictEqual(prepared.imageryTarget.level,0,'Resident recovery mutated prepared world metadata')
+    r.textures.cache.delete(key(ancestor))
+    assert.strictEqual(read(),prepared,'Stable camera retained an evicted ancestor')
+  } finally {world.clear();job.credit.release();r.geometry.get=get}
+}
 
 module.exports=function(Renderer) {
   for(const matrixOffset of [0,1,3]) {
@@ -24,6 +63,10 @@ module.exports=function(Renderer) {
       assert.deepStrictEqual(coverage.texture,ancestor,
         'New terrain discarded a ready cached ancestor while awaiting its current-view measurement')
       assert.deepStrictEqual(coverage.sourceTexture,source)
+      assert.deepStrictEqual(r.residentImageryTile(draw.texture),ancestor)
+      const alternate=Object.freeze({...draw,texture:root,sourceTexture:draw.texture})
+      assert.deepStrictEqual(r.residentImageryDraw(alternate,alternate.sourceTexture),coverage,
+        'Explicit immutable source lookup changed the whole-mesh mapping')
       const t=textureCellTransform(source,ancestor)
       assert.strictEqual(coverage.imageryCellScale,t.scale)
       assert.strictEqual(coverage.imageryCellOffsetX,t.offsetX)
@@ -44,6 +87,7 @@ module.exports=function(Renderer) {
       assert.deepStrictEqual(r.residentImageryDraw(draw).texture,root,'Pending GPU upload became usable coverage')
       assert.deepStrictEqual(r.residentImageryDraw({texture:root}).texture,root,
         'Root-level draws lost their stable fallback')
+      verifyWorldFallback(r,root,Object.freeze(source),ancestor,seed)
     } finally {r.destroy()}
     assert.strictEqual(r.resourceLedger.bytes,0)
   }

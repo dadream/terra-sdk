@@ -16,5 +16,16 @@ module.exports=function() {
   assert.strictEqual(outside[2],0)
   const empty=drain(coverageCellBounds(model,{bounds:{minimumU:2,maximumU:3,minimumV:2,maximumV:3}}))
   assert.deepStrictEqual(coverageScissor(empty,[0,0,0],identity,1000,1000),[0,0,0,0])
+  // All vertices lie outside the small cell, but its interior is covered.
+  // Distant triangles must not enlarge its world bounds or screen crop.
+  const separated={positions:model.positions.concat([100,100,100,101,100,100,100,101,100]),
+    uv:model.uv.concat([2,2,3,2,2,3]),faces:model.faces.concat([4,5,6])}
+  assert.deepStrictEqual(drain(coverageCellBounds(separated,{bounds:{
+    minimumU:.25,maximumU:.5,minimumV:.25,maximumV:.5}})),bounds)
+  const margin=2**-20
+  const touching={positions:[0,0,3,0,1,4,0,.5,5],uv:[.5+margin,0,.5+margin,1,.5+margin,.5],faces:[0,1,2]}
+  const edge=drain(coverageCellBounds(touching,{bounds:{minimumU:.25,maximumU:.5,minimumV:0,maximumV:1}}))
+  assert.deepStrictEqual(edge.minimum,[0,0,3],'Expanded UV-cell boundary was rejected')
+  assert.deepStrictEqual(edge.maximum,[0,1,5])
 }
 if(require.main===module)module.exports()

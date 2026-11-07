@@ -431,9 +431,14 @@ class TerraWebGlRenderer {
     this.requestRender()
   }
 
+  sourceImageryTile(tile) {
+    const matrix=tile.level+
+      (Number(this.options.textureDescriptor && this.options.textureDescriptor.matrix_level_offset)||0)
+    return tile.matrix===matrix?tile:Object.assign({},tile,{matrix})
+  }
+
   rootImageryDraw(draw) {
-    const source = Object.assign({}, draw.texture, {matrix: draw.texture.level +
-      (Number(this.options.textureDescriptor && this.options.textureDescriptor.matrix_level_offset) || 0)})
+    const source = this.sourceImageryTile(draw.texture)
     let root = source
     while (root.level > 0) root = parentTextureTile(root)
     const t = textureCellTransform(source, root)
@@ -442,15 +447,19 @@ class TerraWebGlRenderer {
       imageryCellOffsetY: t.offsetY, imageryClipCell: false})
   }
 
-  residentImageryDraw(draw) {
-    const source=Object.assign({},draw.texture,{matrix:draw.texture.level+
-      (Number(this.options.textureDescriptor && this.options.textureDescriptor.matrix_level_offset)||0)})
+  residentImageryTile(texture) {
+    const source=this.sourceImageryTile(texture)
     // New terrain can reuse a resident ancestor even when it left the last
     // visible image cut. This is an already paid, whole-mesh mapping, not a
     // new request or a current-view precision proof. Ordinary publication
     // owns/pins it before display; pending uploads never qualify here.
     let tile=source
     while(tile.level>0 && !this.textures.gpuReady(tileKey(tile))) tile=parentTextureTile(tile)
+    return tile
+  }
+
+  residentImageryDraw(draw, texture = draw.texture) {
+    const source=this.sourceImageryTile(texture),tile=this.residentImageryTile(source)
     const t=textureCellTransform(source,tile)
     return Object.assign({},draw,{texture:tile,sourceTexture:source,
       imageryCellScale:t.scale,imageryCellOffsetX:t.offsetX,

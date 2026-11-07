@@ -622,8 +622,10 @@ class WorldDisplayPlan {
           !(next.camera===r.cameraVersion&&d.imageryHandover&&bridges.has(key(d.imageryTarget||d.texture)))&&visible(r,d)&&
           r.measureTextureDraw(d,(d.imageryTarget||d.texture).level)>(r.options.imageryPixelError||1.25)))
       let next=record&&record.cuts.get(id)
-      if(!acceptable(next))next=record&&record.coarseCuts&&record.coarseCuts.get(id)
-      if(!acceptable(next))next=null
+      if(!acceptable(next)) {
+        next=record&&record.coarseCuts&&record.coarseCuts.get(id)
+        if(!acceptable(next))next=null
+      }
       if(!next&&matches(current))next=current
       let missing=false
       if(next) {
@@ -650,11 +652,13 @@ class WorldDisplayPlan {
               (r.plannedCameraVersion!==r.cameraVersion||!r.current.imageryPlan||
               r.current.imageryPlan.quality.planningComplete!==true)&&!row.imageryClipCell&&row.sourceTexture&&
               (row.imageryTarget||row.texture).level<row.sourceTexture.level) {
-            const cover=r.residentImageryDraw(Object.assign({},row,{texture:row.sourceTexture}))
-            if(cover.texture.level>(row.imageryTarget||row.texture).level)
-              row=Object.assign(cover,{texture:cover.sourceTexture,imageryTarget:cover.texture,
-                imageryCellScale:1,imageryCellOffsetX:0,imageryCellOffsetY:0,imageryHandover:true,
+            const tile=r.residentImageryTile(row.sourceTexture)
+            if(tile.level>(row.imageryTarget||row.texture).level) {
+              const source=r.sourceImageryTile(row.sourceTexture)
+              row=Object.assign({},row,{texture:source,sourceTexture:source,imageryTarget:tile,
+                imageryCellScale:1,imageryCellOffsetX:0,imageryCellOffsetY:0,imageryClipCell:false,imageryHandover:true,
                 imageryResidentCoverage:true})
+            }
           }
           rows.push(row)
         }
@@ -662,7 +666,7 @@ class WorldDisplayPlan {
       if(!next||missing) {
         ++this.stats.sourceFallbacks
         const draw=bases.get(id),source=draw.sourceTexture||draw.texture
-        const base=r.residentImageryDraw(Object.assign({},draw,{texture:source}))
+        const base=r.residentImageryDraw(draw,source)
         base.imageryResidentCoverage=base.texture.level>0
         base.imagerySourceCoverage=true;base.imageryDirectClip=false;base.imageryIndexCell=undefined;rows.push(base)
         rows.coveragePending=true

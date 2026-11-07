@@ -19,15 +19,23 @@ function* coverageCellBounds(model,cell) {
   const minimum=[Infinity,Infinity,Infinity],maximum=[-Infinity,-Infinity,-Infinity]
   let polygons=[],count=0
   const margin=2**-20,b=cell.bounds
+  const loU=b.minimumU-margin,hiU=b.maximumU+margin,loV=b.minimumV-margin,hiV=b.maximumV+margin
+  const positions=model.positions,uv=model.uv,faces=model.faces
   for(let f=0;f<model.faces.length;f+=3) {
     if(f%96===0)yield
-    const positions=model.positions,uv=model.uv,faces=model.faces
-    let points=[faces[f],faces[f+1],faces[f+2]].map(id=>
+    const a=faces[f],c=faces[f+1],d=faces[f+2]
+    const au=uv[a*2],av=uv[a*2+1],cu=uv[c*2],cv=uv[c*2+1],du=uv[d*2],dv=uv[d*2+1]
+    // Most cached image cells cover only a few triangles. Reject a separated
+    // UV box before allocating/clipping polygons; touching the expanded cell
+    // still uses the exact original four-plane clip below.
+    if(Math.max(au,cu,du)<loU||Math.min(au,cu,du)>hiU||
+        Math.max(av,cv,dv)<loV||Math.min(av,cv,dv)>hiV)continue
+    let points=[a,c,d].map(id=>
       [uv[id*2],uv[id*2+1],positions[id*3],positions[id*3+1],positions[id*3+2]])
-    points=clip(points,0,b.minimumU-margin,true)
-    points=clip(points,0,b.maximumU+margin,false)
-    points=clip(points,1,b.minimumV-margin,true)
-    points=clip(points,1,b.maximumV+margin,false)
+    points=clip(points,0,loU,true)
+    points=clip(points,0,hiU,false)
+    points=clip(points,1,loV,true)
+    points=clip(points,1,hiV,false)
     if(points.length&&polygons) {
       count+=points.length
       if(count>64)polygons=null
