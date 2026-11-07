@@ -1,6 +1,11 @@
 import copy
+import hashlib
 import importlib.util
 import json
+import struct
+import subprocess
+import tempfile
+import zlib
 from pathlib import Path
 import unittest
 
@@ -57,6 +62,136 @@ class Acceptance(unittest.TestCase):
 
     def test_ready(self):
         self.assertTrue(checker.assess(self.report, self.config)["passed"])
+
+    def replay_fixture(self):
+        config = json.loads((ROOT / "testdata/benchmarks/beijing-oblique-reverse-v1.json").read_text())
+        report = copy.deepcopy(self.report)
+        report["configuration"] = config
+        snapshot = {"schema": "terra.lod-input.v1", "availableRoots": [[0, 1, 2, 3]],
+                    "availableDetails": [], "unavailableDetails": [], "heightRanges": [[0, 1, 2, 3, -3.5, 12.25]]}
+        expected = checker.input_summary(snapshot)
+        value = receipts()
+        for selection in [value["consumed"], value["accepted"]["selection"], value["presented"]["targetSelection"]]:
+            selection["input"] = copy.deepcopy(expected)
+            selection["selectionCallId"] = 5
+        value["presented"]["singleInputIdentity"] = expected["digest"]
+        for phase in report["phases"]:
+            if "final" in phase:
+                phase["final"]["resourceInputs"] = copy.deepcopy(value)
+        report["samples"] = [{"phase": "motion", "view": {"headingDegrees": h}, "resourceInputs": copy.deepcopy(value)}
+                             for h in (14.5, 158.5, 14.5)]
+        report["phases"].insert(0, {"name": "discovery", "status": "ready", "durationMs": 1000})
+        members = report["phases"][1]["final"]["sets"]["terrain"]
+        native_row = {"type": "result", "status": "ready", "targetMet": True, "resourceInput": snapshot,
+                      "allKeys": members, "visibleKeys": members,
+                      "inputEvidence": {"schema": "terra.native-terrain-input-evidence.v1", "input": expected,
+                                        "coreAll": checker.spatial_summary(members), "coreVisible": checker.spatial_summary(members)}}
+        native = {"schema": "terra.globe-core-comparison.v1", "scene": config, "terrainIdentity": config["terrainIdentity"],
+                  "binarySha256": "b" * 64, "cleanup": {"nativeProcessesClosed": True, "requests": 0, "sockets": 0},
+                  "backends": [{"backend": "sdk", "complete": True, "nativeProcessClosed": True,
+                                "rows": [copy.deepcopy(native_row) for _ in range(34)]}]}
+        native_sha = hashlib.sha256(json.dumps(native).encode()).hexdigest()
+        declared = {"schema": "terra.web-lod-input-replay.v1", "digest": expected["digest"], "counts": expected["counts"],
+                    "nativeReportSha256": native_sha, "nativeBinarySha256": native["binarySha256"],
+                    "terrainIdentity": config["terrainIdentity"], "productTimingEligible": False}
+        report["replayBoundary"] = {"selectionFloor": 2, "ownerGeneration": 1}
+        report["inputReplay"] = {**declared, "status": {"armed": 1, "entries": 3, "selections": 2, "checks": 4,
+            "drift": 0, "nativeBytes": 48, "selectionFloor": 2}, "operations": 1,
+            "creditedBytes": 2 * 1024 * 1024, "consumedInputFixed": True}
+        report["selectionOperations"] = [{"phase": "motion", "stage": "fixed", "selection": copy.deepcopy(value["consumed"])}]
+        context = {"input": snapshot, "native": native, "declaration": declared, "nativeSha256": native_sha}
+        return report, config, context
+
+    def test_full_replay_and_explicit_diagnostic_scope(self):
+        report, config, context = self.replay_fixture()
+        result = checker.assess(report, config, context)
+        self.assertTrue(result["passed"], result["failures"])
+        self.assertEqual(result["inputMode"], "fixed-lod-metadata-test-build")
+        self.assertFalse(checker.assess(report, config)["passed"], "Digest-only replay passed without a source snapshot")
+
+    def test_replay_rejects_false_boundaries_and_metadata(self):
+        report, config, context = self.replay_fixture()
+        for change in [lambda r, c: r["inputReplay"]["status"].update(drift=1),
+                       lambda r, c: r["inputReplay"]["status"].update(checks=0),
+                       lambda r, c: r["inputReplay"]["status"].update(armed=True),
+                       lambda r, c: r["inputReplay"]["status"].update(drift=False),
+                       lambda r, c: r["inputReplay"].update(productTimingEligible=True),
+                       lambda r, c: r.update(selectionOperations=[]),
+                       lambda r, c: r["selectionOperations"][0].update(stage="retained"),
+                       lambda r, c: r["selectionOperations"][0]["selection"].update(ownerGeneration=2),
+                       lambda r, c: r["phases"][0].update(durationMs=30001),
+                       lambda r, c: c["input"]["heightRanges"][0].__setitem__(5, 13),
+                       lambda r, c: c.update(nativeSha256="f" * 64),
+                       lambda r, c: c["native"]["backends"][0]["rows"][-1].update(visibleKeys=[]),
+                       lambda r, c: r["selectionOperations"][0]["selection"]["input"].update(digest="f" * 64)]:
+            invalid, source = copy.deepcopy(report), copy.deepcopy(context)
+            change(invalid, source)
+            result = checker.assess(invalid, config, source)
+            self.assertFalse(result["passed"], change)
+
+    def test_full_input_encoding_rejects_unknown_or_ambiguous_data(self):
+        snapshot = self.replay_fixture()[2]["input"]
+        for field, value in [("heightRanges", [[0, 1, 2, 3, float('nan'), 2]]),
+                             ("heightRanges", [[0, 1, 2, 3, 2, 1]]),
+                             ("availableRoots", [[0, 1, 2, 3], [0, 1, 2, 3]]),
+                             ("availableDetails", None)]:
+            with self.assertRaises(ValueError):
+                checker.input_summary({**snapshot, field: value})
+
+    def test_replay_pixels_require_full_image_identity_and_submission(self):
+        report, config, context = self.replay_fixture()
+        evidence = checker.assess(report, config, context)["inputReplayEvidence"]
+        witness = {k: copy.deepcopy(report["phases"][1]["final"][k]) for k in ("resourceInputs", "displayEvidence", "sets")}
+        def png(path, flat=False, changed=False, alpha_changed=False, compression=6, rgb=False):
+            def chunk(kind, payload):
+                return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xffffffff)
+            raw = bytearray()
+            for y in range(16):
+                raw.append(0)
+                for x in range(16):
+                    pixel = ((0, 0, 0, 255) if flat else
+                             ((x * 16 + int(changed and x == y == 0)) % 256, y * 16, (x + y) * 8,
+                              254 if alpha_changed and x == y == 0 else 255))
+                    raw.extend(pixel[:3] if rgb else pixel)
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2 if rgb else 6, 0, 0, 0)) +
+                             chunk(b"IDAT", zlib.compress(raw, compression)) + chunk(b"IEND", b""))
+        subprocess.run(["mountpoint", "-q", str(ROOT / "viewer_verify_output")], check=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "viewer_verify_output") as directory:
+            folder = Path(directory)
+            for name in ["first.png", "last.png"]:
+                png(folder / name)
+            pixels = {"visualFrames": [{"phase": phase, "endpoint": "ready", "file": name,
+                "sha256": hashlib.sha256((folder / name).read_bytes()).hexdigest(), "sourceEvidence": copy.deepcopy(witness)}
+                for phase, name in [("preparation", "first.png"), ("settlement", "last.png")]]}
+            viewport = {"viewport": {"width": 16, "height": 16, "devicePixelRatio": 1}}
+            identical = checker.replay_pixels(folder, pixels, viewport, evidence)
+            self.assertEqual(identical["differentChannels"], 0)
+            # Different encodings must pass only if every decoded RGBA byte
+            # agrees. Alpha participates even though sampled color checks omit it.
+            for options in ({"compression": 0}, {"rgb": True}):
+                png(folder / "last.png", **options)
+                pixels["visualFrames"][1]["sha256"] = hashlib.sha256((folder / "last.png").read_bytes()).hexdigest()
+                self.assertNotEqual(pixels["visualFrames"][0]["sha256"], pixels["visualFrames"][1]["sha256"])
+                self.assertEqual(checker.replay_pixels(folder, pixels, viewport, evidence)["rgbaSha256"], identical["rgbaSha256"])
+            png(folder / "last.png", alpha_changed=True)
+            pixels["visualFrames"][1]["sha256"] = hashlib.sha256((folder / "last.png").read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "1 pixels / 1 channels"):
+                checker.replay_pixels(folder, pixels, viewport, evidence)
+            png(folder / "last.png")
+            pixels["visualFrames"][1]["sha256"] = hashlib.sha256((folder / "last.png").read_bytes()).hexdigest()
+            wrong = copy.deepcopy(pixels)
+            wrong["visualFrames"][0]["sourceEvidence"]["displayEvidence"]["sequence"] += 1
+            with self.assertRaises(ValueError):
+                checker.replay_pixels(folder, wrong, viewport, evidence)
+            png(folder / "last.png", changed=True)
+            pixels["visualFrames"][1]["sha256"] = hashlib.sha256((folder / "last.png").read_bytes()).hexdigest()
+            with self.assertRaises(ValueError):
+                checker.replay_pixels(folder, pixels, viewport, evidence)
+            for index, name in enumerate(["first.png", "last.png"]):
+                png(folder / name, flat=True)
+                pixels["visualFrames"][index]["sha256"] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
+            with self.assertRaises(ValueError):
+                checker.replay_pixels(folder, pixels, viewport, evidence)
 
     def test_collection_is_not_acceptance(self):
         for key, value in [("settled", False), ("motionExecuted", False), ("blankSamples", 1), ("missingSamples", 1)]:

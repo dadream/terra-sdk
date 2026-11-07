@@ -37,6 +37,8 @@ def main(scene="static_view"):
         parser.add_argument("--capture-terrain", help="Explicit bounded terrain acquisition; never an offline acceptance run")
         parser.add_argument("--live-imagery", action="store_true", help="Real Tianditu images through the fixed49 proxy; timing is not offline")
         parser.add_argument("--visual", action="store_true", help="Bounded submitted-canvas captures; do not use for timing comparison")
+        parser.add_argument("--input-replay-source", type=Path,
+                            help="Native report with full frozen LOD metadata; requires private replay Wasm, diagnostic only")
     parser.add_argument("--decode-tasks", choices=(1, 4), type=int,
                         help="Diagnostic cap on browser decoders; not a public SDK option")
     parser.add_argument("--port", type=int, default=0 if navigation else 18767)
@@ -60,6 +62,8 @@ def main(scene="static_view"):
         options["navigationCase"] = args.navigation_case
         options["liveImagery"] = args.live_imagery
         options["visual"] = args.visual
+        if args.input_replay_source:
+            options["inputReplaySource"] = str(args.input_replay_source.absolute())
         if args.capture_terrain:
             options["terrainUpstream"] = args.capture_terrain
     if args.sdk_snapshot is not None:
@@ -83,6 +87,9 @@ def main(scene="static_view"):
                "browserRunnerSha256": hashlib.sha256((root / "scripts/run_chromium_evidence.js").read_bytes()).hexdigest(),
                "collectorSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                "sdkProductAccepted": False, "runs": []}
+    if inputs.get("inputReplay"):
+        receipt["inputReplay"] = inputs["inputReplay"]
+        receipt["productTimingEligible"] = False
     server = client = None
     reports = []
 
@@ -130,6 +137,10 @@ def main(scene="static_view"):
                     motions = config.get("motions") or [config["motion"]]
                     timeout = ((len(motions) + 1) * config["acceptanceMs"] +
                                sum(m["durationMs"] + 1000 for m in motions)) / 1000 + 45
+                    if inputs.get("inputReplay"):
+                        # Separate ordinary discovery and bounded installation;
+                        # every discovery/measurement endpoint still has30s.
+                        timeout += config["acceptanceMs"] / 1000 + 10
                 else:
                     timeout = args.observation_seconds + 45
                 print("Starting " + name, flush=True)

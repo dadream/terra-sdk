@@ -1089,3 +1089,104 @@ Local deployment, four bounded product-entry checks and final resource/socket
 cleanup are recorded separately in `delivery-receipt.json` and
 `cleanup-control-plane.json`. These engineering gates do not change the open
 capability acceptance above.
+
+## Fixed-input Web isolation
+
+This verification milestone starts from `117b0c4`. It supplies a private full
+LOD-metadata Web replay for isolation. Architecture, commands and test boundaries are recorded in
+[SDK_INPUT_REPLAY.md](SDK_INPUT_REPLAY.md); evidence is under
+`viewer_verify_output/globe_input_replay_20261108/`.
+
+Three retained-cache reverse passes per production backend still change consumed
+metadata during the third motion (three distinct input digests each). Normal
+initial and returned sets can differ while source bytes remain unchanged.
+The fresh Native SDK capture supplies8 roots,3120 detail-ready entries and7243
+height ranges; its17 frozen poses meet the target and have equal endpoint sets.
+The original desktop runtime still stops at pose1 and is retained as incomplete.
+
+Cold substitution of that complete metadata reaches the1371-fragment core target
+but misses30s Web preparation while real production/publication catches up.
+That failure remains `replay-v1`; it is not repaired by relabeling a later warm
+run. The replay now separates ordinary bounded discovery from an idle installation
+boundary and the original bounded endpoint observations. Production routines,
+precision, capacity, image/UV ownership and GPU receipts remain active.
+
+The first full Web pilot (`replay-v2`) reaches the same1371-fragment frozen Native
+visible target on both backends, with equal first/last terrain and imagery sets.
+Independent raw pixel analysis also finds identical endpoint images. This supports
+repeatable selector targets for this fixture once its metadata is held fixed;
+the supplied readiness is counterfactual, while actual Web payload production
+still evolves. This does not prove ordinary progressive publication correct.
+
+The final four source-linked runs all preserve that full input, meet the frozen
+Native1371-fragment target and retain equal first/last terrain and imagery sets
+under the original precision and per-stage deadlines. Three pairs have identical
+decoded RGBA endpoints. One Direct pair differs at one pixel (three channels,
+maximum delta2), so strict visual replay acceptance fails. Its recorded public
+views agree. The failure is retained after replacing encoded-PNG equality with
+full decoded-RGBA comparison; tests also reject alpha-only changes and accept
+equivalent compression/RGB encodings.
+
+Two additional Direct runs with ordered command and CPU-geometry fingerprints
+reproduce one single-pixel variation despite matching recorded matrices and1409
+commands. Those fingerprints do not identify all GPU index/image bytes, so a
+driver or renderer cause is not established. See `direct-1-pixel-diagnostic.json`,
+`replay-final-rgba-acceptance.json` and `render-diagnostic-analysis.json`.
+The next two Direct diagnostics also match geometry GPU-buffer fingerprints and
+reproduce one single-pixel variation. Two further runs add full imagery-mip and
+sampler fingerprints; both match and have equal pixels. These readbacks add
+observer cost and do not establish the missing texture identity in a failed
+sample or constitute a repair. `render-diagnostic-v2-analysis.json` and
+`render-diagnostic-v3-analysis.json` retain these distinct observations.
+Engineering delivery and further diagnostic limits are recorded separately in
+this iteration's `delivery-receipt.json`. Full frozen-state and continuous visual
+acceptance, normal streaming return equality and the50ms response target remain
+open; this instrumented test build supplies no product timing acceptance.
+
+## Imagery capacity notification handoff
+
+The first complete baseline for the replay tooling passes, but its subsequent
+release gate stops in the existing2MiB ordered-handoff contract. The Direct
+intermediate surface has ready imagery payloads yet incomplete planning, with
+no queued work. Its recorded capacity wait is revision628 while the ledger has
+already advanced to685. Original logs and completed display/container cleanup
+remain in `gate-failure-ordered-handoff.json`; this failure is not a passing gate.
+
+The runtime consumer can register an asynchronous imagery refusal after the
+producer's final disposer returns a predecessor's credit. The ledger's
+notification has already run without that wait. Producer receipts preserve
+the earlier revision for genuine refunds/eligibility changes, but the consumer
+previously depended entirely on a later notification. A deterministic runtime
+test reproduces the lost wake before the fix (`imagery-wake-before.log`).
+
+The consumer now checks the receipt again when the request completes and asks
+for one existing coalesced continuation if capacity has already changed.
+Unchanged/self-refund receipts keep their current revision and remain parked.
+The ledger, actual admission, displayed owner, budgets, precision, ABI and
+Worker protocol stay unchanged; this is an SDK runtime repair shared by clients.
+
+The new test covers early refund, eligibility and limit changes, plus unchanged
+capacity followed by a later refund, through both runtime backend branches.
+Host and pinned Node12.22.9 runtime checks pass, as do three uninstrumented real
+Wasm Direct/Worker ordered-handoff runs with the original2MiB budget and3s
+barrier. Five earlier instrumented trace runs did not reproduce the gate failure
+and are retained as diagnostics, not repair evidence. `imagery-wake-proof.json`
+links the independent counterexample, source hashes and original failure.
+The single-pixel replay variation remains a separate unresolved observation.
+
+A fresh full baseline and SDK release gate pass after this repair, including
+402 Web checks and9 captures, with zero compiler `warning:` matches. The
+accepted logs are `baseline-gate-repaired.log` and `release-gate-repaired.log`;
+the first baseline is not reused after the SDK change. All17 changed source/test
+and documentation files match the gate's recorded inputs at completion.
+`gate-cleanup-control-plane.json` confirms all gate resources closed and the
+original manual service remained running during verification. Final commits,
+local deployment and post-deployment checks are recorded in `delivery-receipt.json`.
+
+Four fresh repaired replay runs (two per backend) pass the independent complete
+input, Native1371-fragment target, original precision/deadline and exact endpoint
+RGBA checks. All eight endpoint images have the same decoded hash,
+`1ba6783c…6190`. Evidence is `replay-repaired-final-acceptance.json` and
+`functional-isolation-repaired.json`. This is a passing instrumented isolation
+case. It does not prove the earlier single-pixel cause resolved, ordinary
+streaming return equality, continuous visual quality or50ms visible response.

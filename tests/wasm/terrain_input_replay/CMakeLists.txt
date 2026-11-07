@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.16)
+project(TerraTerrainInputReplayContract LANGUAGES C CXX)
+get_filename_component(TERRA_SDK_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+add_subdirectory("${TERRA_SDK_SOURCE_ROOT}/adapters/wasm" sdk-wasm)
+# Compile the unmodified C API through a private wrapper translation unit.
+# No replay branch, symbol or dependency enters the distributed SDK.
+get_target_property(sources terra_sdk_wasm SOURCES)
+list(FILTER sources EXCLUDE REGEX "/sdk/src/c_api/terra\\.cpp$")
+set_target_properties(terra_sdk_wasm PROPERTIES SOURCES "${sources}")
+target_sources(terra_sdk_wasm PRIVATE "${CMAKE_CURRENT_LIST_DIR}/bridge.cpp")
+get_target_property(options terra_sdk_wasm LINK_OPTIONS)
+set(expanded)
+foreach(option IN LISTS options)
+    if(option MATCHES "^-sEXPORTED_FUNCTIONS=")
+        string(APPEND option ",_test_replay_install,_test_replay_status,_test_replay_contexts")
+    endif()
+    list(APPEND expanded "${option}")
+endforeach()
+set_target_properties(terra_sdk_wasm PROPERTIES LINK_OPTIONS "${expanded}"
+    OUTPUT_NAME terrain_input_replay RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

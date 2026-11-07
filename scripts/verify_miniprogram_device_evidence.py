@@ -114,8 +114,8 @@ def write_png(path, width, height, seed):
     path.write_bytes(data)
 
 
-def decode_png(path):
-    """Return sampled RGB pixels from a standard 8-bit RGB/RGBA PNG."""
+def decode_png(path, full_rgba=False):
+    """Return sampled RGB pixels, optionally all RGBA bytes, from an 8-bit PNG."""
 
     data = path.read_bytes()
     if not data.startswith(PNG_SIGNATURE):
@@ -208,13 +208,25 @@ def decode_png(path):
             pixel_index += 1
     unique = len(set(samples))
     mean = sum(sum(pixel) / 3.0 for pixel in samples) / max(1, len(samples))
-    return {
+    result = {
         "width": width,
         "height": height,
         "unique": unique,
         "mean": mean,
         "samples": samples,
     }
+    if full_rgba:
+        if channels == 4:
+            result["rgba"] = b"".join(rows)
+        else:
+            rgba = bytearray(total_pixels * 4)
+            for y, row in enumerate(rows):
+                for x in range(width):
+                    index = (y * width + x) * 4
+                    rgba[index:index + 3] = row[x * 3:x * 3 + 3]
+                    rgba[index + 3] = 255
+            result["rgba"] = bytes(rgba)
+    return result
 
 
 def image_difference(first, second):

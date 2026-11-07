@@ -140,6 +140,22 @@ set +e
     "${WASM_IMAGE}" node tests/wasm/terrain_input_receipt_contract.js \
     workspace_old/build/wasm/terra_sdk.wasm
 
+  # Private replay symbols remain outside every SDK package. The fixture
+  # compiles the same C API/core and checks unarmed product parity as well as
+  # frozen metadata, real record production and complete source retirement.
+  mountpoint -q "${ROOT_DIR}/viewer_verify_output"
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" bash -lc '
+      set -euo pipefail
+      emcmake cmake -S tests/wasm/terrain_input_replay \
+        -B viewer_verify_output/native_terrain_input_replay_contract/build -DCMAKE_BUILD_TYPE=Release
+      cmake --build viewer_verify_output/native_terrain_input_replay_contract/build \
+        --parallel "'"${BUILD_JOBS}"'"
+      node tests/wasm/terrain_input_replay_contract.js \
+        viewer_verify_output/native_terrain_input_replay_contract/build/terrain_input_replay.wasm \
+        workspace_old/build/wasm/terra_sdk.wasm
+    '
+
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
     -w /workspace \

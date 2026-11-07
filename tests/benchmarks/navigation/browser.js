@@ -6,7 +6,7 @@ const output=document.getElementById('report'),sleep=ms=>new Promise(resolve=>se
 const check=(value,message)=>{if(!value)throw Error(message)}
 const save=final=>{output.textContent=JSON.stringify(final?report:{status:report.status,phase:report.phase,
   samples:report.samples.length,last:report.samples[report.samples.length-1]})}
-let viewer,presentation,terrain,pipeline,inputBinding,animation=null,closeVisual,captureEndpoint
+let viewer,presentation,terrain,pipeline,inputBinding,animation=null,closeVisual,captureEndpoint,inputReplay
 const origin=performance.now(),now=()=>performance.now()-origin
 async function main() {
   const [test,catalogue,payload]=await Promise.all(['case.json','terrain.json','terrain.bin'].map(
@@ -89,6 +89,7 @@ async function main() {
   try {
     presentation=window.TerraCanvasPresentation.mount(canvas,config.viewport)
     phase('creation')
+    if(options.inputReplay)inputReplay=await window.TerraInputReplay.attach(sdk,report,test)
     viewer=await sdk.viewer.TerraViewer.create({mode:'globe',canvas,dataset,request:terrain.request,
       imagery:liveSource,
       serviceOrigin:'https://terrain.example',wasmUrl:location.origin+'/terra_sdk.wasm',
@@ -136,7 +137,9 @@ async function main() {
             coverage.push({level,resident:this.textures.gpuReady(id),
               available:this.textures.availableKeys.has(id),target:this.textures.targetDesired.has(id)})
           }
+          const witness=options.inputReplay&&pendingEndpoint?window.TerraVerticalScaleProbe.read(viewer):null
           report.visualFrames.push({timeMs:time,phase:report.phase,leg:report.phases[key-1].leg,
+            sourceEvidence:witness&&{resourceInputs:witness.resourceInputs,displayEvidence:witness.displayEvidence,sets:witness.sets},
             endpoint:pendingEndpoint,view,centerCoverage:coverage,image:canvas.toDataURL('image/png')})
           pendingEndpoint=null
         }
@@ -159,6 +162,10 @@ async function main() {
         if(report.planningChanges.length<64)report.planningChanges.push({timeMs:now(),phase:report.phase,previous,next})
         return cancel.call(this,previous,next)
       }
+    }
+    if(inputReplay) {
+      check(await condition('discovery',config.view),'Replay discovery did not meet the original deadline')
+      await inputReplay.prepare(viewer)
     }
     report.settled=await condition('preparation',config.view)
     for(const leg of legs) {
@@ -207,7 +214,7 @@ async function main() {
       report.settled=await condition('settlement',leg.view,leg.index)
     }
     report.final=window.TerraVerticalScaleProbe.read(viewer)
-    report.withinOriginalDeadline=report.settled&&report.phases.filter(p=>p.name==='preparation'||p.name==='settlement')
+    report.withinOriginalDeadline=report.settled&&report.phases.filter(p=>['discovery','preparation','settlement'].includes(p.name))
       .every(p=>['ready','source-limited'].includes(p.status)&&p.durationMs<=config.acceptanceMs)
     report.motionExecuted=report.phases.filter(p=>p.name==='motion'&&p.status==='complete').length===legs.length
     report.performance=viewer.diagnostics.snapshot()
@@ -216,6 +223,7 @@ async function main() {
       const finalQuality=window.TerraVerticalScaleBenchmark.quality(viewer.getState())
       check(report.scene.ready === (finalQuality.terminal==='ready'), 'Public scene readiness disagrees with independent oracle')
     }
+    if(inputReplay)await inputReplay.finish(viewer)
     report.status='collected'
   } catch(error) {
     report.status='failed';report.error=error.stack||String(error)
@@ -235,6 +243,7 @@ async function main() {
       while(viewer.runtime.resourceLedger.bytes&&performance.now()<deadline)await sleep(20)
     }
     if(presentation)clean(()=>presentation.release())
+    if(inputReplay)try{await inputReplay.close()}catch(error){report.cleanupErrors.push(error.stack||String(error))}
     report.terrain=terrain.stats();report.durationMs=now()
     report.cleanup={runtimeDestroyed:!viewer||viewer.runtime.destroyed,
       managedBytes:viewer?viewer.runtime.resourceLedger.bytes:0,
