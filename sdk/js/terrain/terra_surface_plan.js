@@ -1,5 +1,5 @@
 const {PLANES, dot, spectral, transform} = require('../math/projection')
-const {outsideFrustumBox} = require('./frustum_bounds')
+const {outsideFrustumBox,frustumBoxMask,outsideFrustumMask} = require('./frustum_bounds')
 const {projectTriangle, clipTriangle} = require('./triangle_projection')
 const {triangleDensity} = require('./triangle_density')
 const {compactRegions} = require('./surface_regions')
@@ -44,14 +44,21 @@ function projectionContext(frame,viewport,inverse) {
 // UV block contains all of its triangles, so a separating frustum plane can
 // safely reject it. Intersections remain unknown; they never accept a texel
 // error or authorize coarsening. Tolerance retains near-plane boundary cases.
-function previewSurface(surface,origin,context) {
+function previewSurface(surface,origin,context,bounds) {
   const unknown={pixelsPerUv:Infinity,visible:true,centerDistance:0}
   if(!surface || !surface.blocks || !surface.blocks.length || !context || !context.planes) return unknown
   if(surface.blocks.reduce((n,b)=>n+(b.faces ? b.faces.length*3 : 0),0)!==surface.faces.length) return unknown
   origin=origin || [0,0,0]
   const regions=[]
+  // A complete immutable source rejects all blocks or removes enclosing
+  // planes before their finer tests. Reclaimed/foreign summaries retain the
+  // original path. The source box supplies no density or precision proof.
+  const mask=bounds&&bounds.blocks===surface.blocks&&bounds.faces===surface.faces
+    ?frustumBoxMask(bounds.minimum,bounds.maximum,origin,context.planes):undefined
+  if(mask===-1)return {pixelsPerUv:0,visible:false,centerDistance:0,regions}
   for(const block of surface.blocks) {
-    if(outsideFrustumBox(block.minimum,block.maximum,origin,context.planes)) continue
+    if(mask===undefined?outsideFrustumBox(block.minimum,block.maximum,origin,context.planes):
+      mask!==0&&outsideFrustumMask(block.minimum,block.maximum,origin,context.planes,mask))continue
     if(blockFacing(block,origin,context)>0) continue
     regions.push({uv:block.uv,pixelsPerUv:Infinity})
   }

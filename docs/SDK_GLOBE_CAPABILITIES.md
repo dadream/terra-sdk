@@ -971,3 +971,121 @@ not timing acceptance. The50ms visible-response target, original preparation
 failure causes, continuous visual/gray-region acceptance and strict return-set
 consistency remain open. Complete engineering gates and local deployment are
 recorded separately in this iteration's `delivery-receipt.json`.
+
+### Hierarchical live-camera frustum tests
+
+The next iteration starts from `b0d229c`, with evidence under
+`viewer_verify_output/globe_bounds_20261108/`. Live block visibility remains a
+substantial part of the world-cut read. An initial prototype rejects only whole
+meshes outside the frustum. Its contracts pass, but three cold runs per backend
+show mean render CPU13.02→13.25ms Worker and11.97→12.44ms Direct. This prototype
+does not establish a performance benefit. Its archived bundles, patch, reports
+and `outside-only-review.json` remain separate from the final comparison.
+
+The revised implementation classifies a prepared whole-mesh box against each
+current frustum plane. A wholly rejected source skips its spatial block tests;
+a plane that encloses the whole source is omitted from its block tests. Crossing and uncertain
+planes retain the original conservative support-corner test and rounding margin.
+Block facing and UV regions remain unchanged. Visible preview density is still
+Infinity: this supplies no imagery precision or coarsening authorization.
+
+The resource clock prepares six Float64 values per geometry, charged as48
+disposable bytes to `surface-preview-bounds`. This applies to the non-terrain-bound
+renderer; the default terrain-bound path allocates no such data. Source identity
+uses both spatial blocks and faces, rather than shared UV layout. Preparation
+never reads vertices or UVs, starts no I/O and changes no GPU destination quota.
+Missing or reclaimed boxes use the complete original block path. Real producers
+may reclaim the optional data without a retry-epoch notification. Upload failure,
+cancellation, geometry/GPU retirement and teardown clear all payload/source/owner
+references. The display clock does not rebuild a reclaimed box.
+
+`bounds-probe.json` runs the real contract against the previous preview routine:
+it revisits16 block boxes for an entirely rejected mesh, while the candidate
+visits none. Both leave zero managed bytes. The contract also compares300
+affine/perspective/globe-origin views, independently clipped triangles, contained
+plane read counts, changed relief with shared UVs, refused allocation and pending
+or rejected upload cleanup. The frustum contract compares800 randomized boxes
+against independent corner projection and covers globe-coordinate boundary margin.
+
+The real WebGL2 pixel contract submits one CPU-filtered draw versus three draws
+left for GPU clipping in each of three views. Every RGBA byte agrees, including
+two different relief surfaces sharing UVs and the immediate-reclamation fallback.
+It requires a successful draw witness, no I/O/GL errors and zero retained credit.
+The first standalone attempt fails only its zero-owner lookup after reclamation;
+that failed receipt remains alongside the corrected runs. `pixel-contract-v3`
+uses the revised plane classifier and closes its browser/profile/server.
+
+A sampled Worker diagnostic has156→163 render frames. Within the display stack,
+preview CPU is369.77→232.05ms and world-cut read824.67→694.93ms, approximately
+2.37→1.42ms and5.29→4.26ms per sampled frame. Sampling affects scheduling and does
+not establish unprofiled performance or visible-response acceptance.
+
+`navigation-final-before` and `navigation-final-after` each collect three new
+cold runs per backend using the same collector/runner, no-store fixture, staged
+data/Wasm, precision, capacity and deadlines. They exclude the earlier prototype
+and diagnostic samples. All12 runs meet endpoint precision/coverage within the
+original30s ceilings, with no blank/missing samples and complete runtime/browser/
+server/profile cleanup. Their independent checker still fails every run only
+for `Roundtrip changed converged sets`. Progressive native inputs remain unfrozen.
+
+| Final comparison, old→candidate | Worker | Direct |
+| --- | ---: | ---: |
+| Mean render CPU |12.74→11.79ms |12.18→11.63ms |
+| Mean draw-plan CPU |9.49→8.51ms |9.04→8.40ms |
+| Mean input-to-submit |57.41→56.61ms |64.63→64.30ms |
+| Mean per-run input-to-submit P95 |84.90→83.67ms |97.23→99.37ms |
+| Initial preparation |15.68→16.51s |20.06→19.24s |
+| Final convergence |7.36→7.52s |7.81→6.80s |
+
+These are means of three run summaries; P95 is not a pooled percentile or screen
+latency. The observations support reduced display CPU, not a material overall
+response gain. Direct input P95 and Worker preparation/convergence worsen. The
+50ms visible-response target, full frozen-input Web replay, strict return-set
+consistency, continuous visual/gray-region acceptance and both original
+preparation failure causes remain open. `navigation-final-comparison.json` and
+`navigation-final-acceptance.json` retain exact inputs, original strict failures
+and all per-run measurements.
+
+All12 initial endpoint memberships match each other, as do all12 returned
+endpoint memberships. Those two endpoint sets still differ (terrain1361→1371,
+internal imagery428→432), so this observation does not waive strict roundtrip
+acceptance or demonstrate a full frozen-input Web replay. The12 returned native
+selection metadata digests are distinct despite equal memberships: indexed
+resource knowledge remains unfrozen. These digests do not identify full source
+payloads or pixels and do not by themselves explain a display defect.
+
+The first full baseline attempt stops when the pinned Wasm image's Node12.22.9
+parses optional chaining in the new test fixtures. Host-only focused checks had
+missed this environment constraint. The fixture syntax is corrected without
+changing SDK bundles, and the renderer, projection and facing focused checks
+pass in that actual container. `baseline-gate-node-syntax.log` and
+`gate-failure-node-syntax.json` retain the failed invocation and its completed
+display/container cleanup; it is not relabeled as a passing run.
+
+The corrected full baseline passes. Its release attempt then stops at
+`initial_world_memory_ownership`: the independent Web capture oracle omits the
+new arrays, leaving7968 bytes unaccounted (166 meshes ×48 bytes). The ledger's
+preview owner reports exactly7968 resident bytes, with no reserved/retired credit;
+the new pixel check has already passed. `web-sdk-memory-oracle` and
+`gate-failure-memory-oracle.json` preserve this failed run and its completed
+display/container cleanup.
+
+Capture now sums actual box array byte lengths from resident and still-borrowed
+retired geometry at the same synchronous submitted-state observation. It checks
+that total against the preview lease and retains the original exact whole-ledger
+equality and budget assertions. A successful display has drained allocation
+submissions; pending upload ownership is independently covered by the renderer
+contract. No SDK bundle changes for either fixture correction.
+
+The final complete SDK release gate passes, including402 Web checks and9
+captures, native/Wasm verification, SDK release packaging and product-site
+packaging. The earlier complete baseline is reused after checking1950 tracked
+and new source files: only the Web capture fixture and capability documentation
+may differ. This is recorded in `baseline-reuse-proof.json`; it is not described
+as a new baseline run after the fixture correction. Both accepted aggregate logs
+contain zero compiler `warning:` matches. Wasm remains500653 bytes, SHA-256
+`5fd1e9cd…c8bc9`, and SDK bundles still match the final controlled comparison.
+Local deployment, four bounded product-entry checks and final resource/socket
+cleanup are recorded separately in `delivery-receipt.json` and
+`cleanup-control-plane.json`. These engineering gates do not change the open
+capability acceptance above.

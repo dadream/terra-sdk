@@ -3,12 +3,16 @@ const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
 const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
 const {MeshCopyPlan} = require('../../sdk/js/resources/mesh_coordinates')
 const {GlSubmission, UploadBudget} = require('../../adapters/webgl/gl_allocation')
+const previewCharge=ledger=>{
+  const total=ledger.ownerTotals['surface-preview-bounds']
+  return total?total.resident:0
+}
 
 module.exports = async function verifySharedUploads({Renderer, AsyncGl, FakeCanvas, frame, draw}) {
-  for (const action of ['complete', 'cancel', 'lost', 'failed-position']) {
+  for (const preview of [false,true]) for (const action of ['complete', 'cancel', 'lost', 'failed-position']) {
     const ledger = new ResourceLedger(1024 * 1024), frames = new MeshFrames(ledger), gl = new AsyncGl()
     const renderer = new Renderer(new FakeCanvas(gl), {resourceLedger: ledger,
-      geometryCacheBytes: 96, mode: 'height', urlForTile: () => 'unused'})
+      geometryCacheBytes: 96, mode: 'height', terrainBoundImagery:!preview, urlForTile: () => 'unused'})
     const draws = [1,2].map(id => Object.assign(draw(0), {resourceId: id, textureResourceId: 512}))
     const copies = new MeshCopyPlan(frames, draws), outputs = renderer.reserveMeshOutputs({draws}, copies.bytes)
     let batch
@@ -39,10 +43,15 @@ module.exports = async function verifySharedUploads({Renderer, AsyncGl, FakeCanv
         else renderer.processUploads(Infinity)
       } finally { renderer.uploadBatch = null; gl.createBuffer = createBuffer }
       assert.strictEqual(renderer.geometry.entries.size, 0, 'Staging published before the GPU receipt')
-      assert.strictEqual(ledger.bytes, charged)
+      const previewBytes=previewCharge(ledger)
+      assert.strictEqual(previewBytes,preview&&action!=='failed-position'?96:0,
+        'Whole-mesh previews did not own exactly six doubles per prepared mesh')
+      assert.strictEqual(ledger.bytes, charged+previewBytes)
       if (action === 'lost') renderer.contextWasLost()
       if (action !== 'complete') {
         batch.cancel(action === 'lost'); batch = null
+        assert.strictEqual(previewCharge(ledger),0,
+          'Cancelled shared uploads retained optional preview allocations')
         if (action !== 'lost') {
           assert.strictEqual(renderer.uploadQueue.length, 3, 'Cancellation lost or duplicated an admitted producer')
           renderer.processUploads(Infinity)

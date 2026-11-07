@@ -19,6 +19,7 @@ const {copyReceipt,retainedPacketReceipt} = require('../../sdk/js/terrain/terrai
 const {drawSurface} = require('./surface_draw')
 const {submittedSurfaceWitness} = require('./surface_witness')
 const {SurfaceCommands} = require('./surface_commands')
+const {preparePreviewBounds,releasePreviewBounds}=require('../../sdk/js/terrain/surface_preview_bounds')
 const {rendererStats} = require('./renderer_diagnostics')
 const {initializePrograms} = require('./surface_programs')
 const {normalized, defaultAtmosphere, renderAtmosphere, renderOverlays} = require('./surface_effects')
@@ -495,7 +496,8 @@ class TerraWebGlRenderer {
       : this.plannedCameraVersion !== this.cameraVersion
     const measured = preview || this.options.scheduledImagery && !this.terrainBoundImagery && !fromWorker
       ? this.terrainBoundImagery ? {pixelsPerUv:Infinity,visible:true,centerDistance:0} :
-        surfacePlan.previewSurface(geometry && geometry.model, draw.origin, this.projectionContext) :
+        surfacePlan.previewSurface(geometry && geometry.model, draw.origin, this.projectionContext,
+          geometry&&geometry.previewBounds) :
       fromWorker ? Object.assign({}, fromWorker) : geometry && geometry.model && this.projectionContext
       ? surfacePlan.measureSurface(geometry.model, draw.origin, this.projectionContext, tight)
       : { pixelsPerUv: Infinity, visible: true, centerDistance: 0 }
@@ -2201,6 +2203,7 @@ class TerraWebGlRenderer {
         partitions: new Map()
       }
       const cancel = () => {
+        releasePreviewBounds(asset)
         asset.releaseUv()
         asset.releaseMesh.ownedBy(null)
         const wanted = coordinates ? this.current && this.current.draws.some(draw => textureResourceKey(draw) === item.key)
@@ -2213,6 +2216,7 @@ class TerraWebGlRenderer {
         const buffers = coordinates ? {uvBuffer: resources.buffer(gl.ARRAY_BUFFER, item.uv)}
           : {positionBuffer: resources.buffer(gl.ARRAY_BUFFER, item.positions)}
         Object.assign(asset, buffers)
+        if(!coordinates&&!this.terrainBoundImagery)preparePreviewBounds(asset,this.resourceLedger)
         return buffers
       }, () => {
         if (!coordinates && !residentUv) {
@@ -2228,7 +2232,7 @@ class TerraWebGlRenderer {
           this.requestResources()
           this.resourceLedger.available()
         }
-        if (!committed) { asset.releaseUv(); asset.releaseMesh() }
+        if (!committed) { releasePreviewBounds(asset); asset.releaseUv(); asset.releaseMesh() }
         return committed
       }, cancel, false)
       if (!accepted) break
@@ -2348,6 +2352,7 @@ class TerraWebGlRenderer {
   }
 
   disposeGeometry(value) {
+    releasePreviewBounds(value)
     if (value && value.releaseUv) value.releaseUv()
     if (value && value.releaseMesh) value.releaseMesh()
     this.disposeGeometryBuffers(value)
@@ -2362,6 +2367,7 @@ class TerraWebGlRenderer {
 
   disposeGeometryBuffers(value) {
     if (!value) return
+    releasePreviewBounds(value)
     if (value.kind !== 'uv') this.releasePartitions(value)
     if (value.positionBuffer && this.gl && !this.contextLost) {
       this.gl.deleteBuffer(value.positionBuffer)

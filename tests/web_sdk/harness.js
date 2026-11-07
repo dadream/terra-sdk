@@ -1079,10 +1079,19 @@
           runtime.cameraRefreshTimer === null)) return false
       // Pixels and state belong to this accepted submission, before yielding to
       // another publication/receipt between readiness and pixel observation.
-      snapshot = {state, framebuffer: framebufferStats(runtime.renderer.gl)}
+      // A successful display has drained allocation submissions. Count the
+      // actual resident box arrays in that same synchronous state observation,
+      // rather than copying their ledger label into the independent oracle.
+      const geometry=runtime.renderer.geometry
+      const assets=geometry.values().concat(Array.from(geometry.retained,entry=>entry.value))
+      const previewBytes=assets.reduce((n,asset)=>{
+        const box=asset.previewBounds
+        return n+(box&&box.minimum?box.minimum.byteLength+box.maximum.byteLength:0)
+      },0)
+      snapshot = {state, framebuffer: framebufferStats(runtime.renderer.gl),previewBytes}
       return true
     })
-    const {state, framebuffer} = snapshot
+    const {state, framebuffer,previewBytes} = snapshot
     const memory = state.resourceMemory, resources = state.renderer
     const delivery=runtime.abi.isWorker ? runtime.abi.measurementDelivery :
       runtime.localExecution && runtime.localExecution.measurementDelivery
@@ -1092,6 +1101,7 @@
       delivery.active && delivery.active.credit && delivery.active.credit.bytes || 0 : 0
     const kernel=runtime.renderer.measurementKernel
     const kernelBytes=kernel ? [kernel.a,kernel.b,kernel.depths,kernel.norms].reduce((n,a)=>n+(a?a.byteLength:0),0) : 0
+    const previewOwner=memory.owners['surface-preview-bounds']
     const accounted = state.terrain.bytes + state.terrain.reservedBytes +
       // The rendering input workspace reports both active loans and free
       // serial credit; neither is part of the encoded record cache.
@@ -1111,6 +1121,7 @@
       resources.textures.demandReservation.bytes +
       resources.performance.partitionBytes + resources.performance.partitionReservedBytes +
       resources.performance.partitionCpuBytes +
+      previewBytes +
       // Independently reconcile the optional command payload with its lease.
       (runtime.renderer.surfaceCommands.values ? runtime.renderer.surfaceCommands.values.byteLength : 0) +
       runtime.renderer.worldDisplay.snapshot().bytes +
@@ -1126,6 +1137,8 @@
       return n + (value ? value.reserved + value.resident + value.retired : 0)
     }, 0)
     check(`${name}_memory_ownership`, memory.bytes === accounted + meshBytes &&
+      Number.isSafeInteger(previewBytes) && previewBytes>=0 &&
+      (previewOwner?previewOwner.resident===previewBytes&&previewOwner.reserved===0&&previewOwner.retired===0:previewBytes===0) &&
       state.performance.imageryInput.residentBytes <= state.performance.imageryInput.creditedBytes &&
       state.performance.imageryReferences.residentBytes <= state.performance.imageryReferences.creditedBytes &&
       state.performance.imageryOutput.residentBytes <= state.performance.imageryOutput.creditedBytes &&
@@ -1348,6 +1361,9 @@
     const residentCoverage = await window.verifyResidentCoverage(sdk)
     check('resident_coverage_after_planning', residentCoverage.sameCamera && residentCoverage.worldPreparationWithheld,
       JSON.stringify(residentCoverage))
+    const previewBounds=await window.verifyPreviewBounds(sdk)
+    check('preview_bounds_pixels',previewBounds.samePixels&&previewBounds.sharedUv&&previewBounds.reclaimedFallback,
+      JSON.stringify(previewBounds))
     const visibility = await window.verifyTerrainVisibility(sdk)
     check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
     const footprint = await window.verifyVisibilityFootprint(sdk)
