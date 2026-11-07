@@ -157,6 +157,12 @@ async function expressionValue(connection, expression, phase = 'page evaluation'
   return result.value
 }
 
+async function captureDom(connection, destination, phase = 'final DOM capture', write = fs.writeFileSync) {
+  const dom = await expressionValue(connection,
+    "'<!DOCTYPE html>\\n' + document.documentElement.outerHTML", phase)
+  write(destination, dom, 'utf8')
+}
+
 async function stopBrowser(child, connection, childClosed) {
   if (connection) {
     try {
@@ -341,9 +347,7 @@ async function main() {
       await delay(100)
     }
     const terminal = status === 'passed' || status === 'failed'
-    const dom = await expressionValue(connection,
-      "'<!DOCTYPE html>\\n' + document.documentElement.outerHTML", 'final DOM capture')
-    fs.writeFileSync(domOutput, dom, 'utf8')
+    await captureDom(connection, domOutput)
     let screenshotError = null
     if (options['screenshot-output']) {
       try {
@@ -364,6 +368,17 @@ async function main() {
     }
     if (screenshotError) throw screenshotError
     if (status === 'failed') throw new Error('Evidence page reported failure')
+  } catch (error) {
+    // Input drivers can reject before the ordinary evidence loop, including
+    // when the page already holds its failed preparation report. Preserve that
+    // report before closing the browser, without replacing the primary error.
+    if (connection && !fs.existsSync(domOutput)) {
+      try { await captureDom(connection, domOutput, 'failure DOM capture') }
+      catch (captureError) {
+        process.stderr.write('Failure DOM capture failed: ' + (captureError.message || String(captureError)) + '\n')
+      }
+    }
+    throw error
   } finally {
     let cleanupError = null
     try {
@@ -394,7 +409,7 @@ async function main() {
   }
 }
 
-module.exports = {CdpConnection, expressionValue}
+module.exports = {CdpConnection, expressionValue, captureDom}
 
 if (require.main === module) main().catch((error) => {
   console.error(`Browser evidence runner failed: ${error.message || error}`)

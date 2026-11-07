@@ -1,6 +1,6 @@
 const assert=require('assert')
 const {FakeGl,FakeCanvas}=require('./support/webgl_fixture')
-const {descendantTextureTile,textureCellTransform}=require('../../sdk/js/imagery/terra_texture_tiles')
+const {descendantTextureTile,parentTextureTile,textureCellTransform}=require('../../sdk/js/imagery/terra_texture_tiles')
 const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
 const {ImageryPresentation}=require('../../sdk/js/imagery/terra_imagery_presentation')
 
@@ -9,7 +9,7 @@ function verifyWorldFallback(r,root,source,ancestor,seed) {
     firstIndex:0,indexCount:3,vertexCount:3}
   const row={...draw,sourceTexture:source,imageryTarget:root,imageryClipCell:false,
     imageryCellScale:1,imageryCellOffsetX:0,imageryCellOffsetY:0}
-  const world=r.worldDisplay,draws=[draw],get=r.geometry.get
+  const world=r.worldDisplay,draws=[draw],get=r.geometry.get,current=r.current,renderDraws=r.renderDraws
   const geometry={partitions:new Map()}
   r.geometry.get=()=>geometry
   r.options.scheduledImagery=true;r.terrainBoundImagery=false;r.plannedCameraVersion=-1
@@ -22,8 +22,11 @@ function verifyWorldFallback(r,root,source,ancestor,seed) {
     })
     let step;do{step=work.next()}while(!step.done)
     const result=step.value,cut=result.cuts.get(draw.geometryKey),prepared=Object.freeze(cut.rows[0])
-    world.records.push({aliases:new Set([draws]),cuts:result.cuts,coarseCuts:result.coarseCuts,
-      publication:result.publication,coarsePublication:result.coarsePublication})
+    const record={draws,aliases:new Set([draws]),cuts:result.cuts,coarseCuts:result.coarseCuts,
+      generation:r.partitionGeneration,source:r.textures.generation,
+      publication:result.publication,coarsePublication:result.coarsePublication}
+    world.records.push(record)
+    const checked=goals=>{record.draws=r.renderDraws=goals;record.aliases.add(goals)}
     const read=()=>world.read(draws)[0]
     assert.strictEqual(read(),prepared,'Unchanged resident fallback rebuilt its immutable descriptor')
     seed(ancestor,true)
@@ -39,12 +42,47 @@ function verifyWorldFallback(r,root,source,ancestor,seed) {
     assert.strictEqual(prepared.imageryTarget.level,0,'Resident recovery mutated prepared world metadata')
     r.textures.cache.delete(key(ancestor))
     assert.strictEqual(read(),prepared,'Stable camera retained an evicted ancestor')
-  } finally {world.clear();job.credit.release();r.geometry.get=get}
+    // A numerical target can be complete before its world footprint replaces
+    // this root mapping. Already resident coverage must still improve it.
+    r.current={imageryPlan:{quality:{planningComplete:true}}}
+    r.plannedCameraVersion=r.cameraVersion
+    checked(draws)
+    seed(ancestor,true)
+    assert.deepStrictEqual(read().imageryTarget,ancestor,
+      'Completing numerical planning stranded an unchanged source on its root image')
+    let goal=source
+    while(goal.level>3)goal=parentTextureTile(goal)
+    const coarse={...draw,sourceTexture:source,texture:goal}
+    r.renderDraws=[coarse]
+    assert.strictEqual(read(),prepared,'Unchecked coarse goals revived the previous fine demand')
+    checked(r.renderDraws)
+    seed(source,true)
+    assert.strictEqual(read(),prepared,'Coverage recovery exceeded the current coarser goal')
+    seed(goal,true)
+    assert.deepStrictEqual(read().imageryTarget,goal,'Current coarser coverage was not used')
+    checked([coarse,{...draw,sourceTexture:source}])
+    assert.deepStrictEqual(read().imageryTarget,goal,'Mixed goals exceeded the mesh\'s conservative coverage ceiling')
+    cut.pressure=true
+    assert.strictEqual(read(),prepared,'Resident recovery revoked an owned pressure handoff')
+    cut.pressure=false;r.textures.blockedByCapacity=true
+    assert.strictEqual(read(),prepared,'Resident recovery competed with capacity recovery')
+    r.textures.blockedByCapacity=false
+    assert.deepStrictEqual(read().imageryTarget,goal,'Capacity recovery did not reopen resident coverage')
+    r.capacityHandover=new Map([[key(goal),goal]])
+    assert.strictEqual(read(),prepared,'Transient capacity flags revoked a still-active handoff')
+    r.capacityHandover.clear()
+    assert.deepStrictEqual(read().imageryTarget,goal)
+    checked([{...coarse,origin:[1,0,0]}])
+    assert.strictEqual(read(),prepared,'Another immutable source supplied a recovery ceiling')
+    checked([coarse])
+    r.textures.cache.delete(key(goal));r.textures.cache.delete(key(source));r.textures.cache.delete(key(ancestor))
+    assert.strictEqual(read(),prepared,'Complete numerical plan hid live ancestor retirement')
+  } finally {world.clear();job.credit.release();r.geometry.get=get;r.current=current;r.renderDraws=renderDraws}
 }
 
 module.exports=function(Renderer) {
   for(const matrixOffset of [0,1,3]) {
-    const r=new Renderer(new FakeCanvas(new FakeGl()),{urlForTile:()=>null,
+    const r=new Renderer(new FakeCanvas(new FakeGl()),{mode:'texture',urlForTile:()=>null,
       textureDescriptor:{kind:'global-geodetic',level_zero_columns:2,level_zero_rows:1,
         matrix_level_offset:matrixOffset,tile_size:16,maximum_level:17}})
     const root={level:0,matrix:matrixOffset,row:0,column:1}

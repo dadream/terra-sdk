@@ -21,6 +21,16 @@ function sourceKey(d) {
   return [d.geometryKey,key(d.sourceTexture||d.texture),d.textureResourceId||0,
     d.resourceId||0,d.firstIndex,d.indexCount,d.vertexCount,d.flags||0,...d.origin].join(':')
 }
+function displaySources(draws) {
+  const sources=new Map()
+  for(const draw of draws) {
+    const id=draw.geometryKey,group=sources.get(id),source=sourceKey(draw)
+    if(group) {
+      group.keys.add(source);group.minimumLevel=Math.min(group.minimumLevel,draw.texture.level)
+    } else sources.set(id,{keys:new Set([source]),base:draw,minimumLevel:draw.texture.level})
+  }
+  return sources
+}
 function sameSources(a,b) {
   if(a===b)return true
   const left=new Set(a.map(sourceKey)),right=new Set(b.map(sourceKey))
@@ -605,14 +615,12 @@ class WorldDisplayPlan {
     })
   }
   read(draws) {
-    const r=this.renderer,record=this.request(draws),sources=new Map(),bases=new Map(),rows=[],chosen=new Map()
+    const r=this.renderer,record=this.request(draws),sources=displaySources(draws),rows=[],chosen=new Map()
+    const quality=r.current&&r.current.imageryPlan&&r.current.imageryPlan.quality
+    const pending=r.plannedCameraVersion!==r.cameraVersion||!quality||quality.planningComplete!==true
+    let checkedSources
     const bridges=new Set(r.plannedCameraVersion===r.cameraVersion?r.presentationBridges.map(key):[])
-    for(const draw of draws) {
-      const id=draw.geometryKey
-      if(!sources.has(id))sources.set(id,new Set())
-      sources.get(id).add(sourceKey(draw));if(!bases.has(id))bases.set(id,draw)
-    }
-    for(const [id,keys]of sources) {
+    for(const [id,{keys,base,minimumLevel}]of sources) {
       const geometry=r.geometry.get(id)
       if(!geometry)continue
       const entry=this.entries.get(id),current=entry&&entry.current
@@ -645,15 +653,31 @@ class WorldDisplayPlan {
           // safe highp clip without allocating another partition.
           if(row.imageryDirectClip&&row.imageryIndexCell&&!geometry.partitions.has(row.imageryIndexCell))
             row=Object.assign({},row,{imageryIndexCell:undefined})
-          // An unfinished cut can map a fine terrain mesh to a root image.
-          // Its original UVs already support every resident source ancestor;
-          // improving that whole-mesh fallback needs no successor partition.
+          // A numerical plan can finish before its world footprint. Original
+          // UVs can already use a resident source ancestor, without another
+          // partition. A checked view may improve only up to its least fine
+          // requested goal, and must preserve an active capacity handoff.
           if(r.options.scheduledImagery&&!r.terrainBoundImagery&&
-              (r.plannedCameraVersion!==r.cameraVersion||!r.current.imageryPlan||
-              r.current.imageryPlan.quality.planningComplete!==true)&&!row.imageryClipCell&&row.sourceTexture&&
+              !row.imageryClipCell&&row.sourceTexture&&
               (row.imageryTarget||row.texture).level<row.sourceTexture.level) {
-            const tile=r.residentImageryTile(row.sourceTexture)
-            if(tile.level>(row.imageryTarget||row.texture).level) {
+            const target=(row.imageryTarget||row.texture).level
+            let ceiling=minimumLevel,recover=false
+            if(!pending&&record&&record.draws===r.renderDraws&&this.valid(record)&&
+                (record.draws!==draws||target<minimumLevel)&&!next.pressure&&!row.imageryCapacityCoarsened&&
+                !r.textures.blockedByCapacity&&!(r.capacityHandover&&r.capacityHandover.size)) {
+              // The displayed alias can precede the checked numerical goals.
+              // Read only collect()'s accepted source description, and require
+              // exactly the same immutable scope before borrowing its ceiling.
+              if(record&&record.draws&&record.draws!==draws) {
+                if(!checkedSources)checkedSources=displaySources(record.draws)
+                const goal=checkedSources.get(id)
+                ceiling=goal&&goal.keys.size===keys.size&&Array.from(keys).every(value=>goal.keys.has(value))?
+                  goal.minimumLevel:-1
+              }
+              recover=target<ceiling
+            }
+            const tile=(pending||recover)&&r.residentImageryTile(row.sourceTexture,pending?row.sourceTexture.level:ceiling)
+            if(tile&&tile.level>target) {
               const source=r.sourceImageryTile(row.sourceTexture)
               row=Object.assign({},row,{texture:source,sourceTexture:source,imageryTarget:tile,
                 imageryCellScale:1,imageryCellOffsetX:0,imageryCellOffsetY:0,imageryClipCell:false,imageryHandover:true,
@@ -665,10 +689,9 @@ class WorldDisplayPlan {
       }
       if(!next||missing) {
         ++this.stats.sourceFallbacks
-        const draw=bases.get(id),source=draw.sourceTexture||draw.texture
-        const base=r.residentImageryDraw(draw,source)
-        base.imageryResidentCoverage=base.texture.level>0
-        base.imagerySourceCoverage=true;base.imageryDirectClip=false;base.imageryIndexCell=undefined;rows.push(base)
+        const cover=r.residentImageryDraw(base,base.sourceTexture||base.texture)
+        cover.imageryResidentCoverage=cover.texture.level>0
+        cover.imagerySourceCoverage=true;cover.imageryDirectClip=false;cover.imageryIndexCell=undefined;rows.push(cover)
         rows.coveragePending=true
       }
     }

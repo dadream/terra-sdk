@@ -789,3 +789,98 @@ Local deployment, exact asset identities, four bounded product-entry checks and
 the final process/socket audit are recorded in this iteration's
 `delivery-receipt.json` and `cleanup-control-plane.json`. These engineering gates
 do not change the outstanding capability acceptance above.
+
+## Resident recovery after checked numerical goals
+
+Evidence under `viewer_verify_output/globe_visual_20261107/` starts from
+`9c3ef49`. The previous Paris UI capture has a gray region while image target
+coverage is0.9333 and texture state remains refining. The UI driver deliberately
+waits for90% coverage, so its success establishes control/flight behavior rather
+than a complete image. Follow-up live observations distinguish numerical goals,
+world-footprint preparation, GPU image residency, command submission and pixels.
+They are instrumented diagnostics, not controlled performance comparisons.
+
+The hardware observation identifies the workstation Intel/Vulkan renderer. At
+camera arrival it still submits coarse coverage; the sampled frame after the UI
+driver finishes uses levels12/13 and meets the original1.25px image target.
+Its later submitted frames remain complete. A software-configured observation
+also converges, but its first canvas read had no new command witness and read a
+discarded buffer. That black capture is explicitly rejected as evidence of an
+SDK blank frame. Subsequent capture requires a successful render return and the
+same call's command plan. Live source bodies and schedules are not frozen, so
+these observations do not prove the original gray region's cause or establish
+continuous visual acceptance.
+
+Investigation establishes a separate deterministic display defect: completing
+numerical image planning disables resident-ancestor improvement of a provisional
+root mapping, even while the corresponding world footprint is still preparing.
+The numerical target and the displayed alias can also have different goal
+descriptions for the same immutable terrain source. An uploaded ancestor must
+remain usable through this interval without starting another producer.
+
+`WorldDisplayPlan.read()` now uses the current goals checked by `collect()` when
+the active render description is that exact checked array. It requires matching
+source-key sets before borrowing their conservative per-mesh minimum goal level.
+The GPU ancestor lookup stops at this ceiling. Unchecked new goals, another
+source scope, explicit pressure cuts, capacity-coarsened rows, active capacity
+blocking and retained handoffs cannot authorize this recovery. Current coarse
+goals therefore remain authoritative. Existing stale-camera/provisional behavior
+remains separate. This changes only the already resident whole-mesh mapping;
+it creates no image request, UV partition, retained lookup cache or precision
+receipt. Per-read grouping combines source identity, fallback base and the level
+ceiling; checked alias grouping is built lazily only when needed.
+
+The expanded resident coverage contract checks matrix offsets0/1/3, immutable
+descriptors, checked/unchecked goals, mixed level ceilings, source mismatch,
+pressure continuity, coarsening and immediate eviction. The previous SDK fails
+the completed-plan recovery assertion. The real WebGL2 contract independently
+checks pixels: blue root coverage becomes red resident-ancestor coverage at the
+same camera while world construction is withheld; a newer coarse goal restores
+blue. The source mesh occupies the ancestor's red north-west quadrant, with
+green outside it, constraining the UV mapping as well as texture choice. The
+test requires no I/O, unchanged world-build counts, unmet final precision while
+only the ancestor is shown, no GL errors and zero retained resource credit.
+
+The first old-SDK navigation batch collects five runs, then its third Direct
+attempt ends before trusted motion. The input driver throws before the runner's
+ordinary DOM capture, losing the page's failure report. That original collection
+remains failed, with closed browser/server/profile resources; its underlying SDK
+cause is unknown. The missing Direct observation is an explicit separate cold
+repeat using the same archived SDK/Wasm/data. Successful-repeat timing does not
+waive the original failure. The bounded runner now preserves available DOM on
+early driver rejection before cleanup, retains the primary error, and reports a
+separate capture error if the context has already gone. DevTools contracts and
+a real deliberately failed preparation page constrain this path: its original
+error and DOM survive, while browser, profile and fixture server still close.
+
+The subsequent candidate collects all six cold trusted-input reverse runs.
+Successful old-SDK observations comprise the initial five plus the explicit
+Direct repeat. `navigation-comparison.json` keeps that sampling distinction and
+the failed attempt, verifies identical scene/data/Wasm/policy, and reports these
+descriptive averages of three collected runs per backend. P95 entries are means
+of individual run percentiles, not a pooled percentile or compositor latency.
+
+| Collected observation, old→candidate | Worker | Direct |
+| --- | ---: | ---: |
+| Mean input-to-submit |59.74→59.32ms |65.97→65.27ms |
+| Mean per-run input-to-submit P95 |89.17→89.73ms |98.03→96.57ms |
+| Mean render CPU |13.89→14.28ms |13.60→13.55ms |
+| Initial preparation |15.85→16.02s |20.12→20.73s |
+| Final convergence |6.85→6.72s |7.76→7.87s |
+
+The mixed small timing changes do not establish an overall performance gain.
+The12 collected successful observations retain only the known strict roundtrip
+membership failure; the initial incomplete batch is additionally failed and is
+not relabeled as closed by the canonical checker. Separate collector receipts
+and the final control-plane audit establish physical process/request cleanup.
+The50ms visible-response target, frozen-input Web replay and continuous visual
+acceptance remain incomplete. The retained navigation failure cannot be
+attributed to this repair or declared repaired without its missing evidence.
+
+Complete baseline and SDK release gates pass with zero compiler `warning:`
+matches. The Web gate passes401 checks and9 captures, including the new resident
+coverage pixel contract. Verified Wasm remains500653 bytes with SHA-256
+`5fd1e9cd…c8bc9`, identical to the comparison input. Final local deployment,
+bounded UI/visual observations and complete process/socket cleanup are recorded
+under this iteration's `delivery-receipt.json`; engineering delivery does not
+waive the outstanding response, consistency or visual acceptance requirements.

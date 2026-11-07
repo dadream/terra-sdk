@@ -1345,6 +1345,9 @@
     const backgroundProgress = await window.verifyBackgroundProgress(sdk)
     check('background_resource_progress', backgroundProgress.preparedWithoutDisplay, JSON.stringify(backgroundProgress))
     check('background_display_receipts', backgroundProgress.displayReceiptWithoutBackground, JSON.stringify(backgroundProgress))
+    const residentCoverage = await window.verifyResidentCoverage(sdk)
+    check('resident_coverage_after_planning', residentCoverage.sameCamera && residentCoverage.worldPreparationWithheld,
+      JSON.stringify(residentCoverage))
     const visibility = await window.verifyTerrainVisibility(sdk)
     check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
     const footprint = await window.verifyVisibilityFootprint(sdk)

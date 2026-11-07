@@ -447,14 +447,14 @@ class TerraWebGlRenderer {
       imageryCellOffsetY: t.offsetY, imageryClipCell: false})
   }
 
-  residentImageryTile(texture) {
+  residentImageryTile(texture, maximumLevel = texture.level) {
     const source=this.sourceImageryTile(texture)
     // New terrain can reuse a resident ancestor even when it left the last
     // visible image cut. This is an already paid, whole-mesh mapping, not a
     // new request or a current-view precision proof. Ordinary publication
     // owns/pins it before display; pending uploads never qualify here.
     let tile=source
-    while(tile.level>0 && !this.textures.gpuReady(tileKey(tile))) tile=parentTextureTile(tile)
+    while(tile.level>0 && (tile.level>maximumLevel||!this.textures.gpuReady(tileKey(tile)))) tile=parentTextureTile(tile)
     return tile
   }
 

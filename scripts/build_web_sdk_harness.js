@@ -60,6 +60,7 @@ const copies = [
   ['tests/web_sdk/display_target.js', 'display_target.js'],
   ['tests/web_sdk/gpu_progress.js', 'gpu_progress.js'],
   ['tests/web_sdk/background_progress.js', 'background_progress.js'],
+  ['tests/web_sdk/resident_coverage.js', 'resident_coverage.js'],
   ['tests/web_sdk/encoded_residency.js', 'encoded_residency.js'],
   ['tests/web_sdk/surface_publication.js', 'surface_publication.js'],
   ['tests/web_sdk/source_uv_partitions.js', 'source_uv_partitions.js'],

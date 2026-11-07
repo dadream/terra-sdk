@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {CdpConnection, expressionValue} = require('../../scripts/run_chromium_evidence')
+const {CdpConnection, expressionValue, captureDom} = require('../../scripts/run_chromium_evidence')
 
 class Socket {
   constructor() { this.readyState = Socket.OPEN; this.sent = [] }
@@ -48,6 +48,17 @@ async function main() {
   const invalid = assert.rejects(malformed.call('invalid'),/Invalid DevTools message/)
   malformed.socket.onmessage({data:'not json'})
   await invalid; assert.strictEqual(malformed.pending.size,0); malformed.close()
+
+  const evidence = new CdpConnection('fixture', Socket), saved = []
+  const dom = '<!DOCTYPE html>\n<html data-terra-status="failed"><pre>preparation failed</pre></html>'
+  const capturing = captureDom(evidence, 'failure.html', 'failure DOM capture', (...args) => saved.push(args))
+  assert.strictEqual(evidence.socket.sent[0].method, 'Runtime.evaluate')
+  evidence.socket.reply({id:1,result:{result:{type:'string',value:dom}}})
+  await capturing
+  assert.deepStrictEqual(saved,[['failure.html',dom,'utf8']], 'Failure report was not preserved verbatim')
+  const lost = assert.rejects(captureDom(evidence,'lost.html','failure DOM capture'),/closed.*failure DOM capture/)
+  evidence.socket.onclose({code:1006,reason:'gone'});await lost
+  assert.strictEqual(evidence.pending.size,0);evidence.close()
   console.log('DevTools response routing, disconnect/error propagation, timer cleanup and evaluation labels passed')
 }
 
