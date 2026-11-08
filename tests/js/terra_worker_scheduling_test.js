@@ -79,6 +79,7 @@ async function main() {
   require('./measurement_rows_test')()
   await require('./measurement_transport_test')()
   testMeasurementHistory()
+  require('./imagery_view_change_test')()
   await require('./terrain_visibility_test')()
   require('./measurement_refinement_test')()
   await require('./worker_turn_test')()

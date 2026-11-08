@@ -1603,3 +1603,99 @@ existing manual18766 service and its six declared assets remain unchanged.
 These are engineering gates; ordinary streaming return equality, continuous
 visual acceptance, the remaining repeated identities and historical preparation
 failures remain open.
+
+## Scalar projection hints on the Direct work path
+
+Evidence root: `viewer_verify_output/globe_direct_dispatch_20261108/`, starting
+from `dca947b`. The prior model-identity diagnostic records no bindings during
+motion, so binding counts cannot explain that route's Direct input tail. A fresh
+Direct main-thread profile instead attributes754.665ms to `projectedViewChange`
+during the eight-second trusted-input motion. This scheduling hint runs in the
+synchronous entry of shared imagery preparation, before its regular cooperative
+work boundary; it is not an SSE or display-readiness acceptance test.
+
+A separate bounded numeric observer records browser receipt, actual input
+application, frame/render delivery and the synchronous `prepareImagery` prefix.
+Its262144-byte storage is funded inside the existing resource limit. It retains
+no source payload, does not advance work/readiness, and returns the original
+preparation promise. The prefix ends at the first async suspension and includes
+other entry work; it is not exclusive hint CPU. Later async continuations and
+compositor presentation are not fully observed. Both diagnostic collectors close
+their browser, runtime, temporary server and profiles.
+
+The projection hint now uses scalar centroid/projection/derivative arithmetic
+and two scratch samples local to one synchronous call. It still visits every
+eligible source/block, applies all six inclusive clip planes, compares both
+views, sorts the same density-ratio population and uses the same motion,
+ratio/median and newly-entered thresholds. Arithmetic retains JavaScript Number
+precision and the original operation order. Local position/face references do
+not outlive the call. This removes per-block vectors, sample objects and
+callbacks without a persistent cache, copied input, new payload/grant, changed
+planning policy or relaxed GPU/publication dependency. The shared Worker and
+Mini Program paths use the same function; the Web application is unchanged.
+
+The registered analytical contract checks density/motion thresholds, the upper
+median and largest-ratio constraint, six clip boundaries, points behind the eye,
+perspective derivatives, source origins and missing inputs. The contract passes
+both implementations. A separate fixed-seed Node12 comparison with the archived
+original classifies20080 matrix/source cases identically, including extreme and
+non-finite projection coefficients. This validates the returned hint decisions
+for those cases, not every scene or the independent precision oracle. Pinned
+Node12 scheduling, renderer, runtime and standalone package-boundary checks pass.
+The frozen facing oracle, C++ core, Wasm, ABI and Worker protocol are unchanged.
+
+The candidate diagnostic attributes353.108ms to the hint. The separately observed
+synchronous prefix changes from70 calls averaging12.344ms (P9520.5ms,
+maximum24.1ms) to77 calls averaging5.387ms (P958.3ms, maximum13.3ms).
+Its maximum still exceeds a4ms slice. Observed input receive-to-apply queue means
+change3.677→2.609ms, while delivery means change15.963→17.813ms and subsequent
+draw means9.707→10.127ms. The original and candidate traverse unfrozen progressive
+source states, with different frame/call counts. These diagnostic reductions do
+not establish overall response improvement or the50ms visible-response target;
+unprofiled timing and fixed-input correctness remain separate evidence.
+
+The unprofiled comparison uses three cold runs per backend/version in
+old/new/new/old/old/new group order. Each group runs Worker then Direct, each
+with a fresh browser/profile/runtime. Collector, runner, native Window clock,
+scene, terrain, PNG, Wasm, precision, capacities and original deadlines agree;
+only case snapshot/output paths and Host/Worker SDK bundles differ. Values are
+means of three per-run summaries/percentiles, not pooled percentiles:
+
+| Observation | Worker before→after | Direct before→after |
+| --- | ---: | ---: |
+| Mean input-to-apply | 16.417→17.168ms | 18.251→19.141ms |
+| Mean input-to-submit | 27.892→28.485ms | 28.025→29.256ms |
+| Mean per-run input-to-submit P95 | 50.133→48.467ms | 45.200→44.833ms |
+| Mean render | 10.920→10.151ms | 9.728→9.604ms |
+| Initial preparation | 17.819→19.499s | 22.108→22.334s |
+| Final convergence | 8.198→7.284s | 8.651→10.579s |
+
+All twelve collections meet the original deadlines and close their runtimes.
+Independent strict acceptance still fails every run only for
+`Roundtrip changed converged sets`. Initial memberships match across all runs,
+and returned memberships match across all runs, while progressive input metadata
+remains unfrozen. The higher submission means, longer preparation and longer
+Direct convergence remain adverse evidence. The small submit-P95 changes do not
+establish a consistent interaction gain or the50ms visible-response target.
+The demonstrated improvement is the smaller synchronous hint cost; product-wide
+loading, interaction and continuous visual acceptance remain incomplete.
+
+Four separate fixed-LOD-metadata runs independently pass source linkage, the
+Native1371-surface visible target and exact decoded endpoint RGBA checks. Every
+endpoint has SHA-256
+`1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+All four runtimes close with zero managed bytes. This private replay remains
+outside product timing and deployment; it does not freeze every rendering
+resource, explain historical isolated pixel variation, or establish continuous
+source-varying imagery quality. All eleven collector groups (20 runs) have
+closed their temporary servers, clients and profiles before the full gates.
+
+Fresh full `verify_baseline.sh` and `verify_sdk_release.sh` gates pass with no
+compiler `warning:` matches. The Web gate passes402 checks and9 captures.
+Control-plane cleanup confirms the eleven collector groups, gate display,
+browsers/profiles and test containers stopped, with the existing manual18766
+service and six declared assets preserved. Production Wasm remains500653 bytes,
+SHA-256 `5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`.
+The current preparation-work CPU totals cover the slice body and omit the
+synchronous prefix; that observability/budget gap remains work to do alongside
+ordinary return equality, continuous varied-image quality and visible latency.
