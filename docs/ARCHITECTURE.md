@@ -84,6 +84,26 @@ Camera revisions invalidate incompatible work, not every reusable measurement or
 completed input. The planar path retains its streaming order; global measurement
 may prioritize central meshes without reordering canonical native input.
 
+## Logical requirements and physical readiness
+
+`sdk/js/imagery/terra_imagery_pyramid.js` captures owned scalar image demand at
+authoritative plan updates. Repeated mesh fragments share one physical-image
+requirement, with canonical path/target order and maximum priority/error.
+Presentation resource turns apply fresh GPU residency to that stable demand.
+
+`sdk/js/resources/mesh_membership.js` captures ordered unique geometry keys for
+each immutable draw list after all keys exist. Its per-renderer weak index
+stores scalar membership without keeping the draw list or Native payload alive.
+Replacement, mixed-display and remapped source lists retain independent identity.
+Partial key assignment remains uncached until complete; reset/destruction clears
+the index. Consumers inspect the captured membership without mutating it.
+
+Readiness continues to query the current geometry cache and upload receipts.
+Queued/reserved outputs remain missing until publication. Pinning, GPU retirement
+and source/context generation rules own the physical lifetimes. These logical
+indices follow the existing ordinary-JS metadata policy; binary payload and
+workspace credits remain in the shared resource ledger.
+
 ## Image coverage and request ownership
 
 A cold image branch can use sparse intermediate coverage, currently every three

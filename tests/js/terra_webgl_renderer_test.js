@@ -2666,6 +2666,7 @@ async function main() {
   await testPartitionPreparationDuringGpuWait()
   await require('./background_resource_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})
   await require('./presentation_resources_contract')({Renderer: RawRenderer, FakeGl, FakeCanvas, frame})
+  require('./geometry_membership_contract')({Renderer: RawRenderer, FakeGl, FakeCanvas})
   await require('./texture_protection_availability_contract')(RawRenderer)
   require('./presentation_resource_fairness_contract')(RawRenderer)
   await require('./camera_submission_contract')({Renderer: RawRenderer, AsyncGl, FakeCanvas, publishFrame, frame, draw, settle})

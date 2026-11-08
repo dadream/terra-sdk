@@ -2480,3 +2480,117 @@ The final commit, local18766 delivery and bounded post-deployment verification
 are recorded separately in `delivery-receipt.json`. Overall capability acceptance
 remains open; release engineering success does not waive the failed replay,
 streaming equality or visible-response requirements.
+
+
+## Immutable geometry membership and fresh readiness
+
+Evidence: `viewer_verify_output/globe_surface_dependencies_20261108/`, starting
+from delivered `22ef737`. The initial local manual service remains PID683097
+through development; completed work and validation determine its next update.
+
+Fresh scalar diagnosis records9066 `currentGeometryKeys` calls and519.3ms
+inclusive time. Its45.8ms maximum overlaps45.502ms of a45.555ms main-thread
+major GC. Earlier41ms geometry-queue observations therefore do not establish
+41ms of exclusive queue processing. This fresh capture's queue maximum is2.2ms;
+the repeated allocations and scans, rather than that old outlier alone, motivate
+the change. Instrumented timings overlap and are excluded from product timing.
+
+The portable `MeshMembership` model captures ordered unique geometry keys for
+an immutable draw list after every key has been assigned. Its per-renderer
+WeakMap has scalar sets as values and weak draw-list keys. It owns no draw,
+geometry, Native loan, image, upload or residency result. Independent replacement,
+mixed-display and source-remapped arrays receive their own membership. Partial
+assignment is rescanned until complete; Worker reset and destruction clear the
+index. In-repository consumers inspect the captured sets without mutating them.
+Ordinary JS metadata retains the existing policy; the resource ledger still
+measures binary payload/workspace credits rather than the whole V8 heap.
+
+Geometry readiness, missing counts and queue recovery continue querying the
+current cache and reservations. A queued/reserved destination remains missing
+until its ordinary GPU receipt publishes. Pinning, resource lifetimes, Native
+algorithms, render order, precision, capacities, clocks and deadlines keep their
+existing contracts. The Web application adds no scheduling or readiness logic.
+
+The new renderer contract protects an immutable source list after its first
+capture and changes actual residency over64 cases. It checks exact deduplication
+order, fresh cache lookups, context loss, replacement arrays, queued/reserved
+recovery and late key assignment, then requires zero managed teardown. Exact
+`22ef737` fails the protected-list check (`membership-red.log`); the candidate
+passes. Host and pinned Node12 renderer/runtime suites, real Wasm Direct/Worker
+2MiB ordered handoff, unified imagery and standalone dependency checks pass.
+Initial fixture URL setup and sandbox Git-spawn failures are preserved separately
+from the corrected deterministic red evidence.
+
+The unobserved twelve-run comparison uses three runs/backend/version in
+old/new/new/old/old/new group order. Only SDK bundle and case-reference bytes
+differ. Source bytes, Worker/Wasm, native Window clock, precision, capacities and
+original deadlines agree. These are means of per-run summaries/percentiles,
+not pooled percentiles or compositor response:
+
+| Observation | Worker before → candidate | Direct before → candidate |
+| --- | ---: | ---: |
+| Input apply mean | 16.471→16.104ms | 16.802→17.667ms |
+| Input submit mean | 27.775→27.697ms | 27.275→28.057ms |
+| Input submit P95 | 50.400→50.100ms | 49.567→47.033ms |
+| Work callback mean | 1.824→2.012ms | 2.006→2.081ms |
+| Work callback P95 | 4.233→5.200ms | 5.133→4.900ms |
+| Display callback wait mean | 4.930→7.438ms | 5.084→7.400ms |
+| Display callback wait P95 | 21.067→31.133ms | 34.933→42.267ms |
+| Render mean | 10.731→10.678ms | 9.763→9.776ms |
+| Initial preparation | 18.757→18.062s | 22.557→20.104s |
+| Return settlement | 8.175→8.351s | 8.473→7.451s |
+
+Preparation and Direct return improve, while Worker return, both work means,
+Direct input means and display callback waits regress. `frameWait` measures
+render-callback scheduling for all requests; input-to-submit is separately
+measured. Both observations remain recorded. There is no general interaction
+latency improvement claim. All12 meet original deadlines and close with zero
+managed bytes. All12 strict ordinary-stream checks still fail only
+`Roundtrip changed converged sets`. Within each endpoint phase, memberships
+agree across all12 versions/runs; initial1361 and returned1371 fragments remain
+different. Progressive consumed metadata still changes; no equality is waived.
+
+The candidate scalar probe records11110 membership reads,196 captures/21119
+raw rows and10862 nonempty reuses. Despite9202 current-key calls, their inclusive
+time is12.8ms with0.2ms maximum, versus9066 calls/519.3ms/45.8ms before. Queue
+recovery totals242.9→70.0ms; promotion totals201.1→89.2ms. These are diagnostic
+workload observations with different progressive scheduling, not an exclusive
+causal sum or a guaranteed product speedup. Whole resource work still reaches
+42.1ms, including39ms in the upload path. Further long tasks remain.
+
+The presented-event diagnostic observes146/248 events before and117/248 after.
+Their subset means are63.395→63.936ms, P95s123.182→119.129ms and maxima
+150.716→134.055ms. Both traces close without loss. Different presented/coalesced
+subsets, instrumentation and missing source-varying pixel association limit the
+comparison. This is headless compositor feedback, with visible50ms acceptance
+still false; it does not measure physical display or every dragged response.
+
+All four fresh private Direct/Worker replays pass the original input, precision,
+deadline, independent Native1371-fragment target and full decoded-RGBA endpoint
+checks (`fixed-input-replay-acceptance.json`). The earlier single-pixel failures
+remain unresolved observations; later passing cases do not repair their cause.
+Continuous varied-source imagery, ordinary streaming equality, remaining Native
+lifetimes and portable coordinator extraction remain open.
+
+
+Original oblique flight and rapid-zoom routes also pass both backends. The zoom
+near endpoint retains the original permitted source-limited classification;
+it is not promoted to SDK-ready precision. Before consolidated gates, all11
+collection groups/22 browser runs and33 known collector processes are closed,
+with zero managed teardown in every run. No owned profile, automation process
+or test container remains. The manual service still has PID683097 and its
+original invocation. These control-plane observations make no endpoint requests.
+
+
+The consolidated full baseline and SDK release gates pass, including402 Web
+checks and9 captures. Both complete logs contain zero `warning:` matches.
+`gate-acceptance.json` verifies all six frozen source/test/document inputs at
+completion; only this gate-result documentation is added afterwards. The public
+browser bundle is1373692 bytes with SHA256
+`212f35ef3c410400afb1858221bb2aab606b4c413e286d01d3a19cfff1bbb2f4`.
+Production Wasm stays500653 bytes with SHA256
+`5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`;
+Worker protocol/C ABI remain unchanged. Final commit, local18766 update and
+bounded post-deployment checks are recorded in `delivery-receipt.json`.
+Engineering delivery preserves the separately recorded timing regressions and
+unaccepted overall visual/streaming/response requirements.

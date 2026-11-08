@@ -11,6 +11,7 @@ const {PartitionGroups} = require('./partition_groups')
 const {MeshOutputPlan} = require('./mesh_output_plan')
 const {GeometryCache, geometryRequests} = require('./geometry_cache')
 const {textureResourceKey} = require('../../sdk/js/resources/mesh_coordinates')
+const {MeshMembership} = require('../../sdk/js/resources/mesh_membership')
 const {PartitionPublication} = require('./partition_publication')
 const {partitionStagingBudget} = require('./partition_staging')
 const { holdMeshes } = require('../../sdk/js/resources/mesh_ownership')
@@ -110,6 +111,7 @@ class TerraWebGlRenderer {
     this.fallbackTexture = null
     this.uploadQueue = []
     this.current = null
+    this.meshMembership = new MeshMembership()
     this.renderedSurface = null
     this.renderDraws = []
     this.coverageDraws = []
@@ -1032,9 +1034,7 @@ class TerraWebGlRenderer {
   }
 
   currentGeometryKeys() {
-    if (!this.current) return new Set()
-    return new Set(this.current.draws.map((draw) => draw.geometryKey)
-      .filter((key) => Boolean(key)))
+    return this.meshMembership.read(this.current && this.current.draws)
   }
 
   missingCurrentGeometryCount() {
@@ -1046,9 +1046,7 @@ class TerraWebGlRenderer {
   }
 
   currentCoverageGeometryKeys() {
-    return new Set(this.geometryCoverageDraws
-      .map((draw) => draw.geometryKey)
-      .filter((key) => Boolean(key)))
+    return this.meshMembership.read(this.geometryCoverageDraws)
   }
 
   missingCurrentCoverageGeometryCount() {
@@ -1489,6 +1487,7 @@ class TerraWebGlRenderer {
     this.clearReplacement()
     this.handoff.clear()
     this.current = null
+    this.meshMembership.clear()
     this.presentedSequence = null
     this.clearGeometryUploads()
     this.partitionGeneration += 1
@@ -2434,6 +2433,7 @@ class TerraWebGlRenderer {
       }
     }
     this.gl = null
+    this.meshMembership.clear()
   }
 
   resetTimings() {
