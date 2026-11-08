@@ -2421,6 +2421,7 @@ async function main() {
   await testWorkerRecoverySchedulesTerrain()
   await testImageryContinuationSurvivesAdmissionChanges()
   testPanProjectionAndClearance()
+  require('./ground_surface_contract')()
   await testConfirmedNoData()
   testTerrainRequestOrdering()
   testGeographicCamera()

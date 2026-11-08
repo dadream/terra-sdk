@@ -2711,3 +2711,141 @@ Production Wasm remains500653 bytes with SHA256
 Final commit, local18766 delivery and bounded post-deployment verification are
 recorded in `delivery-receipt.json`. Engineering delivery does not waive mixed
 interaction results, historical visual failures or the open capability targets.
+
+
+## Rendered-ground query transient allocation
+
+Evidence root: `viewer_verify_output/globe_allocation_20261108/`. The baseline
+is `6d6d84b`; the original oblique-reverse scene, data,248 trusted events over8s,
+Native Window clock,1.25px precision, capacity and original deadlines remain.
+The user18766 service stays unchanged throughout implementation and diagnosis.
+
+The preceding37.760ms Major GC overlapped reconciliation; that overlap alone
+could not attribute its allocations. A bounded main-target sampling profile now
+includes objects collected by both minor and major GC, at a16KiB average sample
+interval and48-frame stack depth. It starts immediately before original motion
+and stops after its200ms tail. Each profile/trace has a32MiB stored-output bound;
+all three traces finish without loss. No per-method probe, heap snapshot or
+forced collection runs. The profiler and browser are closed even on failures.
+This follows the [DevTools sampling contract](https://chromedevtools.github.io/devtools-protocol/tot/HeapProfiler/#method-startSampling).
+Sampling estimates include temporary objects; they are not browser RSS, a
+retained-heap ceiling, exclusive CPU measurements or product latency acceptance.
+
+The first profile estimates336465504 bytes below `surfaceHit`, including its
+callees. Its stacks reach camera clearance from both trusted input preview and
+background camera synchronization. The implementation built three point arrays,
+edge/cross/subtraction vectors and callbacks while testing every triangle.
+This is a measured interaction-path allocation source; it does not establish
+that this query caused all GC, or the preceding particular GC event.
+
+The SDK query now uses scalar triangle and barycentric-UV arithmetic in the
+same operation order. It preserves source faces, box tests, determinant/edge/UV
+tolerances, strict distance limits, double-sided intersection, nearest-hit and
+stencil-only background precedence. Positions are borrowed for this synchronous
+query; no view survives it and no mesh/triangle cache, new owner, timer, budget,
+source restriction or precision waiver is added. A small hit-point helper keeps
+the result callback outside the per-face lexical scope, preserving ordinary and
+typed-array result types without capturing a fresh per-face distance context.
+The Web application and Native/Worker protocols are unchanged.
+
+The new576-ray analytic contract covers sloping planes, large world offsets,
+both windings, vertices/shared edges, different ray directions, exclusive
+distance limits, clipped/multiple UV cells and their boundary tolerance,
+background ordering, parallel/degenerate/small-determinant faces and refreshed
+resource views between queries. It runs from the runtime suite. A separate
+seeded24000-query old/new comparison has11737 hits and12263 misses with exactly
+equal coordinates and result constructors, without a comparison tolerance.
+
+One8s sampling run per version gives these estimates. The intermediate row is
+retained as evidence of the implementation sequence, not an additional accepted
+production variant:
+
+| Sampling observation | Baseline | Scalar faces | Scalar faces + result helper |
+| --- | ---: | ---: | ---: |
+| Estimated whole-profile bytes | 2452925428 | 2256023652 | 2166735828 |
+| Estimated inclusive ground-query bytes | 336465504 | 51330284 | 40756104 |
+| Major GC count / total | 5 /108.382ms | 4 /99.125ms | 6 /99.996ms |
+| Longest Major GC | 41.737ms | 48.520ms | 43.900ms |
+| Minor GC count / total | 105 /152.051ms | 90 /165.686ms | 98 /178.855ms |
+
+The final query estimate drops about88%. Whole-profile estimates also decline,
+but workload progress differs: cumulative motion-snapshot render counts are
+184/179/179 and applied-input counts188/182/183. These are not profiled-only
+call counts and cannot normalize per-query allocation. GC count/tails do not
+uniformly improve; the final longest Major GC remains43.9ms and minor-GC total
+increases. Allocation reduction therefore does not establish visible50ms
+response, eliminate long tasks, or close continuous source-varied imagery,
+ordinary streaming equality, historical exact-pixel cause, Native lifetime or
+portable coordinator requirements.
+
+Twelve unobserved ordinary-stream runs use three samples/backend/version in
+old/new/new/old/old/new group order. Only SDK and case-reference bytes differ.
+The independent checker verifies equal scene/data/Worker/Wasm, native Window
+clock, precision, capacities and original phase deadlines. Values below are
+means of per-run summaries/percentiles, not pooled percentiles or visible
+response measurements:
+
+| Observation | Worker before → scalar candidate | Direct before → scalar candidate |
+| --- | ---: | ---: |
+| Input apply mean | 17.745→16.192ms | 16.259→18.100ms |
+| Input submit mean | 29.609→27.814ms | 26.633→28.945ms |
+| Input submit P95 | 51.033→50.300ms | 47.967→46.100ms |
+| Resource callback mean | 1.790→1.842ms | 2.031→1.994ms |
+| Resource callback P95 | 4.300→4.567ms | 5.433→4.967ms |
+| Display callback wait mean | 4.920→4.548ms | 5.602→6.647ms |
+| Render mean | 11.156→10.829ms | 9.662→10.108ms |
+| Initial preparation | 17.676→18.520s | 22.624→21.216s |
+| Return settlement | 7.988→6.726s | 8.762→8.396s |
+
+Worker apply/submit means and return improve; Direct apply/submit/render means
+regress. Initial preparation also regresses for Worker and improves for Direct.
+Allocation reduction is accepted for this query, without a general interaction
+speedup claim. All12 meet original phase deadlines and finish with zero managed
+bytes. All12 strict ordinary-stream checks still fail only `Roundtrip changed
+converged sets`. Within each endpoint phase, terrain/demand memberships match
+across all12; initial1361 and returned1371 remain distinct. No equality rule is
+waived and the original progressive input remains in the evidence.
+
+
+Because Direct end-to-end means regress, a separate fixed CPU workload checks
+whether the changed query itself becomes slower. Host Node24.21.0 warms both
+versions against the same prepared64×64 rough mesh, then executes4096 queries
+per batch in old/new/new/old/old/new order. Three batch means are467.031→23.683ms;
+all six complete double-coordinate output hashes match exactly. No CPU/GPU
+browser test runs concurrently. This synthetic owned-JS workload supports the
+local arithmetic improvement; it is not Chrome/Native payload performance or
+an explanation/waiver of the observed Direct browser regression.
+
+All four private fixed-LOD-input Direct/Worker replays pass original precision,
+phase deadlines, independently verified1371-fragment Native visible targets and
+full decoded-RGBA endpoint equality. Every run matches the preceding reference
+RGBA hash `1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+The frozen Native metadata still drives real progressive resource production;
+this diagnostic build is not deployed or used as ordinary product timing.
+Historical rare single-pixel causes remain unresolved and no failed visual
+sample is removed or replaced by these passing replays.
+
+
+Final pinned Node12.22.9 facade/renderer/runtime, real Wasm Direct/Worker ordered
+2MiB handoff, unified imagery20-case and standalone SDK boundary checks pass.
+The original oblique-flight and rapid-zoom routes pass both backends. The zoom
+near endpoint retains its original allowed `source-limited` classification.
+Before gates, all12 collection groups/23 browser runs and35 known collector
+processes are closed, with zero managed teardown in each run and no owned
+profile, automation process or test container. The control-plane-only audit
+confirms user18766 still has PID817524/invocation02fa5836c2c04745b59eebfecdf1023c.
+
+
+The fresh consolidated baseline and SDK release gates pass, including38 SDK
+Native tests,402 Web checks and9 captures. Baseline/release/driver logs have zero
+`warning:` matches. All five frozen source/test/document inputs match at gate
+completion; only this result footer is added afterwards. The public browser
+bundle is1375072 bytes, SHA256
+`348b3800c0b8758f4a830d806102c0f517a1d89b71ea3463a5d699bf90978e3b`,
+and matches the measured final candidate byte-for-byte. Worker500617 bytes and
+production Wasm500653 bytes retain their preceding hashes. Before local delivery,
+the control-plane audit again finds all owned collectors/profiles/containers
+closed and the original manual service unchanged. Commit, local18766 update,
+asset identity and bounded post-deployment UI/flight checks are recorded in
+`delivery-receipt.json`. Engineering delivery does not close the mixed Direct
+response result, strict ordinary-stream failure or the other open capabilities.

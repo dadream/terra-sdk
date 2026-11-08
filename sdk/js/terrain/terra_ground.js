@@ -37,6 +37,12 @@ function boxHit(origin, direction, minimum, maximum) {
   return true
 }
 
+function rayPoint(ray, distance) {
+  // Keep the map closure outside the face walk's lexical scope. Capturing a
+  // per-face distance there can allocate a context even for rejected faces.
+  return ray.origin.map((value, i) => value + distance * ray.direction[i])
+}
+
 // Intersect the triangles of the owned display cut. A nearest vertex sample
 // cannot establish either a drag anchor or clearance above the ground.
 function groundModel(resource, surface, draw) {
@@ -72,36 +78,44 @@ function surfaceHit(surface, ray, maximumDistance = Infinity) {
     const model = groundModel(resource, surface, draw)
     const origin = subtract(ray.origin, draw.origin), direction = ray.direction
     if (!boxHit(origin, direction, model.groundBounds.minimum, model.groundBounds.maximum)) continue
+    // This walk is synchronous. Borrow positions only for this query, without
+    // allocating vectors/closures for every triangle or retaining a Native view.
+    const positions = resource.positions, faces = model.faces
+    const dx = direction[0], dy = direction[1], dz = direction[2]
     for (const block of model.blocks) {
       if (!boxHit(origin, direction, block.minimum, block.maximum)) continue
       for (const f of block.faces) {
-        const points = [0, 1, 2].map(j => {
-          const i = model.faces[f + j] * 3
-          return [resource.positions[i], resource.positions[i + 1], resource.positions[i + 2]]
-        })
-        const e1 = subtract(points[1], points[0]), e2 = subtract(points[2], points[0])
-        const p = cross(direction, e2), determinant = dot(e1, p)
+        const a = faces[f] * 3, b = faces[f + 1] * 3, c = faces[f + 2] * 3
+        const ax = positions[a], ay = positions[a + 1], az = positions[a + 2]
+        const e1x = positions[b] - ax, e1y = positions[b + 1] - ay, e1z = positions[b + 2] - az
+        const e2x = positions[c] - ax, e2y = positions[c + 1] - ay, e2z = positions[c + 2] - az
+        const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x
+        const determinant = e1x * px + e1y * py + e1z * pz
         if (Math.abs(determinant) < 1e-10) continue
-        const t = subtract(origin, points[0]), u = dot(t, p) / determinant
+        const tx = origin[0] - ax, ty = origin[1] - ay, tz = origin[2] - az
+        const u = (tx * px + ty * py + tz * pz) / determinant
         if (u < -1e-8 || u > 1 + 1e-8) continue
-        const q = cross(t, e1), v = dot(direction, q) / determinant
+        const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x
+        const v = (dx * qx + dy * qy + dz * qz) / determinant
         if (v < -1e-8 || u + v > 1 + 1e-8) continue
-        const d = dot(e2, q) / determinant
+        const d = (e2x * qx + e2y * qy + e2z * qz) / determinant
         if (d >= 0 && d < (backgroundHit && !background ? maximumDistance : distance)) {
           if (draw.cells) {
-            const uv = [0, 1].map(axis => [1 - u - v, u, v].reduce((sum, weight, j) =>
-              sum + weight * resource.textureUv[model.faces[f + j] * 2 + axis], 0))
+            const uv = resource.textureUv, ia = faces[f] * 2, ib = faces[f + 1] * 2, ic = faces[f + 2] * 2
+            const weight = 1 - u - v
+            const textureU = 0 + weight * uv[ia] + u * uv[ib] + v * uv[ic]
+            const textureV = 0 + weight * uv[ia + 1] + u * uv[ib + 1] + v * uv[ic + 1]
             let included = false
             for (let i = 0; i < draw.cells.length; i += 3) {
-              const x = uv[0] * draw.cells[i] + draw.cells[i + 1],
-                y = uv[1] * draw.cells[i] + draw.cells[i + 2]
+              const x = textureU * draw.cells[i] + draw.cells[i + 1],
+                y = textureV * draw.cells[i] + draw.cells[i + 2]
               if (x >= -1e-8 && x <= 1 + 1e-8 && y >= -1e-8 && y <= 1 + 1e-8) { included = true; break }
             }
             if (!included) continue
           }
           distance = d
           backgroundHit = background
-          hit = ray.origin.map((value, i) => value + d * direction[i])
+          hit = rayPoint(ray, d)
         }
       }
     }

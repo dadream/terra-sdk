@@ -173,6 +173,11 @@ provider configuration, not terrain topology, image scheduling or GPU ownership.
 The SDK distinguishes rendered-surface sampling from independent CBDAM height
 queries. Data spacing is not vertical accuracy. Walking and terrain-clearance
 features expose pending/limited states instead of inventing missing heights.
+The synchronous rendered-surface ray query walks the owned display triangles
+with scalar intersection arithmetic. It preserves stencil background precedence,
+UV-cell clipping, distance limits and numerical tolerances. Mesh views are
+borrowed only within the query; no per-triangle vector cache or retained Native
+view is introduced. Returned hit points remain independent values.
 These APIs do not imply complete mobile or industrial hiking acceptance.
 
 ## Build and validation boundaries
