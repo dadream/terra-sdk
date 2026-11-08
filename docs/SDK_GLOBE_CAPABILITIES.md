@@ -2239,3 +2239,127 @@ delivered implementation. A cleanup assertion initially mistakes the retained
 `profile-baseline` evidence folder for a browser profile; the actual nested
 profile is absent, the failed assertion is preserved, and the corrected audit
 checks all real profile paths without removing any evidence.
+
+### Funded demand transaction experiments, 2026-11-08
+
+Evidence: `viewer_verify_output/globe_demand_task_20261108/`. Two implemented
+candidates are rejected after separate twelve-run comparisons. Neither is
+deployed. SDK/test sources return byte-for-byte to delivered `c24f7ec`; the
+final repository scope is this evidence and the corrected current ABI/runtime
+boundaries in `ARCHITECTURE.md`. Build/deployment gates are not applicable to
+that documentation-only scope. The local18766 service remains unchanged.
+
+The first candidate shares one portable requirement builder between immediate
+Native admission and work-clock presentation reconciliation. It copies only
+tile coordinates and scalar demand, never draw/geometry payloads or borrowed
+Native views. A private successor copies node history and advances in16-row
+groups under an absolute4ms entry deadline and256-checkpoint ceiling. The old
+published tree continues serving production/display until atomic publication.
+Ordinary preparation receives a turn between slices so GPU receipts and other
+producers continue. New display notifications cannot repeatedly restart owned
+work; a newer notification remains pending after an old capture finishes.
+Pause/source/context loss/destroy and authoritative immediate rebuild cancel
+the private work. Captured residency chooses paths only; actual GPU availability
+and protection are checked again at publication.
+
+Additional capture/tree overlap is funded before allocation. This bounds that
+extra workspace, not the entire V8 heap; ordinary published JS metadata retains
+the existing accounting policy. A real one-byte producer refund exposes a wait
+key bug: refunds do not advance ledger eligibility. `refund-before.log` fails;
+the corrected key observes actual net room as well as changed reclaimability,
+without treating unchanged disposable-memo churn as new capacity. Public
+diagnostics distinguish this workspace pressure as `resource-budget`.
+The deliberately interrupted pre-correction collector retains its partial
+receipt and failed Direct capture; it is excluded from timing acceptance.
+
+The32-case canonical oracle preserves full/sparse coverage, multiple matrices,
+priorities/errors, target/child order, residency/context changes and idle history
+pruning. It also checks private publication, copied input, physical GPU loss,
+capacity parking/refunds and cancellation. Renderer tests retain continuous
+notification progress, ordinary-work fairness and stopped callbacks. Pinned
+Node12 real Native pressure/ordered handoff, imagery, renderer/runtime and
+standalone package checks pass. These contracts do not establish product speed.
+
+`uncompacted-navigation-comparison.json` records three fresh runs per backend
+and version in old/new/new/old/old/new order. Both versions are immutable staged
+bundles. Only SDK JS and case snapshot/output metadata differ; Worker, Wasm,
+data, native Window clock,1.25 precision, capacity and original deadlines agree.
+Values below are means of per-run summaries/percentiles, not pooled percentiles
+or compositor response:
+
+| Uncompacted transaction | Worker before → candidate | Direct before → candidate |
+| --- | ---: | ---: |
+| Work callback P95 | 5.967→4.667ms | 6.767→5.667ms |
+| Input submit mean | 28.958→28.377ms | 27.034→27.977ms |
+| Input submit P95 | 48.700→48.733ms | 46.600→46.000ms |
+| Initial preparation | 18.872→18.497s | 21.740→21.238s |
+| Return settlement | 8.637→8.108s | 6.959→8.778s |
+
+Direct return regresses despite the smaller work callbacks. Exact source,
+tests, hashes and patch remain in `uncompacted-source/`,
+`candidate-source-r3.json` and `uncompacted-decision.json`.
+
+The second candidate compacts repeated physical-image headers inside the owned
+capture, preserving first path order and maximum error/priority. Target order
+is separate: an image may first occur as coverage and become a target after
+another image. `target-order-mutant.log` demonstrates that omitting the explicit
+target ordering fails canonical equality. The captured workspace for8192
+identical mesh fragments equals that for one physical image. The added memory
+assertion passes on host Node24; the shared canonical/lifecycle suite also
+passes on pinned Node12. Its synthetic-clock continuation count changes862→126,
+which is a fixture-work observation, not elapsed product performance.
+
+`navigation-comparison.json` is another fresh twelve-run comparison with its
+own matched before runs; it does not reuse the preceding timing means:
+
+| Compacted transaction | Worker before → candidate | Direct before → candidate |
+| --- | ---: | ---: |
+| Work callback P95 | 6.333→4.667ms | 6.467→5.567ms |
+| Input submit mean | 28.686→28.227ms | 29.730→27.448ms |
+| Input submit P95 | 46.367→48.533ms | 47.300→45.600ms |
+| Initial preparation | 18.698→20.628s | 21.016→21.555s |
+| Return settlement | 7.807→8.438s | 7.887→7.901s |
+
+Worker preparation, return and submission tail regress. This implementation is
+also rejected; `compacted-source/`, `compacted-source-final.json` and
+`compacted-decision.json` preserve it. All24 strict ordinary-stream checks
+retain `Roundtrip changed converged sets`. The second comparison's returned
+memberships also differ across runs. No equality or original deadline is waived.
+
+Separate instrumented browser traces remain diagnostic. The preliminary
+uncompacted capture has a36ms entry and a34.985ms major GC in the same work
+callback; this overlap does not prove that capture caused the GC. The compacted
+probe records3ms maximum capture and5.6ms stepped work, but overall resource
+work still reaches41.7ms, including41ms in the geometry-queue path. Those are
+nested inclusive observations, not exclusive causal attribution. Capture,
+pruning, atomic publication and GC are not a hard4ms whole-entry guarantee.
+Its presented subset is142/248 dragged events, with mean63.470ms,
+P95114.827ms and maximum140.270ms. The other106 events are coalesced or
+unassociated, never assigned zero latency. This measures headless compositor
+feedback, not physical display or all input/pixel responses; visible50ms
+acceptance remains false.
+
+The next design must distinguish immutable logical demand from residency and
+presentation updates. Production updates currently rebuild the tree, and changed
+presentation triggers another rebuild from the same planned draw arrays. Yet
+availability, GPU receipts and presentation protection already have separate
+owners. Simply omitting a rebuild is not proven safe: sparse coverage paths,
+optional ancestor requests and retained protection still depend on it. Evaluate
+owned per-goal inputs and dependency updates before adding more asynchronous
+copies/turns. The geometry-queue long task, continuous varied-source pixel oracle,
+ordinary streaming return equality and portable coordinator extraction remain
+open. This iteration is research progress, not overall capability acceptance.
+
+All eight private replays pass independent Native visible target1371 and
+endpoint RGBA SHA256
+`1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+They validate the frozen-input endpoint, not ordinary streaming identity,
+continuous varied-source correctness or product timing. Final control-plane
+cleanup closes18 collector groups/38 browser runs and all56 known collector
+processes, with zero SDK-managed bytes reported in37 successful runs. The
+interrupted precursor Direct run has no final ledger sample; its browser/runtime
+process and profile scope is independently closed. No owned profile, process,
+container or connection remains. The manual service retains PID495210, its
+original invocation and all six delivered assets. No service endpoint is used
+as a post-test monitor. The two source-rejected implementations stay archived;
+fresh build/deployment gates remain not applicable to the committed docs.

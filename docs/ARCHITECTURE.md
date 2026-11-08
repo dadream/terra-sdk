@@ -2,8 +2,8 @@
 
 This document describes the current implementation. Historical per-patch notes
 and retired ABI descriptions are not the architecture contract. The current
-C ABI is47 (`sdk/include/terra/c_api/terra.h`), and the Worker protocol is
-`terra.worker.v48` (`adapters/wasm/worker_protocol.js`). Unsupported pairs fail
+C ABI is48 with update API3 (`sdk/include/terra/c_api/terra.h`), and the Worker protocol is
+`terra.worker.v49` (`adapters/wasm/worker_protocol.js`). Unsupported pairs fail
 validation; development does not preserve old interfaces.
 
 ## Repository and dependency boundaries
@@ -31,6 +31,11 @@ other. The Worker bundle contains calculation and transport without a renderer
 or UI runtime. `scripts/sdk_modules.js` builds the explicit dependency graphs;
 `tests/js/sdk_structure_test.js` verifies isolated loading and packaged consumers.
 Generated module directories are reconciled to the current graph on restaging.
+
+`adapters/wasm/terra_globe_runtime.js` still contains portable production and
+publication coordination alongside execution composition. Extracting that
+coordinator into `sdk/js/runtime` remains unfinished; the directory map is not
+proof that execution, policy and ownership have already been fully separated.
 
 ## Fixed terrain and imagery models
 
@@ -159,3 +164,7 @@ The scoped Web navigation evidence and remaining limitations are recorded in
 `SDK_PRODUCTIZATION_PLAN.md`. Rapid motion can still expose coarse coverage and
 source-level seams. A bounded endpoint-convergence pass does not establish
 continuous pixel uniformity, no flicker,30FPS or arbitrary flight/walking support.
+The active capability workstream also requires actual visible50ms response,
+continuous spatially varied imagery and ordinary streaming return-set equality.
+SDK command-submission timings and private fixed-input endpoint replays cannot
+replace those separate acceptance requirements.
