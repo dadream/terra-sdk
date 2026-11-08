@@ -21,13 +21,45 @@ function sourceKey(d) {
   return [d.geometryKey,key(d.sourceTexture||d.texture),d.textureResourceId||0,
     d.resourceId||0,d.firstIndex,d.indexCount,d.vertexCount,d.flags||0,...d.origin].join(':')
 }
-function displaySources(draws) {
+// Image cells usually repeat one immutable mesh source. Compare its numeric
+// descriptor inside this read before allocating the same serialized key again.
+// Each read revalidates descriptors; only an owned prepared cut can lend its
+// canonical string. Unchecked input rows never acquire an identity memo.
+function sameSource(a,b) {
+  if(a===b)return true
+  const x=a.sourceTexture||a.texture,y=b.sourceTexture||b.texture
+  if(x!==y&&(x.level!==y.level||x.matrix!==y.matrix||x.row!==y.row||x.column!==y.column))return false
+  if(a.geometryKey!==b.geometryKey||(a.textureResourceId||0)!==(b.textureResourceId||0)||
+      (a.resourceId||0)!==(b.resourceId||0)||a.firstIndex!==b.firstIndex||
+      a.indexCount!==b.indexCount||a.vertexCount!==b.vertexCount||(a.flags||0)!==(b.flags||0))return false
+  const left=a.origin,right=b.origin
+  if(left===right)return true
+  if(left.length!==right.length)return false
+  for(let i=0;i<left.length;++i)if(left[i]!==right[i])return false
+  return true
+}
+function preparedSourceKey(cut,draw) {
+  if(cut&&cut.sourceDescriptor&&cut.sources.size===1&&cut.sources.has(cut.sourceIdentity)&&
+      sameSource(cut.sourceDescriptor,draw))return cut.sourceIdentity
+}
+function displaySourceKey(draw,record,entries) {
+  const id=draw.geometryKey
+  let value=preparedSourceKey(record&&record.cuts.get(id),draw)
+  if(value===undefined)value=preparedSourceKey(record&&record.coarseCuts&&record.coarseCuts.get(id),draw)
+  if(value===undefined) {
+    const entry=entries&&entries.get(id)
+    value=preparedSourceKey(entry&&entry.current,draw)
+  }
+  return value===undefined?sourceKey(draw):value
+}
+function displaySources(draws,record,entries) {
   const sources=new Map()
   for(const draw of draws) {
-    const id=draw.geometryKey,group=sources.get(id),source=sourceKey(draw)
+    const id=draw.geometryKey,group=sources.get(id)
     if(group) {
-      group.keys.add(source);group.minimumLevel=Math.min(group.minimumLevel,draw.texture.level)
-    } else sources.set(id,{keys:new Set([source]),base:draw,minimumLevel:draw.texture.level})
+      if(!sameSource(group.base,draw))group.keys.add(displaySourceKey(draw,record,entries))
+      group.minimumLevel=Math.min(group.minimumLevel,draw.texture.level)
+    } else sources.set(id,{keys:new Set([displaySourceKey(draw,record,entries)]),base:draw,minimumLevel:draw.texture.level})
   }
   return sources
 }
@@ -369,6 +401,14 @@ class WorldDisplayPlan {
       (goals?goals.reduce((sum,value)=>sum+64+value.length*2,64):0)
     if(job.used<bytes)account(bytes-job.used)
     const cut={id,rows,sources,goals,camera:job.camera,coarsening,pressure:handover.size>0,version:++this.serial}
+    // Reuse the owned row and canonical string already priced by this cut.
+    // These two references fit its existing 512-byte metadata header; they
+    // acquire no new payload/loan and never certify publication readiness.
+    const first=rows[0],identity=sources.size===1?sources.values().next().value:undefined
+    if(typeof identity==='string'&&first&&first.origin&&(first.sourceTexture||first.texture)&&
+        (payload&&payload.sourceDescriptor===first&&payload.sourceIdentity===identity||sourceKey(first)===identity)) {
+      cut.sourceDescriptor=first;cut.sourceIdentity=identity
+    }
     const lease=job.takeCredit?job.takeCredit(bytes):job.credit.split(bytes,'resident','display-cut')
     const close=(payload||layout)&&(payload||layout).ownership.hold()
     if(close&&close.ownedBy)close.ownedBy(lease)
@@ -376,7 +416,10 @@ class WorldDisplayPlan {
     if(layout)cut.layoutPayload=layout
     this.residentBytes+=bytes
     job.residentBytes=(job.residentBytes||0)+bytes
-    const owned=ownPayload(cut,lease,bytes,()=>{if(close)close();cut.rows=[];cut.goals=null;this.residentBytes-=bytes})
+    const owned=ownPayload(cut,lease,bytes,()=>{
+      if(cut.sourceDescriptor){cut.sourceDescriptor=null;cut.sourceIdentity=null}
+      if(close)close();cut.rows=[];cut.goals=null;this.residentBytes-=bytes
+    })
     job.used=Math.max(0,job.used-bytes);job.outputs.add(owned)
     return owned
   }
@@ -615,7 +658,7 @@ class WorldDisplayPlan {
     })
   }
   read(draws) {
-    const r=this.renderer,record=this.request(draws),sources=displaySources(draws),rows=[],chosen=new Map()
+    const r=this.renderer,record=this.request(draws),sources=displaySources(draws,record,this.entries),rows=[],chosen=new Map()
     const quality=r.current&&r.current.imageryPlan&&r.current.imageryPlan.quality
     const pending=r.plannedCameraVersion!==r.cameraVersion||!quality||quality.planningComplete!==true
     let checkedSources
@@ -669,7 +712,7 @@ class WorldDisplayPlan {
               // Read only collect()'s accepted source description, and require
               // exactly the same immutable scope before borrowing its ceiling.
               if(record&&record.draws&&record.draws!==draws) {
-                if(!checkedSources)checkedSources=displaySources(record.draws)
+                if(!checkedSources)checkedSources=displaySources(record.draws,record,this.entries)
                 const goal=checkedSources.get(id)
                 ceiling=goal&&goal.keys.size===keys.size&&Array.from(keys).every(value=>goal.keys.has(value))?
                   goal.minimumLevel:-1

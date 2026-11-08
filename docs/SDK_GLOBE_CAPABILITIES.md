@@ -1292,3 +1292,108 @@ the C++ core, ABI and Worker protocol do not change. Gate cleanup closes all six
 owned collector groups and the browser/display runtime while preserving the
 existing manual service. Evidence and original failed checks remain under the
 declared evidence root.
+
+## Repeated immutable source identity on display
+
+Evidence root: `viewer_verify_output/globe_source_group_20261108/`, starting
+from `970c304`. Both versions use the native Window display clock. The preceding
+normal-interval prototypes under `globe_draw_plan_20261108/` retain correct
+fixed-input visibility/pixels and reduce sampled preview CPU work, but do not
+establish a consistent interaction/convergence benefit. They were archived and
+removed from the active source; no prototype was deployed. Their nine collector
+groups, queries, profiles and test runtimes have a control-plane cleanup receipt.
+
+A separate bounded GPU diagnostic in that reverse-navigation case observes only
+five Worker/two Direct new-camera render attempts blocked at a pending fence.
+Received-to-applied input means are 1.85/3.18ms. This does not justify relaxing
+the GPU queue/ownership constraints. The GPU query interval spans surface
+planning/command issue and may include issue gaps; it is not isolated GPU busy
+time or compositor presentation. That observation is not generalized to rapid
+zoom or other scenes.
+
+The change reduces transient source serialization in `WorldDisplayPlan.read()`.
+Each prepared cut can lend the canonical string already in its source set when
+an owned row proves the same complete descriptor. The cut stores two references
+inside its existing funded metadata header, with no new payload, retained index
+or ownership loan. Construction requires the first owned row to serialize to
+the sole canonical source key. This proof certifies source identity, never GPU
+readiness or permission to publish an image group. Every display read compares
+source tile level, matrix, row and column; geometry/position/UV IDs; index range, vertex count,
+flags and every origin component before borrowing that string. Missing,
+multi-source or changed proofs use the original key serializer and set
+membership. Within a read, repeated base-source cells also avoid constructing
+the same string again. Image goals and packet transfer offsets retain their
+separate roles, and the minimum requested image level still visits every row.
+
+The first within-read variant reduces 200 repeated-cell serializations to two
+in a fixture, but actual source-key sampling remains nearly unchanged because
+the real workload mostly pays once per mesh. It is retained as the first
+candidate, not treated as end-to-end acceptance. The prepared-cut regression
+then reproduces two serializations on that path and zero after preparation.
+It checks both candidate and submitted/coarse cuts, the unchanged 3072-byte
+quote for two fixture cuts, retention through retirement and reference clearing
+after the last display borrower. It also verifies each
+source component, coordinate-equal copies, zero/absent normalization, image-goal
+and transfer-offset independence, multi-source meshes and in-place replacement
+between reads. No extra buffer, topology progress, image request,
+precision/capacity change or cache/LRU shortcut is introduced. Pinned Node12
+renderer ownership/coverage and package-isolation checks pass. The Web
+application, frozen projection oracle, C++/Wasm and Worker protocol remain
+unchanged. End-to-end timing and fixed-input visual evidence retain separate
+acceptance scopes.
+
+Prepared-cut CPU/pipeline diagnostics then observe sampled world-read time per
+submitted frame changing from 4.465/4.349ms to 3.862/4.008ms for Worker/Direct.
+Sampled source serialization inside display changes from 0.448/0.496ms to
+0.063ms/not sampled; absence of a sample is not zero execution time. Total
+sampled surface-draw time changes from 10.367/9.865ms to 10.128/9.586ms.
+These main-thread observations isolate a smaller hot path, not compositor
+latency, a completed response target or common frozen resource state. The
+within-read-only candidate and its measurements remain in `candidate-v1/`,
+`profile-after/` and `navigation-after/`; the prepared candidate uses separate
+`profile-prepared/` and `navigation-prepared/` evidence.
+
+The fresh unprofiled comparison uses three cold runs per backend/version. Only
+the SDK host bundle and declared case snapshot/output paths differ; Worker,
+Wasm, data, route, precision, capacity, collector and runner remain equal.
+Values below are means of per-run summaries/percentiles, not pooled percentiles:
+
+| Observation | Worker before→after | Direct before→after |
+| --- | ---: | ---: |
+| Mean input-to-submit | 28.28→28.14ms | 30.21→29.34ms |
+| Mean per-run input-to-submit P95 | 48.97→48.60ms | 57.20→47.00ms |
+| Mean render | 10.732→10.445ms | 9.945→9.495ms |
+| Initial preparation | 20.436→18.404s | 21.963→25.081s |
+| Final convergence | 7.713→8.149s | 8.514→8.562s |
+
+All twelve collections meet their original precision/capacity/deadlines and
+close their runtimes. All initial memberships match across runs, and all
+returned memberships match across runs. The initial/returned progressive sets
+still differ (1361→1371 terrain and 428→432 imagery), so independent strict
+acceptance fails all twelve only for `Roundtrip changed converged sets`. Those
+failures remain visible. The source metadata and complete rendering state are
+not frozen by this ordinary collection.
+
+This change reduces display CPU work without an extra payload/index grant.
+Worker response changes are small; Direct's observed P95 improves, while its
+preparation mean worsens by about three seconds. The data does not establish a
+consistent loading benefit or the 50ms visible-response target. Upload/display
+arbitration, input delivery, progressive metadata convergence and continuous
+presentation remain open work.
+
+Four fresh fixed-LOD-metadata replay runs (two per backend) independently pass
+source, Native-target and endpoint-pixel checks for the prepared candidate.
+Every endpoint returns the same 1371-surface Native visible target and decoded
+RGBA SHA-256 `1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+The replay's consumed, accepted and presented input digests agree, and all four
+runtimes close with zero managed bytes. This private full-metadata build remains
+counterfactual correctness evidence, excluded from product timing and deployment;
+it does not establish continuous presentation or explain earlier pixel variation.
+
+Fresh `verify_baseline.sh` and `verify_sdk_release.sh` pass with zero compiler
+warnings, 402 Web checks and nine captures. The tested implementation and
+regression files remain unchanged through both gates. Production Wasm remains
+500653 bytes with SHA-256 `5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`.
+Gate cleanup verifies that all seven collector groups (28 runs), browsers,
+profiles, temporary servers, display and containers have stopped, while the
+existing manual18766 service and its six declared assets remain unchanged.
