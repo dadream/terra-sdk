@@ -263,6 +263,43 @@ def validate_network_navigation(network, execution, faults):
         raise SystemExit("SDK destruction did not cancel the live source-change probe")
 
 
+def validate_texture_footprint(evidence):
+    fixture = json.loads((Path(__file__).resolve().parents[1] /
+                          "testdata/benchmarks/texture-footprint-v1.json").read_text())
+    if (not isinstance(evidence, dict) or evidence.get("schema") != "terra.texture-footprint-evidence.v1" or
+            evidence.get("configuration") != fixture or evidence.get("passed") is not True or
+            type(evidence.get("samples")) is not int or evidence["samples"] < 2 or
+            not isinstance(evidence.get("renderer"), str) or not evidence["renderer"] or
+            not isinstance(evidence.get("contextAttributes"), dict) or
+            evidence["contextAttributes"].get("antialias") is not True):
+        raise SystemExit("Analytic texture footprint evidence is missing or differs from the fixture")
+    cases = evidence.get("cases")
+    expected = [(profile, rho, config) for profile in fixture["profiles"]
+                for rho in profile["rho"] for config in fixture["configurations"]]
+    if not isinstance(cases, list) or len(cases) != len(expected):
+        raise SystemExit("Analytic texture footprint cases are incomplete")
+    for row, (profile, rho, config) in zip(cases, expected):
+        mip = lambda scale: max(0, min(len(fixture["mipColors"])-1,
+                                      math.floor(math.log2(rho * config["cellScale"] * scale) +
+                                                 (.5 if profile["filter"] == "nearest" else 0))))
+        if (not isinstance(row, dict) or type(row.get("rho")) not in (int, float) or row["rho"] != rho or
+                row.get("profile") != profile["name"] or row.get("filter") != profile["filter"] or
+                row.get("configuration") != config["name"] or
+                any(type(row.get(key)) is not int or row[key] != value for key, value in
+                    (("newMip", mip(config["newScale"])), ("oldMip", mip(config["oldScale"])))) or
+                type(row.get("coloredPixels")) is not int or not 20 < row["coloredPixels"] <= math.prod(fixture["viewport"]) or
+                any(type(row.get(key)) is not int or row[key] != 0 for key in
+                    ("differentPixels", "differentChannels", "maximumChannelDelta", "referenceColorErrors")) or
+                not isinstance(row.get("referenceSha256"), str) or not re.fullmatch("[0-9a-f]{64}", row["referenceSha256"]) or
+                row.get("actualSha256") != row["referenceSha256"]):
+            raise SystemExit("Terrain texture footprint differs from its independent analytic sampler")
+    cleanup = evidence.get("cleanup")
+    if (not isinstance(cleanup, dict) or cleanup.get("contextReleased") is not True or
+            any(type(cleanup.get(key)) is not int or cleanup[key] != count for key, count in
+                (("buffersDeleted", 2), ("texturesDeleted", 2), ("programsDeleted", 5)))):
+        raise SystemExit("Texture footprint fixture retained owned GL resources or context")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Validate and materialize Terra Web SDK browser evidence"
@@ -288,6 +325,7 @@ def main():
         raise SystemExit("Web SDK report contains a failed or empty check set")
 
     validate_memory_replay(report.get("memoryReplay", {}))
+    validate_texture_footprint(report.get("textureFootprint"))
 
     navigation = report.get("navigationScenarios", [])
     if [item.get("scenario") for item in navigation] != ["flight", "oblique", "roam", "oblique-reverse"]:

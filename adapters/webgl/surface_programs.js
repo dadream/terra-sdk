@@ -23,6 +23,7 @@ const UV_UNIFORMS = 'uniform vec2 u_cell_uv_scale,u_cell_uv_offset,u_uv_scale,u_
 // uses geometric clipping; fragment highp alone does not provide this guarantee.
 const UV_VARYINGS = `#ifdef SOURCE_UV
 centroid varying highp vec2 v_source,v_cell;
+varying highp vec2 v_footprint;
 #else
 varying mediump vec2 v_cell;
 varying mediump vec2 v_uv;
@@ -45,6 +46,7 @@ ${DEPTH_VERTEX}
 v_cell=a_uv*u_cell_uv_scale+u_cell_uv_offset;
 #ifdef SOURCE_UV
 v_source=a_uv;
+v_footprint=a_uv;
 #else
 v_uv=v_cell*u_uv_scale+u_uv_offset;
 v_old=v_cell*u_old_uv_scale+u_old_uv_offset;
@@ -85,12 +87,21 @@ vec2 hi=(1.0-u_cell_uv_offset)/u_cell_uv_scale;
 vec2 cell=u_clip_cell?v_source*u_cell_uv_scale+u_cell_uv_offset:v_cell;
 vec2 v_uv=cell*u_uv_scale+u_uv_offset;
 vec2 v_old=cell*u_old_uv_scale+u_old_uv_offset;
+// Centroid coordinates stay inside a covered primitive. Their discontinuous
+// sample positions must not determine the texture footprint at an MSAA edge.
+vec2 footprint_dx=dFdx(v_footprint)*u_cell_uv_scale;
+vec2 footprint_dy=dFdy(v_footprint)*u_cell_uv_scale;
+vec4 color=textureGrad(u_texture,v_uv,
+footprint_dx*u_uv_scale,footprint_dy*u_uv_scale);
+if (u_texture_mix<1.0) color=mix(
+textureGrad(u_old_texture,v_old,
+footprint_dx*u_old_uv_scale,footprint_dy*u_old_uv_scale),color,u_texture_mix);
 #else
 vec2 cell=v_cell;
-#endif
 vec4 color=texture2D(u_texture,v_uv);
 if (u_texture_mix<1.0) color=mix(
 texture2D(u_old_texture,v_old),color,u_texture_mix);
+#endif
 #ifdef SOURCE_UV
 if (u_clip_cell&&((lo.x>0.0&&v_source.x<lo.x)||
 (lo.y>0.0&&v_source.y<lo.y)||

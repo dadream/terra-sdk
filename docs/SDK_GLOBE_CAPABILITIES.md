@@ -3095,3 +3095,94 @@ commit/update, six served assets and bounded deployed UI/flight evidence belong
 to `delivery-receipt.json`. This progress milestone closes ordinary streaming
 set drift while strict pixel, continuous imagery, all-event visible50ms and
 remaining SDK architecture goals stay open.
+
+### Terrain texture footprints at MSAA edges, 2026-11-09
+
+The SDK's source-UV shader used centroid-interpolated coordinates for implicit
+texture derivatives. Centroid sampling keeps coordinates within a covered
+primitive, but its less regular sample positions can degrade derivatives. See
+[GLSL ES3.00 section4.3.9](https://registry.khronos.org/OpenGL/specs/es/3.0/GLSL_ES_Specification_3.00.pdf#page=57).
+This is a texture filtering problem independently of the unresolved historical
+single-pixel cause; a new passing group cannot replace that failed sample.
+
+An affine-UV fixture supplies a known texture footprint over64 thin, rotated
+triangles. Mip levels have distinct constant colors. The independent reference
+fragment shader uses analytic constant gradients, rather than the production
+shader's derivative calculation. Thirteen slopes and six target/previous/fade,
+cell transform, source clipping and ancestor transform configurations yield78
+full-frame comparisons. Both samplers and their different UV scales matter.
+The release fixture also includes42 comparisons with production trilinear
+filtering. Their quarter-turn right triangles and binary-representable slopes
+provide exact affine gradients, avoiding an ambiguous floating-point oracle at
+fractional mip blends. Both profiles remain full RGBA/digest comparisons.
+All RGBA bytes and SHA256 must agree, with no image tolerance. A separate color
+classification check identifies the analytic reference's mip/coverage; it does
+not relax production-versus-reference equality. The declared fixture is
+[texture-footprint-v1.json](../testdata/benchmarks/texture-footprint-v1.json).
+
+The SDK retains centroid source/cell coordinates and clipping. A separate highp
+perspective interpolant carries unscaled UVs for derivatives. `textureGrad`
+receives those gradients transformed by the cell scale and each sampler's own
+scale. Filtering settings, terrain/image precision, source requests, deadlines,
+capacity, height/depth behavior and application policy are unchanged. The added
+interpolant consumes shader interpolation capacity; cost is measured on the
+normal product route. WebGL1 and the existing capability fallback continue to
+use their non-centroid geometric path. This is an SDK adapter repair, with no
+Web app workaround or API/ABI/protocol change.
+
+The reviewed hardware120-case contract passes exactly on the new actual SDK
+shader. Loading the archived old SDK into the same assertion/fixture code fails
+all120 cases, with53296 accumulated differing pixels across cases:24240 from
+the78 nearest-mip cases and29056 from42 production trilinear cases. The archived
+bundle independently rebuilds from the `1bdca5e` surface shader and current
+dependencies. Both runs close their browser/profile/server. This is a regression
+counterproof for mip footprint accuracy, not proof of the old isolated pixel's
+cause. The final focused contract also observes actual owned context loss after
+deleting its GL objects. Test and independent evidence validation are integrated
+into the Web SDK release gate; missing cases, different controls, nonzero pixel
+differences, different digests and incomplete cleanup are rejected.
+
+Separately, browser collection now registers attempts before waiting or parsing
+the DOM. Missing evidence, runner failure, timeout and interruption retain the
+owned PID, exit status and closure result. Unavailable SDK teardown stays unknown.
+Six process-lifecycle contracts and a real startup-failure injection cover that
+boundary; restoring the old collector loses the failed attempt. This prevents
+an incomplete GPU diagnosis from disappearing from collection evidence.
+
+Current experiments and subsequent route, timing, full-gate and local delivery
+receipts belong to `viewer_verify_output/globe_gpu_invariance_20261109/`.
+The normal production reverse route passes both backends in six candidate runs,
+six archived-baseline runs and two bracket runs; the ordinary oblique and zoom
+routes also pass both backends. All28 endpoints across the14 product runs keep
+the same four terrain/imagery memberships. These are functional passes.
+Shader-only timing comparison has a modest cost: mean input-to-submit is
+27.277→28.698ms for Worker and28.446→28.687ms for Direct; preparation and return
+also show regressions. These are means of per-run summaries, with limited
+samples and execution-order/workstation effects, not physical display latency
+or a proven causal magnitude. Strict fixed-input image acceptance still fails
+three of four runs at(344,441), one pixel/three channels with maximum delta10.
+Rebuilt, byte-identical GPU buffers also reproduce image changes. Original
+failure evidence is retained; the centroid footprint fix does not close it.
+A private placebo/zero-input experiment also still reproduces the rebuilt-buffer
+variation when the unused height-origin uniform is zeroed in texture mode.
+It does not justify a speculative production height/uniform change.
+Original strict pixel failure, continuous varied imagery, visible50ms response
+and remaining SDK coordination/lifetime extraction remain separate open targets.
+
+Milestone engineering verification passed: a fresh complete
+`bash scripts/verify_baseline.sh`, followed by
+`SDK_RELEASE_SKIP_BUILD=1 bash scripts/verify_sdk_release.sh`. The CMake core16,
+SDK Native40 and real Web403 checks pass, with9 captures and all120 analytic
+footprint cases. Baseline/release/driver logs have zero `warning:` matches.
+Production Wasm remains511286 bytes, SHA256
+`c2a3dfefddabb682e071bbb58c95fcb9063152e72fb7ca807b8250ab5c1aa774`.
+The public browser/Worker/Wasm bytes match the measured candidate; the Web
+harness's extra exports and minified package Worker are recorded separately.
+All test processes/profiles/containers are closed, and the original manual
+service instance was preserved through the full gates. Failed or omitted SDK
+cleanup evidence stays unknown. See `gate-acceptance.json`, `gated-bundles.json`
+and `cleanup-after-gates.json`. Only these result paragraphs were appended after
+the source/test freeze. Final commits, local service update, six served assets
+and bounded UI/flight checks belong to `delivery-receipt.json`. This delivers
+the independently proven mip repair; it does not accept strict pixel stability,
+continuous imagery or visible50ms response, and the overall goal remains active.

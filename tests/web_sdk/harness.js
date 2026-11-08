@@ -35,6 +35,7 @@
   let viewer = null
   let runtime = null
   let terrainFrozen = false
+  let textureFootprint = null
   let simulatedRetryScheduled = false
   let simulatedRetryRecovered = false
 
@@ -1220,6 +1221,7 @@
           '/terra/v1/datasets/globe/root/0/134217728/134217728') || 0
       },
       checks,
+      textureFootprint,
       navigationScenarios,
       captures: captures.map((item) => ({
         name: item.name,
@@ -1352,6 +1354,10 @@
     check('canvas_reuse_vertex_inputs', canvasReuse.length === 2, JSON.stringify(canvasReuse))
     const sourceUv = await window.verifySourceUvPartitions(sdk)
     check('source_uv_partitions', true, JSON.stringify(sourceUv))
+    const footprintCase=await fetch('fixtures/texture-footprint.json')
+    if(!footprintCase.ok)throw Error('Texture footprint fixture unavailable')
+    textureFootprint=await window.verifyTextureFootprint(sdk,await footprintCase.json())
+    check('texture_footprint_analytic',textureFootprint.passed,JSON.stringify(textureFootprint))
     const gpuProgress = await window.verifyGpuProgress(sdk)
     check('gpu_progress_during_fade', gpuProgress.maximumFences <= 2, JSON.stringify(gpuProgress))
     const backgroundProgress = await window.verifyBackgroundProgress(sdk)

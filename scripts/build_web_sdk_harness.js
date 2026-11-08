@@ -65,6 +65,8 @@ const copies = [
   ['tests/web_sdk/encoded_residency.js', 'encoded_residency.js'],
   ['tests/web_sdk/surface_publication.js', 'surface_publication.js'],
   ['tests/web_sdk/source_uv_partitions.js', 'source_uv_partitions.js'],
+  ['tests/web_sdk/texture_footprint.js', 'texture_footprint.js'],
+  ['testdata/benchmarks/texture-footprint-v1.json', 'fixtures/texture-footprint.json'],
   ['tests/web_sdk/readback.js', 'readback.js'],
   ['tests/web_sdk/native_residency.js', 'native_residency.js'],
   ['tests/benchmarks/navigation/scenarios.js', 'navigation_scenarios.js'],

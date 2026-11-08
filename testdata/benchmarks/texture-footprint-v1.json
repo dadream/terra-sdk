@@ -1,0 +1,183 @@
+{
+  "schema": "terra.texture-footprint-case.v1",
+  "viewport": [
+    128,
+    128
+  ],
+  "textureSize": 256,
+  "mipColors": [
+    [
+      240,
+      16,
+      16
+    ],
+    [
+      16,
+      240,
+      16
+    ],
+    [
+      16,
+      16,
+      240
+    ],
+    [
+      240,
+      240,
+      16
+    ],
+    [
+      240,
+      16,
+      240
+    ],
+    [
+      16,
+      240,
+      240
+    ],
+    [
+      240,
+      240,
+      240
+    ],
+    [
+      160,
+      80,
+      16
+    ],
+    [
+      80,
+      16,
+      160
+    ]
+  ],
+  "configurations": [
+    {
+      "name": "target",
+      "cellScale": 1,
+      "cellOffset": 0,
+      "newScale": 1,
+      "oldScale": 0.5,
+      "mix": 1,
+      "clip": false
+    },
+    {
+      "name": "previous",
+      "cellScale": 1,
+      "cellOffset": 0,
+      "newScale": 1,
+      "oldScale": 0.5,
+      "mix": 0,
+      "clip": false
+    },
+    {
+      "name": "fade",
+      "cellScale": 1,
+      "cellOffset": 0,
+      "newScale": 1,
+      "oldScale": 0.5,
+      "mix": 0.37,
+      "clip": false
+    },
+    {
+      "name": "cell-transform",
+      "cellScale": 2,
+      "cellOffset": 0.25,
+      "newScale": 0.75,
+      "oldScale": 0.5,
+      "mix": 0.37,
+      "clip": false
+    },
+    {
+      "name": "source-cell-clip",
+      "cellScale": 4,
+      "cellOffset": -1.5,
+      "newScale": 0.5,
+      "oldScale": 1,
+      "mix": 0.37,
+      "clip": true
+    },
+    {
+      "name": "ancestor-transform",
+      "cellScale": 0.5,
+      "cellOffset": 0.25,
+      "newScale": 2,
+      "oldScale": 1,
+      "mix": 0.37,
+      "clip": false
+    }
+  ],
+  "profiles": [
+    {
+      "name": "centroid-nearest",
+      "filter": "nearest",
+      "rho": [
+        1.9,
+        2.1,
+        2.4,
+        2.6,
+        2.75,
+        2.9,
+        3.1,
+        3.5,
+        5.2,
+        5.5,
+        5.8,
+        7.2,
+        7.8
+      ],
+      "geometry": {
+        "gridStart": 8,
+        "gridStep": 16,
+        "triangle": [
+          [
+            -5,
+            -0.6
+          ],
+          [
+            5,
+            0.6
+          ],
+          [
+            -2,
+            1.9
+          ]
+        ],
+        "rotation": "arbitrary"
+      }
+    },
+    {
+      "name": "production-trilinear",
+      "filter": "trilinear",
+      "rho": [
+        1.5,
+        2,
+        3,
+        4,
+        6,
+        8,
+        12
+      ],
+      "geometry": {
+        "gridStart": 8,
+        "gridStep": 16,
+        "triangle": [
+          [
+            -4,
+            -0.5
+          ],
+          [
+            4,
+            -0.5
+          ],
+          [
+            -4,
+            1.5
+          ]
+        ],
+        "rotation": "quarter-turn"
+      }
+    }
+  ]
+}
