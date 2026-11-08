@@ -104,6 +104,13 @@ and source/context generation rules own the physical lifetimes. These logical
 indices follow the existing ordinary-JS metadata policy; binary payload and
 workspace credits remain in the shared resource ledger.
 
+World-display reads revalidate source membership, current GPU partitions and
+camera/bridge/pressure policy before choosing a prepared cut. Separate loop
+helpers avoid per-mesh predicate closures and key-array copies; they cache no
+readiness, visibility or precision answer. Live visibility still uses the
+current camera's ordinary or owned packed measurement regions. Submitted
+fallbacks keep their existing ownership and temporary source-UV clip rules.
+
 ## Image coverage and request ownership
 
 A cold image branch can use sparse intermediate coverage, currently every three

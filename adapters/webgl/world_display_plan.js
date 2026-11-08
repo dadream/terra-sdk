@@ -116,8 +116,34 @@ function visible(r,draw) {
   if(!m.regions)return true
   const s=draw.imageryCellScale||1,x=draw.imageryCellOffsetX||0,y=draw.imageryCellOffsetY||0
   const loU=-x/s,loV=-y/s,hiU=(1-x)/s,hiV=(1-y)/s
-  return m.regions instanceof MeasurementRows?m.regions.intersects(loU,loV,hiU,hiV):
-    m.regions.some(({uv:b})=>b.maximumU>loU&&b.minimumU<hiU&&b.maximumV>loV&&b.minimumV<hiV)
+  if(m.regions instanceof MeasurementRows)return m.regions.intersects(loU,loV,hiU,hiV)
+  for(let i=0;i<m.regions.length;++i)if(i in m.regions) {
+    const b=m.regions[i].uv
+    if(b.maximumU>loU&&b.minimumU<hiU&&b.maximumV>loV&&b.minimumV<hiV)return true
+  }
+  return false
+}
+
+function sameSourceKeys(sources,keys) {
+  if(sources.size!==keys.size)return false
+  for(const value of keys)if(!sources.has(value))return false
+  return true
+}
+function matchesSources(cut,keys) {return Boolean(cut)&&sameSourceKeys(cut.sources,keys)}
+function acceptableCut(r,geometry,cut,keys,bridges) {
+  if(!matchesSources(cut,keys))return false
+  // Read live partition/publication policy on every display query. Keeping
+  // these walks outside read()'s mesh loop avoids per-mesh closures and key
+  // arrays without caching a physical readiness or camera-dependent answer.
+  for(let i=0;i<cut.rows.length;++i)if(i in cut.rows&&!partReady(geometry,cut.rows[i]))return false
+  if(cut.pressure&&cut.camera===r.cameraVersion)return true
+  for(let i=0;i<cut.coarsening.length;++i)if(i in cut.coarsening) {
+    const draw=cut.coarsening[i]
+    if(cut.camera===r.cameraVersion&&draw.imageryHandover&&bridges.has(key(draw.imageryTarget||draw.texture)))continue
+    if(visible(r,draw)&&r.measureTextureDraw(draw,(draw.imageryTarget||draw.texture).level)>
+        (r.options.imageryPixelError||1.25))return false
+  }
+  return true
 }
 
 // World cuts survive camera frames. CPU topology and UV demand advance only on
@@ -667,17 +693,12 @@ class WorldDisplayPlan {
       const geometry=r.geometry.get(id)
       if(!geometry)continue
       const entry=this.entries.get(id),current=entry&&entry.current
-      const matches=cut=>cut&&cut.sources.size===keys.size&&Array.from(keys).every(value=>cut.sources.has(value))
-      const acceptable=next=>matches(next)&&next.rows.every(d=>partReady(geometry,d))&&
-        ((next.pressure&&next.camera===r.cameraVersion)||!next.coarsening.some(d=>
-          !(next.camera===r.cameraVersion&&d.imageryHandover&&bridges.has(key(d.imageryTarget||d.texture)))&&visible(r,d)&&
-          r.measureTextureDraw(d,(d.imageryTarget||d.texture).level)>(r.options.imageryPixelError||1.25)))
       let next=record&&record.cuts.get(id)
-      if(!acceptable(next)) {
+      if(!acceptableCut(r,geometry,next,keys,bridges)) {
         next=record&&record.coarseCuts&&record.coarseCuts.get(id)
-        if(!acceptable(next))next=null
+        if(!acceptableCut(r,geometry,next,keys,bridges))next=null
       }
-      if(!next&&matches(current))next=current
+      if(!next&&matchesSources(current,keys))next=current
       let missing=false
       if(next) {
         chosen.set(id,next)
@@ -714,7 +735,7 @@ class WorldDisplayPlan {
               if(record&&record.draws&&record.draws!==draws) {
                 if(!checkedSources)checkedSources=displaySources(record.draws,record,this.entries)
                 const goal=checkedSources.get(id)
-                ceiling=goal&&goal.keys.size===keys.size&&Array.from(keys).every(value=>goal.keys.has(value))?
+                ceiling=goal&&sameSourceKeys(goal.keys,keys)?
                   goal.minimumLevel:-1
               }
               recover=target<ceiling

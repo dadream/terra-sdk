@@ -2849,3 +2849,134 @@ closed and the original manual service unchanged. Commit, local18766 update,
 asset identity and bounded post-deployment UI/flight checks are recorded in
 `delivery-receipt.json`. Engineering delivery does not close the mixed Direct
 response result, strict ordinary-stream failure or the other open capabilities.
+
+
+## World-display read allocation and live eligibility
+
+Evidence root: `viewer_verify_output/globe_world_read_20261108/`. Baseline is
+`31ff03f`; the manual18766 service remains PID886650/invocation
+108e371879254e5eb504b9dd6c767569 during implementation. Previous-turn allocation
+stacks put372379372 estimated inclusive bytes below `WorldDisplayPlan.read`.
+This motivates investigation, not attributing every overlapping GC to this stage.
+
+That old diagnostic has119344712 estimated method-self bytes and21594064 below
+`visible` itself. A fresh baseline has92373832/754352 instead, with different
+progress and JIT/GC state. These observations are kept distinct; no invariant
+per-call allocation or universal speedup is inferred from one profile.
+
+The SDK now tests prepared cuts with standalone source-membership/eligibility
+loops. It removes per-mesh `matches`/`acceptable` closures, key-array copies and
+ordinary-region predicate closures. Every display read still checks the input
+source descriptor, live geometry partitions, current camera, pressure, bridge,
+visibility and error threshold. Candidate/coarse/submitted precedence, source-UV
+fallback and publication ownership are unchanged. No new cache, retained row,
+Native view, timer, owner, resource envelope or application workaround is added.
+The packed owned-measurement intersection path remains direct; ordinary regions
+keep strict UV overlap and skip sparse array holes.
+
+The new funded-cut regression varies error across the exact1.25 threshold,
+partition retirement/rearrival, camera versions, live bridges and pressure,
+visibility, submitted fallback and safe temporary clipping between successive
+reads. It requires independent results, unchanged owned descriptors, no
+production on the display clock and zero final managed bytes. It also checks
+conservative unknown visibility, empty/packed/sparse regions and boundary-only
+contact. Existing source-group tests still revalidate all source components on
+every read, including in-place mutations and mixed-source meshes; existing real
+renderer tests preserve live publication flags and restored UV partitions.
+Host renderer contracts pass with the new test included.
+
+One fresh transient-inclusive16KiB/48-frame sampling profile per version, over
+the original8s trusted reverse motion plus200ms tail, gives:
+
+| Diagnostic observation | Fresh baseline | Loop candidate |
+| --- | ---: | ---: |
+| Estimated whole-profile bytes | 2285707028 | 2193286144 |
+| Estimated read self bytes | 92373832 | 70325048 |
+| Estimated inclusive read bytes | 374087020 | 298657056 |
+| Estimated visible self bytes | 754352 | 917912 |
+| Major GC count / total | 5 /100.477ms | 4 /98.974ms |
+| Longest Major GC | 37.629ms | 47.300ms |
+| Minor GC count / total | 100 /158.663ms | 93 /161.501ms |
+| Longest Minor GC | 3.151ms | 7.219ms |
+
+Read-self estimates drop about24%, inclusive read estimates about20%, and the
+whole profile about4%. The new helpers have their own sampled costs; nested
+inclusive values must not be added. Visible-self, maximum Major/Minor GC and
+Minor-GC total regress. Cumulative motion-snapshot render counts are179→177,
+applied-input counts181→180; these include preparation and cannot normalize
+profile-only calls. Both traces finish without loss and both SDK runtimes close
+with zero managed bytes, browser/profile/server stopped. Sampling overhead and
+progress differences exclude these runs from product timing, RSS/heap ceilings,
+exclusive CPU or all-event/physical-presentation acceptance. Continuous varied
+imagery, ordinary streaming identity, historical exact-pixel cause, remaining
+Native lifetimes, portable coordinator extraction and visible50ms remain open.
+
+Twelve unobserved runs use three samples/backend/version in old/new/new/old/old/new
+group order. Independent checks verify equal scene/data/Worker/Wasm, native Window
+clock, precision, capacities and original phase deadlines; only SDK and case
+snapshot references differ. These are means of per-run summaries/percentiles,
+not pooled percentiles or compositor response:
+
+| Observation | Worker baseline → candidate | Direct baseline → candidate |
+| --- | ---: | ---: |
+| Input apply mean | 16.946→16.480ms | 17.687→15.790ms |
+| Input submit mean | 28.738→28.314ms | 28.333→26.000ms |
+| Input submit P95 | 49.733→50.000ms | 51.200→47.000ms |
+| Resource callback mean | 1.818→1.961ms | 2.032→1.934ms |
+| Resource callback P95 | 4.667→5.033ms | 5.267→5.100ms |
+| Display callback wait mean | 4.249→8.299ms | 4.909→5.201ms |
+| Render mean | 11.118→10.992ms | 9.847→9.648ms |
+| Initial preparation | 19.574→18.324s | 20.987→21.393s |
+| Return settlement | 8.040→6.894s | 8.847→8.089s |
+
+Both apply/submit/render means and return settlement improve in this batch.
+Worker submit/render P95 and Direct initial preparation regress, so this is not
+a uniform latency or all-event visible50ms acceptance. The preceding Direct
+regression remains part of the history; these three samples do not establish
+a universal or statistically isolated causal effect. All12 meet original phase
+deadlines and close with zero managed bytes. All12 strict ordinary-stream checks
+still fail only `Roundtrip changed converged sets`; all endpoint memberships match
+across all12 within each phase, while initial1361 and returned1371 remain distinct.
+No failed equality requirement or progressive-input distinction is waived.
+
+
+A seeded2048-case old/new comparison requires exact complete emitted row
+objects, target/coarse/submitted cut choices, coverage-pending flags and fallback
+counts. It varies partition residency, camera/plan alignment, pressure, current
+bridges, coarsening density, visibility regions, source mismatch, optional UV
+indices, original-UV clipping, resident refinement and changed goal aliases.
+All2048 match exactly (`world-read-differential.json`); this is an isolated policy
+comparison, not a Native/GPU performance or continuous-image oracle.
+
+All four private fixed-LOD-input Worker/Direct replays pass original precision,
+phase deadlines, independent1371-fragment visible targets and full decoded RGBA
+endpoint equality, each matching reference
+`1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+Historical rare single-pixel causes remain unresolved. Final pinned Node12.22.9
+facade/renderer/runtime, real Wasm Direct/Worker ordered2MiB handoff, unified
+imagery20-case and standalone dependency checks pass. These cases preserve
+physical readiness and teardown independently of display observation.
+
+
+Original oblique-flight and rapid-zoom routes pass both backends. The zoom near
+endpoint retains its original permitted `source-limited` classification. Before
+consolidated gates, all11 collection groups/22 browser runs and33 known collector
+processes are closed, with zero managed teardown in every run and no remaining
+owned profile, automation process or test container. The control-plane audit
+confirms the original manual18766 PID886650/invocation unchanged, with no endpoint
+requests used for final monitoring.
+
+
+The fresh full baseline and SDK release gates pass, including38 SDK Native
+tests,402 Web checks and9 captures. All three baseline/release/driver logs have
+zero `warning:` matches. The five frozen source/test/document inputs match at
+gate completion; only this result footer is added afterwards. Public browser
+bundle1375799 bytes has SHA256
+`f9342624d59247335e27cac9e7d63f716e1aa565271877c1eae630d06955f86c`,
+matching the measured candidate byte-for-byte. Worker500617 bytes and production
+Wasm500653 bytes keep their prior hashes. The post-gate control-plane audit
+confirms no owned collector/profile/container remains and manual18766 is still
+the original instance. Commit, local update, deployed assets and bounded
+post-deployment UI/flight verification are recorded in `delivery-receipt.json`.
+Engineering delivery does not waive GC/tail regressions or complete the open
+visible-response, imagery, streaming, Native-lifetime and architecture targets.
