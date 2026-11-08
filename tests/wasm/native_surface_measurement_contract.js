@@ -199,6 +199,7 @@ module.exports=async function verifyNativeSurfaceMeasurements(module) {
   console.log('Wasm native measurement production: canonical loans, direct planning, packed transfer, visible oblique parity and remote stage receipts passed',JSON.stringify({cases,visibleOblique,projectiveCases}))
   console.log('Native selective refinement: complete scalar/projective/bounds merging, exact identity, no-copy projective reuse and loans passed',JSON.stringify(refinement))
   await require('./native_planar_preparation_contract')(module)
+  await require('./native_projection_handoff_contract')(module)
   await require('./native_request_lifetime_contract')(module)
   return {cases,visibleOblique,projectiveCases,records,refinement}
 }

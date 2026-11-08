@@ -151,6 +151,9 @@ class ImageryPreparation {
     if(!work&&cached&&cached.before===before&&cached.revision===message.viewRevision&&cached.source.has(result))
       return {done:true,value:cached.value}
     if(!work) {
+      // Only an existing checkpoint owns an older captured view. Replacing
+      // its basis/candidate must validate the incoming view before borrowing.
+      this.checkView(message)
       // Freeze only source and projection. Grants and capacity remain on each
       // incoming request. The same loan transfers to a newly created epoch.
       const release=this.holdSurface(result)
@@ -213,7 +216,7 @@ class ImageryPreparation {
       }
       common.invariant(result && result.frame.sequence === message.sequence,
         `Stale imagery frame (requested ${message.sequence}, available ${result && result.frame.sequence || 0})`)
-      if (!this.imageryJob) this.checkView(message)
+      if (!this.imageryJob && !this.projectionWork) this.checkView(message)
       if (this.latestView && this.latestView.snapshot) message = Object.assign({}, message,
         this.latestView, {type: 'imagery', viewRevision: this.latestView.revision})
       if (this.imageryJob && ((this.imageryJob.planId || 0) !== (message.planId || 0) ||
@@ -254,15 +257,24 @@ class ImageryPreparation {
           preparationWork:{...this.workStats,stages:{...this.workStats.stages}},
           progress:{stage:'projection',slices:work.slices}}
       }
+      let projectedChange=projection.value
       if(projection.work) {
-        // A completed owned checkpoint may be older than the latest pointer.
-        // Keep its actual camera/source revision, never label it as that pointer.
+        // The hint owns its captured projection until completion. Native
+        // fitting has not started: bind the next epoch to the current view
+        // when available, while transferring the same immutable source loan.
+        const captured=projection.work.view,latest=this.latestView
+        const current=latest&&latest.snapshot&&latest.camera&&latest.viewport&&
+          latest.revision>captured.viewRevision
+        const view=current?{camera:latest.camera,viewport:latest.viewport,
+          snapshot:latest.snapshot,viewRevision:latest.revision}:captured
         sourceRelease=projection.work.release
         result=projection.work.result
-        message=Object.assign({},message,projection.work.view)
+        message=Object.assign({},message,view)
+        // A hint for another projection cannot classify this view. Existing
+        // scale/orientation/settlement policy remains the conservative fallback.
+        if(current)projectedChange=null
         projection.work.result=projection.work.view=projection.work.release=null
       }
-      const projectedChange=projection.value
       const range = Math.max(0.1, Number(message.camera.distance) || 0)
       const scale = range * Math.tan((message.viewport.fovRadians || Math.PI / 3) / 2) /
         Math.max(1, message.viewport.height)

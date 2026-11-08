@@ -1891,3 +1891,212 @@ Local delivery is recorded separately after commit and bounded deployed UI
 checks. These engineering gates do not accept ordinary streaming return
 equality, continuous varied-image quality, visible50ms response, the remaining
 Native repeat lifetimes or the historical preparation/pixel failures.
+
+## Projection stream ownership and view eligibility
+
+Evidence root: `viewer_verify_output/globe_worker_wait_20261108/`, starting from
+the delivered `0a34d1b`. The first fixed-size Worker observer finds projection
+pauses much longer than calculation or MessageChannel waits. A deterministic
+counterexample then exposes a specific eligibility error: after a view
+notification, the original streamed request still owns a suspended projection,
+but `prepareImagery` rejects its older request revision because no Native epoch
+exists yet. The cursor and source loan survive, with no Native progress until
+another RPC arrives. A separate browser diagnostic observes15 such rejections.
+
+An existing projection checkpoint now has the same captured-view permission
+as an existing Native epoch. A later view notification cannot strand the
+original stream before its next CPU slice. Replacing the projection basis or
+candidate still cancels that checkpoint and validates the incoming view before
+acquiring another source loan. A cold obsolete request is still rejected.
+Captured source/view revisions remain truthful; resumption does not relabel
+the old hint as the latest pointer or retain obsolete admission grants. Native
+fitting is a separate stage with its own actual projection, described below.
+The change is shared by Direct and Worker, with no Web application changes.
+Projection arithmetic,16-block chunks,256-step ceiling,4ms entry deadline,
+precision, capacities, ABI/update contracts and Worker protocol remain intact.
+
+The regression retains the original RPC through a view notification, source
+retirement and Wasm memory growth. The actual Worker pump retains the hint at
+view10 after observing view11, then starts Native fitting with the complete
+view11 matrix and revision. One source loan transfers across those stages and
+zero managed bytes remain. Cold stale work and an incompatible replacement
+without a current snapshot fail before acquiring source ownership. The regression fails
+on the archived implementation; the fixed Node12 suite and real Native source,
+handoff, projective/canonical, pressure, cancellation and teardown checks pass.
+The archived counterexample and failed regression are preserved separately.
+
+The test-only observer uses fixed scalar counters and weak checkpoint/job
+identities. It records suspended spans, host-task waits, interleaved work and
+reply classes without raw per-tile/event arrays, extra requests or production
+logging. These observations overlap and must not be added as exclusive CPU
+stages. The first observer injection fails because a missing statement
+separator makes its installer a function call on the preceding expression;
+its failed run, zero managed bytes and closed browser/server/profile are kept.
+Subsequent preparation validates installation in a VM before opening a browser.
+
+An identical42-counter diagnostic pair observes14 stale-request rejections
+before and0 after the fix. Its largest projection pause changes461.6 to2.9ms;
+the older pause follows a superseded stream reply, rather than a long
+MessageChannel dispatch. That reply category also includes explicit suspension,
+so the counters do not attribute every pause to the eligibility error. An
+earlier run has a1.340s preparation pause without a stale-request rejection;
+that remains unexplained. The final diagnostic pair's return settlement is
+6.750s before and7.147s after. These are single observer runs over progressive
+sources, not product timing or evidence of an overall performance improvement.
+Fresh unobserved comparisons and independent fixed-input replay are recorded
+separately before milestone delivery.
+
+The first unobserved comparison of the stream-only fix is retained in
+`navigation-comparison.json`, with three fresh runs per backend/version. Worker
+mean return settlement changes7.889 to7.955s and Direct7.456 to8.965s. Mean
+input submission changes28.781 to29.241ms Worker and26.431 to27.299ms Direct.
+These adverse results do not demonstrate overall improvement. All twelve strict
+checks retain only `Roundtrip changed converged sets`; four private fixed-input
+Native/pixel replays independently pass. The candidate source and its proof
+remain archived separately instead of replacing the observations.
+
+Further inspection identifies a second stage boundary: the completed hint's
+captured view was also used to initialize a new Native epoch even when a
+complete newer view was already available. The archived stream-only candidate
+starts Native at view10/matrix.4 despite available view11/matrix2. Source
+geometry is immutable and remains usable in either projection; the old hint
+does not constitute Native fitting of that geometry in the current view.
+
+The handoff now retains the hint's true identity, transfers the existing source
+loan and starts the next Native epoch with the complete current camera,
+viewport and snapshot. Its actual Native matrix and revision both change;
+relabeling the old calculation would be invalid. The old hint is not used to
+classify the new projection: the existing distance/orientation/settlement
+scheduling policy handles the missing hint. Native precision remains computed
+against the new matrix. Without a complete newer view tuple, the captured view
+remains authoritative. An already-started Native epoch retains its immutable
+projection and existing progress protection.
+
+`native_projection_handoff_contract` forces suspension before any measurement,
+updates the view, and checks every actual matrix/revision passed into the real
+Wasm measurement factory and every resulting measurement revision. The hint
+remains at view1 while Native fits view2, with one source acquisition/release
+and a zero ledger, including assertion-failure cleanup. The archived candidate
+fails this actual Native-entry check. Fixed Node12 shared preparation, real
+Worker pump, Native handoff, source pressure, projective/canonical fitting,
+request cancellation/failure/destroy and standalone checks pass. The forced
+test clock proves stage selection, not an elapsed-time bound.
+
+The handoff-only unobserved comparison is separate in
+`navigation-final-comparison.json`, with three fresh cold runs per
+backend/version, in old/new/new/old/old/new group order. It compares exact
+deployed `0a34d1b` assets with the final handoff implementation, preserving the
+original trusted route, native Window frame clock, precision, capacities and
+endpoint deadlines. The following values are means of per-run
+summaries/percentiles, not pooled percentiles or compositor response times.
+Progressive intermediate input/publication state is not fully frozen. This
+cohort predates the capacity-wait correction below and does not time that final
+implementation.
+
+| Observation | Worker before → final | Direct before → final |
+| --- | --- | --- |
+| Input apply mean | 16.524 → 17.470ms | 18.395 → 17.642ms |
+| Input submit mean | 27.403 → 29.086ms | 28.399 → 27.914ms |
+| Input submit P95 | 47.600 → 50.567ms | 48.067 → 48.667ms |
+| Render mean | 10.398 → 10.421ms | 9.501 → 9.800ms |
+| Initial preparation | 18.130 → 18.666s | 21.189 → 21.504s |
+| Return settlement | 9.240 → 8.054s | 8.245 → 7.352s |
+
+Both mean return times improve, while Worker input submission, both submission
+P95s and initial preparation are worse. This does not establish an overall
+responsiveness improvement or accept the visible50ms requirement. All twelve
+strict checks still fail only `Roundtrip changed converged sets`; initial
+memberships agree across runs, as do returned memberships, but the progressive
+initial and returned sets differ. No equality requirement is waived.
+`work-final-comparison.json` retains cumulative last planning snapshots: Worker
+mean models built change2731.3 to2583.3 while observed body stages change7.164
+to7.330s; Direct changes1979 to1924.7 models and6.663 to6.554s. These are
+observations, not a complete causal explanation of the wall-time changes.
+
+The final single Worker observer sees no stale-request rejection and no new
+epoch already behind its latest available view. Its maximum sampled projection
+pause is157.2ms, despite these zero counts; explicit suspension/other wait paths
+remain work to explain. Its5.645s return settlement is diagnostic only. The
+older35.5ms whole-entry maximum in the unobserved baseline and the earlier
+38.8ms adverse sample remain visible; final sampled entry maxima up to5.2ms do
+not create a hard whole-entry4ms guarantee.
+
+### Capacity refusals belong to their immutable terrain input
+
+The first complete baseline fails in the real2MiB ordered Direct handoff:
+three terrain members are displayed, the completed imagery plan still has two,
+and an input refusal is parked with no pending animation, input, work or render
+task. The failed gate and frozen sources remain in `gate-failure-1/`. Four
+isolated old/new ordered contracts and an observed old/new full Worker-contract
+pair subsequently pass; these passes do not explain away that failed ordering
+or prove its complete cause.
+
+Inspection finds an independently reproducible missing dependency: an imagery
+input refusal is keyed by capacity, camera and imagery source, but not terrain
+membership. A different resident cut can need different input without allocating
+or refunding memory. The old wait then rejects a valid new attempt before the
+planner is called. The new regression publishes actual `MeshFrames` candidates
+from two already owned resources, first with identical members and then a
+resident subset, holding byte totals and availability revision constant.
+Both Direct and Worker consumers must keep the identical publication parked,
+admit one attempt for the changed subset, retain the old displayed owner and
+release every resource on teardown. It fails on the original wait condition.
+
+Capacity waits now include the immutable `meshIdentity`. Global model revision
+and frame sequence alone do not authorize a retry of unchanged geometry; no
+timer polling or synthetic capacity receipt is introduced. A changed input
+still acquires its actual work credit. This correction is in the shared SDK
+runtime; application code, Native algorithms, precision and capacity are
+unchanged. The remaining gate and original baseline failure stay explicit until
+the complete frozen implementation is verified and delivered.
+
+The complete three-fix implementation is timed separately in
+`navigation-delivery-comparison.json`: three fresh runs per backend/version,
+again alternating old/new/new/old/old/new groups with the exact deployed
+`0a34d1b` snapshot. The earlier handoff-only table is not substituted for this
+result. Means of per-run summaries/percentiles are:
+
+| Observation | Worker before → delivered candidate | Direct before → delivered candidate |
+| --- | --- | --- |
+| Input apply mean | 16.783 → 16.767ms | 17.279 → 17.348ms |
+| Input submit mean | 27.936 → 28.346ms | 27.092 → 27.847ms |
+| Input submit P95 | 46.833 → 50.533ms | 45.400 → 48.233ms |
+| Render mean | 10.294 → 10.456ms | 9.415 → 9.711ms |
+| Initial preparation | 18.219 → 17.898s | 22.397 → 22.085s |
+| Return settlement | 8.935 → 8.310s | 7.340 → 7.477s |
+
+Initial preparation improves slightly for both backends; Worker return improves
+while Direct return is worse. Both submission means/P95s and render means are
+worse. These observations over progressive sources do not demonstrate overall
+performance improvement, a causal wall-time attribution or visible50ms
+acceptance. The actual compositor response remains unmeasured. All twelve
+strict checks still fail only `Roundtrip changed converged sets`, with matching
+initial memberships across runs and matching returned memberships across runs,
+but different initial/returned sets. Original budgets,1.25px precision, route
+and deadlines remain intact, and the equality requirement stays unaccepted.
+
+The fresh consolidated baseline and SDK release gates pass for all six frozen
+code/test files: real ordered Direct/Worker2MiB handoff, Native projection
+handoff/source pressure, the complete desktop/service baseline, Web402 checks
+with9 captures, SDK package and product-site verification. Both aggregate logs
+contain zero `warning:` matches. `gate-input-files.json` records the frozen
+inputs; `gate-failure-1/`, the isolated/observed old/new comparisons, the
+deterministic red regressions and the subsequent passing checks are retained.
+The failed replay preparation also remains: the first failed gate removed the
+staging package, so replay could not read production Wasm and stopped before
+opening any browser/server. Canonical gates rebuild that package; the separate
+post-gate replay validates its exact hash before collection. These engineering
+passes do not accept the outstanding continuous visual/performance contracts
+or fully attribute the first ordered failure.
+
+`delivery-input-replay-after-gates-acceptance.json` independently passes all four
+post-gate Direct/Worker private replays: Native visible target1371 and endpoint
+decoded-RGBA SHA256
+`1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+This freezes Native LOD metadata, not all progressive rendering state, and uses
+one repeated image rather than spatially varied imagery. It remains diagnostic,
+not product timing or continuous visual acceptance. Before commit, control-plane
+cleanup confirms27 collector groups/54 browser runs closed, all81 known
+collector processes stopped, no owned profile/container/process remains and the
+unchanged manual service is quiet and active. The failed observer injection,
+baseline and replay preparation are preserved with their cleanup evidence.

@@ -64,5 +64,61 @@ module.exports=async({createRuntime,FakeAbi,settle})=>{
       assert.strictEqual(ledger.bytes,0)
     }
   }
+  // A resident subset changes the planner's input without allocating or
+  // refunding a byte. A refusal of the old cut must not park this new cut;
+  // republishing identical members still must not poll an unchanged refusal.
+  for(const worker of [false,true]) {
+    const abi=new FakeAbi();abi.getRequests=()=>[];abi.imageryInputPayloadBytes=()=>0
+    abi.getMeshResources=()=>[1,2].map(resourceId=>({resourceId,vertexCount:3}))
+    abi.copyMeshResource=draw=>({resourceId:draw.resourceId,
+      positions:new Float32Array(9),textureUv:new Float32Array(6)})
+    const {runtime,renderer}=await createRuntime({abi,canvas:{requestAnimationFrame:()=>1}})
+    let requests=0,accepted=0
+    try {
+      await settle(3)
+      await runtime.presentMeshFrame(runtime.meshFrames.candidate.frame.sequence)
+      runtime.frameClock.work.clear()
+      const frames=runtime.meshFrames,shown=frames.presented,ledger=runtime.resourceLedger
+      assert.strictEqual(shown.draws.length,2)
+      renderer.imageryPlanningOptions=()=>({})
+      renderer.setImageryPlan=()=>{++accepted;return true}
+      runtime.recoverSharedCapacity=()=>false
+      const execution={planImagery(sequence) {
+        if(++requests===1)return Promise.reject(Object.assign(Error('Old cut cannot acquire input'),
+          {status:9,capacityRevision:ledger.availabilityRevision,capacityShortfallBytes:64}))
+        const credit=ledger.reserve('changed-cut-input',64)
+        assert(credit,'Changed input bypassed admission');credit.release()
+        return Promise.resolve({sequence,viewRevision:runtime.cameraRevision,
+          imageryPlan:{draws:[],quality:{planningComplete:true}},measurements:[]})
+      },destroy(){}}
+      if(worker) {
+        abi.isWorker=true;abi.viewRevision=runtime.cameraRevision;abi.planImagery=execution.planImagery
+      }else runtime.localExecution=execution
+      await runtime.refreshImagery();await settle(30)
+      assert.strictEqual(requests,1)
+      assert(runtime.imageryCapacityWait)
+      const bytes=ledger.bytes,availability=ledger.availabilityRevision
+      const publish=draws=>frames.adopt({frame:{...shown.frame,sequence:shown.frame.sequence+1},
+        updateState:{...shown.updateState,modelRevision:shown.updateState.modelRevision+1},
+        draws,indices:shown.indices,additions:[]})
+      publish(shown.draws)
+      await runtime.refreshImagery();await settle(2)
+      assert.strictEqual(requests,1,'An identical resident cut polled its refused input')
+      frames.discard(frames.candidate.frame.sequence)
+      publish(shown.draws.slice(0,1))
+      assert.strictEqual(ledger.bytes,bytes)
+      assert.strictEqual(ledger.availabilityRevision,availability,'Fixture manufactured a capacity wake')
+      await runtime.refreshImagery();await settle(2)
+      assert.strictEqual(requests,2,'A changed resident cut inherited the old input refusal')
+      assert.strictEqual(accepted,1)
+      assert(!runtime.imageryCapacityWait&&!runtime.imageryRefreshing&&!runtime.imageryRefreshPending)
+      assert.strictEqual(frames.presented,shown,'Retry replaced the displayed terrain owner')
+    } finally {
+      abi.isWorker=false;runtime.destroy()
+      assert.strictEqual(runtime.imageryContinuationTimer,null)
+      assert.strictEqual(runtime.resourceLedger.bytes,0)
+    }
+  }
   console.log('Imagery capacity wakes preserve early refunds/eligibility/limits, park unchanged input and retire all ownership')
+  console.log('Imagery refusal scope: a changed resident cut retries without a refund; identical publications stay parked')
 }

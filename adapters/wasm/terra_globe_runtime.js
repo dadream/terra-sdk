@@ -1530,9 +1530,11 @@ class TerraGlobeRuntime {
   async refreshImagery() {
     if (this.destroyed || this.paused || this.workerRecovering || this.abi && this.abi.destroyed) return
     if (this.candidateEvaluating) { this.imageryRefreshPending = true; return }
+    const surface = this.meshFrames.candidate || this.meshFrames.presented
     const waiting = this.imageryCapacityWait
     if (waiting && waiting.availability === this.resourceLedger.availabilityRevision &&
-        waiting.camera === this.cameraRevision && waiting.source === (this.imageryRevision || 0)) return
+        waiting.camera === this.cameraRevision && waiting.source === (this.imageryRevision || 0) &&
+        surface && waiting.meshIdentity === surface.meshIdentity) return
     this.imageryCapacityWait = null
     const execution = this.abi && (this.abi.isWorker ? this.abi : this.localExecution)
     if (!execution || !this.renderer.setImageryPlan) {
@@ -1541,7 +1543,6 @@ class TerraGlobeRuntime {
       return
     }
     if (this.imageryRefreshing) { this.imageryRefreshPending = true; return }
-    const surface = this.meshFrames.candidate || this.meshFrames.presented
     if (!surface) return
     const revision = this.cameraRevision, source = this.imageryRevision || 0
     const options = this.renderer.imageryPlanningOptions()
@@ -1614,7 +1615,10 @@ class TerraGlobeRuntime {
             return
           }
           this.imageryCapacityWait = {availability:error.capacityRevision === undefined
-            ? this.resourceLedger.availabilityRevision : error.capacityRevision, camera:revision, source}
+            ? this.resourceLedger.availabilityRevision : error.capacityRevision, camera:revision, source,
+            // Resident membership can change the required input without a
+            // refund. An identical republication must keep its existing wait.
+            meshIdentity:surface.meshIdentity}
           const recovering = this.recoverSharedCapacity({kind:'imagery-input',
             sequence:surface.frame.sequence, keys:['imagery-input'], shortfallBytes:error.capacityShortfallBytes})
           this.diagnostic('imagery_input_capacity', {message:error.message, bytes:this.abi.imageryInputPayloadBytes(),
