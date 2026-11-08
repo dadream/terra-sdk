@@ -160,46 +160,64 @@ def main(scene="static_view"):
                 else:
                     timeout = args.observation_seconds + 45
                 print("Starting " + name, flush=True)
-                with (folder / "runner.log").open("w") as log:
-                    input_driver = ["--input-driver", str(root / "tests/web_sdk/globe_input_cdp.js")] \
-                        if options.get("trustedInput") else []
-                    if navigation and args.cpu_profile:
-                        input_driver += ["--cpu-profile-output", str(folder / "motion.cpuprofile")]
-                    client = subprocess.Popen(["node", str(root / "scripts/run_chromium_evidence.js"),
-                        "--browser", str(args.browser.absolute()), "--profile", str(folder / "profile"),
-                        "--url", "http://127.0.0.1:%d/?backend=%s" % (args.port, backend),
-                        "--dom-output", str(folder / "dom.html"), "--log-output", str(folder / "browser.log"),
-                        "--progress-output", str(folder / "progress.json"), "--progress-element", "report",
-                        "--timeout", str(timeout), "--width", "1360", "--height", "1000"] +
-                        (["--local-fixture", "1"] if options["localFixture"] else []) + input_driver,
-                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-                    code = client.wait(timeout=timeout + 30)
-                match = re.search(r'<pre id="report"[^>]*>(.*?)</pre>', (folder / "dom.html").read_text(), re.S)
-                if match is None:
-                    raise RuntimeError("Missing browser benchmark report")
-                report = json.loads(html.unescape(match.group(1)))
-                for index, frame in enumerate(report.get("visualFrames", [])):
-                    prefix = "data:image/png;base64,"
-                    if not frame.get("image", "").startswith(prefix):
-                        raise RuntimeError("Invalid canvas capture")
-                    data = base64.b64decode(frame.pop("image")[len(prefix):], validate=True)
-                    image_name = "frame-%02d.png" % index
-                    (folder / image_name).write_bytes(data)
-                    frame.update(file=image_name, sha256=hashlib.sha256(data).hexdigest())
-                (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-                row = {"id": name, "backend": backend, "runnerPid": client.pid, "exitCode": code,
-                       "status": report["status"], "durationMs": report.get("durationMs"),
-                       "settled": report.get("settled", False),
-                       "withinOriginalDeadline": report.get("withinOriginalDeadline", False),
-                       "runtimeCleanup": report.get("cleanup"), "profileRemoved": not (folder / "profile").exists()}
-                if navigation:
-                    row["motionExecuted"] = report.get("motionExecuted", False)
-                    row["missingTerrainKeys"] = report.get("terrain", {}).get("missingKeys", [])
+                # Register before waiting or parsing. A missing/invalid DOM, timeout
+                # or interruption is still an owned attempt with a process to close.
+                row = {"id": name, "backend": backend, "runnerPid": None, "exitCode": None,
+                       "status": "starting", "runtimeCleanup": None,
+                       "runnerStopped": False, "profileRemoved": False}
                 receipt["runs"].append(row)
-                print(json.dumps(row), flush=True)
-                if code or report["status"] != "collected":
-                    raise RuntimeError("Browser benchmark collection failed: " + name)
-                reports.append(report)
+                client = None
+                try:
+                    with (folder / "runner.log").open("w") as log:
+                        input_driver = ["--input-driver", str(root / "tests/web_sdk/globe_input_cdp.js")] \
+                            if options.get("trustedInput") else []
+                        if navigation and args.cpu_profile:
+                            input_driver += ["--cpu-profile-output", str(folder / "motion.cpuprofile")]
+                        client = subprocess.Popen(["node", str(root / "scripts/run_chromium_evidence.js"),
+                            "--browser", str(args.browser.absolute()), "--profile", str(folder / "profile"),
+                            "--url", "http://127.0.0.1:%d/?backend=%s" % (args.port, backend),
+                            "--dom-output", str(folder / "dom.html"), "--log-output", str(folder / "browser.log"),
+                            "--progress-output", str(folder / "progress.json"), "--progress-element", "report",
+                            "--timeout", str(timeout), "--width", "1360", "--height", "1000"] +
+                            (["--local-fixture", "1"] if options["localFixture"] else []) + input_driver,
+                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                        row["runnerPid"] = client.pid
+                        row["status"] = "running"
+                        code = client.wait(timeout=timeout + 30)
+                        row.update(exitCode=code, runnerStopped=client.poll() is not None)
+                    if not (folder / "dom.html").is_file():
+                        raise RuntimeError("Browser did not produce DOM evidence: " + name)
+                    match = re.search(r'<pre id="report"[^>]*>(.*?)</pre>', (folder / "dom.html").read_text(), re.S)
+                    if match is None:
+                        raise RuntimeError("Missing browser benchmark report")
+                    report = json.loads(html.unescape(match.group(1)))
+                    row["browserReportedStatus"] = report.get("status")
+                    row["runtimeCleanup"] = report.get("cleanup")
+                    for index, frame in enumerate(report.get("visualFrames", [])):
+                        prefix = "data:image/png;base64,"
+                        if not frame.get("image", "").startswith(prefix):
+                            raise RuntimeError("Invalid canvas capture")
+                        data = base64.b64decode(frame.pop("image")[len(prefix):], validate=True)
+                        image_name = "frame-%02d.png" % index
+                        (folder / image_name).write_bytes(data)
+                        frame.update(file=image_name, sha256=hashlib.sha256(data).hexdigest())
+                    (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+                    row.update({"id": name, "backend": backend, "runnerPid": client.pid, "exitCode": code,
+                           "status": report["status"], "durationMs": report.get("durationMs"),
+                           "settled": report.get("settled", False),
+                           "withinOriginalDeadline": report.get("withinOriginalDeadline", False),
+                           "runtimeCleanup": report.get("cleanup"), "profileRemoved": not (folder / "profile").exists()})
+                    if navigation:
+                        row["motionExecuted"] = report.get("motionExecuted", False)
+                        row["missingTerrainKeys"] = report.get("terrain", {}).get("missingKeys", [])
+                    print(json.dumps(row), flush=True)
+                    if code or report["status"] != "collected":
+                        raise RuntimeError("Browser benchmark collection failed: " + name)
+                    reports.append(report)
+                except BaseException as error:
+                    row["status"] = "failed"
+                    row["collectionError"] = type(error).__name__ + ": " + str(error)
+                    raise
         receipt["collected"] = True
         receipt["withinOriginalDeadline"] = all(row["withinOriginalDeadline"] for row in receipt["runs"])
         # Literal final-set equality is separate from timing and visual acceptance.
@@ -220,6 +238,10 @@ def main(scene="static_view"):
     finally:
         stop(client)
         stop(server)
+        for row in receipt["runs"]:
+            if client is not None and row["runnerPid"] == client.pid:
+                row.update(exitCode=client.poll(), runnerStopped=client.poll() is not None)
+            row["profileRemoved"] = not (output / row["id"] / "profile").exists()
         receipt["serverStopped"] = server is None or server.poll() is not None
         receipt["clientStopped"] = client is None or client.poll() is not None
         receipt["profilesRemoved"] = not list(output.glob("*/profile"))
