@@ -3186,3 +3186,64 @@ the source/test freeze. Final commits, local service update, six served assets
 and bounded UI/flight checks belong to `delivery-receipt.json`. This delivers
 the independently proven mip repair; it does not accept strict pixel stability,
 continuous imagery or visible50ms response, and the overall goal remains active.
+
+### Native-independent GPU failure isolation, 2026-11-09
+
+The next diagnostic milestone starts at `580249f`. Source, Native metadata,
+resource coordination and GPU drawing need distinct replay boundaries. A
+failure reproduced after removing Native/SDK scheduling narrows that failure;
+it does not establish that the SDK's frozen shader or geometry is correct.
+Evidence is in `viewer_verify_output/globe_gpu_replay_20261109/`.
+
+The old V9 buffer probe compared cloned-buffer immediate draws with a normal
+renderer capture without recording every original/restored immediate control.
+New controls also vary with original buffers. Late tracing then captures eight
+original-buffer draws with identical33109 recorded rendering calls and changing
+RGBA. The complete46923001-byte packet retains actual program sources,1498
+buffer readbacks,384 textures/mip readbacks, state and images. Compressed/raw
+SHA256 and section bounds are independently checked. Capture-v2 successfully
+uploaded the packet but its page subsequently failed by reading the response
+body twice; that failed collection remains failed. Independent replay verifies
+the saved artifact rather than replacing the failure with a new collection.
+
+A bare WebGL page loads no SDK, Wasm, terrain source or camera/flight machinery.
+Its first8-frame replay matches six complete source images exactly and also
+varies; later brackets reproduce the historical(344,441) two RGBA values.
+Reducing actual draws and compacting redundant setters/resources retains a
+single terrain model plus sky:104 rendering calls,6 buffers,3 textures and2
+draws. The portable input is512037 bytes including metadata; its complete page,
+compressed reference and manifest total547942 bytes. The self-contained bundle
+`portable-1175-v1/` reproduces two full-frame RGBA hashes in32 hardware frames.
+Its partially exposed sky changes the absolute witness color to
+`[163,175,172,255]`/`[173,182,181,255]`, preserving the original pixel location
+and channel delta `[10,7,9]`. PNG decoding agrees with raw-RGBA digests.
+
+Depth/color interpolation, invariant position, higher fog/sampler precision,
+unconditional gradients, fixedLOD0, equivalent triangle-list faces, always-pass
+depth, an owned4-sample RGBA8/D24S8 target and disabling MSAA all fail to remove
+the observed variation. Quality-changing variants are diagnostics, not repairs.
+Flat primitive labels also vary; multisample label colors are averages and
+cannot identify a unique model without subset controls. All1267 captured vertex
+buffers pass the finite-value audit. SwiftShader repeats32 compact frames
+exactly, while Intel ANGLE/Vulkan varies. The software run uses a different
+execution environment and is not hardware/performance acceptance. The attempted
+EGL configuration creates no WebGL2 context, so it supplies no valid hardware
+comparison. No driver attribution or strict image waiver follows from this.
+
+The runtime remains the verified `580249f` implementation; no experimental
+shader/state change is shipped. This milestone changes documentation and saved
+diagnostic evidence only, so component build/deployment are not applicable.
+All44 collection groups/45 attempts close their owned browsers, profiles and
+temporary services; control-plane checks find48 known processes stopped and no
+remaining automation/containers. The18766 manual service keeps its original
+PID1252672/invocation. See `milestone-evidence.json`,
+`portable-verification.json` and `cleanup-control-plane.json`.
+
+Next, keep the small failing packet for graphics-path diagnosis and measure
+the actual SDK submission path independently. One source frame sends1378
+`debugMode`,1378 `textureState` and1378 `heightOrigin` uniforms; the first two
+are constant zero and the last is unused for texture color. These counts are
+not timing evidence. Any caching/removal needs height/debug output equivalence,
+unchanged precision/coverage/ownership and fresh trusted-input product timing.
+Strict pixels, varied continuous imagery, visible50ms and SDK coordination/
+lifetime work remain open; the full objective is unchanged.
