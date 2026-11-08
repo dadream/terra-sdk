@@ -76,7 +76,7 @@ async function main() {
     require('./imagery_request_selection_contract')(makeStore)
     await require('./imagery_admission_wait_contract')(makeStore,tick)
     await require('./encoded_source_overlap_contract')(makeStore,tick)
-    await require('./sparse_coverage_ladder_contract')(makeStore,tick)
+    await require('./sparse_coverage_ladder_contract')(makeStore,tick,completeDecode)
     await require('./resource_wait_queue_test')()
     await require('./encoded_input_stages_test')()
     await require('./imagery_share_progress_contract')(makeStore, tile, gpu, tick)

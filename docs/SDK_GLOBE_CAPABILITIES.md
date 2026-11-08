@@ -1397,3 +1397,98 @@ regression files remain unchanged through both gates. Production Wasm remains
 Gate cleanup verifies that all seven collector groups (28 runs), browsers,
 profiles, temporary servers, display and containers have stopped, while the
 existing manual18766 service and its six declared assets remain unchanged.
+
+## Adopted encoded inputs and sparse coverage
+
+Evidence root: `viewer_verify_output/globe_image_churn_20261108/`, starting
+from `dc8c70e`. Preparation traces show repeated successful responses and
+cancelled decoders on still-current image targets, including up to 165 requests
+for one image in a preceding Direct diagnostic. This is not evidence of network
+timeouts. A new bounded observer records actual cache deletions and their live
+target/decoder roles, without retaining assets or querying readiness again.
+
+`EncodedSourceCache.take()` transfers optional encoded bytes into a funded
+ordinary input and removes the optional row when adoption completes. The sparse
+coverage gate previously recognized only the optional row. Its disappearance
+withdrew the fine group's offer even though its cache entry still owned the
+same downloaded source. The next frontier pass could then delete that entry
+and close its current decoder, causing another download and preparation.
+
+`coverageInputReady()` now recognizes encoded bytes or pixels already owned by
+the live cache entry as well as an unclaimed completed optional source. This
+preserves the existing offer after adoption; it does not grant GPU readiness,
+UV credit, sibling completeness, publication or a different resource budget.
+Headers alone still cannot skip cold coverage. Source replacement, obsolete
+inputs, failed preparation and GPU receipts retain their existing lifecycle.
+
+The regression takes actual prefetched bytes through funded adoption, a
+frontier refresh, a live decoder and ready pixels while the intermediate image
+is absent. It requires the same cache entry to survive, GPU readiness to remain
+false, and explicit retirement to dispose source/pixels and all credit. Its
+first assertion mistakenly inspected missing network-request children rather
+than the complete group; those failed attempts remain recorded and are excluded
+from the corrected red/green evidence in `regression-discovery.json`. Pinned
+Node12 encoded-input, renderer, trace-restoration and package-boundary checks pass.
+
+One fresh diagnostic route per backend/version uses identical Wasm, Worker,
+probe, data, precision, capacities and deadlines. Only the SDK host bundle and
+declared case/output paths differ. During preparation:
+
+| Observation | Worker before→after | Direct before→after |
+| --- | ---: | ---: |
+| Still-target input deletions | 353→5 | 216→0 |
+| Still-target decoders retired | 80→2 | 11→0 |
+| Requests beyond unique image keys | 313→4 | 216→1 |
+| Diagnostic preparation | 23.470→18.512s | 22.232→22.640s |
+
+All four routes meet the original deadlines and close with zero managed bytes.
+The remaining Worker retirements are not declared solved. These instrumented
+observations show less repeated work, without establishing a general loading
+or interaction speedup. Strict ordinary-stream acceptance still fails all four
+for `Roundtrip changed converged sets`; the failure remains visible. The
+single-PNG fixture does not establish source-varying imagery correctness or
+continuous visual quality.
+
+The fresh unprofiled trusted-input comparison has three cold runs per backend
+and version. Values are means of per-run summaries/percentiles, not pooled
+percentiles or visible response latency:
+
+| Observation | Worker before→after | Direct before→after |
+| --- | ---: | ---: |
+| Mean input-to-submit | 28.336→27.845ms | 30.061→29.006ms |
+| Mean per-run input-to-submit P95 | 51.867→48.967ms | 47.433→53.000ms |
+| Mean render | 10.755→10.277ms | 9.547→9.454ms |
+| Initial preparation | 20.182→18.593s | 21.585→22.415s |
+| Final convergence | 6.862→9.800s | 8.361→8.258s |
+
+All twelve collections meet original precision, capacity and deadlines and
+close their runtimes. Initial memberships and consumed input digest agree
+across all twelve. Returned inputs are progressive and differ; one candidate
+Direct run ends at1367 terrain/431 internal image nodes, while the other eleven
+end at1371/432. Physical target/presented images remain384/383 in every run.
+Thus the returned memberships are not all equal across versions, and strict
+ordinary-stream acceptance fails all twelve for `Roundtrip changed converged
+sets`. This comparison cannot certify a common frozen return state or an
+overall speedup. The longer Worker convergence, Direct preparation and Direct
+submission P95 remain explicit adverse observations. The correction preserves
+funded input progress and reduces measured rework; a general performance gain
+and the broader visual/streaming acceptance remain unproven.
+
+Four fresh fixed-LOD-metadata replay runs pass independent source, Native-target
+and endpoint-pixel checks. All return to the1371-surface Native visible target,
+with identical decoded RGBA SHA-256
+`1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+Consumed, accepted and presented input digests agree; all four runtimes close
+with zero managed bytes. This private metadata replay is counterfactual
+correctness evidence, excluded from product timing and deployment. It does not
+prove a complete frozen rendering state, continuous visual quality or the cause
+of historical pixel variation.
+
+Fresh `verify_baseline.sh` and `verify_sdk_release.sh` pass with zero compiler
+warnings, 402 Web checks and nine captures. All six implementation,
+verification and documentation inputs remain unchanged through both gates.
+Production Wasm remains500653 bytes with SHA-256
+`5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`.
+Gate cleanup verifies all five collector groups (20 runs), browser profiles,
+temporary servers, display and test containers have stopped, while the existing
+manual18766 service and six declared assets remain unchanged.

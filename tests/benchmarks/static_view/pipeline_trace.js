@@ -4,7 +4,7 @@
 // payload ownership; no additional timers, GPU queries, requests or retries.
 function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'object' ? window : null) {
   const trace = {schema:'terra.static-pipeline.v1', limit:4096, truncated:false,
-    images:[], transport:[], attempts:[], batches:[], groups:[], worlds:[], goals:[], demands:[],
+    images:[], transport:[], attempts:[], batches:[], groups:[], worlds:[], goals:[], demands:[], retirements:[],
     demandKeys:0, demandKeyLimit:65536, samples:[], work:{}}
   const restores = [], reservations = new WeakMap(), assets = new WeakMap(), images = new WeakMap()
   const attempts = new Map(), latest = new Map(), batches = new WeakMap(), groups = new WeakMap()
@@ -77,6 +77,33 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     try {return fn.apply(this, args)} finally {work(args[0] ? 'prepareDisplay' : 'prepareResources', start)}
   })
   const tileId = tile => tile && [tile.level,tile.matrix,tile.row,tile.column].join('/')
+  // A changed upload frontier is not by itself evidence that an input's
+  // source/view demand expired. Observe actual deletions without retaining a
+  // cache entry, bitmap or lease and without another readiness query.
+  let retirementKeys = null
+  if (typeof store.retireObsoleteInputs === 'function' && typeof store.cache.delete === 'function') {
+    wrap(store, 'retireObsoleteInputs', function(fn, args) {
+      const previous = retirementKeys; retirementKeys = args[0]
+      try { return fn.apply(this, args) } finally { retirementKeys = previous }
+    })
+    wrap(store.cache, 'delete', function(fn, args) {
+      const key = args[0], entry = this.entries.get(key), asset = entry && entry.value
+      if (asset && !asset.texture && (asset.blob || asset.image)) {
+        const task = store.preparations.get(entry)
+        append('retirements', {timeMs:now(), key,
+          reason:retirementKeys ? 'upload-frontier' : 'other',
+          uploadable:Boolean(retirementKeys && retirementKeys.has(key)),
+          desired:store.desired.has(key), target:store.targetDesired.has(key),
+          root:store.currentRoots.has(key), presented:renderer.presentedTextures.has(key),
+          requestedGroup:store.requestGroups.has(key),
+          holds:entry.holds || 0, decoding:Boolean(task), ready:Boolean(asset.image),
+          uploading:Boolean(asset.uploading), bytes:entry.byteSize,
+          inputBytes:asset.input && asset.input.bytes || 0,
+          camera:renderer.cameraVersion, source:store.generation})
+      }
+      return fn.apply(this, args)
+    })
+  }
   let demand = null, demandContext = null, demandTargets = new Map(), demandTruncated = false
   const has = (values, key) => Boolean(values && values.has(key))
   const recordDemand = draws => {

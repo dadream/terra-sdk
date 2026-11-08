@@ -87,6 +87,13 @@ class EncodedTextureStore extends ProducedTextureStore {
   }
 
   coverageInputReady(key) {
+    // Adoption removes the optional source row. Its funded cache entry still
+    // owns those bytes (and later pixels) while the decoder/upload progresses.
+    // Losing this offer would retire the live input at the next frontier pass.
+    // This only offers a group; complete UV admission and GPU receipts remain
+    // independent requirements before publication.
+    const entry=this.cache.entries.get(key)
+    if(entry&&(entry.value.blob||entry.value.image))return true
     const tile=this.desired.get(key)
     return Boolean(tile&&this.sourceCache&&this.sourceCache.ready(this.urlForTile(tile)))
   }

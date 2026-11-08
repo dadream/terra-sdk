@@ -1,7 +1,7 @@
 const assert=require('assert')
 const {ImageryPyramid}=require('../../sdk/js/imagery/terra_imagery_pyramid')
 const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-module.exports=async function(makeStore,tick) {
+module.exports=async function(makeStore,tick,completeDecode) {
   const leaf={level:17,matrix:18,row:50000,column:200000}
   const tree=new ImageryPyramid({coverageLevelStep:3}),resident=new Set()
   const demand=()=>{tree.begin();tree.addPath(leaf,1,true,true,id=>resident.has(id),1);tree.finish()}
@@ -42,6 +42,38 @@ module.exports=async function(makeStore,tick) {
       assert(groups().some(tile=>tile.level===leaf.level),
         'Downloaded fine imagery waited for an unnecessary intermediate image')
       assert.strictEqual(store.cache.reservations.size,0,'Skipping an ancestor bypassed actual GPU/UV admission')
+      // Taking optional bytes moves them into the ordinary funded input. It
+      // must keep its coverage offer through decoding and the next frontier
+      // pass; the missing intermediate image has not become a new dependency.
+      store.refreshProtection()
+      const reservation=store.reserveRequest(key(leaf))
+      assert(reservation,'The offered leaf did not acquire its production credit')
+      const task=store.requestAsset(url,reservation)
+      const asset=await task.promise
+      assert(reservation.commit(asset));reservation.cancel()
+      const entry=store.cache.entries.get(key(leaf))
+      assert.strictEqual(store.sourceCache.bytes,0,'Adoption retained duplicate encoded credit')
+      assert(store.frontierGroups().some(group=>group.allChildren&&group.allChildren.has(key(leaf))),
+        'Adopted encoded source lost its coverage offer before upload')
+      store.refreshProtection()
+      assert.strictEqual(store.cache.entries.get(key(leaf)),entry,
+        'A frontier refresh retired a still-demanded adopted input')
+      assert(!store.gpuReady(key(leaf)),'Encoded readiness certified GPU completion')
+      if(completeDecode) {
+        store.scheduler.paused=false;store.prepareUploads();store.scheduler.paused=true
+        await tick()
+        assert(store.preparations.has(entry),'The adopted input never reached its funded decoder')
+        store.refreshProtection()
+        assert.strictEqual(store.cache.entries.get(key(leaf)),entry,
+          'A frontier refresh retired the live decoder')
+        await completeDecode()
+        assert(asset.image&&!asset.image.closed,'The live decoder closed its current image')
+        store.refreshProtection()
+        assert.strictEqual(store.cache.entries.get(key(leaf)),entry,
+          'Ready pixels lost their source proof before the upload receipt')
+      }
+      store.cache.delete(key(leaf))
+      assert(!asset.blob&&!asset.image,'Retiring the adopted input leaked pixels or source bytes')
       store.sourceCache.clear()
       assert(!groups().some(tile=>tile.level===leaf.level),'Cancelled encoded input bypassed coverage')
       const second=groups()[0]

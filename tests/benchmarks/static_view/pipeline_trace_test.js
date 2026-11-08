@@ -7,9 +7,11 @@ async function main() {
   const reservation = {}, asset = {blob:{}, input:{}}, entry = {value:asset}
   const request = {promise:new Promise(resolve => {finish = resolve}), abort() {return 'aborted'}}
   const store = {preparationWaiting:new Set(['tile']), inputBlocked:new Set(),
-    targetDesired:new Map([['tile',{}]]),
+    targetDesired:new Map([['tile',{}]]), desired:new Map(), currentRoots:new Map(), requestGroups:new Map(), generation:7,
     buildRequirementTree(draws) {this.targetDesired=new Map(draws.map(d=>[[d.texture.level,d.texture.matrix,d.texture.row,d.texture.column].join('/'),d.texture]))},
-    scheduler:{active:new Map(), queued:new Map()}, cache:{entries:new Map([['tile',entry]])},
+    scheduler:{active:new Map(), queued:new Map()}, cache:{entries:new Map([['tile',entry]]),
+      delete(key) { return this.entries.delete(key) }},
+    retireObsoleteInputs(keys) {for(const key of this.cache.entries.keys())if(!keys.has(key))this.cache.delete(key)},
     pipelineBytes:() => 0, inputBytes:0, maximumInputBytes:100,maximumPipelineBytes:120,inputHighWaterBytes:10,
     reserveRequest() {return admitted ? reservation : null}, requestAsset() {return request},
     preparations:new Map(),
@@ -42,6 +44,7 @@ async function main() {
       uploaded = publish; cancelled = cancel; return true
     }, renderSurface() {this.surfaceDrawn = true; return 'drawn'}}
   const originals = [store.reserveRequest, renderer.uploadTexture, submissions.poll]
+  const originalDelete=store.cache.delete,originalRetire=store.retireObsoleteInputs
   let bitmapReady
   const bitmap = new Promise(resolve => {bitmapReady = resolve})
   let headersReady
@@ -143,10 +146,21 @@ async function main() {
   renderer.partitionCapacityBytes=200
   assert.strictEqual(renderer.partitionGroups.fund(short),'refused')
   assert.strictEqual(probe.trace.groups[1].partitionShortfallBytes,10,'A later attempt hid an earlier local shortage')
+  const waiting={value:{blob:{},input:{bytes:32}},byteSize:100,holds:1}
+  store.cache.entries.set('waiting',waiting);store.desired.set('waiting',{});store.targetDesired.set('waiting',{})
+  store.preparations.set(waiting,{entry:waiting})
+  store.retireObsoleteInputs(new Set(['tile']))
+  assert(!store.cache.entries.has('waiting'),'Observation suppressed input retirement')
+  assert(store.preparations.has(waiting),'Observation changed the decoder ownership')
+  assert.deepStrictEqual(probe.trace.retirements,[{timeMs:8.5,key:'waiting',reason:'upload-frontier',
+    uploadable:false,desired:true,target:true,root:false,presented:false,requestedGroup:false,
+    holds:1,decoding:true,ready:false,uploading:false,bytes:100,inputBytes:32,camera:1,source:7}])
   probe.close(); probe.close()
   assert.deepStrictEqual([store.reserveRequest,renderer.uploadTexture,submissions.poll], originals)
   assert.strictEqual(host.createImageBitmap,originalBitmap)
   assert.strictEqual(host.fetch,originalFetch)
+  assert.strictEqual(store.cache.delete,originalDelete)
+  assert.strictEqual(store.retireObsoleteInputs,originalRetire)
   time = 9; cancelled()
   assert.strictEqual(rejected,2, 'Closing observation suppressed an owned callback')
   assert.strictEqual(probe.trace.images[0].cancelledUploadMs,5, 'Closed observation still recorded work')
