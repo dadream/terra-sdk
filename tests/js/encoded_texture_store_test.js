@@ -74,6 +74,7 @@ async function main() {
   const gpu = textureByteSize(16,16)
   try {
     require('./imagery_request_selection_contract')(makeStore)
+    require('./imagery_logical_demand_contract')(makeStore)
     await require('./imagery_admission_wait_contract')(makeStore,tick)
     await require('./encoded_source_overlap_contract')(makeStore,tick)
     await require('./sparse_coverage_ladder_contract')(makeStore,tick,completeDecode)

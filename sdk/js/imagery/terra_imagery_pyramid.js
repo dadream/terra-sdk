@@ -14,6 +14,40 @@ class ImageryPyramid {
     this.roots = new Map()
     this.coverageParents = new Map()
     this.coverageLevelStep = options && options.coverageLevelStep || Infinity
+    this.inputs = new Map()
+    this.targets = new Map()
+    this.inputRevision = 0
+  }
+
+  setInputs(draws, targetPixelError) {
+    ++this.inputRevision
+    this.inputs.clear(); this.targets.clear()
+    for (const draw of draws) {
+      const tile = draw.texture, key = common.textureKeyString(tile)
+      const priority = 1000 + (Number(draw.imageryPriority) || 0)
+      const pixelError = Math.max(1, Number(draw.imageryPixelError) || 1.25) / targetPixelError
+      let input = this.inputs.get(key)
+      if (!input) {
+        // Logical demand owns scalar coordinates, never a mesh/draw or a
+        // borrowed Native view. Residency belongs to each applyInputs pass.
+        input = {tile:{level:tile.level,matrix:tile.matrix,row:tile.row,column:tile.column},
+          priority, pixelError}
+        this.inputs.set(key,input)
+      } else {
+        input.priority = Math.max(input.priority,priority)
+        input.pixelError = Math.max(input.pixelError,pixelError)
+      }
+      // First target occurrence can differ from first coverage occurrence.
+      if (!draw.imageryCoverageDraw) this.targets.set(key,input.tile)
+    }
+  }
+
+  applyInputs(coverage, ancestors, direct, resident) {
+    this.begin()
+    for (const tile of coverage) this.addPath(tile,200000,ancestors,direct,resident)
+    for (const input of this.inputs.values())
+      this.addPath(input.tile,input.priority,ancestors,direct,resident,input.pixelError)
+    this.finish()
   }
 
   begin() {
@@ -82,7 +116,7 @@ class ImageryPyramid {
       Math.pow(2, Math.max(0, tile.level - predecessorLevel))
   }
 
-  clear() { this.nodes.clear(); this.begin() }
+  clear() { this.nodes.clear(); this.inputs.clear(); this.targets.clear(); ++this.inputRevision; this.begin() }
 }
 
 module.exports = { ImageryPyramid }

@@ -145,7 +145,7 @@ class TextureStore {
         'Texture retry delay'))
     this.pyramid = new ImageryPyramid()
     this.desired = this.pyramid.desired
-    this.targetDesired = new Map()
+    this.targetDesired = this.pyramid.targets
     this.retainedTargets = new Map()
     this.requiredChildren = this.pyramid.children
     this.requiredPriorities = this.pyramid.priorities
@@ -432,28 +432,15 @@ class TextureStore {
 
   transitionCapacity() { return Math.max(1, this.capacityPlan().replacement) }
 
-  addRequiredPath(tile, priority, pixelError) {
-    this.pyramid.addPath(tile, Number(priority) || 0, this.prefetchAncestors,
-      this.directTargets, key => this.gpuReady(key), pixelError)
+  buildRequirementTree(draws, retainedDraws) {
+    this.pyramid.setInputs(draws, this.renderer.options.imageryPixelError || 1.25)
+    this.rebuildRequirementTree(retainedDraws)
   }
 
-  buildRequirementTree(draws, retainedDraws) {
-    this.pyramid.begin()
-    this.targetDesired.clear()
+  rebuildRequirementTree(retainedDraws) {
+    this.pyramid.applyInputs(this.coverageTiles, this.prefetchAncestors,
+      this.directTargets, key => this.gpuReady(key))
     this.retainedTargets.clear()
-
-    this.coverageTiles.forEach((tile) =>
-      this.addRequiredPath(tile, 200000))
-    draws.forEach((draw) => {
-      const tile = draw.texture
-      const key = textureKeyString(tile)
-      if (!draw.imageryCoverageDraw) {
-        this.targetDesired.set(key, tile)
-      }
-      this.addRequiredPath(tile, 1000 + (Number(draw.imageryPriority) || 0),
-        Math.max(1, Number(draw.imageryPixelError) || 1.25) /
-          (this.renderer.options.imageryPixelError || 1.25))
-    })
     const retained = Array.isArray(retainedDraws) ? retainedDraws : []
     retained.forEach((draw) => {
       const tile = draw.texture
@@ -465,7 +452,6 @@ class TextureStore {
         this.retainedTargets.set(key, tile)
       }
     })
-    this.pyramid.finish()
     if (this.forecastTargets && Array.from(this.forecastTargets.keys()).every(key =>
         this.targetDesired.has(key) || this.currentRoots.has(key))) this.forecastTargets = null
   }
@@ -817,9 +803,19 @@ class TextureStore {
   dependenciesChanged() {}
 
   sync(draws, retainedDraws, coarsening = false) {
-    this.admissionBlocked.clear()
     const previous = new Map(this.desired)
     this.buildRequirementTree(draws, retainedDraws)
+    this.finishRequirementSync(previous, coarsening)
+  }
+
+  refreshPresentation(retainedDraws, coarsening = false) {
+    const previous = new Map(this.desired)
+    this.rebuildRequirementTree(retainedDraws)
+    this.finishRequirementSync(previous, coarsening)
+  }
+
+  finishRequirementSync(previous, coarsening) {
+    this.admissionBlocked.clear()
     const desired = new Set(this.desired.keys())
     const now = Date.now()
     if (coarsening) this.retainedUntil.clear()

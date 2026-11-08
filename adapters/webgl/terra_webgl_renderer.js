@@ -1799,8 +1799,7 @@ class TerraWebGlRenderer {
     // another display arrives before the host delivers the next callback.
     if (this.presentationResourcesPending && !this.presentationPreparationDue) {
       this.presentationResourcesPending = false
-      this.textures.sync(this.geometryCoverageDraws.concat(this.renderDraws),
-        Array.from(this.presentedTextures.values()).map(texture => ({texture})),
+      this.textures.refreshPresentation(Array.from(this.presentedTextures.values()).map(texture => ({texture})),
         Boolean(this.plannedCameraVersion === this.cameraVersion &&
           this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
       this.presentationPreparationDue = true

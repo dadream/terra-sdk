@@ -41,12 +41,17 @@ module.exports = async function ({Renderer, FakeGl, FakeCanvas, frame}) {
   }
 
   const f = fixture(), r = f.renderer, store = f.texture
-  const sync = store.sync, advance = store.advance, records = []
+  const sync = store.sync, refresh = store.refreshPresentation, advance = store.advance, records = []
   let displaying = false, advances = 0
   store.sync = function (draws, retained, coarsening) {
     assert(!displaying, 'Display submission rebuilt the imagery request tree')
     records.push({draws: draws.slice(), retained: retained.slice(), coarsening})
     return sync.call(this, draws, retained, coarsening)
+  }
+  store.refreshPresentation = function (retained, coarsening) {
+    assert(!displaying, 'Display submission reconciled imagery production')
+    records.push({retained:retained.slice(), coarsening})
+    return refresh.call(this,retained,coarsening)
   }
   store.advance = function () {
     assert(!displaying, 'Display submission ran imagery scheduling/admission')
@@ -81,14 +86,15 @@ module.exports = async function ({Renderer, FakeGl, FakeCanvas, frame}) {
     assert(store.cache.has(key(middle)) && store.cache.has(key(leaf)),
       'Delayed resource reconciliation lost an old or newly submitted image under cache pressure')
     store.cache.maximumEntries = store.requestedMaximumEntries
-    // Preparation can replace demand metadata while the coalesced resource
-    // callback is waiting; consume that latest view, not a captured draw list.
+    // Presentation changes reuse owned logical inputs. Raw draw mutations do
+    // not replace that goal; an authoritative plan update below still does.
+    const goal = store.pyramid.inputRevision
     r.renderDraws = r.renderDraws.map(d => Object.assign({}, d, {imageryPriority: 17}))
     r.current.imageryPlan = {draws: r.renderDraws, levels: new Map(), quality: {coarsening: true}}
     f.reconcile()
     assert.strictEqual(records.length, 1, 'The resource turn replayed superseded presentation updates')
     assert.deepStrictEqual(records[0].retained.map(d => key(d.texture)), [key(leaf)])
-    assert.deepStrictEqual(records[0].draws, r.geometryCoverageDraws.concat(r.renderDraws))
+    assert.strictEqual(store.pyramid.inputRevision,goal,'A presentation reread raw mesh demand')
     assert.strictEqual(records[0].coarsening, true)
     assert(!r.presentationResourcesPending)
     assert(!store.protectedKeys.has(key(middle)), 'Obsolete display ownership survived reconciliation')
@@ -110,6 +116,18 @@ module.exports = async function ({Renderer, FakeGl, FakeCanvas, frame}) {
     f.reconcile()
     assert(r.stats().quality.ready && r.stats().quality.quiescent)
 
+    // A display-only resource turn must consume the submitted logical goal,
+    // even when the original mesh list is unavailable to that phase.
+    const drawsProperty = Object.getOwnPropertyDescriptor(r,'renderDraws')
+    r.presentationPreparationDue = false
+    r.requestPresentationResources()
+    Object.defineProperty(r,'renderDraws',{configurable:true,
+      get() {throw Error('Presentation traversed raw mesh demand')}})
+    try {
+      f.work()
+      assert(!r.presentationResourcesPending)
+    } finally { Object.defineProperty(r,'renderDraws',drawsProperty) }
+
     r.requestPresentationResources()
     const plannedVersion = r.plannedCameraVersion
     r.plannedCameraVersion = r.cameraVersion - 1
@@ -128,6 +146,7 @@ module.exports = async function ({Renderer, FakeGl, FakeCanvas, frame}) {
     r.setImageryPlan(1, {draws: r.current.draws, levels: new Map(),
       quality: {targetPixelError: 1.25, planningComplete: true}}, [])
     assert(!r.presentationResourcesPending)
+    assert(store.pyramid.inputRevision>goal,'An authoritative plan did not replace logical demand')
     assert(records[0].retained.some(d => key(d.texture) === key(middle)))
     f.work()
     assert.strictEqual(records.length, 1, 'A superseded pending update discarded full-plan retention')

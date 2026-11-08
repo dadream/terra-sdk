@@ -51,8 +51,7 @@ module.exports = function (Renderer) {
         state.deadlines[state.deadlines.length - 1].world = deadline
       }},
       textures: {protectPresented() {++state.pins}, prepareUploads() {++state.prepares},
-        sync(draws, retained, coarsening) {
-          assert.strictEqual(draws[0].step, state.step, 'Synchronization captured superseded demand')
+        refreshPresentation(retained, coarsening) {
           assert.strictEqual(retained[0].texture.step, state.step, 'Synchronization captured superseded display')
           assert.strictEqual(coarsening, r.plannedCameraVersion === r.cameraVersion)
           state.sync.push({step: state.step, turn: state.turn})

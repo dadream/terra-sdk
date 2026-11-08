@@ -10,6 +10,7 @@ Google Earth equivalence or completed performance acceptance.
 | Owner | Current implementation | Contract |
 | --- | --- | --- |
 | Native algorithms | `sdk/src/frame`, `sdk/src/imagery`, `sdk/src/codec` | CBDAM, camera projection, geometry, image demand and error; no DOM or WebGL |
+| Logical image requirements | `sdk/js/imagery/terra_imagery_pyramid.js` | Owned per-plan image coordinates, priorities and error; fresh residency at each reconciliation |
 | Camera and input | `sdk/js/camera`, `sdk/js/interaction` | Portable gesture accumulation, elapsed-time motion, cancellation and pause |
 | Scheduling | `sdk/js/runtime/frame_coordinator.js`, `adapters/wasm/terra_globe_runtime.js` | Latest camera, background preparation, candidate publication and recovery |
 | Production | `adapters/wasm`, `sdk/js/resources`, `sdk/js/terrain` | Direct/Worker equivalence, funded production, reuse and ownership transfer |
@@ -2363,3 +2364,119 @@ container or connection remains. The manual service retains PID495210, its
 original invocation and all six delivered assets. No service endpoint is used
 as a post-test monitor. The two source-rejected implementations stay archived;
 fresh build/deployment gates remain not applicable to the committed docs.
+
+
+## Logical image demand and physical residency
+
+Evidence: `viewer_verify_output/globe_logical_demand_20261108/`, starting from
+`6326f1b` (production SDK code equivalent to `c24f7ec`). The preceding rejected
+transactions remain archived. This implementation uses no asynchronous successor
+tree or copied node history.
+
+An authoritative terrain/image plan now captures scalar physical-image demand
+in the portable `ImageryPyramid`: four tile coordinates, maximum priority and
+normalized error. Multiple mesh fragments share one image entry. First path
+order and first non-coverage target order remain separate. The capture owns
+its coordinates and retains no draw, geometry, Native view or binary payload.
+These ordinary JS metadata objects follow the existing metadata policy; this
+is not a claim that the resource ledger measures the whole V8 heap.
+
+`TextureStore.sync` replaces that logical goal. `refreshPresentation` reconciles
+the current goal against fresh GPU residency, sparse coverage and retained
+images. A display-only resource turn no longer reads the raw mesh list or
+replaces the input revision. The renderer still immediately protects newly
+submitted images; cancellation, grace periods, GPU receipts and existing
+resource/display fairness remain active. Goal replacement, source replacement
+and context loss retain their existing ownership boundaries. The application
+adds no scheduling work or cache.
+
+The canonical contract compares this path with unaggregated `begin/addPath/finish`
+construction across40 cases,16 captures,12376 raw rows and1913 residency probes.
+It covers sparse/direct and ancestor modes, matrix namespaces, reversed order,
+coverage-before-target order, maximum errors/priorities, history pruning,
+changed residency, context loss, source replacement and zero managed teardown.
+Mutating the original tile objects cannot change a captured goal; an isolated
+borrowed-coordinate mutant fails that check (`borrowed-input-mutant.log`). The
+renderer contract also makes the raw draw-list getter throw during a
+presentation resource turn. Host Node24 and pinned Node12 focused checks pass,
+including real Direct/Worker2MiB ordered handoff.
+
+The unobserved comparison contains12 runs: three per backend/version in
+old/new/new/old/old/new order. Frozen inputs differ only in the SDK bundle and
+its case reference. Worker/Wasm, source bytes, browser clock, precision,
+capacity and original deadlines agree. Values are means of per-run summaries
+or percentiles, not pooled percentiles or compositor response:
+
+| Observation | Worker before → candidate | Direct before → candidate |
+| --- | ---: | ---: |
+| Work callback mean | 2.281→1.963ms | 2.570→1.974ms |
+| Work callback P95 | 5.500→4.833ms | 6.733→5.067ms |
+| Input apply mean | 17.121→16.293ms | 16.843→16.332ms |
+| Input submit mean | 28.144→27.893ms | 26.762→26.158ms |
+| Input submit P95 | 47.200→49.500ms | 46.200→45.333ms |
+| Render mean | 10.463→10.644ms | 9.534→9.457ms |
+| Initial preparation | 17.953→18.403s | 20.940→21.495s |
+| Return settlement | 7.671→7.595s | 6.635→6.840s |
+
+The smaller background callbacks do not establish a general latency or
+convergence improvement. Worker submit tail/render and both preparation means
+regress slightly. All12 meet original deadlines and report zero managed bytes
+after teardown. All12 strict ordinary-stream checks still fail only
+`Roundtrip changed converged sets`; initial and returned memberships each agree
+across versions. No equality requirement is waived. Separate original oblique
+flight and rapid-zoom routes pass both backends; the zoom near endpoint keeps
+its explicitly permitted source-limited classification rather than claiming
+SDK-ready precision.
+
+The separate presented-event trace observes104/248 events before and124/248
+after. Their subset means are63.159→60.511ms and P95s123.565→121.294ms.
+Different coalesced subsets and observer cost prevent a product speed claim;
+this is headless compositor feedback, not physical display or all event/pixel
+responses. The50ms visible-response target remains unaccepted.
+
+All four initial private replays preserve the full Native input and its1371
+visible-fragment target. Three endpoint pairs have identical decoded RGBA;
+one Direct preparation differs from its return at(416,483), three channels,
+maximum delta3. `fixed-input-replay-acceptance.json` therefore fails. The exact
+checker remains unchanged. Independent Pillow decoding confirms the difference.
+Earlier pre-change replays already recorded this class of single-pixel
+non-repeatability, including one failure with matching actual GPU geometry and
+ordered command fingerprints; neither historical nor new failures are resolved
+by later passing samples.
+
+Two subsequent endpoint witnesses and separate three-cycle baseline/candidate
+stress captures have matching ordered commands, geometry GPU bytes, matrices
+and exact pixels. A further same-scene default/retained/default framebuffer
+probe has zero differing pixels for all1409 commands, using the original4×MSAA
+and funded34882560-byte optional target. Its preliminary attempt did not obtain
+a draw after allocation and is retained as an incomplete diagnostic. These
+passing diagnostics do not establish the cause of the failed pixel sample.
+Continuous spatially varied imagery, ordinary streaming return equality,
+remaining Native lifetimes, geometry-queue latency and portable coordinator
+extraction remain open.
+
+
+The predeclared eight-run Direct diagnostic alternates exact `c24f7ec` public
+bundle inputs with the candidate. All eight pairs match ordered GPU geometry,
+matrices/uniforms, sampler parameters, shader sources, recorded GL state and
+endpoint RGBA (`detailed-analysis.json`). This bounded negative result does not
+explain the original failure or turn strict replay acceptance green. No shader,
+Native algorithm, precision, deadline or checker was changed during diagnosis.
+Before full gates, control-plane checks close all24 collection groups/36 browser
+runs and60 known collector processes, with zero managed teardown in every run.
+No owned browser profile, automation process or test container remains. The
+manual service retains PID495210 and its original invocation.
+
+
+The consolidated full baseline and SDK release gates pass on this source,
+including402 Web checks and9 captures. Both complete logs contain zero
+`warning:` matches. The production Wasm remains500653 bytes with SHA256
+`5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`;
+the public browser bundle is1372678 bytes with SHA256
+`f3ccf9038099f394d1f4089cb39b58c20a2efa4a2e6421da0bd197d2dbbbaa03`.
+`gate-acceptance.json` verifies the eight frozen source/test/document inputs
+at gate completion; only this gate-result documentation is added afterwards.
+The final commit, local18766 delivery and bounded post-deployment verification
+are recorded separately in `delivery-receipt.json`. Overall capability acceptance
+remains open; release engineering success does not waive the failed replay,
+streaming equality or visible-response requirements.
