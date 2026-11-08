@@ -1,4 +1,4 @@
-// Two scratch samples belong to one synchronous hint call. Keep the same
+// Two scratch samples belong to one hint iterator. Keep the same
 // projection and derivative arithmetic without allocating vectors, callbacks
 // or sample objects for every terrain block in both views.
 function sampleProjection(m,px,py,pz,du,dv,out) {
@@ -21,36 +21,56 @@ function sampleProjection(m,px,py,pz,du,dv,out) {
 // samples in both projections rather than orbit distance as a proxy for what
 // changed near the horizon. Immutable geometry and all resident images survive
 // a rebase; only camera-dependent work can become obsolete.
-function projectedViewChange(draws,modelFor,before,after) {
+function* projectedViewChange(draws,modelFor,before,after) {
   if(!before || !after || !before.projectionView || !after.projectionView) return null
-  const ratios=[],a={},b={}
-  let motion=0,visible=0,entered=0
+  const a={},b={}
+  let motion=0,visible=0,entered=0,ratios=0,coarse=0,minimum=Infinity,maximum=0,unknown=false
   for(const draw of draws) {
     const model=modelFor(draw)
-    if(!model || !model.blocks || !model.positions || !model.faces) continue
-    const positions=model.positions,faces=model.faces,origin=draw.origin
-    for(const block of model.blocks) {
-      if(!block.faces || !block.faces.length) continue
-      const f=block.faces[0]
-      let px=0,py=0,pz=0
-      for(let j=0;j<3;j++) {
-        const i=faces[f+j]*3
-        px+=positions[i]/3;py+=positions[i+1]/3;pz+=positions[i+2]/3
+    if(model && model.blocks && model.positions && model.faces) {
+      const blocks=model.blocks,origin=draw.origin
+      for(let first=0;first<blocks.length;first+=16) {
+        // A host turn may grow Wasm memory. Reacquire borrowed views for every
+        // bounded chunk; no pre-yield typed view is read after resumption.
+        {
+          const positions=model.positions,faces=model.faces
+          for(let index=first;index<Math.min(first+16,blocks.length);++index) {
+            const block=blocks[index]
+            if(!block.faces || !block.faces.length) continue
+            const f=block.faces[0]
+            let px=0,py=0,pz=0
+            for(let j=0;j<3;j++) {
+              const i=faces[f+j]*3
+              px+=positions[i]/3;py+=positions[i+1]/3;pz+=positions[i+2]/3
+            }
+            px+=origin?origin[0]:0;py+=origin?origin[1]:0;pz+=origin?origin[2]:0
+            const wasVisible=sampleProjection(before.projectionView,px,py,pz,block.du,block.dv,a)
+            const isVisible=sampleProjection(after.projectionView,px,py,pz,block.du,block.dv,b)
+            if(!isVisible) continue
+            ++visible
+            if(!wasVisible) {++entered;continue}
+            motion=Math.max(motion,Math.hypot(b.x-a.x,b.y-a.y))
+            if(a.density>0 && b.density>0) {
+              const ratio=b.density/a.density
+              if(Number.isNaN(ratio))unknown=true
+              else {
+                ++ratios;minimum=Math.min(minimum,ratio);maximum=Math.max(maximum,ratio)
+                if(ratio<0.9)++coarse
+              }
+            }
+          }
+        }
+        yield
       }
-      px+=origin?origin[0]:0;py+=origin?origin[1]:0;pz+=origin?origin[2]:0
-      const wasVisible=sampleProjection(before.projectionView,px,py,pz,block.du,block.dv,a)
-      const isVisible=sampleProjection(after.projectionView,px,py,pz,block.du,block.dv,b)
-      if(!isVisible) continue
-      ++visible
-      if(!wasVisible) {++entered;continue}
-      motion=Math.max(motion,Math.hypot(b.x-a.x,b.y-a.y))
-      if(a.density>0 && b.density>0) ratios.push(b.density/a.density)
     }
+    // Missing/empty sources must not form an unbounded non-yielding scan.
+    yield
   }
-  if(!ratios.length) return visible ? {rebase:true,coarsening:null} : null
-  ratios.sort((a,b)=>a-b)
-  return {rebase:ratios[0]<0.5 || ratios[ratios.length-1]>2 || motion>0.5 || entered>visible/4,
-    coarsening:ratios[Math.floor(ratios.length/2)]<0.9 && ratios[ratios.length-1]<=1.1}
+  if(unknown || !ratios) return visible ? {rebase:true,coarsening:null} : null
+  // The upper median is below .9 exactly when a strict majority is below it.
+  // Counts preserve that decision without retaining/sorting an unbounded array.
+  return {rebase:minimum<0.5 || maximum>2 || motion>0.5 || entered>visible/4,
+    coarsening:coarse>Math.floor(ratios/2) && maximum<=1.1}
 }
 
 module.exports = {projectedViewChange}

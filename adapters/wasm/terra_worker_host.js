@@ -420,7 +420,7 @@ function install(scope, options) {
     const owner = host.frames.ledger.ownerTotals['terrain-index-worker']
     return owner ? owner.reserved + owner.resident + owner.retired : 0
   }
-  const streams = new Map(), partitions = new Map()
+  const streams = new Map(), partitions = new Map(), reportedProjections = new WeakMap()
   let failed=false
   const fatal=error=>{
     if(failed)return
@@ -511,6 +511,16 @@ function install(scope, options) {
         !value.candidateReady && !imageryWorkKind(value) && !allocationReceipt &&
         (partitionWork(message.type) || message.type === 'materialize' ? value.pending
           : message.stream && (value.pending || value.continuation)))
+      if(progress&&!allocationReceipt&&message.type==='imagery'&&!value.measurements&&!value.imageryPlan&&
+          value.progress&&value.progress.stage==='projection') {
+        const checkpoint=value.preparationWork&&value.preparationWork.projectionStarts
+        common.invariant(Number.isSafeInteger(checkpoint)&&checkpoint>0,'Projection progress lacks a checkpoint identity')
+        // The first observation exposes the stage. Further CPU cursors of
+        // this checkpoint stay on the bounded Worker pump; no payload, quote,
+        // allocation receipt or terminal response is suppressed.
+        if(reportedProjections.get(message)===checkpoint) {finishResponse(message,true);return}
+        reportedProjections.set(message,checkpoint)
+      }
       // The consumer still receives the complete supporting snapshot. Unchanged
       // immutable regions use references to successfully transmitted versions.
       if(value&&value.measurements) {

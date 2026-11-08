@@ -408,7 +408,23 @@ export interface PerformanceSnapshot {
       modelRevision: number
       ageMs: number
       settledRebases: number
-      stage: 'coverage' | 'measurement' | 'input' | 'partition-budget' | 'planning' | 'complete'
+      stage: 'projection' | 'coverage' | 'measurement' | 'input' | 'partition-budget' | 'refinement' | 'planning' | 'complete'
+      work?: {
+        slices: number
+        /** Entry plus planning-body observations; not compositor latency. */
+        cpuMs: number
+        stages: Record<string, number>
+        entrySlices?: number
+        entryMaximumMs?: number
+        projectionStarts?: number
+        projectionSlices?: number
+        /** Detail within stages.entry; do not add it to cpuMs again. */
+        projectionCpuMs?: number
+        projectionMaximumMs?: number
+        projectionCompleted?: number
+        projectionCancelled?: number
+        [metric: string]: unknown
+      }
     }
     fullUpdate: TimingStatistics
     modelAdvance: TimingStatistics

@@ -171,7 +171,7 @@ async function verifyTerrainVisibility() {
     exact:new Set([1]),precise:new Map([[1,raw.get(1)]]),releaseMeshes(){}}
   host.frames.candidate=packet;host.manifest={radius:6378000}
   host.imageryJob=epoch;host.measurementJob=measurement;host.imageryMeasurements=raw
-  host.projectionChange={frame,revision:1,value:{rebase:false,coarsening:null}}
+  host.projectionChange={before:frame.projectionView,revision:1,source:new WeakSet([packet]),value:{rebase:false,coarsening:null}}
   const plan=host.planImagery
   let incoming
   host.planImagery=async function(result,message) {

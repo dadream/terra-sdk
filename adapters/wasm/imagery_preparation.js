@@ -12,8 +12,8 @@ const {SurfaceMeasurementCache} = require('../../sdk/js/terrain/surface_measurem
 const {NativeMeasurementProduction}=require('./native_measurement_production')
 const {ownNativeMeasurements,releaseNativeMeasurements}=require('./native_surface_measurement')
 const {parentTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
-const {TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
-const {Cleanup} = require('../../sdk/js/runtime/cleanup')
+const {CooperativeTask,TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
+const {Cleanup,cleanupAfterError} = require('../../sdk/js/runtime/cleanup')
 const {outsideFrustumBox}=require('../../sdk/js/terrain/frustum_bounds')
 const {transform}=require('../../sdk/js/math/projection')
 
@@ -72,6 +72,7 @@ class ImageryPreparation {
     this.quotedCredit = Boolean(options.quotedCredit)
     this.yieldWork = options.yieldWork
     this.beforeWork = options.beforeWork
+    this.now = options.now || monotonicNow
     this.holdSurface = options.holdSurface || (surface=>holdMeshes(surface.resources.values()))
     this.imageryLevels = new Set()
     this.latestViewRevision = 0
@@ -86,6 +87,8 @@ class ImageryPreparation {
   }
 
   initializeProduction() {
+    this.clearProjectionWork()
+    this.projectionChange=null
     if(this.measurementProduction)this.measurementProduction.destroy()
     if(this.measurementBatch)this.measurementBatch.close()
     this.measurementInputWorkspace=null
@@ -124,189 +127,285 @@ class ImageryPreparation {
     this.latestView = message
   }
 
+  clearProjectionWork() {
+    const work=this.projectionWork
+    this.projectionWork=null
+    if(!work)return
+    const cleanup=new Cleanup()
+    cleanup.run(()=>work.task.cancel())
+    cleanup.run(work.release)
+    work.result=work.view=work.release=null
+    this.workStats.projectionCancelled=(this.workStats.projectionCancelled||0)+1
+    cleanup.finish()
+  }
+
+  advanceProjection(result,message,frame,deadline) {
+    const before=frame&&frame.projectionView,planId=message.planId||0
+    let work=this.projectionWork
+    if(work&&(work.before!==before||work.planId!==planId||planId&&
+        (work.result.meshIdentity!==result.meshIdentity||
+         work.result.updateState.modelRevision!==result.updateState.modelRevision))) {
+      this.clearProjectionWork();work=null
+    }
+    const cached=this.projectionChange
+    if(!work&&cached&&cached.before===before&&cached.revision===message.viewRevision&&cached.source.has(result))
+      return {done:true,value:cached.value}
+    if(!work) {
+      // Freeze only source and projection. Grants and capacity remain on each
+      // incoming request. The same loan transfers to a newly created epoch.
+      const release=this.holdSurface(result)
+      work={result,release,before,planId,slices:0,started:Date.now(),
+        view:{camera:message.camera,viewport:message.viewport,snapshot:message.snapshot,viewRevision:message.viewRevision},
+        task:new CooperativeTask(projectedViewChange(result.draws,
+          draw=>result.resources.get(draw.resourceId)&&result.resources.get(draw.resourceId).model,
+          frame,message.snapshot),256,this.now)}
+      this.projectionWork=work
+      this.workStats.projectionStarts=(this.workStats.projectionStarts||0)+1
+    }
+    let step
+    const started=this.now()
+    try {step=work.task.step(deadline)}
+    catch(error){cleanupAfterError(error,()=>this.clearProjectionWork())}
+    finally {
+      const duration=this.now()-started
+      ++work.slices
+      this.workStats.projectionSlices=(this.workStats.projectionSlices||0)+1
+      this.workStats.projectionCpuMs=(this.workStats.projectionCpuMs||0)+duration
+      this.workStats.projectionMaximumMs=Math.max(this.workStats.projectionMaximumMs||0,duration)
+    }
+    if(!step.done)return {done:false,work}
+    this.projectionWork=null
+    this.projectionChange={before,revision:work.view.viewRevision,source:new WeakSet([work.result]),value:step.value}
+    this.workStats.projectionCompleted=(this.workStats.projectionCompleted||0)+1
+    return {done:true,value:step.value,work}
+  }
+
   async prepareImagery(result, message) {
-    if(this.measurementProduction&&this.measurementProduction.closed) {
-      this.closeMeasurements()
-      this.initializeProduction()
+    const entryAt=this.now()
+    let entryRecorded=false,sourceRelease
+    const finishEntry=()=>{
+      if(entryRecorded)return
+      entryRecorded=true
+      const duration=this.now()-entryAt
+      ++this.workStats.slices
+      this.workStats.cpuMs+=duration
+      this.workStats.stages.entry=(this.workStats.stages.entry||0)+duration
+      this.workStats.entrySlices=(this.workStats.entrySlices||0)+1
+      this.workStats.entryMaximumMs=Math.max(this.workStats.entryMaximumMs||0,duration)
     }
-    if (message.outputGrant && !message.outputGranted) {
-      if (!this.imageryOutputWorkspace || !this.imageryOutputWorkspace.grant(message.outputGrant)) return {superseded:true}
-      message.outputGranted = true
-    }
-    if (message.referenceGrant && !message.referenceGranted) {
-      if (!this.imageryReferenceWorkspace || !this.imageryReferenceWorkspace.grant(message.referenceGrant)) return {superseded:true}
-      message.referenceGranted = true
-    }
-    if (message.inputGrant && !message.inputGranted) {
-      const workspace=this.inputWorkspace(message.inputGrant.id)
-      if (!workspace || !workspace.grant(message.inputGrant)) return {superseded:true}
-      message.inputGranted = true
-    }
-    common.invariant(result && result.frame.sequence === message.sequence,
-      `Stale imagery frame (requested ${message.sequence}, available ${result && result.frame.sequence || 0})`)
-    if (!this.imageryJob) this.checkView(message)
-    if (this.latestView && this.latestView.snapshot) message = Object.assign({}, message,
-      this.latestView, {type: 'imagery', viewRevision: this.latestView.revision})
-    if (this.imageryJob && ((this.imageryJob.planId || 0) !== (message.planId || 0) ||
-        message.planId && (this.imageryJob.result.meshIdentity !== result.meshIdentity ||
-        this.imageryJob.result.updateState.modelRevision !== result.updateState.modelRevision))) {
-      this.adoptImageryCandidate(result, message)
-    }
-    if (this.imageryJob && !message.planId && !this.imageryJob.planId &&
-        this.imageryJob.viewRevision === message.viewRevision &&
-        result.frame.decisionsComplete === true &&
-        !result.updateState.pendingMeshGroups && !result.updateState.pendingPriorityUpdateCount &&
-        (this.imageryJob.result.frame.sequence !== result.frame.sequence ||
-         this.imageryJob.result.meshIdentity !== result.meshIdentity)) {
-      // Once terrain decisions settle, continue measurements of surviving
-      // members on the published cut instead of fitting retired terrain first.
-      // While topology is still changing, finish an immutable cut so repeated
-      // publications cannot starve native fitting. Private candidates keep
-      // their separate progress protection above and below.
-      this.adoptImageryCandidate(result, message)
-    }
-    const range = Math.max(0.1, Number(message.camera.distance) || 0)
-    const scale = range * Math.tan((message.viewport.fovRadians || Math.PI / 3) / 2) /
-      Math.max(1, message.viewport.height)
-    const previous = this.imageryJob
-    const previousFrame = previous ? previous.result.frame : this.lastPlanningFrame
-    if (!this.projectionChange || this.projectionChange.frame !== previousFrame ||
-        this.projectionChange.revision !== message.viewRevision) {
-      this.projectionChange = {frame:previousFrame, revision:message.viewRevision,
-        value:projectedViewChange(result.draws,
-          draw => result.resources.get(draw.resourceId) && result.resources.get(draw.resourceId).model,
-          previousFrame, message.snapshot)}
-    }
-    const projectedChange = this.projectionChange.value
-    if (this.observedScale !== scale) {
-      this.observedScale = scale
-      this.scaleChangedAt = Date.now()
-    }
-    const ratio = previous ? scale / previous.scale : 1
-    const scaleChanged = ratio >= 4 || ratio <= 0.25 ||
-      Date.now() - this.scaleChangedAt >= 160 && (ratio > 1.1 || ratio < 1 / 1.1)
-    const before = previous && previous.message.camera
-    const angle = (a,b) => Math.abs(Math.atan2(Math.sin((a||0)-(b||0)), Math.cos((a||0)-(b||0))))
-    const orientationChanged = before && (angle(before.tiltRadians,message.camera.tiltRadians) > 0.08 ||
-      angle(before.yawRadians,message.camera.yawRadians) > 0.15)
-    const radians = Math.PI / 180
-    const latitude = ((before && before.latitudeDegrees || 0) + (message.camera.latitudeDegrees || 0)) * radians / 2
-    const displacement = before ? Math.hypot(
-      angle((before.longitudeDegrees||0)*radians,(message.camera.longitudeDegrees||0)*radians) * Math.cos(latitude),
-      ((before.latitudeDegrees||0)-(message.camera.latitudeDegrees||0))*radians) * (this.manifest.radius || 0) : 0
-    const footprintChanged = displacement > Math.max(1, range * Math.tan(message.viewport.fovRadians / 2))
-    // Small continuous moves keep the immutable snapshot progressing. Once
-    // input is quiet, spending seconds finishing an older camera prevents
-    // both current-view precision and reuse across later terrain publications.
-    // Rebase once to that settled revision, never on same-view topology work.
-    const settledView = previous && !previous.settlementRebased && this.latestView && this.latestView.snapshot &&
-      this.latestView.revision === message.viewRevision && this.latestViewAt !== undefined &&
-      Date.now() - this.latestViewAt >= 160
-    let settlementRebased = false
-    // Keep useful work through small movements, but do not finish a near-ground
-    // snapshot after a scale jump. CPU models, partitions and native history
-    // remain reusable; only the obsolete camera-dependent work is retired.
-    // A private mesh candidate already owns a bounded production window.
-    // Finish its first usable spatial cut before following another camera;
-    // otherwise repeated horizon/scale changes can restart its projection or
-    // native input forever while blocking all terrain publication. The reply
-    // retains the measured view revision, and displayed imagery resumes the
-    // latest camera after commit. Source/pixel-ratio changes still invalidate
-    // incompatible measurements and every output keeps its actual admission.
-    const producingCandidate = previous && message.planId && previous.planId === message.planId
-    if (previous && (JSON.stringify(previous.message.imagery.descriptor) !== JSON.stringify(message.imagery.descriptor) ||
-        (previous.message.imagery.devicePixelRatio || 1) !== (message.imagery.devicePixelRatio || 1) ||
-        !producingCandidate && previous.viewRevision !== message.viewRevision &&
-        (settledView || (projectedChange ? projectedChange.rebase : scaleChanged || orientationChanged || footprintChanged)))) {
-      if (settledView && previous.viewRevision !== message.viewRevision) {
-        settlementRebased = true
-        this.imagerySettledRebases = (this.imagerySettledRebases || 0) + 1
-      }
-      this.clearPlanning('projection-changed')
-    }
-    if (this.imageryJob) {
-      // Freeze projection, not admission policy. A resumed request may carry
-      // newly granted or reduced capacity while this camera is still being
-      // measured. The native/partition signatures invalidate only those
-      // stages; shared exact measurements and suspended iterators survive.
-      // Descriptor/pixel-ratio changes invalidate projection above instead.
-      this.imageryJob.message.imagery = Object.assign({}, message.imagery)
-    }
-    if (!this.imageryJob) {
-      this.checkView(message)
-      this.workStats.jobs = (this.workStats.jobs || 0) + 1
-      // Finish one bounded snapshot across pointer changes and terrain
-      // publications. Its immutable resources live only until this job ends.
-      this.imageryJob = {
-        planId: message.planId || 0,
-        result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
-        releaseMeshes: this.holdSurface(result),
-        message: Object.assign({}, message, {viewRevision: undefined}),
-        viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(), precise: new Map(),
-        // Finish this replacement through intermittent small input as well.
-        // Major projected changes still supersede an obsolete footprint.
-        settlementRebased,
-        coarsening: (projectedChange && projectedChange.coarsening !== null
-          ? projectedChange.coarsening : scale > (this.imageryScale || scale) * 1.1) ||
-          this.coarseningRevision != null && this.coarseningRevision === message.viewRevision
-      }
-      this.publishedMeasurements.clear()
-      this.lastPlanningFrame = this.imageryJob.result.frame
-      this.coarseningRevision = this.imageryJob.coarsening ? message.viewRevision : null
-      this.imageryScale = scale
-    }
-    const job = this.imageryJob
-    // Small camera changes retain the immutable projection. Settled same-view
-    // terrain retains member work while replacing only the obsolete cut input.
-    let plan
     try {
-      // Direct execution needs a host turn after ownership, including across
-      // cheap planning calls. Worker credit-dependent replies must not acquire
-      // another host wait: its RPC scheduler already owns that turn boundary.
-      if (this.beforeWork) {
-        await this.beforeWork()
-        if (this.imageryJob !== job) return {superseded:true}
+      if(this.measurementProduction&&this.measurementProduction.closed) {
+        this.closeMeasurements()
+        this.initializeProduction()
       }
-      let round = 0
-      const started = Date.now()
-      // Continue bounded background slices while the main thread is drawing.
-      // Publish the first usable demand immediately; controls and queued work
-      // can interrupt every slice, without a render/RPC round trip per slice.
-      do {
-        if(plan)releaseNativeMeasurements(plan.measurements)
-        const sliceAt = monotonicNow()
-        const stage = this.measurementJob ? 'measurement' : this.partitionFit ? 'partition' : 'native'
-        plan = await this.planImagery(job.result, job.message)
-        const duration = monotonicNow() - sliceAt
-        ++this.workStats.slices
-        this.workStats.cpuMs += duration
-        this.workStats.stages[stage] = (this.workStats.stages[stage] || 0) + duration
-        if (plan.imageryPlan && plan.imageryPlan.quality.planningComplete === false) plan.continuation = true
-        // A remote grant can arrive only after this RPC returns. Preserve the
-        // cursor and send its quote instead of spending the batch on waits.
-        if (imageryWorkKind(plan) || plan.candidateReady || plan.imageryPlan && !job.published || !(plan.pending || plan.continuation) ||
-            ++round >= 8 || Date.now() - started >= 32 || !this.yieldWork ||
-            this.latestViewRevision > message.viewRevision) break
-      } while (await this.yieldWork() !== false)
-      if (plan.imageryPlan) job.published = true
-      if (!plan.pending && !plan.continuation) {
-        this.workStats.completedJobs = (this.workStats.completedJobs || 0) + 1
-        this.clearImageryJob()
+      if (message.outputGrant && !message.outputGranted) {
+        if (!this.imageryOutputWorkspace || !this.imageryOutputWorkspace.grant(message.outputGrant)) return {superseded:true}
+        message.outputGranted = true
       }
-      if (plan.imageryPlan) plan.imageryPlan.quality.coarsening = job.coarsening
-      const m = this.measurementJob, bounds = m && m.boundsIndex < m.draws.length
-      return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
-        measurementHistory: this.measurementHistory.stats(),
-        cameraPlanAgeMs: Date.now() - job.started,
-        preparationWork:{...this.workStats, stages:{...this.workStats.stages},
-          nativeMeasurements:this.measurementProduction&&this.measurementProduction.stats()},
-        settledRebases: this.imagerySettledRebases || 0,
-        modelRevision: job.result.updateState.modelRevision, meshIdentity: job.result.meshIdentity}, plan, plan.pending ? {
-        progress: m ? {stage: bounds ? 'coverage' : 'measurement',
-          index: bounds ? m.boundsIndex : m.index, measured: m.measured.size}
-          : {stage: this.imageryTask ? 'input' : this.partitionFit ? 'partition-budget' : 'refinement'}
-      } : null)
-    } catch (error) { if(plan)releaseNativeMeasurements(plan.measurements);this.clearPlanning();throw error }
+      if (message.referenceGrant && !message.referenceGranted) {
+        if (!this.imageryReferenceWorkspace || !this.imageryReferenceWorkspace.grant(message.referenceGrant)) return {superseded:true}
+        message.referenceGranted = true
+      }
+      if (message.inputGrant && !message.inputGranted) {
+        const workspace=this.inputWorkspace(message.inputGrant.id)
+        if (!workspace || !workspace.grant(message.inputGrant)) return {superseded:true}
+        message.inputGranted = true
+      }
+      common.invariant(result && result.frame.sequence === message.sequence,
+        `Stale imagery frame (requested ${message.sequence}, available ${result && result.frame.sequence || 0})`)
+      if (!this.imageryJob) this.checkView(message)
+      if (this.latestView && this.latestView.snapshot) message = Object.assign({}, message,
+        this.latestView, {type: 'imagery', viewRevision: this.latestView.revision})
+      if (this.imageryJob && ((this.imageryJob.planId || 0) !== (message.planId || 0) ||
+          message.planId && (this.imageryJob.result.meshIdentity !== result.meshIdentity ||
+          this.imageryJob.result.updateState.modelRevision !== result.updateState.modelRevision))) {
+        this.adoptImageryCandidate(result, message)
+      }
+      if (this.imageryJob && !message.planId && !this.imageryJob.planId &&
+          this.imageryJob.viewRevision === message.viewRevision &&
+          result.frame.decisionsComplete === true &&
+          !result.updateState.pendingMeshGroups && !result.updateState.pendingPriorityUpdateCount &&
+          (this.imageryJob.result.frame.sequence !== result.frame.sequence ||
+           this.imageryJob.result.meshIdentity !== result.meshIdentity)) {
+        // Once terrain decisions settle, continue measurements of surviving
+        // members on the published cut instead of fitting retired terrain first.
+        // While topology is still changing, finish an immutable cut so repeated
+        // publications cannot starve native fitting. Private candidates keep
+        // their separate progress protection above and below.
+        this.adoptImageryCandidate(result, message)
+      }
+      const previous = this.imageryJob
+      const previousFrame = previous ? previous.result.frame : this.lastPlanningFrame
+      const policyChanged=previous&&(JSON.stringify(previous.message.imagery.descriptor)!==JSON.stringify(message.imagery.descriptor)||
+        (previous.message.imagery.devicePixelRatio||1)!==(message.imagery.devicePixelRatio||1))
+      const producingCandidate=previous&&message.planId&&previous.planId===message.planId
+      // A compatible same-view epoch and a protected candidate keep their
+      // existing coarsening decision; neither consumes a new projection hint.
+      const needsProjection=this.projectionWork||!previous||policyChanged||
+        !producingCandidate&&previous.viewRevision!==message.viewRevision
+      const projection=needsProjection?this.advanceProjection(result,message,previousFrame,entryAt+4):{done:true,value:null}
+      if(!projection.done) {
+        finishEntry()
+        const work=projection.work
+        return {sequence:message.sequence,viewRevision:work.view.viewRevision,
+          modelRevision:work.result.updateState.modelRevision,meshIdentity:work.result.meshIdentity,
+          pending:true,continuation:true,measurementHistory:this.measurementHistory.stats(),
+          cameraPlanAgeMs:Date.now()-work.started,settledRebases:this.imagerySettledRebases||0,
+          preparationWork:{...this.workStats,stages:{...this.workStats.stages}},
+          progress:{stage:'projection',slices:work.slices}}
+      }
+      if(projection.work) {
+        // A completed owned checkpoint may be older than the latest pointer.
+        // Keep its actual camera/source revision, never label it as that pointer.
+        sourceRelease=projection.work.release
+        result=projection.work.result
+        message=Object.assign({},message,projection.work.view)
+        projection.work.result=projection.work.view=projection.work.release=null
+      }
+      const projectedChange=projection.value
+      const range = Math.max(0.1, Number(message.camera.distance) || 0)
+      const scale = range * Math.tan((message.viewport.fovRadians || Math.PI / 3) / 2) /
+        Math.max(1, message.viewport.height)
+      if (this.observedScale !== scale) {
+        this.observedScale = scale
+        this.scaleChangedAt = Date.now()
+      }
+      const ratio = previous ? scale / previous.scale : 1
+      const scaleChanged = ratio >= 4 || ratio <= 0.25 ||
+        Date.now() - this.scaleChangedAt >= 160 && (ratio > 1.1 || ratio < 1 / 1.1)
+      const before = previous && previous.message.camera
+      const angle = (a,b) => Math.abs(Math.atan2(Math.sin((a||0)-(b||0)), Math.cos((a||0)-(b||0))))
+      const orientationChanged = before && (angle(before.tiltRadians,message.camera.tiltRadians) > 0.08 ||
+        angle(before.yawRadians,message.camera.yawRadians) > 0.15)
+      const radians = Math.PI / 180
+      const latitude = ((before && before.latitudeDegrees || 0) + (message.camera.latitudeDegrees || 0)) * radians / 2
+      const displacement = before ? Math.hypot(
+        angle((before.longitudeDegrees||0)*radians,(message.camera.longitudeDegrees||0)*radians) * Math.cos(latitude),
+        ((before.latitudeDegrees||0)-(message.camera.latitudeDegrees||0))*radians) * (this.manifest.radius || 0) : 0
+      const footprintChanged = displacement > Math.max(1, range * Math.tan(message.viewport.fovRadians / 2))
+      // Small continuous moves keep the immutable snapshot progressing. Once
+      // input is quiet, spending seconds finishing an older camera prevents
+      // both current-view precision and reuse across later terrain publications.
+      // Rebase once to that settled revision, never on same-view topology work.
+      const settledView = previous && !previous.settlementRebased && this.latestView && this.latestView.snapshot &&
+        this.latestView.revision === message.viewRevision && this.latestViewAt !== undefined &&
+        Date.now() - this.latestViewAt >= 160
+      let settlementRebased = false
+      // Keep useful work through small movements, but do not finish a near-ground
+      // snapshot after a scale jump. CPU models, partitions and native history
+      // remain reusable; only the obsolete camera-dependent work is retired.
+      // A private mesh candidate already owns a bounded production window.
+      // Finish its first usable spatial cut before following another camera;
+      // otherwise repeated horizon/scale changes can restart its projection or
+      // native input forever while blocking all terrain publication. The reply
+      // retains the measured view revision, and displayed imagery resumes the
+      // latest camera after commit. Source/pixel-ratio changes still invalidate
+      // incompatible measurements and every output keeps its actual admission.
+      if (previous && (policyChanged ||
+          !producingCandidate && previous.viewRevision !== message.viewRevision &&
+          (settledView || (projectedChange ? projectedChange.rebase : scaleChanged || orientationChanged || footprintChanged)))) {
+        if (settledView && previous.viewRevision !== message.viewRevision) {
+          settlementRebased = true
+          this.imagerySettledRebases = (this.imagerySettledRebases || 0) + 1
+        }
+        this.clearPlanning('projection-changed')
+      }
+      if (this.imageryJob) {
+        // Freeze projection, not admission policy. A resumed request may carry
+        // newly granted or reduced capacity while this camera is still being
+        // measured. The native/partition signatures invalidate only those
+        // stages; shared exact measurements and suspended iterators survive.
+        // Descriptor/pixel-ratio changes invalidate projection above instead.
+        this.imageryJob.message.imagery = Object.assign({}, message.imagery)
+      }
+      if (!this.imageryJob) {
+        if(!sourceRelease)this.checkView(message)
+        this.workStats.jobs = (this.workStats.jobs || 0) + 1
+        // Finish one bounded snapshot across pointer changes and terrain
+        // publications. Its immutable resources live only until this job ends.
+        this.imageryJob = {
+          planId: message.planId || 0,
+          result: Object.assign({}, result, {frame: Object.assign({}, result.frame, message.snapshot)}),
+          releaseMeshes: sourceRelease || this.holdSurface(result),
+          message: Object.assign({}, message, {viewRevision: undefined}),
+          viewRevision: message.viewRevision, scale, started: Date.now(), exact: new Set(), precise: new Map(),
+          // Finish this replacement through intermittent small input as well.
+          // Major projected changes still supersede an obsolete footprint.
+          settlementRebased,
+          coarsening: (projectedChange && projectedChange.coarsening !== null
+            ? projectedChange.coarsening : scale > (this.imageryScale || scale) * 1.1) ||
+            this.coarseningRevision != null && this.coarseningRevision === message.viewRevision
+        }
+        sourceRelease=null
+        this.publishedMeasurements.clear()
+        this.lastPlanningFrame = this.imageryJob.result.frame
+        this.coarseningRevision = this.imageryJob.coarsening ? message.viewRevision : null
+        this.imageryScale = scale
+      }
+      if(sourceRelease){const release=sourceRelease;sourceRelease=null;release()}
+      finishEntry()
+      const job = this.imageryJob
+      // Small camera changes retain the immutable projection. Settled same-view
+      // terrain retains member work while replacing only the obsolete cut input.
+      let plan
+      try {
+        // Direct execution needs a host turn after ownership, including across
+        // cheap planning calls. Worker credit-dependent replies must not acquire
+        // another host wait: its RPC scheduler already owns that turn boundary.
+        if (this.beforeWork) {
+          await this.beforeWork()
+          if (this.imageryJob !== job) return {superseded:true}
+        }
+        let round = 0
+        const started = Date.now()
+        // Continue bounded background slices while the main thread is drawing.
+        // Publish the first usable demand immediately; controls and queued work
+        // can interrupt every slice, without a render/RPC round trip per slice.
+        do {
+          if(plan)releaseNativeMeasurements(plan.measurements)
+          const sliceAt = this.now()
+          const stage = this.measurementJob ? 'measurement' : this.partitionFit ? 'partition' : 'native'
+          plan = await this.planImagery(job.result, job.message)
+          const duration = this.now() - sliceAt
+          ++this.workStats.slices
+          this.workStats.cpuMs += duration
+          this.workStats.stages[stage] = (this.workStats.stages[stage] || 0) + duration
+          if (plan.imageryPlan && plan.imageryPlan.quality.planningComplete === false) plan.continuation = true
+          // A remote grant can arrive only after this RPC returns. Preserve the
+          // cursor and send its quote instead of spending the batch on waits.
+          if (imageryWorkKind(plan) || plan.candidateReady || plan.imageryPlan && !job.published || !(plan.pending || plan.continuation) ||
+              ++round >= 8 || Date.now() - started >= 32 || !this.yieldWork ||
+              this.latestViewRevision > message.viewRevision) break
+        } while (await this.yieldWork() !== false)
+        if (plan.imageryPlan) job.published = true
+        if (!plan.pending && !plan.continuation) {
+          this.workStats.completedJobs = (this.workStats.completedJobs || 0) + 1
+          this.clearImageryJob()
+        }
+        if (plan.imageryPlan) plan.imageryPlan.quality.coarsening = job.coarsening
+        const m = this.measurementJob, bounds = m && m.boundsIndex < m.draws.length
+        return Object.assign({sequence: message.sequence, viewRevision: job.viewRevision,
+          measurementHistory: this.measurementHistory.stats(),
+          cameraPlanAgeMs: Date.now() - job.started,
+          preparationWork:{...this.workStats, stages:{...this.workStats.stages},
+            nativeMeasurements:this.measurementProduction&&this.measurementProduction.stats()},
+          settledRebases: this.imagerySettledRebases || 0,
+          modelRevision: job.result.updateState.modelRevision, meshIdentity: job.result.meshIdentity}, plan, plan.pending ? {
+          progress: m ? {stage: bounds ? 'coverage' : 'measurement',
+            index: bounds ? m.boundsIndex : m.index, measured: m.measured.size}
+            : {stage: this.imageryTask ? 'input' : this.partitionFit ? 'partition-budget' : 'refinement'}
+        } : null)
+      } catch (error) { if(plan)releaseNativeMeasurements(plan.measurements);this.clearPlanning();throw error }
+    } catch(error) {
+      if(sourceRelease) {
+        const release=sourceRelease;sourceRelease=null
+        cleanupAfterError(error,release)
+      }
+      throw error
+    } finally {
+      try {if(sourceRelease)sourceRelease()}
+      finally {finishEntry()}
+    }
   }
 
   checkView(message) {
@@ -363,10 +462,12 @@ class ImageryPreparation {
       this.imageryJob.planId = 0
       this.imageryJob.message.planId = undefined
     }
+    if(this.projectionWork&&this.projectionWork.planId===planId)this.projectionWork.planId=0
   }
 
   discardImageryCandidate(planId) {
-    if (this.imageryJob && this.imageryJob.planId === planId) this.clearPlanning()
+    if (this.imageryJob && this.imageryJob.planId === planId ||
+        this.projectionWork && this.projectionWork.planId === planId) this.clearPlanning()
   }
 
   createImageryWorkspaces() {
@@ -792,6 +893,7 @@ class ImageryPreparation {
     this.measurementSignature = null
     this.measurementSourceRevision=undefined
     try {
+      cleanup.run(()=>this.clearProjectionWork())
       cleanup.run(()=>this.clearImageryJob())
       cleanup.run(()=>this.clearImageryCut())
       if(measurement&&measurement.work)cleanup.run(()=>measurement.work.return())

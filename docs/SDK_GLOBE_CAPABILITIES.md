@@ -1699,3 +1699,195 @@ SHA-256 `5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`.
 The current preparation-work CPU totals cover the slice body and omit the
 synchronous prefix; that observability/budget gap remains work to do alongside
 ordinary return equality, continuous varied-image quality and visible latency.
+
+## Owned projection checkpoints and complete entry accounting
+
+Evidence root: `viewer_verify_output/globe_projection_budget_20261108/`, starting
+from `ac702ed`. The prior scalar hint still executes before the regular
+cooperative boundary. Its largest observed synchronous prefix is13.3ms, and
+the previous preparation-work totals omit that entry altogether. The new stage
+addresses that scheduling and observability gap in the shared SDK implementation;
+the Web application is unchanged.
+
+```mermaid
+flowchart LR
+    Request[Current request and admission grants] --> Checkpoint[Owned source and projection checkpoint]
+    Checkpoint --> Slice[Remaining entry time and finite traversal steps]
+    Slice -->|pending| Checkpoint
+    Slice --> Epoch[Actual captured view and source revision]
+    Request -->|current capacity and grants| Epoch
+    Epoch --> Native[Native fitting and publication receipts]
+```
+
+Projection traversal is a resumable iterator. Each checkpoint processes at most
+16 source blocks, with at most256 checkpoints per invocation and the remainder
+of the original4ms entry deadline. Missing sources also yield. Borrowed position
+and face views are reacquired after each chunk, so Wasm memory growth cannot
+silently erase later samples. Minimum/maximum ratios and a strict-majority count
+give the same upper-median decision without retaining/sorting a ratio array.
+An indeterminate infinite/infinite ratio now requests conservative rebasing
+instead of accepting the old unordered-NaN classification. This is a scheduling
+hint; Native precision acceptance and the frozen facing oracle do not change.
+
+One checkpoint holds its complete immutable source through the existing source
+loan. It survives newer pointer revisions without restarting every slice, keeps
+its actual camera/viewport/projection identity, and never retains the old
+request's allocation grants. A completed checkpoint transfers that same loan to
+a newly created epoch; a continuing epoch releases the temporary loan. Hard
+cancellation, candidate discard, production reset and failure close the iterator
+and loan. Compatible same-view epochs and protected candidates keep their
+existing coarsening decision without calculating an unused hint. The completed
+cache has one weak source identity and cannot retain source payloads. No image,
+geometry, UV, GPU-publication or resource-capacity allowance is relaxed.
+
+The synchronous entry is now included in `preparationWork.cpuMs`, `slices` and
+`stages.entry`. Consequently those totals cannot be compared directly with the
+old body-only totals. `entryMaximumMs` covers the full observed entry;
+`projectionCpuMs` and `projectionMaximumMs` are detail within entry and must not
+be added again. Public types include the `projection` stage and these work
+fields. Acquisition/adoption/release of a source remains atomic, and host pauses
+can overrun a checkpoint: this is not a hard4ms guarantee for the whole entry.
+
+The actual preparation regression fails on the archived original because it
+does not return at the entry budget. It passes after the change, checking source
+retirement during suspension, source/view provenance with a newer pointer,
+current capacity and allocation grants, one-loan transfer, complete CPU totals,
+cancellation/discard/error cleanup, publication without restart, production
+reset cleanup and an operation ceiling with a flat clock.
+A contrasting two-population Wasm-growth test rejects silently skipped samples.
+The fixed-seed20080 classification comparison still matches the original;
+the additional indeterminate-density case explicitly requires conservative
+rebasing. Fixed Node12 real Native canonical/projective fitting, source pressure,
+retirement, handoff, runtime/renderer and standalone package checks pass.
+
+The initial Node12 helper failure is a mismatched archive filename, preserved
+in `node12-focused-initial.log`. The next failure exposes a fixture that assumes
+every call returns an imagery plan. It now waits for at most100 bounded
+continuations while retaining actual revision, obsolete-work, coarsening and
+precision assertions. `node12-focused-single-response-assumption.log` retains
+the failure; `node12-focused.log` records the passing final guarded version.
+
+The first live diagnostic candidate meets the original deadlines and closes on
+both backends. Its operation ceiling is then made independent of the clock;
+the first candidate remains in `dispatch-candidate/`. A fresh archived Direct
+diagnostic and final Worker/Direct diagnostics also meet the original deadlines
+and close their runtimes. Direct motion prefixes change from70 calls averaging
+5.516ms (P9510.7ms, maximum14.5ms) to263 averaging0.726ms (P951.9ms,
+maximum5.4ms). Final reported projection maxima are2.9ms Worker/1.8ms Direct,
+with full entry maxima4.0/5.4ms in the sampled cumulative work. Worker synchronous
+prefixes are explicitly unobserved by the in-process probe. These are funded
+observer diagnostics over unfrozen progressive sources, not product timing,
+every-frame quality or compositor response acceptance.
+
+The first unprofiled comparison of the bounded projection implementation is
+retained in `navigation-comparison.json`: three fresh runs per backend/version,
+interleaved old/new/new/old/old/new. Mean Worker preparation/settlement changes
+from18.264/6.496s to18.927/9.606s; Direct changes from21.101/8.242s to
+20.263/7.202s. These are means of per-run summaries over progressive source
+state, not a controlled proof of the cause. All twelve strict checks still fail
+only ordinary streaming return equality. One Direct cumulative full entry
+maximum is38.8ms, while the other two are about5.1ms. That adverse sample remains
+in the evidence and rules out claiming a hard whole-entry4ms budget.
+
+A separate single-run Worker experiment changes only its operation ceiling
+from256 to4096 and keeps4ms. Projection slices fall727 to142, but submission
+P95 rises44.4 to46.5ms and preparation rises16.734 to19.219s; settlement falls
+9.859 to8.708s. The experiment is rejected, its generated snapshot is explicitly
+ineligible for deployment, and production keeps256. More operations per slice
+have not established better overall responsiveness or throughput.
+
+Within each stream, the Worker transport now emits the first projection-stage
+reply of each owned checkpoint and continues subsequent pure CPU cursors on its
+existing bounded pump. It avoids repeatedly serializing an unchanged stage
+without changing the shared projection algorithm or either budget. New
+checkpoints, other stages, measurement payloads, allocation quotes/receipts,
+ordinary RPC replies and terminal cancellation still reach the consumer. The
+actual Worker pump regression verifies those cases, eight real continuations,
+and no idle traffic;
+it does not infer a performance win from fewer messages. Pending projection
+also reports numeric camera age and settled-rebase counters through the existing
+public diagnostics contract.
+
+The final production-code comparison is retained separately in
+`navigation-transport-comparison.json`. Each backend/version has three fresh
+cold runs, with no CPU profiler or dispatch observer. Only the declared output,
+SDK and Worker assets differ; the scene, trusted route, native Window animation
+clock, precision, capacities and original30s endpoint deadlines are unchanged.
+The following values are means of three per-run summaries/percentiles, not
+pooled percentiles, compositor observations or frozen-state causal estimates.
+
+| Observation | Worker before → final | Direct before → final |
+| --- | --- | --- |
+| Input apply mean | 18.433 → 16.911ms | 19.591 → 17.575ms |
+| Input submit mean | 29.718 → 28.481ms | 29.763 → 27.930ms |
+| Input submit P95 | 49.167 → 47.000ms | 45.833 → 47.300ms |
+| Render mean | 10.512 → 10.427ms | 9.609 → 9.639ms |
+| Initial preparation | 19.342 → 17.802s | 22.376 → 21.942s |
+| Return settlement | 6.401 → 9.118s | 7.875 → 8.273s |
+
+The final Worker settlement is still substantially slower, and Direct submit
+P95 and settlement are worse. Neither this comparison nor the earlier mixed
+cohort establishes an overall performance improvement or the cause of the
+settlement change. `work-transport-comparison.json` retains the last cumulative
+planning snapshots: mean Worker models built rise2181.7 to2707 while the sum of
+observed planning stages excluding entry changes7.021 to7.065s. Extra model
+construction is a clue; the measured body time does not explain the extra
+2.717s of settlement. Bounded Worker suspension/resumption/publication tracing
+under controlled inputs is needed before attributing that delay or changing
+budgets again. All twelve strict checks retain only
+`Roundtrip changed converged sets`; initial memberships agree across runs, as
+do returned memberships, but the progressive initial and returned sets differ.
+The pending acceptance requirement is not waived.
+
+Fresh final observer diagnostics in `prefix-transport-comparison.json` retain
+the archived Direct result and earlier candidates. The final Direct motion
+prefix has244 observations, mean0.710ms, P951.8ms, maximum5.8ms, compared with
+70/5.516/10.7/14.5ms before. Worker prefixes remain unobserved in process.
+Sampled cumulative projection maxima are1.9ms Worker/1.3ms Direct, and complete
+entry maxima3.4/5.7ms; the separate unprofiled adverse38.8ms entry remains in the
+earlier cohort. Public projection-stage snapshots report numeric age and rebase
+counts on both backends. This evidence verifies a smaller resumable prefix and
+more honest accounting, not hard whole-entry timing or visible50ms response.
+
+The age is the active checkpoint/epoch's age at the last response, rather than
+a continuously refreshed camera-revision age; entering a new epoch can reset
+it. Coalesced Worker replies also make intermediate statistics observations
+sparser. Runtime scheduling does not depend on that diagnostic field.
+
+Four final private fixed-input Native/pixel replay runs independently pass in
+`input-replay-transport-acceptance.json`, with1371 visible target surfaces and
+identical decoded endpoint RGBA SHA-256
+`1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+Every runtime closes with zero managed bytes. Private replay is excluded from
+production timing and deployment. It does not freeze every rendering resource,
+explain historical isolated pixel variation or prove continuous spatially
+varied-image quality. All twenty collector groups (41 runs), including the
+rejected Worker-ceiling experiment, finish within their original deadlines and
+close their temporary servers, clients and profiles before the full gates.
+
+The first full baseline attempt exposes another immediate-plan assumption in
+the headless completed-cache query. The original failure and zero-resource
+cleanup are preserved in `baseline-gate-first-repeat-assumption.log` and
+`baseline-first-wasm-execution-report.json`. The headless caller now follows
+pending replies using the same4096-turn guard as normal planning and the
+unchanged60s stage/30s overall contract guards; every pending measurement
+reply is released. All precision, logical-cut parity and unchanged Native
+models/measurements/refinements/bounds assertions remain. The actual offline
+Direct/Worker contract passes at16/32MiB terrain: Direct repeat queries use
+2–3 calls, Worker streams use1, and none repeats Native work. The expected
+missing-record failure also closes the Worker and ledger completely. Details
+are in `headless-repeat-proof.json`; the failed gate's display/container cleanup
+is independently recorded before the fresh full-gate retry.
+
+The fresh full `verify_baseline.sh` and `verify_sdk_release.sh` retry passes
+with no compiler `warning:` matches. The Web gate passes402 checks and9
+captures. `gate-cleanup-control-plane.json` confirms all twenty collector
+groups/41 runs, all61 recorded collector/server process IDs, test profiles,
+containers and gate display closed; two quiet control-plane observations keep
+the existing manual18766 service and six declared assets unchanged. Production
+Wasm remains500653 bytes, SHA-256
+`5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`.
+Local delivery is recorded separately after commit and bounded deployed UI
+checks. These engineering gates do not accept ordinary streaming return
+equality, continuous varied-image quality, visible50ms response, the remaining
+Native repeat lifetimes or the historical preparation/pixel failures.

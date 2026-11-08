@@ -133,15 +133,25 @@ async function run({wasm,worker,config,poses,records,signal,capacity,resourceOpt
         stage.planning=JSON.parse(JSON.stringify(planning()))
         // Query the SAME accepted cut and camera once more. A persistent model
         // cache must not rebuild geometry just to answer a completed request.
-        const again=worker?await owner.planImagery(packet.frame.sequence,imagery,()=>{}):
-          await execution.planImagery(packet.frame.sequence,imagery)
+        let again
+        stage.repeatImageryCalls=0
+        for(let n=0;n<4096;++n) {
+          check(deadline)
+          again=worker?await owner.planImagery(packet.frame.sequence,imagery,()=>{}):
+            await execution.planImagery(packet.frame.sequence,imagery)
+          ++stage.repeatImageryCalls
+          if(!again.pending&&!again.continuation)break
+          releaseMeasurements(again.measurements)
+          again=null
+        }
         try {
-          assert(again.imageryPlan&&again.imageryPlan.quality.planningComplete)
+          assert(again&&again.imageryPlan&&again.imageryPlan.quality.planningComplete,
+            'Repeated completed request did not finish within the original turn guard')
           stage.repeatPlanning=JSON.parse(JSON.stringify(planning()))
           for(const key of ['modelsBuilt','measurements','refinements','bounds'])
             assert.strictEqual(stage.repeatPlanning.work.nativeMeasurements[key],stage.planning.work.nativeMeasurements[key],
               'An unchanged completed request repeated Native work: '+key)
-        }finally {releaseMeasurements(again.measurements)}
+        }finally {if(again)releaseMeasurements(again.measurements)}
         stage.status=stage.terrain.limitedByCapacity?'terrain-capacity-limited':
           !stage.terrainTargetMet?'terrain-precision-limited':
           !stage.imageryQuality.meetsTarget?'imagery-precision-limited':'ready'

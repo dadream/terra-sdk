@@ -1,5 +1,6 @@
 const assert=require('assert')
-const {projectedViewChange}=require('../../adapters/wasm/imagery_view_change')
+const {projectedViewChange:steps}=require('../../adapters/wasm/imagery_view_change')
+const projectedViewChange=(...args)=>{const work=steps(...args);let result;do{result=work.next()}while(!result.done);return result.value}
 
 module.exports=function verifyImageryViewChange() {
   const identity=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]

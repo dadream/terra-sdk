@@ -33,6 +33,14 @@ async function publish(send, message, indexBudget) {
   } finally {if (indexCredit) indexBudget.finish(indexCredit)}
 }
 const handle = (host, message) => publish(value => host.handle(value), message)
+async function imageryPlan(host,message) {
+  for(let i=0;i<100;++i) {
+    const value=await handle(host,message)
+    if(value.imageryPlan)return value
+    assert(value.pending||value.continuation,'Imagery stopped without a usable plan')
+  }
+  throw Error('Imagery did not produce a plan within100 bounded continuations')
+}
 
 function testMeasurementHistory() {
   const cache = new SurfaceMeasurementCache(480, 2)
@@ -80,6 +88,8 @@ async function main() {
   await require('./measurement_transport_test')()
   testMeasurementHistory()
   require('./imagery_view_change_test')()
+  await require('./imagery_projection_budget_test')()
+  await require('./worker_projection_stream_test')()
   await require('./terrain_visibility_test')()
   require('./measurement_refinement_test')()
   await require('./worker_turn_test')()
@@ -567,7 +577,7 @@ async function main() {
     const beforeZoom = obsoleteVisits
     zoom.latestViewRevision=2
     zoom.latestView=Object.assign(request(2,1e8,0.00001),{type:'view',revision:2})
-    const global = await handle(zoom, request(1,100,2))
+    const global = await imageryPlan(zoom, request(1,100,2))
     assert.strictEqual(global.viewRevision,2,'Global coverage waited for obsolete near-ground work')
     assert(global.continuation && global.imageryPlan.quality.coarsening)
     assert.strictEqual(obsoleteVisits,beforeZoom,'Scale change continued obsolete triangle measurement')
@@ -591,7 +601,7 @@ async function main() {
     }
     assert(finished.imageryPlan.quality.planningComplete)
     assert.strictEqual(zoom.imageryJob,null)
-    const currentCut=await handle(zoom, request(2,1e8,0.00001))
+    const currentCut=await imageryPlan(zoom, request(2,1e8,0.00001))
     assert(currentCut.imageryPlan.quality.coarsening,
       'Finishing an older mesh lost coarse intent before measuring the current cut')
     assert.strictEqual(zoom.imageryJob.result.updateState.modelRevision,2)
@@ -599,14 +609,14 @@ async function main() {
     zoom.latestView=Object.assign(request(3,2.5e8,0.000004),{type:'view',revision:3})
     await handle(zoom, request(3,2.5e8,0.000004))
     now += 170
-    const tail = await handle(zoom, request(3,2.5e8,0.000004))
+    const tail = await imageryPlan(zoom, request(3,2.5e8,0.000004))
     assert.strictEqual(tail.viewRevision,3,'A stopped 2.5x zoom tail retained the obsolete camera epoch')
     assert(tail.imageryPlan.quality.coarsening)
     assert(tail.measurements.every(m=>m.pixelsPerUv<global.measurements[0].pixelsPerUv),
       'Tail coarsening retained obsolete screen-space measurements')
     zoom.latestViewRevision=4
     zoom.latestView=Object.assign(request(4,100,2),{type:'view',revision:4})
-    const reversed = await handle(zoom, request(4,100,2))
+    const reversed = await imageryPlan(zoom, request(4,100,2))
     assert.strictEqual(reversed.viewRevision,4,'A zoom reversal completed the wrong camera epoch')
     assert.strictEqual(reversed.imageryPlan.quality.coarsening,false)
   } finally {Date.now=clockBeforeZoom;surfacePlan.surfaceMeasurements=precise;zoom.clearPlanning()}
@@ -700,7 +710,7 @@ async function main() {
     assert.strictEqual(exactVisits,4,'A genuine limit must finish both measurement tiers exactly once')
     assert.strictEqual(economical.coarseningRevision,4,
       'Completing one mesh cut lost coarse intent before later terrain batches')
-    const pan=await handle(economical, Object.assign(coarseRequest(5),{
+    const pan=await imageryPlan(economical, Object.assign(coarseRequest(5),{
       camera:coarseRequest(4).camera,snapshot:coarseRequest(4).snapshot}))
     if (pan.imageryPlan) assert(!pan.imageryPlan.quality.coarsening,'Pure pan inherited a completed coarse epoch')
     assert.strictEqual(economical.coarseningRevision,null)
