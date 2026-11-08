@@ -6,7 +6,7 @@ const output=document.getElementById('report'),sleep=ms=>new Promise(resolve=>se
 const check=(value,message)=>{if(!value)throw Error(message)}
 const save=final=>{output.textContent=JSON.stringify(final?report:{status:report.status,phase:report.phase,
   samples:report.samples.length,last:report.samples[report.samples.length-1]})}
-let viewer,presentation,terrain,pipeline,inputBinding,animation=null,closeVisual,captureEndpoint,inputReplay
+let viewer,presentation,terrain,pipeline,modelTrace,inputBinding,animation=null,closeVisual,captureEndpoint,inputReplay
 const origin=performance.now(),now=()=>performance.now()-origin
 async function main() {
   const [test,catalogue,payload]=await Promise.all(['case.json','terrain.json','terrain.bin'].map(
@@ -156,6 +156,10 @@ async function main() {
     if(options.tracePipeline) {
       pipeline=window.TerraStaticPipeline.installPipelineTrace(renderer,now)
       report.pipeline=pipeline.trace;report.pipeline.monotonicOrigin=origin
+      if(runtime.localExecution) {
+        modelTrace=window.TerraStaticPipeline.installNativeModelTrace(runtime.localExecution.preparation,now,()=>report.phase)
+        report.nativeModelTrace=modelTrace.trace
+      } else report.nativeModelTrace={available:false,scope:'Worker source identities are not observed by the main-thread probe'}
       const cancel=runtime.abi.cancelImagery
       report.planningChanges=[]
       if(cancel)runtime.abi.cancelImagery=function(previous,next) {
@@ -235,6 +239,7 @@ async function main() {
     if(inputBinding)clean(()=>inputBinding.destroy())
     if(closeVisual)clean(closeVisual)
     if(pipeline)clean(()=>pipeline.close())
+    if(modelTrace)clean(()=>modelTrace.close())
     if(viewer) {
       clean(()=>viewer.camera.cancelAnimation());clean(()=>viewer.destroy())
       if(viewer.runtime.abi.termination)try{await viewer.runtime.abi.termination}

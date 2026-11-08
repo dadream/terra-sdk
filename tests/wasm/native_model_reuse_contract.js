@@ -26,7 +26,8 @@ module.exports=async function(abi,ledger,fixtures,context,planId) {
   }
   const resource=fixture=>{
     const positions=fixture.model.positions
-    const value=ownPayload({model:fixture.model,positions},
+    const value=ownPayload({model:fixture.model,positions,resourceId:fixture.draw.resourceId,
+      textureResourceId:fixture.draw.textureResourceId},
       ledger.reserve('fixture-reuse-host',positions.byteLength),positions.byteLength)
     resources.push(value);return value
   }

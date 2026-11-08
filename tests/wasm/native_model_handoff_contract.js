@@ -19,7 +19,7 @@ module.exports=function(abi,frames) {
   const map=value=>new Map([[draw.resourceId,value]])
   let active
   try {
-    const first=copy(),successor=copy(),refused=copy()
+    const first=copy(),successor=copy(),refused=copy(),returning=copy()
     const entry=drain(production.model(draw,first)),nativeId=entry.value.id
     production.shareModels(map(first),map(successor))
     production.shareModels(map(first),map(refused))
@@ -29,6 +29,13 @@ module.exports=function(abi,frames) {
     const reused=production.model(draw,successor).next()
     assert(reused.done&&reused.value===entry,'Same immutable geometry rebuilt its model after handoff')
     assert.strictEqual(production.stats().modelsBuilt,1)
+    const nativeBytes=abi.imageryInputPayloadBytes()
+    const returned=drain(production.model(draw,returning))
+    assert.strictEqual(returned,entry,'Returning immutable source rebuilt a live Native model')
+    assert.strictEqual(abi.imageryInputPayloadBytes(),nativeBytes,'Returning source allocated duplicate Native model payload')
+    assert.strictEqual(production.stats().modelsBuilt,1)
+    assert.throws(()=>drain(production.model({...draw,resourceId:draw.resourceId+1},returning)),/source identity/)
+    assert.throws(()=>drain(production.model({...draw,textureResourceId:draw.textureResourceId+1},returning)),/source identity/)
     const wrong=copy();wrong.resourceId+=1
     assert.throws(()=>production.shareModels(map(successor),map(wrong)),/source identity/)
     wrong.ownership.retire()
@@ -43,6 +50,9 @@ module.exports=function(abi,frames) {
     assert.strictEqual(production.stats().models,0)
     const rebuilt=drain(production.model(draw,successor))
     assert(rebuilt.value.id&&production.stats().modelsBuilt===2,'Pressure did not detach all wrapper bindings')
+    assert.strictEqual(drain(production.model(draw,returning)),rebuilt,'Pressure recovery rebuilt a second wrapper model')
+    returning.ownership.retire()
+    assert(rebuilt.value.id,'Retiring a returning wrapper closed its peer model')
     successor.ownership.retire()
     assert.strictEqual(production.stats().models,0,'Final geometry owner retained its Native model')
   } finally {

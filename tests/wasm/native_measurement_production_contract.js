@@ -7,7 +7,8 @@ function drain(work){let value;do{value=work.next()}while(!value.done);return va
 
 // Real candidate source and Native APIs; the JS model is an independent oracle.
 module.exports=function(abi,ledger,fixture,context,planId) {
-  const model=fixture.model,resource=ownPayload({model,positions:model.positions},
+  const model=fixture.model,resource=ownPayload({model,positions:model.positions,
+    resourceId:fixture.draw.resourceId,textureResourceId:fixture.draw.textureResourceId},
     ledger.reserve('fixture-production-host',model.positions.byteLength),model.positions.byteLength)
   const production=new NativeMeasurementProduction(abi),original=surface.surfaceMeasurements
   let first,second,release

@@ -69,10 +69,26 @@ class NativeMeasurementProduction {
     invariant(!this.closed,'Native measurement producer was closed')
     invariant(resource&&resource.ownership&&resource.ownership.addRelease,
       'Native measurement requires owned immutable geometry')
+    invariant(resource.resourceId===draw.resourceId&&resource.textureResourceId===draw.textureResourceId,
+      'Native model source identity differs from its owned geometry')
     let entry=resource[modelKey],ready=false
-    if(entry)invariant(entry.owner===this&&!entry.closed&&(!entry.value||entry.value.id),'Native surface model was invalidated')
+    if(entry)invariant(entry.owner===this&&!entry.closed&&entry.texture===draw.textureResourceId&&
+      (!entry.value||entry.value.id&&entry.value.resourceId===draw.resourceId),'Native surface model was invalidated')
+    let reuse
     if(!entry) {
-      const candidates=this.layouts.get(draw.textureResourceId),reuse=candidates&&Array.from(candidates).find(value=>value.value&&value.value.id)
+      // Returning geometry can have a new host wrapper while an earlier
+      // owner still keeps its exact Native model alive. Reuse only completed
+      // models of this ABI/context and immutable resource, through the existing
+      // layout index. A layout-only match still builds distinct position data.
+      const candidates=this.layouts.get(draw.textureResourceId)
+      if(candidates)for(const candidate of candidates) {
+        const value=candidate.value
+        if(candidate.closed||!value||!value.id||value.abi!==this.abi||value.context!==this.abi.context)continue
+        if(!reuse)reuse=value
+        if(value.resourceId===draw.resourceId){entry=candidate;this.bindModel(entry,resource);break}
+      }
+    }
+    if(!entry) {
       entry={owner:this,resources:new Map(),texture:draw.textureResourceId,users:0,closed:false}
       entry.close=()=>{
         if(entry.closed)return
@@ -92,7 +108,7 @@ class NativeMeasurementProduction {
       }
       try {
         entry.task=this.abi.createNativeSurfaceModelTask(draw,{
-          get planId(){return options.planId||0},reuseModel:reuse&&reuse.value,
+          get planId(){return options.planId||0},reuseModel:reuse,
           inputWorkspace:this.workspace})
         this.bindModel(entry,resource);this.entries.add(entry);++this.revision
       }catch(error) {

@@ -372,5 +372,53 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     close() {if (!closed) {closed = true; restores.reverse().forEach(restore => restore())}}
   }
 }
-if (typeof module !== 'undefined') module.exports = {installPipelineTrace}
-else window.TerraStaticPipeline = {installPipelineTrace}
+// Direct execution exposes its producer in-process. Record scalar identities
+// when its real owner binding succeeds; no resources, entries or loans enter
+// the trace. New geometry and a restarted model of the same immutable resource
+// must remain distinguishable before attempting a cache optimization.
+function installNativeModelTrace(preparation, now, phase = () => 'unreported') {
+  const producer = preparation.measurementProduction
+  const trace = {schema:'terra.native-model-source.v1', limit:16384, truncated:false,
+    scope:'One in-process producer after probe installation; not Worker identities or performance acceptance',
+    bindings:[], idempotentBindings:0, initialStats:producer.stats()}
+  const entries = new WeakMap(), sources = new Map()
+  const descriptor = Object.getOwnPropertyDescriptor(producer, 'bindModel'), original = producer.bindModel
+  let closed = false, serial = 0
+  function wrapped(entry, resource) {
+    const owners = entry && entry.resources, existing = owners && owners.has(resource)
+    const before = owners && owners.size, result = original.apply(this, arguments)
+    if (closed || !owners) return result
+    if (existing) {++trace.idempotentBindings; return result}
+    if (trace.bindings.length >= trace.limit) {trace.truncated = true; return result}
+    let id = entries.get(entry)
+    if (!id) {id = ++serial; entries.set(entry,id)}
+    const fresh = before === 0, source = sources.get(resource.resourceId) || {started:0,texture:resource.textureResourceId}
+    if (fresh) ++source.started
+    sources.set(resource.resourceId,source)
+    trace.bindings.push({timeMs:now(), phase:phase(), entry:id, fresh, ownersBefore:before,
+      resourceId:resource.resourceId, textureResourceId:resource.textureResourceId,
+      positionValues:resource.positions && resource.positions.length,
+      textureValues:resource.textureUv && resource.textureUv.length,
+      previousStarts:fresh ? source.started-1 : undefined})
+    return result
+  }
+  producer.bindModel = wrapped
+  return {trace, close() {
+    if (closed) return
+    closed = true
+    try {
+      trace.sameProducerAtClose = preparation.measurementProduction === producer
+      trace.finalStats = producer.stats()
+      trace.repeatedSources = Array.from(sources, ([resourceId,value]) => ({resourceId,...value}))
+        .filter(value => value.started > 1)
+    } finally {
+      sources.clear()
+      if (producer.bindModel === wrapped) {
+        if (descriptor) Object.defineProperty(producer,'bindModel',descriptor)
+        else delete producer.bindModel
+      } else trace.restoreConflict = true
+    }
+  }}
+}
+if (typeof module !== 'undefined') module.exports = {installPipelineTrace,installNativeModelTrace}
+else window.TerraStaticPipeline = {installPipelineTrace,installNativeModelTrace}

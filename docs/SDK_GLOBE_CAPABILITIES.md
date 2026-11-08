@@ -1492,3 +1492,114 @@ Production Wasm remains500653 bytes with SHA-256
 Gate cleanup verifies all five collector groups (20 runs), browser profiles,
 temporary servers, display and test containers have stopped, while the existing
 manual18766 service and six declared assets remain unchanged.
+
+## Returning Native model owners and endpoint readiness
+
+Evidence root: `viewer_verify_output/globe_ready_tail_20261108/`, starting
+from `154db09`. The preceding delivery retains a premature Paris capture with
+large regions without visible image detail in `globe_image_churn_20261108/visual-review-initial.json`.
+Its UI driver accepted cached-image coverage and swallowed the wait timeout,
+while the SDK and application still reported refining/loading. A separate
+bounded diagnostic reaches aggregate `scene.ready` about3.4s after its initial
+cache-coverage observation and then captures complete Paris imagery. The
+original failure remains visible; this does not explain the historical isolated
+pixel variation or prove every-frame visual quality.
+
+The canonical `product_ui_driver.js` now requires the public SDK scene to become
+ready within its original35s destination window. A timeout fails the capture.
+It records control completion separately from scene readiness/status, including
+false readiness on the failure path. Two bounded canonical entry checks pass;
+the globe capture records ready/settled and was visually inspected. Aggregate
+readiness is a necessary capture condition, not an independent pixel oracle or
+compositor timing measurement. The Web application remains a thin consumer.
+
+Tail statistics previously showed more model updates, but update counts alone
+cannot distinguish new geometry from duplicate work. An opt-in Direct probe
+therefore observes successful `NativeMeasurementProduction.bindModel()` calls,
+keeping bounded scalar entry/resource/UV identities and phase times. It neither
+retains payloads/loans nor advances readiness. It preserves return values,
+exceptions, real binding when full and method restoration; its regression checks
+these contracts. Worker identities remain explicitly unobserved by this
+main-thread probe. Its diagnostic timings are excluded from performance acceptance.
+
+The first real route observes92 position/UV resource pairs starting a second
+Native model. There are1909 live models at closure for1822 observed unique
+pairs, with no pressure reclamation. Cached geometry can return in a fresh host
+wrapper; the old model still has an owner, but the wrapper has no model symbol.
+The earlier lookup only used that symbol and reused other models' UV layouts.
+
+Model lookup now uses the existing per-layout set to find a completed live
+model of the exact immutable Native resource in the same ABI/context, then binds
+the new owned wrapper. Wrapper and draw source IDs must agree. A distinct
+geometry source still creates its own model while optionally sharing a compatible
+layout. This introduces no retained index, copied source descriptor, payload,
+memory allowance or shared unfinished model task. It retains each geometry
+owner, active-reader protection, LRU touches and optional pressure reclamation;
+projection measurements remain separate per-view work.
+
+A real Wasm regression fails when a returning owned wrapper creates another
+Native model, then passes with the same entry and unchanged Native payload bytes.
+It verifies wrong source rejection, original/refused/returning owner retirement,
+active-reader pressure protection, post-pressure rebinding and final release.
+Low-level fixture wrappers now carry their explicit immutable source IDs.
+Pinned Node12 actual Native canonical-measurement, handoff/reclamation, renderer,
+probe and package-boundary checks pass.
+
+Two Direct diagnostic routes preserve Wasm, data, scene, precision, capacity and
+deadlines. Repeated resource pairs change92→2 and alias bindings7→379. Total
+model constructions nevertheless change1914→1963, while observed unique source
+pairs change1822→1961. Progressive/intermediate source states are not frozen;
+the total diagnostic route changes35.195→41.941s. Thus fewer duplicate identities
+do not establish a loading or interaction speedup. The remaining two repeated
+pairs require lifetime interpretation and are not declared resolved. Both
+routes finish within original deadlines and close with zero managed bytes.
+
+Fresh unprofiled trusted-input measurements use three cold runs per
+backend/version, with the same native Window clock, data, Wasm, route,
+precision, capacities, collector and runner. Host and Worker bundles both change
+because they share Native preparation. Values are means of per-run summaries
+or percentiles, not pooled percentiles or visible response latency:
+
+| Observation | Worker before→after | Direct before→after |
+| --- | ---: | ---: |
+| Mean input-to-submit | 28.502→27.337ms | 28.775→29.798ms |
+| Mean per-run input-to-submit P95 | 49.333→47.900ms | 46.333→54.067ms |
+| Mean render | 10.534→10.185ms | 9.598→9.616ms |
+| Initial preparation | 19.096→18.437s | 23.253→21.290s |
+| Final convergence | 7.956→7.070s | 9.202→8.438s |
+
+All twelve collections meet original precision/capacity/deadlines and close
+their runtimes. Initial memberships match across versions, and returned
+memberships also match across versions. Initial/returned progressive sets
+remain1361→1371 terrain and428→432 imagery, so strict acceptance still fails
+all twelve for `Roundtrip changed converged sets`. Common memberships do not
+freeze progressive input identity or every rendering resource. The observed
+Direct submit P95 increase remains adverse evidence; no general interaction or
+compositor benefit is claimed from this cohort.
+
+Four fresh fixed-LOD-metadata runs independently pass source, Native-target and
+endpoint-pixel checks. Every endpoint matches the1371-surface Native visible
+target and decoded RGBA SHA-256
+`1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+All four close with zero managed bytes. The private replay stays outside product
+timing and deployment, and does not establish a fully frozen rendering state,
+source-varying imagery correctness or continuous visual acceptance.
+
+An additional unprofiled Direct cohort interleaves old/new/new/old SDK snapshots
+to check the unfavorable submit P95 observation. Its individual P95 values are
+46.7/44.7/50.4/46.8ms. Means of the two per-run P95 values are46.750→47.550ms,
+while mean submission changes28.103→29.256ms. Preparation changes20.667→20.854s
+and final convergence8.613→7.310s. This cohort remains separate from the original
+twelve; neither is discarded or pooled into a preferred percentile. All four
+meet original deadlines and close their runtimes, with strict return-set
+acceptance still failed. Direct tail timing varies; these observations do not
+prove a consistent responsiveness benefit or the50ms visible-response target.
+
+Fresh full `verify_baseline.sh` and `verify_sdk_release.sh` gates pass with no
+`warning:` matches in either log. The Web gate passes402 checks and9 captures.
+Control-plane cleanup confirms all nine collector groups (22 runs), canonical
+UI browsers/profiles, gate display and test containers have stopped, while the
+existing manual18766 service and its six declared assets remain unchanged.
+These are engineering gates; ordinary streaming return equality, continuous
+visual acceptance, the remaining repeated identities and historical preparation
+failures remain open.

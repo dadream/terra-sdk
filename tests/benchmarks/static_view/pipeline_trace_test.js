@@ -1,6 +1,6 @@
 'use strict'
 const assert = require('assert')
-const {installPipelineTrace} = require('./pipeline_trace')
+const {installPipelineTrace,installNativeModelTrace} = require('./pipeline_trace')
 
 async function main() {
   let time = 0, admitted = false, finish, uploaded, cancelled, rejectUpload = true
@@ -164,6 +164,33 @@ async function main() {
   time = 9; cancelled()
   assert.strictEqual(rejected,2, 'Closing observation suppressed an owned callback')
   assert.strictEqual(probe.trace.images[0].cancelledUploadMs,5, 'Closed observation still recorded work')
+  const failure=Error('Rejected owner'),producer={stats:()=>({modelsBuilt:0}),bindModel(entry,resource) {
+    if(resource.fail)throw failure
+    entry.resources.set(resource,()=>{});return resource
+  }},preparation={measurementProduction:producer},bind=producer.bindModel
+  const models=installNativeModelTrace(preparation,()=>time,()=> 'settlement')
+  const owned={resourceId:12,textureResourceId:9,positions:new Float32Array(3),textureUv:new Float32Array(2)}
+  const model={resources:new Map()},peer={...owned},restart={resources:new Map()}
+  assert.strictEqual(producer.bindModel(model,owned),owned)
+  assert.strictEqual(producer.bindModel(model,owned),owned)
+  assert.strictEqual(producer.bindModel(model,peer),peer)
+  assert.strictEqual(producer.bindModel(restart,owned),owned)
+  assert.throws(()=>producer.bindModel({resources:new Map()},{fail:true}),error=>error===failure)
+  assert.deepStrictEqual(models.trace.bindings.map(row=>[row.fresh,row.resourceId,row.previousStarts]),
+    [[true,12,0],[false,12,undefined],[true,12,1]])
+  assert.strictEqual(models.trace.idempotentBindings,1)
+  assert(models.trace.bindings.every(row=>Object.values(row).every(value=>
+    value===undefined||['number','boolean','string'].includes(typeof value))), 'Source trace retained an owner or payload')
+  models.trace.limit=models.trace.bindings.length
+  const other={resourceId:13,textureResourceId:9}
+  assert.strictEqual(producer.bindModel({resources:new Map()},other),other,'A full trace stopped real ownership binding')
+  assert(models.trace.truncated)
+  models.close();models.close()
+  assert.deepStrictEqual(models.trace.repeatedSources,[{resourceId:12,started:2,texture:9}])
+  assert(models.trace.sameProducerAtClose)
+  assert.strictEqual(producer.bindModel,bind)
+  producer.bindModel({resources:new Map()},other)
+  assert.strictEqual(models.trace.bindings.length,3,'Closed model trace recorded more ownership')
   console.log('Static pipeline trace preserves requests/callbacks, rejected upload semantics, timestamps and restoration')
 }
 main().catch(error => {console.error(error); process.exitCode = 1})

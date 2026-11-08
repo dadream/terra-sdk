@@ -101,14 +101,16 @@ void (async function () {
           window.TerraSiteI18n.setLanguage('en', false)
           assert(element('flight-status').textContent.includes('Arrived'), 'flight status did not translate')
           window.TerraSiteI18n.setLanguage('zh-CN', false)
-          // A flight can finish before the destination imagery converges. Record
-          // the observed outcome without treating this UI test as a network SLA.
-          try {
-            await until(() => {
-              const quality = viewer.getState().renderer.quality || {}
-              return quality.targetCoverage >= .9 && quality.resolvedLevelMaximum >= 8
-            }, 35000, 'destination imagery')
-          } catch (_) { /* The final coverage is reported below. */ }
+          document.body.dataset.uiControlsStatus = 'passed'
+          // Cache coverage and flight arrival can precede actual presentation.
+          // Keep the bounded endpoint window and fail its capture if the SDK
+          // still reports preparation, publication or completion dependencies.
+          await until(() => {
+            const scene = viewer.getSceneState()
+            document.body.dataset.uiSceneReady = String(scene.ready)
+            document.body.dataset.uiSceneStatus = scene.status
+            return scene.ready === true
+          }, 35000, 'destination scene readiness')
           const finalState = viewer.getState()
           document.body.dataset.uiImageryCoverage = String(finalState.renderer.quality.targetCoverage || 0)
           document.body.dataset.uiImageryState = finalState.renderer.textures.state || ''
@@ -122,6 +124,7 @@ void (async function () {
         assert(viewer.camera.getView().rangeMeters < previousRange, 'planar zoom did not change range')
       }
     }
+    document.body.dataset.uiControlsStatus = 'passed'
     document.documentElement.dataset.terraEvidenceStatus = 'passed'
   } catch (error) {
     document.body.dataset.uiError = error.message
