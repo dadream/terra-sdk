@@ -2100,3 +2100,142 @@ cleanup confirms27 collector groups/54 browser runs closed, all81 known
 collector processes stopped, no owned profile/container/process remains and the
 unchanged manual service is quiet and active. The failed observer injection,
 baseline and replay preparation are preserved with their cleanup evidence.
+
+## Input presentation evidence and shared imagery demand
+
+Evidence root: `viewer_verify_output/globe_compositor_response_20261108/`,
+starting from delivered `c24f7ec`. SDK `inputToSubmit` still ends at command
+submission. The independent diagnostic therefore uses the installed
+Chrome155 tracing protocol during the original trusted248-move route, retaining
+raw streamed JSON before offline analysis. The test-only wrapper uses the
+canonical runner's browser/server/profile cleanup; it does not modify the Web
+application or inject production logging. Traces are diagnostic, separately
+from unobserved timing comparisons.
+
+The interpretation follows the
+[CDP tracing lifecycle](https://chromedevtools.github.io/devtools-protocol/tot/Tracing/),
+[Chromium EventLatency recorder](https://chromium.googlesource.com/chromium/src/+/HEAD/cc/metrics/event_latency_tracing_recorder.cc)
+and [Perfetto event-latency fields](https://perfetto.dev/docs/analysis/stdlib-docs).
+The analyzer pairs scoped asynchronous tracks, requires an actual
+`SubmitCompositorFrameToPresentationCompositorFrame` parent and
+`SwapEndToPresentationCompositorFrame` descendant, and distinguishes termination
+without presentation. Raw64-bit input identifiers are preserved in the streamed
+JSON and Python analysis. No SDK elapsed-time counter supplies these endpoints.
+
+The first broad trace exceeds its32MiB output bound and remains failed in
+`headless-trace/`. The runner closes its browser/profile and server, but the
+interrupted page has no SDK-ledger cleanup sample; that absence is explicit.
+The narrowed input/main-thread categories subsequently capture a complete
+loss-free trace. Capture/stream errors are retained as diagnostic failures while
+the revised wrapper lets the ordinary page finish SDK teardown before closing.
+
+`headless-presentation-analysis.json` observes248 dragged events:143 have
+complete presentation stages, with mean62.589ms, P95101.744ms and maximum
+144.665ms. The other105 terminate without an associated presented response and
+are not assigned zero latency. This is a headless hardware-browser observation,
+not a physical-display measurement or a complete input/pixel association.
+SDK submission P95 for the same observed run is46.9ms. The difference shows why
+submission below50ms cannot certify visible response. Presented-subset mean
+main-thread queueing is19.938ms and main-finished-to-commit28.314ms, compared
+with4.479ms for submission-to-presentation; these nested observations are not
+added as an independent causal decomposition.
+
+The current CPU profile and resource-stage observers point to main-thread draw
+and preparation work. The first trace includes a42.370ms main-thread major GC
+inside a61.495ms frame callback; that is one adverse sample, not the explanation
+of every tail. The public platform-task experiment uses native low-priority
+`scheduler.postTask` only in the test fixture. It lowers the observed presented
+mean62.589→55.752ms, but raises P95101.744→116.164ms and preparation
+17.592→19.918s. It is not adopted by the SDK; no background-priority policy or
+new platform dependency is introduced.
+
+The detailed unchanged-SDK observer records283 resource callbacks during motion,
+1.090s total and20.7ms maximum. `textures.sync` consumes414.6ms total with a
+20.6ms maximum, versus429.9ms for world preparation and59.4ms for uploads.
+Another run's30.4ms entry spends28.2ms in preparation. Separate per-stage windows
+and atomic reconciliation remain visible; these observations do not imply a
+hard whole-entry4ms bound.
+
+Shared terrain fragments repeatedly rebuild the same physical image's ancestor
+path. An experimental `TextureStore.buildRequirementTree` groups requests by all four tile
+coordinates within that one synchronous build, takes maximum error/priority and
+calls the unchanged canonical pyramid once per physical image. GPU residency
+cannot change between those synchronous reads. First encounter order and
+canonical node history are preserved; `targetDesired` still retains its last
+original non-coverage tile, and retained demand still filters actual cache
+residency. Coverage roots and sparse ladders keep their original rules. No
+persistent cache, precision reduction, alternative partition/projection algorithm,
+production grant or application logic is added. The next build observes new
+errors, physical residency and context/source changes normally.
+
+`texture_requirement_folding_contract` compares against the canonical
+unaggregated pyramid over32 cases/24896 input rows: full/sparse ancestor paths,
+multiple matrices, duplicate coverage rows, mixed maximum errors/priorities,
+reverse ordering, retained filtering, new residency and context loss. It also
+checks exact target objects/order, idle node history, unchanged ledger totals
+and zero teardown. The archived implementation fails with13440 repeated
+ancestor reads in one case; the fixed suite totals1472 probes over all cases.
+Fixed Node12 encoded/image/reservation/renderer/runtime, real low-budget
+Direct/Worker handoff, Wasm imagery and standalone checks pass.
+
+The same detailed diagnostic after folding reduces motion synchronization
+414.6→285.5ms total and20.6→7.7ms maximum. Overall resource maximum instead
+changes20.7→28.6ms; SDK submission P95 changes50.8→51.6ms and settlement
+7.467→8.212s. Its presented subset is133/248 events with mean66.456ms and
+P95117.461ms. These adverse results remain in `resource-stage-folded/` and
+`folded-presentation-analysis.json`. The local hot path improves, but neither
+this diagnostic nor the earlier priority experiment proves overall response
+improvement. Fresh unobserved paired comparisons and independent Native/pixel
+replay are recorded separately; these diagnostics imply no engineering or
+deployment gate result.
+
+The complete unobserved comparison rejects this candidate as a product
+performance change. `navigation-comparison.json` records three fresh runs per
+backend/version in old/new/new/old/old/new group order. Only SDK JavaScript and
+the case's snapshot/output metadata differ; Worker code, Wasm, terrain, image,
+native Window clock, precision, capacities and original deadlines agree.
+These are means of per-run summaries/percentiles, not pooled percentiles:
+
+| Observation | Worker before → rejected candidate | Direct before → rejected candidate |
+| --- | --- | --- |
+| Input apply mean | 17.159 → 15.945ms | 17.393 → 17.071ms |
+| Input submit mean | 28.100 → 27.266ms | 27.194 → 27.673ms |
+| Input submit P95 | 46.033 → 50.433ms | 45.733 → 50.367ms |
+| Render mean | 10.095 → 10.752ms | 9.462 → 9.759ms |
+| Initial preparation | 17.863 → 18.562s | 19.877 → 20.657s |
+| Return settlement | 7.579 → 7.905s | 8.604 → 8.914s |
+
+Both tail submission times, both render means and both preparation/return means
+are worse. The lower local traversal cost does not establish progress toward
+the overall response/convergence target. No broader performance improvement is
+claimed, and this implementation is not deployed. All twelve strict checks
+also retain `Roundtrip changed converged sets`; no equality requirement is
+waived. `rejected-candidate.json` and `rejected-folding-source/` preserve the
+exact candidate, regression, source hashes and patch for future work. SDK and
+test sources return to delivered `c24f7ec`; the manual service stays on that
+implementation. This iteration's committed change is evidence/documentation,
+so fresh build/deployment gates are not applicable to its final scope.
+
+The next implementation should make the costly request-tree reconciliation
+resumable and explicit about its captured demand, physical-readiness changes,
+publication and cancellation. The original tree must continue to own useful
+coverage while a successor is prepared with funded workspace. Simply lowering
+host priority or passing a deadline after an atomic rebuild does not provide
+that capability. Full event/pixel association, spatially varied continuous
+imagery, ordinary streaming return equality, remaining Native lifetimes and
+the historical failure causes remain incomplete.
+
+All four rejected-candidate private replays pass independent Native target1371
+and endpoint decoded-RGBA SHA256
+`1ba6783cfbbe8b9988167b7df9c3395ac762a248beac996e8247c162908a6190`.
+That preserves this diagnostic's functional endpoint, not product performance,
+fully frozen rendering state or continuous varied-image correctness. Final
+control-plane cleanup closes14 collector groups/23 browser runs and all37 known
+collector processes, with zero SDK-managed bytes in22 successful runs. The
+failed broad trace has no ledger sample, but its browser/runtime processes and
+server are independently confirmed stopped. No owned profile, container,
+process or connection remains; the manual service and all six assets retain the
+delivered implementation. A cleanup assertion initially mistakes the retained
+`profile-baseline` evidence folder for a browser profile; the actual nested
+profile is absent, the failed assertion is preserved, and the corrected audit
+checks all real profile paths without removing any evidence.
