@@ -292,6 +292,8 @@ export interface ViewerCreateOptions {
   manifestPath?: string
   request?(options: TerrainRequestOptions): TerrainRequestTask
   textureId?: string
+  /** Subscribe to full runtime snapshots. Internal surface updates remain
+   * active when this optional observer is omitted. */
   onState?(state: object): void
   onDiagnostic?(kind: string, detail: object): void
 }

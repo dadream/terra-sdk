@@ -344,10 +344,12 @@ class TerraViewer {
     invariant(typeof value.createRuntime === 'function', 'Viewer runtime factory is required')
     const runtimeOptions = Object.assign({}, value, {
       manifest: value.dataset || value.manifest,
-      onState(state) {
-        if (viewer) viewer.handleRuntimeState(state)
-        if (typeof value.onState === 'function') value.onState(state)
+      onStateChange() {
+        if (viewer) viewer.handleSurfaceChange()
       },
+      onState: typeof value.onState === 'function' ? state => {
+        if (typeof value.onState === 'function') value.onState(state)
+      } : undefined,
       onCameraEvent(type, detail) {
         if (viewer) viewer.events.emit(type, detail)
       }
@@ -355,7 +357,7 @@ class TerraViewer {
     const runtime = await value.createRuntime(runtimeOptions)
     viewer = new this(runtime, value)
     if (value.initialView) viewer.camera.setView(value.initialView)
-    viewer.handleRuntimeState(runtime.state())
+    viewer.handleSurfaceChange()
     return viewer
   }
 
@@ -792,7 +794,7 @@ class TerraViewer {
     return this.runtime.normalizeView(current)
   }
 
-  handleRuntimeState(state) {
+  handleSurfaceChange() {
     const previousRevision = this.surfaceRevision
     const nextRevision = this.runtime.renderedSurfaceRevision
     if (nextRevision === previousRevision) {

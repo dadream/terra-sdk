@@ -2594,3 +2594,120 @@ Worker protocol/C ABI remain unchanged. Final commit, local18766 update and
 bounded post-deployment checks are recorded in `delivery-receipt.json`.
 Engineering delivery preserves the separately recorded timing regressions and
 unaccepted overall visual/streaming/response requirements.
+
+
+## Runtime notifications and explicit state observation
+
+Evidence: `viewer_verify_output/globe_state_snapshot_20261108/`, starting from
+`64e2abc`. A fresh bounded diagnosis observes1363 runtime-state queries/572.5ms
+inclusive versus278 explicit Viewer queries. Renderer-state construction costs
+433.5ms inclusive, with113.9ms in geometry statistics and90.1ms in runtime
+performance snapshots. These nested observations overlap and must not be summed
+as an exclusive critical path. This fixture calls `getSceneState` only once;
+a compact-only query shortcut would miss its dominant automatic snapshot load.
+The fresh baseline's maximum work entry is16.4ms in world preparation, rather
+than reproducing the preceding42ms upload-containing entry.
+
+The default facade previously installed a full `onState` listener even when its
+caller supplied none. That listener's feature handler ignores the supplied
+state, checking only the already-owned rendered-surface revision. The runtime
+therefore constructed snapshots on every frame/status notification to discard
+them. A deterministic initialization counterexample rejects that unrequested
+state access (`notification-before.log`).
+
+The Viewer now installs a lightweight runtime `onStateChange` notification and
+subscribes to full `onState` snapshots only for an explicit caller. The internal
+handler is named `handleSurfaceChange`; every in-repository caller is updated
+directly. An explicit snapshot is still taken before feature synchronization
+and delivered afterwards, preserving identity, content, callback order and
+errors. Initialization, unchanged revisions, surface/context loss and bound
+features retain their semantics. Explicit observers receive every publication;
+there is no sampling/debouncing, new timer or application workaround.
+`getState`, `getSceneState` and diagnostics still query current state on request.
+The internal runtime-factory lifecycle hook is separate from the public optional
+full-state callback; Native/Worker protocols and readiness are unchanged.
+
+The new contract runs Browser/Mini Program with and without full observers,
+including initialization,80 unchanged publications, surface changes/loss,
+before-feature snapshot identity/content, snapshot/observer failures and
+teardown. The old source fails; the candidate passes all four host/observer
+cases. Host and pinned Node12 facade/renderer/runtime, real Wasm Direct/Worker
+2MiB ordered handoff, unified imagery and standalone dependency checks pass.
+These checks preserve production and retirement independently of observation.
+
+Twelve unobserved navigation runs use three samples/backend/version in
+old/new/new/old/old/new group order. Only SDK and case-reference bytes differ;
+source bytes, Worker/Wasm, native Window frame clock, precision, capacities and
+original deadlines agree. Values are means of per-run summaries/percentiles,
+not pooled percentiles or compositor response:
+
+| Observation | Worker before → candidate | Direct before → candidate |
+| --- | ---: | ---: |
+| Frame notification mean | 0.436→0.006ms | 0.397→0.006ms |
+| Frame notification P95 | 0.767→0.100ms | 0.667→0.067ms |
+| Input apply mean | 16.765→16.596ms | 17.928→18.701ms |
+| Input submit mean | 28.577→28.122ms | 27.901→29.110ms |
+| Input submit P95 | 51.967→50.633ms | 47.567→46.267ms |
+| Work callback mean | 1.867→2.002ms | 2.118→2.099ms |
+| Work callback P95 | 4.600→4.967ms | 5.533→5.200ms |
+| Display callback wait mean | 4.563→6.005ms | 4.022→6.359ms |
+| Render mean | 10.914→10.671ms | 9.460→9.797ms |
+| Initial preparation | 17.462→17.346s | 20.139→20.076s |
+| Return settlement | 9.295→8.224s | 7.224→7.454s |
+
+Frame-notification overhead drops and Worker return improves, while Direct
+input/render/return means and both display callback waits regress. There is
+no general latency improvement claim. All12 meet original deadlines and close
+with zero managed bytes. All12 strict ordinary-stream checks still fail only
+`Roundtrip changed converged sets`; memberships agree across all12 runs within
+each endpoint phase. The initial/returned distinction and progressive consumed
+metadata remain; no equality requirement is waived.
+
+In the candidate scalar probe,281 runtime-state queries equal its281 explicit
+Viewer queries, versus1363/278 before. Automatic redundant queries are eliminated.
+Runtime-state elapsed totals572.5→195.6ms and renderer-state totals433.5→134.7ms;
+geometry statistics total113.9→27.7ms. Explicit Viewer queries themselves total
+158.8→199.9ms with slightly different progressive workloads/lazy timing-summary
+work. These diagnostic counters do not establish every query faster, exclusive
+CPU savings, a heap ceiling or an end-to-end speedup.
+
+Whole resource work still reaches41.9ms in presentation reconciliation. Its
+recorded interval overlaps a37.760ms main-thread Major GC exactly
+(`candidate-long-entry-gc.json`). This establishes overlap, not that the nested
+stage caused the whole collection. Further allocation/lifetime investigation
+is required; the previous upload outlier is not relabeled as a repaired case.
+
+The presented-event diagnostic observes104/248 events before and135/248 after.
+Their subset means are61.899→69.298ms, P95s114.361→120.337ms and maxima
+147.519→134.709ms. Different coalesced subsets, instrumentation and missing
+source-varying pixel association prevent a product-speed claim. Headless feedback
+still fails visible50ms acceptance and measures neither physical display nor
+every dragged response.
+
+All four fresh private Direct/Worker replays pass original precision/deadlines,
+complete consumed Native input, independent1371-fragment visible target and
+full decoded-RGBA endpoint comparison (`fixed-input-replay-acceptance.json`).
+Historical single-pixel causes remain unresolved. Continuous varied imagery,
+ordinary streaming equality, long-task allocation, remaining Native lifetimes
+and portable coordinator extraction remain open.
+
+
+Original oblique flight and rapid-zoom routes pass both backends. The zoom near
+endpoint retains its original permitted source-limited classification. Before
+full gates, all11 collection groups/22 browser runs and33 known collector
+processes are closed, with zero managed teardown in every run. No owned profile,
+automation process or test container remains. The manual service retains
+PID750358 and its original invocation; the audit makes no endpoint requests.
+
+
+The consolidated full baseline and SDK release gates pass, with402 Web checks
+and9 captures. Both complete logs contain zero `warning:` matches.
+`gate-acceptance.json` verifies all seven frozen source/test/document inputs
+at completion; only this gate-result documentation is added afterwards. The
+public browser bundle is1374093 bytes with SHA256
+`77e53280f3d6e0dd801bf8397bf55022b711a7d7558691397dd59b59cbd14df1`.
+Production Wasm remains500653 bytes with SHA256
+`5fd1e9cde3886994cbff294a12c9769029b5279ff106280831555eb6c7fc8bc9`.
+Final commit, local18766 delivery and bounded post-deployment verification are
+recorded in `delivery-receipt.json`. Engineering delivery does not waive mixed
+interaction results, historical visual failures or the open capability targets.

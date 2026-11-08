@@ -178,7 +178,7 @@ function testProjectionHelpers() {
 function testPoisRouteAndSurface() {
   const runtime = new FakePlanarRuntime()
   const viewer = new viewerModule.TerraViewer(runtime, {})
-  viewer.handleRuntimeState(runtime.state())
+  viewer.handleSurfaceChange()
   const positions = []
   const clicks = []
   const surfaceChanges = []
@@ -266,17 +266,17 @@ function testPoisRouteAndSurface() {
   assert.deepStrictEqual(viewer.sampleRenderedSurface([0, 0]),
     {status: 'approximate', heightMeters: 25, revision: runtime.renderedSurfaceRevision},
     'Surface queries ignored a submitted local replacement while awaiting the full frame receipt')
-  viewer.handleRuntimeState(runtime.state())
+  viewer.handleSurfaceChange()
   assert.strictEqual(surfaceChanges[surfaceChanges.length - 1].revision, runtime.renderedSurfaceRevision,
     'A local submission did not update surface-bound features before the native frame receipt')
   runtime.submitSurface(null)
-  viewer.handleRuntimeState(runtime.state())
+  viewer.handleSurfaceChange()
   assert.strictEqual(viewer.sampleRenderedSurface([0, 0]).status, 'unavailable',
     'Context loss fell back to the still-owned candidate surface')
   assert.strictEqual(viewer.projectedPois.find(poi => poi.id === 'surface').surfaceStatus, 'unavailable')
   assert.strictEqual(surfaceChanges[surfaceChanges.length - 1].revision, runtime.renderedSurfaceRevision)
   runtime.submitSurface(display)
-  viewer.handleRuntimeState(runtime.state())
+  viewer.handleSurfaceChange()
   surfaceChanges.length = 0
   runtime.lastFrame.requestCount = 1
   viewer.surfaceCache = null
@@ -304,17 +304,17 @@ function testPoisRouteAndSurface() {
   }), /2 to 2048/)
 
   runtime.lastFrame = Object.assign({}, runtime.lastFrame, { sequence: 2 })
-  viewer.handleRuntimeState(runtime.state())
+  viewer.handleSurfaceChange()
   assert.strictEqual(surfaceChanges.length, 0, 'A prepared frame changed surface-bound features before submission')
   runtime.presentedFrame = runtime.lastFrame
-  viewer.handleRuntimeState(runtime.state())
+  viewer.handleSurfaceChange()
   assert.strictEqual(surfaceChanges.length, 0, 'A native ownership receipt fabricated a display change')
   runtime.submitSurface(Object.assign({}, display))
-  viewer.handleRuntimeState(runtime.state())
+  viewer.handleSurfaceChange()
   assert.strictEqual(surfaceChanges.length, 1)
   assert.strictEqual(surfaceChanges[0].revision, runtime.renderedSurfaceRevision)
   const overlayCount = runtime.renderer.overlays.length
-  viewer.handleRuntimeState(runtime.state())
+  viewer.handleSurfaceChange()
   assert.strictEqual(runtime.renderer.overlays.length, overlayCount)
   assert.strictEqual(viewer.getState().featureCount, 2)
   assert.strictEqual(viewer.getState().routeId, 'route')
@@ -419,6 +419,7 @@ async function main() {
   // The same facade can be installed in both hosts. Only the browser entry
   // supplies the Worker constructor; custom runtime factories see that policy.
   const mini = require('../../adapters/miniprogram/terra_viewer')
+  await require('./state_notification_contract')([viewerModule,mini],FakePlanarRuntime)
   const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
   for (const entry of [viewerModule, mini]) {
     let configuration

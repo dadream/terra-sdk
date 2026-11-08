@@ -151,6 +151,14 @@ current headers, dependency graphs and this overview define the current surface.
 
 ## Public application boundary
 
+Runtime `onStateChange` notifications synchronize the Viewer's rendered-surface
+revision and bound features without constructing diagnostic state. A full
+`onState` observer is installed only when the caller explicitly subscribes.
+That snapshot is taken before feature synchronization and delivered afterwards,
+preserving the observer's content and callback order. `getState`, `getSceneState`
+and diagnostic queries still construct fresh results when requested. Rendering
+and production continue independently of full-state observation.
+
 The current capability workstream and ownership map are documented in
 [`SDK_GLOBE_CAPABILITIES.md`](SDK_GLOBE_CAPABILITIES.md). The public scene state
 separates motion completion, displayed coverage and precision; browser input

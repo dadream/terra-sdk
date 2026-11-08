@@ -2665,9 +2665,12 @@ class TerraGlobeRuntime {
   }
 
   publishState() {
-    if (typeof this.options.onState === 'function') {
-      this.options.onState(this.state())
-    }
+    const options = this.options, observer = options.onState
+    // Explicit observers keep the snapshot taken before surface-bound feature
+    // updates. Internal notifications need no diagnostic payload of their own.
+    const state = typeof observer === 'function' ? this.state() : null
+    if (typeof options.onStateChange === 'function') options.onStateChange()
+    if (typeof observer === 'function') observer.call(options, state)
   }
 
   pause() {
