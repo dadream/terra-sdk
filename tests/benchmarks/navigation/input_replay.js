@@ -4,26 +4,26 @@
 })(typeof self==='undefined'?this:self,function(){
   'use strict'
   const require=(value,message)=>{if(!value)throw Error(message)}
-  const compare=(a,b)=>{for(let i=0;i<4;++i)if(a[i]!==b[i])return a[i]-b[i];return 0}
+  const compare=(a,b)=>{for(let i=0;i<(a.length===7?5:4);++i)if(a[i]!==b[i])return a[i]-b[i];return 0}
   function encode(input) {
-    require(input&&input.schema==='terra.lod-input.v1','Replay requires a complete canonical source snapshot')
+    require(input&&input.schema==='terra.lod-input.v2','Replay requires a complete canonical source snapshot')
     const names=['availableRoots','availableDetails','unavailableDetails','heightRanges']
     const sections=names.map((name,section)=>{
       require(Array.isArray(input[name]),'Missing replay source section: '+name)
       const rows=input[name].map(row=>{
-        require(Array.isArray(row)&&row.length===(section===3?6:4),'Invalid replay source row')
+        require(Array.isArray(row)&&row.length===(section===3?7:4),'Invalid replay source row')
         require(row.slice(0,4).every((n,i)=>Number.isInteger(n)&&(i===0?n>=0&&n<=40:n>=-2147483648&&n<=2147483647)),
           'Invalid replay spatial key')
-        if(section===3)require(Number.isFinite(row[4])&&Number.isFinite(row[5])&&row[4]<=row[5],'Invalid replay height interval')
+        if(section===3)require(Number.isInteger(row[4])&&row[4]>=0&&row[4]<=1&&Number.isFinite(row[5])&&Number.isFinite(row[6])&&row[5]<=row[6],'Invalid replay height interval')
         return row.slice()
       }).sort(compare)
       for(let i=1;i<rows.length;++i)require(compare(rows[i-1],rows[i])!==0,'Duplicate replay source key')
       return rows
     })
     require(sections.reduce((n,rows)=>n+rows.length,0)<=16384,'Replay source envelope exceeded')
-    const bytes=24+sections.slice(0,3).reduce((n,rows)=>n+rows.length*16,0)+sections[3].length*32
+    const bytes=24+sections.slice(0,3).reduce((n,rows)=>n+rows.length*16,0)+sections[3].length*36
     const buffer=new ArrayBuffer(bytes),view=new DataView(buffer)
-    view.setUint32(0,0x54524931,true);view.setUint32(4,1,true)
+    view.setUint32(0,0x54524932,true);view.setUint32(4,2,true)
     let offset=24
     sections.forEach((rows,section)=>{
       view.setUint32(8+section*4,rows.length,true)
@@ -31,7 +31,7 @@
         view.setUint32(offset,row[0],true)
         for(let i=1;i<4;++i)view.setInt32(offset+i*4,row[i],true)
         offset+=16
-        if(section===3){view.setFloat64(offset,row[4]===0?0:row[4],true);view.setFloat64(offset+8,row[5]===0?0:row[5],true);offset+=16}
+        if(section===3){view.setUint32(offset,row[4],true);offset+=4;view.setFloat64(offset,row[5]===0?0:row[5],true);view.setFloat64(offset+8,row[6]===0?0:row[6],true);offset+=16}
       }
     })
     return new Uint8Array(buffer)

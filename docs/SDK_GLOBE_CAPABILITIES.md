@@ -3010,3 +3010,88 @@ and excluded from production. No threshold, deadline, source format or public
 SDK contract changes are part of this diagnostic milestone. All prior streaming,
 continuous visual/performance, Native lifetime and architecture targets remain
 open; evidence is under `viewer_verify_output/globe_lod_inputs_20261108/`.
+
+### Per-fragment height ownership and error, 2026-11-09
+
+Complete read-only sample capture closes the preceding attribution limit for the
+three sufficient range owners: both backends preserve every original-side sample,
+interval and data level; the added side expands the old whole-node interval.
+The refinement mask records generated children and does not identify changes to
+the current fragment's samples. Independent complete-sample SHA256 and interval
+validation is bounded to16 keys and65536 samples/fragment and remains private.
+
+SDK height production and LOD now exchange per-fragment ranges under
+`terra.lod-input.v2`. Each36-byte height row hashes the spatial key, fragment and
+two binary64 bounds. C ABI49 and Worker50 replace prior contracts directly.
+Each active side has its own conservative height box and projected error; the
+patch takes the maximum visible-side error. Spatial coverage retains the existing
+whole-diamond conservative footprint. Identical intervals reuse the computation,
+preserving the zero-residual numerical baseline. Missing local metadata inherits
+only from its producing parent side; removals invalidate affected inherited
+descendants instead of preserving undisclosed retained history. No source format,
+precision, phase deadline, capacity or application selection workaround changes.
+
+Canonical owner rows reserve exact index capacity and skip unnecessary sorting.
+A linear merge finds added/changed/removed intervals instead of per-row binary
+searches. Existing nodes reuse their boxes when only active masks change;
+new/changed boxes are computed once. This bounds ingestion work without adding
+an undeclared cross-frame cache. The former union interval storage is removed.
+
+The new Native contract checks off-side isolation, active-side error, metadata
+removal and retained/fresh convergence. Two private source mutations independently
+restore whole-node contamination or removed-metadata retention and fail the same
+observable assertions; current SDK passes. Native SDK verification includes40
+tests, explicitly adding the formerly compiled but regex-excluded input identity
+test. Real Wasm capture/production parity and independent v2 encoders pass.
+
+An intermediate active-union-box candidate still fails1361→1367 in both backends.
+Independent side error yields initial1333/returned1333 in the first production
+Worker/Direct reverse runs; strict four-set equality, original precision/deadlines
+and zero teardown pass. The Native SDK reference has34 ready poses across
+progressive/frozen phases, each endpoint1333, with independent full input/member
+verification. Desktop runtime remains incomplete and desktop-target equality
+still fails; overall Native diagnostic exit2 is preserved. Repeated product,
+RGBA, route, full-gate and local delivery evidence is recorded separately under
+`viewer_verify_output/globe_fragment_inputs_20261109/`. This does not close the
+continuous imagery/visible50ms, historical pixel, remaining Native lifetime or
+portable coordination goals. See [SDK_INPUT_REPLAY.md](SDK_INPUT_REPLAY.md#片段边界与误差契约2026-11-09).
+
+The optimized production candidate passes six ordinary reverse runs at1333 and
+the existing oblique/zoom routes on both backends. The independent current input
+capture also passes ordinary functional checks. Product timing is mixed: mean
+input-to-submit28.763→26.579ms Worker and27.158→27.117ms Direct, with some endpoint
+preparation/return regressions. Per-run summaries are not pooled percentiles or
+physical presentation, and changed target workload prevents isolated CPU claims.
+
+Fixed-input image acceptance remains failed: one current Worker run differs by
+one pixel/three channels, maximum delta16, despite equal declared inputs and four
+sets. Its original images and failed verdict are retained. Three expanded GL/GPU
+diagnostic runs do not reproduce it. A separate384-call loop is rejected as redraw
+evidence because pending GPU receipts prevented display revision advancement.
+These observations neither replace that failure nor establish its cause. Functional convergence,
+strict image stability and final engineering delivery have separate receipts.
+
+The corrected buffer-rebuild diagnostic confirms1379 actual GL draws/iteration
+with zero GL errors. Two of32 immediate draws change one pixel each while every
+rebuilt geometry buffer compares byte-for-byte equal to its original snapshot;
+no event-loop callbacks or new LOD/height production intervene. This isolates a
+rendering variation under resource reconstruction. Different affected pixels
+and incomplete whole-pipeline attribution leave the original strict failure and
+its cause open. Earlier invalid probe attempts, errors and cleanup are preserved
+alongside `render-buffer-v9-pixel-isolation.json`; no diagnostic timing or GPU
+ownership is treated as product acceptance.
+
+Fresh full baseline and SDK release gates pass:40 Native SDK tests,402 Web checks
+and9 captures, with zero `warning:` matches in all three gate logs. All32 frozen
+inputs match at gate completion; only these result footers follow. Production
+Wasm511286 bytes has SHA256
+`c2a3dfefddabb682e071bbb58c95fcb9063152e72fb7ca807b8250ab5c1aa774`,
+and the public browser/Worker/Wasm match the six measured production candidates
+byte-for-byte. The Web harness's extra browser test exports and minified package
+Worker match their respective declared sources. Control-plane audit closes all
+18 collection groups/53 attempts and71 known collector processes, including
+failures, with no owned profiles, automation or containers remaining. Local
+commit/update, six served assets and bounded deployed UI/flight evidence belong
+to `delivery-receipt.json`. This progress milestone closes ordinary streaming
+set drift while strict pixel, continuous imagery, all-event visible50ms and
+remaining SDK architecture goals stay open.

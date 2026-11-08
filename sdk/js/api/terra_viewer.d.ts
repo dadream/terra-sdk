@@ -568,7 +568,7 @@ export interface TerrainSelectionReceipt {
   planar: boolean
   /** Null for planar or invalid input diagnostics; never a content identity. */
   input: {
-    schema: 'terra.lod-input.v1'
+    schema: 'terra.lod-input.v2'
     digestAlgorithm: 'sha256'
     digest: string
     counts: {roots: number; details: number; unavailable: number; heightRanges: number}

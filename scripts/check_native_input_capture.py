@@ -5,13 +5,52 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import struct
 
 
+def validate_fragment(fragment, captured, key):
+    if not isinstance(fragment, dict) or fragment.get("key") != list(key):
+        raise ValueError("Height fragment spatial owner differs")
+    for name in ("selectionCallId", "controllerGeneration", "recordRevision", "heightRevision"):
+        if type(fragment.get(name)) is not int or fragment[name] != captured[name]:
+            raise ValueError("Height fragment operation differs: " + name)
+    for name in ("fragment", "dimension", "sampleCount", "dataLevel", "contentRevision", "producerHeightRevision"):
+        if type(fragment.get(name)) is not int or not 0 <= fragment[name] <= 2**53 - 1:
+            raise ValueError("Invalid height fragment integer: " + name)
+    count, dimension = fragment["sampleCount"], fragment["dimension"]
+    if not (fragment["fragment"] <= 1 and 0 < count <= 65536 and dimension >= 1 and
+            count == (dimension + 1) * (dimension + 2) // 2 and fragment["dataLevel"] <= key[0] and
+            fragment["contentRevision"] <= fragment["producerHeightRevision"]):
+        raise ValueError("Invalid height fragment size or provenance")
+    for name in ("heightScale", "dataSpacing", "minimum", "maximum"):
+        value = fragment.get(name)
+        if type(value) not in (float, int) or not math.isfinite(value):
+            raise ValueError("Invalid height fragment number: " + name)
+    if fragment["heightScale"] <= 0 or fragment["dataSpacing"] < 0:
+        raise ValueError("Invalid height fragment scale/spacing")
+    samples = fragment.get("samples")
+    if not (isinstance(samples, list) and len(samples) == count and
+            all(type(value) is int and -2**31 <= value < 2**31 for value in samples)):
+        raise ValueError("Missing complete height fragment samples")
+    minimum = min(samples) * fragment["heightScale"]
+    maximum = max(samples) * fragment["heightScale"]
+    if minimum != fragment["minimum"] or maximum != fragment["maximum"]:
+        raise ValueError("Height fragment interval differs from complete samples")
+    encoded = (b"terra.height-fragment.v1\0" + struct.pack("<IId", dimension, count, fragment["heightScale"]) +
+               struct.pack("<" + "i" * count, *samples))
+    digest = fragment.get("sampleDigest")
+    if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) and
+            hashlib.sha256(encoded).hexdigest() == digest):
+        raise ValueError("Height fragment SHA256 differs from complete samples")
+    return {name: fragment[name] for name in ("fragment", "dimension", "sampleCount", "dataLevel", "contentRevision",
+            "dataSpacing", "minimum", "maximum", "producerHeightRevision", "sampleDigest")}
+
+
 def input_summary(value):
-    if not isinstance(value, dict) or value.get("schema") != "terra.lod-input.v1":
+    if not isinstance(value, dict) or value.get("schema") != "terra.lod-input.v2":
         raise ValueError("Missing complete Native input schema")
-    encoded = bytearray(b"terra.lod-input.v1\0")
+    encoded = bytearray(b"terra.lod-input.v2\0")
     counts = {}
     total = 0
     sections = (("availableRoots", "roots"), ("availableDetails", "details"),
@@ -27,23 +66,27 @@ def input_summary(value):
         encoded.extend(struct.pack("<II", tag, len(rows)))
         previous = None
         for row in rows:
-            if not isinstance(row, list) or len(row) != (6 if tag == 4 else 4):
+            if not isinstance(row, list) or len(row) != (7 if tag == 4 else 4):
                 raise ValueError("Invalid Native input row")
             key = tuple(row[:4])
             if not (all(type(v) is int for v in key) and 0 <= key[0] <= 40 and
                     all(-2**31 <= v < 2**31 for v in key[1:])):
                 raise ValueError("Invalid Native spatial key")
-            if previous is not None and previous >= key:
+            ordered_key = tuple(row[:5]) if tag == 4 else key
+            if tag == 4 and (type(row[4]) is not int or not 0 <= row[4] <= 1):
+                raise ValueError("Invalid Native height fragment")
+            if previous is not None and previous >= ordered_key:
                 raise ValueError("Native keys are not canonical and unique")
-            previous = key
+            previous = ordered_key
             encoded.extend(struct.pack("<Iiii", *key))
             if tag == 4:
-                low, high = row[4:]
+                encoded.extend(struct.pack("<I", row[4]))
+                low, high = row[5:]
                 if not (type(low) in (int, float) and type(high) in (int, float) and
                         math.isfinite(low) and math.isfinite(high) and low <= high):
                     raise ValueError("Invalid Native height interval")
                 encoded.extend(struct.pack("<dd", 0.0 if low == 0 else low, 0.0 if high == 0 else high))
-    return {"schema": "terra.lod-input.v1", "digestAlgorithm": "sha256",
+    return {"schema": "terra.lod-input.v2", "digestAlgorithm": "sha256",
             "digest": hashlib.sha256(encoded).hexdigest(), "counts": counts}
 
 
@@ -60,13 +103,15 @@ def validate_capture(captured, selection):
     if summary != selection.get("input"):
         raise ValueError("Complete input digest/counts differ from the consumed receipt")
     counts = summary["counts"]
-    size = 56 + 16 * (counts["roots"] + counts["details"] + counts["unavailable"]) + 32 * counts["heightRanges"]
+    size = 56 + 16 * (counts["roots"] + counts["details"] + counts["unavailable"]) + 36 * counts["heightRanges"]
     if captured.get("bytes") != size or captured.get("replayContexts") != 0:
         raise ValueError("Capture size mismatch or replay was armed")
     states = captured.get("heightStates", [])
     if not isinstance(states, list) or len(states) > 16:
         raise ValueError("Height-owner probe exceeds its bound")
-    ranges = {tuple(row[:4]) for row in captured["input"]["heightRanges"]}
+    ranges = {}
+    for row in captured["input"]["heightRanges"]:
+        ranges.setdefault(tuple(row[:4]), {})[row[4]] = row[5:]
     owners = []
     for state in states:
         if not isinstance(state, dict):
@@ -91,9 +136,20 @@ def validate_capture(captured, selection):
                     "refinedMask": (flags >> 24) & 3}
         if any(type(state.get(name)) is not type(value) or state[name] != value for name, value in expected.items()):
             raise ValueError("Decoded height-owner state differs from flags")
+        fragments = state.get("fragments")
+        if not isinstance(fragments, list) or [row.get("fragment") for row in fragments if isinstance(row, dict)] != [
+                f for f in range(2) if expected["fragmentMask"] & (1 << f)]:
+            raise ValueError("Height fragment payloads differ from owner mask")
+        payloads = [validate_fragment(row, captured, key) for row in fragments]
+        if any((row["producerHeightRevision"] == captured["heightRevision"]) != expected["producerRevisionCurrent"]
+               for row in payloads):
+            raise ValueError("Height fragment producer revision differs")
+        if expected["rangeMatches"] and {row["fragment"]: [row["minimum"], row["maximum"]] for row in payloads} != ranges[key]:
+            raise ValueError("Consumed fragment ranges differ from complete samples")
         current = bool(flags & 2) and expected["present"] and expected["rangeMatches"] and expected["producerRevisionCurrent"]
         owners.append({"key": list(key), "current": current,
-                       "completeValidFragments": (expected["fragmentMask"] & expected["validMask"]) == expected["validMask"]})
+                       "completeValidFragments": (expected["fragmentMask"] & expected["validMask"]) == expected["validMask"],
+                       "fragments": payloads})
     return {"selectionCallId": captured["selectionCallId"], "input": summary, "heightOwners": owners}
 
 
@@ -136,7 +192,7 @@ def inspect_capture(folder):
         results.append({"run": file.parent.name, "backend": report.get("backend"), "phases": phases})
     if not results:
         errors.append("No captured browser runs")
-    return {"schema": "terra.native-input-capture-evidence.v1", "captureEvidencePassed": not errors,
+    return {"schema": "terra.native-input-capture-evidence.v2", "captureEvidencePassed": not errors,
             "sdkProductAccepted": False, "productTimingEligible": False, "sourceMetadataFrozen": False,
             "ordinaryFunctionalAcceptance": ordinary, "results": results, "errors": errors}
 

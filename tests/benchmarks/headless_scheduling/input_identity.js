@@ -20,30 +20,31 @@ function uniqueKeys(values) {
   return [...new Map(values.map(value=>{const row=key(value);return [row.join('/'),row]})).values()].sort(compare)
 }
 function inputSummary(value) {
-  assert(value&&value.schema==='terra.lod-input.v1','Missing canonical input snapshot schema')
+  assert(value&&value.schema==='terra.lod-input.v2','Missing canonical input snapshot schema')
   const sections=[uniqueKeys(value.availableRoots),uniqueKeys(value.availableDetails),uniqueKeys(value.unavailableDetails)]
   assert(Array.isArray(value.heightRanges),'Missing height ranges')
   const ranges=new Map()
   for(const row of value.heightRanges) {
-    assert(Array.isArray(row)&&row.length===6,'Invalid height range')
-    const coordinates=key(row.slice(0,4)),identity=coordinates.join('/'),low=row[4],high=row[5]
+    assert(Array.isArray(row)&&row.length===7&&integer(row[4],0,1),'Invalid height range')
+    const coordinates=key(row.slice(0,4)).concat(row[4]),identity=coordinates.join('/'),low=row[5],high=row[6]
     assert(Number.isFinite(low)&&Number.isFinite(high)&&low<=high,'Invalid height bounds')
     const previous=ranges.get(identity)
-    assert(!previous||previous[4]===low&&previous[5]===high,'Conflicting height ranges')
+    assert(!previous||previous[5]===low&&previous[6]===high,'Conflicting height ranges')
     ranges.set(identity,coordinates.concat(low===0?0:low,high===0?0:high))
   }
   sections.push([...ranges.values()].sort(compare))
-  const parts=[Buffer.from('terra.lod-input.v1\0')]
+  const parts=[Buffer.from('terra.lod-input.v2\0')]
   sections.forEach((rows,index)=>{
     parts.push(u32(index+1),u32(rows.length))
     for(const row of rows) {
       parts.push(keyBytes(row))
       if(index===3) {
-        const range=Buffer.alloc(16);range.writeDoubleLE(row[4]);range.writeDoubleLE(row[5],8);parts.push(range)
+        parts.push(u32(row[4]))
+        const range=Buffer.alloc(16);range.writeDoubleLE(row[5]);range.writeDoubleLE(row[6],8);parts.push(range)
       }
     }
   })
-  return {schema:'terra.lod-input.v1',digestAlgorithm:'sha256',digest:sha(parts),
+  return {schema:'terra.lod-input.v2',digestAlgorithm:'sha256',digest:sha(parts),
     counts:Object.fromEntries(['roots','details','unavailable','heightRanges'].map((name,i)=>[name,sections[i].length]))}
 }
 function memberSummary(keys) {

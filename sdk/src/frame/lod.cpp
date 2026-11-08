@@ -160,7 +160,7 @@ vector3 xyz_from_grid(const core::coordinate_transform& transform,
 
 oriented_box make_box(const core::grid_diamond& diamond,
                       const core::coordinate_transform& transform,
-                      double minimum_height = 0.0, double maximum_height = 0.0) {
+                      double minimum_height, double maximum_height) {
   const vector3 normal = transform.up_from_uvh(uvh_from_grid(diamond.id()));
   // The bound encloses the measured elevation interval. Including a sea-level
   // center here extrudes every elevated patch down to zero, inflating both
@@ -252,14 +252,27 @@ struct node {
   bool leaf = true;
   bool blocked = false;
   std::array<bool, 2> has_fragment{{false, false}};
-  oriented_box bounds;
-  double minimum_height = 0.0;
-  double maximum_height = 0.0;
+  std::array<oriented_box, 2> bounds;
+  std::array<double, 2> fragment_minimum{{0.0, 0.0}};
+  std::array<double, 2> fragment_maximum{{0.0, 0.0}};
   // 0..7 are certified shared UV patterns; 8 is an independent allocation.
   std::array<std::uint8_t, 2> texture_patterns{{8U, 8U}};
   std::uint8_t accounted_fragment_mask = 0U;
   bool accounted_split = false;
 };
+
+bool range_key_less(const lod_height_range& a, const lod_height_range& b) {
+  if (a.key.level != b.key.level) return a.key.level < b.key.level;
+  return a.key.id != b.key.id ? a.key.id < b.key.id : a.fragment < b.fragment;
+}
+
+void refresh_bounds(node& value, const core::coordinate_transform& transform) {
+  for (std::size_t f = 0U; f < 2U; ++f) {
+    if (f && value.fragment_minimum[0] == value.fragment_minimum[1] && value.fragment_maximum[0] == value.fragment_maximum[1])
+      value.bounds[1] = value.bounds[0];
+    else value.bounds[f] = make_box(value.diamond, transform, value.fragment_minimum[f], value.fragment_maximum[f]);
+  }
+}
 
 using level_map = std::map<core::grid_point, node, morton_less>;
 
@@ -316,20 +329,23 @@ lod_patch priority(std::size_t level, const node& value,
       result.fragment_mask |= std::uint8_t(1U) << fragment;
     }
   }
-  result.visible = is_visible(value.bounds, context.camera.clip_planes);
-  if (!result.visible || level >= context.maximum_level) {
-    return result;
+  for (std::size_t f = 0U; f < 2U; ++f) {
+    if (f && value.has_fragment[0] && value.fragment_minimum[0] == value.fragment_minimum[1] &&
+        value.fragment_maximum[0] == value.fragment_maximum[1]) continue;
+    if (!value.has_fragment[f] || !is_visible(value.bounds[f], context.camera.clip_planes)) continue;
+    result.visible = true;
+    if (level >= context.maximum_level) continue;
+    const auto& bounds = value.bounds[f];
+    const double distance = distance_to(bounds, context.camera.position);
+    if (distance == 0.0) {
+      result.priority = std::max(result.priority, static_cast<float>(std::uint32_t(1) << 30U));
+      continue;
+    }
+    const vector3 direction = normalized(subtract(bounds.center, context.camera.position));
+    result.priority = std::max(result.priority, static_cast<float>(
+        std::sqrt(projected_area(bounds, direction)) /
+        (static_cast<double>(context.patch_dimension) * distance)));
   }
-  const double distance = distance_to(value.bounds, context.camera.position);
-  if (distance == 0.0) {
-    result.priority = static_cast<float>(std::uint32_t(1) << 30U);
-    return result;
-  }
-  const vector3 direction = normalized(
-      subtract(value.bounds.center, context.camera.position));
-  result.priority = static_cast<float>(
-      std::sqrt(projected_area(value.bounds, direction)) /
-      (static_cast<double>(context.patch_dimension) * distance));
   return result;
 }
 
@@ -405,11 +421,11 @@ bool refine(selection_context& context, std::size_t level,
       if (inserted.second) {
         ++context.node_count;
         inserted.first->second.diamond = child;
-        inserted.first->second.minimum_height = current->second.minimum_height;
-        inserted.first->second.maximum_height = current->second.maximum_height;
-        inserted.first->second.bounds = make_box(child, context.transform, current->second.minimum_height, current->second.maximum_height);
       }
       inserted.first->second.has_fragment[child_fragment] = true;
+      inserted.first->second.fragment_minimum[child_fragment] = current->second.fragment_minimum[fragment];
+      inserted.first->second.fragment_maximum[child_fragment] = current->second.fragment_maximum[fragment];
+      refresh_bounds(inserted.first->second, context.transform);
       if (affected) affected->emplace_back(level + 1U, child_id);
     }
   }
@@ -582,13 +598,13 @@ struct cylindrical_lod_controller::implementation {
       for (const lod_detail_key& key : resources.unavailable_details) {
         unavailable_details.emplace(key.level, key.id);
       }
+      height_ranges.reserve(resources.height_ranges.size());
       for (const auto& range : resources.height_ranges) {
-        if (std::isfinite(range.minimum) && std::isfinite(range.maximum) && range.minimum <= range.maximum) height_ranges.push_back(range);
+        if (range.fragment <= 1U && std::isfinite(range.minimum) && std::isfinite(range.maximum) && range.minimum <= range.maximum) height_ranges.push_back(range);
         else identity_valid = false;
       }
-      std::sort(height_ranges.begin(), height_ranges.end(), [](const lod_height_range& a, const lod_height_range& b) {
-        return a.key.level != b.key.level ? a.key.level < b.key.level : a.key.id < b.key.id;
-      });
+      if (!std::is_sorted(height_ranges.begin(), height_ranges.end(), range_key_less))
+        std::sort(height_ranges.begin(), height_ranges.end(), range_key_less);
     }
 
     const lod_input_receipt& receipt() {
@@ -602,14 +618,14 @@ struct cylindrical_lod_controller::implementation {
       identity.unavailable = static_cast<std::uint32_t>(unavailable_details.size());
       const lod_height_range* previous = nullptr;
       for (const auto& range : height_ranges) {
-        if (previous && previous->key.level == range.key.level && previous->key.id == range.key.id) {
+        if (previous && previous->key.level == range.key.level && previous->key.id == range.key.id && previous->fragment == range.fragment) {
           if (previous->minimum != range.minimum || previous->maximum != range.maximum) identity_valid = false;
         } else ++identity.height_ranges;
         previous = &range;
       }
       if (!identity_valid) return identity;
       core::sha256 digest;
-      const char domain[] = "terra.lod-input.v1";
+      const char domain[] = "terra.lod-input.v2";
       digest.append(domain, sizeof(domain));
       const auto key = [&](std::size_t level, const core::grid_point& id) {
         if (level > limit) identity_valid = false;
@@ -624,8 +640,9 @@ struct cylindrical_lod_controller::implementation {
       digest.uint32_le(4U); digest.uint32_le(identity.height_ranges);
       previous = nullptr;
       for (const auto& range : height_ranges) {
-        if (previous && previous->key.level == range.key.level && previous->key.id == range.key.id) continue;
+        if (previous && previous->key.level == range.key.level && previous->key.id == range.key.id && previous->fragment == range.fragment) continue;
         key(range.key.level, range.key.id);
+        digest.uint32_le(range.fragment);
         digest.float64_le(range.minimum); digest.float64_le(range.maximum);
         previous = &range;
       }
@@ -661,12 +678,14 @@ struct cylindrical_lod_controller::implementation {
 #endif
     }
 
-    const lod_height_range* height_range(const resource_key& key) const {
-      const auto found = std::lower_bound(height_ranges.begin(), height_ranges.end(), key,
-          [](const lod_height_range& range, const resource_key& value) {
-            return range.key.level != value.first ? range.key.level < value.first : range.key.id < value.second;
+    const lod_height_range* height_range(const resource_key& key, std::uint32_t fragment) const {
+      const auto wanted = std::make_pair(key, fragment);
+      const auto found = std::lower_bound(height_ranges.begin(), height_ranges.end(), wanted,
+          [](const lod_height_range& range, const std::pair<resource_key, std::uint32_t>& value) {
+            if (range.key.level != value.first.first) return range.key.level < value.first.first;
+            return range.key.id != value.first.second ? range.key.id < value.first.second : range.fragment < value.second;
           });
-      return found != height_ranges.end() && found->key.level == key.first && found->key.id == key.second ? &*found : nullptr;
+      return found != height_ranges.end() && found->key.level == key.first && found->key.id == key.second && found->fragment == fragment ? &*found : nullptr;
     }
 
     bool detail_available(std::size_t level,
@@ -794,7 +813,7 @@ struct cylindrical_lod_controller::implementation {
       // Root coverage survives every cut, including when its normal draw is
       // invisible or refined. A visible root aliases that same physical mesh.
       for (const auto pattern : root_node.texture_patterns) visible_mesh_cost.add(pattern);
-      root_node.bounds = make_box(root, transform);
+      refresh_bounds(root_node, transform);
       levels[0U].emplace(root.id(), root_node);
       account_node(0U, levels[0U].at(root.id()), true);
       ++node_count;
@@ -955,6 +974,36 @@ struct cylindrical_lod_controller::implementation {
     reclaim_cursor_valid = false;
   }
 
+  bool synchronize_height(std::size_t level, node& value) {
+    const auto old_minimum = value.fragment_minimum, old_maximum = value.fragment_maximum;
+    for (std::uint32_t f = 0U; f < 2U; ++f) {
+      double minimum = 0.0, maximum = 0.0;
+      const auto* measured = indexed_resources.height_range({level, value.diamond.id()}, f);
+      if (measured) {
+        minimum = measured->minimum; maximum = measured->maximum;
+      } else if (level) {
+        // A missing local interval inherits only its actual producing side.
+        // Recompute this on removal as well; retained cache history is not an
+        // extra, undisclosed input to the selector's numerical certificate.
+        const auto parent = levels[level - 1U].find(value.diamond.parent_id(f));
+        if (parent != levels[level - 1U].end()) {
+          for (std::size_t side = 0U; side < 2U; ++side) {
+            for (std::size_t child = 0U; child < 2U; ++child) {
+              if (parent->second.diamond.cylindrical_child_diamond(side, child).id() == value.diamond.id()) {
+                minimum = parent->second.fragment_minimum[side];
+                maximum = parent->second.fragment_maximum[side];
+              }
+            }
+          }
+        }
+      }
+      value.fragment_minimum[f] = minimum; value.fragment_maximum[f] = maximum;
+    }
+    const bool changed = old_minimum != value.fragment_minimum || old_maximum != value.fragment_maximum;
+    if (changed) refresh_bounds(value, core::coordinate_transform::cylindrical(radius));
+    return changed;
+  }
+
   void synchronize_resources(const lod_resource_state& resources) {
     if (resources_initialized && resources.revision != 0U &&
         resources.revision == resource_revision && resources.height_revision == height_revision) {
@@ -975,32 +1024,46 @@ struct cylindrical_lod_controller::implementation {
     collect_changed(indexed_resources.unavailable_details,
                     next.unavailable_details);
     std::set<resource_key> height_changed;
-    for (const auto& range : next.height_ranges) {
-      const resource_key key(range.key.level, range.key.id);
-      const auto* previous = indexed_resources.height_range(key);
-      if (!previous || previous->minimum != range.minimum || previous->maximum != range.maximum) height_changed.insert(key);
+    // Both indexes are canonical: one merge detects additions, removals and
+    // changes. Avoid repeating a binary search for every row at every arrival.
+    const auto& before = indexed_resources.height_ranges;
+    const auto& after = next.height_ranges;
+    std::size_t old_row = 0U, new_row = 0U;
+    while (old_row < before.size() || new_row < after.size()) {
+      if (old_row == before.size() || (new_row < after.size() && range_key_less(after[new_row], before[old_row]))) {
+        height_changed.insert({after[new_row].key.level, after[new_row].key.id}); ++new_row;
+      } else if (new_row == after.size() || range_key_less(before[old_row], after[new_row])) {
+        height_changed.insert({before[old_row].key.level, before[old_row].key.id}); ++old_row;
+      } else {
+        if (before[old_row].minimum != after[new_row].minimum || before[old_row].maximum != after[new_row].maximum)
+          height_changed.insert({after[new_row].key.level, after[new_row].key.id});
+        ++old_row; ++new_row;
+      }
     }
     indexed_resources = std::move(next);
     resources_initialized = true;
     resource_revision = resources.revision;
     height_revision = resources.height_revision;
-    const auto transform = core::coordinate_transform::cylindrical(radius);
-    // As in the desktop model, a diamond's error bounds describe its own
-    // reconstructed samples. Descendant relief must not permanently enlarge
-    // a coarse replacement's error and prevent it from being selected again.
-    // Undecoded children still inherit the parent's local elevation interval.
+    // Numeric level order propagates changed inherited bounds to children
+    // without rescanning unrelated measured nodes. Each diamond combines only
+    // its active sides; an off-side cache fill cannot inflate its error.
     for (const auto& key : height_changed) {
       if (key.first >= levels.size()) continue;
       const auto found = levels[key.first].find(key.second);
       if (found == levels[key.first].end()) continue;
       node& value = found->second;
-      const auto* measured = indexed_resources.height_range(key);
-      if (measured != nullptr) {
-        value.minimum_height = measured->minimum;
-        value.maximum_height = measured->maximum;
-      }
-      value.bounds = make_box(value.diamond, transform, value.minimum_height, value.maximum_height);
+      if (!synchronize_height(key.first, value)) continue;
       dirty_nodes.insert(key);
+      if (value.leaf || key.first + 1U >= levels.size()) continue;
+      for (std::size_t f = 0U; f < 2U; ++f) {
+        for (std::size_t c = 0U; c < 2U; ++c) {
+          const auto child = value.diamond.cylindrical_child_diamond(f, c);
+          const resource_key child_key{key.first + 1U, child.id()};
+          const auto side = static_cast<std::uint32_t>(fragment_from_parent(child, value.diamond.id()));
+          if (levels[key.first + 1U].count(child.id()) && !indexed_resources.height_range(child_key, side))
+            height_changed.insert(child_key);
+        }
+      }
     }
     // Data arrival changes readiness, not projected error. Do not rescan the
     // model or invalidate mesh resources just because a record arrived.
@@ -1301,17 +1364,10 @@ struct cylindrical_lod_controller::implementation {
           ++node_count;
           inserted.first->second.diamond = child;
           describe_texture_patterns(level + 1U, inserted.first->second);
-          inserted.first->second.minimum_height = current->second.minimum_height;
-          inserted.first->second.maximum_height = current->second.maximum_height;
-          const auto* measured = indexed_resources.height_range(resource_key(level + 1U, child.id()));
-          if (measured != nullptr) {
-            inserted.first->second.minimum_height = measured->minimum;
-            inserted.first->second.maximum_height = measured->maximum;
-          }
-          inserted.first->second.bounds = make_box(child, transform,
-              inserted.first->second.minimum_height, inserted.first->second.maximum_height);
         }
         inserted.first->second.has_fragment[child_fragment] = true;
+        const bool bounds_changed = synchronize_height(level + 1U, inserted.first->second);
+        if (inserted.second && !bounds_changed) refresh_bounds(inserted.first->second, transform);
         account_mutation(level + 1U, inserted.first->second);
         dirty_node_and_parents(level + 1U, child.id());
       }
@@ -1862,7 +1918,7 @@ lod_cut select_procedural_cylindrical_lod(
     node root_node;
     root_node.diamond = root;
     root_node.has_fragment = {{true, true}};
-    root_node.bounds = make_box(root, context.transform);
+    refresh_bounds(root_node, context.transform);
     context.levels[0U].emplace(root.id(), root_node);
     ++context.node_count;
   }

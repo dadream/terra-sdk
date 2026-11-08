@@ -218,7 +218,7 @@ void write_result(const char* backend, const pose& p, const configuration& c,
 
 std::string resource_input_json(const terra::frame::lod_resource_state& resources) {
     std::ostringstream input;
-    input << std::setprecision(17) << "{\"schema\":\"terra.lod-input.v1\",\"availableRoots\":[";
+    input << std::setprecision(17) << "{\"schema\":\"terra.lod-input.v2\",\"availableRoots\":[";
     const auto keys = [&](const std::vector<terra::frame::lod_detail_key>& values) {
       for (std::size_t i = 0U; i < values.size(); ++i) {
         if (i) input << ',';
@@ -236,7 +236,7 @@ std::string resource_input_json(const terra::frame::lod_resource_state& resource
       const auto& value = resources.height_ranges[i];
       input << '[' << value.key.level;
       for (auto coordinate : value.key.id) input << ',' << coordinate;
-      input << ',' << value.minimum << ',' << value.maximum << ']';
+      input << ',' << value.fragment << ',' << value.minimum << ',' << value.maximum << ']';
     }
     input << "]}";
     return input.str();
@@ -258,7 +258,7 @@ std::string input_evidence_json(const terra::frame::lod_cut& cut,
   out << std::setprecision(17) << "{\"schema\":\"terra.native-terrain-input-evidence.v1\",\"selectionCallId\":"
       << call << ",\"controllerGeneration\":" << controller << ",\"recordRevision\":" << records
       << ",\"heightRevision\":" << heights
-      << ",\"input\":{\"schema\":\"terra.lod-input.v1\",\"digestAlgorithm\":\"sha256\",\"digest\":\""
+      << ",\"input\":{\"schema\":\"terra.lod-input.v2\",\"digestAlgorithm\":\"sha256\",\"digest\":\""
       << digest_hex(input.digest) << "\",\"counts\":{\"roots\":" << input.roots
       << ",\"details\":" << input.details << ",\"unavailable\":" << input.unavailable
       << ",\"heightRanges\":" << input.height_ranges << "}},\"coreAll\":{\"digest\":\""

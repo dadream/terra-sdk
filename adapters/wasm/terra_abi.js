@@ -993,7 +993,7 @@ class TerraAbi {
       controllerGeneration:readU64(view,pointer+16),selectionCallId:callId,
       recordRevision:readU64(view,pointer+24),heightRevision:readU64(view,pointer+32),
       selectionViewRevision:null,requestedThreshold:threshold,planar:Boolean(flags & 4),
-      input:flags & 1 ? {schema:'terra.lod-input.v1',digestAlgorithm:'sha256',digest:sha(72),
+      input:flags & 1 ? {schema:'terra.lod-input.v2',digestAlgorithm:'sha256',digest:sha(72),
         counts:{roots:view.getUint32(pointer+44,true),details:view.getUint32(pointer+48,true),
           unavailable:view.getUint32(pointer+52,true),heightRanges:view.getUint32(pointer+56,true)}} : null,
       coreAll:flags & 2 ? {digest:sha(104),count:view.getUint32(pointer+60,true)} : null,

@@ -57,17 +57,21 @@ void inputs() {
   const auto step = [&]() { return model.update_step(1.0F, camera.snapshot(), resources, budget); };
   const auto empty = step();
   require(empty.complete && empty.resource_input.valid && hex(empty.resource_input.digest) ==
-      "4f4f125696f329a36ad84234fdd5935a9482189fae889034faa60055548c1bdf", "empty consumed input encoding");
+      "9c0fedb141221225816b0bfa0f5842bd047e86442077a1ee855f2beec4537e1a", "empty consumed input encoding");
   require(empty.core_all.valid && empty.core_visible.valid, "missing core cut receipt");
   for (const auto& root : terra::core::cylindrical_roots()) resources.available_roots.push_back({0U,root.id()});
   resources.available_details.push_back(resources.available_roots[0]);
   resources.unavailable_details.push_back(resources.available_roots[1]);
-  resources.height_ranges.push_back({resources.available_roots[0],-0.0,12.25});
+  resources.height_ranges.push_back({resources.available_roots[0],0U,-0.0,12.25});
   ++resources.revision; ++resources.height_revision;
   const auto original = step();
   require(original.resource_input.valid && original.resource_input.roots == 8U &&
       original.resource_input.details == 1U && original.resource_input.unavailable == 1U &&
       original.resource_input.height_ranges == 1U, "actual input membership counts");
+  resources.height_ranges[0].fragment = 1U; ++resources.height_revision;
+  require(step().resource_input.digest != original.resource_input.digest, "fragment ownership was omitted from input identity");
+  resources.height_ranges[0].fragment = 0U; ++resources.height_revision;
+  require(step().resource_input.digest == original.resource_input.digest, "restoring fragment ownership changed canonical input");
   std::reverse(resources.available_roots.begin(),resources.available_roots.end());
   resources.available_details.push_back(resources.available_details.front());
   resources.height_ranges.push_back(resources.height_ranges.front());

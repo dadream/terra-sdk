@@ -65,9 +65,10 @@ struct lod_cut {
 };
 
 struct lod_height_range {
-  // Reconstructed samples of this diamond's own mesh. Descendant relief is
-  // not part of its coarse replacement's visibility/error interval.
+  // Reconstructed samples of one fragment. Cached data on the other side and
+  // descendant relief are outside this fragment's visibility/error domain.
   lod_detail_key key;
+  std::uint32_t fragment = 0U;
   double minimum = 0.0;
   double maximum = 0.0;
 };

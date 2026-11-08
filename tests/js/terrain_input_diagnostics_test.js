@@ -22,7 +22,7 @@ function selection(id, owner = 1) {
   return {schema: 'terra.terrain-selection.v1', ownerGeneration: owner, controllerGeneration: 1,
     selectionCallId: id, recordRevision: id, heightRevision: id, selectionViewRevision: id,
     requestedThreshold: 10, planar: false,
-    input: {schema: 'terra.lod-input.v1', digestAlgorithm: 'sha256',
+    input: {schema: 'terra.lod-input.v2', digestAlgorithm: 'sha256',
       digest: crypto.createHash('sha256').update('fixture selection ' + id).digest('hex'),
       counts: {roots: 8, details: id, unavailable: 0, heightRanges: id}},
     coreAll: independentDigest([]), coreVisible: independentDigest([])}

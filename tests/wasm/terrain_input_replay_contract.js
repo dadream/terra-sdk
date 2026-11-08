@@ -1,4 +1,4 @@
-const assert=require('assert'),fs=require('fs'),path=require('path'),vm=require('vm')
+const assert=require('assert'),fs=require('fs'),path=require('path'),vm=require('vm'),crypto=require('crypto')
 const {TerraAbi}=require('../../adapters/wasm/terra_abi')
 const loader=require('../../adapters/wasm/terra_wasm')
 const replay=require('../benchmarks/navigation/input_replay')
@@ -10,7 +10,7 @@ const manifest={formatVersion:1,patchDimension:64,transform:'cylindrical',height
   texture:{kind:'global-geodetic',matrix_level_offset:0,minimum_level:0,maximum_level:8,
     tile_size:256,level_zero_columns:2,level_zero_rows:1,bounds:[[-180,-90],[180,90]]}}
 const budget={maximumChangeCount:32,maximumPriorityUpdateCount:256,maximumElapsedMs:0}
-const empty={schema:'terra.lod-input.v1',availableRoots:[],availableDetails:[],unavailableDetails:[],heightRanges:[]}
+const empty={schema:'terra.lod-input.v2',availableRoots:[],availableDetails:[],unavailableDetails:[],heightRanges:[]}
 const root=fs.readFileSync(path.join(__dirname,'../../testdata/miniprogram/golden/globe_root_0_record.bin'))
 const initialize=abi=>{
   abi.loadManifest(manifest);abi.setViewport(640,360,Math.PI/4);abi.setGlobeTarget(0,0)
@@ -37,6 +37,7 @@ async function main() {
   assert(!productExports.some(name=>name.startsWith('test_replay_')),'Replay symbols entered the SDK product')
   assert(!productExports.includes('test_input_capture'),'Capture symbol entered the SDK product')
   assert(!productExports.includes('test_input_height_state'),'Height-state capture entered the SDK product')
+  assert(!productExports.includes('test_input_height_fragment'),'Height-fragment capture entered the SDK product')
   assert(productExports.every(name=>privateExports.includes(name)),'Private build replaced a product API')
   const module=await loader.instantiateTerraWasmBytes(privateBytes),product=await loader.instantiateTerraWasmBytes(productBytes)
   const live=new TerraAbi(module),reference=new TerraAbi(product)
@@ -86,6 +87,31 @@ async function main() {
     if(!probed.producerRevisionCurrent)
       assert(rooted.budgetExhausted&&rooted.pendingPriorityUpdateCount>0,'New height production was not exposed as pending selection work')
     assert.strictEqual(probed.fragmentMask&probed.validMask,probed.validMask,'Complete root lacks a valid fragment')
+    for(const fragment of probed.fragments) {
+      const bytes=Buffer.alloc(16+4*fragment.samples.length)
+      bytes.writeUInt32LE(fragment.dimension,0);bytes.writeUInt32LE(fragment.samples.length,4);bytes.writeDoubleLE(fragment.heightScale,8)
+      fragment.samples.forEach((value,i)=>bytes.writeInt32LE(value,16+4*i))
+      const hash=crypto.createHash('sha256').update('terra.height-fragment.v1\0').update(bytes).digest('hex')
+      assert.strictEqual(fragment.sampleDigest,hash,'Native fragment digest differs from independent complete sample encoding')
+      assert.strictEqual(fragment.sampleCount,(fragment.dimension+1)*(fragment.dimension+2)/2)
+      assert.deepStrictEqual(fragment.key,row.slice(0,4))
+      for(const name of ['selectionCallId','recordRevision','heightRevision','controllerGeneration'])
+        assert.strictEqual(fragment[name],complete[name],'Fragment capture lost operation linkage')
+    }
+    const sample=probed.fragments[0],args=[live.context,...sample.key,sample.fragment]
+    const fragmentBytes=module.call('test_input_height_fragment',...args,0,0),fragmentGuard=module.alloc(fragmentBytes+8)
+    try {
+      module.refreshMemory().bytes.fill(0xa5,fragmentGuard,fragmentGuard+fragmentBytes+8)
+      assert.strictEqual(module.call('test_input_height_fragment',...args,fragmentGuard,fragmentBytes-1),fragmentBytes)
+      assert(module.refreshMemory().bytes.subarray(fragmentGuard,fragmentGuard+fragmentBytes+8).every(value=>value===0xa5))
+      assert.strictEqual(module.call('test_input_height_fragment',...args,fragmentGuard,fragmentBytes),fragmentBytes)
+      const copied=module.refreshMemory().bytes.slice(fragmentGuard,fragmentGuard+fragmentBytes)
+      assert.deepStrictEqual(capture.decodeFragment(copied),sample)
+      const bad=copied.slice();new DataView(bad.buffer).setInt32(152,2147483647,true)
+      assert.throws(()=>capture.decodeFragment(bad),/interval/)
+      assert.strictEqual(module.call('test_input_height_fragment',live.context,...sample.key,2,0,0),0)
+      assert.strictEqual(module.call('test_input_height_fragment',0,...sample.key,sample.fragment,0,0),0)
+    }finally{module.free(fragmentGuard)}
     assert.strictEqual(JSON.stringify(captured),saved,'Capture retained borrowed Native arrays')
     assert.strictEqual(module.call('test_replay_contexts'),0)
   } finally {live.destroy();reference.destroy()}
@@ -97,10 +123,10 @@ async function main() {
     const requests=abi.getRequests().filter(r=>r.kind===1)
     assert.strictEqual(requests.length,8)
     const keys=requests.map(r=>[r.key.level,r.key.i,r.key.j,r.key.k])
-    const input={...empty,availableRoots:keys,heightRanges:keys.map(k=>k.concat(-3.5,12.25))}
+    const input={...empty,availableRoots:keys,heightRanges:keys.map(k=>k.concat(0,-3.5,12.25))}
     const wire=replay.encode(input),expected=inputSummary(input)
     assert.throws(()=>replay.encode({...input,availableRoots:keys.concat([keys[0]])}),/Duplicate/)
-    assert.throws(()=>replay.encode({...input,heightRanges:[keys[0].concat(NaN,2)]}),/height/)
+    assert.throws(()=>replay.encode({...input,heightRanges:[keys[0].concat(0,NaN,2)]}),/height/)
     const install=bytes=>{
       const pointer=module.alloc(bytes.byteLength)
       try{module.refreshMemory().bytes.set(bytes,pointer);return module.call('test_replay_install',abi.context,pointer,bytes.byteLength)}
@@ -129,7 +155,7 @@ async function main() {
     assert.deepStrictEqual(encoded,wire,'Captured input did not roundtrip to canonical replay bytes')
     const capturePacket=new Uint8Array(encoded.byteLength+32),captureView=new DataView(capturePacket.buffer)
     capturePacket.set(encoded.subarray(0,24));capturePacket.set(encoded.subarray(24),56)
-    captureView.setUint32(0,0x54494331,true)
+    captureView.setUint32(0,0x54494332,true)
     for(const [i,name]of ['selectionCallId','recordRevision','heightRevision','controllerGeneration'].entries()) {
       captureView.setUint32(24+i*8,captured[name]%4294967296,true)
       captureView.setUint32(28+i*8,Math.floor(captured[name]/4294967296),true)

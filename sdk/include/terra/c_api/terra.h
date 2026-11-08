@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define TERRA_C_API_VERSION 48U
+#define TERRA_C_API_VERSION 49U
 
 typedef struct terra_context terra_context;
 typedef int32_t terra_status;

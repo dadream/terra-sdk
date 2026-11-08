@@ -67,7 +67,7 @@ class InputEvidence:
                  self.integer(value.get("selectionCallId"), 1) and
                  type(value.get("requestedThreshold")) in (int, float) and
                  math.isfinite(value["requestedThreshold"]) and value["requestedThreshold"] > 0 and
-                 isinstance(resource, dict) and resource.get("schema") == "terra.lod-input.v1" and
+                 isinstance(resource, dict) and resource.get("schema") == "terra.lod-input.v2" and
                  resource.get("digestAlgorithm") == "sha256" and self.digest(resource.get("digest")) and
                  isinstance(counts, dict) and set(counts) == {"roots", "details", "unavailable", "heightRanges"} and
                  all(self.integer(v) for v in counts.values()) and
@@ -162,9 +162,9 @@ class InputEvidence:
 
 def input_summary(value):
     """Independent full LOD metadata encoding, without SDK or Node helpers."""
-    if not isinstance(value, dict) or value.get("schema") != "terra.lod-input.v1":
+    if not isinstance(value, dict) or value.get("schema") != "terra.lod-input.v2":
         raise ValueError("Missing full LOD input snapshot")
-    encoded = bytearray(b"terra.lod-input.v1\0")
+    encoded = bytearray(b"terra.lod-input.v2\0")
     counts = {}
     for tag, (name, count_name) in enumerate(zip(
             ("availableRoots", "availableDetails", "unavailableDetails", "heightRanges"),
@@ -174,26 +174,27 @@ def input_summary(value):
             raise ValueError("Missing LOD input section: " + name)
         parsed = {}
         for row in rows:
-            if (not isinstance(row, list) or len(row) != (6 if tag == 4 else 4) or
+            if (not isinstance(row, list) or len(row) != (7 if tag == 4 else 4) or
                     any(type(n) is not int for n in row[:4]) or not 0 <= row[0] <= 40 or
                     any(not -2**31 <= n < 2**31 for n in row[1:4])):
                 raise ValueError("Invalid LOD snapshot key")
-            key = tuple(row[:4])
+            key = tuple(row[:5] if tag == 4 else row[:4])
             if key in parsed:
                 raise ValueError("Duplicate LOD snapshot key")
-            if tag == 4 and (any(type(n) not in (int, float) or not math.isfinite(n) for n in row[4:]) or
-                             row[4] > row[5]):
+            if tag == 4 and (type(row[4]) is not int or not 0 <= row[4] <= 1 or
+                             any(type(n) not in (int, float) or not math.isfinite(n) for n in row[5:]) or row[5] > row[6]):
                 raise ValueError("Invalid LOD height interval")
             parsed[key] = row
         encoded.extend(struct.pack("<II", tag, len(parsed)))
         for key in sorted(parsed):
-            encoded.extend(struct.pack("<Iiii", *key))
+            encoded.extend(struct.pack("<Iiii", *key[:4]))
             if tag == 4:
-                encoded.extend(struct.pack("<dd", *(0.0 if n == 0 else n for n in parsed[key][4:])))
+                encoded.extend(struct.pack("<I", key[4]))
+                encoded.extend(struct.pack("<dd", *(0.0 if n == 0 else n for n in parsed[key][5:])))
         counts[count_name] = len(parsed)
     if sum(counts.values()) > 16384:
         raise ValueError("LOD snapshot envelope exceeded")
-    return {"schema": "terra.lod-input.v1", "digestAlgorithm": "sha256",
+    return {"schema": "terra.lod-input.v2", "digestAlgorithm": "sha256",
             "digest": hashlib.sha256(encoded).hexdigest(), "counts": counts}
 
 
@@ -256,7 +257,7 @@ def assess_replay(report, config, context, inputs, require, endpoints):
             status.get("entries", 0) >= status.get("selections", 0) and
             status.get("checks") == 2 * status.get("selections", -1), "Replay Native guards are incomplete")
     counts = expected["counts"]
-    minimum = 16 * (counts["roots"] + counts["details"] + counts["unavailable"]) + 32 * counts["heightRanges"]
+    minimum = 16 * (counts["roots"] + counts["details"] + counts["unavailable"]) + 36 * counts["heightRanges"]
     require(replay.get("creditedBytes") == 2 * 1024 * 1024 and
             minimum <= status.get("nativeBytes", -1) <= replay.get("creditedBytes", -1), "Replay input ownership is not funded")
     operations = report.get("selectionOperations", [])

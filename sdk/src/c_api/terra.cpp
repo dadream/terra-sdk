@@ -109,9 +109,9 @@ struct terra_height {
   terra::frame::height_storage::handle samples;
   bool has_fragment(std::size_t fragment) const { return samples && samples->has_fragment(fragment); }
   terra::core::grid_diamond diamond;
-  double minimum_height = 0.0;
-  double maximum_height = 0.0;
   bool range_valid = false;
+  std::array<double, 2U> fragment_minimum{{0.0, 0.0}};
+  std::array<double, 2U> fragment_maximum{{0.0, 0.0}};
   std::array<std::uint64_t, 2U> content_revision{{0U, 0U}};
   std::array<std::uint32_t, 2U> data_level{{0U, 0U}};
   std::array<double, 2U> data_spacing{{0.0, 0.0}};
@@ -841,19 +841,21 @@ void reserve_frame_output(std::vector<value_t>& values,
 
 void update_height_range(terra_context& context, const terra_patch_key_v1& key) {
   auto& height = context.heights.at(key);
-  double minimum = std::numeric_limits<double>::infinity();
-  double maximum = -minimum;
+  bool valid = false;
   for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
     if (!height.has_fragment(fragment)) continue;
+    double fragment_minimum = std::numeric_limits<double>::infinity();
+    double fragment_maximum = -fragment_minimum;
     for (const auto value : height.samples->value().fragments[fragment].values) {
       const double metres = value * context.manifest.height_scale_factor;
-      minimum = std::min(minimum, metres);
-      maximum = std::max(maximum, metres);
+      fragment_minimum = std::min(fragment_minimum, metres);
+      fragment_maximum = std::max(fragment_maximum, metres);
     }
+    height.fragment_minimum[fragment] = fragment_minimum;
+    height.fragment_maximum[fragment] = fragment_maximum;
+    valid = valid || fragment_minimum <= fragment_maximum;
   }
-  if (minimum <= maximum) {
-    height.minimum_height = minimum;
-    height.maximum_height = maximum;
+  if (valid) {
     height.range_valid = true;
     ++context.height_revision;
   }
@@ -2310,12 +2312,16 @@ static terra_status update_frame(terra_context* context, float lod_threshold,
           resources.height_ranges.clear();
           for (const auto& entry : context->heights) {
             if (!entry.second.range_valid) continue;
-            terra::frame::lod_height_range range;
-            range.key.level = entry.first.level;
-            range.key.id = {{entry.first.i, entry.first.j, entry.first.k}};
-            range.minimum = entry.second.minimum_height;
-            range.maximum = entry.second.maximum_height;
-            resources.height_ranges.push_back(range);
+            for (std::uint32_t f = 0U; f < 2U; ++f) {
+              if (!entry.second.has_fragment(f)) continue;
+              terra::frame::lod_height_range range;
+              range.key.level = entry.first.level;
+              range.key.id = {{entry.first.i, entry.first.j, entry.first.k}};
+              range.fragment = f;
+              range.minimum = entry.second.fragment_minimum[f];
+              range.maximum = entry.second.fragment_maximum[f];
+              resources.height_ranges.push_back(range);
+            }
           }
           resources.height_revision = context->height_revision;
         }

@@ -158,16 +158,17 @@ struct data_source {
       const auto& value = entry.second;
       if (entry.first.first == 0U) state.available_roots.push_back({0U, entry.first.second});
       bool complete = value.refined_mask == value.samples.fragment_mask;
-      double minimum = std::numeric_limits<double>::infinity(), maximum = -minimum;
       for (std::size_t f = 0U; f < 2U; ++f) {
+        double minimum = std::numeric_limits<double>::infinity(), maximum = -minimum;
         if (valid_fragment(value.geometry, f) && !value.samples.has_fragment(f)) complete = false;
         for (const auto sample : value.samples.fragments[f].values) {
           minimum = std::min(minimum, sample * scale); maximum = std::max(maximum, sample * scale);
         }
         height_bytes += value.samples.fragments[f].values.size() * sizeof(std::int32_t);
+        if (minimum <= maximum) state.height_ranges.push_back({{entry.first.first, entry.first.second},
+            static_cast<std::uint32_t>(f), minimum, maximum});
       }
       if (complete) state.available_details.push_back({entry.first.first, entry.first.second});
-      if (minimum <= maximum) state.height_ranges.push_back({{entry.first.first, entry.first.second}, minimum, maximum});
     }
     require(decoded_bytes + height_bytes <= safety_bytes, "reference safety memory reached; not a precision result");
     return true;

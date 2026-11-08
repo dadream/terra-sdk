@@ -4,7 +4,7 @@ function selectionReceipt(draws=[],options={}) {
   const all=membershipDigest(draws)
   return Object.assign({schema:'terra.terrain-selection.v1',ownerGeneration:1,controllerGeneration:1,
     selectionCallId:1,recordRevision:0,heightRevision:0,selectionViewRevision:null,requestedThreshold:1,planar:false,
-    input:{schema:'terra.lod-input.v1',digestAlgorithm:'sha256',digest:'1'.repeat(64),
+    input:{schema:'terra.lod-input.v2',digestAlgorithm:'sha256',digest:'1'.repeat(64),
       counts:{roots:0,details:0,unavailable:0,heightRanges:0}},coreAll:all,coreVisible:all},options)
 }
 

@@ -29,7 +29,8 @@ selection solve(double radius, double elevation, double distance) {
   terra::frame::lod_resource_state resources;
   keys roots, details;
   for (const auto& root : terra::core::cylindrical_roots())
-    resources.height_ranges.push_back({{0U, root.id()}, elevation, elevation});
+    for (std::uint32_t f = 0U; f < 2U; ++f)
+      resources.height_ranges.push_back({{0U, root.id()}, f, elevation, elevation});
   resources.height_revision = 1U;
   for (std::size_t turn = 0U; turn < 5000U; ++turn) {
     const auto cut = model.update_step(threshold, view, resources, budget);
@@ -76,8 +77,9 @@ struct height_source {
       if (measured.insert(id).second) {
         // Fine wavelet detail can reveal relief absent from a coarse mesh.
         // That does not change the coarse node's own reconstructed samples.
-        state.height_ranges.push_back({{id.first, id.second}, id.first < 4U ? 0.0 : -250.0,
-                                      id.first < 4U ? 0.0 : 6900.0});
+        for (std::uint32_t f = 0U; f < 2U; ++f)
+          state.height_ranges.push_back({{id.first, id.second}, f, id.first < 4U ? 0.0 : -250.0,
+                                        id.first < 4U ? 0.0 : 6900.0});
         changed = true;
       }
     }

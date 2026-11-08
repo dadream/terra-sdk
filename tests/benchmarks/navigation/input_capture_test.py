@@ -1,7 +1,9 @@
 import copy
+import hashlib
 import json
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -15,17 +17,25 @@ import check_navigation
 
 class NativeInputCapture(unittest.TestCase):
     def setUp(self):
-        self.input = {"schema": "terra.lod-input.v1", "availableRoots": [[0, 1, 2, 3]],
+        self.input = {"schema": "terra.lod-input.v2", "availableRoots": [[0, 1, 2, 3]],
                       "availableDetails": [], "unavailableDetails": [],
-                      "heightRanges": [[0, 1, 2, 3, -3.5, 12.25]]}
+                      "heightRanges": [[0, 1, 2, 3, 0, -3.5, 12.25]]}
         self.selection = {"selectionCallId": 7, "controllerGeneration": 2,
                           "recordRevision": 11, "heightRevision": 13,
                           "input": check_navigation.input_summary(self.input)}
         flags = 15 | (1 << 8) | (3 << 16)
-        self.capture = {**self.selection, "input": self.input, "bytes": 104, "replayContexts": 0,
+        self.capture = {**self.selection, "input": self.input, "bytes": 108, "replayContexts": 0,
                         "heightStates": [{"key": [0, 1, 2, 3], "presentInInput": True, "flags": flags,
                             "present": True, "rangeMatches": True, "producerRevisionCurrent": True,
                             "detailReady": False, "fragmentMask": 1, "validMask": 3, "refinedMask": 0}]}
+        samples = [-14, 0, 49]
+        fragment = {**{k: self.selection[k] for k in ("selectionCallId", "controllerGeneration", "recordRevision", "heightRevision")},
+                    "key": [0, 1, 2, 3], "fragment": 0, "dimension": 1, "sampleCount": 3, "dataLevel": 0,
+                    "contentRevision": 9, "producerHeightRevision": 13, "dataSpacing": 100,
+                    "heightScale": 0.25, "minimum": -3.5, "maximum": 12.25, "samples": samples}
+        fragment["sampleDigest"] = hashlib.sha256(b"terra.height-fragment.v1\0" +
+            struct.pack("<IIdiii", 1, 3, 0.25, *samples)).hexdigest()
+        self.capture["heightStates"][0]["fragments"] = [fragment]
 
     def test_full_input_and_partial_fragment_are_independent(self):
         evidence = checker.validate_capture(self.capture, self.selection)
@@ -35,8 +45,8 @@ class NativeInputCapture(unittest.TestCase):
         # Canonical hashing treats both signed-zero encodings alike.
         positive = copy.deepcopy(self.input)
         negative = copy.deepcopy(self.input)
-        positive["heightRanges"][0][4] = 0.0
-        negative["heightRanges"][0][4] = -0.0
+        positive["heightRanges"][0][5] = 0.0
+        negative["heightRanges"][0][5] = -0.0
         self.assertEqual(checker.input_summary(positive), checker.input_summary(negative))
 
     def test_operation_linkage_size_and_live_input_required(self):
@@ -50,7 +60,7 @@ class NativeInputCapture(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     checker.validate_capture(captured, self.selection)
         changed = copy.deepcopy(self.capture)
-        changed["input"]["heightRanges"][0][4] -= 1
+        changed["input"]["heightRanges"][0][5] -= 1
         with self.assertRaisesRegex(ValueError, "digest/counts"):
             checker.validate_capture(changed, self.selection)
 
@@ -63,7 +73,7 @@ class NativeInputCapture(unittest.TestCase):
             variants.append(value)
         for low, high in ((float("nan"), 1), (0, float("inf")), (2, 1), (False, 1)):
             value = copy.deepcopy(self.input)
-            value["heightRanges"][0][4:] = [low, high]
+            value["heightRanges"][0][5:] = [low, high]
             variants.append(value)
         for value in variants:
             with self.assertRaises(ValueError):
@@ -76,6 +86,31 @@ class NativeInputCapture(unittest.TestCase):
             captured["heightStates"][0][name] = value
             with self.subTest(name=name), self.assertRaises(ValueError):
                 checker.validate_capture(captured, self.selection)
+
+    def test_fragment_bytes_provenance_and_union_are_independently_verified(self):
+        mutations = [("samples", [-14, 1, 49]), ("samples", [-14, 0]), ("sampleDigest", "0" * 64),
+                     ("minimum", -4), ("maximum", 13), ("sampleCount", 65537), ("dimension", 2),
+                     ("dataLevel", 1), ("dataSpacing", float("nan")), ("heightScale", 0),
+                     ("producerHeightRevision", 14), ("selectionCallId", 8), ("fragment", 1)]
+        for name, value in mutations:
+            captured = copy.deepcopy(self.capture)
+            captured["heightStates"][0]["fragments"][0][name] = value
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                checker.validate_capture(captured, self.selection)
+        captured = copy.deepcopy(self.capture)
+        captured["heightStates"][0]["fragments"] = []
+        with self.assertRaisesRegex(ValueError, "owner mask"):
+            checker.validate_capture(captured, self.selection)
+        # Even a rehashed and internally valid fragment must agree with the
+        # union range in the linked consumed selection, when rangeMatches.
+        captured = copy.deepcopy(self.capture)
+        fragment = captured["heightStates"][0]["fragments"][0]
+        fragment["samples"][-1] = 48
+        fragment["maximum"] = 12
+        fragment["sampleDigest"] = hashlib.sha256(b"terra.height-fragment.v1\0" +
+            struct.pack("<IIdiii", 1, 3, 0.25, -14, 0, 48)).hexdigest()
+        with self.assertRaisesRegex(ValueError, "Consumed fragment"):
+            checker.validate_capture(captured, self.selection)
 
     def test_evidence_pass_never_overrides_ordinary_failure(self):
         with tempfile.TemporaryDirectory() as temporary:

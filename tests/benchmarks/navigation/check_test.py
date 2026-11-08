@@ -21,7 +21,7 @@ def receipts(terrain=None, coverage=None):
     selection = {"schema": "terra.terrain-selection.v1", "ownerGeneration": 1, "controllerGeneration": 1,
                  "selectionCallId": 1, "recordRevision": 2, "heightRevision": 3, "selectionViewRevision": 4,
                  "requestedThreshold": 0.001, "planar": False,
-                 "input": {"schema": "terra.lod-input.v1", "digestAlgorithm": "sha256", "digest": "a" * 64,
+                 "input": {"schema": "terra.lod-input.v2", "digestAlgorithm": "sha256", "digest": "a" * 64,
                            "counts": {"roots": 8, "details": 10, "unavailable": 0, "heightRanges": 12}},
                  "coreAll": checker.spatial_summary(terrain), "coreVisible": checker.spatial_summary(terrain)}
     packet = {"schema": "terra.terrain-packet.v1", "selection": copy.deepcopy(selection), "planId": 5,
@@ -67,8 +67,8 @@ class Acceptance(unittest.TestCase):
         config = json.loads((ROOT / "testdata/benchmarks/beijing-oblique-reverse-v1.json").read_text())
         report = copy.deepcopy(self.report)
         report["configuration"] = config
-        snapshot = {"schema": "terra.lod-input.v1", "availableRoots": [[0, 1, 2, 3]],
-                    "availableDetails": [], "unavailableDetails": [], "heightRanges": [[0, 1, 2, 3, -3.5, 12.25]]}
+        snapshot = {"schema": "terra.lod-input.v2", "availableRoots": [[0, 1, 2, 3]],
+                    "availableDetails": [], "unavailableDetails": [], "heightRanges": [[0, 1, 2, 3, 0, -3.5, 12.25]]}
         expected = checker.input_summary(snapshot)
         value = receipts()
         for selection in [value["consumed"], value["accepted"]["selection"], value["presented"]["targetSelection"]]:
@@ -96,7 +96,7 @@ class Acceptance(unittest.TestCase):
                     "terrainIdentity": config["terrainIdentity"], "productTimingEligible": False}
         report["replayBoundary"] = {"selectionFloor": 2, "ownerGeneration": 1}
         report["inputReplay"] = {**declared, "status": {"armed": 1, "entries": 3, "selections": 2, "checks": 4,
-            "drift": 0, "nativeBytes": 48, "selectionFloor": 2}, "operations": 1,
+            "drift": 0, "nativeBytes": 60, "selectionFloor": 2}, "operations": 1,
             "creditedBytes": 2 * 1024 * 1024, "consumedInputFixed": True}
         report["selectionOperations"] = [{"phase": "motion", "stage": "fixed", "selection": copy.deepcopy(value["consumed"])}]
         context = {"input": snapshot, "native": native, "declaration": declared, "nativeSha256": native_sha}
@@ -131,8 +131,8 @@ class Acceptance(unittest.TestCase):
 
     def test_full_input_encoding_rejects_unknown_or_ambiguous_data(self):
         snapshot = self.replay_fixture()[2]["input"]
-        for field, value in [("heightRanges", [[0, 1, 2, 3, float('nan'), 2]]),
-                             ("heightRanges", [[0, 1, 2, 3, 2, 1]]),
+        for field, value in [("heightRanges", [[0, 1, 2, 3, 0, float('nan'), 2]]),
+                             ("heightRanges", [[0, 1, 2, 3, 0, 2, 1]]),
                              ("availableRoots", [[0, 1, 2, 3], [0, 1, 2, 3]]),
                              ("availableDetails", None)]:
             with self.assertRaises(ValueError):

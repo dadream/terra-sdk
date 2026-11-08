@@ -19,7 +19,7 @@ function copySelectionReceipt(value) {
   let input = null
   if (value.input !== null) {
     const source = value.input, counts = source && source.counts
-    invariant(source && source.schema === 'terra.lod-input.v1' && source.digestAlgorithm === 'sha256' &&
+    invariant(source && source.schema === 'terra.lod-input.v2' && source.digestAlgorithm === 'sha256' &&
       digest(source.digest) && counts && ['roots','details','unavailable','heightRanges'].every(k => integer(counts[k])),
     'Invalid terrain input receipt')
     input = {schema:source.schema,digestAlgorithm:source.digestAlgorithm,digest:source.digest,
