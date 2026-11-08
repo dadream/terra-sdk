@@ -2980,3 +2980,33 @@ the original instance. Commit, local update, deployed assets and bounded
 post-deployment UI/flight verification are recorded in `delivery-receipt.json`.
 Engineering delivery does not waive GC/tail regressions or complete the open
 visible-response, imagery, streaming, Native-lifetime and architecture targets.
+
+### Live Native input ownership diagnosis, 2026-11-09
+
+The reusable `--capture-native-inputs` navigation mode reads complete consumed
+Native metadata without installing a replay. Optional bounded height-owner probes
+identify present/valid/refined fragments and current producer revisions. These
+symbols exist only in the private Wasm test target. The separate Python validator
+checks canonical SHA256/counts, all four Native operation/revision fields and
+closed collection. `captureEvidencePassed` never replaces the ordinary functional
+verdict or grants product timing/memory acceptance. Commands, failure cases and
+the causal experiment are documented in [SDK_INPUT_REPLAY.md](SDK_INPUT_REPLAY.md#普通流式输入的只读捕获).
+
+Both backends' captured initial1361/returned1371 sets reproduce in a fresh Native
+selector using the declared public camera. Returned availability with initial
+heights stays1361; initial availability with returned heights does not converge;
+both returned components converge1371. A retained controller and a fresh one
+agree on the same returned input. A bounded44-trial reduction finds three existing
+range changes sufficient for the full1371 target with returned availability.
+All three initially have only one cached/active fragment despite two valid sides;
+their ranges and producer revisions are current at the captured endpoints.
+
+This isolates a dependency on same-node fragment range ownership, rather than
+proving stale selection or requiring controller history. The current whole-node
+range can expand when its other side enters the cache. Scope-correct conservative
+bounds and precision readiness need further work. A private complete-fragment
+filter still fails1371→1376 on both backends; it is preserved as failed evidence
+and excluded from production. No threshold, deadline, source format or public
+SDK contract changes are part of this diagnostic milestone. All prior streaming,
+continuous visual/performance, Native lifetime and architecture targets remain
+open; evidence is under `viewer_verify_output/globe_lod_inputs_20261108/`.

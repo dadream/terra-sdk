@@ -79,6 +79,86 @@ bool key_less(const terra::frame::lod_detail_key& a, const terra::frame::lod_det
 }
 
 extern "C" {
+// Inspect a few explicitly selected range owners. Flags distinguish an exact
+// current range from producer state newer than the consumed selection input.
+std::uint32_t test_input_height_state(terra_context* context, std::uint32_t level,
+    std::int32_t i, std::int32_t j, std::int32_t k, double minimum, double maximum) {
+  if (!context) return 0U;
+  const terra_patch_key_v1 key{level,i,j,k};
+  const auto found = context->heights.find(key);
+  if (found == context->heights.end()) return 0U;
+  const auto& height = found->second;
+  std::uint32_t flags = 1U;
+  if (height.range_valid) flags |= 2U;
+  if (height.range_valid && height.minimum_height == minimum && height.maximum_height == maximum) flags |= 4U;
+  if (context->height_revision == context->terrain_resources.height_revision) flags |= 8U;
+  if (detail_height_ready(*context, key)) flags |= 16U;
+  if (height.samples) flags |= std::uint32_t(height.samples->value().fragment_mask & 3U) << 8U;
+  std::uint32_t valid = 0U;
+  for (std::size_t f = 0U; f < 2U; ++f) {
+    const auto point = height.diamond.corner(2U * f + 1U);
+    if (std::none_of(point.begin(), point.end(), [](std::int32_t value) {
+      return value < terra::core::grid_coordinate_min || value > terra::core::grid_coordinate_max;
+    })) valid |= 1U << f;
+  }
+  flags |= valid << 16U;
+  const auto refined = context->height_refinements.find(key);
+  if (refined != context->height_refinements.end()) flags |= std::uint32_t(refined->second & 3U) << 24U;
+  return flags;
+}
+
+// Read the exact metadata currently supplied to the selector, without changing
+// controller/producer state. Query size with a null destination. The 56-byte
+// header contains counts and the selection/controller/resource revisions;
+// rows use the same canonical key/range representation as replay installation.
+std::uint32_t test_input_capture(terra_context* context, std::uint8_t* out, std::uint32_t capacity) {
+  if (!context || !context->manifest_loaded || !context->selection_call_id ||
+      context->manifest.transform != TERRA_TRANSFORM_CYLINDRICAL) return 0U;
+  const auto& current = context->terrain_resources;
+  const auto total = std::uint64_t(current.available_roots.size()) + current.available_details.size() +
+      current.unavailable_details.size() + current.height_ranges.size();
+  if (total > maximum_records) return 0U;
+  terra::frame::lod_resource_state input = current;
+  const auto normalize = [](std::vector<terra::frame::lod_detail_key>& rows) {
+    std::sort(rows.begin(), rows.end(), key_less);
+    rows.erase(std::unique(rows.begin(), rows.end(), [](const terra::frame::lod_detail_key& a,
+        const terra::frame::lod_detail_key& b) {return a.level == b.level && a.id == b.id;}), rows.end());
+  };
+  normalize(input.available_roots); normalize(input.available_details); normalize(input.unavailable_details);
+  std::sort(input.height_ranges.begin(), input.height_ranges.end(), [](const terra::frame::lod_height_range& a,
+      const terra::frame::lod_height_range& b) {return key_less(a.key, b.key);});
+  for (std::size_t i = 0U; i < input.height_ranges.size(); ++i) {
+    const auto& row = input.height_ranges[i];
+    if (!std::isfinite(row.minimum) || !std::isfinite(row.maximum) || row.minimum > row.maximum) return 0U;
+    if (i && !key_less(input.height_ranges[i - 1U].key, row.key)) return 0U;
+  }
+  const auto key_count = input.available_roots.size() + input.available_details.size() + input.unavailable_details.size();
+  const auto bytes = static_cast<std::uint32_t>(56U + key_count * 16U + input.height_ranges.size() * 32U);
+  if (!out || capacity < bytes) return bytes;
+  std::size_t offset = 0U;
+  const auto word = [&](std::uint32_t value) {
+    for (unsigned shift = 0U; shift < 32U; shift += 8U) out[offset++] = static_cast<std::uint8_t>(value >> shift);
+  };
+  const auto wide = [&](std::uint64_t value) {word(static_cast<std::uint32_t>(value)); word(static_cast<std::uint32_t>(value >> 32U));};
+  word(0x54494331U); word(1U);
+  word(static_cast<std::uint32_t>(input.available_roots.size())); word(static_cast<std::uint32_t>(input.available_details.size()));
+  word(static_cast<std::uint32_t>(input.unavailable_details.size())); word(static_cast<std::uint32_t>(input.height_ranges.size()));
+  wide(context->selection_call_id); wide(current.revision); wide(current.height_revision); wide(context->controller_generation);
+  const auto key = [&](const terra::frame::lod_detail_key& value) {
+    word(static_cast<std::uint32_t>(value.level)); for (auto coordinate : value.id) word(static_cast<std::uint32_t>(coordinate));
+  };
+  for (const auto* rows : {&input.available_roots, &input.available_details, &input.unavailable_details})
+    for (const auto& row : *rows) key(row);
+  for (const auto& row : input.height_ranges) {
+    key(row.key);
+    for (double value : {row.minimum, row.maximum}) {
+      if (value == 0.0) value = 0.0;
+      std::uint64_t bits = 0U; std::memcpy(&bits, &value, sizeof(bits)); wide(bits);
+    }
+  }
+  return bytes;
+}
+
 // 24-byte LE header: magic, version, four counts; then three 16-byte key
 // sections and 32-byte key/binary64-range rows. Require canonical unique order.
 std::uint32_t test_replay_install(terra_context* context, const std::uint8_t* data, std::uint32_t bytes) {

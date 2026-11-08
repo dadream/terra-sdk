@@ -1,7 +1,8 @@
-const assert=require('assert'),fs=require('fs'),path=require('path')
+const assert=require('assert'),fs=require('fs'),path=require('path'),vm=require('vm')
 const {TerraAbi}=require('../../adapters/wasm/terra_abi')
 const loader=require('../../adapters/wasm/terra_wasm')
 const replay=require('../benchmarks/navigation/input_replay')
+const capture=require('../benchmarks/navigation/input_capture')
 const {inputSummary}=require('../benchmarks/headless_scheduling/input_identity')
 const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
 const manifest={formatVersion:1,patchDimension:64,transform:'cylindrical',heightScale:1/512,
@@ -34,15 +35,58 @@ async function main() {
   const productExports=WebAssembly.Module.exports(new WebAssembly.Module(productBytes)).map(v=>v.name)
   const privateExports=WebAssembly.Module.exports(new WebAssembly.Module(privateBytes)).map(v=>v.name)
   assert(!productExports.some(name=>name.startsWith('test_replay_')),'Replay symbols entered the SDK product')
+  assert(!productExports.includes('test_input_capture'),'Capture symbol entered the SDK product')
+  assert(!productExports.includes('test_input_height_state'),'Height-state capture entered the SDK product')
   assert(productExports.every(name=>privateExports.includes(name)),'Private build replaced a product API')
   const module=await loader.instantiateTerraWasmBytes(privateBytes),product=await loader.instantiateTerraWasmBytes(productBytes)
   const live=new TerraAbi(module),reference=new TerraAbi(product)
   try {
     initialize(live);initialize(reference)
-    assert.deepStrictEqual(semantic(advance(live)),semantic(advance(reference)),'Unarmed bridge changed Native semantics')
+    assert.throws(()=>capture.capture(live),/unavailable/)
+    const first=advance(live)
+    assert.deepStrictEqual(semantic(first),semantic(advance(reference)),'Unarmed bridge changed Native semantics')
+    const captured=capture.capture(live),saved=JSON.stringify(captured)
+    assert.deepStrictEqual(inputSummary(captured.input),inputOf(first),'Captured metadata differs from consumed input')
+    for(const name of ['selectionCallId','recordRevision','heightRevision','controllerGeneration'])
+      assert.strictEqual(captured[name],first.selectionReceipt[name],'Capture lost Native operation linkage: '+name)
+    // Execute the actual concatenated Worker support, including its IIFE
+    // boundaries; parsing each source separately misses concatenation failures.
+    const scope={}
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../benchmarks/navigation/input_replay.js'),'utf8')+'\n'+
+      fs.readFileSync(path.join(__dirname,'../benchmarks/navigation/input_capture.js'),'utf8'),
+      {self:scope,Uint8Array,DataView})
+    class Host {handle(message){return message.type}}
+    scope.TerraInputCapture.installWorker(Host)
+    const host=new Host();host.abi=live
+    const workerCapture=host.handle({type:'test-input-capture',heightKeys:[]})
+    assert.strictEqual(JSON.stringify(workerCapture.input),JSON.stringify(captured.input))
+    assert.strictEqual(workerCapture.replayContexts,0)
+    assert.strictEqual(host.handle({type:'ordinary-product-message'}),'ordinary-product-message')
+    const needed=module.call('test_input_capture',live.context,0,0),guard=module.alloc(needed+8)
+    try {
+      module.refreshMemory().bytes.fill(0xa5,guard,guard+needed+8)
+      assert.strictEqual(module.call('test_input_capture',live.context,guard,needed-1),needed)
+      assert(module.refreshMemory().bytes.subarray(guard,guard+needed+8).every(value=>value===0xa5),
+        'A short capture destination was modified')
+      assert.strictEqual(module.call('test_input_capture',0,guard,needed),0)
+    }finally{module.free(guard)}
     const request=live.getRequests().find(r=>r.kind===1)
     submit(live,request);submit(reference,request)
-    assert.deepStrictEqual(semantic(advance(live)),semantic(advance(reference)),'Unarmed record production differs from the shipped SDK')
+    const second=advance(live)
+    assert.deepStrictEqual(semantic(second),semantic(advance(reference)),'Capture changed Native production/selection semantics')
+    const next=capture.capture(live)
+    assert.deepStrictEqual(inputSummary(next.input),inputOf(second))
+    for(const pending of live.getRequests().filter(r=>r.kind===1)) {submit(live,pending);submit(reference,pending)}
+    const rooted=advance(live)
+    assert.deepStrictEqual(semantic(rooted),semantic(advance(reference)),'Range-owner capture changed the complete root operation')
+    const complete=capture.capture(live),row=complete.input.heightRanges[0]
+    assert(row,'Complete root fixture has no captured range')
+    const probed=capture.captureAt(live,[row.slice(0,4)]).heightStates[0]
+    assert(probed.rangeMatches,'Range-owner probe lost its consumed interval')
+    if(!probed.producerRevisionCurrent)
+      assert(rooted.budgetExhausted&&rooted.pendingPriorityUpdateCount>0,'New height production was not exposed as pending selection work')
+    assert.strictEqual(probed.fragmentMask&probed.validMask,probed.validMask,'Complete root lacks a valid fragment')
+    assert.strictEqual(JSON.stringify(captured),saved,'Capture retained borrowed Native arrays')
     assert.strictEqual(module.call('test_replay_contexts'),0)
   } finally {live.destroy();reference.destroy()}
 
@@ -79,6 +123,25 @@ async function main() {
     assert.strictEqual(abi.testInstallReplayInput(),1,'Installed replay was silently replaced')
     let value=advance(abi)
     assert.deepStrictEqual(inputOf(value),expected)
+    const captured=capture.capture(abi)
+    assert.deepStrictEqual(inputSummary(captured.input),expected)
+    const encoded=replay.encode(captured.input)
+    assert.deepStrictEqual(encoded,wire,'Captured input did not roundtrip to canonical replay bytes')
+    const capturePacket=new Uint8Array(encoded.byteLength+32),captureView=new DataView(capturePacket.buffer)
+    capturePacket.set(encoded.subarray(0,24));capturePacket.set(encoded.subarray(24),56)
+    captureView.setUint32(0,0x54494331,true)
+    for(const [i,name]of ['selectionCallId','recordRevision','heightRevision','controllerGeneration'].entries()) {
+      captureView.setUint32(24+i*8,captured[name]%4294967296,true)
+      captureView.setUint32(28+i*8,Math.floor(captured[name]/4294967296),true)
+    }
+    assert.deepStrictEqual(capture.decode(capturePacket),captured)
+    const badCaptures=[capturePacket.slice(),capturePacket.slice(0,-1),capturePacket.slice(),capturePacket.slice(),capturePacket.slice(),capturePacket.slice()]
+    new DataView(badCaptures[0].buffer).setUint32(0,0,true)
+    new DataView(badCaptures[2].buffer).setUint32(8,16385,true)
+    badCaptures[3].copyWithin(72,56,72)
+    new DataView(badCaptures[4].buffer).setFloat64(capturePacket.byteLength-8,NaN,true)
+    new DataView(badCaptures[5].buffer).setUint32(28,2097152,true)
+    for(const bytes of badCaptures)assert.throws(()=>capture.decode(bytes),/capture|Duplicate|height/)
     assert(abi.getRequests().some(r=>r.kind===1),'Frozen availability fabricated missing record bodies')
     submit(abi,requests[0]);value=advance(abi)
     assert.deepStrictEqual(inputOf(value),expected,'Real production changed frozen selection metadata')
@@ -88,7 +151,9 @@ async function main() {
     assert(status.entries>=status.selections&&status.selections>0&&status.checks===2*status.selections&&status.drift===0)
     assert(status.nativeBytes>0&&status.nativeBytes<credit.bytes)
     // Source reset and context destruction retire every private reference.
+    const savedCapture=JSON.stringify(captured)
     abi.loadManifest(manifest)
+    assert.strictEqual(JSON.stringify(captured),savedCapture,'Source reset mutated an owned input capture')
     assert.strictEqual(abi.testReplayStatus().armed,0)
     assert.strictEqual(module.call('test_replay_contexts'),0)
     assert.strictEqual(abi.testInstallReplayInput(),0)

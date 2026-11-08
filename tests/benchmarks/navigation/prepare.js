@@ -9,5 +9,6 @@ const scene={
   browserFile:'tests/benchmarks/navigation/browser.js',
   scripts:{scenarios:'tests/benchmarks/navigation/scenarios.js',acceptance:'tests/benchmarks/navigation/acceptance.js'}
 }
-if(options.inputReplaySource)require('./prepare_replay')(options,scene)
+if(options.captureNativeInputs)require('./prepare_capture')(options,scene)
+else if(options.inputReplaySource)require('./prepare_replay')(options,scene)
 else prepare(options,scene)

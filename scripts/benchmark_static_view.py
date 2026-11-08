@@ -39,12 +39,21 @@ def main(scene="static_view"):
         parser.add_argument("--visual", action="store_true", help="Bounded submitted-canvas captures; do not use for timing comparison")
         parser.add_argument("--input-replay-source", type=Path,
                             help="Native report with full frozen LOD metadata; requires private replay Wasm, diagnostic only")
+        parser.add_argument("--capture-native-inputs", action="store_true",
+                            help="Read complete consumed LOD metadata at endpoints; private test Wasm, never product timing")
+        parser.add_argument("--capture-height-keys", type=Path,
+                            help="Optional JSON array of at most16 keys to inspect fragment ownership")
     parser.add_argument("--decode-tasks", choices=(1, 4), type=int,
                         help="Diagnostic cap on browser decoders; not a public SDK option")
     parser.add_argument("--port", type=int, default=0 if navigation else 18767)
     args = parser.parse_args()
     if navigation and (args.observation_seconds != 30 or args.decode_tasks is not None):
         raise ValueError("Navigation keeps the original30s endpoint deadlines and configured decoders")
+    if navigation and args.capture_height_keys and not args.capture_native_inputs:
+        raise ValueError("Height ownership keys require --capture-native-inputs")
+    if navigation and args.capture_native_inputs and (args.input_replay_source or args.cpu_profile or
+            args.trace_pipeline or args.capture_terrain or args.live_imagery or args.sdk_snapshot):
+        raise ValueError("Native input capture requires isolated offline metadata without replay/profile/snapshot overrides")
     if not 1 <= args.repetitions <= 5 or args.port != 0 and not 1024 <= args.port <= 65535 or args.port == 18766:
         raise ValueError("Use 1..5 cold repetitions and a diagnostic port other than18766")
     with socket.socket() as check:
@@ -64,6 +73,10 @@ def main(scene="static_view"):
         options["visual"] = args.visual
         if args.input_replay_source:
             options["inputReplaySource"] = str(args.input_replay_source.absolute())
+        if args.capture_native_inputs:
+            options["captureNativeInputs"] = True
+            if args.capture_height_keys:
+                options["captureHeightKeys"] = str(args.capture_height_keys.absolute())
         if args.capture_terrain:
             options["terrainUpstream"] = args.capture_terrain
     if args.sdk_snapshot is not None:
@@ -89,6 +102,9 @@ def main(scene="static_view"):
                "sdkProductAccepted": False, "runs": []}
     if inputs.get("inputReplay"):
         receipt["inputReplay"] = inputs["inputReplay"]
+        receipt["productTimingEligible"] = False
+    if inputs.get("inputCapture"):
+        receipt["inputCapture"] = inputs["inputCapture"]
         receipt["productTimingEligible"] = False
     server = client = None
     reports = []
