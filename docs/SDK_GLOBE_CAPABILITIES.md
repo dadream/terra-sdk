@@ -3247,3 +3247,91 @@ not timing evidence. Any caching/removal needs height/debug output equivalence,
 unchanged precision/coverage/ownership and fresh trusted-input product timing.
 Strict pixels, varied continuous imagery, visible50ms and SDK coordination/
 lifetime work remain open; the full objective is unchanged.
+
+### Frame-scoped terrain uniforms, 2026-11-09
+
+The WebGL adapter owns material submission; consumers keep the same modes and
+diagnostic options. `surface_draw.js` writes the texture-debug flag once per
+surface submission. It writes texture state on the first command and only when
+that exact/fallback/missing value changes. This small integer comparison belongs
+to the current submission and selected depth program; it never survives a frame
+or context. Every draw retains all three original uniform values, including
+inactive height and diagnostic inputs. Height origins remain per command.
+No resource allocation, shader/precision change or public API is introduced.
+This is a submission-work optimization, not a repair of the open pixel failure.
+
+`tests/web_sdk/surface_uniforms.js` exercises four terrain origins, three
+texture states and two image endpoints through the production renderer.
+WebGL1/WebGL2 each switch between ordinary and logarithmic depth programs and
+height/texture/debug modes, including fade weights0/.5/1. An independent draw
+hook restores the former per-command values immediately before drawing as a
+pixel oracle. Every candidate frame must match its complete RGBA SHA256, and
+all three uniform values must match at each draw even in inactive branches.
+The test checks visible height/debug/fade differences, uniform call counts and
+observed context-loss cleanup. It joins the Web SDK release gate; its forced
+readbacks are diagnostics and supply no performance timing.
+
+Evidence is in `viewer_verify_output/globe_draw_uniforms_20261109/`. The first
+variant also zeroed inactive height/texture-state inputs. Its six product runs
+passed functionality but Direct conditioning/return means regressed from
+19.781/6.752s to22.353/9.900s, despite lower command-issue time. Its raw12-run
+comparison, ordinary route passes and failed four-run strict-pixel check remain
+unchanged. More UV work and longer GPU completion observations coexist with
+those slower samples; they do not establish the cause. That variant is not the
+final implementation. The reduced change preserves every original draw value
+and receives a separately declared comparison rather than replacing failures.
+
+Baseline collection, functional/pixel acceptance, timing interpretation,
+full gates and local delivery remain separate receipts. Strict pixels, varied
+continuous imagery, physical visible50ms response and coordinator/lifetime
+extraction remain open.
+
+The reduced version's fresh comparison uses two archived-baseline and three
+candidate cold samples per backend (old1 → candidate3 → old1). All10 runs pass
+functionality, and all20 conditioning/return endpoints have the exact same four
+terrain/imagery memberships with1333 terrain selections. The public bundles
+differ only in `surface_draw.js`; production Native Wasm and Worker bytes match.
+Mean command-issue time falls1.127→1.054ms for Worker and0.995→0.940ms for Direct.
+These are means of per-run summaries, not pooled statistics or GPU/display time.
+Input-to-submit is mixed: Worker26.956→27.971ms, Direct27.708→27.290ms. Worker
+conditioning/return means are17.928/8.545→15.538/8.962s; Direct means are
+20.154/9.640→22.330/6.547s. Limited samples and workstation/order effects
+preclude an isolated causal effect. The small submission improvement does not
+accept overall navigation latency, every-event visible50ms response or source
+pixel stability. See `final-performance-comparison.json` and
+`final-product-endpoint-membership.json`. The initial variant's strict check
+fails1/4 runs at one pixel/three channels, maximum delta21; no failed result is
+removed by this later comparison.
+
+The reduced version's ordinary oblique and zoom routes pass both backends.
+Its four fixed-input endpoint comparisons pass complete RGBA equality with
+unchanged frozen Native guards and target memberships. The separate real-frame
+probe checks all16536 scalar values across four1378-command frames, including
+inactive inputs: debugMode/textureState writes fall2756→2 per frame, while all
+1378 height-origin writes remain. This probe and its independent route check
+pass; they are not product timing. See `actual-uniform-counts-acceptance.json`
+and `final-fixed-input-acceptance.json`. Four endpoint pairs do not explain or
+exclude the earlier independently reproduced hardware variation, so strict
+continuous stability remains open. All18 collection groups close their test
+resources;57 known process IDs are stopped, and the original18766 service
+PID1252672/invocation remains unchanged before full gates.
+
+Milestone engineering gates pass: fresh complete `bash scripts/verify_baseline.sh`
+and `SDK_RELEASE_SKIP_BUILD=1 bash scripts/verify_sdk_release.sh`, including
+CMake16, Native SDK40, Web404 checks/9 captures, all36 uniform controls/432
+value checks and120 analytic mip controls. All three gate logs have zero
+`warning:` matches. Wasm remains511286 bytes/SHA256
+`c2a3dfefddabb682e071bbb58c95fcb9063152e72fb7ca807b8250ab5c1aa774`.
+The1376611-byte public browser bundle and unchanged500617-byte public Worker
+match the measured final candidate. Harness extra exports and the minified
+package Worker are checked against their declared sources separately; they are
+not claimed byte-identical to the public bundles. See `gate-acceptance.json`
+and `gated-bundles.json`.
+
+The original manual service and old browser bundle are preserved through the
+full gates; all58 known test/gate processes and all owned browsers/profiles/
+containers are stopped. Only these verification-result paragraphs are appended
+after the12-file gate freeze. Routine commit, local18766 service update, six
+served assets and bounded UI/flight checks are recorded in `delivery-receipt.json`.
+There is no49 application/service deployment. This delivers the narrow uniform
+submission change; the overall stability/performance objective remains active.

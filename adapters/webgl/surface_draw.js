@@ -180,6 +180,7 @@ function drawSurface(renderer, force = true) {
     gl.uniform1i(uniforms.texture, 0)
     gl.uniform1i(uniforms.oldTexture, 1)
     gl.uniform1f(uniforms.renderMode, renderer.mode === 'height' ? 1 : 0)
+    gl.uniform1f(uniforms.debugMode, renderer.debugOptions.textureState ? 1 : 0)
     gl.uniform2f(uniforms.heightRange,
       renderer.heightRange[0], renderer.heightRange[1])
     const altitude = Math.max(0,
@@ -201,6 +202,9 @@ function drawSurface(renderer, force = true) {
     }
     let visibilityObserved = false
     const observedDraws = []
+    // State belongs to this submission and its selected program. Preserve the
+    // original value at every draw, including when diagnostics are disabled.
+    let textureState = -1
     for (const {draw, geometry, part, binding, oldBinding, alpha, scissor} of commands) {
       if (!visibilityObserved && draw.flags & DRAW_FLAG_COVERAGE) {
         visibilityObserved = true
@@ -238,10 +242,11 @@ function drawSurface(renderer, force = true) {
       gl.uniform2f(uniforms.uvScale, binding.scale, binding.scale)
       gl.uniform2f(uniforms.uvOffset,
         binding.offsetX, binding.offsetY)
-      gl.uniform1f(uniforms.debugMode,
-        renderer.debugOptions.textureState ? 1 : 0)
-      gl.uniform1f(uniforms.textureState,
-        binding.kind === 'exact' ? 0 : (binding.kind === 'fallback' ? 1 : 2))
+      const state = binding.kind === 'exact' ? 0 : (binding.kind === 'fallback' ? 1 : 2)
+      if (state !== textureState) {
+        gl.uniform1f(uniforms.textureState, state)
+        textureState = state
+      }
       gl.activeTexture(gl.TEXTURE0 + 1)
       gl.bindTexture(gl.TEXTURE_2D, oldBinding.texture)
       gl.activeTexture(gl.TEXTURE0)
