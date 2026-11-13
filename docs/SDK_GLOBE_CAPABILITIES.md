@@ -3817,3 +3817,64 @@ Routine commit, local18766 update, six served assets, bounded UI/flight checks a
 control-plane cleanup belong to `domain-delivery-receipt.json`. These UV-domain, pricing, cancelled-input and Native work-lifetime corrections
 do not accept the full SDK stability/performance objective; physical50ms
 response and continuous varied-image correctness remain separate requirements.
+
+### Intrinsic facing preparation experiment, 2026-11-13
+
+The experiment starts from delivered `0b1e7fd`. A funded optional preparation
+stores twelve intrinsic normal/position values per mesh block while leaving
+camera-dependent visibility live. Its focused120-view test removes92160
+repeated derivative reads and57600 position reads, with exact raw/prepared
+results, independent clipped-face visibility and explicit reclamation checks.
+These operation counts do not establish a product performance benefit.
+
+The frozen candidate completes20 browser runs with the original scene,
+precision, capacity and endpoint deadlines:12 trusted-input comparisons,
+4 ordinary oblique/zoom runs and4 strict fixed-input endpoint replays.
+All16 input/ordinary cases pass. Three strict replays pass; Direct repetition2
+fails because pixel(694,501)'s red channel changes107→108. Native input guards
+report no drift, declared views match, and both endpoints retain the same1333
+terrain targets and1378 terrain submissions. This failure remains rejected.
+
+The timing comparison brackets6 candidate runs with6 baseline runs, giving
+3 independent runtimes per version/backend. All24 timing endpoints have identical
+literal terrain/imagery memberships. The following P95 entries are means of
+bounded per-run percentiles, not pooled percentiles or physical presentation:
+
+| Backend | Baseline input→submit P95 mean(ms) | Candidate P95 mean(ms) | Baseline settlement mean(ms) | Candidate settlement mean(ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Worker | 50.300 | 51.133 | 6651.067 | 8859.900 |
+| Direct | 51.933 | 47.200 | 7326.567 | 8510.700 |
+
+Direct render/input tails improve in these samples while Worker does not show
+a consistent benefit; settlement means increase in both. Small sequential
+workstation samples do not prove an isolated regression cause or a universal
+speedup. The candidate therefore does not earn performance acceptance.
+
+A subsequent4-run old-SDK strict control and2 candidate Direct GPU captures
+pass their original checks. Four complete snapshots have identical
+content-normalized draw records; each contains1379 draws including atmosphere,
+and its8 immediate original-buffer draws reproduce the endpoint image.
+Those later successes neither supersede the failed run nor identify its cause.
+The snapshots describe readback after those loops; independent replay fidelity
+and the uncaptured original failure remain separate requirements.
+
+The five implementation/test files are restored to `0b1e7fd`; no new facing
+allocation or prepared-data kernel is accepted into the SDK. The complete
+six-file candidate, patch, frozen bundle hashes, all failures,20-run matrix,
+negative controls and GPU payloads remain under
+`globe_display_reads_20261113/`. See `retired-facing-candidate.json`,
+`performance-comparison.json`, `endpoint-pixel-difference.json` and
+`endpoint-gpu-inspection.json` for the exact evidence and its limits.
+
+The captured submission also records30355 GL calls, including13798 uniform
+writes;11333 repeat the same program/uniform arguments within that submission.
+This identifies a larger command-issue opportunity for investigation. Any
+future elision must preserve each draw's values and invalidate state at
+submission/observer boundaries. The count is not a measured latency saving.
+The Web application gains no scheduling, culling or rendering policy.
+
+This record changes documentation only. Build and deployment gates are not
+applicable; the delivered18766 runtime remains unchanged. The SDK stability and
+performance objective stays active, including continuous varied-imagery
+correctness, physical every-event50ms response and portable coordination
+currently retained in the Wasm adapter.
