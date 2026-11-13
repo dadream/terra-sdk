@@ -105,8 +105,29 @@ function patchKeyString(kind, key) {
   return `${kind}:${key.level}/${key.i}/${key.j}/${key.k}`
 }
 
+// Fixed scalar slots retain no tile, image or runtime. Re-read all coordinates
+// so mutable descriptors and separately allocated ancestors share exact keys.
+const textureKeySlots = new Array(1024)
 function textureKeyString(key) {
-  return `${key.level}/${key.matrix}/${key.row}/${key.column}`
+  const level = key.level
+  if (typeof level !== 'number') return `${level}/${key.matrix}/${key.row}/${key.column}`
+  const matrix = key.matrix
+  if (typeof matrix !== 'number') return `${level}/${matrix}/${key.row}/${key.column}`
+  const row = key.row
+  if (typeof row !== 'number') return `${level}/${matrix}/${row}/${key.column}`
+  const column = key.column
+  if (typeof column !== 'number') return `${level}/${matrix}/${row}/${column}`
+  // The hash only selects a slot. Full numeric equality, including matrix,
+  // decides reuse; truncation and collisions cannot alias texture identities.
+  const index = (row * 31 + column + level * 131 + matrix * 17) & 1023
+  let slot = textureKeySlots[index]
+  if (slot && slot.level === level && slot.matrix === matrix &&
+      slot.row === row && slot.column === column) return slot.value
+  const value = `${level}/${matrix}/${row}/${column}`
+  if (!slot) slot = textureKeySlots[index] = {}
+  slot.level = level; slot.matrix = matrix
+  slot.row = row; slot.column = column; slot.value = value
+  return value
 }
 
 function replaceTemplate(template, values) {

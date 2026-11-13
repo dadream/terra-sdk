@@ -183,6 +183,7 @@ async function testSchedulerReentrantStart() {
 }
 
 async function main() {
+  require('./texture_key_identity_contract')()
   await testSchedulerReentrantStart()
   await require('./request_admission_wait_contract')()
   await testSchedulerPriority()
