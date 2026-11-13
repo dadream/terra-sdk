@@ -4547,3 +4547,100 @@ Broader continuous imagery, remaining Native lifetimes and portable coordination
 remain part of the active goal. No result above accepts every-event physical
 50ms response, remaining Native lifetimes or portable coordinator extraction.
 The full stability/performance goal remains active.
+
+### Draw-planning diagnosis and rejected read candidates, 2026-11-13
+
+Evidence root: `viewer_verify_output/globe_draw_planning_20261113/`.
+The experiment starts at documentation commit `b5a3b5e`, with runtime `8b360d9`
+still delivered on18766. Both candidates below are rejected and all837 original
+SDK/adapter/script/test inputs are restored byte-for-byte. No runtime change,
+new default capacity or49 deployment is accepted by this section.
+
+Two current public-SDK trusted-input CPU profiles locate substantial display
+work in world-cut reads, live visibility, footprint density and command capture.
+During the roughly8.3s profiled motions, sampled inclusive `drawSurface` time is
+1989.7ms in Worker and1806.4ms in Direct. These overlapping sampling observations
+are diagnostics, not exclusive stage timings or product latency. See
+`profile-baseline/cpu-analysis-worker.json` and its Direct counterpart.
+
+A first candidate expands the block-facing interval calculation and reuses
+scalar components within the call. Existing independent clipped-face contracts
+pass, as do30,546 frozen-old/new classifications including margin-boundary and
+nonfinite controls. Observed derivative reads fall48→12 without persistent
+storage. However, the alternating Node kernel microbenchmark is about11.8%
+slower, and Worker/Direct browser samples do not show a consistent benefit.
+A smaller loop-only variant has only a small Node difference. Both are retired;
+the original facing kernel is restored. Their source, patch, profiles and
+classification/read-count evidence remain in `retired-facing-prototypes.json`.
+
+The second candidate changes four rendering-adapter files. Display asks a fresh
+target-readiness predicate instead of constructing full texture diagnostics;
+measurement and command-identity cache hits each use one lookup. There is no new
+persistent cache, numerical kernel, geometry/imagery policy or resource allowance.
+The original Node texture, command and renderer contracts pass. An isolated SDK
+consumer test first fails because the exec sandbox denies `spawnSync` with EPERM;
+the unchanged test passes on the host. Both results remain recorded. Real WebGL1,
+unsupported-clip WebGL2 and default floating-depth WebGL2 retain all60 original
+uniform/color controls and4720 scalar checks. The fixture also rejects a full
+texture-statistics call during actual surface drawing; all three contexts release.
+See `metadata-focused-proof-v2.json` and `metadata-uniform-proof.json`.
+
+The frozen844-input matrix plans20 runtimes. Four strict fixed-Native-input runs
+pass the original independent checker, return identical968,960-pixel RGBA bytes
+with canonical hash
+`b44bce645633c37ca0af311d2c9e706057d33f3d13d049d9bd9f0da1b5505ad9`,
+and use funded reversed floating depth at all48 ready observations. Twelve public
+trusted-input runs also pass their original functional checks. Baseline2+1
+repetitions bracket3 candidate repetitions, giving three runtimes per version/
+backend. Receipt-level checks confirm no CPU profile, private Native input,
+readback or extra depth observer in these timing groups. Worker, C8Wasm, canonical
+collector and terrain/PNG inputs match. All24 endpoint terrain/imagery memberships
+match literally, with zero occluded meshes. See `input-timing-eligibility-proof.json`
+and `completed-input-performance-analysis-v1.json`.
+
+Means of the three per-run P95 observations are:
+
+| Observation | Worker, baseline → candidate | Direct, baseline → candidate |
+| --- | ---: | ---: |
+| Input→submit P95 |48.000→50.300ms |47.067→46.300ms |
+| Render CPU P95 |17.133→19.667ms |18.033→18.300ms |
+| Draw planning CPU P95 |12.567→13.733ms |12.500→13.000ms |
+| Draw commit CPU P95 |3.500→4.100ms |3.800→3.133ms |
+
+Preparation/settlement observations are also mixed; Worker managed high-water
+increases. The candidate does not earn performance acceptance. Small sequential
+workstation samples are not pooled percentiles or isolated causal estimates.
+
+The ordinary oblique group then fails its original independent checker: Worker
+first reports ready at29,750.4ms, too late to satisfy the250ms stable window within
+30,000ms. The observed endpoint is30,059.8ms and remains rejected even though its
+final quality is ready. Direct passes at24,071.5ms. The matrix stops after18
+collected runtimes; the zoom group is not launched. The failed matrix must not be
+described as20 passing cases. No deadline, stable window, precision or image
+tolerance is relaxed. See `product-result-v1.json` and
+`route-oblique-acceptance.json`.
+
+After restoring the original source, an explicit pinned-old-SDK oblique control
+passes in both backends: Worker23,234.2ms and Direct22,331.4ms. Actual camera,
+source, budgets, precision and deadline options match; `case.json` differs only
+in output-directory and explicit SDK-snapshot provenance. All four runs share
+the same final1497-mesh Native visible target and final precision. This single
+control does not establish an isolated regression cause or a universal deadline
+guarantee. `oblique-convergence-comparison-v1.json` preserves those scope checks.
+
+In the failed Worker run, the last sampled unmet terrain precision is13,129.4ms,
+noncomplete planning17,710.6ms, imagery requests28,858.0ms and world preparation
+29,516.4ms; the last busy GPU/frame sample is29,645.7ms. These are sampled blocking
+observations, not exact execution durations or exclusive critical-path attribution.
+The next investigation should trace imagery/world publication and reclamation
+between numerical planning and final display. Existing evidence does not prove
+that increasing capacity is necessary or identify one implementation cause.
+
+All failed and successful attempts retain their reports and cleanup receipts.
+Final control-plane inspection verifies46 known host processes stopped, with no
+owned profiles, browser automation or test containers; the original manual
+service PID/invocation is unchanged. See `cleanup-after-old-control-control-plane.json`.
+Only this documentation changes after retirement. Compilation and deployment
+are not applicable to this record;18766 retains runtime `8b360d9`. The SDK
+stability/performance goal remains active, including continuous imagery,
+physical every-event50ms response and remaining ownership/coordination work.
