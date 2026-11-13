@@ -4226,3 +4226,78 @@ find no49 socket; no application endpoint is polled. All847 frozen source inputs
 remain unchanged. This documentation checkpoint has no new deployable build or
 deployment; the original manual service instance remains running. See
 `investigation-receipt.json`. The SDK stability/performance goal stays active.
+
+### Full-scene visibility ownership, 2026-11-13
+
+`globe_depth_owners_20261113/` starts from `6e5db4a` and the unchanged `0b1e7fd`
+runtime. Independent decoding first reuses the earlier complete-packet
+`fixed-function-depth` image. The metadata/data hashes match the original
+1379-draw packet. Ordinary hardware depth changes835 reference pixels;
+reversed floating depth changes831. At829 shared positions the two hardware
+paths have exactly the same changed colors. Those two hardware images differ
+at only8 pixels. This narrows the color question, without establishing which
+path has correct visibility; see `existing-depth-path-comparison.json`.
+
+A new complete-scene MRT probe records the original color and a per-draw code
+simultaneously. It preserves terrain vertex sources and all original color
+expressions; sky shaders remain unchanged and their tag is explicitly zero.
+Both paths retain4samples, exact geometry, texture mip chains and camera input.
+Each normalized RGB tag component encodes a draw-ID nibble. Independent PNG
+decoding verifies all raw hashes and opaque tag alpha. Each path's8 color
+frames exactly match its uninstrumented original/candidate image. Of the831
+color differences,138 have draw-code changes of at least3 byte values, while
+693 have unchanged draw codes. Equal resolved codes can alias and do not prove
+identical per-sample draw ownership. See `draw-owner-proof.json`.
+
+The next8-frame pair adds a flat provoking-vertex code in a third attachment,
+using the [GLSL ES3.00 flat interpolation contract](https://registry.khronos.org/OpenGL/specs/es/3.0/GLSL_ES_Specification_3.00.pdf).
+Every actual terrain vertex ID fits the12-bit code (maximum2144); geometry,
+indices, primitive order and source colors remain unchanged. Seven original
+color frames equal the captured reference exactly; the eighth equals a known
+uninstrumented one-pixel variant. All candidate color frames equal the original
+reversed-depth candidate. At every one of the831 color-difference positions,
+the resolved vertex code changes by at least3, including all693 positions with
+unchanged draw codes. Thus these diagnostic color differences accompany changed
+visible primitive/sample mixtures; they cannot be explained solely as different
+texture evaluation on an identical visible fragment set. Tags are not globally
+unique triangle IDs, and code equality is not an ownership proof.
+
+The original temporal variant changes pixel(484,472) from[133,153,108,255] to
+[124,146,113,255]. Both its draw and vertex codes change at that same pixel.
+This directly associates the diagnostic repeatability failure with visibility
+selection. It does not prove a driver defect or determine the correct winning
+surface. All color/tag hashes and the variant remain in
+`primitive-owner-proof.json`; original failed strict samples are not waived.
+An independent per-sample geometric visibility check remains necessary before
+accepting the reversed-depth colors.
+
+Probe development failures are retained: the first pair rejects an incorrect
+assumption about the captured `highp` output declaration, and the second pair
+fails compilation because the newly added tag output lacks explicit precision
+before the original default declaration. All four attempts stop before geometry
+upload or any draw, release their contexts, and remain in separate outputs.
+The corrected pairs preserve original color precision and pass the full-scene
+color-fidelity checks. No timed or accepted collection is replaced.
+
+Source review corrects an implementation assumption: `DisplayTarget` already
+retains original multisample depth/stencil for observation and resolves only
+color. It does not copy resolved default-framebuffer depth. Its optional-cache
+allocation already uses ledger reservations, staged resources, cancellation and
+existing GPU completion receipts. Future reversed-depth integration should reuse
+that ownership mechanism. It must choose and fund the correct depth format before
+selecting display encoding, include encoding/format in target validity, and keep
+matrix, shader, clear/comparison state, overlays and visibility bounds consistent.
+The current bounds use standard clip Z or biased logarithmic Z; reversed
+zero-to-one bounds need their own conservative bias toward the eye. Canonical
+Native/CPU camera matrices must remain unchanged. No such SDK change is adopted
+by this diagnostic checkpoint.
+
+All eight collection attempts close, including the four pre-draw failures;
+control-plane verification finds20 recorded processes stopped and no owned
+automation, browser profiles or containers. Six bounded18766 static assets
+still match the delivered runtime and close every temporary connection.
+Three passive service-cgroup observations over10s find no49 socket and make
+no application requests. The847 frozen SDK/build/test inputs are unchanged,
+so this documentation checkpoint needs no new deployable build or deployment.
+The manual service keeps its original PID/invocation. See
+`ownership-investigation-receipt.json`; overall SDK acceptance remains open.
