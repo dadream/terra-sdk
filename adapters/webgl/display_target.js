@@ -8,9 +8,14 @@ class DisplayTarget {
     this.refunds = new Map()
     const gl = this.gl
     this.samples = gl.getParameter(gl.SAMPLES)
-    this.supported = gl.getParameter(gl.DEPTH_BITS) === 24 && gl.getParameter(gl.STENCIL_BITS) === 8 &&
-      (!this.samples || [gl.RGBA8, gl.DEPTH24_STENCIL8].every(format =>
-        Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES)).includes(this.samples)))
+    const sampleFormat = format => Number.isInteger(format) && (!this.samples ||
+      Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES)).includes(this.samples))
+    this.clipControl = gl.getExtension('EXT_clip_control')
+    this.reversed = Boolean(this.clipControl && sampleFormat(gl.RGBA8) && sampleFormat(gl.DEPTH32F_STENCIL8))
+    this.depthFormat = this.reversed ? gl.DEPTH32F_STENCIL8 : gl.DEPTH24_STENCIL8
+    this.depthBytesPerPixel = this.reversed ? 8 : 4
+    this.supported = this.reversed || gl.getParameter(gl.DEPTH_BITS) === 24 &&
+      gl.getParameter(gl.STENCIL_BITS) === 8 && sampleFormat(gl.RGBA8) && sampleFormat(gl.DEPTH24_STENCIL8)
     if (!this.supported) return
     const shaders = []
     try {
@@ -44,7 +49,8 @@ class DisplayTarget {
 
   valid(value = this.current) {
     const r = this.renderer
-    return value && !r.contextLost && value.width === r.canvas.width && value.height === r.canvas.height
+    return value && !r.contextLost && value.width === r.canvas.width && value.height === r.canvas.height &&
+      value.depthFormat === this.depthFormat && value.reversed === this.reversed
   }
 
   release(value, lost = false) {
@@ -100,24 +106,26 @@ class DisplayTarget {
   }
 
   prepare(needed) {
-    this.needed = Boolean(needed)
-    // The default framebuffer already owns presentation. Retain a second
-    // color/depth surface only while a visibility sweep needs its samples.
-    // Submitted work keeps physical ownership until the existing GPU receipt.
+    this.needed = Boolean(needed || this.reversed)
+    // Reversed floating depth requires this funded surface. Other backends
+    // retain samples only while visibility needs them. Until publication the
+    // renderer uses its complete default-target encoding, never reverse D24.
     if (!this.needed) {
       if (this.current) { this.release(this.current); this.current = null }
       return
     }
     if (!this.supported || this.destroyed || this.pending || this.valid()) return
     const r = this.renderer, gl = this.gl, width = r.canvas.width, height = r.canvas.height
-    const key = width + ':' + height
+    const key = width + ':' + height + ':' + this.depthFormat
     if (this.current) { this.release(this.current); this.current = null }
     if (this.failed === key || !width || !height) return
     if (this.blocked === r.resourceLedger.availabilityRevision) return
     // Two multisample renderbuffers and one complete single-sample RGBA8 resolve.
+    // D32F+stencil owns eight nominal bytes per sample, independently of color.
     // The browser-owned default framebuffer is not counted as refundable credit.
     const planeBytes = width * height * 4, sampledBytes = planeBytes * Math.max(1, this.samples)
-    const bytes = sampledBytes * 2 + planeBytes
+    const depthBytes = width * height * this.depthBytesPerPixel * Math.max(1, this.samples)
+    const bytes = sampledBytes + depthBytes + planeBytes
     // This optional cache must not evict required terrain/images or compete
     // with a producer waiting for actual reclamation receipts.
     if (r.resourceLedger.reclamation.pending) return
@@ -148,7 +156,7 @@ class DisplayTarget {
         try {
           const framebuffer = resources.framebuffer(), resolve = resources.framebuffer()
           const color = resources.renderbuffer(gl.RGBA8, width, height, this.samples, sampledBytes)
-          const depth = resources.renderbuffer(gl.DEPTH24_STENCIL8, width, height, this.samples, sampledBytes)
+          const depth = resources.renderbuffer(this.depthFormat, width, height, this.samples, depthBytes)
           gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
           gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color)
           gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, depth)
@@ -163,7 +171,8 @@ class DisplayTarget {
           gl.bindFramebuffer(gl.FRAMEBUFFER, resolve)
           gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
           if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Display resolve is incomplete')
-          return {framebuffer, resolve, color, depth, texture, lease, width, height}
+          return {framebuffer, resolve, color, depth, texture, lease, width, height,
+            depthFormat: this.depthFormat, reversed: this.reversed}
         } finally {
           gl.bindFramebuffer(gl.FRAMEBUFFER, null)
           gl.bindRenderbuffer(gl.RENDERBUFFER, null)
@@ -176,6 +185,7 @@ class DisplayTarget {
         lease.reclaimable = () => this.current === value && !value.busy
         lease.reclaim = () => this.retire()
         r.surfaceCommands.clear()
+        r.requestRender()
       }, cancel)
     } catch (error) {
       this.failed = key
@@ -208,11 +218,14 @@ class DisplayTarget {
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.useProgram(r.program)
     value.owner = surface.current; value.camera = r.cameraVersion
+    value.depthMode = r.depthState.mode; value.depthFactor = r.depthState.factor
   }
 
   reusable(surface) {
     const value = this.current
-    return this.valid(value) && value.owner === surface.current && value.camera === this.renderer.cameraVersion
+    const depth = this.renderer.depthState
+    return this.valid(value) && value.owner === surface.current && value.camera === this.renderer.cameraVersion &&
+      depth && value.depthMode === depth.mode && value.depthFactor === depth.factor
   }
 
   observe(callback) {
@@ -241,9 +254,11 @@ class DisplayTarget {
     const values = Array.from(this.retired)
     if (this.current) values.push(this.current)
     if (this.pending) values.push(this.pending)
-    return {samples: this.samples, needed: Boolean(this.needed), ready: Boolean(this.valid()), preparing: Boolean(this.pending),
+    return {samples: this.samples, depthFormat: this.depthFormat, reversed: this.reversed,
+      needed: Boolean(this.needed), ready: Boolean(this.valid()), preparing: Boolean(this.pending),
       retired: this.retired.size, observationPasses: this.observationPasses || 0,
-      bytes: values.reduce((sum, value) => sum + value.width * value.height * 4 * (2 * Math.max(1, this.samples) + 1), 0)}
+      bytes: values.reduce((sum, value) => sum + value.width * value.height *
+        ((4 + this.depthBytesPerPixel) * Math.max(1, this.samples) + 4), 0)}
   }
 
   destroy(lost = false) {
@@ -257,6 +272,10 @@ class DisplayTarget {
     this.drained = true
     values.forEach(value => { value.busy = false; this.release(value, lost) })
     this.current = null
+    if (!lost && this.clipControl) {
+      this.clipControl.clipControlEXT(this.clipControl.LOWER_LEFT_EXT, this.clipControl.NEGATIVE_ONE_TO_ONE_EXT)
+      this.gl.depthFunc(this.gl.LEQUAL); this.gl.clearDepth(1)
+    }
     if (this.program && !lost) this.gl.deleteProgram(this.program)
     this.program = null
   }

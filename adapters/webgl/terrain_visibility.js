@@ -3,7 +3,6 @@ const {visibilityMembers} = require('../../sdk/js/terrain/visibility_evidence')
 const {visibilityCoverage} = require('../../sdk/js/terrain/visibility_coverage')
 const {offscreenCoverage} = require('./visibility_dependencies')
 const {VisibilityProofs} = require('./visibility_proofs')
-const {DisplayTarget} = require('./display_target')
 
 // Browser entry injects this observer. It shares the renderer's completion
 // boundary; no private RAF, timer, terrain copy or GPU fence.
@@ -11,6 +10,7 @@ class TerrainVisibility {
   constructor(renderer) {
     this.renderer = renderer
     this.gl = renderer.gl
+    this.target = renderer.displayTarget
     this.pending = []
     this.proofs = new VisibilityProofs(renderer)
     // Renderer ownership survives a context/observer replacement. A prior
@@ -45,10 +45,31 @@ class TerrainVisibility {
   valid() {
     const r = this.renderer
     return !r.contextLost && this.owner === r.current && this.version === r.cameraVersion &&
-      this.width === r.canvas.width && this.height === r.canvas.height
+      this.width === r.canvas.width && this.height === r.canvas.height && this.sameDepth()
+  }
+
+  sameDepth() {
+    const depth = this.renderer.depthState
+    return this.depthMode === (depth && depth.mode) && this.depthFactor === (depth && depth.factor)
+  }
+
+  synchronizeDepth() {
+    if (this.sameDepth()) return
+    const r = this.renderer, published = Boolean(this.evidence), depth = r.depthState
+    // Pressure can change the depth encoding without changing the camera or
+    // mesh. Neither published evidence nor pending queries may cross that
+    // boundary. Update identity before notifying a potentially reentrant host.
+    this.reset(r.contextLost)
+    this.depthMode = depth && depth.mode; this.depthFactor = depth && depth.factor
+    if (published && !r.contextLost) {
+      this.invalidated = true
+      r.measurements.clear()
+      if (r.options.onImageryPlanningChange) r.options.onImageryPlanningChange()
+    }
   }
 
   snapshot() {
+    this.synchronizeDepth()
     if (!this.valid()) { this.reset(this.renderer.contextLost); return null }
     return this.evidence && this.evidence.hidden.length ? this.evidence : null
   }
@@ -147,6 +168,7 @@ class TerrainVisibility {
   observe(surface, stencilEnabled, submitted, masked = false) {
     const r = this.renderer, gl = this.gl
     this.invalidated = false
+    this.synchronizeDepth()
     if (r.interactionActive || surface.current !== r.current || r.heldCandidate) return
     // Affordable cuts need no extra GPU work. A sweep starts only from a
     // camera-current, capacity-limited plan; it never competes with pointer
@@ -305,7 +327,6 @@ class TerrainVisibility {
   destroy(lost = false) {
     this.reset(lost)
     this.proofs.clear()
-    if (this.target) this.target.destroy(lost)
     if (this.program && !lost) this.gl.deleteProgram(this.program)
     this.program = null
   }
@@ -315,10 +336,7 @@ function createTerrainVisibility(renderer) {
   if (!renderer.options.scheduledImagery || !renderer.asyncGpu ||
       typeof renderer.gl.createQuery !== 'function') return null
   try {
-    const observer = new TerrainVisibility(renderer)
-    try { observer.target = new DisplayTarget(renderer) }
-    catch (error) { renderer.onDiagnostic('display_target_unavailable', {message: error.message}) }
-    return observer
+    return new TerrainVisibility(renderer)
   }
   catch (error) {
     renderer.onDiagnostic('terrain_visibility_unavailable', {message: error.message})

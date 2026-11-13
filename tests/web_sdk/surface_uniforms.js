@@ -3,7 +3,8 @@
 // independently of the renderer's uniform setters. Readbacks are not timings.
 window.verifySurfaceUniforms = async function(sdk) {
   const results=[], check=(ok,message)=>{if(!ok)throw Error(message)}
-  for(const type of ['webgl2','webgl']) {
+  for(const {type,reversed} of [{type:'webgl2',reversed:false},
+    {type:'webgl',reversed:false},{type:'webgl2',reversed:true}]) {
     const canvas=document.createElement('canvas');canvas.width=canvas.height=128
     const gl=canvas.getContext(type,{alpha:false,antialias:true,depth:true,stencil:true,preserveDrawingBuffer:true})
     check(gl,'Missing uniform fixture context: '+type)
@@ -14,6 +15,8 @@ window.verifySurfaceUniforms = async function(sdk) {
       uniform3f:['origin']}
     for(const name of Object.keys(tracked))setters[name]=gl[name].bind(gl)
     const rows=[], batchRows=[]
+    const result={type,reversed,cases:rows,batchCases:batchRows,activeChecks:0,contextReleased:false}
+    results.push(result)
     let kinds=['exact','fallback','missing','exact']
     const controls=[['texture',false,1],['texture',true,0],['texture',true,.5],
       ['texture',true,1],['height',true,1],['height',false,1],
@@ -37,9 +40,19 @@ window.verifySurfaceUniforms = async function(sdk) {
       throw Error('Uniform fixture did not settle')
     }
     try {
-      r=new sdk.webgl.TerraWebGlRenderer(canvas,{gl,mode:'height',heightRange:[-50,1],
-        urlForTile:()=>{throw Error('Unexpected uniform fixture network')}})
+      // Preserve every original ordinary/logarithmic control on the explicit
+      // unsupported-clip-control path, then exercise the default funded path.
+      const getExtension=gl.getExtension
+      try {
+        if(!reversed)gl.getExtension=function(name){return name==='EXT_clip_control'?null:getExtension.call(this,name)}
+        r=new sdk.webgl.TerraWebGlRenderer(canvas,{gl,mode:'height',heightRange:[-50,1],
+          urlForTile:()=>{throw Error('Unexpected uniform fixture network')}})
+      }finally{gl.getExtension=getExtension}
       r.textures.scheduler.pause()
+      if(reversed&&!(r.displayTarget&&r.displayTarget.reversed)) {
+        result.capabilityUnavailable='floating-zero-to-one-target'
+        continue
+      }
       const image=rgba=>{
         const t=gl.createTexture();images.push(t);gl.bindTexture(gl.TEXTURE_2D,t)
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(rgba))
@@ -123,7 +136,7 @@ window.verifySurfaceUniforms = async function(sdk) {
         r.setMeshFrame({sequence:++sequence,coverageComplete:true,projectionView,cameraPosition:[0,0,0]},
           fixtures,resources,new Uint16Array([1,0,3,2]),{modelRevision:sequence})
         await idle()
-        check(r.depthState.mode===depth,'Missing requested depth program: '+type+'/'+depth)
+        check(r.depthState.mode===(reversed?'reverse-float':depth),'Missing requested depth program: '+type+'/'+depth)
         const captures=[]
         for(const [mode,debug,mix] of controls) {
           kinds=debug?['exact','fallback','missing','exact']:['exact','exact','exact','exact']
@@ -175,8 +188,8 @@ window.verifySurfaceUniforms = async function(sdk) {
       canvas.remove()
       check(!r||r.resourceLedger.bytes===0,'Uniform fixture retained SDK resources')
       check(lost&&gl.isContextLost(),'Uniform fixture context was not released')
+      result.activeChecks=activeChecks;result.contextReleased=lost
     }
-    results.push({type,cases:rows,batchCases:batchRows,activeChecks,contextReleased:lost})
   }
   return results
 }

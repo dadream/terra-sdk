@@ -299,7 +299,6 @@ function initializePrograms(renderer, providedGl) {
     value.overlayAttributes = overlay.attributes; value.overlayUniforms = overlay.uniforms
   }
   Object.assign(renderer, renderer.surfacePrograms[0])
-  renderer.visibility = renderer.options.createTerrainVisibility && renderer.options.createTerrainVisibility(renderer)
   if (renderer.atmosphereCapable) {
     renderer.atmosphereProgram = createProgram(gl, ATMOSPHERE_VERTEX_SHADER, ATMOSPHERE_FRAGMENT_SHADER)
   }
@@ -325,8 +324,19 @@ function initializePrograms(renderer, providedGl) {
   gl.clearColor(0.025, 0.045, 0.07, 1.0)
 }
 
-function selectDepthPrograms(renderer, frame) {
-  renderer.depthState = depthEncoding(frame, renderer.depthSupported)
+function selectDepthPrograms(renderer, frame, reversed = false) {
+  const target = renderer.displayTarget
+  renderer.depthState = depthEncoding(frame, renderer.depthSupported, reversed)
+  if (target && target.reversed) {
+    renderer.depthState.preferredMode = 'reverse-float'
+    renderer.depthState.fallbackReason = reversed ? null : 'float-depth-target-not-ready'
+  }
+  if (target && target.clipControl) {
+    const control = target.clipControl, gl = renderer.gl
+    control.clipControlEXT(control.LOWER_LEFT_EXT, reversed ? control.ZERO_TO_ONE_EXT : control.NEGATIVE_ONE_TO_ONE_EXT)
+    gl.depthFunc(reversed ? gl.GEQUAL : gl.LEQUAL)
+    gl.clearDepth(reversed ? 0 : 1)
+  }
   Object.assign(renderer, renderer.surfacePrograms[renderer.depthState.factor ? 1 : 0])
 }
 

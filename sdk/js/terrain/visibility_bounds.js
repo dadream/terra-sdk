@@ -1,4 +1,4 @@
-const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../core/terra_globe_common')
+const {projectionMatrix} = require('../camera/depth_encoding')
 
 // A nearer screen rectangle contains every sample of a projected AABB. Querying
 // the original triangles is not conservative: clipped/rounded UV partitions can
@@ -9,7 +9,8 @@ function visibilityBounds(model, draw, frame, viewport, depth) {
   if (!(viewport.width > 0 && viewport.height > 0) ||
       !model || !model.faces || !model.blocks || !model.blocks.length || model.blocks.length > 16 ||
       model.blocks.reduce((n, b) => n + (b.faces ? b.faces.length * 3 : 0), 0) !== model.faces.length) return null
-  const matrix = rowMajorToWebGlMatrix(relativeProjectionView(frame.projectionView, frame.cameraPosition))
+  const matrix = projectionMatrix(frame, depth)
+  const reversed = Boolean(depth && depth.mode === 'reverse-float')
   const origin = draw.origin.map((v, i) => Math.fround(v - frame.cameraPosition[i]))
   const rectangles = []
   for (const block of model.blocks) {
@@ -34,7 +35,7 @@ function visibilityBounds(model, draw, frame, viewport, depth) {
       const clip = [0, 1, 2, 3].map(row => matrix[12 + row] +
         matrix[row] * p[0] + matrix[4 + row] * p[1] + matrix[8 + row] * p[2])
       const loW = clip[3] - error[3], hiW = clip[3] + error[3]
-      if (!(loW > 0) || clip[2] + clip[3] <= error[2] + error[3]) return null
+      if (!(loW > 0) || (reversed ? clip[3] - clip[2] : clip[2] + clip[3]) <= error[2] + error[3]) return null
       nearestW = Math.min(nearestW, loW)
       for (let axis = 0; axis < 3; ++axis) {
         const lo = clip[axis] - error[axis], hi = clip[axis] + error[axis]
@@ -51,7 +52,10 @@ function visibilityBounds(model, draw, frame, viewport, depth) {
     // original perspective Z against a logarithmic display attachment.
     if (depth && depth.factor) rectangle[4] = Math.max(-1,
       2 * Math.log2(1 + nearestW) * depth.factor - 1 - 1e-5)
-    if (rectangle[0] <= rectangle[2] && rectangle[1] <= rectangle[3] && minimum[2] <= 1) rectangles.push(rectangle)
+    if (reversed) rectangle[4] = Math.min(1, maximum[2] +
+      Math.max(Math.pow(2, -126), Math.abs(maximum[2])) * 8 * Math.pow(2, -23))
+    if (rectangle[0] <= rectangle[2] && rectangle[1] <= rectangle[3] &&
+        (reversed ? maximum[2] >= 0 : minimum[2] <= 1)) rectangles.push(rectangle)
   }
   return rectangles
 }

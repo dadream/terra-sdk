@@ -57,6 +57,7 @@ window.verifyTerrainVisibility = async function (sdk) {
     first.faces=new Uint16Array(12)
     const r={gl,canvas,program,current:{frame,draws,imageryPlan:{quality:{limitedByTextureBudget:true}}},
       cameraVersion:1,plannedCameraVersion:1,geometry,
+      depthState:{mode:'perspective',factor:0},
       options:{onImageryPlanningChange(){++notifications}},measurements:new Map(),
       onDiagnostic(kind,detail){throw new Error(kind+': '+detail.message)},requestRender(){++requests}}
     observer=new TerrainVisibility(r)
@@ -159,6 +160,20 @@ window.verifyTerrainVisibility = async function (sdk) {
     }
     check(observer.snapshot() && observer.snapshot().revision>previousRevision,
       'Observer replacement reused an old Worker receipt revision')
+    const beforeEncoding=observer.snapshot(),encodingNotifications=notifications
+    check(live.size>0,'Depth identity fixture did not retain pending GPU queries')
+    // A funded target can be reclaimed with the camera and mesh unchanged.
+    // Its new encoding must not consume or publish queries from the old pass.
+    r.depthState={mode:'reverse-float',factor:0}
+    check(observer.snapshot()===null && live.size===0 && notifications===encodingNotifications+1,
+      'Depth encoding change retained old occlusion evidence or pending queries')
+    r.depthState={mode:'perspective',factor:0}
+    for(let i=0;i<2;++i) {
+      observer.observe({current:r.current},true,draws.map(draw=>[draw,false]))
+      await completed()
+    }
+    check(observer.snapshot() && observer.snapshot().revision>beforeEncoding.revision,
+      'Restored encoding reused an obsolete visibility receipt')
     const satisfactionCases = ['current', 'camera', 'plan', 'coverage', 'transition', 'surface', 'precision']
     for (const kind of satisfactionCases) {
       observer.reset()
@@ -200,7 +215,7 @@ window.verifyTerrainVisibility = async function (sdk) {
     return {maximumQueries,notifications,pixelsUnchanged:true,conservativeHidden:[2,5,11],
       earlyIndex,workerBackpressure:true,coverageExpansion:true,equivalentSubdivision:true,cancellationBound:true,
       offscreenCoveragePreserved:true,visibleCoverageRevoked:true,
-      failureRevoked:true,receiptGeneration:true,invalidated:true,satisfactionCases}
+      failureRevoked:true,receiptGeneration:true,encodingRevoked:true,invalidated:true,satisfactionCases}
   } finally {
     if(sync)gl.deleteSync(sync)
     if(observer)observer.destroy()

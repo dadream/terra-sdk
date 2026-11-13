@@ -4301,3 +4301,232 @@ no application requests. The847 frozen SDK/build/test inputs are unchanged,
 so this documentation checkpoint needs no new deployable build or deployment.
 The manual service keeps its original PID/invocation. See
 `ownership-investigation-receipt.json`; overall SDK acceptance remains open.
+
+### Funded floating depth and visibility integration, 2026-11-13
+
+Evidence root: `viewer_verify_output/globe_sample_visibility_20261113/`.
+This milestone integrates floating depth and encoding-aware visibility ownership
+in the SDK. Automated functional, baseline and release gates pass; broader
+continuous visual/performance acceptance remains open. Local18766 delivery has
+its own service, asset, browser and cleanup receipts described below. No49
+application or service deployment is part of this work.
+
+The preceding ownership probes now have an independent geometric reference.
+Actual four-sample coverage was measured on the original full scene framebuffer
+at915 declared pixels, with7320 held-out coverage checks per depth format.
+Canonical64 geometry, original Float32 operands, rounding envelopes and source
+cell uncertainty determine430 complete label mixtures,423 of them with unique
+geometric winners. All eight original frames disagree at372 determinate pixels;
+all eight reversed frames disagree at zero. An exact six-component nibble-sum
+search over complete possible sample-owner sets finds545 incompatible original
+pixels and zero incompatible reversed pixels among915 points. The independent
+ray/intersection/UV controls contain1280 cases. Bounds, code tolerance and search
+limits are retained; compatibility under ambiguous bounds is not unique ownership
+or full-color correctness. See `sample-proof.json`, `reference-math-proof.json`,
+`geometric-visibility-comparison.json` and `possible-owner-comparison.json`.
+
+The SDK implementation reuses the existing physical `DisplayTarget` owner. A qualified
+WebGL2 context needs `EXT_clip_control` and the actual requested sample count for
+RGBA8 and D32F_S8. It derives reversed zero-to-one Z from the canonical double
+matrix before Float32 conversion, preserving x/y/w and the Native/CPU camera.
+Terrain and overlays use the same matrix, comparison and clear convention;
+atmosphere ray construction keeps the canonical matrix. Visibility rectangles
+use the maximum reversed Z with a local bias toward the eye, rather than the
+old minimum standard/logarithmic depth.
+
+The renderer owns the retained target independently of the visibility observer.
+Allocation, publication, cancellation, busy resize and reclamation retain the
+shared resource ledger and ordinary GPU submission receipts. At1280×757 with
+four samples, the SDK target charges50,385,920 nominal bytes: one RGBA8 sampled
+color surface, eight depth/stencil bytes per sample, and one RGBA8 resolve.
+This is not a physical driver-residency measurement or credit for the browser's
+default framebuffer. Optional diagnostic MRT attachments have separate costs
+and are not part of that SDK charge.
+
+The renderer chooses reversed encoding only while the funded target is valid.
+Unsupported capability or unavailable storage uses the complete prior encoding;
+it never sends reversed projection to default D24 storage. Format, size and
+encoding participate in target identity/reuse, and target publication wakes the
+display. Reclamation can therefore change encoding without changing the camera
+or mesh. A newly reproduced bug allowed published visibility and pending queries
+to cross that boundary. `TerrainVisibility` now includes mode/factor in validity,
+revokes those owners on a change, and notifies imagery to replan before publishing
+a new monotonic evidence revision.
+
+Focused verification includes:
+
+- `sdk-depth-geometry-v2`: both original WebGL1/WebGL2 logarithmic fixtures retain
+  all three ordinary-D24 precision-loss counterexamples. The default funded
+  floating target passes16 real conservative queries, both draw orders, near and
+  far clipping, a near-crossing triangle, a large perspective triangle and overlay
+  occlusion. Deliberately inverted comparison and mismatched query projection are
+  detected. Near/eye intersections remain unknown. All three contexts release.
+  `sdk-depth-geometry-v1` is retained: its new fixture omitted `UploadBudget` from
+  the real renderer's upload batch and failed before reversed geometry draws.
+  The fix supplies the actual budget; no geometric or precision check was relaxed.
+- `sdk-depth-identity-before` fails with real pending queries and published
+  evidence at the same camera/mesh/viewport after a simulated mode change.
+  `sdk-depth-identity-after` passes the original visibility checks, revokes the
+  old evidence and pending query handles, and recovers with a newer revision.
+  The mode transition is simulated; this fixture does not claim a complete
+  physical low-memory framebuffer-switch route. Full Node renderer contracts
+  also pass in `renderer-depth-identity-node.log`.
+- Earlier focused target lifecycle checks preserve the optional D24 contract and
+  add mandatory allocation without an observer, exact format pricing, GPU receipt
+  publication/retirement, resize, producer admission, pending cancellation and
+  context loss. Uniform verification preserves the original40 controls and adds
+  20 default-path controls, totaling4720 checked scalar components. See
+  `sdk-focus-v1/report.json`.
+- `sdk-early-fixed` passes the original independent navigation checker for the
+  first complete frozen-input Worker and Direct reverse routes. Both actually
+  use `reverse-float` at every ready observation, preserve original precision,
+  coverage and deadlines, and return identical968,960-pixel endpoint RGBA bytes.
+  Both backends also produce the same endpoint image. This is an instrumented
+  fixed-input result before the depth-identity repair, not product timing or
+  continuous source-imagery acceptance. See
+  `early-sdk-acceptance-progress-report.json`.
+
+A separate coded-image diagnostic addresses the previously unmeasured pixel
+(290,434), where a primitive tag changed while the original color did not.
+`varied-original-v1` and two fresh reversed contexts replay16 full1379-draw frames
+each. All383 imagery textures receive deterministic UV/image-identity colors
+and explicit box-averaged mip levels; geometry, camera, sampling and the
+atmosphere remain unchanged. Every group has one color/draw/primitive image;
+the two reversed contexts agree on every color byte. Original and reversed
+colors differ at907 pixels. The original-image references are explicitly not
+acceptance oracles for this synthetic override.
+
+This supplement calibrates exactly12 declared points, including the latent pixel
+and neighbors, with96 held-out coverage checks per context. Its inherited
+`sampleCalibration.scope` sentence incorrectly mentions all831 prior changed
+pixels; explicit rows/counts and `varied-proof-v1.json` correct that scope. The
+independent reference determines seven complete mixtures: the original path is
+incompatible at one, reversed at zero. All12 reversed mixtures are compatible
+with possible geometric owners. At(290,434), one of four samples remains
+ambiguous under the same conservative bounds. The old primitive variant did not
+recur in these32 reversed frames; its absence does not resolve the earlier
+observation. This is a static synthetic diagnostic, not seamless imagery,
+continuous real imagery or a performance result.
+
+Four full original-image frozen-input runs after the depth-identity repair now
+pass in `sdk-fixed-depth-identity`. Worker and Direct each have two independent
+runtimes; all four return zero differing endpoint pixels and the same canonical
+reversed RGBA hash `b44bce645633c37ca0af311d2c9e706057d33f3d13d049d9bd9f0da1b5505ad9`.
+Every ready observation uses `reverse-float`; no original precision, coverage or
+deadline is relaxed. Managed peaks range527,029,291–579,364,730 bytes under the
+unchanged805,306,368-byte quota, with zero managed bytes on every teardown. All
+837 frozen implementation/test inputs remain unchanged during collection.
+See `sdk-fixed-depth-identity-acceptance.json`; this is still instrumented
+functional evidence, not product timing.
+
+Complete Web component regression exposed an initialization ownership error:
+`web-sdk-prototype-v1` calls the real shader initializer from the unchanged
+analytic texture reference, which has no renderer resource ledger. Creating
+`DisplayTarget` there couples shader compilation to physical resource ownership.
+The target and borrowing observer now initialize in `TerraWebGlRenderer` itself,
+after program setup. The original texture reference and all120 analytic controls
+remain unchanged. Full Node renderer contracts pass again in
+`renderer-target-initialization-node-v2.log`. The four strict results above
+precede this initialization refactor; the final-source repetitions appear below.
+
+`web-sdk-prototype-v2` passes texture, walking-image and ground-clearance checks
+but stops at the old walking assertion that requires the literal `logarithmic`
+mode. Its actual qualified renderer has valid reversed floating depth and the
+canonical near/far interval. The revised assertion requires a funded D32F_S8
+target, presented encoding identity, factor zero and active zero-to-one clipping
+on qualified hardware; unsupported hardware still needs logarithmic mode with
+a positive factor. Valid finite near/far are also checked. Both failures and
+their closed runtimes remain archived; neither changes a numerical target,
+route deadline or image tolerance. `web-sdk-prototype-v3` now passes all405
+checks with nine captures; its runner takes289.4s including browser setup and
+shutdown. The837 frozen sources remain unchanged. Before the next matrix,
+control-plane verification finds43 known host processes stopped, four sandbox
+commands with verified terminal receipts, and no owned browser profiles,
+automation or containers. The18766 service retains its original PID/invocation.
+See `web-prototype-proof-v3.json` and
+`cleanup-before-product-matrix-control-plane.json`.
+
+`product-plan-v2.json` declares20 final-source runtimes: four strict original-image
+fixed-input routes, twelve public trusted-input runs and four ordinary oblique/
+zoom runs. The pinned public SDK/Worker baseline uses the same C8Wasm as the
+candidate. Baseline repetitions bracket the candidate, with three runtimes per
+version/backend. Timing groups use the unmodified public collector without
+screenshots, private replay or extra depth samples. All20 runtimes now pass
+their original independent functional checks. The four final-source strict runs
+again have zero endpoint pixel differences and the same reversed RGBA hash.
+All24 public input endpoints have identical literal terrain/imagery memberships
+with zero occluded meshes. Worker, C8Wasm, terrain, PNG and public collector hashes
+are identical between versions. The inherited report scope says direct flight;
+trusted-input manifests,248 sent moves and actual trusted-pointer observations
+identify the input runs correctly. See `product-result-v2.json` and
+`product-performance-analysis-v2.json`.
+
+Means of the three per-run P95 observations per version/backend are:
+
+| Observation | Worker, baseline → candidate | Direct, baseline → candidate |
+| --- | ---: | ---: |
+| Input→submit P95 |51.267→49.367ms |49.267→47.833ms |
+| Input→apply P95 |33.533→32.900ms |32.800→32.467ms |
+| Render CPU P95 |19.000→18.333ms |18.867→18.700ms |
+| Draw planning CPU P95 |13.900→13.633ms |13.733→13.900ms |
+| Draw command CPU P95 |2.000→1.900ms |2.167→1.933ms |
+| Preparation duration |19682.833→19287.433ms |22071.600→23185.467ms |
+| Settlement duration |7287.967→7497.900ms |7904.700→7755.000ms |
+| Managed high-water mean |521.649→579.174MiB |502.528→542.890MiB |
+
+The small bracketed samples show modestly lower input-to-submit means in both
+backends, with mixed preparation/settlement results and higher managed memory.
+They are not pooled percentiles or isolated causal estimates. The added target
+has a declared nominal cost; other asynchronous ownership also varies, so the
+whole managed-memory difference is not attributed to that target alone. SDK
+timing samples are coalesced/submitted subsets of the248 sent events. Neither
+these averages nor GPU receipt waits certify every-event physical presentation.
+
+`sdk-pressure-switch-v2` additionally exercises the actual renderer at a fixed
+camera/mesh. A ledger producer reservation physically reclaims the idle floating
+attachments; ordinary draw preparation switches to the default D24 logarithmic
+program, matrix and clip/clear/compare convention. Releasing pressure restores
+a new funded floating target and reversed state. Both terrain draws remain,
+the central nearest-surface RGBA witness remains[255,0,0,255], and teardown
+releases all owners/context. Its128×128 four-sample target charges851,968 bytes.
+The first attempt is preserved: raw textured mesh publication lacked an imagery
+planner and failed before any draw. The fixture now uses the established raw-mesh
+setup sequence before activating its supplied texture bindings. No runtime fix
+or acceptance relaxation was needed for this additional check.
+
+Only the two Web test files change after the20-run matrix, adding this pressure
+case to the full harness (406 passing checks). All335 runtime/build source files
+remain byte-identical, including the public candidate bundle
+`bc87512aa3f3237c64b986c2c09ba80783428508cb5b01d813f8bc54aa9126a0`.
+See `pre-gate-runtime-continuity-proof.json`. After the matrix, control-plane
+inspection verifies76 host processes stopped, no owned profiles/automation/
+containers, and the unchanged manual service at that checkpoint.
+
+Consolidated full baseline and SDK release gates pass in
+`full-gates-result-v2.json`, with all837 frozen source/test inputs unchanged.
+Baseline includes16 CTests,40 Native tests, rebuilt Wasm, builders, service and
+install checks, viewer/nav3d smoke and desktop interaction verification. Release
+includes406 Web checks with nine captures, Native C/C++ consumer packages and
+product-site verification. Both gate logs and the CMake compiler log contain zero
+`warning:` matches. The first gate attempt completed the build/core checks but
+failed Native GUI startup because host display:0 rejected X11 authorization;
+`full-gates-result-v1.json` preserves that failure. The complete second run uses
+an isolated local-only Xvfb:109 in the existing test image, after an actual viewer
+probe. Its server process, container and socket are verified removed on exit;
+the host display configuration is unchanged.
+
+Local delivery must match the tested runtime source. `deployment-service.json`
+records the actual new service PID/invocation after the authorized local restart;
+`deployment-assets-final.json` and `deployment-http-assets-final.json` compare six
+deployed assets against current source/Wasm with bounded closed HTTP clients.
+`local-delivery-browser-v1/report.json` and `ui.png` cover the actual globe page,
+funded floating depth, zoom and public flight pause/resume/arrival. This live-data
+smoke is separate from controlled timing and continuous imagery acceptance.
+`deployment-result.json` records the delivered commit and overall result.
+Final process/profile/container cleanup and passive upstream-idle observations
+must pass while the user-requested manual service remains running.
+
+Broader continuous imagery, remaining Native lifetimes and portable coordination
+remain part of the active goal. No result above accepts every-event physical
+50ms response, remaining Native lifetimes or portable coordinator extraction.
+The full stability/performance goal remains active.

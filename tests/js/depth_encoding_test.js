@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {depthEncoding} = require('../../sdk/js/camera/depth_encoding')
+const {depthEncoding,projectionMatrix} = require('../../sdk/js/camera/depth_encoding')
 const {cameraSnapshot} = require('../../sdk/js/camera/terra_camera_snapshot')
 const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
 const manifest = {transform: 'cylindrical', radius: 6378000}
@@ -31,4 +31,28 @@ assert.equal(depthEncoding(normal,true).mode,'perspective')
 assert.equal(depthEncoding(normal,false).limitedReason,null)
 const identity={cameraPosition:[0,0,0],projectionView:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
 assert.equal(depthEncoding(identity,true).factor,0)
+const reversed = depthEncoding(frame,false,true)
+assert.equal(reversed.mode,'reverse-float')
+assert.equal(reversed.factor,0)
+assert.equal(reversed.limitedReason,null)
+const saved = frame.projectionView.slice(), forward = projectionMatrix(frame), reverse = projectionMatrix(frame,reversed)
+for(let i=0;i<16;++i)if(i%4!==2)assert(Object.is(reverse[i],forward[i]),'Reversal changed x/y/w')
+assert.deepStrictEqual(frame.projectionView,saved,'Display encoding mutated the canonical camera')
+for(const distance of [n,n*2,1e3,1e5,f*.99]) {
+  const actual=(-distance*reverse[10]+reverse[14])/distance
+  const expected=n*(f/distance-1)/(f-n)
+  assert(Math.abs(actual-expected)<8*Math.pow(2,-23)*Math.max(n/distance,expected),
+    'Reversed finite-frustum depth differs from analytic reference')
+}
+const late=Float32Array.from(forward)
+for(let column=0;column<4;++column)late[column*4+2]=(forward[column*4+3]-forward[column*4+2])*.5
+assert((-f*.99*late[10]+late[14])/(f*.99)<0,'Fixture lost its late-Float32 far-clipping counterexample')
+for(const distance of [1,10,1e3,1e5]) {
+  const model={faces:[0,1,2],blocks:[{minimum:[-.01,-.01,-distance-1],maximum:[.01,.01,-distance],faces:[0]}]}
+  const bound=visibilityBounds(model,{origin:[0,0,0]},frame,{width:128,height:128},reversed)[0]
+  const nearest=n*(f/distance-1)/(f-n)
+  assert(bound[4]>nearest,'Reversed visibility rectangle was behind its nearest surface')
+  assert(bound[4]<nearest*1.0001,'Reversed visibility bias was not local')
+}
 console.log('Double perspective interval, capability limitation and conservative logarithmic query depths passed')
+console.log('Canonical reversed Float32 projection, far clipping and conservative visibility depths passed')

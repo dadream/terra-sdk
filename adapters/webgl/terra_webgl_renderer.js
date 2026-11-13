@@ -25,6 +25,7 @@ const {SurfaceCommands} = require('./surface_commands')
 const {preparePreviewBounds,releasePreviewBounds}=require('../../sdk/js/terrain/surface_preview_bounds')
 const {rendererStats} = require('./renderer_diagnostics')
 const {initializePrograms} = require('./surface_programs')
+const {DisplayTarget} = require('./display_target')
 const {normalized, defaultAtmosphere, renderAtmosphere, renderOverlays} = require('./surface_effects')
 const { TimingSeries, recordTiming, monotonicNow } = require('../../sdk/js/diagnostics/timing')
 const { invertMatrix4 } = require('../../sdk/js/math/matrix')
@@ -233,7 +234,16 @@ class TerraWebGlRenderer {
     catch (error) { this.destroy(); throw error }
   }
 
-  initialize(providedGl) { initializePrograms(this, providedGl) }
+  initialize(providedGl) {
+    initializePrograms(this, providedGl)
+    this.displayTarget = null
+    const gl = this.gl
+    if (this.asyncGpu && gl.texStorage2D && typeof gl.getInternalformatParameter === 'function') {
+      try { this.displayTarget = new DisplayTarget(this) }
+      catch (error) { this.onDiagnostic('display_target_unavailable', {message: error.message}) }
+    }
+    this.visibility = this.options.createTerrainVisibility && this.options.createTerrainVisibility(this)
+  }
 
   get pendingSubmission() { return this.submissions.pending }
   get indexBuffer() { return this.indices.current ? this.indices.current.buffer : null }
@@ -1940,7 +1950,7 @@ class TerraWebGlRenderer {
     try {
       this.indices.hold(batch)
       this.coverageImages.submit(batch)
-      if (this.visibility && this.visibility.target) this.visibility.target.submit(batch)
+      if (this.displayTarget) this.displayTarget.submit(batch)
       this.submissions.submit(batch, true)
       this.wakeResources(16)
     } catch (error) {
@@ -1990,7 +2000,7 @@ class TerraWebGlRenderer {
       if (deferred) this.resourcesRequested = true
       uploaded = batch.items.length > 0
       this.lastUploadBudget = Object.assign({}, batch.budget)
-      if (!this.pendingSubmission && this.visibility && this.visibility.target) this.visibility.target.submit(batch)
+      if (!this.pendingSubmission && this.displayTarget) this.displayTarget.submit(batch)
       if (this.asyncGpu) {
         this.submissions.submit(batch)
         if (this.submissions.uploading) { uploaded = false; this.wakeResources(16) }
@@ -2017,7 +2027,7 @@ class TerraWebGlRenderer {
 
   stageAuxiliaryResources() {
     const gl = this.gl
-    if (this.visibility && this.visibility.target) this.visibility.target.prepare(this.visibility.needsDepth())
+    if (this.displayTarget) this.displayTarget.prepare(Boolean(this.visibility && this.visibility.needsDepth()))
     this.indices.stage(this.current.indices)
     if (this.atmosphereProgram && this.uploadedAtmosphere !== this.atmosphere) {
       const value = this.atmosphere
@@ -2361,6 +2371,8 @@ class TerraWebGlRenderer {
     this.surfaceCommands.clear()
     if (this.visibility) this.visibility.destroy(true)
     this.visibility = null
+    if (this.displayTarget) this.displayTarget.destroy(true)
+    this.displayTarget = null
     this.submitDraws(null)
     this.submissions.cancel(true)
     this.indices.clear(true)
@@ -2441,6 +2453,8 @@ class TerraWebGlRenderer {
     this.surfaceCommands.clear()
     if (this.visibility) this.visibility.destroy(this.contextLost)
     this.visibility = null
+    if (this.displayTarget) this.displayTarget.destroy(this.contextLost)
+    this.displayTarget = null
     this.heldCandidate = null
     this.destroyed = true
     this.measurements.clear()

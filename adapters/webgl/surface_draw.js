@@ -5,6 +5,7 @@ const {textureTileContains} = require('../../sdk/js/imagery/terra_texture_tiles'
 const DRAW_FLAG_COVERAGE = 1
 const coverage=d=>Boolean(d.flags&DRAW_FLAG_COVERAGE)||d.imagerySourceCoverage
 const {selectDepthPrograms} = require('./surface_programs')
+const {reverseProjectionMatrix} = require('../../sdk/js/camera/depth_encoding')
 const sameTile=(a,b)=>a===b||Boolean(a&&b&&a.level===b.level&&a.matrix===b.matrix&&
   a.row===b.row&&a.column===b.column)
 
@@ -13,8 +14,6 @@ function drawSurface(renderer, force = true) {
   renderer.surfaceDrawn = false
   renderer.coverageImages.endFrame()
   if (renderer.checkContextLoss()) return renderer.drawStats
-  selectDepthPrograms(renderer, renderer.current.frame)
-  const {gl, uniforms, attributes, textures, presentation} = renderer
   const current = renderer.current
   // Retention acknowledges this exact submitted cut. A prepared successor may
   // already exist when the hold begins, and the display clock can run before
@@ -22,16 +21,21 @@ function drawSurface(renderer, force = true) {
   const surface = renderer.heldCandidate ? renderer.heldCandidate.surface :
     renderer.preparedSurfaceSource===current?renderer.preparedSurface:renderer.displaySurface
   const viewFrame = current.frame
-  const relative = rowMajorToWebGlMatrix(
-    relativeProjectionView(viewFrame.projectionView,
-      viewFrame.cameraPosition))
+  const target = renderer.displayTarget
+  const reversed = Boolean(surface && target && target.reversed && target.valid())
+  selectDepthPrograms(renderer, viewFrame, reversed)
+  const {gl, textures, presentation} = renderer
+  let {uniforms, attributes} = renderer
+  const relativeDouble = relativeProjectionView(viewFrame.projectionView, viewFrame.cameraPosition)
+  const canonical = rowMajorToWebGlMatrix(relativeDouble)
+  let relative = reversed ? reverseProjectionMatrix(relativeDouble) : canonical
   const stencil = typeof gl.stencilFunc === 'function'
   if (!surface) {
     renderer.surfaceCommands.clear()
     renderer.surfaceDrawn = true
     if (stencil) { gl.stencilMask(255); gl.clearStencil(0) }
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0))
-    renderer.renderAtmosphere(relative, viewFrame.cameraPosition)
+    renderer.renderAtmosphere(canonical, viewFrame.cameraPosition)
     renderer.submitDraws(null)
     if (renderer.options.onTerrainSelectionSubmitted && !renderer.checkContextLoss() &&
         (!renderer.debugOptions.webglErrors || gl.getError() === gl.NO_ERROR))
@@ -163,11 +167,23 @@ function drawSurface(renderer, force = true) {
   const commandsStarted = monotonicNow()
   if (redraw) {
     renderer.surfaceDrawn = true
-    const target = observer && observer.target
     const retained = target && target.begin()
+    if (reversed && !retained) {
+      if (renderer.checkContextLoss()) {
+        renderer.surfaceCommands.clear()
+        renderer.drawStats = {submitted: 0, queued: renderer.queuedGeometryCount}
+        return renderer.drawStats
+      }
+      // A synchronous host resize may invalidate the funded target while the
+      // plan is built. Re-select the complete default-target encoding before
+      // issuing commands; reversed depth must never reach default D24 storage.
+      selectDepthPrograms(renderer, viewFrame, false)
+      uniforms = renderer.uniforms; attributes = renderer.attributes
+      relative = canonical; plan.relative = relative
+    }
     if (stencil) { gl.stencilMask(255); gl.clearStencil(0) }
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0))
-    renderer.renderAtmosphere(relative, viewFrame.cameraPosition)
+    renderer.renderAtmosphere(canonical, viewFrame.cameraPosition)
     // CBDAM exterior triangles are clockwise in both coordinate transforms.
     // UV partitions preserve that order. Cull before fragment shading, as the
     // desktop renderer does; atmosphere and overlays keep separate GL state.

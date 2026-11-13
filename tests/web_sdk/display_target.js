@@ -11,6 +11,7 @@ window.verifyDisplayTarget = async function (sdk) {
   let target, observer, batch, batches = 0, terrainDraws = 0
   const r = {gl, canvas, program, resourceLedger: ledger, cameraVersion: 1, plannedCameraVersion: 1,
     surfaceCommands: {clear() {}}, measurements: new Map(), options: {},
+    depthState: {mode:'perspective',factor:0},
     requestRender() {}, requestResources() {}, onDiagnostic(kind, data) {throw Error(kind + ': ' + data.message)},
     stageResources(label, cost, build, publish, cancel) {
       check(!batch, 'Allocation bypassed the one-submission lane')
@@ -51,8 +52,16 @@ window.verifyDisplayTarget = async function (sdk) {
       hull: [[0,0],[1,0],[1,1],[0,1]], faces: new Uint16Array([0,1,2]), blocks: [{faces: [0],
         minimum: [-.5,-.5,i ? .2 : -.2], maximum: [.5,.5,i ? .2 : -.2]}]}}]))
     const surface = {current: r.current}, submitted = draws.map(draw => [draw, false])
-    target = new DisplayTarget(r); check(target.supported && target.samples > 0, 'Missing requested MSAA target capability')
-    observer = new sdk.testVisibility.TerrainVisibility(r); observer.target = target
+    // This contract retains the optional D24 cache's demand/pressure behavior.
+    // The renderer's funded floating target is exercised by default-path cases.
+    const getExtension=gl.getExtension
+    try {
+      gl.getExtension=function(name){return name==='EXT_clip_control'?null:getExtension.call(this,name)}
+      target = new DisplayTarget(r)
+    }finally{gl.getExtension=getExtension}
+    check(target.supported && target.samples > 0, 'Missing requested MSAA target capability')
+    r.displayTarget = target
+    observer = new sdk.testVisibility.TerrainVisibility(r)
     const charged = 64 * 64 * 4 * (2 * target.samples + 1)
     ledger.setLimit(charged + 32)
     const cached = ledger.reserve('imagery-cache', 64)
@@ -227,7 +236,10 @@ window.verifyDisplayTarget = async function (sdk) {
     check(!ledger.reserve('imagery-input', 128), 'Teardown fixture lost busy ownership')
     const teardownReclaim = ledger.reclamation.pending
     await Promise.resolve(); await Promise.resolve()
+    const teardownBytes=ledger.bytes
     observer.destroy(); observer = null
+    check(ledger.bytes === teardownBytes, 'Observation teardown refunded renderer-owned samples')
+    target.destroy()
     await teardownReclaim
     check(ledger.bytes === 0, 'Explicit teardown retained attachment ownership')
     check(ledger.reclamation.owners.size === 0, 'Teardown retained its reclamation provider')
@@ -238,8 +250,86 @@ window.verifyDisplayTarget = async function (sdk) {
       demandDriven: true, proofPreserved: true, cancelledAllocationReleased: true}
   } finally {
     if (batch) batch.cancel(gl.isContextLost())
-    if (observer) observer.destroy(gl.isContextLost()); else if (target) target.destroy(gl.isContextLost())
+    if (observer) observer.destroy(gl.isContextLost())
+    if (target) target.destroy(gl.isContextLost())
     shaders.forEach(shader => gl.deleteShader(shader)); gl.deleteProgram(program)
     gl.getExtension('WEBGL_lose_context').loseContext(); canvas.remove()
+  }
+}
+
+window.verifyRequiredDisplayTarget = async function(sdk) {
+  const canvas=document.createElement('canvas');canvas.width=canvas.height=64
+  const gl=canvas.getContext('webgl2',{alpha:false,antialias:true,depth:true,stencil:true,preserveDrawingBuffer:true})
+  const check=(ok,message)=>{if(!ok)throw Error(message)}
+  check(gl,'Floating display fixture requires WebGL2')
+  const ledger=new sdk.testLedger.ResourceLedger(1024*1024),{GlSubmission}=sdk.testGlAllocation
+  let target,batch,wakes=0,lost=false
+  const r={gl,canvas,program:null,current:{},resourceLedger:ledger,cameraVersion:1,
+    depthState:{mode:'reverse-float',factor:0},surfaceCommands:{clear(){}},
+    requestRender(){++wakes},requestResources(){},onDiagnostic(kind,detail){throw Error(kind+': '+detail.message)},
+    stageResources(label,cost,build,publish,cancel){
+      check(!batch,'Floating target bypassed shared upload submission')
+      batch=new GlSubmission(gl);return batch.stage(label,build,publish,cancel,cost)
+    }}
+  const complete=async()=>{
+    if(!batch)batch=new GlSubmission(gl)
+    target.submit(batch);check(batch.defer(true),'Missing floating-target GPU receipt')
+    const end=performance.now()+5000
+    while(!batch.poll()){check(performance.now()<end,'Floating-target receipt timed out');await new Promise(resolve=>setTimeout(resolve,0))}
+    batch.commit();batch=null
+  }
+  try {
+    target=new sdk.testDisplayTarget.DisplayTarget(r)
+    if(!target.reversed)return {capabilityUnavailable:'floating-zero-to-one-target'}
+    const bytes=(width,height)=>width*height*(12*Math.max(1,target.samples)+4)
+    target.prepare(false)
+    check(batch&&!target.valid()&&ledger.bytes===bytes(64,64),'Mandatory target was unpriced or published before its receipt')
+    await complete()
+    check(target.valid()&&wakes>0,'Funded floating target did not wake presentation')
+    const first=target.current
+    check(first.depthFormat===gl.DEPTH32F_STENCIL8&&first.lease.bytes===bytes(64,64),'Floating depth/stencil byte accounting differs')
+    target.prepare(false);check(target.current===first&&!batch,'Required depth was retired without an observer')
+    target.clipControl.clipControlEXT(target.clipControl.LOWER_LEFT_EXT,target.clipControl.ZERO_TO_ONE_EXT)
+    target.begin();gl.viewport(0,0,64,64);gl.clearColor(1,0,0,1);gl.clearDepth(0);gl.depthFunc(gl.GEQUAL)
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);target.present({current:r.current});await complete()
+    const pixel=new Uint8Array(4);gl.readPixels(32,32,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
+    check(pixel[0]===255&&pixel[1]===0&&pixel[2]===0,'Floating color resolve changed presentation')
+    check(target.reusable({current:r.current}),'Matching floating samples lost encoding identity')
+    r.depthState={mode:'perspective',factor:0}
+    check(!target.reusable({current:r.current}),'Samples with another depth encoding were reused')
+    r.depthState={mode:'reverse-float',factor:0}
+    target.begin();canvas.width=96;target.prepare(false)
+    check(!first.released&&ledger.bytes===bytes(64,64)+bytes(96,64),'Resize refunded busy floating storage before its receipt')
+    await complete()
+    check(first.released&&target.valid()&&ledger.bytes===bytes(96,64),'Floating resize failed to retire actual storage')
+    const resident=target.current
+    ledger.setLimit(ledger.bytes+64)
+    const producer=ledger.reserve('imagery-input',128)
+    check(producer&&resident.released&&!target.current&&ledger.bytes===128,'Idle floating target blocked a required producer')
+    target.prepare(false);check(!batch,'Mandatory target displaced a funded producer')
+    producer.release();target.prepare(false);await complete()
+    // Cancellation revokes publication, not the charge for queued GL objects.
+    ledger.setLimit(1024*1024);canvas.width=112;target.prepare(false)
+    const pendingBytes=bytes(112,64)
+    check(batch&&!target.current&&ledger.bytes===pendingBytes,'Floating allocation did not retain pending ownership')
+    ledger.setLimit(pendingBytes+64)
+    check(!ledger.reserve('imagery-input',128),'Pending floating storage was refunded synchronously')
+    const reclaim=ledger.reclamation.pending;check(reclaim,'Missing pending floating reclamation')
+    await Promise.resolve();await Promise.resolve();target.prepare(false)
+    check(ledger.bytes===pendingBytes,'Mandatory re-prepare refunded cancelled physical storage')
+    await complete();await reclaim
+    check(!target.current&&ledger.bytes===0,'Cancelled floating allocation published or retained credit')
+    ledger.setLimit(1024*1024);target.prepare(false);await complete()
+    check(target.valid(),'Floating target did not recover after cancellation')
+    gl.getExtension('WEBGL_lose_context').loseContext();lost=true;target.destroy(true)
+    check(ledger.bytes===0&&ledger.reclamation.owners.size===0,'Lost floating target retained ownership')
+    return {requiredWithoutObserver:true,formatPriced:true,colorPreserved:true,encodingIdentity:true,
+      resizeReceipts:true,producerAdmission:true,pendingCancellation:true,contextLossReleased:true}
+  } finally {
+    if(batch)batch.cancel(lost||gl.isContextLost())
+    if(target)target.destroy(lost||gl.isContextLost())
+    check(ledger.bytes===0,'Floating fixture retained SDK credit')
+    if(!gl.isContextLost())gl.getExtension('WEBGL_lose_context').loseContext()
+    canvas.remove()
   }
 }

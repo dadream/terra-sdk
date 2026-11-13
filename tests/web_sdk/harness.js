@@ -1370,18 +1370,27 @@
     check('preview_bounds_pixels',previewBounds.samePixels&&previewBounds.sharedUv&&previewBounds.reclaimedFallback,
       JSON.stringify(previewBounds))
     const visibility = await window.verifyTerrainVisibility(sdk)
-    check('terrain_visibility_conservative', visibility.invalidated && visibility.maximumQueries <= 8, JSON.stringify(visibility))
+    check('terrain_visibility_conservative', visibility.invalidated && visibility.encodingRevoked &&
+      visibility.maximumQueries <= 8, JSON.stringify(visibility))
     const footprint = await window.verifyVisibilityFootprint(sdk)
     check('terrain_visibility_footprint', footprint.proved > 0 && footprint.visible > 0, JSON.stringify(footprint))
     const displayTarget = await window.verifyDisplayTarget(sdk)
     check('retained_display_samples', displayTarget.independentQueries && displayTarget.receiptRetirement, JSON.stringify(displayTarget))
+    const requiredDisplayTarget = await window.verifyRequiredDisplayTarget(sdk)
+    check('funded_float_depth_target', requiredDisplayTarget.capabilityUnavailable ||
+      requiredDisplayTarget.requiredWithoutObserver && requiredDisplayTarget.formatPriced &&
+      requiredDisplayTarget.resizeReceipts && requiredDisplayTarget.pendingCancellation &&
+      requiredDisplayTarget.contextLossReleased, JSON.stringify(requiredDisplayTarget))
     const encoded = await window.verifyEncodedResidency(sdk)
     check('encoded_imagery_scheduled_recovery', encoded.recovered, JSON.stringify(encoded))
     const publication = await window.verifySurfacePublication(sdk)
     check('surface_publication_pixels', publication.length === 2, JSON.stringify(publication))
     const surfaceUniforms = await window.verifySurfaceUniforms(sdk)
-    check('surface_uniform_submission', surfaceUniforms.length === 2 &&
-      surfaceUniforms.every(row => row.cases.length === 18 && row.batchCases.length === 2 && row.contextReleased), JSON.stringify(surfaceUniforms))
+    check('surface_uniform_submission', surfaceUniforms.length === 3 &&
+      surfaceUniforms.filter(row => !row.reversed).length === 2 &&
+      surfaceUniforms.every(row => row.contextReleased && (row.capabilityUnavailable
+        ? row.reversed && row.activeChecks === 0
+        : row.cases.length === 18 && row.batchCases.length === 2)), JSON.stringify(surfaceUniforms))
     viewer = await sdk.viewer.TerraViewer.create({
       mode: 'globe',
       canvas,
@@ -1470,7 +1479,15 @@
     await verifyNearCameraPixels(wasm.module)
     await verifyNearCameraPixels(wasm.module, 'webgl')
     const depthPixels = await window.verifyDepthEncoding(sdk)
-    check('near_ground_depth_encoding', depthPixels.length === 2, JSON.stringify(depthPixels))
+    check('near_ground_depth_encoding', depthPixels.length === 3 &&
+      depthPixels.filter(row => !row.reversed).length === 2 && depthPixels.every(row => row.contextReleased &&
+        (row.capabilityUnavailable ? row.reversed : row.nearClip && row.largeTriangle && row.overlays &&
+          (!row.reversed || row.farClip && row.queryRows.length === 16 && row.wrongCompareDetected &&
+            row.wrongProjectionDetected && row.unknownIntersections))), JSON.stringify(depthPixels))
+    const depthRecovery=await window.verifyDepthTargetRecovery(sdk)
+    check('depth_target_pressure_recovery', depthRecovery.contextReleased && (depthRecovery.capabilityUnavailable ||
+      depthRecovery.physicalPressure && depthRecovery.sameCamera && depthRecovery.sameMesh &&
+      depthRecovery.fallback && depthRecovery.recovered), JSON.stringify(depthRecovery))
     await verifyGpuFrameAdmission()
     await verifyLocalPreparation()
     await verifyIndependentImageryRoots('webgl2')
@@ -2097,8 +2114,18 @@
     })
     check('eye_walk_image', walkingImage.nonBackgroundPixels > 10000 && walkingImage.sampledColorCount >= 3,
       JSON.stringify(walkingImage))
-    check('eye_walk_depth', runtime.renderer.stats().depth.mode === 'logarithmic' &&
-      runtime.renderer.stats().depth.limitedReason === null, JSON.stringify(runtime.renderer.stats().depth))
+    const walkingDepth=runtime.renderer.stats().depth,walkingTarget=runtime.renderer.displayTarget
+    const floatingWalk=walkingTarget&&walkingTarget.reversed
+    check('eye_walk_depth', walkingDepth.limitedReason===null &&
+      walkingDepth.nearMeters>0 && Number.isFinite(walkingDepth.farMeters) &&
+      walkingDepth.farMeters>walkingDepth.nearMeters*32768 && (floatingWalk
+        ? walkingDepth.mode==='reverse-float' && walkingDepth.factor===0 && walkingTarget.valid() &&
+          walkingTarget.current.depthMode===walkingDepth.mode &&
+          walkingTarget.depthFormat===runtime.renderer.gl.DEPTH32F_STENCIL8 &&
+          runtime.renderer.gl.getParameter(walkingTarget.clipControl.CLIP_DEPTH_MODE_EXT)===
+            walkingTarget.clipControl.ZERO_TO_ONE_EXT
+        : walkingDepth.mode==='logarithmic' && walkingDepth.factor>0),
+      JSON.stringify({depth:walkingDepth,target:walkingTarget&&walkingTarget.stats()}))
     check('eye_walk_snapshot_complete', navigationTerrain.stats().missingKeys.length === 0,
       JSON.stringify(navigationTerrain.stats()))
     const report = publicReport(wasm, true)
