@@ -3119,7 +3119,17 @@ async function main() {
     })
   publishFrame(capacityRenderer, frame(), [qualityDraw], qualityPositions,
     qualityUv, indices)
-  capacityRenderer.render()
+  const advanceCapacityResources = capacityRenderer.advanceResources
+  try {
+    capacityRenderer.advanceResources = () =>
+      advanceCapacityResources.call(capacityRenderer, 0)
+    assert.strictEqual(capacityRenderer.render().submitted, 0)
+    assert.strictEqual(capacityRenderer.stats().quality.ready, false)
+  } finally { capacityRenderer.advanceResources = advanceCapacityResources }
+  await waitUntil('Initial capacity display did not submit its observed quality', () => {
+    const displayed = capacityRenderer.render()
+    return displayed && displayed.submitted > 0
+  })
   const capacityStats = capacityRenderer.stats()
   assert.strictEqual(capacityStats.textures.capacity, 16)
   assert.strictEqual(capacityStats.textures.targetCapacity, 10)
@@ -3130,8 +3140,11 @@ async function main() {
   assert.strictEqual(capacityStats.quality.limitedByTextureBudget, false)
   assert.strictEqual(capacityStats.quality.limitedByLevel, true)
   await loadAllImages(capacityCanvas)
-  capacityRenderer.render()
-  capacityRenderer.advanceResources()
+  await waitUntil('Loaded source-limited display did not become quiescent', () => {
+    capacityRenderer.render()
+    capacityRenderer.advanceResources()
+    return capacityRenderer.stats().quality.quiescent
+  })
   const loadedCapacityStats = capacityRenderer.stats()
   assert.strictEqual(loadedCapacityStats.textures.targetMissing, 0)
   assert(loadedCapacityStats.textures.entries <=
@@ -3173,14 +3186,35 @@ async function main() {
     })
   const presentationDraw = Object.assign({}, qualityDraw, { indexCount: 4 })
   const presentationIndices = new Uint16Array([0,2,1,3])
-  publishFrame(presentationRenderer, frame(), [presentationDraw], qualityPositions,
-    qualityUv, presentationIndices)
-  const loadingPresentation = presentationRenderer.render()
-  assert(loadingPresentation.submitted > 0)
-  assert(presentationRenderer.stats().quality.coverageSubmitted>0,
-    'An unprepared world footprint was reported as a completed target display')
-  assert(presentationRenderer.stats().quality.missingCount > 0)
-  assert.strictEqual(presentationRenderer.stats().quality.ready, false)
+  const advancePresentationWorld = presentationRenderer.worldDisplay.advance
+  const advancePresentationResources = presentationRenderer.advanceResources
+  // Hold the dependency this fixture is testing, rather than assuming that
+  // one wall-clock resource slice finishes geometry but not the world cut.
+  presentationRenderer.worldDisplay.advance = () => {}
+  try {
+    publishFrame(presentationRenderer, frame(), [presentationDraw], qualityPositions,
+      qualityUv, presentationIndices)
+    presentationRenderer.advanceResources = () =>
+      advancePresentationResources.call(presentationRenderer, 0)
+    const beforeUpload = presentationRenderer.render()
+    assert.strictEqual(beforeUpload.submitted, 0,
+      'An expired resource budget uploaded the initial presentation geometry')
+    assert.strictEqual(presentationRenderer.stats().quality.ready, false)
+    presentationRenderer.advanceResources = advancePresentationResources
+    let loadingPresentation
+    await waitUntil('Initial presentation geometry did not reach the GPU', () => {
+      loadingPresentation = presentationRenderer.render()
+      return loadingPresentation && loadingPresentation.submitted > 0
+    })
+    assert(loadingPresentation.submitted > 0)
+    assert(presentationRenderer.stats().quality.coverageSubmitted>0,
+      'An unprepared world footprint was reported as a completed target display')
+    assert(presentationRenderer.stats().quality.missingCount > 0)
+    assert.strictEqual(presentationRenderer.stats().quality.ready, false)
+  } finally {
+    presentationRenderer.advanceResources = advancePresentationResources
+    presentationRenderer.worldDisplay.advance = advancePresentationWorld
+  }
   await loadAllImages(presentationCanvas)
   await waitUntil('Presentation partitions did not reach the GPU', () => {
     presentationRenderer.render()

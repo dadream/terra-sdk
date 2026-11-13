@@ -1381,7 +1381,7 @@
     check('surface_publication_pixels', publication.length === 2, JSON.stringify(publication))
     const surfaceUniforms = await window.verifySurfaceUniforms(sdk)
     check('surface_uniform_submission', surfaceUniforms.length === 2 &&
-      surfaceUniforms.every(row => row.cases.length === 18 && row.contextReleased), JSON.stringify(surfaceUniforms))
+      surfaceUniforms.every(row => row.cases.length === 18 && row.batchCases.length === 2 && row.contextReleased), JSON.stringify(surfaceUniforms))
     viewer = await sdk.viewer.TerraViewer.create({
       mode: 'globe',
       canvas,

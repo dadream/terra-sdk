@@ -4023,3 +4023,137 @@ imagery, physical every-event50ms response and portable coordinator extraction
 remain open. The next implementation work must preserve these failures while
 testing a concrete SDK improvement with independent per-draw state equivalence
 and actual interaction measurements; no depth diagnostic above is a repair.
+
+### Complete per-draw uniform verification, 2026-11-13
+
+`tests/web_sdk/surface_uniforms.js` now checks every per-draw uniform component
+against independent fixture values before issuing each real GPU draw. The
+expected command comes from known draw order, rather than selecting a fixture
+using the actual GPU origin. A stale origin therefore cannot select another
+command's expected values. The reference rendering restores the former values
+directly before every draw, independently of the production setters.
+
+The retained verification covers origin, height origin, cell transform, current
+and previous image transforms, blend weight, cell clipping and diagnostic state.
+The original36 texture/height/debug/fade controls remain. Four additional controls
+exercise repeated values, changes and returns, unrelated writes between redraws,
+and consecutive negative/positive zero sampler offsets. WebGL2 and WebGL1 each
+exercise ordinary and logarithmic depth programs. These40 controls compare3120
+scalar components and exact RGBA images; both contexts and all SDK owners close.
+Frame-global projection and logarithmic encoding retain their separate tests.
+
+A test-only copy of the delivered SDK deliberately applies `Math.abs` to one
+previous-image offset component. The new oracle rejects it as
+`Stale active oldUvOffset at command 0`, even though a zero-sign change need not
+change the fixture image. The unmodified delivered SDK passes all40 controls.
+This is verification strengthening, not a claim that a production uniform bug
+was repaired. See `verification-results.json` under
+`globe_uniform_submission_20261113/`.
+
+A submission-local scalar cache was evaluated against these controls and the
+original navigation criteria. Its program/frame lifetime was bounded, and the
+Worker, Native Wasm, dataset, scene, precision, capacities and deadlines stayed
+unchanged. The predeclared matrix has four strict frozen-input runs, twelve
+trusted-input comparisons and four ordinary oblique/zoom route runs. Baseline
+repetitions bracket the candidate: two before, three candidate, one after for
+each backend. Means of the three per-run P95 values are:
+
+| Observation | Worker, baseline → candidate | Direct, baseline → candidate |
+| --- | ---: | ---: |
+| Draw command CPU P95 | 2.133 → 1.767ms | 2.000 → 1.633ms |
+| Input-to-submit P95 | 49.800 → 49.400ms | 48.167 → 51.567ms |
+| Preparation duration | 19404.800 → 19254.167ms | 21231.700 → 22799.367ms |
+| Settlement duration | 8366.600 → 7980.800ms | 8792.233 → 8174.233ms |
+
+These small sequential samples show lower command-issue cost but do not meet
+the declared requirement for lower input-to-submit P95 in both backends. They
+are neither pooled percentiles nor physical presentation measurements. All16
+ordinary/trusted runs meet their original functional criteria and return zero
+managed bytes. Two of the four strict runs fail: Worker1 and Direct2 each change
+one pixel at(350,443), from[102,128,125] to[111,134,120]. Each has three differing
+channels, maximum9, identical endpoint views,1333 terrain targets and1378 terrain
+submissions. Native input drift is zero. This receipt does not capture complete
+GPU input equality or establish whether the prototype or an existing GPU issue
+caused the difference. Preserve the strict failure without a retry or waiver.
+
+The original matrix controller exits143 after16 collected runtimes have closed.
+Host process/container inspection confirms it and its children have stopped.
+The collected baseline-tail group receives its missing read-only check, and only
+the two unstarted route groups are then collected. No completed collection is
+repeated. All20 planned runtimes and their closure receipts are retained, along
+with the controller interruption; no cause for that termination is established.
+See `product-controller-interruption.json`, `product-matrix.json`,
+`performance-comparison.json` and `endpoint-pixel-difference.json`.
+
+The cache is rejected, archived in `prototype-source/` and `prototype.patch`,
+and the production draw source is restored byte-for-byte. Public SDK/Worker,
+private replay SDK and production Wasm again match delivered `0b1e7fd`. Only the
+independent verification and its required harness invocation remain. Deployment
+is not applicable to these verification-only changes; the18766 manual runtime
+is preserved. `retired-prototype.json` and `restored-runtime-source.json` distinguish
+the measured prototype from the current source.
+
+The first full baseline gate passes16 CTests and40 Native SDK tests with zero
+compiler warnings, then fails the existing initial-presentation fixture at
+`loadingPresentation.submitted > 0`. That fixture assumes one real4ms resource
+slice completes geometry upload. A deterministic expired-deadline probe on both
+host and the canonical Node container demonstrates a valid zero-submission state,
+followed by nonempty coverage with missing images and `ready:false` once resource
+work advances. The original run's exact pause is not measured.
+
+The functional fixture now explicitly holds world-cut preparation, verifies
+that an expired resource budget does not upload initial geometry, and advances
+the resource clock within its original20-turn wait. All original nonempty draw,
+coverage, missing-image and not-ready assertions remain. Held methods restore in
+`finally`, and the complete renderer test passes in the same container. This
+repairs clock control in verification; production scheduling is unchanged.
+`initial-presentation-fixture-repair.json` retains the first failed gate and
+the controlled host/container proofs. The subsequent consolidated gate uses
+separate `gate-v2/` outputs and freezes all tests as well as SDK/build sources.
+
+That second gate completes the full baseline, then the release gate finds the
+same wall-clock assumption in the existing capacity fixture:
+`limitedByTextureBudget` is still unobserved before the initial GPU submission,
+rather than the expected `false`. Independent host and canonical-container
+probes explicitly exhaust the first resource budget, observe no submitted draw,
+then advance resources and observe `limitedByTextureBudget:false` and the
+expected source-level limit. They release all SDK owners. The fixture now checks
+the zero-submission state, waits for actual initial display, and waits for
+post-load quiescence within the unchanged20-turn helper limit. Every original
+capacity, coverage, source-limit, not-ready and not-target-met assertion remains.
+The complete renderer test passes in the same container. Production quality
+flags and scheduling do not change. See `capacity-observation-fixture-repair.json`
+and both `initial-capacity-*-proof.json` files; the failed gate remains in
+`gate-v2/`. The final consolidated run has separate `gate-v3/` outputs and847
+frozen SDK, adapter, build and test inputs.
+
+A separate bounded capability probe confirms the same Intel ANGLE/Vulkan backend
+accepts and restores the zero-to-one depth mode from
+[EXT_clip_control](https://registry.khronos.org/webgl/extensions/EXT_clip_control/).
+An actual RGBA8 plus DEPTH32F_STENCIL8 framebuffer is complete with4 samples,
+32 depth bits and8 stencil bits, with no GL error. Its framebuffer, two
+renderbuffers and context are released. This establishes prerequisites for a
+future precision-preserving depth experiment; it renders no terrain and proves
+neither a rendering fix nor performance. See `depth-capabilities/report.json`.
+Animation and input already share `runtime.frameClock` in the portable viewer;
+do not infer a duplicate display clock from the latency samples. Stable depth,
+the actual display/preparation critical path, continuous imagery and physical
+every-event50ms acceptance remain open.
+
+Final verification completes in `gate-v3/`: the full baseline and SDK release
+gates pass, including16 CTests,40 Native SDK tests and404 Web checks with9
+captures. All40 uniform controls and3120 scalar comparisons pass in that full
+Web gate; both contexts release. The847 frozen SDK/build/test inputs remain
+unchanged, the production Wasm retains its511892-byte C8 identity, and all final
+gate logs contain zero `warning:` matches. The supervisor records exit0 and
+stopped children. Earlier gate failures and the rejected prototype's strict
+pixel/performance failures remain recorded separately.
+
+Control-plane cleanup verifies12 closed collection groups,47 recorded processes,
+and no remaining owned automation, browser profiles or containers. Six bounded
+HTTP asset reads match the unchanged18766 runtime and close every client/socket.
+Three passive service-cgroup socket observations over10.05s find no connection
+to49; these make no application requests and do not claim to observe all remote
+traffic. The manual service keeps PID3488097 and its original invocation. These
+test/documentation changes require no deployment. See
+`verification-milestone-receipt.json`; full SDK capability acceptance remains open.
