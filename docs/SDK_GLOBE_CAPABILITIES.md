@@ -3878,3 +3878,57 @@ applicable; the delivered18766 runtime remains unchanged. The SDK stability and
 performance objective stays active, including continuous varied-imagery
 correctness, physical every-event50ms response and portable coordination
 currently retained in the Wasm adapter.
+
+### Fixed-packet GPU repeatability, 2026-11-13
+
+Independent replay now exercises the current captured packet without Native,
+Worker, terrain/imagery acquisition or camera motion. The source-generated
+production logarithmic terrain shaders exactly match the captured shader bytes;
+the browser bundle/Worker/Wasm remain identical to delivered `0b1e7fd` after
+retiring the facing prototype. Every replay recreates1498 captured buffers and
+384 captured textures, including their actual mip levels, with4 MSAA samples and the original
+depth/stencil precision. Asset hashes and complete browser/context cleanup are
+verified separately from pixel acceptance.
+
+The unmodified30355-call replay produces3 distinct RGBA images in32 frames;
+29 frames match the captured reference. Other frames differ at single pixels
+such as(484,472) and(50,395), with channel deltas up to9. This independently
+reproduces fixed-input rendering instability; it does not prove that these
+different coordinates share the original endpoint failure's root cause.
+
+Static comparison finds equal effective uniform values at all1379 draws in the
+uniform-elided control, which removes11333 redundant calls but also varies. Additional predeclared
+shader and target/export probes retain every failed result:
+
+| Diagnostic | Frames | Unique RGBA images | Frames matching original capture |
+| --- | ---: | ---: | ---: |
+| Original packet | 32 | 3 | 29 |
+| Repeated uniform writes elided | 32 | 5 | 18 |
+| Highp terrain samplers | 32 | 2 | 31 |
+| Affine-numerator gradient calculation | 32 | 5 | 0 |
+| Affine gradient plus highp samplers | 32 | 7 | 0 |
+| Smooth lookup for geometrically clipped cells | 64 | 3 | 0 |
+| Raw readback without export during rendering | 64 | 3 | 61 |
+| Owned RGBA8/depth24/stencil8 MSAA4 target | 64 | 4 | 59 |
+
+All probes collect and close correctly; none passes repeatability. Modified
+shaders can intentionally differ from the original image, so original-image
+fidelity and within-variant repeatability are distinct checks. No diagnostic
+shader, uniform elision, larger framebuffer or backend/driver change is accepted
+as a production fix. Neither in-loop Canvas export nor rendering to the default
+framebuffer is required for this reproduction. A driver cause is not established.
+
+Conservative Float32 CPU projection with a two-pixel margin narrows each of
+four observed coordinates to4–6 candidate draws. The candidates use no fragment
+cell clipping and settled texture bindings. This is a search bound, not a proven
+minimal GPU reproduction or a unique visible triangle. The next step is to
+retain the necessary candidates and distinguish primitive/depth winners from
+UV/gradient sampling before changing the SDK. Preserve MSAA, filtering, depth,
+precision and the original full-scene failures throughout that reduction.
+
+The complete packet, integrity receipts, production shader identities, raw
+RGBA comparisons, source/target probe plans and conservative triangle candidates
+remain under `globe_display_reads_20261113/`. See `uniform-replay-results.json`,
+`shader-replay-results.json`, `target-replay-results.json` and
+`capture-pixel-candidates.json`. These isolated diagnostics are neither product
+timings nor acceptance of continuous imagery or the overall SDK objective.
