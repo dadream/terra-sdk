@@ -4906,3 +4906,63 @@ service remains the same active instance, PID4119101 and invocation
 `38ba94a199c2419681c3f50a9df76a91`. There is no49 deployment or live upstream test.
 This checkpoint is documentation and local diagnostic evidence only: build and
 deployment gates are not applicable, and the delivered SDK remains unchanged.
+
+## 2026-11-14: cache recency candidate retired after public response comparison
+
+Evidence root: `viewer_verify_output/globe_cache_recency_20261114/`.
+The preceding read-only `cache-access-v1/` diagnostic observes4,953,149 Worker
+and4,167,193 Direct cache accesses. Among their resident hits,1,228,422 and997,576
+are consecutive scalar-key hits in the same cache revision:26.14% and25.76% of
+hits. All134 bounded checks confirm that the predicted entry is already last in
+the Map before the original `get`. Those counts motivate an experiment; they
+are not a measurement of saved CPU or product response.
+
+The candidate still reads the current entry and touches its shared lease on
+every hit. It skips only an already-current local LRU delete/set pair, retains
+one scalar key per cache, and invalidates that hint on ownership changes and
+before insertion/deletion callbacks. Eight focused cache/resource/common checks
+and added local/shared recency, mixed-key identity and reentrant-disposal cases
+pass. No capacity, precision, clock, rendering or flight policy changes.
+
+All24 fresh original runtime checks pass: eight ordinary oblique/zoom runs,
+four fixed-Native strict runs and12 public trusted-pointer runs. Every strict
+image is exactly canonical `b44bce64...5505ad9`, with funded reverse-float depth
+at all48 ready samples. The24 trusted-run endpoint memberships agree literally
+and contain no occluded meshes. `strict-input-audit-v2.json` verifies that the
+changed cache module is byte-identical in ordinary and fixed-Native bundles.
+The first audit's whole-bundle equality assumption is retained as failed: the
+fixed-input fixture deliberately adds a private ABI export and replay Wasm.
+It is not the public timing runner.
+
+The12 timing runs use the unmodified canonical collector/browser with no extra
+observer, profiler or readback. An old2+1 bracket surrounds three candidate runs
+per backend. Means of the three per-run P95 values are:
+
+| Metric, ms | Worker baseline → candidate | Direct baseline → candidate |
+| --- | ---: | ---: |
+| Input to SDK submission |45.400 →45.733|44.333 →44.500|
+| Render CPU |15.067 →15.900|15.367 →16.000|
+| Draw-plan CPU |10.933 →10.700|10.900 →11.233|
+
+Run ranges overlap widely; this is not an isolated causal regression estimate.
+There is nevertheless no coherent interactive benefit supporting adoption.
+Some background work, convergence and peak-memory observations improve, while
+other stages worsen. The intermediate progressive workloads can differ, so
+those observations do not establish a separate memory or per-draw speedup.
+All stage observations and original verdicts remain in
+`product-performance-analysis-v1.json` and `product-result-v1.json`.
+
+`retirement-result-v1.json` rejects the candidate and records exact restoration
+of both modified SDK/test files to their SHA-checked baseline copies. Its full
+patch, source, tests and24 runtime artifacts remain archived. No retired code
+is committed or deployed, and no full build/release gate is run for it. Current
+deployable source and the18766 runtime remain `bf81f0f`; documentation is the
+only repository change, with build/deployment not applicable to that record.
+
+Independent control-plane checks confirm141 prior spatial/cache-observer
+processes and41 candidate-test processes stopped, with no owned profiles,
+automation or containers remaining. The same manual service instance remains
+active, PID4119101, without application polling,49 deployment or preflight.
+The next investigation measures actual `ResourceLedger.canReserve`/`planRoom`
+query paths and their funding/protection constraints before choosing another
+SDK change. The overall three-area capability goal remains active.
