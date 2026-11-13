@@ -4515,16 +4515,33 @@ an isolated local-only Xvfb:109 in the existing test image, after an actual view
 probe. Its server process, container and socket are verified removed on exit;
 the host display configuration is unchanged.
 
-Local delivery must match the tested runtime source. `deployment-service.json`
+Local delivery uses runtime commit `8b360d9`. `deployment-service.json`
 records the actual new service PID/invocation after the authorized local restart;
 `deployment-assets-final.json` and `deployment-http-assets-final.json` compare six
 deployed assets against current source/Wasm with bounded closed HTTP clients.
-`local-delivery-browser-v1/report.json` and `ui.png` cover the actual globe page,
+`local-delivery-browser-v2/report.json` and `ui.png` cover the actual globe page,
 funded floating depth, zoom and public flight pause/resume/arrival. This live-data
 smoke is separate from controlled timing and continuous imagery acceptance.
 `deployment-result.json` records the delivered commit and overall result.
-Final process/profile/container cleanup and passive upstream-idle observations
-must pass while the user-requested manual service remains running.
+Final process/profile/container cleanup passes in
+`cleanup-final-delivery-control-plane.json`, including91 known host processes
+stopped. `upstream-idle-final-control-plane.json` passes three passive service
+cgroup observations over10.06s with no owned49 connections. The user-requested
+manual service remains running; these checks make no application requests.
+
+The first actual-page check passes all eight functional assertions but fails
+its immediate zero-byte teardown assertion with6,060,552 managed bytes still
+owned. `local-delivery-browser-v1` preserves the failed report and independently
+verified browser/process closure. The second check retains the zero-byte target
+and allows at most10s for actual asynchronous ownership to drain after destroy;
+no SDK code or credit-release behavior changes. Its initial retired owners are
+terrain input, imagery GPU and imagery production; the first repeat observation
+at50.3ms sees zero bytes, and the producer is stopped. This does not identify the
+owners or exact release time of the first attempt's residual bytes. Both checks
+preserve camera arrival separately from final scene quality: `scene.ready` is
+false at capture, so this smoke does not accept full imagery/terrain convergence.
+The test browser also lacks Chinese glyphs in the captured UI; this artifact does
+not establish localized text rendering quality.
 
 Broader continuous imagery, remaining Native lifetimes and portable coordination
 remain part of the active goal. No result above accepts every-event physical
