@@ -3932,3 +3932,94 @@ remain under `globe_display_reads_20261113/`. See `uniform-replay-results.json`,
 `shader-replay-results.json`, `target-replay-results.json` and
 `capture-pixel-candidates.json`. These isolated diagnostics are neither product
 timings nor acceptance of continuous imagery or the overall SDK objective.
+
+### Visibility probes and whole-frame depth rejection, 2026-11-13
+
+Categorical draw colors further distinguish visibility from texture color at
+(484,472). The full1379-draw scene has63 frames with all four samples colored
+for draw1082 and one frame whose resolved color matches three1082 samples plus
+one1019 sample. A separate flat provoking-vertex probe also changes. These are
+modified diagnostic shaders, so they support a sample-visibility hypothesis;
+they do not establish the arithmetic of the unmodified shader or a driver cause.
+The sky plus four conservative candidate draws stays stable in64 frames and
+therefore is not a demonstrated reproducer. CPU triangle-plane estimates show
+positive reciprocal W and roughly400m separation between these two draws at
+the pixel, rather than a demonstrated one-unit depth tie. CPU estimates are not
+GPU coverage or depth measurements.
+
+A cooperative512-frame probe renders the whole1280x757 scene and reads a fixed
+16x16 region around that pixel. It retains the actual1498 buffers,384 textures,
+mips,1379 draws,4 MSAA samples and depth24/stencil8 precision. Exact region byte
+strings identify variants; readback is1024 bytes per frame and the archive is
+bounded to32768 RGBA bytes. No scissor or in-loop canvas export is added. The
+first blocking collector failed its DevTools status observation; that failure
+remains in `depth-roi-blocking-failure.json`. A new collector yields every eight
+frames with the same frame count, inputs and timeouts. All four cooperative
+collections close correctly. Original depth has7 changed region frames,
+`invariant gl_Position` has9, and reciprocal rasterizer W has none. These region
+results are not whole-frame acceptance.
+
+The reciprocal-W candidate uses `1.0/gl_FragCoord.w` inside the existing
+logarithmic depth formula, leaving vertex positions unchanged. GLSL ES3.00
+defines this built-in as highp and includes reciprocal W in its components
+([section7.2](https://registry.khronos.org/OpenGL/specs/es/3.0/GLSL_ES_Specification_3.00.pdf)).
+Two predeclared fresh hardware contexts then compare every full-frame RGBA byte:
+
+| Full-scene shader | Frames | Unique images | Frames equal to captured reference |
+| --- | ---: | ---: | ---: |
+| Original production source | 64 | 3 | 61 |
+| Reciprocal rasterizer W, context1 | 64 | 8 | 12 |
+| Reciprocal rasterizer W, context2 | 64 | 8 | 20 |
+
+Both candidate contexts fail repeatability and introduce differences beyond the
+initial region. The largest reference channel difference is31. The candidate is
+rejected; no SDK shader changes are accepted. Preserve the regional green
+result together with this full-frame counterexample, rather than using the
+regional result to certify a fix. Plans, complete reports, shader identities
+and difference coordinates are in `depth-full-plan.json`,
+`depth-full-results.json` and `depth-full-differences.json`.
+
+Additional64-frame depth controls retain the full scene and its original sample
+and buffer precision. They intentionally change occlusion semantics and cannot
+be adopted as precision-preserving fixes:
+
+| Diagnostic | Unique images | Pixels differing from original reference |
+| --- | ---: | ---: |
+| Original shaders, ALWAYS depth test | 1 | 44569 |
+| Explicit ordinary fragment depth | 9 | 137–139 |
+| Original shaders, LEQUAL but no draw depth writes | 3 | 44569–44570 |
+| No shader depth output, fixed-function perspective depth | 1 | 835 |
+
+In particular, variation survives disabling all draw depth writes, so mutable
+inter-draw depth storage is not a necessary condition for every observed failure.
+Finite stability in the ALWAYS and fixed-function controls does not establish
+a complete cause. A512-frame region control with no depth writes reproduces six
+changed frames at(294,732). Keeping only sky and actual terrain draw1375, with
+or without depth writes, stays stable in512 frames. This reduction retains all
+original non-draw commands and resources and is not a minimal reproducer. See
+`depth-isolation-results.json`, `depth-order-results.json` and
+`single-depth-results.json`.
+
+The installed ANGLE OpenGL diagnostic creates a WebGL2 context with the same
+sample/depth/stencil format, but selects llvmpipe software rendering. Its two
+frames are excluded from hardware and product acceptance; no driver or package
+was changed. `gl-capability-result.json` records that exclusion explicitly.
+
+The historical portable1175 fixture is also rechecked in two predeclared
+64-frame contexts. Its old terrain shaders produce three images, with55 frames
+equal to its old captured reference. Loading the exact current production
+terrain vertex/fragment source produces one stable image, differing from that
+old reference at one pixel in every frame. Both shader hashes match the current
+full packet. This is evidence about that separate fixed fixture; it neither
+establishes its new pixel as a ground-truth reference nor supplies a reproducer
+for the current full-scene instability. Do not substitute the historical small
+fixture for the current failing packet. See `minimal-current-results.json`.
+
+All evidence remains under `globe_display_reads_20261113/`. Runtime source,
+public bundles and Wasm remain at delivered `0b1e7fd`; this checkpoint changes
+documentation only, so component compilation and deployment are not applicable.
+The18766 manual service remains running. Whole-scene repeatability, continuous
+imagery, physical every-event50ms response and portable coordinator extraction
+remain open. The next implementation work must preserve these failures while
+testing a concrete SDK improvement with independent per-draw state equivalence
+and actual interaction measurements; no depth diagnostic above is a repair.
