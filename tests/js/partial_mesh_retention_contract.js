@@ -39,6 +39,18 @@ module.exports = async function verifyPartialMeshRetention() {
           textureDescriptor:{kind:'global-geodetic', level_zero_columns:2, level_zero_rows:1,
             matrix_level_offset:0, tile_size:16, maximum_level:4}, urlForTile:() => null
         })
+        // Explicitly delay one independent GPU group. A different work/display
+        // cadence may otherwise finish every group before this fixture can
+        // observe a mixed cut. Keep the queued model and its paid owners live;
+        // release the delay only after an actual partial submission.
+        const delayedResources = new Set(), upload = renderer.processUploads
+        renderer.processUploads = function(deadline) {
+          const parked = this.uploadQueue.filter(item =>
+            item.kind === 'mesh' && delayedResources.has(item.resourceId))
+          this.uploadQueue = this.uploadQueue.filter(item => !parked.includes(item))
+          try { return upload.call(this, deadline) }
+          finally { this.uploadQueue.push(...parked) }
+        }
         const frames = receipts.frames = new MeshFrames(renderer.resourceLedger)
         const coarse = [[[0,0],[1,0],[0,1]], [[2,2],[3,2],[2,3]]]
         if (preparedBeforeHold) coarse.push([[4,4],[5,4],[4,5]])
@@ -53,7 +65,7 @@ module.exports = async function verifyPartialMeshRetention() {
           [tile.level,tile.matrix,tile.row,tile.column].join('/'),
           {image:{}, texture:{}, width:16, height:16}, 1364)
 
-        const publish = finer => {
+        const publish = (finer, partial = false) => {
           ++sequence
           const value = surface((finer ? fine : coarse).map((corners, index) =>
             patch(sequence * 10 + index, corners, () => 0, 2)))
@@ -84,6 +96,9 @@ module.exports = async function verifyPartialMeshRetention() {
             null, [], {replacementPlan, selectionCurrent:true, camera:{}})
           if (mode === 'texture') renderer.setImageryPlan(sequence, {draws:renderer.current.draws, levels:new Map(),
             quality:{planningComplete:true, cameraCurrent:true, targetPixelError:1.25}}, [])
+          delayedResources.clear()
+          if (replacementPlan && partial) for (const id of replacementPlan.groups[replacementPlan.groups.length - 1].after)
+            delayedResources.add(id)
         }
         const step = async (display = true) => {
           clock += 20; ++turn
@@ -112,10 +127,11 @@ module.exports = async function verifyPartialMeshRetention() {
           await wait(() => !frames.candidate, 'Bootstrap did not reach presentation')
           const cycles = preparedBeforeHold ? 1 : 12
           for (let cycle = 0; cycle < cycles; ++cycle) {
-            publish(cycle % 2 === 0)
+            publish(cycle % 2 === 0, true)
             await wait(() => renderer.replacement && renderer.replacement.committed.size > 0 &&
               renderer.displaySurface.current !== renderer.current, 'No genuine mixed display was submitted: ' +
               JSON.stringify({preparedBeforeHold,mode,slices,delay,cycle}))
+            delayedResources.clear(); renderer.requestResources()
             assert(frames.candidate, 'Fixture already completed the full candidate')
             if (preparedBeforeHold) {
               const ahead = () => renderer.preparedSurfaceSource === renderer.current &&

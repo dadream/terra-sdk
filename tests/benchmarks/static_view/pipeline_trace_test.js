@@ -28,7 +28,7 @@ async function main() {
     advanceWork() {time += .25; return 'advanced'},
     install(job, result) {this.installed = result; return 'installed'}, closeJob() {this.job = null}}
   const renderer = {textures:store, submissions, presentedTextures:new Map(),
-    advanceResources() {}, prepareResources() {return true}, renderDraws:[],
+    advanceResources() {}, pollGpuResources() {return true}, renderDraws:[],
     cameraVersion:1, current:{frame:{sequence:1}},resourceLedger:{bytes:200,maximumBytes:1000},
     partitionBytes:30,partitionReservedBytes:40,partitionCpuBytes:10,partitionCapacityBytes:100,
     setImageryPlan(sequence, plan) {this.current.imageryPlan=plan;this.renderDraws=plan.draws;store.buildRequirementTree(plan.draws);return true},
@@ -82,7 +82,7 @@ async function main() {
   renderer.meshOutputPlan.accepted=true
   assert.strictEqual(renderer.partitionGroups.prepareImagery(),'waiting')
   renderer.partitionGroups.price(group); renderer.partitionGroups.fund(group)
-  assert.strictEqual(renderer.prepareResources(),true)
+  assert.strictEqual(renderer.pollGpuResources(),true)
   assert.strictEqual(world.start(record),true)
   assert.strictEqual(world.advanceWork(8),'advanced')
   ++record.goalRevision

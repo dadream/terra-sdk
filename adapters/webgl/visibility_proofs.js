@@ -64,12 +64,12 @@ class VisibilityProofs {
     return null
   }
 
-  advance() {
+  advance(until = Infinity) {
     if (!this.synchronize() || !this.pending.size) return
-    const r = this.renderer, deadline = monotonicNow() + 2
+    const r = this.renderer, deadline = Math.min(until, monotonicNow() + 2)
     // At most eight 64-triangle steps. The existing host queue supplies the
     // next turn; no timer, GL query, mesh copy or display receipt is needed.
-    for (let steps = 0; steps < 8 && this.pending.size; ++steps) {
+    for (let steps = 0; steps < 8 && this.pending.size && monotonicNow() < deadline; ++steps) {
       const [id, item] = this.pending.entries().next().value
       const geometry = r.geometry.get(item.key)
       if (!geometry || geometry.model !== item.model) {
@@ -90,7 +90,6 @@ class VisibilityProofs {
           r.requestRender()
         }
       }
-      if (monotonicNow() >= deadline) break
     }
     if (this.pending.size) r.requestResources()
   }

@@ -72,9 +72,9 @@ function installPipelineTrace(renderer, now, bitmapHost = typeof window === 'obj
     const start = now()
     try {return fn.apply(this, args)} finally {work('resources', start)}
   })
-  wrap(renderer, 'prepareResources', function(fn, args) {
+  wrap(renderer, 'pollGpuResources', function(fn, args) {
     const start = now()
-    try {return fn.apply(this, args)} finally {work(args[0] ? 'prepareDisplay' : 'prepareResources', start)}
+    try {return fn.apply(this, args)} finally {work(args[0] ? 'pollDisplay' : 'pollResources', start)}
   })
   const tileId = tile => tile && [tile.level,tile.matrix,tile.row,tile.column].join('/')
   // A changed upload frontier is not by itself evidence that an input's

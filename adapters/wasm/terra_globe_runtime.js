@@ -2356,8 +2356,8 @@ class TerraGlobeRuntime {
 
   scheduleResources(delay = 0) {
     if (this.destroyed || this.paused || !this.renderer || this.renderer.contextLost) return
-    this.frameClock.enqueueWork('resources', () => {
-      if (!this.destroyed && !this.paused) this.renderer.advanceResources()
+    this.frameClock.enqueueWork('resources', (started, deadline) => {
+      if (!this.destroyed && !this.paused) this.renderer.advanceResources(deadline)
     }, delay)
   }
 

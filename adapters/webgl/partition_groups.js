@@ -242,14 +242,15 @@ class PartitionGroups {
     return 'waiting'
   }
 
-  advanceSelection() {
+  advanceSelection(deadline = Infinity) {
     const group = this.current, r = this.renderer
     if (!group || !group.selection) return
     if (!this.valid(group)) { this.release(group); return }
+    if (monotonicNow() >= deadline) { r.requestResources(); return }
     const started = monotonicNow()
     ++this.pricing.footprintSlices
     try {
-      const result = group.selection.step()
+      const result = group.selection.step(deadline)
       if (result.done) { group.selection = null; group.selectionComplete(result.value) }
       else r.requestResources()
     } catch (error) { group.selection = null; group.selectionFailed(error) }

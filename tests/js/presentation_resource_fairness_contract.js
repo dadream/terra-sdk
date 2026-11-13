@@ -1,5 +1,6 @@
 const assert = require('assert')
 const {FrameCoordinator} = require('../../sdk/js/runtime/frame_coordinator')
+const {CooperativeStages} = require('../../sdk/js/runtime/cooperative_stages')
 const {FakeGl, FakeCanvas} = require('./support/webgl_fixture')
 
 // Keep the real renderer resource entry points and host scheduler. GPU/CPU
@@ -34,10 +35,11 @@ module.exports = function (Renderer) {
       renderDraws: [], presentedTextures: new Map(), heldCandidate: {}, geometryPublicationPending: false,
       resourceAdmissionDirty: false, resourceReceiptDirty: false, renderRequested: false,
       asyncGpu: false, performanceStats: {},
+      resourceStages: new CooperativeStages(13),
       checkContextLoss() {return this.contextLost},
       requestResourcesCallback(delay = 0) {
         state.wakes.push(delay)
-        clock.enqueueWork('gpu', () => r.advanceResources(), delay)
+        clock.enqueueWork('gpu', (started, deadline) => r.advanceResources(deadline), delay)
       },
       requestRenderCallback() {++state.renders},
       updateGpuResources() {++state.uploads; this.resourcesRequested = false},
@@ -90,13 +92,14 @@ module.exports = function (Renderer) {
     budget.display(); budget.turn()
     assert.strictEqual(budget.state.now, 3)
     assert.strictEqual(budget.state.sync.length, 1)
-    assert.strictEqual(budget.state.world + budget.state.selection + budget.state.polls, 0,
+    assert.strictEqual(budget.state.world + budget.state.selection, 0,
       'Reconciliation spent the following preparation slice in the same host task')
+    assert.strictEqual(budget.state.polls, 1, 'Reconciliation postponed the independent GPU receipt')
     assert.strictEqual(budget.clock.snapshot().pendingWork, 1)
     budget.turn(100)
     assert.deepStrictEqual(budget.state.deadlines, [{turn: 2, started: 100, coverage: 101, world: 104}],
       'Preparation inherited the reconciliation deadline or expanded its original 1/4ms budgets')
-    assert.strictEqual(budget.state.polls, 1)
+    assert.strictEqual(budget.state.polls, 2)
     assert.strictEqual(budget.state.prepares, 1)
     assert.strictEqual(budget.state.uploads, 1, 'A pending draw fence suppressed the upload opportunity')
     budget.close()
@@ -106,9 +109,10 @@ module.exports = function (Renderer) {
       for (let phase = 0; phase < 2; ++phase) {continuous.display(); continuous.turn()}
       const s = continuous.state
       assert.strictEqual(s.sync.length, pair + 1)
-      for (const name of ['polls', 'world', 'selection', 'prepares', 'uploads']) {
+      for (const name of ['world', 'selection', 'prepares', 'uploads']) {
         assert.strictEqual(s[name], pair + 1, 'Continuous presentation starved ' + name)
       }
+      assert.strictEqual(s.polls, 2 * (pair + 1), 'Receipt polling waited for presentation reconciliation')
       assert(continuous.r.presentationResourcesPending)
       assert.strictEqual(continuous.clock.snapshot().pendingWork, 1,
         'The pending-GPU early return lost a newer presentation update')

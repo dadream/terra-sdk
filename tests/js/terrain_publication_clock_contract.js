@@ -41,7 +41,7 @@ module.exports=async function (Renderer=TerraWebGlRenderer) {
       assert(r.pendingSubmission&&r.pendingSubmission.drawn&&r.displaySurface.current===previous)
       const fence=r.pendingSubmission,submitted=receipts.length,draws=gl.calls.filter(c=>c.name==='drawElements').length
       const camera=frame();camera.projectionView[3]=0.1;r.setCameraFrame(camera)
-      r.prepareResources(false)
+      r.pollGpuResources(false); r.prepareGeometry()
       assert(r.preparedSurface&&r.preparedSurfaceSource===r.current&&r.preparedSurface.current===r.current,
         'An unrelated in-flight draw prevented CPU preparation of ready terrain '+JSON.stringify({mode,
           phase:r.handoff.phase,pending:r.geometryPublicationPending,prepared:r.preparedSurface&&r.preparedSurface.current.frame.sequence,

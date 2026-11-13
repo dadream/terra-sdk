@@ -22,6 +22,8 @@ function host() {
 async function main() {
   await require('./cooperative_turn_contract')()
   await require('./browser_task_turn_contract')()
+  require('./cooperative_stages_contract')()
+  testSharedWorkDeadline()
   testIndependentWork()
   testDisplayWait()
   const series = new TimingSeries(4)
@@ -85,6 +87,27 @@ async function main() {
   assert.strictEqual(h.frames.size, 0)
   assert.strictEqual(h.clock.snapshot().pendingWork, 0)
   console.log('Unified frame ordering, coalescing, pause/destroy and bounded percentile metrics passed')
+}
+
+function testSharedWorkDeadline() {
+  let now = 0, callback
+  const deadlines = [], clock = new FrameCoordinator({now: () => now,
+    requestFrame() {}, cancelFrame() {}, render() {},
+    setTask(fn) {callback = fn; return fn}, clearTask() {callback = null}})
+  try {
+    clock.enqueueWork('first', (started, deadline) => {
+      deadlines.push([started, deadline]); now += 3
+    })
+    clock.enqueueWork('second', (started, deadline) => {
+      deadlines.push([started, deadline]); now += 2
+    })
+    clock.enqueueWork('third', (started, deadline) => deadlines.push([started, deadline]))
+    const first = callback; callback = null; first()
+    assert.deepStrictEqual(deadlines, [[0,4],[3,4]], 'Each job received a fresh host budget')
+    const second = callback; callback = null; second()
+    assert.deepStrictEqual(deadlines[2], [5,9], 'Deferred work did not receive the next host slice')
+    assert.strictEqual(clock.snapshot().pendingWork, 0)
+  } finally {clock.destroy()}
 }
 
 function testDisplayWait() {

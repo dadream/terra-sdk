@@ -87,8 +87,8 @@ class FrameCoordinator {
     })
   }
 
-  invoke(callback, timestamp) {
-    try { return callback(timestamp) }
+  invoke(callback, timestamp, deadline) {
+    try { return callback(timestamp, deadline) }
     catch (error) {
       if (this.options.onError) this.options.onError(error)
       else throw error
@@ -173,7 +173,7 @@ class FrameCoordinator {
           this.work.delete(key)
           this.metrics.workQueue.record(this.now() - job.queuedAt)
           const workStarted = this.now()
-          this.invoke(job.callback, workStarted)
+          this.invoke(job.callback, workStarted, started + 4)
           this.metrics.workTask.record(this.now() - workStarted)
           if (this.now() - started >= 4) break
         }

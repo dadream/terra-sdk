@@ -54,6 +54,20 @@ module.exports = function () {
   assert(!coversVisibility(required,empty,new Set(),offscreenCoverage(r)), 'Fixture did not exercise the coarse false positive')
   const check=()=>p.checkCoverage(key,1,0)
   assert(!check() && !check() && holds===1 && p.pending.size===1,'Pending work authorized reuse or duplicated ownership')
+  const performance = Object.getOwnPropertyDescriptor(globalThis, 'performance'), synchronize = p.synchronize
+  let now = 100
+  Object.defineProperty(globalThis, 'performance', {configurable:true,value:{now:()=>now}})
+  p.synchronize = function() { const ready=synchronize.call(this); now+=5; return ready }
+  try {
+    const before=visited
+    p.advance(104)
+    assert.strictEqual(visited,before,'Proof triangles started after synchronization exhausted the host credit')
+    assert(holds===1 && p.pending.size===1,'An expired proof lost its live borrower')
+  } finally {
+    delete p.synchronize
+    if(performance)Object.defineProperty(globalThis,'performance',performance)
+    else delete globalThis.performance
+  }
   p.advance()
   assert(visited<=512 && !check() && holds===1,'Proof work exceeded a bounded turn')
   for(let i=0;i<128 && p.pending.size;++i)p.advance()
@@ -133,7 +147,8 @@ module.exports = function () {
   assert(!observer.invalidated && observer.scope.get(key)===1)
   r.pendingSubmission=true;r.submissions={poll:noop};r.wakeResources=noop
   for(let i=0;i<256&&p.pending.size;++i) {
-    assert.strictEqual(TerraWebGlRenderer.prototype.prepareResources.call(r),false)
+    TerraWebGlRenderer.prototype.advanceResourceStage.call(r,3,Infinity)
+    assert.strictEqual(r.pendingSubmission,true,'Proof preparation consumed the unrelated GPU receipt')
   }
   r.pendingSubmission=false
   assert.strictEqual(prepare()[0],proposed[0],'Completed proof did not unblock the actual renderer')

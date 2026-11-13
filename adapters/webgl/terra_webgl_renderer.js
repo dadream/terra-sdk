@@ -2,6 +2,8 @@ const { TextureStore, textureByteSize, isPowerOfTwo } = require('./texture_store
 const { allocateGl, GlSubmission, UploadBudget } = require('./gl_allocation')
 const {SubmissionQueue} = require('./submission_queue')
 const {CameraSubmissionPriority} = require('./camera_submission_priority')
+const {CooperativeStages} = require('../../sdk/js/runtime/cooperative_stages')
+const {TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
 const {IndexBuffer} = require('./index_buffer')
 const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
 const { ResourceLedger, finiteResourceLimit } = require('../../sdk/js/resources/resource_ledger')
@@ -68,6 +70,8 @@ class TerraWebGlRenderer {
     this.requestRenderCallback = this.options.requestRender || (() => {})
     this.presentationResourcesPending = false
     this.presentationPreparationDue = false
+    this.resourceStages = new CooperativeStages(13)
+    this.geometryQueueDirty = false
     this.requestResourcesCallback = this.options.requestResources || (delay => {
       const due = monotonicNow() + delay
       if (this.resourceTimer && this.resourceTimer.due <= due) return
@@ -586,17 +590,21 @@ class TerraWebGlRenderer {
     this.requestResources()
   }
 
-  pumpPartitionRequests() {
+  pumpPartitionRequests(deadline = Infinity) {
     if (this.partitionActive || !this.partitionQueue.length || this.destroyed || this.contextLost || this.paused) return
+    if (monotonicNow() >= deadline) { this.requestResources(); return }
     this.prunePartitionRequests(true)
     if (!this.partitionQueue.length) return
+    if (monotonicNow() >= deadline) { this.requestResources(); return }
     // Elevate only the demanded cells. A handoff must not drag an unrelated
     // fine batch to the front merely because it shares the same terrain mesh.
     const prepared = (job, cell) => this.partitionGroups.rank(job.geometry.key, cell.key)
     const compare = (a, b) => b.priority - a.priority || a.queuedAt - b.queuedAt
     this.partitionQueue.forEach(job => job.cells.sort((a,b) => prepared(job,b)-prepared(job,a) || compare(a,b)))
     this.partitionQueue.sort((a, b) => prepared(b,b.cells[0])-prepared(a,a.cells[0]) || compare(a.cells[0], b.cells[0]))
+    if (monotonicNow() >= deadline) { this.requestResources(); return }
     if (!this.partitionGroups.prepare()) return
+    if (monotonicNow() >= deadline) { this.requestResources(); return }
     const job = this.partitionQueue.shift()
     if (!this.geometryPinnedKeys.has(job.geometry.key)) {
       job.cells.forEach(cell => job.geometry.partitionPending.delete(cell.key))
@@ -866,7 +874,6 @@ class TerraWebGlRenderer {
     this.partitionUploadHighWaterBytes = Math.max(this.partitionUploadHighWaterBytes || 0, stagedBytes)
     this.partitionBudgetLimited = this.geometry.values().some(geometry =>
       this.geometryPinnedKeys.has(geometry.key) && geometry.partitionBlocked && geometry.partitionBlocked.size > 0)
-    this.pumpPartitionRequests()
     if (!this.uploadBatch) this.textures.advance()
   }
 
@@ -1714,23 +1721,10 @@ class TerraWebGlRenderer {
     if (!this.destroyed && !this.paused && !this.contextLost) this.requestResourcesCallback(delay)
   }
 
-  // Both clocks may enter this non-reentrant JS code, but only render() draws.
-  // The host calls advanceResources() from its independent background queue.
-  prepareResources(publish = false) {
-    if (!publish&&this.mode === 'texture') this.textures.growShare()
-    if (!publish&&this.visibility && this.visibility.proofs) this.visibility.proofs.advance()
-    if (!publish&&(this.resourceAdmissionDirty || this.resourceReceiptDirty)) {
-      const advance = this.resourceReceiptDirty || this.textures.needsCapacityRetry()
-      this.resourceAdmissionDirty = false
-      this.resourceReceiptDirty = false
-      if (advance) this.textures.advance()
-    }
-    // CPU preparation does not depend on a previous GPU receipt. Its own
-    // active/ready slots and output credit bound work ahead of the upload lane.
-    if (!publish&&this.resourcesRequested) {
-      this.textures.prepareUploads()
-      if (!this.heldCandidate) this.pumpPartitionRequests()
-    }
+  // Completion publishes only the allocation's own receipt. Demand trees,
+  // producers and geometry preparation have independent background phases;
+  // neither display delivery nor a slow producer delays this acknowledgement.
+  pollGpuResources(publish = false) {
     if (this.pendingSubmission) {
       try {
         this.submissions.poll(batch => {
@@ -1738,101 +1732,151 @@ class TerraWebGlRenderer {
             monotonicNow() - batch.startedAt)
           if (!batch.drawn) {
             this.textures.dependenciesChanged()
-            if (publish) {
-              // The display consumes completed receipts, never a preparation
-              // turn. Availability/frontier work resumes on the work clock.
-              this.resourceReceiptDirty = true
-              this.resourcesRequested = true
-              this.wakeResources()
-            } else {
-              this.ensureCurrentGeometryQueued()
-              this.textures.advance()
-            }
-          } else if (this.visibility && this.visibility.advance) this.resourcesRequested = true
+            // Publish the validated GPU cut with this receipt. Request-tree
+            // admission stays on its own phase; a slow validation must not
+            // hide ready imagery until another producer receives CPU time.
+            const availability = this.textures.availabilityRevision
+            this.textures.recomputeAvailability()
+            if (availability !== this.textures.availabilityRevision) this.renderRequested = true
+            this.resourceReceiptDirty = true
+            this.geometryQueueDirty = true
+            this.resourcesRequested = true
+            if (publish) this.wakeResources()
+          } else if (this.visibility && this.visibility.advance) {
+            this.resourcesRequested = true
+            if (publish) this.wakeResources()
+          }
         })
       } catch (error) {
         this.submissions.cancel(this.checkContextLoss())
         this.surfaceCommands.clear()
         this.onDiagnostic('webgl_allocation_failed', {message: error.message, error: error.glError})
-        this.resourcesRequested=true
+        this.resourcesRequested = true
         this.wakeResources(16)
-        return false
+        return null
       }
-    }
-    // Uploaded geometry is preparation, not necessarily a changed display.
-    // Evaluate complete boundary groups (and start their required partitions)
-    // without putting another draw of the old cut ahead of every upload batch.
-    // This CPU check also runs behind unrelated draw fences. Actual geometry
-    // readiness still requires each upload's own receipt; ownership moves only
-    // when the display submits the prepared surface.
-    if (!publish&&this.geometryPublicationPending) {
-      this.geometryPublicationPending = false
-      const previous = this.displaySurface
-      const ready = this.promoteCurrentSurfaceIfReady()
-      const surface = this.localReplacementSurface()
-      const geometryChanged = previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface ||
-        ready && (!previous || previous.current !== this.current)
-      if(!ready) {
-        this.preparedSurface=surface
-        this.preparedSurfaceSource=this.current
-      }
-      if (geometryChanged) this.renderRequested = true
-      if (this.mode!=='texture'&&this.partitionPublication.advance()) this.renderRequested = true
     }
     if (this.pendingSubmission) {
-      if(publish){this.wakeResources();return false}
-      // An earlier display must not block an already admitted producer from
-      // issuing its upload. One resource batch can follow it; another draw
-      // still waits, so camera updates cannot create an unbounded GPU queue.
-      if (this.resourcesRequested && !this.submissions.uploading) this.updateGpuResources()
-      this.wakeResources(16)
+      this.wakeResources(publish ? 0 : 16)
       return false
     }
-    if (!publish&&this.mode === 'texture') this.textures.resolveCapacityPressure()
     return true
   }
 
-  advanceResources() {
-    if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return
-    // A reconciliation turn owes one ordinary preparation turn even when
-    // another display arrives before the host delivers the next callback.
-    if (this.presentationResourcesPending && !this.presentationPreparationDue) {
-      this.presentationResourcesPending = false
-      this.textures.refreshPresentation(Array.from(this.presentedTextures.values()).map(texture => ({texture})),
-        Boolean(this.plannedCameraVersion === this.cameraVersion &&
-          this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
-      this.presentationPreparationDue = true
-      this.requestResources()
-      return
+  prepareGeometry() {
+    if (!this.geometryPublicationPending) return
+    this.geometryPublicationPending = false
+    const previous = this.displaySurface
+    const ready = this.promoteCurrentSurfaceIfReady()
+    const surface = this.localReplacementSurface()
+    const geometryChanged = previous !== this.displaySurface || surface && surface.current !== this.lastSubmittedSurface ||
+      ready && (!previous || previous.current !== this.current)
+    if (!ready) {
+      this.preparedSurface = surface
+      this.preparedSurfaceSource = this.current
     }
-    this.presentationPreparationDue = false
-    try {
-      const started=monotonicNow()
-      this.partitionGroups.advanceSelection()
-      const ready=this.prepareResources()
-      this.coverageImages.advance(started+1)
-      this.worldDisplay.advance(started+4)
-      if (!ready) return
-      if(this.asyncGpu&&this.resourcesRequested&&this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()&&
-          this.presentedCameraVersion===this.cameraVersion) {
-        const now=monotonicNow()
-        if(this.resourcePresentationDeadline===undefined)this.resourcePresentationDeadline=started+16
-        if(now>=this.resourcePresentationDeadline) {
-          if(this.resourceDisplayOfferUntil===undefined)this.resourceDisplayOfferUntil=now+32
-          if(now<this.resourceDisplayOfferUntil) {
-            this.requestRenderCallback();this.wakeResources(this.resourceDisplayOfferUntil-now);return
-          }
-        }
+    if (geometryChanged) this.renderRequested = true
+    if (this.mode !== 'texture' && this.partitionPublication.advance()) this.renderRequested = true
+  }
+
+  advanceResourceStage(stage, deadline, started) {
+    if (this.destroyed || this.paused || this.contextLost || !this.current) return TASK_WAIT
+    if (stage === 0) {
+      if (this.presentationResourcesPending && !this.presentationPreparationDue) {
+        this.presentationResourcesPending = false
+        this.textures.refreshPresentation(Array.from(this.presentedTextures.values()).map(texture => ({texture})),
+          Boolean(this.plannedCameraVersion === this.cameraVersion &&
+            this.current.imageryPlan && this.current.imageryPlan.quality.coarsening))
+        this.presentationPreparationDue = true
+        this.requestResources()
+        return false
       }
-      if (this.resourcesRequested) this.updateGpuResources()
-      // An admitted producer can be waiting for a CPU/dependency receipt. When
-      // it issued no upload, a ready display need not wait for the merge timer.
-      if(!this.pendingSubmission&&this.renderRequested)this.resourcePresentationDeadline=0
+      this.presentationPreparationDue = false
+    } else if (stage === 1) {
+      this.partitionGroups.advanceSelection(deadline)
+    } else if (stage === 2) {
+      if (this.mode === 'texture') this.textures.growShare()
+    } else if (stage === 3) {
+      if (this.visibility && this.visibility.proofs) this.visibility.proofs.advance(deadline)
+    } else if (stage === 4) {
+      if (this.resourceAdmissionDirty || this.resourceReceiptDirty) {
+        const advance = this.resourceReceiptDirty || this.textures.needsCapacityRetry()
+        this.resourceAdmissionDirty = false
+        this.resourceReceiptDirty = false
+        if (advance) this.textures.advance()
+      }
+    } else if (stage === 5) {
+      if (this.geometryQueueDirty) {
+        this.geometryQueueDirty = false
+        this.ensureCurrentGeometryQueued()
+      }
+    } else if (stage === 6) {
+      this.textures.prepareUploads()
+    } else if (stage === 7) {
+      if (!this.heldCandidate) this.pumpPartitionRequests(deadline)
+    } else if (stage === 8) {
+      this.prepareGeometry()
+    } else if (stage === 9) {
+      this.coverageImages.advance(Math.min(deadline, monotonicNow() + 1))
+    } else if (stage === 10) {
+      this.worldDisplay.advance(deadline)
+    } else if (stage === 11) {
+      const result = this.advanceResourceUploads(deadline, started)
+      if (result === false) return {waiting: true}
+      if (result && result.pending) return false
+    } else if (!this.pendingSubmission && this.mode === 'texture') {
+      this.textures.resolveCapacityPressure()
+    }
+  }
+
+  advanceResources(deadline = Infinity) {
+    if (!this.gl || this.destroyed || this.paused || this.checkContextLoss() || !this.current) return
+    try {
+      const started = monotonicNow()
+      if (started >= deadline) {this.wakeResources(); return}
+      const until = Math.min(deadline, started + 4)
+      // Receipts have priority over producers and stay available on either
+      // clock. Every optional operation below shares this same host slice.
+      if (this.pollGpuResources(false) === null) return
+      const result = this.resourceStages.advance(until, (stage, limit) =>
+        this.advanceResourceStage(stage, limit, started))
+      if (result.pending && !result.waiting) this.wakeResources()
+      // Completion validation can consume this entire slice. Its elapsed
+      // time still belongs to the display's original merge window; deferring
+      // later stages must not start another interval after that validation.
+      if(this.asyncGpu&&this.resourcesRequested&&this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()&&
+          this.presentedCameraVersion===this.cameraVersion&&this.resourcePresentationDeadline===undefined)
+        this.resourcePresentationDeadline=started+16
       if (this.renderRequested) this.requestRenderCallback()
     } finally {
       if (this.presentationResourcesPending && !this.destroyed && !this.paused &&
           !this.contextLost && this.current) this.requestResources()
     }
+  }
+
+  advanceResourceUploads(deadline, started) {
+    if (this.pendingSubmission) {
+      if (this.resourcesRequested && !this.submissions.uploading) return this.updateGpuResources(deadline)
+      return
+    }
+    if(this.asyncGpu&&this.resourcesRequested&&this.renderRequested&&this.renderedSurface&&this.needsPreparedDisplay()&&
+        this.presentedCameraVersion===this.cameraVersion) {
+      const now=monotonicNow()
+      if(this.resourcePresentationDeadline===undefined)this.resourcePresentationDeadline=started+16
+      if(now>=this.resourcePresentationDeadline) {
+        if(this.resourceDisplayOfferUntil===undefined)this.resourceDisplayOfferUntil=now+32
+        if(now<this.resourceDisplayOfferUntil) {
+          this.requestRenderCallback();this.wakeResources(this.resourceDisplayOfferUntil-now);return
+        }
+      }
+    }
+    if (this.resourcesRequested) {
+      const result = this.updateGpuResources(deadline)
+      if (result === false || result && result.pending) return result
+    }
+    // Producers can wait without issuing an upload. Offer that ready display
+    // now so its old owners can retire, independently of the background clock.
+    if(!this.pendingSubmission&&this.renderRequested)this.resourcePresentationDeadline=0
   }
 
   needsPreparedDisplay() {
@@ -1849,7 +1893,7 @@ class TerraWebGlRenderer {
     if(this.asyncGpu&&this.renderedSurface&&this.pendingSubmission&&
         (this.explicitDisplayRequested||this.cameraVersion!==this.presentedCameraVersion))
       this.cameraSubmissionPriority.request()
-    if (!this.prepareResources(true)) return null
+    if (!this.pollGpuResources(true)) return null
     if (!this.renderRequested) {
       this.cameraSubmissionPriority.clear()
       if (this.resourcesRequested) this.requestResources()
@@ -1906,8 +1950,9 @@ class TerraWebGlRenderer {
     }
   }
 
-  updateGpuResources() {
+  updateGpuResources(deadline = Infinity) {
     if (this.submissions.uploading) return
+    if (monotonicNow() >= deadline) return {pending: true}
     if(!this.pendingSubmission&&this.cameraSubmissionPriority.requested) {
       if(!this.asyncGpu||!this.renderRequested||!this.renderedSurface||
           !this.explicitDisplayRequested&&this.cameraVersion===this.presentedCameraVersion)
@@ -1918,12 +1963,12 @@ class TerraWebGlRenderer {
       }
     }
     this.resourcesRequested = false
-    const uploadDeadline = monotonicNow() + (this.options.uploadBudgetMs || 6)
+    const uploadDeadline = Math.min(deadline, monotonicNow() + (this.options.uploadBudgetMs || 6))
     const batch = new GlSubmission(this.gl, elapsed =>
       recordTiming(this.performanceStats.allocationValidation, elapsed),
       new UploadBudget(this.options.uploadBudgetBytes, this.options.uploadBudgetObjects))
     this.uploadBatch = batch
-    let uploaded = false
+    let uploaded = false, failed = false, deferred = false
     try {
       const stages = [() => this.stageAuxiliaryResources(), () => !this.heldCandidate && this.processUploads(uploadDeadline),
         () => !this.heldCandidate && this.processPartitionUploads(uploadDeadline), () => this.textures.processUploads(uploadDeadline)]
@@ -1937,9 +1982,12 @@ class TerraWebGlRenderer {
         stages.push(() => this.visibility.advance())
       const first = this.uploadPhase || 0
       this.uploadPhase = (first + 1) % stages.length
-      for (let index = 0; index < stages.length && monotonicNow() < uploadDeadline; ++index) {
+      let index = 0
+      for (; index < stages.length && monotonicNow() < uploadDeadline; ++index) {
         stages[(first + index) % stages.length]()
       }
+      deferred = index < stages.length
+      if (deferred) this.resourcesRequested = true
       uploaded = batch.items.length > 0
       this.lastUploadBudget = Object.assign({}, batch.budget)
       if (!this.pendingSubmission && this.visibility && this.visibility.target) this.visibility.target.submit(batch)
@@ -1948,6 +1996,7 @@ class TerraWebGlRenderer {
         if (this.submissions.uploading) { uploaded = false; this.wakeResources(16) }
       } else batch.commit()
     } catch (error) {
+      failed = true
       batch.cancel()
       this.surfaceCommands.clear()
       uploaded = false
@@ -1957,8 +2006,13 @@ class TerraWebGlRenderer {
       this.resourcesRequested=true
       this.wakeResources(16)
     } finally { this.uploadBatch = null }
-    this.ensureCurrentGeometryQueued()
-    if (uploaded) this.textures.advance()
+    this.geometryQueueDirty = true
+    if (uploaded) {
+      this.resourceReceiptDirty = true
+      this.requestResources()
+    }
+    if (failed) return false
+    return deferred && !this.submissions.uploading ? {pending: true} : true
   }
 
   stageAuxiliaryResources() {

@@ -3335,3 +3335,158 @@ after the12-file gate freeze. Routine commit, local18766 service update, six
 served assets and bounded UI/flight checks are recorded in `delivery-receipt.json`.
 There is no49 application/service deployment. This delivers the narrow uniform
 submission change; the overall stability/performance objective remains active.
+
+### Shared resource work slices, 2026-11-09
+
+The milestone starts at `3115bcc`. An8.292s main-thread diagnostic profile
+attributes about718ms of inclusive sampled time to world-display reads and891ms
+to renderer resource advancement. Sampling has overhead, intervals nest, and a
+large unattributed browser/program component remains; these are not exclusive
+CPU costs or product timing. A separate bounded whole-route trace observes2092
+resource turns,969 over4ms, including46 late coverage/world/upload entries among
+the64 longest turns. A turn could prepare CPU data, advance world work and then
+open another6ms upload budget. Evidence belongs to
+`viewer_verify_output/globe_resource_coordination_20261109/`.
+
+`FrameCoordinator` passes the same absolute host deadline to every captured
+background callback. The Wasm adapter forwards that deadline. Portable SDK
+`CooperativeStages` owns only a bounded cursor, retaining no payload or callback
+snapshot. WebGL consumes completed GPU receipts before optional producer work,
+including publication of the validated available imagery cut. Admission and
+request-tree preparation remain separate. The independent display clock still
+applies animation and input before submission. The Web application adds no
+scheduling policy; background producers and receipts need no animation frame.
+
+The adapter resumes13 optional stages with that shared deadline:
+
+| Stage | Owned work |
+| --- | --- |
+| 0 | Reconcile the latest presented demand; yield once before ordinary preparation |
+| 1 | Cooperative imagery footprint selection |
+| 2 | Texture resource share |
+| 3 | Cooperative visibility proofs |
+| 4 | Image admission after dependency/capacity changes |
+| 5 | Missing geometry queue recovery |
+| 6 | Image decode preparation |
+| 7 | Dispatch admitted UV partition work |
+| 8 | Prepare geometry publication |
+| 9 | Coverage images, capped by the remaining slice and1ms |
+| 10 | World-display work |
+| 11 | GPU uploads with existing byte/object limits, capped by the remaining slice and6ms |
+| 12 | Capacity-pressure resolution when no GPU batch is pending |
+
+An exhausted stage resumes before its successors; a completed indivisible
+stage yields to its successor after an overrun. Failed allocation retains its
+16ms retry wake, rather than immediately issuing the same allocation again.
+CPU-only upload preparation that exhausts time keeps its demand and upload
+opportunity; clearing that demand stranded meshes in an early implementation.
+UV upload completion no longer implicitly dispatches another CPU partition
+batch. Partition dispatch and footprint/visibility work receive the same host
+credit. No compatibility path or application-side scheduler is added.
+
+A stage cannot preempt an operation that has already started. Synchronous
+reconciliation, receipt validation/availability publication, admission and queue
+ranking can still exceed4ms. This is cooperative credit accounting, not a hard
+4ms execution guarantee. Shader arithmetic, CBDAM, imagery topology, precision,
+working-set capacities, route deadlines and serialization remain unchanged.
+One display plus one allocation batch remains the GPU bound; resources publish
+only after their own receipt. Display coalescing retains its original time
+origin: a slow GPU validation consumes the existing merge window and must not
+open another16ms interval afterward.
+
+Focused contracts cover shared credit across different host jobs, resumed
+phase/upload fairness, expired dispatch, no implicit CPU producer from a UV
+upload, allocation retry, slow validation, pause/destruction and ownership
+release. The mixed-mesh fixture explicitly delays one independent GPU group,
+forcing an actual mixed submission regardless of cadence. Its strengthened
+24-case retention contract passes the archived and new renderer, while the
+archived renderer fails the initial shared-deadline contract. No mixed-display
+or retention assertion is removed.
+
+Discarded experiments remain visible. The initial four-phase version passes
+16 production route runs but fails2/4 fixed-input RGBA comparisons, at2 pixels/
+6 channels (maximum delta17) and1 pixel/3 channels (maximum delta10). Its timing
+comparison does not establish overall improvement. A first13-stage trace has
+2468 turns,966 over4ms and no late phase starts in its longest64 turns, but
+reveals a hidden UV-upload tail dispatch costing about33ms of CPU work. Its
+product comparison is stopped by the source guard after the archived baseline
+closes; it is not the final candidate. The tail dispatch is then removed.
+
+Fresh final diagnostic, uninstrumented production routes, fixed-input pixel
+checks, full gates and local delivery have separate receipts. Diagnostic traces
+are not product timing. The earlier independently reproduced graphics failure,
+continuous varied imagery and every-event visible50ms response remain open.
+
+The final diagnostic (collected2026-11-13) observes2024 resource turns,744 over4ms,
+and23637 optional-stage starts with zero starts after their shared deadline.
+Its retained longest64 turns contain no implicit partition dispatch from UV
+upload. The longest observed partition-dispatch call is19.2ms; its indivisible
+queue preparation remains outside a hard execution bound. See
+`final-turn-diagnosis.json` and `final-turn-trace-acceptance.json`. These counters
+are diagnostic observations, not a causal timing comparison with earlier runs.
+
+All12 uninstrumented reverse-navigation timing runs pass, followed by both
+backends' ordinary oblique and zoom routes. Four literal terrain/imagery sets
+match at all24 timing endpoints, including1333 terrain selections. The public
+Native Wasm and Worker bytes match the archived baseline. Module comparison
+identifies only five changed SDK modules and the new cooperative-stage helper;
+shader inputs/arithmetic and application behavior are not changed. See
+`final-product-endpoint-membership.json` and `final-performance-comparison.json`.
+
+The three cold samples per version/backend do not establish overall speedup.
+Worker mean input-to-submit changes26.480→28.397ms, with mean per-run P95
+48.633→51.200ms; Direct changes27.563→27.580ms and48.067→50.133ms. Worker
+conditioning/return means change17.230/9.274→20.085/8.172s; Direct changes
+21.252/9.588→23.234/8.020s. Initial convergence is slower while return convergence
+is faster. Means of per-run percentiles are not pooled percentiles. Ordinary
+workstation activity, limited samples and group order prevent an isolated
+causal attribution. One candidate Worker background callback reaches60.7ms;
+shared optional-work credit does not preempt every callback or accept visible
+50ms response. See `final-motion-tails.json`. The scheduling-contract correction
+and its engineering delivery must remain distinct from overall performance and
+continuous image acceptance.
+
+The final fixed-input group collects and closes all four runs, but the strict
+RGBA check fails3/4: Worker1 differs at2 pixels/6 channels (maximum delta10),
+Direct1 at1 pixel/3 channels (maximum delta10), and Worker2 at1 pixel/3 channels
+(maximum delta19). Direct2 has complete endpoint RGBA equality. Every run keeps
+zero Native input drift, the frozen target and zero managed bytes on teardown.
+`final-validation-pipeline.json` therefore reports failure; it is not relabeled
+as a passing image/product acceptance. Unchanged shader arithmetic and the
+earlier independent GPU packet do not prove why these new comparisons vary.
+All18 collected groups and67 known processes are closed before full gates,
+including discarded experiments and the stopped baseline-only comparison. The
+original18766 service PID1378009/invocation remains active; no application or
+service is deployed to49. See `final-fixed-input-acceptance.json` and
+`cleanup-before-gates-control-plane.json`.
+
+Milestone engineering gates pass after a fresh complete
+`bash scripts/verify_baseline.sh` and
+`SDK_RELEASE_SKIP_BUILD=1 bash scripts/verify_sdk_release.sh`: CMake16,
+Native SDK40, Web404 checks/9 captures,120 analytic mip controls and36 uniform
+controls/432 scalar values. All three final gate logs have zero `warning:`
+matches. The 1380530-byte public browser bundle and unchanged
+500617-byte public Worker match the measured final candidate. Wasm
+remains511286 bytes/SHA256
+`c2a3dfefddabb682e071bbb58c95fcb9063152e72fb7ca807b8250ab5c1aa774`.
+Harness-only exports and the minified package Worker are checked against their
+declared sources separately. See `gate-acceptance.json` and `gated-bundles.json`.
+
+The first full gate stops at desktop viewer startup on an invalid ELF relative
+relocation in the local Qt test image's `libLLVM-12.so.1`. One bit in record140410
+changes type8 to8200; restoring it reproduces the complete original package MD5
+`8f6089742b1006d11d671d3aa6ddaf80`, version1:12.0.0-3ubuntu1~20.04.5. The restored
+isolated image passes the focused viewer check and then the complete gates.
+The canonical local `qt-dev-env` test tag points to that restored image; the
+original image is retained. No library version, host driver or production
+browser/Wasm input is changed. Initial failure logs, ELF inspection and
+`qt-runtime-repair.json` preserve this environment repair. It does not explain
+or waive the independent hardware pixel failures.
+
+The old18766 service/browser stays unchanged through the gates, and all owned
+gate containers and known test processes stop. Only these result paragraphs
+are appended after the17-file gate freeze. Routine commit and local18766
+deployment evidence, six served assets, bounded UI/flight checks and final
+cleanup belong to `delivery-receipt.json`. The scheduling contract is delivered
+separately from overall performance, strict image stability and physical visible
+50ms acceptance. The full stability/performance objective remains active.

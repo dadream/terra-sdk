@@ -112,6 +112,7 @@ function testPresentationBridgeInsideCoarseFootprint() {
 testPresentationBridgeInsideCoarseFootprint()
 process.stdout.write('World bridge goals: semantic clock changes, nested coarse footprints and submitted UV ownership passed\n')
 require('./texture_measurement_contract')(RawRenderer)
+require('./resource_turn_contract')(RawRenderer)
 require('./imagery_resolution_contract')()
 require('./imagery_footprint_contract')()
 require('./world_payload_readiness_contract')()
@@ -135,7 +136,7 @@ class Renderer extends RawRenderer {
     const input=this.renderedSurface&&(force&&this.pendingSubmission||
       this.cameraVersion!==this.presentedCameraVersion)?super.render(force):null
     this.advanceResources()
-    if(!this.asyncGpu)this.prepareResources()
+    if(!this.asyncGpu)this.prepareGeometry()
     const result=input||super.render(force)
     if(this.asyncGpu&&this.resourcesRequested&&this.pendingSubmission&&
         this.pendingSubmission.drawn&&!this.submissions.uploading)this.advanceResources()
