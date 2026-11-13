@@ -4157,3 +4157,72 @@ to49; these make no application requests and do not claim to observe all remote
 traffic. The manual service keeps PID3488097 and its original invocation. These
 test/documentation changes require no deployment. See
 `verification-milestone-receipt.json`; full SDK capability acceptance remains open.
+
+### Canonical projection and reversed floating-depth experiment, 2026-11-13
+
+Evidence belongs to `globe_reverse_depth_20261113/`, starting from `4706db0` and
+the unchanged delivered `0b1e7fd` runtime. A single predeclared offline Direct
+reverse-route capture retains the actual frame's projection, camera and relative
+matrix as exact little-endian Float64 bytes. Host code independently recomputes
+the relative matrix and its Float32 transpose. Both endpoint captures reproduce
+every actual terrain projection upload, and the original full failing GPU
+packet's projection uploads, byte for byte. Both use near9.567000000220723m and
+far1074515.1644102293m. See `camera64-proof.json` and `camera64-witness.json`.
+
+The unchanged navigation checker passes that single captured route with the
+original precision, coverage, capacities and deadlines,1333 terrain targets,
+zero Native input drift and exact endpoint RGBA. It is not a new product
+acceptance sample. The8 immediate original-buffer redraws contain one image
+at preparation and two at settlement; endpoint equality therefore does not
+establish continuous repeatability. Both payloads and all failed historical
+strict samples remain available.
+
+The next predeclared matrix reuses the original1498 buffers,384 textures with
+their exact mip chains,1379 draws and1280×757 viewport. Its control preserves
+all original state. The candidate derives `z'=(w-z)/2` in Float64 before upload,
+preserving the matrix's x,y,w rows and the canonical finite frustum. It removes
+the active logarithmic-depth define and uses hardware depth with
+`GEQUAL`/clear0, an RGBA8 plus DEPTH32F_STENCIL8 target, and the original4samples.
+The [clip-control specification](https://registry.khronos.org/webgl/extensions/EXT_clip_control/)
+provides the zero-to-one clip mode; actual sample, depth/stencil precision and
+framebuffer completeness are checked. Clip mode restores before context release.
+This is an isolated owned-target experiment, with no SDK implementation change.
+
+The original64-frame control produces four RGBA images;60 frames match the
+captured reference and other frames change one or two pixels. Each of two fresh
+candidate contexts produces one image across64 frames. Independent PNG decoding
+confirms the two candidate contexts are byte-identical, SHA256
+`b44bce645633c37ca0af311d2c9e706057d33f3d13d049d9bd9f0da1b5505ad9`.
+However, every candidate frame differs from the old reference at831pixels and
+2306channels, maximum delta22, with no alpha differences. Those differences
+remain unaccepted; temporal stability does not explain which colors are correct.
+See `full-matrix-result.json` and `full-pixel-proof.json`.
+
+A separate independent geometry oracle uses the current finite interval plus
+near.1/far2e6 and near.01/far1e8. All48 checks pass:1e-5 relative depth gaps in
+both draw orders, near/far rejection and visible interior, near-plane crossing,
+large perspective triangles, front/behind point overlays, and six hardware
+occlusion queries. The ordinary D24 control loses foreground in7 cases. A
+predeclared faulty variant derives reverse depth after the forward matrix has
+already rounded to Float32; it fails `Visible far terrain was clipped` and
+closes its context. This counterproof constrains matrix precision; it is not
+permission to alter the requested frustum. See `depth-oracle-result.json`.
+
+The geometry oracle has its own minimal shaders and direct geometry. It does
+not validate the SDK's visibility-bound encoding, depth-copy consumers, resize,
+context restoration, GPU receipts or target lifetime integration. The explicit
+candidate attachment accounting is50385920 nominal bytes at this viewport,
+including multisample color/depth-stencil and single-sample color resolve;
+actual driver residency is not measured. A production implementation must fund
+and retire these owners, preserve unsupported-platform reporting, resolve the
+831 full-scene color differences, and pass unchanged navigation, precision,
+performance and release gates. No speedup or production adoption is claimed.
+
+All six experiment collection groups close; control-plane checks find all16
+recorded processes stopped, with no owned browser profiles, automation or
+containers. Six bounded18766 asset reads match the unchanged delivered runtime
+and close their sockets. Three passive service-cgroup observations over10.05s
+find no49 socket; no application endpoint is polled. All847 frozen source inputs
+remain unchanged. This documentation checkpoint has no new deployable build or
+deployment; the original manual service instance remains running. See
+`investigation-receipt.json`. The SDK stability/performance goal stays active.
