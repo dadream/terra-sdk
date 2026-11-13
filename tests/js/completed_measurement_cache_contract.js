@@ -16,10 +16,19 @@ function fixture() {
 }
 
 module.exports=async function() {
-  for(const block of ['imageryJob','measurementJob','imageryTask','partitionFit','partial','native-task',
+  {
+    const f=fixture()
+    f.preparation.clearPlanning()
+    assert.strictEqual(f.preparation.lastImageryPlan,null)
+    assert.strictEqual(reclaimMeasurementInputs(f.preparation,f.delivery,1).released,3080,
+      'An idle cancelled producer kept its old input after losing its completed-plan marker')
+    assert.strictEqual(f.abi.imageryInputPayloadBytes(),45060)
+    assert.deepStrictEqual(f.calls,['preparation','preparation','history','sender','tree'])
+  }
+  for(const block of ['projectionWork','imageryJob','measurementJob','imageryTask','partitionFit','partial','native-task',
     'delivery','queued','quoted']) {
     const f=fixture()
-    if(['imageryJob','measurementJob','imageryTask','partitionFit'].includes(block))f.preparation[block]={}
+    if(['projectionWork','imageryJob','measurementJob','imageryTask','partitionFit'].includes(block))f.preparation[block]={}
     if(block==='partial')f.preparation.lastImageryPlan.quality.planningComplete=false
     if(block==='native-task')f.abi.primaryImagery.tasks.add({})
     if(block==='delivery')f.delivery.active={}
@@ -37,14 +46,14 @@ module.exports=async function() {
     assert.strictEqual(reclaimMeasurementInputs(f.preparation,f.delivery,1).released,64)
     assert.deepStrictEqual(f.calls,[],'An adequate idle model refund discarded completed planning history')
   }
-  {
+  for(const stage of ['imageryJob','projectionWork']) {
     const f=fixture(),reclamation=new ResourceReclamation()
-    f.preparation.imageryJob={}
+    f.preparation[stage]={}
     reclamation.register({revision:()=>measurementCacheRevision(f.preparation,f.delivery),
       reclaim:needed=>reclaimMeasurementInputs(f.preparation,f.delivery,needed).released})
     await reclamation.request(1)
     assert.strictEqual(reclamation.stats().reclaimedBytes,0)
-    f.preparation.imageryJob=null
+    f.preparation[stage]=null
     await reclamation.request(1)
     assert.strictEqual(f.abi.imageryInputPayloadBytes(),45060)
     assert.strictEqual(reclamation.stats().reclaimedBytes,3080)

@@ -22,7 +22,7 @@ const UV_UNIFORMS = 'uniform vec2 u_cell_uv_scale,u_cell_uv_offset,u_uv_scale,u_
 // Centroid keeps MSAA interpolation inside the original primitive. WebGL1
 // uses geometric clipping; fragment highp alone does not provide this guarantee.
 const UV_VARYINGS = `#ifdef SOURCE_UV
-centroid varying highp vec2 v_source,v_cell;
+centroid varying highp vec2 v_source;
 varying highp vec2 v_footprint;
 #else
 varying mediump vec2 v_cell;
@@ -37,17 +37,22 @@ uniform mat4 u_projection_view;
 uniform vec3 u_origin;
 uniform float u_height_origin,u_fog_density;
 ${UV_UNIFORMS}
+#ifdef SOURCE_UV
+uniform bool u_clip_cell;
+#endif
 ${UV_VARYINGS}
 ${DEPTH_VARYING}
 void main() {
 vec3 relative=a_position+u_origin;
 gl_Position=u_projection_view*vec4(relative,1.0);
 ${DEPTH_VERTEX}
-v_cell=a_uv*u_cell_uv_scale+u_cell_uv_offset;
 #ifdef SOURCE_UV
-v_source=a_uv;
-v_footprint=a_uv;
+// One centroid coordinate supplies both clipping and texture lookup. Normalize
+// deep, geometrically clipped cells before interpolation to retain their bits.
+v_source=u_clip_cell?a_uv:a_uv*u_cell_uv_scale+u_cell_uv_offset;
+v_footprint=v_source;
 #else
+v_cell=a_uv*u_cell_uv_scale+u_cell_uv_offset;
 v_uv=v_cell*u_uv_scale+u_uv_offset;
 v_old=v_cell*u_old_uv_scale+u_old_uv_offset;
 #endif
@@ -84,13 +89,13 @@ mix(middle,high,(value-0.5)*2.0),1.0);
 #ifdef SOURCE_UV
 vec2 lo=-u_cell_uv_offset/u_cell_uv_scale;
 vec2 hi=(1.0-u_cell_uv_offset)/u_cell_uv_scale;
-vec2 cell=u_clip_cell?v_source*u_cell_uv_scale+u_cell_uv_offset:v_cell;
+vec2 cell=u_clip_cell?v_source*u_cell_uv_scale+u_cell_uv_offset:v_source;
 vec2 v_uv=cell*u_uv_scale+u_uv_offset;
 vec2 v_old=cell*u_old_uv_scale+u_old_uv_offset;
 // Centroid coordinates stay inside a covered primitive. Their discontinuous
 // sample positions must not determine the texture footprint at an MSAA edge.
-vec2 footprint_dx=dFdx(v_footprint)*u_cell_uv_scale;
-vec2 footprint_dy=dFdy(v_footprint)*u_cell_uv_scale;
+vec2 footprint_dx=dFdx(v_footprint)*(u_clip_cell?u_cell_uv_scale:vec2(1.0));
+vec2 footprint_dy=dFdy(v_footprint)*(u_clip_cell?u_cell_uv_scale:vec2(1.0));
 vec4 color=textureGrad(u_texture,v_uv,
 footprint_dx*u_uv_scale,footprint_dy*u_uv_scale);
 if (u_texture_mix<1.0) color=mix(

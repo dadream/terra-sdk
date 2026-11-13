@@ -19,6 +19,7 @@ function barrierState(runtime) {
       candidate:runtime.meshFrames.candidate&&runtime.meshFrames.candidate.draws.length,
       current:r.current&&r.current.draws.length,display:r.displaySurface&&r.displaySurface.current.draws.length,
       modelRevision:r.current&&r.current.updateState&&r.current.updateState.modelRevision,
+      identity:runtime.meshFrames.presented&&runtime.meshFrames.presented.meshIdentity,
       recovery:pick(runtime.meshRecovery,['changed','revision']),capacityBlocked:runtime.meshCapacityBlocked},
     quality:pick(r.stats().quality,['state','ready','sourceDrawCount','planningComplete','targetMet',
       'resolvedMaxPixelError','targetPixelError','cameraCurrent','terrainSelectionCurrent',
@@ -38,6 +39,7 @@ function barrierState(runtime) {
     imagery:{refreshing:runtime.imageryRefreshing,pending:runtime.imageryRefreshPending,
       candidateEvaluating:runtime.candidateEvaluating,continuation:Boolean(runtime.imageryContinuationTimer),
       capacity:pick(runtime.imageryCapacityWait,['availability','camera','source']),
+      capacityIdentity:runtime.imageryCapacityWait&&runtime.imageryCapacityWait.meshIdentity,
       planning:pick(planning,['stage','viewRevision','modelRevision','ageMs']),
       diagnostics:runtime.diagnostics.filter(value=>/imagery|capacity/.test(value.kind)).slice(-3).map(value=>
         ({kind:value.kind,at:value.at,detail:pick(value.detail,['bytes','shortfallBytes','recovering','modelRevision'])}))},

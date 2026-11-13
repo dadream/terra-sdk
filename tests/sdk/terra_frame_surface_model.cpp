@@ -80,8 +80,8 @@ void topology(std::uint32_t dimension,bool globe) {
   require(budget.work_bytes()==0U&&budget.resident_bytes()==model.payload_bytes()+layout.payload_bytes(),"Model has unowned payload");
   model=surface_model();require(budget.resident_bytes()==0U,"Model/UV arenas leaked");
 }
-core::payload_budget* observed=nullptr;bool free_order=true;
-void before_free(std::size_t){if(observed->work_bytes()+observed->resident_bytes()<test_allocations::live_bytes)free_order=false;}
+core::payload_budget* observed=nullptr;bool free_order=true;std::size_t held_guard_bytes=0U;
+void before_free(std::size_t){if(observed->work_bytes()+observed->resident_bytes()-held_guard_bytes<test_allocations::live_bytes)free_order=false;}
 void ownership() {
   auto f=make_source(64U,true);core::payload_budget budget(16U*1024U*1024U);
   surface_model_work work(f.source,budget);const auto quote=work.step(0U).required_work_bytes;
@@ -125,20 +125,35 @@ triangle_projection_context projection(const surface_source& source,bool deep) {
     :matrix4d{{0.05,0,0,0,0,0.05,0,-0.25,0,0,0.001,0,0,0,0,1}};
   return p;
 }
-struct measurement_result {surface_projection_summary summary;std::vector<measurement_region> rows;std::size_t subdivisions=0U;std::uint64_t operations=0U;};
+struct measurement_result {surface_projection_summary summary;std::vector<measurement_region> rows;std::size_t subdivisions=0U,cursor_refunds=0U;std::uint64_t operations=0U;};
 measurement_result measure(surface_model model,bool deep,bool tight,std::size_t quantum,surface_domain_view domains={}) {
   core::payload_budget budget(32U*1024U*1024U);surface_measurement_options options;options.tight=tight;options.domains=domains;
   surface_projection_work work(model,projection(model.source(),deep),budget,options);surface_projection_progress p;
   observed=&budget;free_order=true;test_allocations::before_free=before_free;
   test_allocations::allocations=test_allocations::peak_bytes=0U;test_allocations::measuring=true;
   measurement_result result;
+  std::size_t subdivision_bytes=0U,generation_bytes=0U;
+  core::payload_budget::credit generation_guard;
   for(;;) {
     p=work.step(quantum);require(p.operations<=quantum&&p.total_operations<10000000U,"Projection lost bounded convergence");
+    if(generation_guard.attached()&&(p.status==projection_status::compacting||p.status==projection_status::complete)) {
+      require(work.authorized_bytes()+subdivision_bytes<=generation_bytes,
+        "Completed projection retained subdivision scratch before compaction");
+      core::payload_budget::credit peer;
+      require(budget.reserve(subdivision_bytes,peer),"Completed cursor did not return actual admission capacity");
+      peer.clear();generation_guard.clear();held_guard_bytes=0U;++result.cursor_refunds;
+    }
     if(p.status==projection_status::complete)break;
     if(p.required_work_bytes) {
-      if(p.status==projection_status::waiting_for_subdivision)++result.subdivisions;
+      if(p.status==projection_status::waiting_for_subdivision){++result.subdivisions;subdivision_bytes=p.required_work_bytes;}
       core::payload_budget::credit blocker;require(budget.reserve(budget.maximum_bytes()-work.authorized_bytes()-p.required_work_bytes+1U,blocker),"Cannot block measurement grant");
       require(!work.admit()&&work.step(quantum).operations==0U,"Partial quote started measurement");blocker.clear();require(work.admit(),"Cannot admit full measurement");
+      if(p.status==projection_status::waiting_for_regions&&subdivision_bytes) {
+        generation_bytes=work.authorized_bytes();
+        require(budget.reserve(budget.maximum_bytes()-budget.work_bytes()-budget.resident_bytes(),generation_guard),
+          "Cannot constrain completed-cursor handoff");
+        held_guard_bytes=generation_guard.bytes();
+      }
     }else require(p.status==projection_status::counting||p.status==projection_status::generating||p.status==projection_status::compacting,"Full measurement failed");
   }
   require(test_allocations::live_bytes==work.allocated_bytes(),"Full model measurement has uncharged allocations");
@@ -168,7 +183,8 @@ void full_measurement() {
     const auto a=measure(model,deep,tight,1U),b=measure(model,deep,tight,4096U);
     require(a.summary.visible&&!a.rows.empty()&&same_rows(a.rows,b.rows)&&a.operations==b.operations,"Yield boundaries change model measurement");
     if(!deep&&!tight)require(a.subdivisions==0U&&a.rows.size()<=16U&&a.operations<1000U&&a.summary.refinable,"Shallow bound became full face walk");
-    if(deep)require(a.subdivisions==1U,"Deep view did not fund lazy subdivision");
+    if(deep)require(a.subdivisions==1U&&a.cursor_refunds==1U&&b.cursor_refunds==1U,
+      "Deep view did not fund and retire lazy subdivision before compaction");
     if(!deep&&tight) {
       for(const auto& r:a.rows)require(!r.flags&&r.domain!=UINT32_MAX,"Tight shallow path exploded into per-face regions");
       const std::uint32_t domain=a.rows.front().domain;

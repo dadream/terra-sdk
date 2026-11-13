@@ -144,6 +144,33 @@ window.verifySourceUvPartitions = async function (sdk) {
             throw Error('Deep normalized cell UV lost texel precision')
         }
         ++checks
+        // The same deep cell spans a complete 256-texel image in 128 pixels.
+        // Its analytic footprint is two texels, so every interior pixel must
+        // select mip 1. Derivatives of the tiny source-UV interval lose bits
+        // before multiplication by the cell scale, even with highp inputs.
+        const mipColors=[[240,16,16],[16,240,16],[16,16,240],[240,240,16],
+          [240,16,240],[16,240,240],[240,240,240],[160,80,16],[80,16,160]]
+        const mipTexture=gl.createTexture();textures.push(mipTexture)
+        gl.bindTexture(gl.TEXTURE_2D,mipTexture)
+        gl.texStorage2D(gl.TEXTURE_2D,mipColors.length,gl.RGBA8,256,256)
+        mipColors.forEach((color,level)=>{
+          const size=256>>level,data=new Uint8Array(size*size*4)
+          for(let i=0;i<data.length;i+=4)data.set([...color,255],i)
+          gl.texSubImage2D(gl.TEXTURE_2D,level,0,0,size,size,gl.RGBA,gl.UNSIGNED_BYTE,data)
+        })
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST_MIPMAP_NEAREST)
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST)
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE)
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE)
+        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
+        gl.drawElements(gl.TRIANGLE_STRIP,4,gl.UNSIGNED_SHORT,0)
+        const mipPixels=read(),expectedMip=[...mipColors[1],255]
+        for(let y=1;y<127;++y)for(let x=1;x<127;++x) {
+          const i=(y*128+x)*4
+          if(!expectedMip.every((value,channel)=>mipPixels[i+channel]===value))
+            throw Error('Deep normalized cell selected the wrong mip at '+x+','+y)
+        }
+        ++checks
       }
       if(gl.getError()!==gl.NO_ERROR)throw Error('Source UV fixture GL error')
       results.push({type,canonical,checks,partitionBytes:maximumBytes,samples:gl.getParameter(gl.SAMPLES)})

@@ -29,13 +29,14 @@ struct surface_projection_work::state {
   const region_compaction_work* compactor() const {return reinterpret_cast<const region_compaction_work*>(&compaction_storage);}
   static std::size_t cursor_offset(){return (sizeof(state)+alignof(measurement_cursor)-1U)/alignof(measurement_cursor)*alignof(measurement_cursor);}
   static std::size_t bytes(bool model){return model?cursor_offset()+sizeof(measurement_cursor):sizeof(state);}
+  void retire_cursor(){if(full){full->~measurement_cursor();full=nullptr;}}
   ~state() {
     if(compaction_live)compactor()->~region_compaction_work();
     // Semantic rows are trivially destructible; there is no unbounded element
     // destruction loop or materialized full output. Free storage before credit.
     static_assert(std::is_trivially_destructible<measurement_region>::value,"Row lifetime needs explicit disposal");
     ::operator delete(input); input_credit.clear(); compaction_credit.clear();
-    if(full)full->~measurement_cursor();
+    retire_cursor();
   }
   bool project(const surface_source& source,const surface_triangle_view& triangles,
                const triangle_projection_context& projection) {
@@ -125,7 +126,11 @@ surface_projection_progress surface_projection_work::step(std::size_t maximum_op
           ++raw_count_;if(event==measurement_event::projective)++projective_count_;
         }else if(event==measurement_event::capacity)status_=surface_projection_status::waiting_for_subdivision;
         else if(event==measurement_event::invalid)status_=surface_projection_status::invalid_input;
-        else if(event==measurement_event::complete){summary_=s.full->summary();status_=raw_count_?surface_projection_status::waiting_for_regions:complete;}
+        else if(event==measurement_event::complete){
+          summary_=s.full->summary();
+          if(!raw_count_)s.retire_cursor();
+          status_=raw_count_?surface_projection_status::waiting_for_regions:complete;
+        }
       }else {
       if(s.cursor==triangles_.count/3U) {
         status_=raw_count_?surface_projection_status::waiting_for_regions:complete;break;
@@ -176,6 +181,10 @@ surface_projection_progress surface_projection_work::step(std::size_t maximum_op
       }
       if(finished) {
         if(s.rows!=raw_count_){status_=surface_projection_status::internal_error;break;}
+        // Every semantic row now owns its numbers. Subdivision order/domains
+        // have no further readers; return their actual workspace before the
+        // compactor and canonical input compete for the next destination.
+        s.retire_cursor();
         ::new(static_cast<void*>(&s.compaction_storage)) region_compaction_work({{},s.input,s.rows},budget_);
         s.compaction_live=true;status_=surface_projection_status::compacting;
       }

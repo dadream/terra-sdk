@@ -3490,3 +3490,330 @@ deployment evidence, six served assets, bounded UI/flight checks and final
 cleanup belong to `delivery-receipt.json`. The scheduling contract is delivered
 separately from overall performance, strict image stability and physical visible
 50ms acceptance. The full stability/performance objective remains active.
+
+### Partition pricing validation boundaries, 2026-11-13
+
+The next milestone starts at `88cdbbb`. It keeps the shared resource clock and
+examines remaining partition-dispatch work. Evidence belongs to
+`viewer_verify_output/globe_partition_dispatch_20261113/`. Initial Worker/Direct
+CPU-profile and trace runs close correctly and reach the original targets.
+Their dispatch components attribute most long calls to group preparation,
+not sorting. Inclusive sampled world-display reads still consume roughly745/
+728ms of each8.3s main-thread motion profile. Nested samples, observer cost and
+a large unattributed program component preclude an exclusive CPU/GPU or whole
+product timing claim; world reading remains a separate measured workstream.
+
+`PartitionGroups.price()` validates every mesh owner while collecting a group,
+but previously repeated that entire validation for each row in a synchronous
+loop. It repeated two such scans for each result row after one batch planner
+returned. Each scan can itself walk all geometry owners, cells and borrowed
+outputs, making these synchronous segments quadratic in group size.
+
+The correction validates before synchronous row collection, after a group
+planner's asynchronous result, and before complete-group funding. Individual
+asynchronous planners retain their checks before dispatch and after each await.
+No validity answer is cached across a yield, frame or resource change. Numeric
+plan shape and byte-count validation, live funding, whole-group output credit,
+borrowed destinations, cancellation receipts and teardown remain required.
+The Web application, Native/Worker ABI, shader arithmetic, precision, capacities,
+terrain/imagery formats and original route deadlines do not change.
+
+A focused real-pricer contract counts geometry-owner membership visits at16,
+128 and512 rows, including resident rows and batch-priced missing outputs. The
+archived implementation fails at16 resident rows with272 visits; the candidate
+uses32. Its512-row cases use1024 and1536 visits, bounded linearly. Generation,
+geometry owner, partition-map and pause changes during asynchronous pricing
+reject output admission; teardown has zero ledger bytes. This operation-count
+counterproof is not a product timing benchmark. Existing complete-group,
+shared-workspace, delayed-cancellation and full renderer contracts pass too.
+
+A separate before/after Direct probe observes actual display groups as large as
+617 meshes. The archived617/587/435-mesh prefixes perform617/587/435 complete
+validations and take35.8/33.1/40.5ms under the observer. A candidate400-mesh prefix
+performs one validation and takes0.6ms; other observed prefixes still take up to
+4.1ms. Group mixes differ (248 vs225 groups), and the validation observer adds
+per-call cost; these are diagnostic evidence of repeated work, not a paired
+latency comparison or a hard execution bound. See
+`pricing-diagnostic-comparison.json` and `price-validation-counterproof.json`.
+
+Uninstrumented production timing, ordinary routes, fixed-input pixels, full
+gates and local delivery have their own receipts. Previous strict pixel
+failures and every-event physical50ms response remain open. A successful
+pricing correction must not be reported as overall SDK capability acceptance.
+
+The first product-comparison attempt in this milestone selects the wrong older
+experimental SDK snapshot. Its actual2db47a… bundle does not match delivered
+`88cdbbb`/b1ddc7…, so that comparison is rejected. The orchestration parent is
+paused; its active six-run collection closes normally before the parent is
+terminated. Both raw groups remain under `baseline-a/` and `candidate/`, with
+`aborted-product-comparison.json`. No SDK code or prepared browser input is
+changed to stop it. Only fresh `final-*` groups use the correct pinned baseline.
+The corrected driver checks the baseline SDK hash before/after collection and
+freezes all SDK/adapter sources. Private replay has exactly the declared
+`testAbi` footer export; every SDK module body must equal the production build.
+
+All12 corrected reverse-navigation timing runs pass. The four literal spatial
+sets match at all24 timing endpoints, including1333 terrain selections. The
+Native Wasm, Worker and scene/precision/capacity/data declarations match; only
+`adapters/webgl/partition_groups.js` changes in the SDK module comparison.
+The separate per-run motion diagnostics are reset before movement. Their
+averages span that motion; percentiles describe bounded recent samples and
+are not pooled across runs. See `final-performance-comparison.json` and
+`final-product-endpoint-membership.json`.
+
+Three cold samples per version/backend show mixed overall results. Worker
+conditioning/return means change19.827/8.352→17.833/7.815s; Direct changes
+23.093/7.399→23.978/8.656s. Mean input-to-submit changes27.038→27.913ms for Worker
+and29.396→28.830ms for Direct. Mean per-run P95 changes46.667→51.567ms and
+49.800→51.967ms respectively. These limited samples, group order and ordinary
+workstation effects do not establish an isolated causal effect or overall
+performance acceptance. The operation-count improvement is established, while
+physical visible50ms response and broader cold convergence remain open.
+
+The corrected final fixed-input group closes all four runs but fails strict
+RGBA equality in3/4: Worker1 differs at2 pixels/6 channels (maximum delta10),
+Direct2 at1 pixel/3 channels (maximum delta17), and Worker2 at1 pixel/3 channels
+(maximum delta10). Direct1 passes full endpoint equality. Native input drift
+is zero in every run. The pipeline retains its failed overall verdict; neither
+the operation-count correction nor successful ordinary routes waive pixels.
+See `final-fixed-input-acceptance.json` and `final-validation-pipeline.json`.
+All11 collection groups, including rejected-version data and diagnostics,
+close before gates;47 known processes are stopped. The original18766 service
+still runs `88cdbbb`. The later engineering delivery remains separate from
+strict image, continuous varied imagery and full performance acceptance.
+
+
+### Cancelled Native measurement input and pressure diagnosis, 2026-11-13
+
+The first full baseline for partition pricing passes, but the following release
+run fails its original Direct2MiB ordered handoff. An isolated delivered88
+pricing implementation also reproduces the same wait: the current three-mesh
+identity matches the refused input and the capacity revision has not advanced.
+No queued display, work or input remains. This differs from the earlier repaired
+stale-membership and early-notification counterexamples. Original logs remain;
+later passing samples do not discard those failures.
+
+A failure-only probe preserves the failed verdict while inspecting the live
+runtime. A104724-byte minimum Native grant is refused at2048406 owned bytes,
+a55978-byte peak deficit under2097152 bytes. A forced retry repeats the refusal;
+reclaiming old input and resetting its idle Native tree also do not converge.
+This establishes a real production peak in the retained mixed-cut ordering,
+not its complete cause or a proof that its required working set cannot fit.
+A broad test-only bypass for every capacity-blocked refresh skips the required
+three-mesh precision observation and is rejected in all four actual old/new
+runs. That attempted bypass is removed; budget,3s attempt,30s outer deadline
+and three consecutive successful precision samples are unchanged. Evidence:
+`ordered-capacity-diagnosis.json` and `rejected-publication-hypothesis.json`.
+
+The investigation finds a separate deterministic ownership defect. Cancelling
+an idle imagery producer clears its completed-plan marker, but optional Native
+input can remain in preparation history, transport history and the Native tree.
+The cache reclaimer previously required that marker before releasing all three.
+An actual Direct Wasm counterexample retains153012 bytes after pressure, rather
+than the required45060-byte persistent bridge page. Received renderer rows are
+independent and remain byte-identical. The new JS contract also rejects this
+condition on the archived implementation.
+
+The shared Direct/Worker cache reclaimer now accepts an idle cancelled producer
+with no remaining plan. Incomplete retained plans and every active projection,
+measurement, fitting, Native task, transport quote and queued delivery still
+protect their input. Projection work participates in the reclaimer revision,
+so a provider exhausted while it is active can be reconsidered when it ends.
+This changes no public ABI, precision, route deadline, source format or Web
+application flow. The unchanged production Wasm remains511286 bytes.
+
+Actual Direct/Worker contracts cover completed and cancelled producers in four
+separate runtimes. All reclaim to45060 bytes, preserve all606 received numerical
+rows byte-for-byte and keep1.1718750523 pixel error. Every runtime then completes
+its original five-transition2MiB round trip and destroys with zero ledger bytes.
+Worker cancellation waits for the actual ownership-reset receipt before the
+pressure assertion. JS cache/delivery, runtime and renderer checks pass. See
+`cancelled-cache-proof.json`; this independent correction does not claim to fix
+the separate ordered mixed-cut peak or accept the complete SDK objective.
+
+The earlier final-* browser data measures the pricing-only candidate. The
+combined pricing/cache implementation has fresh delivery-* timing, original
+routes and strict fixed-input collections. Native/data/scene/precision/capacity
+remain fixed; the declared browser changes are partition pricing and this cache
+module, and the Worker changes only this shared cache module. Final comparisons
+must use these fresh bytes rather than reuse the pricing-only measurements.
+
+
+### Retire completed Native subdivision work, 2026-11-13
+
+The measured mixed-cut deficit has a concrete unnecessary lifetime. The Native
+projection cursor owns subdivision order and domain scratch. After its last
+semantic row is copied into the separately funded raw-row arena, compaction and
+canonical input no longer read that scratch. Previously the cursor retained it
+until the whole projection was destroyed, so the next destination competed with
+already completed work. Empty completed projections retained it too.
+
+`surface_projection_work` now destroys that cursor at both completion edges.
+Raw rows, compaction storage, model/source and final input keep their existing
+owners. The cursor frees its physical array before returning credit; its null
+pointer prevents a second destruction. No projection arithmetic, ordering,
+threshold, CBDAM/imagery format, public C ABI49 or Worker protocol50 changes.
+The Web application receives no workaround.
+
+| Preparation stage | Required live owners | Released at this edge |
+| --- | --- | --- |
+| Count and generate | Immutable model/source, cursor, funded raw/compaction destinations | None still read by generation |
+| Generated numeric rows | Raw rows, compaction work and source needed for canonical copy | Completed subdivision cursor scratch |
+| Canonical input copied | Owned canonical numbers and consumer loans | Projection/source work through the existing receipt |
+| Cancelled idle producer under pressure | Received renderer rows remain independently owned | Optional preparation/transport/tree references |
+
+Native and old-Wasm counterexamples reject the previous lifetime. The regression
+fills all other work capacity, then requires a real peer grant after generation;
+actual allocation/free order remains checked independently of that artificial
+reservation. Native and Wasm now pass. The actual Wasm model contract checks33
+nonflat terrain cases, including shallow/deep/selective, visible oblique and
+empty projections. All19 subdivision cases return101888 bytes before the next
+stage, keep semantic results and finish with zero handles/raw ABI allocations.
+See `cursor-credit-proof.json`.
+
+An additional public-production C2/C8 comparison preserves16 complete actual
+measurement cases. All292096 bytes of IEEE summaries/hulls and packed region
+rows have identical per-case SHA256, including global/oblique/grazing views,
+DPR and tight/loose paths. Original canonical planning, selective refinement,
+transfer, request lifetime and teardown assertions run in both versions.
+`native-byte-witness-proof.json` is a numerical witness, not an image oracle.
+
+Eight unobserved original ordered contracts now pass both backends:16 runtimes
+keep the original2MiB budget,3s attempt,30s outer deadline and three consecutive
+precision observations. The previously stalled9/11/7 cut reaches643 measured
+rows. The full Worker/Direct contract passes too. A separate diagnostic observes
+a104724-byte grant admitted for the same7,9,11/model7 identity at1989418 owned
+bytes, ending at2094142 within2097152. Other owner totals differ from the old
+failure; this is real admission evidence, not a paired timing or whole-working-
+set identity claim. Original failures and the rejected broad test bypass remain.
+
+The final production Wasm is511892 bytes/SHA256
+`c8cb4fc67a7abf54ace9a3633b44abd0adbc3debbe67142c0ffb53350b243ec5`.
+Its matching private replay is534374 bytes/SHA256
+`533018bf5bf34663606356fbf6e28ef127a2b0891c5c09bdf8526b393bd6c6d3`.
+Both builds contain zero compiler warnings. This is payload-work lifetime
+accounting, not a reduction claim for Wasm heap capacity, process RSS or driver
+residency.
+
+The completed delivery-* group measures combined JavaScript fixes with the old
+C2 Native input. Its Worker oblique endpoint exceeds the original deadline;
+Direct passes, and both zoom runs pass. The final cursor-* group uses the new
+Native bytes: all10 ordinary runs (six reverse timing, two oblique, two zoom)
+pass the unchanged independent criteria. Its private replay keeps every SDK
+module body/public header and exactly the declared test exports. The private
+Worker has the original test-only wrapper, byte-identical to the prior private
+Worker; it is checked separately from public Worker bytes. No timed sample is
+replaced after its verdict. Orchestration classification/path/wrapper mistakes
+are retained separately; missing original collector process exits are explicit
+nulls while completed run outcomes, inputs and cleanup are independently checked.
+
+Across the six C2/six C8 timing runs, every literal spatial set matches at all24
+endpoints, including1333 terrain selections. SDK JavaScript, Worker, collector,
+scene/data/precision/capacity declarations are unchanged; only Native Wasm and
+case references differ. Three-sample per-backend means are:
+
+| Observation | Worker C2 → C8 | Direct C2 → C8 |
+| --- | ---: | ---: |
+| Input apply mean | 16.948→16.164ms | 17.562→17.009ms |
+| Input submit mean | 28.699→28.061ms | 28.432→27.382ms |
+| Input submit P95 | 50.900→52.367ms | 52.467→46.867ms |
+| Resource callback mean | 2.154→2.060ms | 2.077→2.196ms |
+| Initial preparation | 19.737→20.907s | 23.494→23.612s |
+| Return settlement | 9.390→8.741s | 8.412→10.016s |
+
+These are bounded per-run summaries, not pooled percentiles or physical display
+latency. Group order, small samples and workstation effects preclude a universal
+speedup claim. Worker tails and both cold-preparation means regress; Direct
+return settlement regresses. The memory/operation-count repairs are distinct
+from every-event visible50ms and overall convergence acceptance.
+
+The final four fixed-input runs close correctly with zero Native input drift,
+but2/4 fail strict endpoint RGBA: Worker1 differs at one pixel/three channels
+(maximum delta17), Direct2 at one pixel/three channels (maximum delta9). Direct1
+and Worker2 match exactly. Historical C2, pricing-only and independent GPU replay
+failures remain visible. The final pipeline retains its failed overall verdict;
+no Native lifetime, successful route or numerical-byte result waives pixels.
+
+### Terrain interpolation domains and deep mip precision, 2026-11-13
+
+The subsequent complete baseline and Native/Wasm release stages pass, including
+the original2MiB ordered handoff. The Web release stage fails at
+`replay_native_cache_preserves_display` after208 checks. Native reclamation
+returns5714280 bytes and leaves exactly3226080 bytes required by the resident
+positions/UVs. Display sequence231 and mesh identity are unchanged, but the
+640×360 RGBA digest changes. That failed release remains recorded in
+`globe_partition_dispatch_20261113/gate-failure-v2-web/`; an instrumented diagnostic
+which later passes404 checks does not replace it.
+
+The diagnostic captures the actual78-draw GPU submission before and after
+reclamation:87 buffers,14 textures with their mip levels, two programs and the
+ordered GL calls. Captured program/call/state/buffer/texture hashes match across
+reclamation. Eight immediate redraws before reclamation already contain a
+one-pixel variant at525,282 (maximum channel delta67). Independent replay, with
+no SDK/Native/transport, reproduces that variant and another at526,285. Its64
+baseline frames produce three exact RGBA images;61 match the captured variants.
+The older two-draw1280×757 packet also varies in a fresh64-frame control.
+These observations isolate a rendering problem; they do not establish a driver
+defect or a cache-reclamation cause.
+
+The WebGL2 terrain program now interpolates one centroid coordinate in the
+domain required by that draw. Source-cell clipping uses raw source UVs and
+derives both clipping and texture coordinates from that same value. Geometrically
+clipped/deep cells normalize UVs in the vertex stage before interpolation. A
+separate non-centroid varying supplies derivatives in the selected domain;
+only source-domain derivatives require the cell-scale multiplication. This
+removes a duplicate centroid varying while retaining the precision required by
+deep cells. It also avoids amplifying already rounded derivatives of a tiny
+source interval. MSAA, geometry, depth encoding, image mip chains and existing
+source-cell precision limits retain their roles.
+
+The [GLSL ES3.00 interpolation contract](https://registry.khronos.org/OpenGL/specs/es/3.0/GLSL_ES_Specification_3.00.pdf)
+requires a centroid location within the covered primitive/pixel and cautions
+that centroid derivatives can be less accurate. It does not prove the cause of
+this observed temporal variation. Sharing the color/clipping coordinate and
+keeping footprint interpolation separate are SDK data-flow decisions; the
+hardware cause remains narrower than a general portability claim.
+
+An additional independent deep-cell regression maps the source interval
+`[0.5,0.5+2^-20]` across128 pixels and a256-texel, color-coded mip chain. The
+analytic footprint is two texels, so every interior pixel must select mip1.
+The old production shader fails at1,1; the new shader passes. Existing deep-cell
+texel-detail, cell-order, sparse-coverage, subpixel-sliver and depth comparisons
+also pass for all four WebGL/precision configurations. All120 footprint cases
+still match exact independent RGBA references. The reference now has its own
+raw-UV vertex shader and analytic gradients, separate from production domain
+selection. The renderer JavaScript contract passes as well.
+
+Both frozen GPU packets compile the exact new production shader text, including
+their original perspective/logarithmic depth variants. Each64-frame replay has
+one RGBA image and zero differences between repeated frames. Every new640×360
+frame matches its original correct reference. The older packet consistently
+selects the previously observed163/175/172 variant at344,441 instead of its
+single173/182/181 reference; this is not a claim of equality to that reference.
+The shader/source hashes, all diagnostic alternatives and their cleanup receipts
+remain under `globe_partition_dispatch_20261113/reclaim-gpu-replay/`.
+
+These are focused results. Fresh product routes, strict fixed-input endpoint
+replay and consolidated baseline/release gates are required for the combined
+candidate before commit and local18766 delivery. Previous failed pixel, route
+and performance results remain part of the record.
+
+Fresh milestone engineering gates pass: full `bash scripts/verify_baseline.sh`
+and `SDK_RELEASE_SKIP_BUILD=1 bash scripts/verify_sdk_release.sh`, including
+CMake16, Native SDK40 and Web404 checks/9 captures. All120 analytic mip controls
+and36 uniform controls/432 scalar values pass; final gate logs have zero
+`warning:` matches. Wasm is511892 bytes/SHA256
+`c8cb4fc67a7abf54ace9a3633b44abd0adbc3debbe67142c0ffb53350b243ec5`.
+The 1381443-byte public browser bundle and
+500844-byte Worker match the measured combined candidate. Harness-only
+exports and the minified package Worker are verified against their declared
+sources separately. See `domain-gate-acceptance.json` and `domain-gated-bundles.json`.
+
+The existing18766 service remains on `88cdbbb` through the full gates. All owned
+test browsers, temporary services and gate containers close before delivery.
+Only these verification-result paragraphs are appended after the
+14-file source/test/documentation freeze. The new deep-mip regression and all four strict fixed-input endpoint runs pass.
+Routine commit, local18766 update, six served assets, bounded UI/flight checks and final
+control-plane cleanup belong to `domain-delivery-receipt.json`. These UV-domain, pricing, cancelled-input and Native work-lifetime corrections
+do not accept the full SDK stability/performance objective; physical50ms
+response and continuous varied-image correctness remain separate requirements.

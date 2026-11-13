@@ -2,13 +2,16 @@ const {Cleanup}=require('../../sdk/js/runtime/cleanup')
 
 // The renderer owns its received numerical rows. A completed producer keeps
 // three optional references to the original input: preparation, transport
-// history and the native tree. Retiring only one cannot refund that input.
+// history and the native tree. A cancelled producer has no completed-plan
+// marker, but its idle references are still reclaimable. Active projection or
+// delivery work must keep its loans. Retiring only one cannot refund the input.
 function reclaimMeasurementInputs(preparation,delivery,needed) {
   const abi=preparation.abi,before=abi.imageryInputPayloadBytes()
   const result=preparation.measurementProduction.trim(needed)
   const plan=preparation.lastImageryPlan,planner=abi.primaryImagery
-  if(before-abi.imageryInputPayloadBytes()<needed&&plan&&plan.quality.planningComplete===true&&
-      !preparation.imageryJob&&!preparation.measurementJob&&!preparation.imageryTask&&!preparation.partitionFit&&
+  if(before-abi.imageryInputPayloadBytes()<needed&&(!plan||plan.quality.planningComplete===true)&&
+      !preparation.projectionWork&&!preparation.imageryJob&&!preparation.measurementJob&&
+      !preparation.imageryTask&&!preparation.partitionFit&&
       delivery&&!delivery.active&&!(delivery.queue&&delivery.queue.length)&&!delivery.sender.active&&
       (!planner||!planner.tasks.size)) {
     const cleanup=new Cleanup()
@@ -26,7 +29,7 @@ function reclaimMeasurementInputs(preparation,delivery,needed) {
 // Include the completed response's receipt, not just model allocation changes.
 function measurementCacheRevision(preparation,delivery) {
   return [preparation.abi.nativeRevision,preparation.imageryPlanRevision,
-    !!preparation.imageryJob,!!preparation.measurementJob,!!delivery.sender.active,
+    !!preparation.projectionWork,!!preparation.imageryJob,!!preparation.measurementJob,!!delivery.sender.active,
     delivery.sender.sequence].join(':')
 }
 

@@ -120,14 +120,30 @@ async function main() {
       const context=reference.api.projectionContext({projectionView:matrix},{width:640,height:360},inverse(matrix))
       const expected=reference.measure(model,f.draw.origin,context,boundsOnly,tight)
       let p=measureStep(task,0),subdivisions=0,peakActual=0,peakAuthorized=0
+      let subdivisionBytes=0,subdivisionAuthorized=0,generationBytes=0,guarded=false,cursorScratchReleasedBytes=0
       while(p[0]!==5) {
         if(p[3]) {
           assert.strictEqual(call('block',task,limit-p[8]-p[9]-p[3]+1),1)
           assert.strictEqual(call('admit',task,1),0);assert.strictEqual(measureStep(task,quantum)[1],0);assert.strictEqual(call('block',task,0),1)
-          if(p[0]===12)++subdivisions
+          if(p[0]===12){++subdivisions;subdivisionBytes=p[3]}
           assert.strictEqual(call('admit',task,1),1)
+          if(p[0]===12)subdivisionAuthorized=measureStep(task,0)[7]
+          if(p[0]===2&&subdivisionBytes) {
+            const funded=measureStep(task,0);generationBytes=funded[7]
+            assert.strictEqual(call('block',task,limit-funded[8]-funded[9]),1);guarded=true
+          }
         }else assert([1,3,4].includes(p[0]),'Measurement status '+p[0])
         p=measureStep(task,quantum);peakActual=Math.max(peakActual,p[6]);peakAuthorized=Math.max(peakAuthorized,p[7])
+        if(guarded&&[4,5].includes(p[0])) {
+          assert(p[7]+subdivisionBytes<=generationBytes,'Completed projection retained subdivision scratch before compaction')
+          assert(limit-p[8]-p[9]>=subdivisionBytes,'Completed cursor did not return actual Wasm admission capacity')
+          assert.strictEqual(call('block',task,0),1);guarded=false;cursorScratchReleasedBytes=subdivisionBytes
+          p=measureStep(task,0)
+        }
+        if(p[0]===5&&subdivisionBytes&&!p[4]) {
+          assert(p[7]+subdivisionBytes<=subdivisionAuthorized,'Empty completed projection retained subdivision scratch')
+          cursorScratchReleasedBytes=subdivisionBytes
+        }
       }
       const e=expected.value;assert.strictEqual(p[4],expected.raw,'raw count');assert.strictEqual(p[5],e.regions.length,'compact count')
       if(camera.enforceVisible)assert(e.visible&&expected.raw>0&&e.regions.length>0,'Targeted camera missed actual terrain: '+camera.label)
@@ -147,10 +163,10 @@ async function main() {
       }
       const scalarDomains=e.regions.filter(r=>reference.provenance.has(r)).map(r=>reference.provenance.get(r))
       assert.strictEqual(call('input',task),1,'Same-side canonical input, short grant, normalization and loan release')
-      if(subdivisions)++subdivisionCases
+      if(subdivisions){++subdivisionCases;assert.strictEqual(cursorScratchReleasedBytes,subdivisionBytes)}
       if(!tight&&!boundsOnly&&scalarDomains.length)++coarseCases
       if(domains.length)++selectiveCases
-      records.push({resource:f.draw.resourceId,camera:camera.label,tight,boundsOnly,domains,quantum,subdivisions,operations:p[2],rawCount:p[4],outputCount:p[5],peakActualBytes:peakActual,peakAuthorizedBytes:peakAuthorized,canonicalInputVerified:true})
+      records.push({resource:f.draw.resourceId,camera:camera.label,tight,boundsOnly,domains,quantum,subdivisions,cursorScratchReleasedBytes,operations:p[2],rawCount:p[4],outputCount:p[5],peakActualBytes:peakActual,peakAuthorizedBytes:peakAuthorized,canonicalInputVerified:true})
       call('measure_cancel',task);assert.strictEqual(measureStep(task,1)[0],6);assert.strictEqual(measureStep(task,1)[8],0)
       return scalarDomains
     }

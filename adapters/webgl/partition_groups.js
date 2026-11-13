@@ -447,8 +447,10 @@ class PartitionGroups {
     const r = this.renderer, rows = []
     group.borrowedOutputs = new Map()
     group.allPrices = group.future ? new Map() : null
+    // These owned rows are read synchronously. Rechecking every owner for
+    // each row turns one complete-group validation into quadratic work.
+    if (!this.valid(group)) return
     for (const [id, row] of group.rows) {
-      if (!this.valid(group)) return
       const missing = row.cells.filter(cell => {
         const part = row.geometry.partitions.get(cell.key)
         if (part && group.allPrices) group.allPrices.set(id + ':' + cell.key, part.byteSize || 0)
@@ -478,15 +480,18 @@ class PartitionGroups {
       invariant(costs instanceof Map, 'Invalid partition group output plan')
     }
     for (const {id, geometry, cells: missing} of rows) {
-      if (!this.valid(group)) return
       let plan = costs && costs.get(geometry.key)
       if (!costs) {
+        if (!this.valid(group)) return
         const task = group.task = r.options.createPartitionPlanTask && geometry.resourceId
           ? r.options.createPartitionPlanTask(geometry.resourceId, missing, geometry)
           : surface.createPartitionPlanTask(geometry.model, missing)
         plan = await (task.promise || task.run())
+        if (!this.valid(group)) return
       }
-      if (!this.valid(group)) return
+      // A group planner returned all prices at one async boundary. Validate
+      // that boundary above and the complete result before funding below;
+      // processing its plain numeric plans does not yield to another owner.
       invariant(Array.isArray(plan) && plan.length === missing.length && plan.every((item, i) =>
         item.key === missing[i].key && Number.isSafeInteger(item.bytes) && item.bytes >= 0), 'Invalid partition output plan')
       for (const item of plan) {

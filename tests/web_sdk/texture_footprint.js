@@ -30,9 +30,18 @@ window.verifyTextureFootprint = async function (sdk, configuration) {
     const actual=renderer.surfacePrograms[0].program
     const vertex=gl.getAttachedShaders(actual).filter(s=>gl.getShaderParameter(s,gl.SHADER_TYPE)===gl.VERTEX_SHADER).map(s=>gl.getShaderSource(s))[0]
     require(vertex,'Actual SDK vertex shader missing')
-    // This sampler uses known affine slopes, independently of the production
-    // shader's interpolation qualifiers and derivative/texture lookup code.
-    const reference=program(vertex,`#version 300 es
+    // The reference always interpolates raw UVs and uses known affine slopes.
+    // It does not share the production coordinate-domain selection or its
+    // derivative/texture lookup code. The fixture's matrices and UVs are affine.
+    const reference=program(`#version 300 es
+      in vec3 a_position;in vec2 a_uv;
+      uniform mat4 u_projection_view;uniform vec3 u_origin;
+      centroid out highp vec2 v_source;
+      void main(){
+        vec3 relative=a_position+u_origin;
+        gl_Position=u_projection_view*vec4(relative,1.0);
+        v_source=a_uv;
+      }`,`#version 300 es
       precision highp float;
       centroid in highp vec2 v_source;
       uniform sampler2D u_texture,u_old_texture;

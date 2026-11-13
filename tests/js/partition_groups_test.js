@@ -58,6 +58,7 @@ function fixture(limit) {
 }
 
 async function main() {
+  await require('./partition_price_validation_contract')()
   // A global display dependency can outlive many GPU receipts. Each queued
   // image group must wait without rescanning the same terrain on every wake.
   {
