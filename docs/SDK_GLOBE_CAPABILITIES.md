@@ -4776,3 +4776,133 @@ active: continuous spatial imagery, every-event physical response, remaining
 live preparation/render work and portable coordination/ownership boundaries still
 need their own evidence and implementation. This milestone does not declare the
 three SDK capability areas finished.
+
+## 2026-11-14: spatial imagery reference and actual GPU fault controls
+
+Evidence root: `viewer_verify_output/globe_spatial_imagery_20261114/`.
+The delivered runtime remains `bf81f0f`; this investigation changes no SDK or
+application source. A repeated PNG and equal endpoint memberships cannot establish
+that each geographic image is sampled at the correct place during flight.
+`native-anchor-v1/` therefore exercises the real Worker and Direct producer with
+distinct, deterministic addressed PNGs. Expected source transforms come from
+accepted Native mesh anchors and physical image addresses, independently of the
+production UV transforms. For a Native anchor and physical image, the scale is
+`2 ** (image.level - anchor.level - 1)`; offsets are the Native column/row times
+that scale minus the physical image column/row. The fixture retains the two-column,
+one-row north-first source and the public Tianditu matrix offset of one.
+
+Worker589 and Direct450 observed submissions contain1,921,730 checked image
+bindings in total. There are no transform mismatches, missing Native anchors or
+missing bindings. Both original routes execute and meet their original functional
+and deadline criteria. These are numeric mapping observations, not pixel proof.
+The first affine field is too low-contrast to be a useful small-offset detector.
+
+### Bounded spatial inputs and retained fixture failures
+
+`pixel-capture-v3/` uses a higher-contrast, area-integrated geodetic signal in
+256px RGBA images. Independent input checks cover known triangle-wave integrals,
+distinct neighboring payloads and parent/child area averages. The source cache
+stays within32MiB/512 entries. Private capture copies have112MiB of capacity plus
+a separate16MiB upload assembly buffer; these are fixture workspaces, not SDK
+capacity changes. Native XYZ and UV payloads are deduplicated by their immutable
+generation/resource identities and checked again before reuse. Packed uploads
+reduce thousands of small artifact writes to20 physical files containing both
+backends'116,552,188 uploaded bytes. These generated artifacts remain on the
+verified output bind mount, outside tracked source.
+
+Earlier failures remain recorded. `pixel-capture-v1/` fails the original30s
+preparation checks because its own PNG server returns HTTP400: evicting a single
+small cached root does not make enough room for a much larger incoming PNG.
+An independent replay reproduces the exact fixture error. The fix evicts until
+the same32MiB limit can hold the incoming entry; it does not increase SDK budgets.
+`pixel-capture-v2/` passes the Worker route but fails artifact upload after3891
+small files. V3 fixes the artifact layout and passes both original routes without
+changing precision, deadlines or resource policies. Neither failed attempt is
+reclassified as a successful SDK test.
+
+### Independent finite GPU comparisons
+
+Each backend supplies five snapshots: preparation ready, three motion samples
+at the declared1/3.5/6.5s observation points, and settlement ready. The reference
+uses copied accepted Native CPU geometry/UV and original strip indices, creates
+its own buffers/textures/program/float-depth target, and expands strips into
+triangles independently. It derives Native-to-logical-cell-to-physical-image
+coordinates from integer addresses. It consumes no production UV coefficients,
+partition indices, GPU vertex buffers or image objects. Four-sample MSAA,
+zero-to-one reverse depth, filtering and the configured coordinate-normalization
+domain are kept explicit. The private GPU payload cap is384MiB; the preparation
+sample charges242,159,118 bytes. Context release and every explicit GL handle
+deletion are checked separately from the SDK resource ledger.
+
+The initial strict reference passes four of ten snapshots and differs by one
+quantization level at one or two pixels in the other six. Disabling an unused
+previous-image blend and independently expanding the primitive do not resolve
+those differences. `replay-worker-0-neutral-color-control/` isolates the final
+neutral color blend: within the SAME compiled reference program and geometry,
+weight1 with colors `[0,0,0]`, `[1,1,1]` and configured `[0.62,0.72,0.82]` produces
+2,6 and0 differing pixels respectively. Returning to the configured color gives
+the original exact image hash. Thus the omitted final blend's GPU arithmetic
+explains this sample's discrepancy; it is not evidence of a spatial SDK defect.
+
+The calibrated reference preserves that configured arithmetic and still requires
+exact RGBA equality. `calibrated-replay-result-v1.json` records all ten snapshots
+passing, each with968,960 exactly matching pixels. No color tolerance is added.
+Required fine coverage is never missing and planned coverage never exceeds the
+accepted Native scope in those samples. The reports retain all-Native and fine
+masks separately: four preparation/settlement MSAA sample differences belong to
+optional coarse geometry and remain visible. This is not an independent proof
+that the Native terrain is watertight.
+
+Three private GPU faults leave declared bindings, mapping checks and readiness
+metadata unchanged. All original route checks still pass; the independent pixel
+reference rejects all three, including after neutral-blend calibration:
+
+| Injected GPU fault | Different pixels | Pixels with channel delta >1 | Maximum channel delta |
+| --- | ---: | ---: | ---: |
+| Current-image U offset +1/256 |883110|569909|40|
+| Bind a valid spatial image from a different address |899684|899677|206|
+| Skip every seventeenth terrain draw |55860|55859|224|
+
+The wrong-image hook acts only after the terrain draw's UV uniform is submitted,
+so it does not redirect image uploads. Its private texture payload is bounded
+separately and deleted before teardown. Every fault hook is restored; the SDK
+reports zero managed bytes after destruction. These controls show why metadata
+alone cannot accept actual pixels. They do not prove sensitivity to every smaller
+or different defect.
+
+### Current CPU attribution and remaining scope
+
+`live-cpu-v1/` then samples the unchanged current SDK on the canonical automatic
+oblique fixture, separately from readbacks and GPU faults. Its only page hook
+brackets viewer destruction; CDP dispatches no input. Both original routes pass.
+The first analyzer rejects a raw negative time delta. Each backend profile has
+one -2 microsecond interval. V2 preserves the raw files and signed chronology,
+excludes that sample and both recovery neighbors, and records2.148ms/2.111ms of
+positive uncertain sample weight. Before/after profiler-start clock brackets
+also exclude ambiguous destruction-boundary samples. No destruction ancestor
+appears in the retained live category.
+
+These are one-run, main-thread settlement diagnostics, with idle and unattributed
+runtime intervals still visible. Module self samples include world display
+planning1110.052/1033.699ms, texture store921.067/724.499ms and generic resource
+cache776.765/584.487ms for Worker/Direct. `ResourceCache.get` alone has
+425.826/326.698ms self samples. These values identify queries worth investigating;
+they are not causal speedups, full-flight CPU costs or additive inclusive timings.
+The next step is to measure redundant LRU-order mutations during actual cache
+access before selecting a cache change. The previously retired cooperative-clock
+candidate is not revived by its remaining sampled clock cost.
+
+Ten snapshots are not continuous-frame visual acceptance. All selected texture
+blend weights are1, so intermediate fades remain unverified. Native CPU geometry,
+UV and the recorded camera projection are reference inputs, not independent
+geodetic or camera oracles. Physical input-to-presentation response, broader
+working sets and portable coordination boundaries also remain open. The SDK's
+three capability areas and the overall goal are not complete.
+
+`cleanup-spatial-calibrated-control-plane.json` independently verifies136 known
+test processes stopped,39 receipt groups closed, and no owned browser profiles,
+automation or containers left. It makes no application requests. The manual18766
+service remains the same active instance, PID4119101 and invocation
+`38ba94a199c2419681c3f50a9df76a91`. There is no49 deployment or live upstream test.
+This checkpoint is documentation and local diagnostic evidence only: build and
+deployment gates are not applicable, and the delivered SDK remains unchanged.
