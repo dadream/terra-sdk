@@ -4644,3 +4644,135 @@ Only this documentation changes after retirement. Compilation and deployment
 are not applicable to this record;18766 retains runtime `8b360d9`. The SDK
 stability/performance goal remains active, including continuous imagery,
 physical every-event50ms response and remaining ownership/coordination work.
+
+
+## 2026-11-14: live CPU attribution and bounded texture identity reuse
+
+Evidence root: `viewer_verify_output/globe_publication_waits_20261113/`.
+This work separates live terrain/image preparation and rendering from destruction.
+A profiler that stops after page cleanup cannot attribute its entire recording to
+interactive flight. The `eligibility-profile-v4/cpu-scope-correction-v4.json`
+record shows this distinction: baseline `canReclaim` has1541.3ms inclusive sampled
+CPU, of which1510.4ms has an SDK-destroy ancestor. The DFS candidate reduces that
+part to195.2ms, while the outside-destroy portions are30.9ms and23.5ms. Outside a
+destroy stack is not necessarily all live work. The DFS candidate does not show
+consistent public input/render gains and is retired; its earlier failed baseline
+Direct30s route remains failed. Its sources and full patch remain archived under
+`reclamation-dfs-v1/`;837 tracked inputs were restored before the next experiment.
+
+`cooperative-clock-v1/` subsequently tests resolving the host clock once per CPU
+slice while retaining a fresh read at every checkpoint. All24 original functional
+checks and four strict pixel runs pass. The corrected `live-clock-profile-v5/`
+diagnostic conservatively separates live samples, teardown and uncertain boundary
+samples using page-clock brackets around profiler start and a destroy-entry hook.
+Live world/clock inclusive samples fall from845.2ms to157.2ms in one progressive
+Worker pair. Those overlapping inclusive samples are diagnostic, not an isolated
+causal estimate. The public Worker render P95 triplets nevertheless worsen from
+17.2/17.4/17.6ms to19.4/20.3/19.1ms; draw-plan triplets also worsen without overlap.
+The clock candidate is retired and837 tracked inputs restored. Neither retired
+candidate was committed or delivered. Their scope corrections, negative results
+and complete receipts remain in their respective retirement records.
+
+### Deterministic identity versus live resource state
+
+Live sampling identifies repeated `textureKeyString` serialization in image
+resolution, presentation, resource queries and drawing. The accepted change is in
+`sdk/js/core/terra_globe_common.js`, shared by SDK consumers. It retains at most
+1024 scalar-coordinate records per loaded JavaScript module/realm. Every call
+reads all four live coordinates; full level/matrix/row/column equality decides
+reuse. Hash truncation and collisions only replace a slot, never a tile identity.
+Nonnumeric components preserve the original left-to-right property access and
+coercion. The public string format and API remain unchanged.
+
+The memo holds four numbers and their deterministic string, with no tile, image,
+source, frame or runtime object reference. It caches no image residency, readiness,
+UV binding, resource ownership or camera-dependent result. Those checks remain
+with their existing live SDK owners. Engine object/string overhead is separate
+from the asset ledger; zero managed resource ownership does not mean zero JS heap.
+The new contract checks mutable descriptors, independently allocated aliases,
+thousands of colliding keys, unusual numeric values, getters, coercion and errors.
+No Web application feature, Native algorithm, precision, capacity, deadline,
+clock policy or GPU submission/retirement rule changes.
+
+`texture-identity-v1/` retains an instrumented baseline Worker flight with
+13,780,511 settlement key calls and65536 captured coordinate tuples. The bounded
+capture comprises16 contiguous4096-call blocks from early settlement, not the
+whole call stream or recovered object identities. The1024-slot coordinate model
+hits96.36% of that sample. Seven alternating Node kernel rounds show median
+24307.5 versus78749.1 calls/ms. These kernel observations motivate the change but
+do not constitute product latency acceptance.
+
+### Original runtime criteria and public response observations
+
+The frozen863-input matrix includes838 source/test inputs and24 fresh sequential
+runtimes: eight ordinary oblique/zoom runs, four strict Native-input runs and
+12 public trusted-pointer runs. All original functional, precision, coverage,
+deadline and cleanup checks pass. No threshold is relaxed. All four strict
+968960-pixel RGBA results equal canonical `b44bce64...5505ad9`, with funded
+reverse-float depth at all48 ready samples. The24 preparation/return endpoint
+memberships from the trusted runs agree literally, with zero occluded meshes.
+The standard C8 Wasm, canonical collector/browser, terrain and PNG fixtures remain
+unchanged; public timing runs have no profiler, replay/readback or extra observer.
+
+Baseline2+1 repetitions bracket three candidate repetitions per backend. Means
+of per-run P95 observations are:
+
+| Metric | Worker baseline → candidate | Direct baseline → candidate |
+| --- | ---: | ---: |
+| Input to SDK submission, ms |49.400 →44.967|50.067 →44.833|
+| Render CPU, ms |18.000 →15.267|18.367 →14.967|
+| Draw-plan CPU, ms |13.100 →10.467|12.800 →10.900|
+
+Worker input/render/draw-plan ranges and Direct render ranges improve without
+overlap in these three-run samples. Other stages are mixed: Worker command issue
+means rise1.933→2.133ms, and draw-receipt wait means rise45.867→47.000ms Worker /
+50.667→51.733ms Direct. Full stage, convergence and memory observations remain in
+`product-performance-analysis-v1.json`. Progressive intermediate workloads can
+differ; no percentile is divided by sampled draw counts to infer per-draw gains.
+These are three-run observations, not pooled percentiles, a universal speedup or
+compositor latency. All248 pointer moves are sent per run; SDK samples are the
+coalesced/submitted subset. Physical every-event50ms response is not accepted.
+The single-PNG fixture does not establish continuous spatial imagery quality.
+
+The first ordinary oblique pair also retains the same final sets: baseline
+Worker/Direct settlement22.891/26.404s versus candidate19.730/22.329s. One runtime
+per version/backend does not establish a general convergence guarantee.
+`performance-decision-v1.json` accepts this coherent key-reuse milestone for full
+gates while keeping the broader SDK capability goal open.
+
+### Full gates and local delivery
+
+Both `bash scripts/verify_baseline.sh` and `bash scripts/verify_sdk_release.sh`
+pass, including16 CTests,40 Native tests and406 Web checks. CMake, baseline and
+release logs have zero `warning:` matches. A separate local Xvfb validates the
+actual Native viewer first and is fully stopped/removed afterward. The rebuilt
+standard Wasm remains511892 bytes with SHA-256 `c8cb4fc6...243ec5`. Current-source
+browser and Worker bundles exactly match the performance-tested candidate;
+`full-gates-audit-v1.json` and `post-gate-bundle-source-audit.json` record the proof.
+
+Runtime commit `bf81f0fdb94ab1c5f7e45e4e3a21c82a46b7c92a` is built and delivered by
+restarting `terra-sdk-web-local.service`. Six bounded static HTTP reads match the
+verified assets and close their clients/sockets. The actual18766 page passes eight
+checks for SDK state, funded float target, memory admission, zoom, flight pause,
+held progress, resume and endpoint arrival. Runtime/Worker destruction reaches
+zero managed bytes after50.7ms of bounded drain. The retained screenshot shows a
+visible globe; capture occurs with `camera.arrived=true` and `scene.ready=false`,
+so it is not final-quality acceptance. CJK labels appear as boxes in the automation
+capture; their cause is not diagnosed by this SDK smoke.
+
+Independent final inspection verifies174 registered host processes stopped, with
+no test-owned profiles, automation or containers. Three passive observations over
+10.06s find no49 upstream socket owned by the local service cgroup. These are
+local control-plane observations, not proof of all remote traffic. The new manual
+service remains active, PID4119101, invocation `38ba94a199c2419681c3f50a9df76a91`.
+49 continues only as the existing data upstream; no remote application/service
+update or preflight runs. See `deployment-restart-result.json`, the six-asset and
+live-browser receipts, `upstream-idle-final-control-plane.json`, and parent
+`cleanup-texture-delivered-final-control-plane.json`.
+
+This documentation record has no separate build or deployment requirement; the
+code above has completed both gates and local delivery. The overall goal remains
+active: continuous spatial imagery, every-event physical response, remaining
+live preparation/render work and portable coordination/ownership boundaries still
+need their own evidence and implementation. This milestone does not declare the
+three SDK capability areas finished.
