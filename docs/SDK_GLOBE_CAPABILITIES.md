@@ -4966,3 +4966,139 @@ active, PID4119101, without application polling,49 deployment or preflight.
 The next investigation measures actual `ResourceLedger.canReserve`/`planRoom`
 query paths and their funding/protection constraints before choosing another
 SDK change. The overall three-area capability goal remains active.
+
+## 2026-11-14: ownership-index experiments retired
+
+Evidence root: `viewer_verify_output/globe_reclamation_index_20261114/`.
+Three prototypes replace repeated owner queries with an explicit reverse index:
+copied owner sets, shared lease methods, then incremental counted rebinding.
+Each completes24 original checks, four canonical pixel comparisons and48 funded
+floating-depth observations. Their public input/render results do not support
+adoption. Means of three per-run input-to-submit P95 values are:
+
+| Prototype | Worker, baseline → candidate | Direct, baseline → candidate |
+| --- | ---: | ---: |
+| Copied owners |46.133 →49.533ms|43.067 →43.933ms|
+| Shared methods |46.100 →48.433ms|42.600 →47.933ms|
+| Incremental counts |46.333 →45.600ms|42.500 →45.033ms|
+
+The last Direct triplets have non-overlapping ranges,41.4–43.1 versus43.2–47.4ms.
+These small sequential samples are not pooled percentiles or causal estimates.
+Actual main-thread sampling also exposes ownership-update work in the shared
+method variant; its live `Graph.set` self samples total780.791/663.137ms for
+Worker/Direct. Clock brackets exclude teardown and uncertain intervals. Different
+progressive workloads prevent interpreting those samples as a speed difference.
+See `shared-methods-v2/live-cpu-compare-v1/live-cpu-analysis-v1.json`.
+
+All three adoption decisions remain false. Full sources, patches and receipts
+are archived. Eleven existing files are restored to their hashed baseline and
+the two experiment-created graph/test modules are removed. No index API, wrapper
+or prototype runtime is delivered. This retirement does not resolve the original
+resource-planning cost or complete the broader SDK goal.
+
+## 2026-11-14: exact admission and candidate producer ownership
+
+Evidence root: `viewer_verify_output/globe_admission_lifecycle_20261114/`.
+Two independently reproduced defects in delivered runtime `bf81f0f` require SDK
+corrections. The Web application, native algorithms, resource capacities,
+precision, data, formats and route deadlines remain unchanged.
+
+`ResourceLedger.planRoom` previously formed `balance + request` before applying
+refunds. Individually safe integers can have an unsafe temporary sum. At limit
+`Number.MAX_SAFE_INTEGER`, a pinned balance of limit−1, a one-byte victim and a
+two-byte request incorrectly admitted one byte over budget. Admission now debits
+refunds from the owned balance and compares it against `limit - request`.
+Disposable admission and growth use the same comparison. Existing dependency,
+protection, cycle, atomic refusal and physical-release rules remain in force.
+An independent BigInt oracle checks48 bounded cases; the runtime uses no BigInt.
+
+The no-copy `TerraWebGlRenderer.admitCandidate` path also retained its unused
+producer envelope. Its destinations already own their reservations. Closing
+that envelope immediately after admission covers success and late imagery
+invalidation. Generic batch destination release still preserves independently
+owned producer credit: the eight-byte running-producer control remains charged
+until its own receipt. Automatically refunding every batch producer would be an
+incorrect ownership change.
+
+Both new regressions fail against hashed delivered sources, then pass with the
+fixes and12 focused suites. A separate actual-Wasm oblique comparison passes the
+original route checks in both backends. After destruction and an additional
+bounded two-second handle drain, the original Worker/Direct retain4/7 active
+zero-byte `mesh-transfer` handles; the corrected runtimes retain0/0 handles and
+zero managed bytes. This private post-destroy observation is not timing evidence.
+`live-lifecycle-v1/lifecycle-result-v1.json` and
+`cleanup-after-actual-lifecycle-control-plane.json` record four closed runtimes
+and nine stopped host processes, with the manual service unchanged.
+
+The permanent Web release harness now requires zero bytes and zero active handles
+when replacing or destroying its main viewers and after Worker/Direct network
+replay. The independent checker rejects missing handle evidence and retained
+handles; nine controls preserve that distinction without relabeling old reports
+as new browser runs.
+
+The frozen858-input matrix completes24 fresh runtimes: eight original automatic
+routes, four strict fixed-Native comparisons and12 public trusted-pointer runs.
+Every original precision, coverage, deadline and cleanup check passes. All four
+968960-pixel RGBA results equal canonical `b44bce64...5505ad9`, all48 ready depth
+samples retain funded reverse-float targets, and all24 public endpoint resource
+sets match literally. A separate bundle audit matches both changed modules to
+normalized current source in ordinary, public and fixed-input bundles, including
+the shared ledger in Workers. C8Wasm, terrain/PNG and canonical collector/browser
+remain unchanged. The public groups have no profiler, readback or added observer.
+
+Means of three per-run P95 observations, with old2+1 bracketing candidate3, are:
+
+| Observation | Worker, baseline → candidate | Direct, baseline → candidate |
+| --- | ---: | ---: |
+| Input→submit |47.500 →46.300ms|43.767 →42.867ms|
+| Render CPU |16.300 →16.367ms|15.433 →13.833ms|
+| Draw-plan CPU |11.667 →11.233ms|11.100 →9.667ms|
+
+These primary observations have no consistent non-overlapping worsening. Worker
+receipt-wait and both work-task means nevertheless rise; their original ranges
+and all other observations remain in `product-performance-analysis-v1.json`.
+This accepts a correctness/lifetime repair for full gates, not a universal speedup,
+pooled percentile, isolated causal result or every-event physical latency claim.
+Independent control-plane inspection verifies50 known host processes stopped and
+no test-owned profiles, automation or containers after the matrix.
+
+Both complete `scripts/verify_baseline.sh` and `scripts/verify_sdk_release.sh`
+pass, including16 CTests and408 Web checks. CMake and both gate logs contain zero
+`warning:` matches. All three Web network variants release zero bytes and zero
+handles. The rebuilt standard Wasm remains511892 bytes with hash `c8cb4fc6...243ec5`.
+The SDK manifest measures core1241206 bytes and all-platform1602236 bytes; the
+512KiB core reference remains advisory, independently of runtime budgets.
+
+The first post-gate audit incorrectly requires the compressed distributed Worker
+to equal raw source bytes. That failed assertion remains recorded. The corrected
+audit reproduces the official minifier in the canonical Wasm image on the exact
+tested Worker source, obtaining byte-identical packaged output. The actual Web
+release harness also uses that packaged Worker. Current raw browser/Worker source
+bundles still exactly equal the original runtime-tested candidate. See
+`full-gates-audit-v1.json` (corrected schema v2) and
+`package-worker-reproduction-v1/result.json`. No SDK or gate change is needed.
+
+Runtime commit `591e6225e2d03fcb522fbb133aad4a50d3cabd12` is delivered by rebuilding
+and restarting `terra-sdk-web-local.service`. Six bounded HTTP assets match their
+verified source/Wasm inputs and close all temporary clients and sockets. The
+actual18766 page passes eight SDK, funded-depth, memory, zoom and flight checks,
+including pause, held progress, resume and endpoint arrival. Its bounded50.2ms
+post-destroy drain reaches zero managed bytes and zero active handles; the Worker,
+browser and profile close. The screenshot shows a visible globe while
+`camera.arrived=true` and `scene.ready=false`; this smoke is not final-quality or
+continuous imagery acceptance.
+
+Final control-plane inspection verifies60 known test processes stopped, with no
+owned profiles, automation or containers. Three passive observations over10.06s
+find no49 socket owned by the local service cgroup. These are local observations,
+not proof about unrelated remote traffic. The new manual service remains active,
+PID250208, invocation `c2e28a424494428bb67848bede1c7281`. No49 deployment, application
+polling after browser cleanup or preflight occurs. The engineering repair is
+delivered; the documentation record has build/deployment not applicable.
+
+Continuous spatial imagery, physical input-to-presentation response, live
+planning/render cost, broader working sets and portable coordinator boundaries
+remain open under the original goal. A next investigation must establish which
+dependency computations affect globally funded, unprotected admissions before
+proposing a shortcut; the full dependency/physical-refund contract remains in
+place. The three retired index variants are not revived by this repair.
