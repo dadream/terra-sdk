@@ -118,7 +118,7 @@ class ResourceLedger {
   reserveDisposable(owner, bytes, reclaim) {
     bytes = this.size(bytes)
     if (typeof reclaim !== 'function') throw new Error('Disposable resource requires reclamation')
-    if (this.reclaiming || this.maximumBytes && this.bytes + bytes > this.maximumBytes) return null
+    if (this.reclaiming || this.maximumBytes && this.bytes > this.maximumBytes - bytes) return null
     const lease = this.create(owner, bytes, 'resident', true)
     Object.defineProperties(lease, {
       disposable: {value: true}, reclaimable: {value: () => true}, reclaim: {value: reclaim}
@@ -168,7 +168,7 @@ class ResourceLedger {
   planRoom(bytes, victims = [], keep = [], refusal = null) {
     if (keep.some(lease => lease.disposable)) throw new Error('Disposable resource cannot be protected')
     if (this.reclaiming) return null
-    if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes))
+    if (!victims.length && (!this.maximumBytes || this.bytes <= this.maximumBytes - bytes))
       return {selected: new Set(), released: new Set()}
     const selected = new Set(), released = new Set(), protectedLeases = new Set(keep)
     const dependents = new Map(), remaining = new Map()
@@ -187,18 +187,21 @@ class ResourceLedger {
         dependents.get(owner).push(lease)
       })
     }
-    let projected = this.bytes + bytes
+    // Each input can be safe while balance + request exceeds integer precision.
+    // Debit real refunds first, then compare against the remaining allowance.
+    let owned = this.bytes
+    const fits = () => !this.maximumBytes || owned <= this.maximumBytes - bytes
     const select = root => {
       const pending = [root], added = [], decremented = []
       while (pending.length) {
         const lease = pending.pop()
         if (released.has(lease)) continue
         if (protectedLeases.has(lease)) {
-          added.forEach(item => { released.delete(item); projected += item.bytes })
+          added.forEach(item => { released.delete(item); owned += item.bytes })
           decremented.forEach(item => remaining.set(item, remaining.get(item) + 1))
           return false
         }
-        released.add(lease); added.push(lease); projected -= lease.bytes
+        released.add(lease); added.push(lease); owned -= lease.bytes
         for (const dependent of dependents.get(lease) || []) {
           const count = remaining.get(dependent) - 1
           remaining.set(dependent, count); decremented.push(dependent)
@@ -212,19 +215,20 @@ class ResourceLedger {
       if (!this.leases.has(lease) || !lease.reclaimable || !lease.reclaimable()) return null
       if (!released.has(lease) && !select(lease)) return null
     }
-    if (this.maximumBytes && projected > this.maximumBytes) {
+    if (!fits()) {
       const candidates = Array.from(this.leases).filter(lease => !released.has(lease) &&
         !protectedLeases.has(lease) && lease.reclaimable && lease.reclaimable())
         .sort((a, b) => Number(!!b.disposable) - Number(!!a.disposable) || a.touched - b.touched)
       for (const lease of candidates) {
         if (!released.has(lease)) select(lease)
-        if (projected <= this.maximumBytes) break
+        if (fits()) break
       }
     }
-    if (this.maximumBytes && projected > this.maximumBytes) {
+    if (!fits()) {
+      const shortfall = owned - (this.maximumBytes - bytes)
       if (refusal) Object.assign(refusal, {reason: 'shared-budget',
-        shortfallBytes: projected - this.maximumBytes, requestedBytes: bytes})
-      this.reclamation.request(projected - this.maximumBytes)
+        shortfallBytes: shortfall, requestedBytes: bytes})
+      this.reclamation.request(shortfall)
       return null
     }
     return {selected, released}
@@ -234,7 +238,7 @@ class ResourceLedger {
   // including local-cache victims required independently of the shared limit.
   makeRoom(bytes, victims = [], keep = [], refusal = null) {
     if (this.reclaiming) return false
-    if (!victims.length && (!this.maximumBytes || this.bytes + bytes <= this.maximumBytes)) return true
+    if (!victims.length && (!this.maximumBytes || this.bytes <= this.maximumBytes - bytes)) return true
     const plan = this.planRoom(bytes, victims, keep, refusal)
     if (!plan) return false
     const {selected, released} = plan
@@ -311,7 +315,7 @@ class ResourceLedger {
         const delta = value - lease.bytes
         if (disposable) {
           if (victims.length || keep.length) throw new Error('Disposable resource cannot borrow credit')
-          if (delta > 0 && (ledger.reclaiming || ledger.maximumBytes && ledger.bytes + delta > ledger.maximumBytes)) return false
+          if (delta > 0 && (ledger.reclaiming || ledger.maximumBytes && ledger.bytes > ledger.maximumBytes - delta)) return false
         } else if (delta >= 0 && !ledger.makeRoom(delta, victims, keep.concat(lease))) return false
         ledger.account(owner, lease.phase, delta)
         lease.bytes = value; ledger.bytes += delta

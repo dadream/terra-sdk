@@ -243,8 +243,8 @@ def validate_network_navigation(network, execution, faults):
             raise SystemExit("Network navigation did not preserve coverage, progress and convergence")
     if network.get("execution") != execution or network.get("faults") is not faults:
         raise SystemExit("Navigation execution adapter or network profile differs")
-    if network.get("releasedResourceBytes") != 0:
-        raise SystemExit("Navigation retained managed resources after destruction")
+    if network.get("releasedResourceBytes") != 0 or network.get("releasedResourceHandles") != 0:
+        raise SystemExit("Navigation retained resource bytes or handles after destruction")
     traffic = network.get("traffic", {})
     if not faults and (traffic.get("transient503") != 0 or traffic.get("bodyBytes", 0) <= 0):
         raise SystemExit("Navigation without injected faults did not deliver clean imagery")
@@ -323,6 +323,10 @@ def main():
         item.get("passed") for item in report["checks"]
     ):
         raise SystemExit("Web SDK report contains a failed or empty check set")
+    if not {"surface_viewer_resource_cleanup", "navigation_viewer_resource_cleanup"}.issubset(
+        item.get("name") for item in report["checks"]
+    ):
+        raise SystemExit("Web SDK report omitted viewer resource cleanup")
 
     validate_memory_replay(report.get("memoryReplay", {}))
     validate_texture_footprint(report.get("textureFootprint"))

@@ -2617,6 +2617,7 @@ async function testDependentMeshReclamation() {
 }
 
 async function main() {
+  await require('./candidate_credit_lifecycle_contract')()
   await require('./partial_mesh_retention_contract')()
   await require('./world_display_contract')(RawRenderer)
   await require('./world_source_continuity_contract')(RawRenderer)

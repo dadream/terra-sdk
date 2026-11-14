@@ -121,6 +121,17 @@
     throw new Error(`Timed out waiting for ${name}`)
   }
 
+  async function destroyViewer(name) {
+    const released = runtime
+    viewer.destroy()
+    viewer = null
+    await waitFor(name, () => !released.refreshing && !released.imageryRefreshing &&
+      released.resourceLedger.bytes === 0 && released.resourceLedger.leases.size === 0, 5000)
+    check(name, true, JSON.stringify({managedBytes: released.resourceLedger.bytes,
+      activeHandles: released.resourceLedger.leases.size}))
+    runtime = null
+  }
+
   const textureUrls = new Map()
   function makeTextureDataUrl(url) {
     const match = /\/(\d+)\/(\d+)\/(\d+)\.png/.exec(new URL(url).pathname)
@@ -1967,9 +1978,7 @@
       `${indexResponse.status}/${payloadResponse.status}`)
     const catalogue=await indexResponse.json(),navigationPayload=await payloadResponse.arrayBuffer()
     navigationTerrain = window.TerraNavigationTerrain.create(catalogue,navigationPayload,sdk.common.fnv1a64)
-    viewer.destroy()
-    viewer = null
-    runtime = null
+    await destroyViewer('surface_viewer_resource_cleanup')
     viewer = await sdk.viewer.TerraViewer.create({
       mode: 'globe', canvas,
       dataset: Object.assign({}, manifest, {dataset_id: 'globe-navigation-snapshot-20261013'}),
@@ -2132,8 +2141,7 @@
     report.walking = {samples: walkSamples, result: walkDone, framebuffer: walkingImage,
       image: walkingDataUrl,
       scope: '6m sampled CBDAM ground following; not swept collision or device FPS acceptance'}
-    viewer.destroy()
-    viewer=null;runtime=null
+    await destroyViewer('navigation_viewer_resource_cleanup')
     try { networkNavigation=await window.TerraNetworkNavigation.verify({sdk,wasm,manifest,catalogue,reverseConfiguration,
       payload:navigationPayload,check}) }
     catch(error) {networkNavigation=error.networkReport;throw error}

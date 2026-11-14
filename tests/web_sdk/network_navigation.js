@@ -240,9 +240,11 @@ async function verify({sdk, wasm, manifest, catalogue, payload, reverseConfigura
     const before=network.snapshot().cancelled
     viewer.destroy();viewer=null
     await waitFor(()=>network.snapshot().active===0,'SDK teardown left network requests alive')
-    await waitFor(()=>!runtime.refreshing&&!runtime.imageryRefreshing&&runtime.resourceLedger.bytes===0,
+    await waitFor(()=>!runtime.refreshing&&!runtime.imageryRefreshing&&runtime.resourceLedger.bytes===0&&
+      runtime.resourceLedger.leases.size===0,
       'SDK teardown retained candidate or imagery ownership')
     report.releasedResourceBytes=runtime.resourceLedger.bytes
+    report.releasedResourceHandles=runtime.resourceLedger.leases.size
     check('network_runtime_errors',report.runtimeFailures.count===0,JSON.stringify(report.runtimeFailures))
     check('network_destroy_cancels',network.snapshot().cancelled>before,JSON.stringify(network.snapshot()))
     report.afterDestroy=network.snapshot()

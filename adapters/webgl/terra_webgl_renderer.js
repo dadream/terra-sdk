@@ -2124,6 +2124,9 @@ class TerraWebGlRenderer {
       plan = this.prepareMeshOutputs(packet)
       invariant(plan, 'Candidate UV admission is unavailable')
       outputs = await plan.admit(packet, 0)
+      // This admission has no mesh-copy producer. Its destinations already
+      // own their reservations; close the unused producer envelope now.
+      if (outputs) outputs.credit.release()
       if (!outputs || !imagery.valid()) throw Object.assign(new Error('Candidate UV destinations are not funded'),
         {status:9, capacityShortfallBytes:plan.capacityShortfallBytes})
       const release = outputs.release

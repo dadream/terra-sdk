@@ -24,6 +24,7 @@ function check(ledger) {
 }
 
 async function main() {
+  require('./admission_arithmetic_contract')()
   await require('./reclamation_fairness_contract')()
   // Numerical work can be parked without another copy, then claimed before
   // reattaching payloads. Revoked handles and late reclaim callbacks cannot
