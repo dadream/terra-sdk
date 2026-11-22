@@ -5102,3 +5102,71 @@ remain open under the original goal. A next investigation must establish which
 dependency computations affect globally funded, unprotected admissions before
 proposing a shortcut; the full dependency/physical-refund contract remains in
 place. The three retired index variants are not revived by this repair.
+
+## 2026-11-22: live-query registration candidate retired
+
+Evidence root: `viewer_verify_output/globe_dependency_queries_20261114/`.
+The experiments below ran on November14; their retirement record is completed
+after resuming on November22. A globally funded, unprotected eviction still has
+to verify its declared dependent releases. A root-only fault control incorrectly
+accepts an unreleased dependent and changes refund accounting; the delivered
+planner rejects it. Budget sufficiency alone cannot remove that check.
+
+The next candidate explicitly registers live dependency queries and visits those
+registrations while retaining full closure, protection and physical receipts.
+It also separates managed payloads from Native loan receipts using one reference
+counter. The first focused run exposes that lifetime-domain distinction; after
+updating all consumers,15 focused suites pass. An independent fixed-point/BigInt
+model agrees with both planners for20000 plans and20000 reclamation checks,
+including query rebinding, revocation, unknown owners, rootless cycles and pressure.
+The final synthetic kernel reduces median planning218.835→182.735ms, including
+registration/revocation total237.187→200.482ms. These are not product results.
+
+All24 original runtime checks pass, four968960-pixel outputs equal canonical
+`b44bce64...5505ad9`, all48 ready observations retain funded floating depth, and
+all24 public endpoint sets match literally. Five changed modules match their
+normalized source in32 browser/Worker bundle instances. Public timing uses the
+unmodified collector/browser, C8Wasm and terrain/PNG fixtures, without profiling
+or extra observers. Means of three per-run P95 observations are:
+
+| Observation | Worker, baseline → candidate | Direct, baseline → candidate |
+| --- | ---: | ---: |
+| Input→submit |43.600 →44.433ms|43.667 →44.967ms|
+| Render CPU |15.133 →15.300ms|17.133 →16.867ms|
+| Draw-plan CPU |10.167 →9.867ms|12.000 →11.833ms|
+| Background work task |4.167 →4.033ms|4.367 →5.533ms|
+
+Direct work-task ranges do not overlap:4.2–4.7 versus5.5–5.6ms. Worker preparation
+and settlement means improve while Direct means worsen. These small sequential
+samples are neither pooled percentiles nor every-event physical latency, but
+they do not support coherent adoption across both backends.
+
+Four separate actual CPU diagnostics retain their original route checks and
+conservatively exclude teardown, uncertain clock boundaries, negative deltas and
+their recovery neighbors. Planning self samples decrease532.550→249.328ms Worker
+and220.879→172.811ms Direct. The diagnostic observes remaining motion/settlement
+with different progressive workloads; it does not isolate a cause or erase the
+public scheduling regression. Live owner-list materialization and world/display
+work remain investigation targets.
+
+`performance-decision-v1.json` rejects adoption. All17 candidate files and the
+complete patch are archived;16 existing files are restored to exact published
+hashes and the experiment-created contract is removed. The query-registration
+and explicit Native-loan APIs are not delivered. This is retirement of an
+unshipped experiment, without compatibility wrappers. Full build/deployment for
+this documentation record is not applicable; runtime `591e622` remains published.
+
+The November14 control-plane check closes55 known test processes and finds no
+owned profiles, automation or containers. On resumption, the old instance-ID
+assertion fails while those processes remain absent. The current service started
+on November19 immediately after the recorded host boot. November22 verification
+confirms six served assets still match published source and all HTTP clients and
+sockets close. PID1603, invocation `8b4ff0912cf84a6ead6ee8d88624e9f4`, remains active;
+this resumption does not restart or redeploy it. See
+`globe_owner_membership_20261122/resumed-service-baseline-v1.json`.
+
+The next observation measures unchanged logical parent membership between actual
+queries before choosing a cache. Eligibility, active-owner validation, disposal
+receipts, precision and capacities must stay live and unchanged. Continuous
+imagery, physical response and portable coordination remain open under the
+original SDK capability goal.
