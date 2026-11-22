@@ -5170,3 +5170,79 @@ queries before choosing a cache. Eligibility, active-owner validation, disposal
 receipts, precision and capacities must stay live and unchanged. Continuous
 imagery, physical response and portable coordination remain open under the
 original SDK capability goal.
+
+## 2026-11-22: payload owner snapshots retired
+
+`globe_owner_membership_20261122/` measures actual parent-list repetition on
+delivered `591e622` before implementing a candidate. Private mutation counters
+preserve the original fresh arrays, eligibility checks and notifications. One
+automatic oblique run per backend passes the original acceptance and cleanup.
+Worker has1,114,890 nonempty payload queries, with1,085,606 unchanged memberships
+(97.37%); Direct has676,633 and643,573 (95.11%). GPU coordinate queries have only12
+and15 nonempty results. These counters describe reuse opportunities in that
+workload, not product latency or heap savings; teardown is counted separately.
+See `membership-analysis-v1.json` and the original reports.
+
+The unshipped candidate lazily freezes one payload owner array and invalidates it
+on borrower addition, return or owner-identity change. It retains live eligibility,
+same-owner notifications, full dependency closure and physical release assertions.
+GPU coordinate handling and application code stay unchanged. Fifteen focused
+resource, renderer and runtime suites pass. The initial package-isolation check
+hits sandbox `spawnSync EPERM`; the three remaining suites pass on the host while
+the twelve earlier passes retain identical inputs. Seven final controls distinguish
+the candidate from missing reuse, mutable snapshots, stale binding/return/reader
+state and skipped notifications. The first control set incorrectly expects an
+equivalent early-return variant to fail; that result and its correction remain
+in `candidate-controls-v1-explanation.json`.
+
+All24 original runtime checks pass: automatic oblique and zoom, four fixed-Native
+repeats and twelve uninstrumented trusted-pointer runs. All four strict968960-pixel
+RGBA results match canonical `b44bce645633c37ca0af311d2c9e706057d33f3d13d049d9bd9f0da1b5505ad9`;
+all48ready observations retain funded reverse-float depth. All24 public endpoint
+resource sets match literally. Eight browser/Worker module instances match the
+candidate source, and853frozen inputs remain unchanged. Evidence is under
+`product-matrix-v1/`; successful collection does not constitute performance acceptance.
+
+Public timing brackets three candidate runs per backend with two earlier and one
+later baseline. These are means of per-run P95 values, not pooled percentiles,
+every-event physical latency or causal estimates:
+
+| Backend | Input-to-submit P95, baseline → candidate | Render P95 | Settlement mean |
+| --- | --- | --- | --- |
+| Worker |42.567 →46.700ms|14.967 →15.433ms|6457.333 →8524.233ms|
+| Direct |45.233 →48.867ms|16.067 →16.867ms|7245.400 →6622.600ms|
+
+Every Worker candidate input P95 (44.5–49.2ms) exceeds every bracketed baseline
+(41.8–43.1ms). Worker managed-peak means also rise from584,215,810 to630,056,089 bytes.
+Direct preparation improves from19744.300 to18732.567ms, but this does not satisfy
+the joint response requirements. `performance-decision-v1.json` rejects the
+candidate and excludes it from full gates and delivery.
+
+Four separate canonical trusted-pointer CPU profiles then inspect the same248-move
+input path. All original checks and cleanup pass; both SDK snapshots remain exact.
+The profiler spans the input-driver interval, approximately8.3seconds, with possible
+boundary work. Signed-clock, invalid graph and destroy-ancestry controls pass;
+actual profiles have no negative deltas or sampled viewer destruction. Full
+function lists are retained instead of treating absence from a top-N table as zero.
+In the delivered Worker/Direct profiles, parent-query self samples are14.518/10.764ms;
+world-display-plan samples are431.389/373.142ms, resource-cache `get` samples
+178.097/135.946ms, and `monotonicNow` samples203.330/194.716ms. These named JavaScript
+samples motivate investigating display preparation. Substantial program/runtime
+samples remain unattributed; different progressive workloads and profiling overhead
+prevent assigning the public regression to freezing, GC or another isolated cause.
+See `pointer-cpu-v1/profile-analysis-v1.json` and `target-work-summary-v2.json`.
+
+The two changed files and complete patch are archived under `candidate-v1-archive/`.
+`retirement-result-v1.json` verifies exact restoration to delivered source; rebuilt
+raw browser/Worker bytes and standard Wasm match both the published snapshot and
+manual site files in `restored-delivered-assets-v1.json`. All57registered host test
+processes are absent, browser profiles and test containers are gone, and the
+PID1603/manual-service invocation remains unchanged. The candidate is not shipped;
+this evidence record is documentation-only, with build and deployment **not applicable**.
+
+The next investigation follows world-display source reconciliation and its actual
+cache/visibility work during trusted input, distinguishing camera changes from
+content and readiness changes before designing reuse. Historical MRU, owner-index
+and cooperative-clock candidates remain retired. Terrain/imagery stability,
+physical interaction response, flight behavior and portable coordination remain
+within the active SDK capability goal.
