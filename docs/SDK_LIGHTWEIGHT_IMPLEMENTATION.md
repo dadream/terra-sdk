@@ -30,7 +30,7 @@
 |---|---|---|---|
 | Phase 0 | B0 原交付/清洁重建指纹、B1 wheel/HUD 修复、固定路线/数据/质量、Wasm 体积分解 | 可复现报告、版本指纹、B0/B1 对照、实际 symbol/section 字节 | 基线与 B1 已验证、提交并本地部署 |
 | Phase 1 | 真实 WebGL1/2 单 Pass 覆盖、双闭合切面原子交接、多原因 Pin、预算进展与迟到复用原型 | 深层/非模板 UV/MSAA/深度像素、同画质 CPU/GPU、低预算交接、失败/取消/context loss/销毁 | 真实切面功能与组件成本已验证；生产集成门禁仍待完成 |
-| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 未开始 |
+| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 增量基础门禁通过；生产 ABI/管线尚未替换 |
 | Phase 3 | 公共 API Web/H5/小程序 Demo，S1–S6、分档标定、法线/大气/星空/3857 | 浏览器全场景、实际 WX/Android/iOS 遥测、文档/版本/产物一致、提交与本地服务有界验收 | 未开始 |
 
 Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不冒充实际上屏延迟。逐像素覆盖和边界检查不被 SSIM 替代；质量不足、硬件能力不足及未测试必须单独记录，不能计为通过。
@@ -81,3 +81,23 @@ Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不�
 - 18766 用户服务改为从 `terra-sdk-lightweight` 重建并运行，`active/running`，本次 PID 为 3016162。五个静态资源的 HTTP 内容与已构建文件逐字节匹配；最后通过 systemd/Docker 控制面确认服务运行、测试浏览器已停止，所有验证 HTTP 客户端已关闭。验证未请求上游地形，服务报告在途上游请求为 0。
 - 新数据盘 bind 条目已写入 `/etc/fstab`，现有挂载与源目录设备/inode 相同、可读；配置已校验并 reload，未做重启测试。配置备份、部署配置及验证记录位于 `viewer_verify_output/workstation_web/deployment/`。
 - 本地部署仅包含 B1 生产修复。渲染/资源原型仍由测试导入，其提交不需要单独部署。新批量 ABI、生产 FramePipeline 和 Phase 3 尚未交付，整体目标仍未完成。
+
+## Phase 2：增量切面与资源输入（开发中）
+
+`cylindrical_lod_controller` 现在通过节点槽位和稠密成员表维护叶节点/活跃父节点，局部细化、粗化时直接更新成员资格。`advance()` 仅返回紧凑进度，完整 Native 值接口仍显式构造排序后的切面；两者共用同一套拓扑推进。不能把 Native 完整值接口的复制、排序及诊断哈希计作 O(changes)。
+
+新的切面读取按调用方容量分批拷贝缓存条目，不分配临时数组。请求遍历用最多 41 层固定栈，分别限制输出条目数和依赖访问步数，保留父请求优先级继承。切面读取和请求游标绑定同一修订号；下一次推进、资源实质变化、clear/configure 后拒绝旧版本，优先级或高度传播未完成时不允许读取半成品。
+
+增量资源模式逐条更新根/细节状态与高程区间，不再为每次数据到达构造全部资源向量。后代继承高度的传播按节点计入 priority-work 额度；`blocked` 只阻止细化，不等同于零残差。完整向量输入模式供既有 Native 使用，控制器实例禁止与增量输入模式混用。索引条目数受配置的节点容量约束，其元数据和预留槽位仍须纳入最终 Wasm/宿主容量标定。
+
+- `lightweight_lod_delta_20261126.log`：8 项 Native 回归通过，包含流式切面/请求、零分配读取、旧版本拒绝、增量记录失败恢复、继承高度添加/移除及原有几何/数值输入身份测试，编译零警告。
+- 上一版核心拆分的真实 Wasm 契约与 79/110/450-draw 三切面捕获通过，原始几何与冻结 B0 输入逐字节一致：`lightweight_lod_stream_wasm_20261126.log`、`lightweight_cbdam_inputs_20261126_stream/`。新增增量输入模式另由相同 C++ 契约直接编译成 Wasm32 执行通过，见 `lightweight_lod_delta_wasm_contract_20261126.log`；该私有测试程序不进入发行包。
+- 可移植 `TaskRunner` 已实现有限步数/时间片、单调时钟、取消与可让出的 finally 清理、销毁排空及不可抢占单步超时统计。Browser 绑定 Canvas 所属 Window，Mini Program 使用 Canvas 帧时钟和可用的性能时钟，不要求 Worker/DOM。已通过原生方法接收者与生命周期契约；尚未接入新的生产管线。
+
+本阶段完整 `verify_baseline.sh` 和 `verify_sdk_release.sh` 已通过，分别记录于 `lightweight_core_baseline_20261126.log`、`lightweight_core_release_20261126.log`，编译零警告。浏览器汇总为 `lightweight_core_web_sdk_20261126/summary.json: passed=true`；临时 Xvfb、浏览器容器、profile 和 18765 测试 HTTP 服务均已关闭。受检源码指纹保存于 `lightweight_core_inputs_20261126.json`（提交时本实施记录补充验证结果，代码输入不变）。
+
+最终重建的 79/110/450-draw 真实几何再次与冻结基线逐字节一致：`lightweight_cbdam_inputs_20261126_core/geometry.bin`，SHA-256 `57c74a6747e745305faea71df3219a12702ed7b13400b7dcf75d6bf10f9a10f5`。发行 Wasm 为 512344 字节、SHA-256 `a74b0569c998a589ce52f2ecffa4bdf05faf2a7598ccf7acd3a32511ad410c26`；仍使用原生产 ABI，比 B0 多 452 字节，不代表轻量 ABI 的包体目标已实现。
+
+本阶段提交与 18766 本地服务的部署状态、资源指纹记录在 `viewer_verify_output/workstation_web/deployment/core-20261126.json`。该服务继续供用户手动测试，49 仍只作为既有数据上游。
+
+上述完整门禁验证了现有生产入口的回归和新基础接口的独立契约。新的增量输入/分批读取与 TaskRunner 尚未组成生产 FramePipeline，不能将此轮浏览器通过解释为新管线验收。相机变化时的集合清理、单个解码/网格操作与最终跨端 ABI 仍需实测；目前不能声称所有 Wasm 调用都满足 2.5 ms。

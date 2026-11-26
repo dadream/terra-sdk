@@ -1,0 +1,103 @@
+'use strict'
+
+// Portable owner of frame callbacks and cooperative CPU tasks. Native calls
+// remain atomic; overruns are reported rather than described as preemption.
+class TaskRunner {
+  constructor(platform, options = {}) {
+    for (const name of ['nowMs','scheduleFrame','cancelFrame','setTimer','clearTimer'])
+      if (!platform || typeof platform[name] !== 'function') throw Error('Missing TaskRunner platform method: ' + name)
+    this.platform = platform
+    this.maximumSliceMs = options.maximumSliceMs === undefined ? 2.5 : options.maximumSliceMs
+    this.maximumSteps = options.maximumSteps === undefined ? 128 : options.maximumSteps
+    if (!(this.maximumSliceMs > 0) || !Number.isFinite(this.maximumSliceMs) ||
+        !Number.isInteger(this.maximumSteps) || this.maximumSteps < 1) throw Error('Invalid background work budget')
+    this.queue = []; this.tasks = new Set(); this.frames = new Map()
+    this.timer = null; this.running = false; this.destroyed = false; this.lastTime = 0; this.serial = 0
+    this.metrics = {turns:0,steps:0,maximumAtomicMs:0,overruns:0}
+    this.drained = new Promise(resolve => {this.resolveDrained=resolve})
+  }
+  nowMs() {
+    const value = this.platform.nowMs()
+    if (!Number.isFinite(value)) throw Error('TaskRunner clock is not finite')
+    this.lastTime = Math.max(this.lastTime,value)
+    return this.lastTime
+  }
+  scheduleFrame(callback) {
+    if (this.destroyed) throw Error('TaskRunner is destroyed')
+    const id = ++this.serial
+    const handle = this.platform.scheduleFrame(() => {
+      if (!this.frames.delete(id) || this.destroyed) return
+      callback(this.nowMs())
+    })
+    this.frames.set(id,handle)
+    return id
+  }
+  cancelFrame(id) {
+    if (!this.frames.has(id)) return
+    this.platform.cancelFrame(this.frames.get(id)); this.frames.delete(id)
+  }
+  runBackground(iterator) {
+    if (this.destroyed) throw Error('TaskRunner is destroyed')
+    if (!iterator || typeof iterator.next !== 'function' || typeof iterator[Symbol.iterator] !== 'function' ||
+        iterator[Symbol.iterator]()!==iterator) throw Error('Background work requires a synchronous iterator')
+    const task = {iterator,cancelled:false,closing:false,finished:false}
+    task.promise = new Promise((resolve,reject) => {task.resolve=resolve;task.reject=reject})
+    this.tasks.add(task);this.queue.push(task);this.wake()
+    return {promise:task.promise,cancel:() => {
+      if (!task.finished) {task.cancelled=true;this.wake()}
+    }}
+  }
+  wake() {
+    if (!this.running && this.queue.length && this.timer===null)
+      this.timer=this.platform.setTimer(() => {this.timer=null;this.turn()},0)
+  }
+  finish(task,error,value) {
+    task.finished=true;this.tasks.delete(task)
+    if (error) task.reject(error)
+    else if (task.cancelled) {
+      const cancelled=Error('Background task cancelled');cancelled.name='AbortError';task.reject(cancelled)
+    } else task.resolve(value)
+  }
+  turn() {
+    this.running=true;++this.metrics.turns
+    const start=this.nowMs()
+    let steps=0
+    try {
+      do {
+        const task=this.queue.shift()
+        if (!task) break
+        const began=this.nowMs()
+        try {
+          let next
+          if(task.cancelled&&!task.closing){
+            task.closing=true
+            next=typeof task.iterator.return==='function'?task.iterator.return():{done:true}
+          } else next=task.iterator.next()
+          if(!next||typeof next.then==='function'||typeof next.done!=='boolean')
+            throw Error('Background steps must return synchronous iterator results')
+          if(next.done)this.finish(task,null,next.value)
+          else this.queue.push(task)
+        } catch(error) {this.finish(task,error)}
+        const elapsed=this.nowMs()-began
+        this.metrics.maximumAtomicMs=Math.max(this.metrics.maximumAtomicMs,elapsed)
+        if(elapsed>this.maximumSliceMs)++this.metrics.overruns
+        ++steps;++this.metrics.steps
+      } while(this.queue.length&&steps<this.maximumSteps&&this.nowMs()-start<this.maximumSliceMs)
+    } finally {
+      this.running=false;this.wake()
+      if(this.destroyed&&!this.tasks.size)this.resolveDrained()
+    }
+  }
+  destroy() {
+    if(!this.destroyed){
+      this.destroyed=true
+      for(const id of [...this.frames.keys()])this.cancelFrame(id)
+      for(const task of this.tasks)task.cancelled=true
+      this.wake()
+      if(!this.tasks.size)this.resolveDrained()
+    }
+    return this.drained
+  }
+  stats() {return {...this.metrics,pendingTasks:this.tasks.size,pendingFrames:this.frames.size,destroyed:this.destroyed}}
+}
+module.exports={TaskRunner}

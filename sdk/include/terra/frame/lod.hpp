@@ -104,6 +104,37 @@ struct lod_update_budget {
   bool coarsening_only = false;
 };
 
+struct lod_progress {
+  bool valid = false;
+  // Priority evaluation must be coherent before a caller may read this cut.
+  // This does not mean refinement has converged or geometry has been uploaded.
+  bool snapshot_ready = false;
+  bool budget_exhausted = false;
+  bool limited_by_capacity = false;
+  std::uint64_t snapshot_revision = 0U;
+  std::size_t change_count = 0U;
+  std::size_t priority_update_count = 0U;
+  std::size_t pending_priority_update_count = 0U;
+  std::size_t node_count = 0U;
+  std::size_t patch_count = 0U;
+  float requested_threshold = 0.0F;
+  float feasible_threshold = 0.0F;
+};
+
+struct lod_record_batch {
+  bool valid = false;
+  bool finished = false;
+  bool consistent = true;
+  // Meaningful only when finished. Includes the advance's work/capacity state.
+  bool converged = false;
+  std::size_t written = 0U;
+  std::size_t work_count = 0U;
+};
+
+// "blocked" retains the coarse leaf; it never authorizes zero residuals.
+// The record/height owner marks ready only after valid inputs are usable.
+enum class lod_record_state { missing, ready, blocked };
+
 class cylindrical_lod_controller {
  public:
   cylindrical_lod_controller();
@@ -123,6 +154,34 @@ class cylindrical_lod_controller {
   lod_cut update_step(float threshold, const camera_snapshot& camera,
                       const lod_resource_state& resources,
                       const lod_update_budget& budget);
+  // Advance priority/topology work without copying, sorting or hashing a cut.
+  // Resource-index synchronization is still separate from those work bounds.
+  lod_progress advance(float threshold, const camera_snapshot& camera,
+                       const lod_resource_state& resources,
+                       const lod_update_budget& budget);
+  // Incremental input mode: select it after configure, instead of supplying
+  // full resource vectors. Mixing modes is rejected until clear/configure.
+  // Each edit invalidates the snapshot; inherited height updates are charged
+  // to the next advance's priority-work budget, one node at a time.
+  bool set_record_state(lod_record_kind kind, const lod_detail_key& key,
+                        lod_record_state state);
+  bool set_height_range(const lod_height_range& range, bool present = true);
+  lod_progress advance(float threshold, const camera_snapshot& camera,
+                       const lod_update_budget& budget);
+  // Copy at most capacity members in dense order, without allocation. The
+  // revision expires on every advance/update, clear or configure. A stale
+  // revision or invalid range returns false and writes no output members.
+  bool read_active_patches(std::uint64_t revision, std::size_t first,
+                           lod_patch* output, std::size_t capacity,
+                           std::size_t& written) const;
+  // One request cursor per controller, invalidated by the same revision rules.
+  // Duplicate keys are priority updates: retain their maximum priority. The
+  // bounded traversal covers roots, active ancestors and the requested frontier.
+  bool begin_record_requests(std::uint64_t revision);
+  lod_record_batch read_record_requests(std::uint64_t revision,
+                                        lod_record_request* output,
+                                        std::size_t capacity,
+                                        std::size_t maximum_work_count);
 
  private:
   struct implementation;

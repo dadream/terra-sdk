@@ -193,6 +193,14 @@ endif()
 add_test(NAME terra_sdk_frame_lod_budget
     COMMAND "$<TARGET_FILE:terra_sdk_frame_lod_budget>")
 
+add_executable(terra_sdk_frame_lod_stream terra_frame_lod_stream.cpp observed_allocations.cpp)
+target_link_libraries(terra_sdk_frame_lod_stream PRIVATE Terra::frame)
+target_compile_features(terra_sdk_frame_lod_stream PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_frame_lod_stream PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_frame_lod_stream COMMAND "$<TARGET_FILE:terra_sdk_frame_lod_stream>")
+
 add_executable(terra_sdk_c_api_contract
     terra_c_api_contract.cpp observed_allocations.cpp)
 target_link_libraries(terra_sdk_c_api_contract PRIVATE Terra::c_api)
@@ -330,6 +338,7 @@ add_custom_target(terra_sdk_frame_tests
         terra_sdk_frame_lod_golden
         terra_sdk_frame_lod_controller
         terra_sdk_frame_lod_budget
+        terra_sdk_frame_lod_stream
         terra_sdk_frame_mesh
         terra_sdk_frame_surface_mesh
         terra_sdk_frame_height_demand

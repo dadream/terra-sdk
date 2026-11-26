@@ -258,13 +258,10 @@ struct node {
   // 0..7 are certified shared UV patterns; 8 is an independent allocation.
   std::array<std::uint8_t, 2> texture_patterns{{8U, 8U}};
   std::uint8_t accounted_fragment_mask = 0U;
+  std::size_t active_leaf_slot = std::numeric_limits<std::size_t>::max();
+  std::size_t active_parent_slot = std::numeric_limits<std::size_t>::max();
   bool accounted_split = false;
 };
-
-bool range_key_less(const lod_height_range& a, const lod_height_range& b) {
-  if (a.key.level != b.key.level) return a.key.level < b.key.level;
-  return a.key.id != b.key.id ? a.key.id < b.key.id : a.fragment < b.fragment;
-}
 
 void refresh_bounds(node& value, const core::coordinate_transform& transform) {
   for (std::size_t f = 0U; f < 2U; ++f) {
@@ -311,7 +308,6 @@ struct selection_context {
         maximum_level(maximum_level_value),
         maximum_node_count(maximum_node_count_value),
         node_count(0U),
-        levels(1U),
         unavailable_details(unavailable) {}
 };
 
@@ -582,7 +578,8 @@ struct cylindrical_lod_controller::implementation {
     std::set<resource_key> available_roots;
     std::set<resource_key> available_details;
     std::set<resource_key> unavailable_details;
-    std::vector<lod_height_range> height_ranges;
+    using height_key = std::pair<resource_key, std::uint32_t>;
+    std::map<height_key, lod_height_range> height_ranges;
     bool identity_valid = true, identity_ready = false;
     lod_input_receipt identity;
 
@@ -598,13 +595,13 @@ struct cylindrical_lod_controller::implementation {
       for (const lod_detail_key& key : resources.unavailable_details) {
         unavailable_details.emplace(key.level, key.id);
       }
-      height_ranges.reserve(resources.height_ranges.size());
       for (const auto& range : resources.height_ranges) {
-        if (range.fragment <= 1U && std::isfinite(range.minimum) && std::isfinite(range.maximum) && range.minimum <= range.maximum) height_ranges.push_back(range);
-        else identity_valid = false;
+        if (range.fragment <= 1U && std::isfinite(range.minimum) && std::isfinite(range.maximum) && range.minimum <= range.maximum) {
+          const auto inserted = height_ranges.emplace(height_key({range.key.level, range.key.id}, range.fragment), range);
+          if (!inserted.second && (inserted.first->second.minimum != range.minimum ||
+                                  inserted.first->second.maximum != range.maximum)) identity_valid = false;
+        } else identity_valid = false;
       }
-      if (!std::is_sorted(height_ranges.begin(), height_ranges.end(), range_key_less))
-        std::sort(height_ranges.begin(), height_ranges.end(), range_key_less);
     }
 
     const lod_input_receipt& receipt() {
@@ -616,13 +613,7 @@ struct cylindrical_lod_controller::implementation {
       identity.roots = static_cast<std::uint32_t>(available_roots.size());
       identity.details = static_cast<std::uint32_t>(available_details.size());
       identity.unavailable = static_cast<std::uint32_t>(unavailable_details.size());
-      const lod_height_range* previous = nullptr;
-      for (const auto& range : height_ranges) {
-        if (previous && previous->key.level == range.key.level && previous->key.id == range.key.id && previous->fragment == range.fragment) {
-          if (previous->minimum != range.minimum || previous->maximum != range.maximum) identity_valid = false;
-        } else ++identity.height_ranges;
-        previous = &range;
-      }
+      identity.height_ranges = static_cast<std::uint32_t>(height_ranges.size());
       if (!identity_valid) return identity;
       core::sha256 digest;
       const char domain[] = "terra.lod-input.v2";
@@ -638,13 +629,11 @@ struct cylindrical_lod_controller::implementation {
       };
       section(1U, available_roots); section(2U, available_details); section(3U, unavailable_details);
       digest.uint32_le(4U); digest.uint32_le(identity.height_ranges);
-      previous = nullptr;
-      for (const auto& range : height_ranges) {
-        if (previous && previous->key.level == range.key.level && previous->key.id == range.key.id && previous->fragment == range.fragment) continue;
+      for (const auto& entry : height_ranges) {
+        const auto& range = entry.second;
         key(range.key.level, range.key.id);
         digest.uint32_le(range.fragment);
         digest.float64_le(range.minimum); digest.float64_le(range.maximum);
-        previous = &range;
       }
       if (identity_valid) { identity.valid = true; identity.digest = digest.finish(); }
       return identity;
@@ -679,13 +668,8 @@ struct cylindrical_lod_controller::implementation {
     }
 
     const lod_height_range* height_range(const resource_key& key, std::uint32_t fragment) const {
-      const auto wanted = std::make_pair(key, fragment);
-      const auto found = std::lower_bound(height_ranges.begin(), height_ranges.end(), wanted,
-          [](const lod_height_range& range, const std::pair<resource_key, std::uint32_t>& value) {
-            if (range.key.level != value.first.first) return range.key.level < value.first.first;
-            return range.key.id != value.first.second ? range.key.id < value.first.second : range.fragment < value.second;
-          });
-      return found != height_ranges.end() && found->key.level == key.first && found->key.id == key.second && found->fragment == fragment ? &*found : nullptr;
+      const auto found = height_ranges.find({key, fragment});
+      return found == height_ranges.end() ? nullptr : &found->second;
     }
 
     bool detail_available(std::size_t level,
@@ -717,6 +701,13 @@ struct cylindrical_lod_controller::implementation {
   std::size_t node_count = 0U;
   std::vector<level_map> levels;
   std::map<resource_key, lod_patch> evaluated_patches;
+  struct active_node {
+    std::size_t level;
+    node* state;
+  };
+  // Dense membership changes with each atomic topology mutation. Map nodes
+  // keep stable addresses while level maps move in the outer vector.
+  std::vector<active_node> active_leaves, active_parents;
   std::set<candidate, refine_less> desired_refinements;
   std::set<candidate, refine_less> ready_refinements;
   std::set<candidate, coarsen_less> ready_coarsenings;
@@ -734,6 +725,10 @@ struct cylindrical_lod_controller::implementation {
   resource_key reclaim_goal;
   candidate reclaim_after;
   resource_index indexed_resources;
+  enum class resource_mode { unselected, vectors, incremental };
+  resource_mode input_mode = resource_mode::unselected;
+  std::set<resource_key> pending_height_changes;
+  bool incremental_resources_changed = false;
   bool resources_initialized = false;
   std::uint64_t resource_revision = 0U;
   std::uint64_t height_revision = 0U;
@@ -747,6 +742,34 @@ struct cylindrical_lod_controller::implementation {
   lod_cut published_cut;
   std::size_t published_request_frontier_count = 0U;
   bool unpublished_topology = false;
+  lod_progress progress;
+  std::uint64_t snapshot_revision = 0U;
+  bool publication_dirty = true;
+  struct dependency_frame {
+    resource_key key;
+    // 0: enter; 1/2: visit a missing side; 3: visit the local detail.
+    std::uint8_t stage = 0U;
+    refinement_readiness readiness = refinement_readiness::ready;
+  };
+  struct request_cursor {
+    std::uint64_t revision = 0U;
+    level_map::const_iterator root;
+    std::size_t parent = 0U;
+    std::set<candidate, refine_less>::const_iterator frontier;
+    std::size_t frontier_count = 0U;
+    float inherited_priority = 0.0F;
+    std::array<dependency_frame, 41U> path;
+    std::size_t depth = 0U;
+    bool consistent = true, converged = true, finished = false;
+  } requests;
+
+  void invalidate_snapshot() {
+    // Zero is reserved for an invalid token. Keep the generation across clear
+    // and configure so a new model cannot validate an old model's cursor.
+    if (++snapshot_revision == 0U) ++snapshot_revision;
+    progress = lod_progress();
+    requests.revision = 0U;
+  }
 
   bool configured() const {
     return std::isfinite(radius) && radius > 0.0 &&
@@ -755,6 +778,8 @@ struct cylindrical_lod_controller::implementation {
   }
 
   void reset() {
+    invalidate_snapshot();
+    publication_dirty = true;
     coarsening_only = false;
     radius = 0.0;
     patch_dimension = 0U;
@@ -763,6 +788,8 @@ struct cylindrical_lod_controller::implementation {
     node_count = 0U;
     levels.clear();
     evaluated_patches.clear();
+    active_leaves.clear();
+    active_parents.clear();
     desired_refinements.clear();
     ready_refinements.clear();
     ready_coarsenings.clear();
@@ -774,6 +801,9 @@ struct cylindrical_lod_controller::implementation {
     coarsening_requests.clear();
     reclaim_cursor_valid = false;
     indexed_resources = resource_index();
+    input_mode = resource_mode::unselected;
+    pending_height_changes.clear();
+    incremental_resources_changed = false;
     resources_initialized = false;
     resource_revision = 0U;
     height_revision = 0U;
@@ -800,6 +830,8 @@ struct cylindrical_lod_controller::implementation {
     patch_dimension = patch_dimension_value;
     maximum_level = std::min<std::size_t>(maximum_level_value, 40U);
     maximum_node_count = maximum_node_count_value;
+    active_leaves.reserve(maximum_node_count);
+    active_parents.reserve(maximum_node_count);
     levels.push_back(level_map());
     const core::coordinate_transform transform =
         core::coordinate_transform::cylindrical(radius);
@@ -889,7 +921,26 @@ struct cylindrical_lod_controller::implementation {
     }
   }
 
+  static void track_membership(std::vector<active_node>& members,
+                               std::size_t node::* member_slot,
+                               std::size_t level, node& state, bool active) {
+    auto& slot = state.*member_slot;
+    const auto absent = std::numeric_limits<std::size_t>::max();
+    if (active && slot == absent) {
+      slot = members.size();
+      members.push_back({level, &state});
+    } else if (!active && slot != absent) {
+      members[slot] = members.back();
+      members[slot].state->*member_slot = slot;
+      members.pop_back();
+      slot = absent;
+    }
+  }
+
   void account_node(std::size_t level, node& state, bool visible) {
+    const bool present = state.has_fragment[0U] || state.has_fragment[1U];
+    track_membership(active_leaves, &node::active_leaf_slot, level, state, present && state.leaf);
+    track_membership(active_parents, &node::active_parent_slot, level, state, present && !state.leaf);
     admitted_splits -= state.accounted_split ? 1U : 0U;
     for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
       const auto bit = std::uint8_t(1U << fragment);
@@ -1004,6 +1055,88 @@ struct cylindrical_lod_controller::implementation {
     return changed;
   }
 
+  void propagate_height(const resource_key& key, std::set<resource_key>& pending) {
+    if (key.first >= levels.size()) return;
+    const auto found = levels[key.first].find(key.second);
+    if (found == levels[key.first].end()) return;
+    node& value = found->second;
+    if (!synchronize_height(key.first, value)) return;
+    dirty_nodes.insert(key);
+    if (value.leaf || key.first + 1U >= levels.size()) return;
+    for (std::size_t f = 0U; f < 2U; ++f) {
+      for (std::size_t c = 0U; c < 2U; ++c) {
+        const auto child = value.diamond.cylindrical_child_diamond(f, c);
+        const resource_key child_key{key.first + 1U, child.id()};
+        const auto side = static_cast<std::uint32_t>(fragment_from_parent(child, value.diamond.id()));
+        if (levels[key.first + 1U].count(child.id()) && !indexed_resources.height_range(child_key, side))
+          pending.insert(child_key);
+      }
+    }
+  }
+
+  bool valid_resource_key(const lod_detail_key& key) const {
+    return key.level <= maximum_level && std::all_of(key.id.begin(), key.id.end(), [](core::grid_value value) {
+      return value >= core::grid_coordinate_min && value <= core::grid_coordinate_max;
+    });
+  }
+
+  void changed_incremental_input() {
+    invalidate_snapshot();
+    input_mode = resource_mode::incremental;
+    incremental_resources_changed = true;
+    publication_dirty = true;
+    reclaim_cursor_valid = false;
+    indexed_resources.identity_ready = false;
+    indexed_resources.identity = lod_input_receipt();
+  }
+
+  bool set_record_state(lod_record_kind kind, const lod_detail_key& key, lod_record_state state) {
+    if (!configured() || input_mode == resource_mode::vectors || !valid_resource_key(key) ||
+        (kind != lod_record_kind::root && kind != lod_record_kind::detail) ||
+        (state != lod_record_state::missing && state != lod_record_state::ready && state != lod_record_state::blocked) ||
+        (kind == lod_record_kind::root && (key.level != 0U || state == lod_record_state::blocked ||
+                                         !levels[0U].count(key.id)))) return false;
+    const resource_key index_key(key.level, key.id);
+    auto& ready = kind == lod_record_kind::root ? indexed_resources.available_roots : indexed_resources.available_details;
+    const bool is_ready = ready.count(index_key) != 0U;
+    const bool is_blocked = kind == lod_record_kind::detail && indexed_resources.unavailable_details.count(index_key) != 0U;
+    // Bound index metadata independently of encoded/decoded payload credit.
+    if (state == lod_record_state::ready && !is_ready && ready.size() >= maximum_node_count) return false;
+    if (state == lod_record_state::blocked && !is_blocked &&
+        indexed_resources.unavailable_details.size() >= maximum_node_count) return false;
+    input_mode = resource_mode::incremental;
+    if (is_ready == (state == lod_record_state::ready) && is_blocked == (state == lod_record_state::blocked)) return true;
+    changed_incremental_input();
+    if (state == lod_record_state::ready) ready.insert(index_key); else ready.erase(index_key);
+    if (kind == lod_record_kind::detail) {
+      if (state == lod_record_state::blocked) indexed_resources.unavailable_details.insert(index_key);
+      else indexed_resources.unavailable_details.erase(index_key);
+    }
+    // A camera scan subsumes this local readiness update; otherwise the same
+    // bounded priority queue revisits it before any topology can mutate.
+    if (key.level < levels.size() && levels[key.level].count(key.id)) dirty_nodes.insert(index_key);
+    return true;
+  }
+
+  bool set_height_range(const lod_height_range& range, bool present) {
+    if (!configured() || input_mode == resource_mode::vectors || !valid_resource_key(range.key) || range.fragment > 1U ||
+        (present && (!std::isfinite(range.minimum) || !std::isfinite(range.maximum) || range.minimum > range.maximum))) return false;
+    const resource_key key(range.key.level, range.key.id);
+    const resource_index::height_key indexed(key, range.fragment);
+    const auto found = indexed_resources.height_ranges.find(indexed);
+    if (present && found == indexed_resources.height_ranges.end() &&
+        indexed_resources.height_ranges.size() / 2U >= maximum_node_count) return false;
+    input_mode = resource_mode::incremental;
+    if ((!present && found == indexed_resources.height_ranges.end()) ||
+        (present && found != indexed_resources.height_ranges.end() &&
+         found->second.minimum == range.minimum && found->second.maximum == range.maximum)) return true;
+    changed_incremental_input();
+    if (present) indexed_resources.height_ranges[indexed] = range;
+    else indexed_resources.height_ranges.erase(indexed);
+    if (key.first < levels.size() && levels[key.first].count(key.second)) pending_height_changes.insert(key);
+    return true;
+  }
+
   void synchronize_resources(const lod_resource_state& resources) {
     if (resources_initialized && resources.revision != 0U &&
         resources.revision == resource_revision && resources.height_revision == height_revision) {
@@ -1028,15 +1161,15 @@ struct cylindrical_lod_controller::implementation {
     // changes. Avoid repeating a binary search for every row at every arrival.
     const auto& before = indexed_resources.height_ranges;
     const auto& after = next.height_ranges;
-    std::size_t old_row = 0U, new_row = 0U;
-    while (old_row < before.size() || new_row < after.size()) {
-      if (old_row == before.size() || (new_row < after.size() && range_key_less(after[new_row], before[old_row]))) {
-        height_changed.insert({after[new_row].key.level, after[new_row].key.id}); ++new_row;
-      } else if (new_row == after.size() || range_key_less(before[old_row], after[new_row])) {
-        height_changed.insert({before[old_row].key.level, before[old_row].key.id}); ++old_row;
+    auto old_row = before.begin(), new_row = after.begin();
+    while (old_row != before.end() || new_row != after.end()) {
+      if (old_row == before.end() || (new_row != after.end() && new_row->first < old_row->first)) {
+        height_changed.insert(new_row->first.first); ++new_row;
+      } else if (new_row == after.end() || old_row->first < new_row->first) {
+        height_changed.insert(old_row->first.first); ++old_row;
       } else {
-        if (before[old_row].minimum != after[new_row].minimum || before[old_row].maximum != after[new_row].maximum)
-          height_changed.insert({after[new_row].key.level, after[new_row].key.id});
+        if (old_row->second.minimum != new_row->second.minimum || old_row->second.maximum != new_row->second.maximum)
+          height_changed.insert(new_row->first.first);
         ++old_row; ++new_row;
       }
     }
@@ -1047,24 +1180,7 @@ struct cylindrical_lod_controller::implementation {
     // Numeric level order propagates changed inherited bounds to children
     // without rescanning unrelated measured nodes. Each diamond combines only
     // its active sides; an off-side cache fill cannot inflate its error.
-    for (const auto& key : height_changed) {
-      if (key.first >= levels.size()) continue;
-      const auto found = levels[key.first].find(key.second);
-      if (found == levels[key.first].end()) continue;
-      node& value = found->second;
-      if (!synchronize_height(key.first, value)) continue;
-      dirty_nodes.insert(key);
-      if (value.leaf || key.first + 1U >= levels.size()) continue;
-      for (std::size_t f = 0U; f < 2U; ++f) {
-        for (std::size_t c = 0U; c < 2U; ++c) {
-          const auto child = value.diamond.cylindrical_child_diamond(f, c);
-          const resource_key child_key{key.first + 1U, child.id()};
-          const auto side = static_cast<std::uint32_t>(fragment_from_parent(child, value.diamond.id()));
-          if (levels[key.first + 1U].count(child.id()) && !indexed_resources.height_range(child_key, side))
-            height_changed.insert(child_key);
-        }
-      }
-    }
+    for (const auto& key : height_changed) propagate_height(key, height_changed);
     // Data arrival changes readiness, not projected error. Do not rescan the
     // model or invalidate mesh resources just because a record arrived.
     for (const resource_key& key : changed) {
@@ -1416,85 +1532,133 @@ struct cylindrical_lod_controller::implementation {
     requests.push_back(request);
   }
 
-  refinement_readiness collect_refinement_dependencies(
-      std::size_t level, const core::grid_point& id,
-      const selection_context& view,
-      const resource_index& resources,
-      float inherited_priority,
-      std::vector<lod_record_request>& requests,
-      record_request_index& request_index) const {
-    if (level >= levels.size()) {
-      return refinement_readiness::inconsistent;
-    }
-    const level_map::const_iterator found = levels[level].find(id);
-    if (found == levels[level].end() || !found->second.leaf) {
-      return refinement_readiness::inconsistent;
-    }
+  bool begin_record_requests(std::uint64_t revision, bool frontier_only = false) {
+    if (!progress.snapshot_ready || revision != snapshot_revision) return false;
+    requests = request_cursor();
+    requests.revision = revision;
+    requests.root = frontier_only ? levels[0U].end() : levels[0U].begin();
+    requests.parent = frontier_only ? active_parents.size() : 0U;
+    requests.frontier = desired_refinements.begin();
+    requests.converged = progress.change_count == 0U;
+    return true;
+  }
 
-    if (resources.detail_unavailable(level, id)) {
-      const lod_patch patch = cached_patch(level, found->second, view);
-      append_record_request(requests, request_index,
-                            lod_record_kind::detail, patch,
-                            inherited_priority);
-      return refinement_readiness::unavailable;
+  void finish_dependency(refinement_readiness readiness) {
+    --requests.depth;
+    if (requests.depth) {
+      auto& parent = requests.path[requests.depth - 1U];
+      if (readiness != refinement_readiness::ready) parent.readiness = readiness;
+    } else if (readiness == refinement_readiness::inconsistent) {
+      requests.consistent = false;
+      requests.converged = false;
+    } else if (readiness != refinement_readiness::unavailable) {
+      requests.converged = false;
+      ++requests.frontier_count;
     }
-    if (level == 0U) {
-      const bool detail_ready =
-          resources.detail_available(level, id);
-      if (!detail_ready) {
-        const lod_patch patch = cached_patch(level, found->second, view);
-        append_record_request(requests, request_index,
-                              lod_record_kind::detail, patch,
-                              inherited_priority);
-      }
-      return resources.root_available(id) && detail_ready
-                 ? refinement_readiness::ready
-                 : refinement_readiness::waiting;
-    }
-    refinement_readiness result = refinement_readiness::ready;
-    for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
-      if (found->second.has_fragment[fragment] ||
-          !valid_fragment(found->second.diamond, fragment)) {
+  }
+
+  lod_record_batch read_record_requests(std::uint64_t revision,
+                                        lod_record_request* output,
+                                        std::size_t capacity,
+                                        std::size_t maximum_work_count) {
+    lod_record_batch batch;
+    if (!progress.snapshot_ready || revision != snapshot_revision ||
+        revision != requests.revision || (capacity && !output)) return batch;
+    batch.valid = true;
+    const auto emit = [&](lod_record_kind kind, const resource_key& key, float inherited_priority) {
+      auto& item = output[batch.written++];
+      item.kind = kind;
+      item.patch = evaluated_patches.at(key);
+      item.patch.priority = std::max(item.patch.priority, inherited_priority);
+    };
+    while (!requests.finished && batch.work_count < maximum_work_count && batch.written < capacity) {
+      ++batch.work_count;
+      if (requests.root != levels[0U].end()) {
+        emit(lod_record_kind::root, {0U, requests.root->first}, 0.0F);
+        ++requests.root;
         continue;
       }
-      const refinement_readiness dependency =
-          collect_refinement_dependencies(
-              level - 1U, found->second.diamond.parent_id(fragment), view,
-              resources, inherited_priority, requests,
-              request_index);
-      if (dependency == refinement_readiness::inconsistent) {
-        return dependency;
+      if (requests.parent < active_parents.size()) {
+        const auto& parent = active_parents[requests.parent++];
+        emit(lod_record_kind::detail, {parent.level, parent.state->diamond.id()}, 0.0F);
+        continue;
       }
-      if (dependency == refinement_readiness::unavailable) {
-        return dependency;
+      if (!requests.depth) {
+        if (requests.frontier == desired_refinements.end() ||
+            requests.frontier_count >= published_request_frontier_count) {
+          if (requests.frontier != desired_refinements.end()) requests.converged = false;
+          requests.finished = true;
+          continue;
+        }
+        const auto& next = *requests.frontier++;
+        const resource_key key(next.level, next.id);
+        const auto patch = evaluated_patches.find(key);
+        if (patch == evaluated_patches.end()) {
+          requests.consistent = false; requests.converged = false;
+          continue;
+        }
+        requests.inherited_priority = patch->second.priority;
+        requests.path[requests.depth++] = {key, 0U, refinement_readiness::ready};
+        continue;
       }
-      if (dependency == refinement_readiness::waiting) {
-        result = dependency;
+      auto& current = requests.path[requests.depth - 1U];
+      const auto level = current.key.first;
+      const auto& id = current.key.second;
+      if (current.readiness == refinement_readiness::inconsistent ||
+          current.readiness == refinement_readiness::unavailable) {
+        finish_dependency(current.readiness);
+        continue;
+      }
+      if (level >= levels.size()) { finish_dependency(refinement_readiness::inconsistent); continue; }
+      const auto found = levels[level].find(id);
+      if (found == levels[level].end() || !found->second.leaf) {
+        finish_dependency(refinement_readiness::inconsistent);
+        continue;
+      }
+      if (current.stage == 0U) {
+        if (indexed_resources.detail_unavailable(level, id)) {
+          emit(lod_record_kind::detail, current.key, requests.inherited_priority);
+          finish_dependency(refinement_readiness::unavailable);
+        } else if (level == 0U) {
+          const bool available = indexed_resources.detail_available(level, id);
+          if (!available) emit(lod_record_kind::detail, current.key, requests.inherited_priority);
+          finish_dependency(available && indexed_resources.root_available(id)
+              ? refinement_readiness::ready : refinement_readiness::waiting);
+        } else current.stage = 1U;
+      } else if (current.stage <= 2U) {
+        const auto fragment = current.stage++ - 1U;
+        if (!found->second.has_fragment[fragment] && valid_fragment(found->second.diamond, fragment)) {
+          if (requests.depth == requests.path.size()) {
+            finish_dependency(refinement_readiness::inconsistent);
+            continue;
+          }
+          const resource_key parent(level - 1U, found->second.diamond.parent_id(fragment));
+          requests.path[requests.depth++] = {parent, 0U, refinement_readiness::ready};
+        }
+      } else if (indexed_resources.detail_available(level, id)) {
+        emit(lod_record_kind::detail, current.key, requests.inherited_priority);
+        finish_dependency(current.readiness);
+      } else if (current.readiness == refinement_readiness::waiting) {
+        finish_dependency(current.readiness);
+      } else {
+        emit(lod_record_kind::detail, current.key, requests.inherited_priority);
+        finish_dependency(refinement_readiness::waiting);
       }
     }
-    if (resources.detail_available(level, id)) {
-      const lod_patch patch = cached_patch(level, found->second, view);
-      append_record_request(requests, request_index,
-                            lod_record_kind::detail, patch,
-                            inherited_priority);
-      return result;
-    }
-    if (result == refinement_readiness::waiting) {
-      return result;
-    }
-    const lod_patch patch = cached_patch(level, found->second, view);
-    append_record_request(requests, request_index,
-                          lod_record_kind::detail, patch,
-                          inherited_priority);
-    return refinement_readiness::waiting;
+    batch.finished = requests.finished;
+    batch.consistent = requests.consistent;
+    batch.converged = requests.finished && requests.converged;
+    if (requests.finished && progress.limited_by_capacity && !progress.change_count && !progress.budget_exhausted)
+      batch.converged = true;
+    if (progress.budget_exhausted || (coarsening_only && !ready_refinements.empty())) batch.converged = false;
+    return batch;
   }
 
   lod_cut make_cut(const camera_snapshot& camera,
                    const lod_resource_state& resources,
-                   const resource_index& indexed_resources,
                    bool converged,
                    std::size_t change_count,
-                   std::size_t maximum_request_frontier_count) const {
+                   std::size_t maximum_request_frontier_count) {
     lod_cut result;
     if (!configured()) {
       return result;
@@ -1513,64 +1677,44 @@ struct cylindrical_lod_controller::implementation {
     result.graph_level_count = graph_level_count;
     result.leaf_count_by_level.assign(graph_level_count, 0U);
 
-    std::vector<std::vector<lod_patch>> patches_by_level(
-        graph_level_count);
-    for (std::size_t level = 0U; level < graph_level_count; ++level) {
-      for (const level_map::value_type& entry : levels[level]) {
-        const lod_patch patch = cached_patch(level, entry.second, view);
-        patches_by_level[level].push_back(patch);
-        if (entry.second.leaf) {
-          ++result.leaf_count_by_level[level];
-          result.patches.push_back(patch);
-        }
-      }
+    const auto canonical_order = [](const lod_patch& a, const lod_patch& b) {
+      return a.level != b.level ? a.level < b.level : morton_less()(a.id, b.id);
+    };
+    result.patches.reserve(active_leaves.size());
+    for (const auto& leaf : active_leaves) {
+      ++result.leaf_count_by_level[leaf.level];
+      result.patches.push_back(cached_patch(leaf.level, *leaf.state, view));
     }
+    // Complete publication still copies and sorts all current members for
+    // the existing contract. It is distinct from O(changes) membership work.
+    std::sort(result.patches.begin(), result.patches.end(), canonical_order);
 
     record_request_index request_index;
-    for (const lod_patch& patch : patches_by_level[0U]) {
+    for (const auto& root : levels[0U]) {
       append_record_request(result.record_requests,
                             request_index,
-                            lod_record_kind::root, patch);
+                            lod_record_kind::root, cached_patch(0U, root.second, view));
     }
-    for (std::size_t level = 0U; level < graph_level_count; ++level) {
-      for (std::size_t index = 0U;
-           index < patches_by_level[level].size(); ++index) {
-        const lod_patch& patch = patches_by_level[level][index];
-        const level_map::const_iterator state =
-            levels[level].find(patch.id);
-        if (state != levels[level].end() && !state->second.leaf) {
-          append_record_request(result.record_requests,
-                                request_index,
-                                lod_record_kind::detail, patch);
-        }
-      }
-    }
-    std::size_t active_frontier_count = 0U;
-    for (const candidate& pending : desired_refinements) {
-      const auto found = evaluated_patches.find(
-          resource_key(pending.level, pending.id));
-      if (found == evaluated_patches.end()) {
-        result.complete = false;
-        result.converged = false;
-        continue;
-      }
-      const lod_patch& patch = found->second;
-      if (active_frontier_count >= maximum_request_frontier_count) {
-        result.converged = false;
-        break;
-      }
-      const refinement_readiness readiness =
-          collect_refinement_dependencies(
-              patch.level, patch.id, view, indexed_resources,
-              patch.priority, result.record_requests, request_index);
-      if (readiness == refinement_readiness::inconsistent) {
-        result.complete = false;
-        result.converged = false;
-      } else if (readiness != refinement_readiness::unavailable) {
-        result.converged = false;
-        ++active_frontier_count;
-      }
-    }
+    std::vector<lod_patch> parents;
+    parents.reserve(active_parents.size());
+    for (const auto& parent : active_parents)
+      parents.push_back(cached_patch(parent.level, *parent.state, view));
+    std::sort(parents.begin(), parents.end(), canonical_order);
+    for (const auto& patch : parents)
+      append_record_request(result.record_requests, request_index,
+                            lod_record_kind::detail, patch);
+    published_request_frontier_count = maximum_request_frontier_count;
+    begin_record_requests(snapshot_revision, true);
+    std::array<lod_record_request, 32U> batch;
+    lod_record_batch read;
+    do {
+      read = read_record_requests(snapshot_revision, batch.data(), batch.size(), 256U);
+      for (std::size_t i = 0U; i < read.written; ++i)
+        append_record_request(result.record_requests, request_index, batch[i].kind, batch[i].patch,
+                              batch[i].patch.priority);
+    } while (!read.finished);
+    result.complete = read.consistent;
+    result.converged = read.converged;
     return result;
   }
 
@@ -1578,6 +1722,13 @@ struct cylindrical_lod_controller::implementation {
                         const lod_update_budget& budget,
                         const step_clock& clock,
                         std::size_t& priority_update_count) {
+    while (!pending_height_changes.empty()) {
+      if (priority_update_count >= budget.maximum_priority_update_count || clock.expired()) return false;
+      const auto key = *pending_height_changes.begin();
+      pending_height_changes.erase(pending_height_changes.begin());
+      propagate_height(key, pending_height_changes);
+      ++priority_update_count;
+    }
     while (scanning_priorities) {
       if (scan_position == levels[scan_level].end()) {
         ++scan_level;
@@ -1611,23 +1762,17 @@ struct cylindrical_lod_controller::implementation {
     return true;
   }
 
-  lod_cut retained_cut(std::size_t changes, std::size_t priority_updates) const {
-    lod_cut result = published_cut;
-    result.converged = false;
-    result.budget_exhausted = true;
-    result.change_count = changes;
-    result.priority_update_count = priority_updates;
-    result.pending_priority_update_count = scan_remaining + dirty_nodes.size();
-    return result;
-  }
-
-  lod_cut update_step(float threshold, const camera_snapshot& camera,
-                      const lod_resource_state& resources,
-                      const lod_update_budget& budget) {
+  lod_progress advance(float threshold, const camera_snapshot& camera,
+                        const lod_resource_state* resources,
+                        const lod_update_budget& budget) {
+    const auto previous_progress = progress;
+    invalidate_snapshot();
     if (!configured() || !std::isfinite(threshold) || threshold < 0.0F ||
         !std::isfinite(budget.maximum_elapsed_milliseconds) ||
-        budget.maximum_elapsed_milliseconds < 0.0) {
-      return lod_cut();
+        budget.maximum_elapsed_milliseconds < 0.0 ||
+        (resources && input_mode == resource_mode::incremental) ||
+        (!resources && input_mode == resource_mode::vectors)) {
+      return progress;
     }
     const step_clock clock(budget.maximum_elapsed_milliseconds);
     const auto previous_capacity = admission_node_count;
@@ -1635,11 +1780,15 @@ struct cylindrical_lod_controller::implementation {
     const auto previous_splits = split_capacity;
     admission_node_count = budget.maximum_node_count == 0U ? maximum_node_count
         : std::min(maximum_node_count, budget.maximum_node_count);
-    if (admission_node_count < 8U) return lod_cut();
+    if (admission_node_count < 8U) return progress;
     const float requested_threshold = threshold;
-    const bool resources_changed = !resources_initialized || resources.revision == 0U ||
-        resources.revision != resource_revision || resources.height_revision != height_revision;
-    synchronize_resources(resources);
+    input_mode = resources ? resource_mode::vectors : resource_mode::incremental;
+    const bool resources_changed = resources
+        ? (!resources_initialized || resources->revision == 0U ||
+           resources->revision != resource_revision || resources->height_revision != height_revision)
+        : incremental_resources_changed;
+    if (resources) synchronize_resources(*resources);
+    incremental_resources_changed = false;
     std::size_t priority_updates = 0U;
     visible_mesh_capacity = budget.maximum_visible_mesh_bytes;
     split_capacity = budget.maximum_split_count;
@@ -1657,35 +1806,42 @@ struct cylindrical_lod_controller::implementation {
     if (!same_view(threshold, camera)) {
       start_priority_scan(threshold, camera);
     }
+    static const std::vector<lod_detail_key> no_unavailable;
     selection_context view(radius, patch_dimension, evaluated_camera,
                            maximum_level, maximum_node_count,
-                           resources.unavailable_details);
+                           resources ? resources->unavailable_details : no_unavailable);
     std::size_t changes = 0U;
-    const auto with_capacity = [&](lod_cut cut) {
-      cut.requested_threshold = requested_threshold;
-      cut.feasible_threshold = threshold;
-      cut.limited_by_capacity = admission_limited;
-      cut.node_count = node_count;
-      return cut;
+    const auto report = [&](bool ready, bool exhausted) {
+      progress.valid = true;
+      progress.snapshot_ready = ready;
+      progress.snapshot_revision = snapshot_revision;
+      progress.budget_exhausted = exhausted;
+      progress.change_count = changes;
+      progress.priority_update_count = priority_updates;
+      progress.pending_priority_update_count = scan_remaining + dirty_nodes.size() + pending_height_changes.size();
+      progress.requested_threshold = requested_threshold;
+      progress.feasible_threshold = threshold;
+      progress.limited_by_capacity = admission_limited;
+      progress.node_count = node_count;
+      progress.patch_count = ready ? active_leaves.size() : 0U;
+      return progress;
     };
     if (!resources_changed && !capacity_changed &&
         published_request_frontier_count == budget.maximum_request_frontier_count &&
-        published_cut.change_count == 0U &&
-        !published_cut.budget_exhausted &&
-        !scanning_priorities && dirty_nodes.empty()) {
+        previous_progress.snapshot_ready && previous_progress.change_count == 0U &&
+        !previous_progress.budget_exhausted &&
+        !scanning_priorities && dirty_nodes.empty() && pending_height_changes.empty()) {
       // A settled or I/O-blocked cut is stable until camera, data or admission
       // changes. Preparing it with zero topology credit must not turn waiting
       // dependency candidates back into runnable work. Keep unmet demand and
       // its non-converged state without reclassifying it as budget exhaustion.
       // A cut that just changed topology still needs its final convergence pass.
-      auto cached = published_cut;
-      cached.change_count = 0U;
-      cached.priority_update_count = priority_updates;
-      cached.budget_exhausted = false;
-      return cached;
+      admission_limited = previous_progress.limited_by_capacity;
+      return report(true, false);
     }
+    publication_dirty = true;
     if (!flush_priorities(view, budget, clock, priority_updates)) {
-      return with_capacity(retained_cut(changes, priority_updates));
+      return report(false, true);
     }
 
     // A previous slice already changed the graph. Once its dirty priorities
@@ -1704,7 +1860,7 @@ struct cylindrical_lod_controller::implementation {
         ++changes;
       }
       if (!flush_priorities(view, budget, clock, priority_updates)) {
-        return with_capacity(retained_cut(changes, priority_updates));
+        return report(false, true);
       }
     }
 
@@ -1721,7 +1877,7 @@ struct cylindrical_lod_controller::implementation {
       ++changes;
       admission_limited = true;
       if (!flush_priorities(view, budget, clock, priority_updates))
-        return with_capacity(retained_cut(changes, priority_updates));
+        return report(false, true);
     }
     std::vector<candidate> blocked;
     bool reclaimed_for_refinement = false;
@@ -1745,7 +1901,7 @@ struct cylindrical_lod_controller::implementation {
         for (const candidate& waiting : blocked) {
           ready_refinements.insert(waiting);
         }
-        return with_capacity(retained_cut(changes, priority_updates));
+        return report(false, true);
       }
       if (reclaimed_for_refinement) break;
     }
@@ -1770,34 +1926,68 @@ struct cylindrical_lod_controller::implementation {
         classify(patch->second, state->second);
       }
     }
-    auto next_cut = make_cut(camera, resources, indexed_resources,
-                             changes == 0U, changes,
-                             budget.maximum_request_frontier_count);
-    if (next_cut.patches.size() == published_cut.patches.size() &&
-        std::equal(next_cut.patches.begin(), next_cut.patches.end(), published_cut.patches.begin(),
-          [](const lod_patch& a, const lod_patch& b) {
-            return a.level == b.level && a.id == b.id && a.fragment_mask == b.fragment_mask && a.visible == b.visible;
-          })) {
-      next_cut.core_all = published_cut.core_all;
-      next_cut.core_visible = published_cut.core_visible;
-    }
-    published_cut = std::move(next_cut);
     published_request_frontier_count = budget.maximum_request_frontier_count;
     unpublished_topology = false;
-    published_cut.priority_update_count = priority_updates;
-    published_cut.requested_threshold = requested_threshold;
-    published_cut.feasible_threshold = threshold;
-    published_cut.limited_by_capacity = admission_limited;
-    published_cut.node_count = node_count;
-    if (admission_limited && changes == 0U && !work_interrupted) published_cut.converged = true;
-    published_cut.budget_exhausted = work_interrupted;
-    if (published_cut.budget_exhausted) {
-      published_cut.converged = false;
+    return report(true, work_interrupted);
+  }
+
+  bool read_active_patches(std::uint64_t revision, std::size_t first,
+                           lod_patch* output, std::size_t capacity,
+                           std::size_t& written) const {
+    written = 0U;
+    if (!progress.snapshot_ready || revision != snapshot_revision ||
+        first > active_leaves.size() || (capacity && !output)) return false;
+    const auto count = std::min(capacity, active_leaves.size() - first);
+    for (std::size_t i = 0U; i < count; ++i) {
+      const auto& leaf = active_leaves[first + i];
+      // A coherent priority pass evaluated every present leaf. Reading only
+      // cached rows keeps this operation independent of camera evaluation.
+      output[i] = evaluated_patches.at({leaf.level, leaf.state->diamond.id()});
     }
+    written = count;
+    return true;
+  }
+
+  lod_cut update_step(float threshold, const camera_snapshot& camera,
+                      const lod_resource_state& resources,
+                      const lod_update_budget& budget) {
+    const auto step = advance(threshold, camera, &resources, budget);
+    if (!step.valid) return lod_cut();
+    // The existing native API explicitly asks for a complete value. Streaming
+    // users call advance/read_active_patches and avoid this publication cost.
+    if (step.snapshot_ready && publication_dirty) {
+      auto next_cut = make_cut(camera, resources,
+                             step.change_count == 0U, step.change_count,
+                             budget.maximum_request_frontier_count);
+      if (next_cut.patches.size() == published_cut.patches.size() &&
+          std::equal(next_cut.patches.begin(), next_cut.patches.end(), published_cut.patches.begin(),
+            [](const lod_patch& a, const lod_patch& b) {
+              return a.level == b.level && a.id == b.id && a.fragment_mask == b.fragment_mask && a.visible == b.visible;
+            })) {
+        next_cut.core_all = published_cut.core_all;
+        next_cut.core_visible = published_cut.core_visible;
+      }
+      published_cut = std::move(next_cut);
+      publication_dirty = false;
+    }
+    auto result = published_cut;
+    result.priority_update_count = step.priority_update_count;
+    result.pending_priority_update_count = step.pending_priority_update_count;
+    result.change_count = step.change_count;
+    result.requested_threshold = step.requested_threshold;
+    result.feasible_threshold = step.feasible_threshold;
+    result.limited_by_capacity = step.limited_by_capacity;
+    result.node_count = step.node_count;
+    if (step.limited_by_capacity && step.change_count == 0U && !step.budget_exhausted) result.converged = true;
+    result.budget_exhausted = step.budget_exhausted;
+    if (result.budget_exhausted) result.converged = false;
     // A completed recovery is not a precision-converged model. Normal updates
     // must resume its retained refinement demand after publication succeeds.
-    if (coarsening_only && !ready_refinements.empty()) published_cut.converged = false;
-    return published_cut;
+    if (coarsening_only && !ready_refinements.empty()) result.converged = false;
+    // Cache only scalar status. The owned vectors above already describe the
+    // last complete publication, including when this step retained it.
+    published_cut.converged = result.converged;
+    return result;
   }
 
   lod_cut describe(lod_cut cut, const lod_resource_state& resources) {
@@ -1876,6 +2066,42 @@ lod_cut cylindrical_lod_controller::update_step(
   return implementation_->describe(implementation_->update_step(threshold, camera, resources, budget), resources);
 }
 
+lod_progress cylindrical_lod_controller::advance(
+    float threshold, const camera_snapshot& camera,
+    const lod_resource_state& resources, const lod_update_budget& budget) {
+  return implementation_->advance(threshold, camera, &resources, budget);
+}
+
+lod_progress cylindrical_lod_controller::advance(
+    float threshold, const camera_snapshot& camera, const lod_update_budget& budget) {
+  return implementation_->advance(threshold, camera, nullptr, budget);
+}
+
+bool cylindrical_lod_controller::set_record_state(
+    lod_record_kind kind, const lod_detail_key& key, lod_record_state state) {
+  return implementation_->set_record_state(kind, key, state);
+}
+
+bool cylindrical_lod_controller::set_height_range(const lod_height_range& range, bool present) {
+  return implementation_->set_height_range(range, present);
+}
+
+bool cylindrical_lod_controller::read_active_patches(
+    std::uint64_t revision, std::size_t first, lod_patch* output,
+    std::size_t capacity, std::size_t& written) const {
+  return implementation_->read_active_patches(revision, first, output, capacity, written);
+}
+
+bool cylindrical_lod_controller::begin_record_requests(std::uint64_t revision) {
+  return implementation_->begin_record_requests(revision);
+}
+
+lod_record_batch cylindrical_lod_controller::read_record_requests(
+    std::uint64_t revision, lod_record_request* output, std::size_t capacity,
+    std::size_t maximum_work_count) {
+  return implementation_->read_record_requests(revision, output, capacity, maximum_work_count);
+}
+
 lod_cut select_procedural_cylindrical_lod(
     double radius, std::uint32_t patch_dimension, float threshold,
     const camera_snapshot& camera, std::size_t maximum_level,
@@ -1913,6 +2139,7 @@ lod_cut select_procedural_cylindrical_lod(
   selection_context context(radius, patch_dimension, camera,
                             compatible_maximum_level, maximum_node_count,
                             unavailable_details);
+  context.levels.resize(1U);
   const std::array<core::grid_diamond, 8> roots = core::cylindrical_roots();
   for (const core::grid_diamond& root : roots) {
     node root_node;

@@ -99,6 +99,18 @@ set +e
     "${WASM_IMAGE}" \
     node tests/wasm/terra_wasm_incremental.js workspace_old/build/wasm/terra_sdk.wasm
 
+  # Run the same allocator-observed bounded LOD contract on Wasm32. This
+  # private test executable is never staged into an SDK distribution.
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" bash -lc '
+      set -euo pipefail
+      emcmake cmake -S tests/wasm/lod_stream \
+        -B viewer_verify_output/lod_stream_contract/build -DCMAKE_BUILD_TYPE=Release
+      cmake --build viewer_verify_output/lod_stream_contract/build \
+        --parallel "'"${BUILD_JOBS}"'"
+      node viewer_verify_output/lod_stream_contract/build/lod_stream_contract.js
+    '
+
   # Exercise the actual persistent C++ work on Wasm32 via private test exports.
   # This executable stays in the data-disk test mount, outside SDK packages.
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
@@ -173,6 +185,9 @@ set +e
 
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" node tests/js/frame_coordinator_test.js
+
+  docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/task_runner_test.js
 
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/region_compaction_test.js
