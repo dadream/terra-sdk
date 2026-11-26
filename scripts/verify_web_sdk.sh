@@ -189,3 +189,8 @@ cleanup
 SERVER_PID=
 BROWSER_PROFILE=
 printf 'Web SDK verification passed; all test resources stopped.\n'
+
+# Private migration pipeline: real image decoding/upload evidence, separate
+# from the unchanged production ABI/runtime scenarios above.
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_IMAGE_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_images" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_images.sh"

@@ -199,6 +199,11 @@ set +e
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/frame_pipeline_test.js
 
+  for contract in encoded_image image_decode_hal frame_image_pipeline; do
+    docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+      "${WASM_IMAGE}" node "tests/js/${contract}_test.js"
+  done
+
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/region_compaction_test.js
 

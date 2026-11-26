@@ -2,6 +2,8 @@
 
 const {abortError, requestOptions, headerObject, normalizeResponse} = require('../transport/hal_response')
 const {RequestQueue} = require('./request_queue')
+const {inspectEncodedImage} = require('../imagery/encoded_image')
+const {imageLimits, checkDecodedShape} = require('../imagery/image_decode_budget')
 
 function capacityError(message) { return Object.assign(Error(message), {code: 'input_capacity', retryable: true}) }
 function positive(value, maximum, label) {
@@ -13,12 +15,13 @@ function label(value, maximum, name) {
   return value
 }
 
-// Single owner for the new pipeline's input lifecycle. Cut/render/decode owners
-// are added to this pipeline at cutover; this module is not a second production
-// runtime. A lease exposes read-only bytes valid until release/cancel/destroy.
+// Single owner for input, inspection and native-image lifetimes. Cut/render
+// ownership joins this pipeline at cutover. Leases are valid until release;
+// logical cancellation never proves that native work or disposal has finished.
 class FramePipeline {
   constructor({tasks, transport, maximumConcurrentRequests = 6, maximumInputBytes = 8 * 1024 * 1024,
-    maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16}) {
+    maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16,
+    imageDecoder = null, maximumConcurrentDecodes = 2, maximumImageEntries = 256}) {
     for (const method of ['runBackground', 'destroy'])
       if (!tasks || typeof tasks[method] !== 'function') throw Error('Pipeline requires TaskRunner ' + method)
     if (!transport || typeof transport.fetch !== 'function') throw Error('Pipeline requires TransportHAL')
@@ -28,13 +31,27 @@ class FramePipeline {
     this.maximumEntries = positive(maximumEntries, 65536, 'entry limit')
     this.maximumDemands = positive(maximumDemands, 65536, 'demand limit')
     this.maximumSources = positive(maximumSources, 256, 'source limit')
+    this.maximumConcurrentDecodes = positive(maximumConcurrentDecodes, 32, 'image concurrency')
+    this.maximumImageEntries = positive(maximumImageEntries, 4096, 'image entry limit')
+    if (imageDecoder) {
+      for (const method of ['quote', 'maximumQuote', 'canDecode', 'decode', 'dispose', 'destroy'])
+        if (typeof imageDecoder[method] !== 'function') throw Error('Invalid ImageDecodeHAL ' + method)
+      if (!Number.isSafeInteger(imageDecoder.baseBytes) || imageDecoder.baseBytes < 0 || imageDecoder.baseBytes >= this.maximumInputBytes)
+        throw capacityError('Image decoder pool exceeds the input budget')
+    }
+    this.imageDecoder = imageDecoder; this.decoderBaseBytes = imageDecoder ? imageDecoder.baseBytes : 0
+    this.imageEntries = new Set(); this.imageQueue = new RequestQueue(); this.decodeQueue = new RequestQueue()
+    this.imageLogicalDemand = 0; this.internalInputDemand = 0; this.inspectingImages = 0
+    this.physicalDecodes = 0; this.imageRetirements = 0
+    this.continuationBytes = 0; this.imageWorkBytes = 0; this.imageResidentBytes = 0
     this.sources = new Map(); this.entries = new Set(); this.queue = new RequestQueue()
     this.serial = 0; this.pump = null; this.lruHead = null; this.lruTail = null
     this.logicalDemand = 0; this.physicalInFlight = 0; this.nonAbortableInFlight = 0
     this.physicalBytes = 0; this.residentBytes = 0; this.destroyed = false; this.tasksDrained = false
-    this.admissionLimited = false; this.failure = null
+    this.admissionLimited = false; this.failure = null; this.drainSettled = false; this.decoderDestroyed = !imageDecoder
     this.metrics = {started: 0, completed: 0, cacheHits: 0, evicted: 0, abandonedReused: 0,
-      renewedAfterAbort: 0, abortFailures: 0, peakPhysicalInFlight: 0, peakInputBytes: 0, peakEntries: 0}
+      renewedAfterAbort: 0, abortFailures: 0, peakPhysicalInFlight: 0, peakInputBytes: this.decoderBaseBytes, peakEntries: 0,
+      imagesDecoded: 0, imageDisposalFailures: 0, peakPhysicalDecodes: 0, peakImageEntries: 0}
     this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
   }
   nextSerial() {
@@ -46,10 +63,10 @@ class FramePipeline {
     label(identity, 1024, 'source identity')
     if (this.sources.size === this.maximumSources) throw capacityError('Source count is full')
     const token = Object.freeze({id: this.nextSerial(), identity})
-    this.sources.set(token, {active: true, entries: new Map()})
+    this.sources.set(token, {active: true, entries: new Map(), images: new Map()})
     return token
   }
-  request({source, key, url, maxBytes, timeoutMs, headers, priority = 0}) {
+  prepareInput({source, key, url, maxBytes, timeoutMs, headers, priority = 0}) {
     if (this.destroyed) throw Error('Pipeline is destroyed')
     const owner = this.sources.get(source)
     if (!owner) throw Error('Unknown or released source')
@@ -60,7 +77,7 @@ class FramePipeline {
     // before dispatch. Native browser/WX socket and allocator overhead is not
     // represented as a JS-managed payload or a measured device memory total.
     const workspaceBytes = options.maxBytes * 2
-    if (!Number.isSafeInteger(workspaceBytes) || workspaceBytes > this.maximumInputBytes)
+    if (!Number.isSafeInteger(workspaceBytes) || workspaceBytes > this.maximumInputBytes - this.decoderBaseBytes)
       throw capacityError('One response workspace exceeds the input budget')
     options.headers = headerObject(options.headers)
     const headerKeys = Object.keys(options.headers).sort()
@@ -68,9 +85,22 @@ class FramePipeline {
       throw Error('Request headers exceed the metadata limit')
     Object.freeze(options.headers)
     const signature = JSON.stringify([url, maxBytes, options.timeoutMs, headerKeys.map(name => [name, options.headers[name]])])
+    const entry = owner.entries.get(key)
+    if (entry && entry.signature !== signature) throw Error('Content identity has inconsistent request parameters')
+    const image = owner.images.get(key)
+    if (image && image.prepared.signature !== signature) throw Error('Content identity has inconsistent request parameters')
+    return {owner, key, url, options, signature, workspaceBytes, priority}
+  }
+  requireDemand() {
+    if (this.logicalDemand - this.internalInputDemand + this.imageLogicalDemand >= this.maximumDemands)
+      throw capacityError('Logical demand count is full')
+  }
+  request(spec) { return this.requestInput(this.prepareInput(spec)).handle }
+  requestInput(prepared, internal = false) {
+    const {owner, key, url, options, signature, workspaceBytes, priority} = prepared
     let entry = owner.entries.get(key)
     if (entry && entry.signature !== signature) throw Error('Content identity has inconsistent request parameters')
-    if (this.logicalDemand === this.maximumDemands) throw capacityError('Logical demand count is full')
+    if (!internal) this.requireDemand()
     if (!entry) {
       if (this.entries.size === this.maximumEntries) {
         if (this.lruHead) this.forget(this.lruHead)
@@ -83,18 +113,20 @@ class FramePipeline {
       owner.entries.set(key, entry); this.entries.add(entry); this.queue.add(entry)
       this.metrics.peakEntries = Math.max(this.metrics.peakEntries, this.entries.size)
     }
-    const consumer = {active: true, delivered: false, priority}
+    const consumer = {active: true, delivered: false, priority, internal}
     const promise = new Promise((resolve, reject) => { consumer.resolve = resolve; consumer.reject = reject })
     entry.consumers.add(consumer); ++this.logicalDemand
+    if (internal) ++this.internalInputDemand
     if (entry.state === 'ready') {
       ++this.metrics.cacheHits; this.removeLru(entry); this.deliver(entry, consumer)
     } else {
       this.reprioritize(entry); this.wake()
     }
-    return {promise, done: entry.done, cancel: () => this.release(entry, consumer), setPriority: value => {
+    const handle = {promise, done: entry.done, cancel: () => this.release(entry, consumer), setPriority: value => {
       if (!Number.isFinite(value)) throw Error('Invalid request priority')
       if (consumer.active) { consumer.priority = value; this.reprioritize(entry); this.wake() }
     }}
+    return {handle, entry}
   }
   reprioritize(entry) {
     entry.priority = -Infinity
@@ -112,6 +144,7 @@ class FramePipeline {
   release(entry, consumer) {
     if (!consumer.active) return
     consumer.active = false; entry.consumers.delete(consumer); --this.logicalDemand
+    if (consumer.internal) --this.internalInputDemand
     if (!consumer.delivered) consumer.reject(abortError())
     if (entry.consumers.size) this.reprioritize(entry)
     else if (entry.state === 'queued') this.forget(entry)
@@ -148,22 +181,45 @@ class FramePipeline {
     entry.response = null; entry.state = 'released'
     entry.owner.entries.delete(entry.key); this.entries.delete(entry); entry.finish()
   }
-  canProgress() {
-    const entry = this.queue.peek()
-    return !this.destroyed && entry && this.physicalInFlight < this.maximumConcurrentRequests &&
-      (this.physicalBytes + this.residentBytes + entry.workspaceBytes <= this.maximumInputBytes || this.lruHead)
+  inputBytes() {
+    return this.physicalBytes + this.residentBytes + this.decoderBaseBytes +
+      this.continuationBytes + this.imageWorkBytes + this.imageResidentBytes
+  }
+  observeBytes() { this.metrics.peakInputBytes = Math.max(this.metrics.peakInputBytes, this.inputBytes()) }
+  action() {
+    if (this.destroyed) return null
+    const decode = this.decodeQueue.peek()
+    if (decode && this.physicalDecodes < this.maximumConcurrentDecodes && this.imageDecoder.canDecode())
+      return {kind: 'decode', entry: decode}
+    const image = this.imageQueue.peek(), raw = this.queue.peek()
+    const candidates = []
+    if (image) {
+      const input = image.owner.entries.get(image.key), needsRequest = !input || input.state === 'queued'
+      const needsEntry = !input && this.entries.size >= this.maximumEntries
+      if ((!needsRequest || this.physicalInFlight < this.maximumConcurrentRequests) && (!needsEntry || this.lruHead))
+        candidates.push({kind: 'image', entry: image, bytes: image.maximumQuote.workBytes + (needsRequest ? image.prepared.workspaceBytes : 0), needsEntry})
+    }
+    if (raw && this.physicalInFlight < this.maximumConcurrentRequests)
+      candidates.push({kind: 'input', entry: raw, bytes: raw.workspaceBytes})
+    candidates.sort((a, b) => b.entry.priority - a.entry.priority || a.entry.serial - b.entry.serial)
+    for (const candidate of candidates)
+      if (this.inputBytes() + candidate.bytes <= this.maximumInputBytes && !candidate.needsEntry) return candidate
+    return candidates.length && this.lruHead ? {kind: 'evict', entry: this.lruHead} : null
   }
   wake() {
-    this.admissionLimited = this.queue.length > 0 && !this.canProgress()
-    if (this.pump || !this.canProgress()) return
+    const action = this.action()
+    this.admissionLimited = (this.queue.length + this.imageQueue.length + this.decodeQueue.length > 0) && !action
+    if (this.pump || !action) return
     const pipeline = this
     const handle = this.tasks.runBackground((function* () {
-      while (pipeline.canProgress()) {
-        const entry = pipeline.queue.peek()
-        if (pipeline.physicalBytes + pipeline.residentBytes + entry.workspaceBytes > pipeline.maximumInputBytes)
-          pipeline.forget(pipeline.lruHead)
-        else pipeline.start(entry)
-        yield // One native dispatch or one cache eviction per cooperative step.
+      for (;;) {
+        const next = pipeline.action()
+        if (!next) break
+        if (next.kind === 'evict') pipeline.forget(next.entry)
+        else if (next.kind === 'decode') pipeline.startDecode(next.entry)
+        else if (next.kind === 'image') pipeline.admitImage(next.entry)
+        else pipeline.start(next.entry)
+        yield // One dispatch, admission or cache eviction per cooperative step.
       }
     })())
     this.pump = handle
@@ -176,7 +232,7 @@ class FramePipeline {
     this.queue.remove(entry); entry.state = 'physical'; entry.abandoned = false; entry.abortAttempted = false
     ++this.physicalInFlight; this.physicalBytes += entry.workspaceBytes; ++this.metrics.started
     this.metrics.peakPhysicalInFlight = Math.max(this.metrics.peakPhysicalInFlight, this.physicalInFlight)
-    this.metrics.peakInputBytes = Math.max(this.metrics.peakInputBytes, this.physicalBytes + this.residentBytes)
+    this.observeBytes()
     let task, contractError = null
     try { task = this.transport.fetch(entry.url, {...entry.options, priority: entry.priority}) }
     catch (error) { this.settle(entry, error); return }
@@ -218,19 +274,207 @@ class FramePipeline {
       entry.state = 'failed'
       for (const consumer of entry.consumers) {
         consumer.active = false; --this.logicalDemand; consumer.reject(error || abortError())
+        if (consumer.internal) --this.internalInputDemand
       }
       entry.consumers.clear(); this.forget(entry)
     }
     this.wake(); this.finishDestroy()
   }
+  checkedQuote(value) {
+    if (!value || !Number.isSafeInteger(value.workBytes) || !Number.isSafeInteger(value.residentBytes) ||
+        value.residentBytes < 1 || value.workBytes < value.residentBytes) throw Error('Invalid image footprint')
+    return Object.freeze({workBytes: value.workBytes, residentBytes: value.residentBytes})
+  }
+  requestImage(spec) {
+    if (!this.imageDecoder) throw Error('Pipeline has no ImageDecodeHAL')
+    const prepared = this.prepareInput(spec), limits = imageLimits(spec.limits)
+    if (limits.maximumBytes !== prepared.options.maxBytes) throw Error('Image and transport byte limits differ')
+    const maximumQuote = this.checkedQuote(this.imageDecoder.maximumQuote(limits))
+    if (maximumQuote.workBytes + prepared.workspaceBytes > this.maximumInputBytes - this.decoderBaseBytes)
+      throw capacityError('One image continuation and response workspace exceed the input budget')
+    const signature = JSON.stringify([prepared.signature, limits]), owner = prepared.owner
+    let entry = owner.images.get(prepared.key)
+    if (entry && entry.signature !== signature) throw Error('Image identity has inconsistent decode limits')
+    if (entry && entry.state === 'quarantined') throw entry.cleanupError
+    this.requireDemand()
+    if (!entry) {
+      if (this.imageEntries.size >= this.maximumImageEntries) throw capacityError('Image entry count is full')
+      entry = {owner, key: prepared.key, prepared, limits, maximumQuote, signature,
+        serial: this.nextSerial(), priority: prepared.priority, queueIndex: -1, state: 'queued',
+        consumers: new Set(), input: null, inputLease: null, inspection: null, info: null,
+        quote: null, job: null, image: null, chargeKind: null, charge: 0, cacheInput: true}
+      owner.images.set(entry.key, entry); this.imageEntries.add(entry); this.imageQueue.add(entry)
+      this.metrics.peakImageEntries = Math.max(this.metrics.peakImageEntries, this.imageEntries.size)
+    }
+    const consumer = {active: true, delivered: false, priority: prepared.priority}
+    const promise = new Promise((resolve, reject) => { consumer.resolve = resolve; consumer.reject = reject })
+    entry.consumers.add(consumer); ++this.imageLogicalDemand
+    if (entry.state === 'ready') this.deliverImage(entry, consumer)
+    this.prioritizeImage(entry); this.wake()
+    return {promise, cancel: () => this.releaseImage(entry, consumer), setPriority: priority => {
+      if (!Number.isFinite(priority)) throw Error('Invalid image priority')
+      if (consumer.active) { consumer.priority = priority; this.prioritizeImage(entry); this.wake() }
+    }}
+  }
+  prioritizeImage(entry) {
+    entry.priority = -Infinity
+    for (const consumer of entry.consumers) entry.priority = Math.max(entry.priority, consumer.priority)
+    if (entry.state === 'queued') this.imageQueue.update(entry)
+    if (entry.state === 'decodeQueued') this.decodeQueue.update(entry)
+    if (entry.input && Number.isFinite(entry.priority)) entry.input.setPriority(entry.priority)
+  }
+  imageCharge(entry, kind, bytes) {
+    if (entry.chargeKind) this[entry.chargeKind] -= entry.charge
+    entry.chargeKind = kind; entry.charge = bytes
+    if (kind) this[kind] += bytes
+    this.observeBytes()
+  }
+  admitImage(entry) {
+    this.imageQueue.remove(entry); entry.state = 'waitingInput'
+    this.imageCharge(entry, 'continuationBytes', entry.maximumQuote.workBytes)
+    try {
+      const input = this.requestInput({...entry.prepared, priority: entry.priority}, true)
+      entry.input = input.handle
+      input.handle.promise.then(lease => {
+        if (entry.state === 'released') { lease.release(); return }
+        entry.inputLease = lease
+        if (lease.status < 200 || lease.status >= 300) {
+          entry.cacheInput = false
+          this.failImage(entry, Object.assign(Error('Image request returned HTTP ' + lease.status), {code: 'image_http', status: lease.status}))
+        } else this.inspectImage(entry)
+      }, error => { if (entry.state !== 'released') this.failImage(entry, error) })
+      // Reserve both continuation and response before any dispatch. An admitted
+      // image must not sit behind unfunded raw work and deadlock its own decode.
+      if (input.entry.state === 'queued') this.start(input.entry)
+    } catch (error) { this.failImage(entry, error) }
+  }
+  inspectImage(entry) {
+    if (!entry.consumers.size || this.destroyed || !entry.owner.active) { this.dropImage(entry); return }
+    entry.state = 'inspecting'
+    try {
+      entry.inspection = this.tasks.runBackground(inspectEncodedImage(entry.inputLease.data, entry.limits))
+    } catch (error) { this.failImage(entry, error); return }
+    ++this.inspectingImages
+    entry.inspection.promise.then(info => this.finishInspection(entry, null, info), error => this.finishInspection(entry, error))
+  }
+  finishInspection(entry, error, info) {
+    entry.inspection = null; --this.inspectingImages
+    if (!entry.consumers.size || this.destroyed || !entry.owner.active) this.dropImage(entry)
+    else if (error && error.name === 'AbortError') this.inspectImage(entry) // Renewed demand after cooperative cancellation.
+    else if (error) { entry.cacheInput = false; this.failImage(entry, error) }
+    else {
+      try {
+        entry.quote = this.checkedQuote(this.imageDecoder.quote(info))
+        if (entry.quote.workBytes > entry.maximumQuote.workBytes) throw Error('Inspected image exceeds its continuation reservation')
+        entry.info = info; this.imageCharge(entry, 'continuationBytes', entry.quote.workBytes)
+        entry.state = 'decodeQueued'; this.decodeQueue.add(entry)
+      } catch (failure) { this.failImage(entry, failure) }
+    }
+    this.wake(); this.finishDestroy()
+  }
+  startDecode(entry) {
+    this.decodeQueue.remove(entry); entry.state = 'decoding'
+    this.imageCharge(entry, 'imageWorkBytes', entry.quote.workBytes); ++this.physicalDecodes
+    this.metrics.peakPhysicalDecodes = Math.max(this.metrics.peakPhysicalDecodes, this.physicalDecodes)
+    try {
+      entry.job = this.imageDecoder.decode(entry.inputLease.data, entry.info)
+      if (!entry.job || !entry.job.promise || typeof entry.job.promise.then !== 'function')
+        throw Error('ImageDecodeHAL did not return a physical promise')
+    } catch (error) { this.finishDecode(entry, error); return }
+    Promise.resolve(entry.job.promise).then(image => this.finishDecode(entry, null, image), error => this.finishDecode(entry, error))
+  }
+  finishDecode(entry, error, image) {
+    --this.physicalDecodes
+    if (!error) {
+      try {
+        checkDecodedShape(image, entry.info.width, entry.info.height)
+        if (!image.native) throw Error('ImageDecodeHAL returned no uploadable image')
+      } catch (failure) { error = failure }
+    }
+    if (error) { entry.cacheInput = false; this.failImage(entry, error) }
+    else if (!entry.consumers.size || this.destroyed || !entry.owner.active) this.retireImage(entry)
+    else {
+      entry.image = image; entry.state = 'ready'; ++this.metrics.imagesDecoded
+      this.imageCharge(entry, 'imageResidentBytes', entry.quote.residentBytes)
+      for (const consumer of entry.consumers) this.deliverImage(entry, consumer)
+    }
+    this.wake(); this.finishDestroy()
+  }
+  deliverImage(entry, consumer) {
+    consumer.delivered = true
+    consumer.resolve(Object.freeze({native: entry.image.native, width: entry.image.width, height: entry.image.height,
+      release: () => this.releaseImage(entry, consumer)}))
+  }
+  releaseImage(entry, consumer) {
+    if (!consumer.active) return
+    consumer.active = false; entry.consumers.delete(consumer); --this.imageLogicalDemand
+    if (!consumer.delivered) consumer.reject(abortError())
+    if (entry.consumers.size) this.prioritizeImage(entry)
+    else if (entry.state === 'inspecting') entry.inspection.cancel()
+    else if (entry.state === 'ready') this.retireImage(entry)
+    else if (['queued', 'waitingInput', 'decodeQueued'].includes(entry.state)) this.dropImage(entry)
+    // Decoding and disposal continue with their bytes and native slot charged.
+    this.wake()
+  }
+  failImage(entry, error) {
+    for (const consumer of entry.consumers) {
+      consumer.active = false; --this.imageLogicalDemand
+      if (!consumer.delivered) consumer.reject(error)
+    }
+    entry.consumers.clear()
+    if (entry.job) this.retireImage(entry); else this.dropImage(entry)
+  }
+  releaseImageInput(entry) {
+    if (entry.inputLease) entry.inputLease.release({cache: entry.cacheInput})
+    else if (entry.input) entry.input.cancel()
+    entry.input = null; entry.inputLease = null
+  }
+  dropImage(entry) {
+    if (entry.job || entry.inspection || entry.consumers.size) throw Error('Cannot release owned image')
+    if (entry.state === 'queued') this.imageQueue.remove(entry)
+    if (entry.state === 'decodeQueued') this.decodeQueue.remove(entry)
+    this.imageCharge(entry, null, 0); this.releaseImageInput(entry)
+    entry.state = 'released'; entry.info = null; entry.image = null
+    entry.owner.images.delete(entry.key); this.imageEntries.delete(entry)
+    this.wake(); this.finishDestroy()
+  }
+  retireImage(entry) {
+    if (entry.state === 'retiring') return
+    entry.state = 'retiring'; ++this.imageRetirements
+    // Ready images keep their resident reservation; failed/abandoned decodes
+    // keep the larger work reservation until the separate disposal receipt.
+    Promise.resolve().then(() => this.imageDecoder.dispose(entry.job)).then(() => {
+      --this.imageRetirements; entry.job = null; entry.image = null; entry.info = null; entry.cleanupError = null
+      this.imageCharge(entry, null, 0); this.releaseImageInput(entry)
+      if (entry.consumers.size && entry.owner.active && !this.destroyed) {
+        entry.state = 'queued'; this.imageQueue.add(entry)
+      } else this.dropImage(entry)
+      this.wake(); this.finishDestroy()
+    }, error => {
+      --this.imageRetirements; ++this.metrics.imageDisposalFailures
+      entry.state = 'quarantined'; entry.cleanupError = error
+      for (const consumer of entry.consumers) {
+        consumer.active = false; --this.imageLogicalDemand
+        if (!consumer.delivered) consumer.reject(error)
+      }
+      entry.consumers.clear()
+      this.wake(); this.finishDestroy()
+    })
+  }
   releaseSource(token) {
     const source = this.sources.get(token)
     if (!source) return
     this.sources.delete(token); source.active = false
+    for (const entry of source.images.values())
+      for (const consumer of entry.consumers) this.releaseImage(entry, consumer)
     for (const entry of source.entries.values()) {
-      for (const consumer of entry.consumers) this.release(entry, consumer)
-      if (entry.state === 'physical') this.abort(entry)
-      else if (entry.state !== 'released') this.forget(entry)
+      for (const consumer of entry.consumers) if (!consumer.internal) this.release(entry, consumer)
+      // Image inspection/decoding/disposal may still read these bytes after
+      // the source becomes stale. Its protected lease owns the final release.
+      if (!entry.consumers.size) {
+        if (entry.state === 'physical') this.abort(entry)
+        else if (entry.state !== 'released') this.forget(entry)
+      }
     }
     this.wake()
   }
@@ -241,19 +485,36 @@ class FramePipeline {
       Promise.resolve(this.tasks.destroy()).then(() => {
         this.tasksDrained = true; this.finishDestroy()
       }, error => { this.failure = error; this.tasksDrained = true; this.finishDestroy() })
+    } else if (this.drainSettled && [...this.imageEntries].some(entry => entry.state === 'quarantined')) {
+      this.drainSettled = false
+      this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
+      for (const entry of this.imageEntries) if (entry.state === 'quarantined') this.retireImage(entry)
     }
     return this.drained
   }
   finishDestroy() {
-    if (!this.destroyed || !this.tasksDrained || this.physicalInFlight) return
-    if (this.failure) this.rejectDrained(this.failure)
-    else this.resolveDrained()
+    if (!this.destroyed || this.drainSettled || !this.tasksDrained || this.physicalInFlight ||
+        this.inspectingImages || this.physicalDecodes || this.imageRetirements) return
+    const retained = [...this.imageEntries].find(entry => entry.state === 'quarantined')
+    if (retained) { this.drainSettled = true; this.rejectDrained(retained.cleanupError); return }
+    if (this.imageEntries.size || this.entries.size) return
+    if (!this.decoderDestroyed) {
+      try { this.imageDecoder.destroy(); this.decoderDestroyed = true; this.decoderBaseBytes = 0 }
+      catch (error) { this.failure = error }
+    }
+    this.drainSettled = true
+    if (this.failure) this.rejectDrained(this.failure); else this.resolveDrained()
   }
   stats() {
     return {...this.metrics, logicalDemand: this.logicalDemand, physicalInFlight: this.physicalInFlight,
       nonAbortableInFlight: this.nonAbortableInFlight, queued: this.queue.length, entries: this.entries.size,
       sources: this.sources.size, physicalBytes: this.physicalBytes, residentBytes: this.residentBytes,
-      inputBytes: this.physicalBytes + this.residentBytes, admissionLimited: this.admissionLimited, destroyed: this.destroyed}
+      inputBytes: this.inputBytes(), admissionLimited: this.admissionLimited, destroyed: this.destroyed,
+      imageLogicalDemand: this.imageLogicalDemand, internalInputDemand: this.internalInputDemand,
+      imageEntries: this.imageEntries.size, imageQueued: this.imageQueue.length, decodeQueued: this.decodeQueue.length,
+      inspectingImages: this.inspectingImages, physicalDecodes: this.physicalDecodes, imageRetirements: this.imageRetirements,
+      decoderBaseBytes: this.decoderBaseBytes, continuationBytes: this.continuationBytes,
+      imageWorkBytes: this.imageWorkBytes, imageResidentBytes: this.imageResidentBytes}
   }
 }
 module.exports = {FramePipeline}

@@ -154,3 +154,34 @@ CloudBase 在发出前可以取消；发出后保留原 Promise 和有效迟到�
 没有把最后这项专项复测称为第三轮完整门禁。`lightweight_pipeline_validation_coverage_20261126.json` 比对完整门禁输入 `_2.json` 与最终代码输入 `_3.json`，确认仅上述两个文件发生变化，且它们均不在 Browser、Worker 或 Mini Program 生产依赖图中，C++/Wasm 编译输入不变；本实施记录在验证后追加结果。此验收由完整门禁和清理修复的专项复测共同覆盖，生产真实浏览器回归仍不代表新 HAL/FramePipeline 已切换上线。
 
 生产 Wasm 继续为 512344 B，隔离 ABI 50 Wasm 为 91501 B，SHA-256 分别保持 `a74b0569c998a589ce52f2ecffa4bdf05faf2a7598ccf7acd3a32511ad410c26` 与 `562f17ed36043ecc287d06b0e0e0be3a6572d12a6017c8e02e59e0a76d7f8673`。提交与 18766 本地服务核验由 `viewer_verify_output/workstation_web/deployment/pipeline-20261126.json` 记录。
+
+## Phase 2：有界图像准备与回收
+
+图像输入、检查、原生加载和释放现已接入同一个 `FramePipeline`。本节更新上一阶段“尚不包含图像解码”的范围说明；生产入口、几何双槽和 GPU 退役仍未切换。
+
+`requestImage({source, key, url, maxBytes, limits, priority})` 返回逻辑消费者，成功结果为包含 `native/width/height/release()` 的图像租约。下载前同时准入响应工作区和最坏图像准备额度；通过头信息检查后才能缩小预留量。已获额度的解码任务优先推进，避免只接收编码载荷、到下一阶段才发现没有解码空间。图像与普通记录输入共享字节预算、源令牌、内容键和输入缓存；同键必须保持请求参数一致，图像消费者还必须保持尺寸约束一致。
+
+编码数据检查器通过 `TaskRunner` 协作执行：支持静态 PNG、8 位基线/渐进 JPEG；逐块校验 PNG CRC，遍历 JPEG 的全部扫描与熵编码边界，不只读取第一个 SOF。大 CRC/熵扫描每至多 16 KiB 让出一次执行，EXIF IFD0 最多 512 项。限制编码长度、最大边长、像素数和可选精确尺寸；拒绝 APNG、重复/延迟/重定义 JPEG 帧高、层次编码和旋转/镜像 EXIF。检查凭证绑定同一不可变字节视图，不能拿任意尺寸对象或另一个输入调用 HAL。它不是完整 JPEG 像素解码器；WebP、压缩 GPU 格式和跨 Worker 凭证传输尚未实现。
+
+两种图像 HAL 都返回不透明 job，`job.promise` 与 `dispose(job)` 的 Promise 分开表示原生准备和资源释放。浏览器使用 `Blob + createImageBitmap`，显式设置方向、色彩转换与预乘选项，检查返回尺寸，最终通过 `ImageBitmap.close()` 释放。小程序使用渲染 Canvas 自身的 `createImage()` 复用池和 `arrayBufferToBase64`；不宣称可物理中断。最后一位使用者释放后，先等待原加载回调，再以有效 1×1 PNG 替换，只有替换完成才允许复用槽位。依据为微信官方 [Canvas/Image 类型与接口声明](https://github.com/wechat-miniprogram/api-typings/blob/master/types/wx/lib.wx.api.d.ts)；目前未进行真实 WX 设备验收。
+
+取消、换源和销毁不会提前归还仍被检查器、原生图像任务或释放任务使用的编码租约。取消期间重新出现的同源需求可以共用尚未完成的解码；若图像已经开始释放，则等待释放凭证后重新准备。释放失败时条目与额度保持隔离，`destroy()` 报错；显式再次 `destroy()` 可以重试失败的释放，不会自动无限轮询或伪造资源归零。源销毁保护内部输入引用，外部消费者不能通过取消另一个租约误释放这些字节。
+
+字节计数是受管载荷和拷贝的准入包络，不是物理设备内存测量。浏览器准备额度含 Blob 拷贝和像素工作区，准备成功后保留像素额度；小程序还计算 Base64/data URI 的 UTF-16 表示，并一直保留完整工作区直到替换完成。小程序加载回调不被解释为所有后续像素/上传工作已经消失。空闲池的最小内容在 HAL 生命周期内单独计入 `decoderBaseBytes`；原生引擎缓存、对象元数据、驱动暂存和 GC 保留的物理页仍需平台测量，`nativeMemoryReleaseObservable=false` 明确保留这一边界。
+
+专项验证由以下测试组成，已接入原有 Wasm/Web 自动门禁：
+
+- `encoded_image_test.js`：真实 1024² PNG 与 256² JPEG、CRC 损坏、后续 JPEG 帧/DNL、EXIF、超大尺寸、分片扫描与取消。
+- `image_decode_hal_test.js`：输入凭证、子视图精确复制、原生接收者、准备/释放分离、同步分配失败、尺寸不符、关闭/重置失败后重试，以及复用池旧 job 隔离。
+- `frame_image_pipeline_test.js`：完整后续额度准入、共享输入、消费者额度上限、不可中断工作、换源、检查取消后重新请求、释放期间新需求、失败保留及销毁归零。
+- `verify_lightweight_images.sh`：本地离线夹具，真实 `ImageBitmap` 和基于 HTMLImageElement 的小程序适配器替身，正常 PNG/JPEG 上传至 WebGL1/2，与独立 Canvas2D 解码逐字节比较；浏览器、profile、夹具服务全部关闭。HTML 替身验证适配器与真实 GL 的接口行为，不代表 WX 回调、内存或耗时已经达标。
+
+初次真实浏览器验证暴露了两类不能合并的结果：CRC 损坏的 PNG 可能触发 HTML 加载成功，因此增加了解码前 CRC 校验；不完整 JPEG 在 ImageBitmap 路径会拒绝，而 HTML 图像加载可成功、随后 WebGL 上传失败。前五次失败记录保存在 `lightweight_images_20261126_1/` 至 `_5/`，未计为通过。正常图像的像素等价、原生失败和 GL 上传失败分别记录，不能以加载成功证明 GPU 资源可发布。后续 RenderHAL 必须在候选纹理上传失败时保留旧覆盖；本阶段的测试上传器检测该失败并回收临时 GL 对象，尚未把它包装成生产 RenderHAL。
+
+`lightweight_images_20261126_6/report.json` 的四组专项全部通过：JPEG 的 `maximumDifference=0`、`differentBytes=0`，透明 PNG 像素正确；浏览器 ImageBitmap 与 HTML 图像池的峰值受管输入额度分别为 1146880 B、1409652 B，每组四个管线请求。销毁后输入/图像条目、原生 job、准备/释放计数和受管字节为零；浏览器/profile/夹具服务清理已验证。这里没有把测试专用 GL readback/finish 的耗时作为生产性能结论。
+
+尚不能据此宣布 2.5 ms 主线程片段达标：目前 Blob 构造、Base64 转换和原生加载发起在 HAL 的 Promise 微任务中执行，其同步耗时尚未进入 `TaskRunner.maximumAtomicMs`。下一阶段连接 RenderHAL 时需把这些不可抢占调用放入受计时的调度步骤，并记录实测超时；元数据检查可分片不等于所有平台原生操作都可分片。
+
+本阶段完整 `verify_baseline.sh` 与 `verify_sdk_release.sh` 均通过，记录为 `lightweight_images_baseline_20261126.log`、`lightweight_images_release_20261126.log`，编译日志零 `warning:`。新增三项契约在两轮门禁的仓库 Node 12 环境均通过；发布门禁的真实浏览器 `lightweight_images_web_sdk_20261126/summary.json` 为 `passed=true`，其 `lightweight_images/report.json` 四组图像测试也全部通过。专用 Xvfb、浏览器、18765/18768 测试 HTTP 服务已停止，profile 已清理。
+
+`lightweight_images_inputs_20261126.json` 记录 12 个代码/测试文件的受检指纹，完整门禁前后完全一致，本记录仅在门禁后补充结果。`lightweight_images_production_graphs_20261126.json` 确认 Browser/Worker/Mini Program 生产依赖图不含本轮修改的运行时代码；生产仍为 ABI 49，因此既有浏览器回归不能视为新 FramePipeline 已上线。提交、18766 本地服务重建与有限静态资源检查由 `viewer_verify_output/workstation_web/deployment/images-20261126.json` 记录。整体目标仍未完成，下一阶段实施 RenderHAL、完整切面资源准入与原子交接，再进行生产替换及同画质性能验收。

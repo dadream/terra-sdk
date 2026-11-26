@@ -1,0 +1,54 @@
+'use strict'
+
+const {requireInspectedImage} = require('../../sdk/js/imagery/encoded_image')
+const {quoteImage, maximumImageQuote, checkDecodedShape} = require('../../sdk/js/imagery/image_decode_budget')
+
+function createBrowserImageDecoder(platform, {maximumConcurrent = 2} = {}) {
+  if (!platform || typeof platform.Blob !== 'function' || typeof platform.createImageBitmap !== 'function' ||
+      !Number.isInteger(maximumConcurrent) || maximumConcurrent < 1 || maximumConcurrent > 32)
+    throw Error('Invalid browser image decoder')
+  const jobs = new Map()
+  let active = 0, retiring = 0, destroyed = false
+  return {
+    baseBytes: 0,
+    quote: info => quoteImage(info), maximumQuote: limits => maximumImageQuote(limits),
+    canDecode: () => !destroyed && active < maximumConcurrent,
+    decode(data, info) {
+      requireInspectedImage(info, data)
+      if (destroyed || active >= maximumConcurrent) throw Error('Browser decoder has no available slot')
+      const {width, height, mimeType} = info
+      const job = {}, state = {native: null, disposal: null}; jobs.set(job, state); ++active
+      let input = data
+      job.promise = Promise.resolve().then(() => {
+        const blob = new platform.Blob([input], {type: mimeType}); input = null
+        return platform.createImageBitmap(blob, {imageOrientation: 'from-image', premultiplyAlpha: 'none', colorSpaceConversion: 'none'})
+      }).then(image => {
+        state.native = image
+        if (!image || typeof image.close !== 'function') throw Error('Decoder returned an image without disposal')
+        checkDecodedShape(image, width, height)
+        return Object.freeze({native: image, width, height})
+      }).finally(() => { input = null; --active })
+      return Object.freeze(job)
+    },
+    dispose(job) {
+      const state = jobs.get(job)
+      if (!state) return Promise.resolve()
+      if (state.disposal) return state.disposal
+      ++retiring
+      // Even rejected decoding may have produced a mismatched native bitmap.
+      // The owner retains the job and credit until this separate receipt.
+      state.disposal = job.promise.catch(() => {}).then(() => {
+        if (state.native) { state.native.close(); state.native = null }
+        jobs.delete(job)
+      }).finally(() => { --retiring; state.disposal = null })
+      return state.disposal
+    },
+    destroy() {
+      if (active || retiring || jobs.size) throw Error('Browser decoder still owns image jobs')
+      destroyed = true
+    },
+    stats: () => ({activeDecodes: active, activeDisposals: retiring, ownedJobs: jobs.size, destroyed})
+  }
+}
+
+module.exports = {createBrowserImageDecoder}
