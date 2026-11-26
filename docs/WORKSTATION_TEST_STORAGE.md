@@ -1,5 +1,30 @@
 # Workstation test output storage
 
+## Lightweight SDK worktree on 2026-11-26
+
+The implementation worktree is `/home/holo/wksp/terra-sdk-anti/terra-sdk-lightweight`.
+Its `viewer_verify_output/` is a second bind mount of the existing data volume's
+`/mnt/1t/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output/lightweight_sdk/`.
+The new `/etc/fstab` bind entry depends on `/mnt/1t`; the original worktree mount
+is unchanged. Source and destination device/inode, readable baseline files and
+write-through probes were verified. The configuration was checked and systemd
+reloaded; reboot persistence has not been exercised by a reboot.
+
+`workspace_old` in the new worktree is a relative symlink to
+`viewer_verify_output/build_workspace`, so host and Docker builds use this same
+data volume. Test loaders canonicalize package module paths, and release scripts
+map the canonical package-relative path to Docker's `/wksp` mount.
+
+After the B1 milestone gates and commit `28d7965`, the existing18766 user service
+was switched to this worktree. It checks both the mount and directory readability
+before rebuilding. Five bounded static HTTP downloads matched the built assets;
+the clients closed and the manual service remains active. Configuration backups,
+mount installation and deployment receipts are under the new worktree's
+`viewer_verify_output/workstation_web/deployment/`. The original mount and the
+completed2026-10-21 cleanup below remain authoritative; no old copy was restored.
+
+## Original worktree storage history
+
 Current status on2026-10-21: migration and old-copy cleanup are complete.
 The authoritative data volume and workspace bind are mounted and readable.
 The old `viewer_verify_output.before-migration-20261017/` no longer exists.

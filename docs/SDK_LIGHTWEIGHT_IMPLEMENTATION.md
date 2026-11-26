@@ -1,0 +1,83 @@
+# 轻量级 SDK 实施记录与验收清单
+
+本任务按 [设计方案](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md) 与 [复审约束](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md) 实施，覆盖 Phase 0–3；不以阶段原型或少量通过的测试代替完整交付。
+
+## 基线与工作区
+
+- 源码基线：`7653768101f50615d18a831e1b80ce50e9fd127f`，包含当前交付代码和两轮评审。
+- 实施分支：`feature/lightweight-sdk`；独立工作树：`/home/holo/wksp/terra-sdk-anti/terra-sdk-lightweight`。
+- 设计输入 SHA-256：`478d65de218d66ddd87327ed5e1e3a9224e9ded4e610e1594ac831d47385c890`，从原工作树复制，原文件保持不变。
+- 原工作树的 `world_display_plan.js`、`world_source_group_contract.js` 未提交修改不属于本基线，继续留在原处。
+- 开发期保留原 `terra-sdk-web-local.service`，验证使用独立且有界的进程。B1 门禁和提交完成后，18766 本地服务已切换至本工作树，见下方交付记录；49 仍只作为既有数据上游。
+- 测试输出目的地为原数据盘挂载内的 `lightweight_sdk/`，已 bind 到新工作树 `viewer_verify_output/`；`workspace_old` 相对链接到 `viewer_verify_output/build_workspace`。运行产物测试前验证挂载且可读，不向未挂载的目录写测试输出。
+
+## 不可退化的实施契约
+
+1. 保留 C++14 CBDAM 编解码、DAG 闭合、边界高程与坐标精度、仓库格式、服务、构建器和桌面参考客户端。
+2. 对齐 4326 的单 Pass 纹理原型先验证。祖先纹理内子区间不统一半纹素内缩；保留非模板 UV；WebGL2 连续梯度在分支外计算；MSAA、深度、滤波与高精度能力分别验收。
+3. 只有确认 `DETAIL patch_not_found` 或数据集声明的终止延拓语义才使用零残差。父数据就绪和暂时缺包不构成零残差依据。
+4. 显示与 staging 均为完整闭合切面。整次替换准入必须能前进，含交接余量或粗桥接切面；多原因 Pin 使用引用计数/位集合，退役资源仍计费。
+5. 内容有效性由实例、数据源及资源版本决定；`cutEpoch` 只约束装配，不无条件拒绝可复用的迟到资源。`contextEpoch` 管理 GPU 句柄。
+6. 排队需求可立即取消，物理请求/解码在真正结束后才归还在途槽位与字节。销毁等待任务排空并释放全部自有句柄。
+7. 高程安全上界必须来自可信数据集最大值或已证明的后代残差界。未知则报告 pending 并限制危险下降；不采用固定 0.6 坡度系数或默认 8850 m 假装证明安全。
+8. 增量拓扑、视点重评估、完整切面发布、解码和几何传输分别限制工作量。不能把完整 draw list 复制或每帧重评估成本称为 O(changes)。
+9. 固定 SSE 同画质验收与平台默认/动态 SSE 策略分开。完整覆盖、达到几何目标和达到影像目标分别报告。
+10. 包体目标通过符号拆解、实际文件集合和编译实验验证；不为凑导出数或包体删除正确性路径。96 MiB 是受管池目标，物理设备内存另测。
+
+## 分阶段交付与证明
+
+| 阶段 | 交付 | 完成证据 | 当前状态 |
+|---|---|---|---|
+| Phase 0 | B0 原交付/清洁重建指纹、B1 wheel/HUD 修复、固定路线/数据/质量、Wasm 体积分解 | 可复现报告、版本指纹、B0/B1 对照、实际 symbol/section 字节 | 基线与 B1 已验证、提交并本地部署 |
+| Phase 1 | 真实 WebGL1/2 单 Pass 覆盖、双闭合切面原子交接、多原因 Pin、预算进展与迟到复用原型 | 深层/非模板 UV/MSAA/深度像素、同画质 CPU/GPU、低预算交接、失败/取消/context loss/销毁 | 真实切面功能与组件成本已验证；生产集成门禁仍待完成 |
+| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 未开始 |
+| Phase 3 | 公共 API Web/H5/小程序 Demo，S1–S6、分档标定、法线/大气/星空/3857 | 浏览器全场景、实际 WX/Android/iOS 遥测、文档/版本/产物一致、提交与本地服务有界验收 | 未开始 |
+
+Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不冒充实际上屏延迟。逐像素覆盖和边界检查不被 SSIM 替代；质量不足、硬件能力不足及未测试必须单独记录，不能计为通过。
+
+## 验证与交付记录
+
+- 2026-11-26：创建上述工作树，复制设计输入；核实现有手工服务 `active/running`，PID 1603。
+- 2026-11-26：新工作树 bind mount 已完成；验证 mountpoint、基线文件可读、写入探针与源路径 inode/内容一致。探针已移除。
+- B0 交付快照与清洁 C++ 重建保存在 `viewer_verify_output/baseline/20261126-b0/`。Release Wasm 为 511892 字节，SHA-256 `c8cb4fc67a7abf54ace9a3633b44abd0adbc3debbe67142c0ffb53350b243ec5`，与实际交付逐字节一致，构建日志零 `warning:`。证据见 `rebuild-proof.json`。
+- 从 `7653768` 的 Git archive 独立重建 browser bundle 与 Worker bundle，也与原交付逐字节一致；证据见同目录 `client-rebuild-proof.json`。原工作树未提交修改没有混入该交付基线。
+- `--emit-symbol-map` 分析构建比交付多 99 个 code-section 字节；符号归属只用于分析该构建，不假称与交付函数布局完全相同。交付 code section 491727 字节、data section 14686 字节，详细分解由 `scripts/analyze_wasm_size.js` 生成。
+- B1 wheel 连续输入按 140 ms 静默结束，60 帧输入/反向/重入/取消/销毁的交互契约已通过。真实浏览器还暴露了将原生 `setTimeout/clearTimeout` 当对象方法调用导致的 `Illegal invocation`，现已改为函数包装并补充默认时钟契约。`terra_viewer_test.js` 及真实 B0 Wasm 的 `terra_worker_contract.js`（Direct/Worker、预算交接、回收等）已通过；这些不代替性能验收。
+- B0/B1 均经 CDP 注入 60 次原生可信 wheel 输入（30 次放大、30 次返回），最小距离 570.522 m。B0 `baseline/20261126-b0/wheel-calibration-4/report.json` 记录 60 次 start/settle；B1 `baseline/20261126-b1-wheel-calibration-4/report.json` 仅 1 次 start/settle、距离返回相对误差约 `1.78e-15`。B1 产物、输入驱动、编码器及 68 张实际使用的 z/x/y 编码 PNG 均随报告冻结；测试无未知地形 key，销毁后受管资源为 0，浏览器/服务/profile 均清理。结束时画质仍在细化，报告明确标记产品/性能未验收。
+- B1 HUD 将常驻地图 UI 改为合并状态通知，新增 `TerraViewer.getStatus()`；`statechange` 不携带完整诊断载荷。完整诊断只在面板可见时采集，隐藏页面/关闭面板/销毁均清理计时器。`viewer_status_test.js`、`terra_viewer_test.js`、`terra_globe_runtime_test.js` 已通过。真实产品页面 `lightweight_hud_20261126_2/report.json` 在实际地形提交后证明 compact/full scene 语义一致、隐藏 HUD 不调用完整状态、静止比例尺零重复投影、指南针仍更新、测试进程清理完成；地形缺失 key 为 0。早期 `_1` 报告未验证真实地形提交，不作为该结论依据。
+- B0 固定北京斜视路线使用 SSE 1.25、原有 768 MiB 总配额与 64 MiB 地形配额；Direct/Worker 分别在运动后 22.171/23.760 秒收敛，受管峰值 748.9/762.4 MiB，状态采样缺口为 0。单次样本，仅作为控制基线；同一编码 PNG 重复使用，不作为地理纹理正确性、连续逐帧视觉或性能达标证明。证据：`baseline/20261126-b0/navigation-oblique/`。所有 test-owned runtime/Worker/browser/server 已关闭、受管资源归零。
+- B1 同路线/同画质控制组 Direct/Worker 在运动后 23.067/19.782 秒收敛，受管峰值 747.3/756.0 MiB；证据：`baseline/20261126-b1-navigation-oblique/` 与 `baseline/b0-b1-oblique-controls.json`。每模式只有一次样本，不推断统计加速，也未达到设计中的新性能目标。
+- Phase 1 `lightweight_surface.js` 和 `closed_cut_pool.js` 仅由原型测试导入。76 个真实 WebGL1/2 用例通过：LINEAR/真实 mipmaps、delta 0/1/8/9/20/28 祖先 UV、显式非模板 UV、MSAA 薄三角形、四图/八采样器淡变、0.1–2000000 m 对数深度与 4 m 深度间隔；以及实际 VBO 240+240/360 字节预算经 120 字节桥接的完整交接。WebGL2 以真实 fence 确认退役；WebGL1 的 `finish()` 仅用于该功能 oracle，不作生产实现或性能证据。测试支持低精度能力明确拒绝，未证明 mediump 设备可用。
+- `closed_cut_pool_test.js` 覆盖多原因引用计数 Pin、整次替换不足、物理退役未确认时不退款、同内容迟到结果复用、上传失败显式重试、未启动/进行中取消区分及销毁排空。单元测试使用独立闭合区间 fixture；随后增加真实 CBDAM 切面交接验证，见下文。这些不表示新的 Native LOD 已完成。
+- 最新单 Pass/双槽真实 GL 功能证据：`viewer_verify_output/lightweight_surface_20261126_091045/report.json`，新增固定象限选项后，76 个原有用例仍通过并完成进程清理。上述原型未进入生产依赖图，不改变暂存包。
+- 完整 baseline 首次运行在暂存包契约挂起：新 `workspace_old` 软链接使测试加载器把同一个模块加载两次，两个 `TASK_WAIT` 单例不相等。`use_packaged_sdk.js` 现统一返回真实路径，等待契约增加有限步数断言；原先挂起的真实 Wasm scratch 契约随即通过。首次运行主动停止的退出码为 137，不计通过。
+- 完整 baseline 重跑已通过原生/CMake、Wasm/Worker、安装、服务和构建器检查。GUI 部分因未设置显示器在 `:0` 失败；为剩余四项启动独立 Xvfb `:187` 后，重建数据 viewer、viewer smoke、nav3d smoke 和 viewer interaction 全通过，虚拟显示容器已移除。证据分别为 `lightweight_baseline_gate_20261126_2.log` 与 `lightweight_baseline_gui_20261126.log`，合并覆盖完整 baseline，零编译警告。
+- `verify_sdk_release.sh` 的原生、地形服务、Wasm、完整真实浏览器门禁通过（`web_sdk/summary.json: passed=true`）。打包阶段暴露了另一处软链接问题：已规范化宿主路径仍按未规范化别名前缀映射 Docker。`package_sdk_release.sh` 改为从规范化 `PACKAGE_ROOT` 取相对路径；受影响的归档、可重复打包、安装后 C/C++ 示例和产品站点检查已重跑通过。证据：`lightweight_release_gate_20261126.log`、`lightweight_release_package_20261126.log`、`lightweight_product_site_20261126.log`，零编译警告。
+- 尚无新架构性能、包体或真机通过结论。完整目标保持未完成。
+
+## Phase 1 实测修正：象限归属必须绑定三角形
+
+`capture_surface.js` 使用冻结 B0 Wasm 和已校验的真实地形记录，在同一个北京 76.3° 斜视相机下捕获 79/110/450 个 draw 的三个完整切面。每次读取原生完整覆盖状态，并验证原生边界替换证明覆盖旧/新全部成员；几何和输入指纹冻结于 `viewer_verify_output/lightweight_cbdam_inputs_20261126_1/`。
+
+直接按片元插值 UV 选择四象限，在真实 450-draw 地形上未通过与 CPU 分区的逐像素对照：WebGL1 MSAA 有 11575 个超容差像素，WebGL2 centroid 仍有 2425 个，关闭 MSAA 后也有 5 个边界归属差异。覆盖缺口为 0。这些失败保留于 `lightweight_terrain_20261126_085757/`，不能用纯矩形纹理单元测试代替。
+
+修正为 `quadrant_mesh.js` 在不可变 UV 拓扑上构造共享布局：象限边界顶点复制并携带固定 cell 属性，每个三角形只属于一个象限；仍以一次 draw 采样四张图。8 个常规 UV 布局共享索引/UV/cell 缓冲，非模板 UV 保留原坐标并仅在象限边界做局部裁剪，几何上传按权重重排。布局生成器每 128 个原三角形让出；生产接入必须实际续算，并限制重排/上传工作量，不能像测试采集器那样同步排空全部切面。单元测试独立核对绕序、面积、采样覆盖与非模板位置。
+
+`lightweight_terrain_20261126_090040/report.json` 的三个 GL 模式均达到逐像素零差异、零覆盖差异。真实几何旧/新并集 15045932 B、配额 12506324 B，通过 611256 B 根切面桥接完成交接；不完整上传与失败提交不改变已显示像素，物理退役前持续计费，最后资源排空。
+
+同一输入、纹理回退集合和硬件下，参考路径 1515 次 draw，新路径 450 次 draw。16 帧/模式的组件测量：
+
+| 模式 | 新/参考 CPU submit P95 | 新/参考 GPU timer P95 |
+|---|---|---|
+| WebGL1 MSAA | 2.20 / 3.90 ms | 13.763 / 13.493 ms |
+| WebGL1 无 MSAA | 1.60 / 4.30 ms | 4.139 / 4.102 ms |
+| WebGL2 MSAA | 1.70 / 3.80 ms | 13.937 / 13.667 ms |
+
+上述单次组件实验支持继续集成；GPU 时间没有改善，不能宣传成 GPU 加速或完整 SDK 达标。新布局与三个切面的全部重排初始化共 114.9 ms，实际生产必须拆成预算内任务。根桥接属于暂时降级质量，实验的稳态像素对比只使用同一细切面。WebGL1 `finish()` 仍仅用于功能退役 oracle；生产退役策略另行验收。
+
+## B1 本地交付
+
+- 提交：`28d796554a0953911a8691eb3f8b93e15de2f72a`（wheel/HUD、紧凑状态、软链接构建/测试路径修正）。
+- 18766 用户服务改为从 `terra-sdk-lightweight` 重建并运行，`active/running`，本次 PID 为 3016162。五个静态资源的 HTTP 内容与已构建文件逐字节匹配；最后通过 systemd/Docker 控制面确认服务运行、测试浏览器已停止，所有验证 HTTP 客户端已关闭。验证未请求上游地形，服务报告在途上游请求为 0。
+- 新数据盘 bind 条目已写入 `/etc/fstab`，现有挂载与源目录设备/inode 相同、可读；配置已校验并 reload，未做重启测试。配置备份、部署配置及验证记录位于 `viewer_verify_output/workstation_web/deployment/`。
+- 本地部署仅包含 B1 生产修复。渲染/资源原型仍由测试导入，其提交不需要单独部署。新批量 ABI、生产 FramePipeline 和 Phase 3 尚未交付，整体目标仍未完成。
